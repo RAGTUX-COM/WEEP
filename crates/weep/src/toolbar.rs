@@ -64,7 +64,9 @@ pub fn render_bare(
                 d.window_control_area(WindowControlArea::Drag)
             })
             .children(empty)
-            .when(!cfg!(target_os = "macos") && !tui, |d| d.child(logo(&m)))
+            .when(!cfg!(target_os = "macos") && !tui, |d| {
+                d.child(logo(&m, window, cx))
+            })
             .child(div().flex_1())
             .when(caption.shown(), |d| {
                 d.child(caption_group(caption, &m).children([
@@ -127,9 +129,17 @@ pub fn icon_button(
 
 /// The logo at the bar's left end: Noto's face as Noto draws it, in its own
 /// colours, at the toolbar icons' 16 px and on their centre line
-/// (`LOGO_SIZE`). gpui's `svg` is a one-colour mask, so the logo goes
-/// through `img`, which renders the file in colour at twice its 16 px.
-fn logo(m: &Metrics) -> Div {
+/// (`LOGO_SIZE`). gpui's `svg` is a one-colour mask, so the logo is an image:
+/// drawn from the file at the very device pixels it shows on
+/// ([`logo_image`]), since `img` on the path renders the file at twice its
+/// 16 px whatever the zoom and the display's scale, and stretched past that
+/// the face was fuzzy.
+fn logo(m: &Metrics, window: &Window, cx: &mut App) -> Div {
+    let pixels = logo_pixels(m.logo_size, window.scale_factor());
+    let image = match logo_image(pixels, cx) {
+        Some(image) => gpui::img(image),
+        None => gpui::img(LOGO_PATH),
+    };
     div()
         .size(px(m.toolbar_button))
         .flex_shrink_0()
@@ -137,11 +147,44 @@ fn logo(m: &Metrics) -> Div {
         .items_center()
         .justify_center()
         .pr(px(m.logo_inset_right))
-        .child(
-            gpui::img("icons/noto/logo-toolbar.svg")
-                .size(px(m.logo_size))
-                .flex_shrink_0(),
-        )
+        .child(image.size(px(m.logo_size)).flex_shrink_0())
+}
+
+const LOGO_PATH: &str = "icons/noto/logo-toolbar.svg";
+
+/// The logo drawn at each size asked for so far, by its side in device pixels.
+#[derive(Default)]
+struct LogoImages(std::collections::HashMap<u32, std::sync::Arc<gpui::RenderImage>>);
+
+impl gpui::Global for LogoImages {}
+
+/// The side of the logo's bitmap in device pixels: its size (the zoom in it)
+/// times the display's scale.
+fn logo_pixels(size: f32, scale: f32) -> u32 {
+    (size * scale).round().max(1.) as u32
+}
+
+/// What gpui's renderer is asked to scale the file by for a bitmap `pixels`
+/// wide: it draws at twice the factor over the file's own width and cuts the
+/// product down to a whole number, hence the quarter pixel over.
+fn logo_factor(pixels: u32) -> f32 {
+    (pixels as f32 + 0.25) / (crate::theme::metrics::LOGO_SIZE * gpui::SMOOTH_SVG_SCALE_FACTOR)
+}
+
+/// The logo as a bitmap `pixels` wide, drawn once a size.
+fn logo_image(pixels: u32, cx: &mut App) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if let Some(image) = cx.try_global::<LogoImages>().and_then(|l| l.0.get(&pixels)) {
+        return Some(image.clone());
+    }
+    let bytes = cx.asset_source().load(LOGO_PATH).ok()??;
+    let image = cx
+        .svg_renderer()
+        .render_single_frame(&bytes, logo_factor(pixels))
+        .ok()?;
+    cx.default_global::<LogoImages>()
+        .0
+        .insert(pixels, image.clone());
+    Some(image)
 }
 
 pub fn separator(theme: &Theme, m: &Metrics) -> Div {
@@ -593,7 +636,7 @@ pub fn render(
             .into_any_element()
         } else {
             render_fleet(
-                state, &theme, &m, window, empty, on_toggle, on_branch, on_smart,
+                state, &theme, &m, window, cx, empty, on_toggle, on_branch, on_smart,
             )
             .into_any_element()
         }
@@ -946,6 +989,7 @@ fn render_fleet(
     theme: &Theme,
     m: &Metrics,
     window: &Window,
+    cx: &mut App,
     empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
@@ -991,7 +1035,7 @@ fn render_fleet(
     let separator_w = 1. + 2. * m.toolbar_separator_margin;
     let mut left: Vec<(LeftItem, AnyElement)> = Vec::new();
     if !mac {
-        left.push((LeftItem::Button, logo(m).into_any_element()));
+        left.push((LeftItem::Button, logo(m, window, cx).into_any_element()));
         left.push((
             LeftItem::Button,
             icon_button("menu", "weep/menu", theme, m)
@@ -1848,6 +1892,19 @@ mod tests {
     use super::*;
     use gpui::point;
     use MouseButton::{Left, Middle, Right};
+
+    /// The logo's bitmap is as wide as the device pixels it shows on: gpui
+    /// draws at twice the factor over the file's 16 and cuts down.
+    #[test]
+    fn the_logo_is_drawn_at_its_device_pixels() {
+        assert_eq!(logo_pixels(16., 1.), 16);
+        assert_eq!(logo_pixels(48., 2.), 96);
+        assert_eq!(logo_pixels(16. * 1.1, 1.25), 22);
+        for pixels in 1..400 {
+            let drawn = 16. * (logo_factor(pixels) * gpui::SMOOTH_SVG_SCALE_FACTOR);
+            assert_eq!(drawn as u32, pixels);
+        }
+    }
 
     /// A second click on a button closes its popup (the press does) and
     /// opens nothing; a click on another button opens that one's, and a
