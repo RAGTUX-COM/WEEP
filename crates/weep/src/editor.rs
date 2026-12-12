@@ -1673,11 +1673,15 @@ impl EditorView {
             .map_or(px(0.), |gap| self.last_bounds.size.width + gap);
         // The box in the middle of the first line (`file_status_top`).
         let box_top = file_status_top(m.file_status_size, self.tm.line_height);
+        // On a tall line (zoomed text) the margin stops its own width above
+        // the box, with round corners there too, the wash showing over it.
+        let (margin_top, margin_pad) = file_status_margin(box_top, m.file_status_margin);
         let cutout = |d: gpui::Div| {
             d.absolute()
-                .top(status_top)
+                .top(status_top + px(margin_top))
                 .right(px(m.file_status_right - m.file_status_margin) - shift)
-                .pt(px(box_top))
+                .pt(px(margin_pad))
+                .when(margin_top > 0., |d| d.rounded_t(px(m.file_status_radius)))
                 .px(px(m.file_status_margin))
                 .pb(px(m.file_status_margin))
                 .bg(theme.island_background)
@@ -5431,6 +5435,19 @@ fn file_status_top(size: f32, line_height: f32) -> f32 {
     ((line_height - size) / 2.).max(0.)
 }
 
+/// The island-coloured margin round the status badge's box, whose top is
+/// `box_top` under the editor's: how far under the editor's top the margin
+/// starts and how much of it lies above the box. It reaches the top while the
+/// box is within `margin` of it, and is `margin` deep above the box past that
+/// (a line much taller than the box: the margin was a pillar up to the top).
+fn file_status_margin(box_top: f32, margin: f32) -> (f32, f32) {
+    if box_top > margin {
+        (box_top - margin, margin)
+    } else {
+        (0., box_top)
+    }
+}
+
 fn line_wash(
     left: Pixels,
     right: Pixels,
@@ -8857,6 +8874,15 @@ mod tests {
         assert_eq!(file_status_top(20., 30.), 5.);
         // A line lower than the box: at the top.
         assert_eq!(file_status_top(20., 16.), 0.);
+    }
+
+    #[test]
+    fn the_status_badge_margin_leaves_the_top_on_a_tall_line() {
+        // Within the margin of the top: from the top, as ever.
+        assert_eq!(file_status_margin(1., 6.), (0., 1.));
+        assert_eq!(file_status_margin(6., 6.), (0., 6.));
+        // A zoomed line of 64: the box 22 down, the margin 6 above it.
+        assert_eq!(file_status_margin(22., 6.), (16., 6.));
     }
 
     #[test]
