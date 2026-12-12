@@ -349,7 +349,7 @@ and tools, in Fleet's forms, and unseen until its language is present.
 
 The milestones, what each covers and what is left in each live in `docs/roadmap.md`; how Fleet
 and the IDEs are probed is `docs/probe-plan.md`. The manual is published at [weep.cc](https://weep.cc),
-built from `site/` in this repository.
+built from its own repository, [weep-site](https://github.com/RAGTUX-COM/weep-site).
 
 ## Licenses
 
