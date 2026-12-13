@@ -11,6 +11,7 @@
   <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
   <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
   <img alt="v0.6.0" src="https://img.shields.io/badge/release-v0.6.0-EC5D6F?style=flat-square">
+  <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -22,7 +23,8 @@
   <a href="#measured-against-fleet">Measured</a> ·
   <a href="#build-and-run">Build</a> ·
   <a href="#roadmap">Roadmap</a> ·
-  <a href="https://weep.cc">Manual</a>
+  <a href="https://weep.cc">Manual</a> ·
+  <a href="https://discord.gg/TeaYB7ArbJ">Discord</a>
 </p>
 
 WEEP is a native code editor written in Rust on [GPUI](https://gpui.rs), built to look and
