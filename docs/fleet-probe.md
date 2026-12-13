@@ -3115,9 +3115,15 @@ later (991-998 on screen): a long jump animates; WEEP jumps.
 **The Linux caption (built 2026-12-11, at gpui 0.3.0).** A window asks for client
 decorations through `WindowOptions::window_decorations` (`window_frame::request`, Linux
 only). Wayland honours it through `zxdg_decoration` (the compositor may insist on its own
-frame; GNOME gives client-side anyway); X11 honours it only when a compositing manager runs
-(without one the window stays system-decorated, as under `xprobe.py`'s Xvfb, whose scenes
-therefore show no caption). Only when `Window::window_decorations()` says
+frame; GNOME gives client-side anyway, `weep.window.customTitleBar` off too, having no
+frame of its own for a Wayland window); X11 honours it only when the window manager lists
+`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` (gpui's `client_side_decorations_supported`; its
+other half, a compositor present, holds under any EWMH window manager): xfwm4 does, with its
+compositor on or off, and openbox does not, with picom or without, so the window stays
+system-decorated under `xprobe.py`'s Xvfb, whose scenes therefore show no caption (seen
+2026-12-12 on GNOME 51.2, labwc 0.20.3, xfwm4 4.20 and openbox 3.6.1 with picom 13, headless;
+xfwm4 tells a window nothing of its tiling, so the hairline and bands stay on a tiled edge
+there). Only when `Window::window_decorations()` says
 `Decorations::Client` does WEEP draw anything of it (`toolbar::Caption::of`,
 `window_frame::client_decorated`):
 

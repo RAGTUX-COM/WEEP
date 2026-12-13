@@ -1,11 +1,14 @@
 //! Linux: the frame of a window WEEP decorates itself.
 //!
-//! On Wayland (and on X11 under a compositing manager) WEEP asks for
-//! client-side decorations, so the toolbar is the window's caption
-//! (`toolbar::Caption::Linux`). What the system's frame did is then the
+//! On Wayland (and on X11 where gpui finds client-side decorations supported:
+//! a window manager that lists `_GTK_FRAME_EXTENTS`, as xfwm4 does and openbox
+//! does not, whatever composites) WEEP asks for client-side decorations, so
+//! the toolbar is the window's caption (`toolbar::Caption::Linux`). What the system's frame did is then the
 //! app's own: a band along each edge and corner that resizes the window, and
 //! Fleet's hairline round it (`docs/fleet-probe.md`, "The Linux caption").
-//! A compositor that insists on its own decorations gets none of this.
+//! A compositor that insists on its own decorations gets none of this; one
+//! that has none of its own to give (GNOME's) gets all of it whatever
+//! `weep.window.customTitleBar` says.
 //!
 //! Which band lies where is a plain function, tested.
 
