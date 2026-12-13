@@ -251,7 +251,7 @@ nix-shell --run 'cargo run --release -p weep -- <folder-or-file>'   # NixOS: X11
 cargo test --workspace --exclude weep                               # the library crates, no GPU needed
 ```
 
-A stable toolchain (1.85+) builds it on Linux (with a Vulkan driver), on Windows with the
+A stable toolchain (1.100+) builds it on Linux (with a Vulkan driver), on Windows with the
 MSVC Build Tools, and on macOS with Xcode's command line tools. When the repository sits on
 a network share or volume, point `CARGO_TARGET_DIR` at a local disk.
 
@@ -351,7 +351,7 @@ and tools, in Fleet's forms, and unseen until its language is present.
 
 The milestones, what each covers and what is left in each live in `docs/roadmap.md`; how Fleet
 and the IDEs are probed is `docs/probe-plan.md`. The manual is published at [weep.cc](https://weep.cc),
-built from `site/` in this repository.
+built from its own repository, [weep-site](https://github.com/RAGTUX-COM/weep-site).
 
 ## Licenses
 

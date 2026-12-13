@@ -255,6 +255,13 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                     "Count the frames the window paints in a second, with the last frame's time, the longest of that second and a graph of the rate, in its corner",
                 ),
+                // WEEP's own row: Linux's caption drawn by WEEP (`window_frame.rs`).
+                described(
+                    "Custom title bar",
+                    "weep.window.customTitleBar",
+                    "true",
+                    "On Linux, the toolbar is the window's title bar, with WEEP's own caption buttons, where the system allows it; off, the system's title bar",
+                ),
                 // Fleet's row as its General page shows it (the vim probe,
                 // `21-settings-vim.png`); Fleet links "limited features".
                 described(
@@ -734,13 +741,14 @@ pub fn option_label(options: &[(&str, &str)], value: &serde_json::Value) -> Stri
     }
 }
 
-/// Equality that treats `1` and `1.0` as the same number and compares
-/// strings without case.
+/// Equality that treats `1` and `1.0` as the same number, and a number that
+/// went through an f32 (1.100000023841858) as the one it was; compares strings
+/// without case.
 pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value::*;
     match (a, b) {
         (Number(x), Number(y)) => {
-            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs() < 1e-9
+            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs() < 1e-6
         }
         (String(x), String(y)) => x.eq_ignore_ascii_case(y),
         _ => a == b,
@@ -775,6 +783,8 @@ mod tests {
             }
         }
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
+        // What an f32 zoom written as f64 left in settings files.
+        assert_eq!(option_label(ZOOMS, &serde_json::json!(1.1f32)), "110%");
     }
 
     #[test]

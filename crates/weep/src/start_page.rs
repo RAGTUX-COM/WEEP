@@ -176,7 +176,7 @@ pub fn last_workspace_closed(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
 /// Opens a startup window, `bounds` or the size a workspace opens at.
 pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
     let bounds = bounds.unwrap_or_else(|| Bounds::centered(None, size(px(1280.), px(800.)), cx));
-    let result = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
@@ -190,9 +190,12 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
                 }),
             }),
             app_id: Some("weep".into()),
+            window_decorations: crate::window_frame::request(cx),
+            window_background: crate::window_frame::background(cx),
             window_min_size: Some(size(
                 px(crate::toolbar::least_window_width(
                     cx.global::<crate::theme::Metrics>(),
+                    cx,
                 )),
                 px(crate::theme::metrics::WINDOW_MIN_HEIGHT),
             )),
@@ -205,15 +208,18 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
             page
         },
     );
-    match result {
-        Ok(handle) => {
+    // gpui opens the window on the executor's next turn; dropping the task
+    // would cancel it.
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| match opening.await {
+        Ok(handle) => cx.update(|cx| {
             let id = handle.window_id();
             if cx.has_global::<StartPages>() {
                 cx.global_mut::<StartPages>().windows.push(id);
             }
-        }
+        }),
         Err(e) => eprintln!("weep: cannot open a window: {e:#}"),
-    }
+    })
+    .detach();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +269,7 @@ impl StartPage {
 
     /// Opens `root` (with `files`) in a workspace window of this one's
     /// size, then closes this one: the new window comes first, so the app
-    /// never stands without one.
+    /// never stands without one, and this one stays if it cannot open.
     fn open_root(
         &mut self,
         root: PathBuf,
@@ -277,8 +283,24 @@ impl StartPage {
                 .update(cx, |_, window, _| window.bounds().size)
                 .map(|s| (f32::from(s.width), f32::from(s.height)))
                 .unwrap_or((1280., 800.));
-            crate::open_workspace_window(root, files, scratch, size, cx);
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            let bounds = Bounds::centered(None, gpui::size(px(size.0), px(size.1)), cx);
+            // Only once the new window is there: gpui opens it on the
+            // executor's next turn.
+            let after = move |opened, cx: &mut App| {
+                if opened {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+            };
+            crate::open_workspace_window_at(
+                root,
+                files,
+                scratch,
+                bounds,
+                None,
+                |_, _, _| {},
+                after,
+                cx,
+            );
         });
     }
 
@@ -816,6 +838,7 @@ impl Render for StartPage {
             // `open` (Ctrl+O): "Open..."'s prompt.
             .on_action(cx.listener(|this, _: &OpenPath, window, cx| this.show_open(window, cx)))
             // `quit` (Ctrl+Q): the workspace windows' question, if any.
+            .on_action(|_: &crate::actions::CaptionClose, window, _| window.remove_window())
             .on_action(|_: &Quit, window, cx| {
                 crate::workspace::closing::quit(Some(window.window_handle().window_id()), cx)
             })
@@ -824,6 +847,7 @@ impl Render for StartPage {
             .flex()
             .flex_col()
             .bg(theme.background_primary)
+            .map(|d| crate::window_frame::rounded(d, window, cx))
             .font_family(if tui {
                 theme.mono_font.clone()
             } else {
@@ -832,7 +856,7 @@ impl Render for StartPage {
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
             .child(crate::toolbar::render_bare(
-                cfg!(windows),
+                crate::toolbar::Caption::of(window),
                 cfg!(target_os = "macos") && !window.is_fullscreen(),
                 window.is_maximized(),
                 &theme,
@@ -845,6 +869,7 @@ impl Render for StartPage {
             })
             .children(self.prompt.clone())
             .children(self.menu.clone())
+            .children(crate::window_frame::render(&theme, window, cx))
     }
 }
 

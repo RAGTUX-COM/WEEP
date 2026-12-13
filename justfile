@@ -26,26 +26,6 @@ fmt:
 clippy:
     cargo clippy --workspace --all-targets
 
-# Build weep.cc into site/dist/weep (needs node; on macOS without it: nix-shell -p nodejs --run 'just site')
-site:
-    cd site && npm install --silent && node build.mjs weep
-
-# Build weep.cc and serve it on http://localhost:4321/
-site-serve:
-    cd site && npm install --silent && node build.mjs weep --serve
-
-# Re-cut the site's copy of the README's screenshots from docs/img/app (1600 px wide)
-site-media:
-    for f in docs/img/app/*.png; do \
-        if command -v sips >/dev/null; then sips -Z 1600 "$f" --out site/sites/weep/assets/img/app/ >/dev/null; \
-        else cp -f "$f" site/sites/weep/assets/img/app/; fi; \
-    done
-    @echo "site/sites/weep/assets/img/app refreshed from docs/img/app"
-
-# Cut the landing page's window mockup's icons and file excerpts out of the repository
-site-mock:
-    python3 tools/site/make_mock.py
-
 # Linux: release build, checks and dist/weep-<version>-linux-<arch>.tar.gz
 package-linux:
     tools/linux/package.sh

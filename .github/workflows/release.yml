@@ -8,6 +8,14 @@
 #   tools/macos/package.sh      weep-<version>-macos-universal.zip
 #   tools/windows/package.ps1   weep-<version>-windows-x64.zip
 #
+# Each archive is attached a second time under a name without the version
+# (weep-linux-x64.tar.gz, weep-macos-universal.zip, weep-windows-x64.zip, each with its
+# .sha256): GitHub's releases/latest/download/<name> then always answers with the newest
+# release's, which is what weep.cc's download buttons link to (the weep-site repository).
+# Renaming one of them breaks those links. "Latest" leaves out a prerelease, which is what this
+# workflow makes when the release is not there yet: the links follow a release only once
+# it is a full one.
+#
 # Linux is built on Ubuntu 22.04 deliberately: the tarball needs that glibc or newer.
 # macOS is built on the arm64 runner and joined with lipo, so one zip serves both
 # Apple architectures. Nothing is signed or notarized.
@@ -99,6 +107,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # The same archives under names that stay the same from release to release,
+          # for weep.cc's links to the latest release.
+          for suffix in linux-x64.tar.gz macos-universal.zip windows-x64.zip; do
+            set -- dist/weep-*-"$suffix"
+            if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+              echo "expected one weep-<version>-$suffix in dist, found: $*" >&2
+              exit 1
+            fi
+            cp "$1" "dist/weep-$suffix"
+            hash="$(sha256sum "dist/weep-$suffix" | cut -d' ' -f1)"
+            printf '%s  %s' "$hash" "weep-$suffix" > "dist/weep-$suffix.sha256"
+          done
           ls -l dist
           gh release view "$TAG" >/dev/null 2>&1 \
             || gh release create "$TAG" --verify-tag --prerelease \

@@ -368,7 +368,9 @@ pub fn workspace_keys<'a>(
 /// `zoom-in`, `zoom-out`, `reset-zoom`: one step of `zoomLevel`, written to
 /// WEEP's settings file as Fleet writes it to its own.
 pub fn set_zoom(zoom: f32, cx: &mut App) {
-    let zoom = (zoom.clamp(ZOOM_MIN, ZOOM_MAX) * 100.).round() / 100.;
+    // Whole percents divided as f64: an f32's 1.1 widened is 1.100000023841858
+    // in the file and on the Settings page.
+    let zoom = f64::from((zoom.clamp(ZOOM_MIN, ZOOM_MAX) * 100.).round()) / 100.;
     {
         let app = cx.global_mut::<AppSettings>();
         app.overrides.zoom = None;

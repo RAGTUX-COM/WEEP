@@ -11,7 +11,8 @@
 //! on a double click (fourteenth pass).
 
 use crate::actions::{
-    GotoEverything, GotoTool, OpenSettings, RunAndDebug, ShowMainMenu, ToggleNotifications,
+    CaptionClose, GotoEverything, GotoTool, OpenSettings, RunAndDebug, ShowMainMenu,
+    ToggleNotifications,
 };
 use crate::assets::icon;
 use crate::skin::{self, Skin};
@@ -30,7 +31,7 @@ use gpui::{
 /// bell and settings (`f-startpage.png`); WEEP's would do nothing without a
 /// workspace, so it leaves them out.
 pub fn render_bare(
-    caption: bool,
+    caption: Caption,
     traffic_lights: bool,
     maximized: bool,
     theme: &Theme,
@@ -39,7 +40,7 @@ pub fn render_bare(
     let theme = theme.clone();
     let m = *m;
     skin::with_window(move |window, cx| {
-        let empty = traffic_lights.then(|| empty_part(window, cx));
+        let empty = (traffic_lights || caption == Caption::Linux).then(|| empty_part(window, cx));
         let tui = Skin::current(cx) == Skin::Tui;
         let height = if tui {
             tui_height(window, cx)
@@ -59,45 +60,45 @@ pub fn render_bare(
             } else {
                 m.toolbar_pad_x
             }))
-            .when(caption, |d| d.window_control_area(WindowControlArea::Drag))
+            .when(caption == Caption::Windows, |d| {
+                d.window_control_area(WindowControlArea::Drag)
+            })
             .children(empty)
-            .when(!cfg!(target_os = "macos") && !tui, |d| d.child(logo(&m)))
+            .when(!cfg!(target_os = "macos") && !tui, |d| {
+                d.child(logo(&m, window, cx))
+            })
             .child(div().flex_1())
-            .when(caption, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .flex_shrink_0()
-                        .children([
-                            caption_button(
-                                "caption-minimize",
-                                "weep/caption-minimize",
-                                WindowControlArea::Min,
-                                &theme,
-                                &m,
-                            ),
-                            caption_button(
-                                "caption-maximize",
-                                if maximized {
-                                    "weep/caption-restore"
-                                } else {
-                                    "weep/caption-maximize"
-                                },
-                                WindowControlArea::Max,
-                                &theme,
-                                &m,
-                            ),
-                            caption_button(
-                                "caption-close",
-                                "weep/caption-close",
-                                WindowControlArea::Close,
-                                &theme,
-                                &m,
-                            ),
-                        ]),
-                )
+            .when(caption.shown(), |d| {
+                d.child(caption_group(caption, &m).children([
+                    caption_button(
+                        "caption-minimize",
+                        "weep/caption-minimize",
+                        WindowControlArea::Min,
+                        caption,
+                        &theme,
+                        &m,
+                    ),
+                    caption_button(
+                        "caption-maximize",
+                        if maximized {
+                            "weep/caption-restore"
+                        } else {
+                            "weep/caption-maximize"
+                        },
+                        WindowControlArea::Max,
+                        caption,
+                        &theme,
+                        &m,
+                    ),
+                    caption_button(
+                        "caption-close",
+                        "weep/caption-close",
+                        WindowControlArea::Close,
+                        caption,
+                        &theme,
+                        &m,
+                    ),
+                ]))
             })
             .into_any_element()
     })
@@ -128,9 +129,17 @@ pub fn icon_button(
 
 /// The logo at the bar's left end: Noto's face as Noto draws it, in its own
 /// colours, at the toolbar icons' 16 px and on their centre line
-/// (`LOGO_SIZE`). gpui's `svg` is a one-colour mask, so the logo goes
-/// through `img`, which renders the file in colour at twice its 16 px.
-fn logo(m: &Metrics) -> Div {
+/// (`LOGO_SIZE`). gpui's `svg` is a one-colour mask, so the logo is an image:
+/// drawn from the file at the very device pixels it shows on
+/// ([`logo_image`]), since `img` on the path renders the file at twice its
+/// 16 px whatever the zoom and the display's scale, and stretched past that
+/// the face was fuzzy.
+fn logo(m: &Metrics, window: &Window, cx: &mut App) -> Div {
+    let pixels = logo_pixels(m.logo_size, window.scale_factor());
+    let image = match logo_image(pixels, cx) {
+        Some(image) => gpui::img(image),
+        None => gpui::img(LOGO_PATH),
+    };
     div()
         .size(px(m.toolbar_button))
         .flex_shrink_0()
@@ -138,11 +147,44 @@ fn logo(m: &Metrics) -> Div {
         .items_center()
         .justify_center()
         .pr(px(m.logo_inset_right))
-        .child(
-            gpui::img("icons/noto/logo-toolbar.svg")
-                .size(px(m.logo_size))
-                .flex_shrink_0(),
-        )
+        .child(image.size(px(m.logo_size)).flex_shrink_0())
+}
+
+const LOGO_PATH: &str = "icons/noto/logo-toolbar.svg";
+
+/// The logo drawn at each size asked for so far, by its side in device pixels.
+#[derive(Default)]
+struct LogoImages(std::collections::HashMap<u32, std::sync::Arc<gpui::RenderImage>>);
+
+impl gpui::Global for LogoImages {}
+
+/// The side of the logo's bitmap in device pixels: its size (the zoom in it)
+/// times the display's scale.
+fn logo_pixels(size: f32, scale: f32) -> u32 {
+    (size * scale).round().max(1.) as u32
+}
+
+/// What gpui's renderer is asked to scale the file by for a bitmap `pixels`
+/// wide: it draws at twice the factor over the file's own width and cuts the
+/// product down to a whole number, hence the quarter pixel over.
+fn logo_factor(pixels: u32) -> f32 {
+    (pixels as f32 + 0.25) / (crate::theme::metrics::LOGO_SIZE * gpui::SMOOTH_SVG_SCALE_FACTOR)
+}
+
+/// The logo as a bitmap `pixels` wide, drawn once a size.
+fn logo_image(pixels: u32, cx: &mut App) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if let Some(image) = cx.try_global::<LogoImages>().and_then(|l| l.0.get(&pixels)) {
+        return Some(image.clone());
+    }
+    let bytes = cx.asset_source().load(LOGO_PATH).ok()??;
+    let image = cx
+        .svg_renderer()
+        .render_single_frame(&bytes, logo_factor(pixels))
+        .ok()?;
+    cx.default_global::<LogoImages>()
+        .0
+        .insert(pixels, image.clone());
+    Some(image)
 }
 
 pub fn separator(theme: &Theme, m: &Metrics) -> Div {
@@ -166,7 +208,7 @@ pub struct ToolbarState {
     pub bottom_open: bool,
     pub right_open: bool,
     /// Draw the caption buttons and make the bar the window's drag area.
-    pub caption: bool,
+    pub caption: Caption,
     /// macOS: leave room for the traffic lights (drawn by the system) and
     /// drag the window from the bar. False in full screen, where the system
     /// hides the lights.
@@ -259,10 +301,41 @@ fn caption_button(
     id: &'static str,
     icon_path: &str,
     area: WindowControlArea,
+    caption: Caption,
     theme: &Theme,
     m: &Metrics,
 ) -> Stateful<Div> {
     let close = matches!(area, WindowControlArea::Close);
+    if caption == Caption::Linux {
+        // Fleet's form on Linux: a round button filled grey, the glyph
+        // white (`docs/fleet-probe.md`, "The Linux caption"). The greys and
+        // the glyph's size are estimates.
+        let fill = theme.icon_primary.opacity(0.3);
+        let hover = if close {
+            caption_close_hover()
+        } else {
+            theme.icon_primary.opacity(0.45)
+        };
+        return div()
+            .id(id)
+            .size(px(crate::theme::metrics::LINUX_CAPTION_BUTTON * m.zoom))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(fill)
+            // Above the bar's empty part, so a press is the button's.
+            .occlude()
+            .hover(|s| s.bg(hover))
+            .active(|s| s.bg(hover.opacity(0.8)))
+            .on_click(move |_, window, cx| caption_clicked(area, window, cx))
+            .child(icon(
+                icon_path,
+                crate::theme::metrics::LINUX_CAPTION_GLYPH * m.zoom,
+                gpui::white(),
+            ));
+    }
     let hover_bg = if close {
         caption_close_hover()
     } else {
@@ -290,6 +363,95 @@ fn caption_button(
             icon(icon_path, m.caption_glyph, theme.icon_primary)
                 .group_hover(id, move |s| s.text_color(hover_fg)),
         )
+}
+
+/// Which caption the bar draws: the buttons at its right end and what makes
+/// it the window's drag area.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Caption {
+    /// The system decorates the window (or, on macOS, draws its lights).
+    None,
+    /// Windows: the buttons and the drag area are `WindowControlArea`s the
+    /// system hit-tests.
+    Windows,
+    /// Linux with client-side decorations: Fleet's three round buttons,
+    /// clicked like any button; the bar's empty part moves the window.
+    Linux,
+}
+
+impl Caption {
+    /// The caption this window's bar draws now. On Linux only once the
+    /// compositor has agreed to client-side decorations.
+    pub fn of(window: &Window) -> Self {
+        if cfg!(windows) {
+            Caption::Windows
+        } else if crate::window_frame::client_decorated(window) {
+            Caption::Linux
+        } else {
+            Caption::None
+        }
+    }
+
+    /// The caption a window about to open is expected to get, for its least
+    /// width: on X11 the answer comes only with the window, so none.
+    fn at_open(cx: &App) -> Self {
+        if cfg!(windows) {
+            Caption::Windows
+        } else if cfg!(target_os = "linux") && cx.compositor_name() == "Wayland" {
+            Caption::Linux
+        } else {
+            Caption::None
+        }
+    }
+
+    pub fn shown(self) -> bool {
+        self != Caption::None
+    }
+}
+
+/// A click on one of Linux's caption buttons. The close goes the way of the
+/// system's close button: the window's root answers `CaptionClose`.
+fn caption_clicked(area: WindowControlArea, window: &mut Window, cx: &mut App) {
+    match area {
+        WindowControlArea::Min => window.minimize_window(),
+        WindowControlArea::Max => window.zoom_window(),
+        WindowControlArea::Close => window.dispatch_action(Box::new(CaptionClose), cx),
+        _ => {}
+    }
+}
+
+/// The box the three caption buttons sit in, at the bar's right end.
+fn caption_group(caption: Caption, m: &Metrics) -> Div {
+    let group = div().flex().items_center().h_full().gap_0().flex_shrink_0();
+    if caption == Caption::Linux {
+        group
+            .gap(px(crate::theme::metrics::LINUX_CAPTION_GAP * m.zoom))
+            .pr(px(crate::theme::metrics::LINUX_CAPTION_END * m.zoom))
+    } else {
+        group
+    }
+}
+
+/// What lies between the right group's last button and the caption buttons
+/// besides the bar's two gaps.
+fn caption_lead(caption: Caption, m: &Metrics) -> f32 {
+    if caption == Caption::Linux {
+        crate::theme::metrics::LINUX_CAPTION_LEAD * m.zoom - 2. * m.toolbar_gap
+    } else {
+        m.toolbar_pad_x
+    }
+}
+
+/// The caption buttons' width with what follows them to the window's edge.
+fn caption_width(caption: Caption, m: &Metrics) -> f32 {
+    use crate::theme::metrics::{LINUX_CAPTION_BUTTON, LINUX_CAPTION_END, LINUX_CAPTION_GAP};
+    match caption {
+        Caption::None => 0.,
+        Caption::Windows => 3. * m.caption_button_width,
+        Caption::Linux => {
+            (3. * LINUX_CAPTION_BUTTON + 2. * LINUX_CAPTION_GAP + LINUX_CAPTION_END) * m.zoom
+        }
+    }
 }
 
 /// How far the pointer travels with the button down before the window moves
@@ -406,6 +568,10 @@ fn empty_part(window: &mut Window, cx: &mut App) -> AnyElement {
                         press.update(cx, |press, _| {
                             press.pressed_empty(e.button, e.position, e.click_count)
                         });
+                        // Linux: the compositor's menu for the window.
+                        if cfg!(target_os = "linux") && e.button == MouseButton::Right {
+                            window.show_window_menu(e.position);
+                        }
                     }
                 }
             });
@@ -431,7 +597,11 @@ fn empty_part(window: &mut Window, cx: &mut App) -> AnyElement {
                 if press.update(cx, |press, _| {
                     press.released(e.button, e.position, on_empty)
                 }) {
-                    window.titlebar_double_click();
+                    if cfg!(target_os = "macos") {
+                        window.titlebar_double_click();
+                    } else {
+                        window.zoom_window();
+                    }
                 }
             });
         },
@@ -456,7 +626,8 @@ pub fn render(
     let theme = theme.clone();
     let m = *m;
     skin::with_window(move |window, cx| {
-        let empty = state.traffic_lights.then(|| empty_part(window, cx));
+        let empty = (state.traffic_lights || state.caption == Caption::Linux)
+            .then(|| empty_part(window, cx));
         if Skin::current(cx) == Skin::Tui {
             let cell = skin::Cell::current(cx);
             render_tui(
@@ -465,7 +636,7 @@ pub fn render(
             .into_any_element()
         } else {
             render_fleet(
-                state, &theme, &m, window, empty, on_toggle, on_branch, on_smart,
+                state, &theme, &m, window, cx, empty, on_toggle, on_branch, on_smart,
             )
             .into_any_element()
         }
@@ -648,7 +819,11 @@ fn squeeze(
 /// the bar's gap and the right group whole, at the zoom and on the platform
 /// a window opens with (gpui sets a window's least size only then), and
 /// never under Fleet's 352 (`metrics::WINDOW_MIN_WIDTH`).
-pub fn least_window_width(m: &Metrics) -> f32 {
+pub fn least_window_width(m: &Metrics, cx: &App) -> f32 {
+    least_width(m, Caption::at_open(cx))
+}
+
+fn least_width(m: &Metrics, caption: Caption) -> f32 {
     let mac = cfg!(target_os = "macos");
     let start = if mac {
         crate::theme::metrics::TRAFFIC_LIGHTS_WIDTH
@@ -658,7 +833,7 @@ pub fn least_window_width(m: &Metrics) -> f32 {
     // The logo, the main menu (not on macOS) and the three panel toggles.
     let kept = if mac { 3. } else { 5. };
     let left = start + kept * m.toolbar_button + (kept - 1.) * m.toolbar_gap;
-    let toolbar = left + m.toolbar_gap + right_group_width(m, cfg!(windows));
+    let toolbar = left + m.toolbar_gap + right_group_width(m, caption);
     toolbar.max(crate::theme::metrics::WINDOW_MIN_WIDTH).ceil()
 }
 
@@ -666,10 +841,10 @@ pub fn least_window_width(m: &Metrics) -> f32 {
 /// Mode, Run & Debug, Search, the bell and Settings with the bar's gap
 /// between each two, then the bar's right pad, or on Windows a gap, the
 /// pad's spacer, a gap and the three caption buttons.
-fn right_group_width(m: &Metrics, caption: bool) -> f32 {
+fn right_group_width(m: &Metrics, caption: Caption) -> f32 {
     let buttons = 5. * m.toolbar_button + 4. * m.toolbar_gap;
-    let end = if caption {
-        2. * m.toolbar_gap + m.toolbar_pad_x + 3. * m.caption_button_width
+    let end = if caption.shown() {
+        2. * m.toolbar_gap + caption_lead(caption, m) + caption_width(caption, m)
     } else {
         m.toolbar_pad_x
     };
@@ -814,6 +989,7 @@ fn render_fleet(
     theme: &Theme,
     m: &Metrics,
     window: &Window,
+    cx: &mut App,
     empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
@@ -859,7 +1035,7 @@ fn render_fleet(
     let separator_w = 1. + 2. * m.toolbar_separator_margin;
     let mut left: Vec<(LeftItem, AnyElement)> = Vec::new();
     if !mac {
-        left.push((LeftItem::Button, logo(m).into_any_element()));
+        left.push((LeftItem::Button, logo(m, window, cx).into_any_element()));
         left.push((
             LeftItem::Button,
             icon_button("menu", "weep/menu", theme, m)
@@ -1032,9 +1208,9 @@ fn render_fleet(
         } else {
             m.toolbar_pad_x
         }))
-        .when(!state.caption, |d| d.pr(px(m.toolbar_pad_x)))
+        .when(!state.caption.shown(), |d| d.pr(px(m.toolbar_pad_x)))
         .gap(px(m.toolbar_gap))
-        .when(state.caption, |d| {
+        .when(state.caption == Caption::Windows, |d| {
             d.window_control_area(WindowControlArea::Drag)
         })
         .children(empty)
@@ -1161,42 +1337,38 @@ fn render_fleet(
                 .tooltip(Tooltip::text("Settings"))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
         )
-        .when(state.caption, |d| {
-            d.child(div().w(px(m.toolbar_pad_x)).flex_shrink_0()).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .gap_0()
-                    .flex_shrink_0()
-                    .children([
-                        caption_button(
-                            "caption-minimize",
-                            "weep/caption-minimize",
-                            WindowControlArea::Min,
-                            theme,
-                            m,
-                        ),
-                        caption_button(
-                            "caption-maximize",
-                            if state.maximized {
-                                "weep/caption-restore"
-                            } else {
-                                "weep/caption-maximize"
-                            },
-                            WindowControlArea::Max,
-                            theme,
-                            m,
-                        ),
-                        caption_button(
-                            "caption-close",
-                            "weep/caption-close",
-                            WindowControlArea::Close,
-                            theme,
-                            m,
-                        ),
-                    ]),
-            )
+        .when(state.caption.shown(), |d| {
+            d.child(div().w(px(caption_lead(state.caption, m))).flex_shrink_0())
+                .child(caption_group(state.caption, m).children([
+                    caption_button(
+                        "caption-minimize",
+                        "weep/caption-minimize",
+                        WindowControlArea::Min,
+                        state.caption,
+                        theme,
+                        m,
+                    ),
+                    caption_button(
+                        "caption-maximize",
+                        if state.maximized {
+                            "weep/caption-restore"
+                        } else {
+                            "weep/caption-maximize"
+                        },
+                        WindowControlArea::Max,
+                        state.caption,
+                        theme,
+                        m,
+                    ),
+                    caption_button(
+                        "caption-close",
+                        "weep/caption-close",
+                        WindowControlArea::Close,
+                        state.caption,
+                        theme,
+                        m,
+                    ),
+                ]))
         })
 }
 
@@ -1416,7 +1588,11 @@ fn render_tui(
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let rows = tui_rows(cell, state.traffic_lights, state.caption);
+    let rows = tui_rows(
+        cell,
+        state.traffic_lights,
+        state.caption == Caption::Windows,
+    );
     let height = cell.rows(rows);
     let row_top = px(((rows - 1) as f32 * cell.h / 2.).floor());
     let window_cols = skin::Cell::fit(window.viewport_size().width, cell.w);
@@ -1483,7 +1659,7 @@ fn render_tui(
 
     // Right: smart mode, run, search, notifications, settings; then the
     // caption buttons on Windows.
-    let caption_cols = if state.caption { 3 * 3 } else { 0 };
+    let caption_cols = if state.caption.shown() { 3 * 3 } else { 0 };
     let unread = state.unread_notifications;
     let bell = if unread > 0 {
         format!("●{unread}")
@@ -1642,8 +1818,9 @@ fn render_tui(
             )
         }));
 
-    let captions = state.caption.then(|| {
+    let captions = state.caption.shown().then(|| {
         let maximized = state.maximized;
+        let linux = state.caption == Caption::Linux;
         let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
             let close = matches!(area, WindowControlArea::Close);
             div()
@@ -1663,6 +1840,9 @@ fn render_tui(
                     }
                 })
                 .window_control_area(area)
+                .when(linux, |d| {
+                    d.on_click(move |_, window, cx| caption_clicked(area, window, cx))
+                })
                 .child(glyph)
         };
         div()
@@ -1689,7 +1869,7 @@ fn render_tui(
         .font_family(theme.mono_font.clone())
         .text_size(px(cell.font_size))
         .line_height(px(cell.h))
-        .when(state.caption, |d| {
+        .when(state.caption == Caption::Windows, |d| {
             d.window_control_area(WindowControlArea::Drag)
         })
         .children(empty)
@@ -1712,6 +1892,19 @@ mod tests {
     use super::*;
     use gpui::point;
     use MouseButton::{Left, Middle, Right};
+
+    /// The logo's bitmap is as wide as the device pixels it shows on: gpui
+    /// draws at twice the factor over the file's 16 and cuts down.
+    #[test]
+    fn the_logo_is_drawn_at_its_device_pixels() {
+        assert_eq!(logo_pixels(16., 1.), 16);
+        assert_eq!(logo_pixels(48., 2.), 96);
+        assert_eq!(logo_pixels(16. * 1.1, 1.25), 22);
+        for pixels in 1..400 {
+            let drawn = 16. * (logo_factor(pixels) * gpui::SMOOTH_SVG_SCALE_FACTOR);
+            assert_eq!(drawn as u32, pixels);
+        }
+    }
 
     /// A second click on a button closes its popup (the press does) and
     /// opens nothing; a click on another button opens that one's, and a
@@ -1736,8 +1929,12 @@ mod tests {
         assert_eq!(left_group_end(&m, false, false), 4. + 196. + 9. + 28.);
         assert_eq!(left_group_end(&m, true, true), 78. + 140. + 9. + 20.);
         assert_eq!(left_group_end(&m, true, false), 4. + 140. + 9. + 20.);
-        assert_eq!(right_group_width(&m, false), 140. + 16. + 4.);
-        let caption = right_group_width(&m, true);
+        assert_eq!(right_group_width(&m, Caption::None), 140. + 16. + 4.);
+        // Linux's round buttons: 10 from Settings, three of 20 with 8
+        // between, 13 to the window's edge.
+        let linux = right_group_width(&m, Caption::Linux);
+        assert!((linux - (156. + 10. + 76. + 13.)).abs() < 1e-3);
+        let caption = right_group_width(&m, Caption::Windows);
         assert!((caption - (156. + 8. + 4. + 3. * 46.67)).abs() < 1e-3);
         // Zoomed, everything but the traffic lights and the separator's
         // 1 px line scales.
@@ -1812,8 +2009,8 @@ mod tests {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     #[test]
     fn the_least_window_keeps_the_toggles_and_the_right_group() {
-        assert_eq!(least_window_width(&Metrics::at(1.)), 352.);
-        assert_eq!(least_window_width(&Metrics::at(2.)), 648.);
+        assert_eq!(least_width(&Metrics::at(1.), Caption::None), 352.);
+        assert_eq!(least_width(&Metrics::at(2.), Caption::None), 648.);
     }
 
     #[test]

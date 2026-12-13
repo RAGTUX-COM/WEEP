@@ -100,6 +100,7 @@ mod tooltip;
 mod usages;
 mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
+mod window_frame; // Linux: the border and resize bands of a window WEEP decorates itself
 mod workspace;
 mod zoom; // Ctrl+wheel: a split's or a terminal's text, with Alt the window; the indicator
 
@@ -168,13 +169,25 @@ pub fn open_workspace_window(
 ) {
     let (width, height) = window_size;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    open_workspace_window_at(root, open, scratch, bounds, None, |_, _, _| {}, cx);
+    open_workspace_window_at(
+        root,
+        open,
+        scratch,
+        bounds,
+        None,
+        |_, _, _| {},
+        |_, _| {},
+        cx,
+    );
 }
 
 /// The same at `bounds` on the screen (`display`: the display they are
 /// on, where the platform counts from it), `then` run on the new workspace
 /// before its first frame: a tab dragged out of a window
-/// (`workspace/drag.rs`). Says whether the window opened.
+/// (`workspace/drag.rs`). gpui opens a window on the executor's next turn,
+/// not inside this call: `after` runs once it has, told whether the window
+/// opened, and is where whatever counts on the new window belongs.
+#[allow(clippy::too_many_arguments)]
 pub fn open_workspace_window_at(
     root: PathBuf,
     open: Vec<PathBuf>,
@@ -182,9 +195,10 @@ pub fn open_workspace_window_at(
     bounds: Bounds<gpui::Pixels>,
     display: Option<gpui::DisplayId>,
     then: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>) + 'static,
+    after: impl FnOnce(bool, &mut App) + 'static,
     cx: &mut App,
-) -> bool {
-    let result = cx.open_window(
+) {
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: display,
@@ -203,15 +217,18 @@ pub fn open_workspace_window_at(
             }),
             // KWin ties an activation token to an application through this id.
             app_id: Some("weep".into()),
+            window_decorations: window_frame::request(cx),
+            window_background: window_frame::background(cx),
             window_min_size: Some(size(
                 px(crate::toolbar::least_window_width(
                     cx.global::<crate::theme::Metrics>(),
+                    cx,
                 )),
                 px(theme::metrics::WINDOW_MIN_HEIGHT),
             )),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             probe_keys(window, cx);
             cx.new(|cx| {
                 let mut workspace = Workspace::new(root, open, scratch, window, cx);
@@ -220,19 +237,24 @@ pub fn open_workspace_window_at(
             })
         },
     );
-    if let Err(e) = &result {
-        #[cfg(all(windows, not(debug_assertions)))]
-        let _console = ParentConsole::attach();
-        eprintln!("weep: cannot open a window: {e:#}");
-    }
-    result.is_ok()
+    // Dropping the task would cancel the window.
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+        let result = opening.await;
+        if let Err(e) = &result {
+            #[cfg(all(windows, not(debug_assertions)))]
+            let _console = ParentConsole::attach();
+            eprintln!("weep: cannot open a window: {e:#}");
+        }
+        cx.update(|cx| after(result.is_ok(), cx));
+    })
+    .detach();
 }
 
 /// A mouse step of `WEEP_KEYS` as the events a real pointer would send.
 fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
     use gpui::{
         point, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-        ScrollDelta, ScrollWheelEvent,
+        ScrollDelta, ScrollEvent,
     };
     let (kind, args) = step.split_once(':')?;
     // `shift-click:` and `alt-click:` hold the modifier through the click.
@@ -293,11 +315,12 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
         ],
         ("scroll", 3) => vec![
             hover(at(0), None),
-            PlatformInput::ScrollWheel(ScrollWheelEvent {
+            PlatformInput::Scroll(ScrollEvent {
                 position: at(0),
                 delta: ScrollDelta::Pixels(point(px(0.), px(n[2]))),
                 modifiers: Modifiers::default(),
                 touch_phase: Default::default(),
+                source: Default::default(),
             }),
         ],
         ("drag", 4) | ("hold", 4) => {
@@ -361,11 +384,17 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
                     None => vec![step.to_string()],
                 };
                 for stroke in strokes {
-                    match gpui::Keystroke::parse(&stroke) {
-                        Ok(k) => {
-                            let _ = cx.update(|window, cx| window.dispatch_keystroke(k, cx));
-                        }
-                        Err(e) => {
+                    // Parsed with the host the app runs on (`secondary-`).
+                    let parsed = cx.update(|window, cx| {
+                        let os = cx.platform_info().os;
+                        gpui::Keystroke::parse_with_os(&stroke, os).map(|k| {
+                            window.dispatch_keystroke(k, cx);
+                        })
+                    });
+                    match parsed {
+                        // The window is gone.
+                        Err(_) | Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
                             #[cfg(all(windows, not(debug_assertions)))]
                             let _console = ParentConsole::attach();
                             eprintln!("weep: WEEP_KEYS: {stroke}: {e}");

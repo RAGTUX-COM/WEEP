@@ -4507,8 +4507,8 @@ impl Workspace {
                             .pr(px(m.panel_tab_plus_gap))
                             .overflow_hidden()
                             .track_scroll(&panel.tab_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                            .on_scroll(cx.listener(
+                                move |this, event: &gpui::ScrollEvent, _, cx| {
                                     let line = crate::theme::metrics::PANEL_TAB_WHEEL_LINE;
                                     let line = line * cx.global::<Metrics>().zoom;
                                     this.tab_row_wheel(side, h, event, line, cx);
@@ -4930,7 +4930,7 @@ impl Workspace {
         }
         .min(extent);
         let mut column = div()
-            .flex_shrink()
+            .flex_shrink(1.)
             .flex_basis(px(extent))
             .relative()
             .flex()
@@ -5199,11 +5199,9 @@ impl Workspace {
                     .overflow_hidden()
                     .track_scroll(&panel.tab_scroll)
                     // A line of the wheel is a cell.
-                    .on_scroll_wheel(cx.listener(
-                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                            this.tab_row_wheel(side, h, event, cell.w, cx);
-                        },
-                    ))
+                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                        this.tab_row_wheel(side, h, event, cell.w, cx);
+                    }))
                     .children(tabs),
             )
             .when(cut_left, |d| d.child(mark("‹", true)))
@@ -5484,6 +5482,7 @@ impl Workspace {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .child(
                     div()
@@ -6158,18 +6157,16 @@ impl Workspace {
                     .on_mouse_down_out(move |_, window, cx| {
                         close.update(cx, |this, cx| this.close_chooser(window, cx));
                     })
-                    .on_scroll_wheel(cx.listener(
-                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                            let Some(c) = &this.chooser else { return };
-                            let mut scroll = c.tui_scroll.get();
-                            let total = c.matches().len();
-                            if scroll.wheel(event, cell, total, c.tui_visible.get()) {
-                                c.tui_scroll.set(scroll);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        },
-                    ))
+                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                        let Some(c) = &this.chooser else { return };
+                        let mut scroll = c.tui_scroll.get();
+                        let total = c.matches().len();
+                        if scroll.wheel(event, cell, total, c.tui_visible.get()) {
+                            c.tui_scroll.set(scroll);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
                     .occlude()
                     .absolute()
                     .left(o.x + cell.cols(col))
@@ -6831,7 +6828,7 @@ impl Render for Workspace {
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
                 right_open: self.panels[2].open,
-                caption: cfg!(windows),
+                caption: toolbar::Caption::of(window),
                 traffic_lights: cfg!(target_os = "macos") && !window.is_fullscreen(),
                 maximized: window.is_maximized(),
                 toggle_hints: workbench::toggle_hints(cx),
@@ -7029,6 +7026,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowWorkspaceMenu, window, cx| {
                 this.show_workspace_menu(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &CaptionClose, _, cx| this.request_close(cx)))
             .when(cfg!(target_os = "linux"), |d| {
                 d.on_action(cx.listener(Self::install_desktop_entry))
                     .on_action(cx.listener(Self::uninstall_desktop_entry))
@@ -7116,6 +7114,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(theme.background_primary)
+            .map(|d| crate::window_frame::rounded(d, window, cx))
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
@@ -7168,6 +7167,8 @@ impl Render for Workspace {
             )
             .children(crate::zoom::render(window, cx))
             .children(frame_meter)
+            // Linux, client-side decorations: the border and the resize bands.
+            .children(crate::window_frame::render(&theme, window, cx))
     }
 }
 
