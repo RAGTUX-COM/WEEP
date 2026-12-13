@@ -18,7 +18,10 @@
 #
 # Linux is built on Ubuntu 22.04 deliberately: the tarball needs that glibc or newer.
 # macOS is built on the arm64 runner and joined with lipo, so one zip serves both
-# Apple architectures. Nothing is signed or notarized.
+# Apple architectures. Nothing is code-signed or notarized, but every archive gets a build
+# provenance attestation, signed through GitHub's Sigstore instance and tied to this workflow
+# run and commit. Anyone can check a download came from here with
+#   gh attestation verify weep-linux-x64.tar.gz --repo RAGTUX-COM/WEEP
 name: Release
 
 on:
@@ -95,11 +98,27 @@ jobs:
     name: Attach to the release
     needs: build
     runs-on: ubuntu-latest
+    # Only this job signs: id-token mints the OIDC token Sigstore certifies, and attestations
+    # stores the result on the repository.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      # The versioned archives, before the step below copies them to version-less names. The
+      # copies are byte-identical, and an attestation is looked up by digest, so
+      # `gh attestation verify` accepts either name.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/weep-*.tar.gz
+            dist/weep-*.zip
 
       - name: Upload the archives
         env:
