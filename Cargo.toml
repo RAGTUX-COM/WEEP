@@ -98,7 +98,7 @@ globset = "0.4"
 # Fleet's Delete sends a file to the system trash without a dialog (ninth pass).
 trash = "5"
 # The terminal's PTY, parser and grid (Apache-2.0; what Zed uses too). WEEP paints the grid itself.
-alacritty_terminal = "0.25"
+alacritty_terminal = "0.26"
 # The channel that wakes a terminal view from Alacritty's thread (gpui depends on it already).
 futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7); 0.95 keeps `url::Url`

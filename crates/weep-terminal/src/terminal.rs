@@ -410,8 +410,12 @@ impl Terminal {
                     self.exited.get_or_insert(0);
                     changed = true;
                 }
-                Event::ChildExit(code) => {
-                    self.exited = Some(code);
+                Event::ChildExit(status) => {
+                    // A child ended by a signal has no code; the `Exit` that
+                    // follows records 0 for it.
+                    if let Some(code) = status.code() {
+                        self.exited = Some(code);
+                    }
                     changed = true;
                 }
                 Event::PtyWrite(text) => self.notifier.notify(text.into_bytes()),
