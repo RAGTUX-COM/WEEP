@@ -66,7 +66,7 @@ tools/icons          make_icons.py (weep.ico, weep.icns and weep.png from the lo
 tools/linux          package.sh (release build, checks, dist/ tar.gz with the .desktop entry, its icons and install-desktop.sh), install-desktop.sh (the entry and hicolor icons into $XDG_DATA_HOME for the current user, `--uninstall`; the same files as `weep/install-desktop-entry`, `crates/weep/src/desktop_entry.rs`, whose test holds the two entries alike)
 tools/macos          package.sh (release build of both arches, WEEP.app, dist/ zip)
 tools/windows        package.ps1 (release build, checks, dist/ zip)
-.github/workflows    release.yml (a v* tag builds all three and attaches them to the release, each also under a name without the version, `weep-linux-x64.tar.gz`, `weep-macos-universal.zip`, `weep-windows-x64.zip`: weep.cc's download links, GitHub's `releases/latest/download/<name>`, are to those; the site is its own repository, `weep-site`, beside this checkout), ci.yml (every push to a branch and every pull request: rustfmt, then `cargo test --workspace` on all three)
+.github/workflows    release.yml (a v* tag builds all three and attaches them to the release, each also under a name without the version, `weep-linux-x64.tar.gz`, `weep-macos-universal.zip`, `weep-windows-x64.zip`: weep.cc's download links, GitHub's `releases/latest/download/<name>`, are to those; the site is its own repository, `weep-site`, beside this checkout), ci.yml (every push to a branch and every pull request: rustfmt, then `cargo test --workspace` on all three, and on Linux weep-db's tests with `duckdb` and weep-syntax's with `sql`)
 .forgejo/workflows   ci.yml (the same on Forgejo's own runners, a Debian container, a Windows machine and a Mac; with this folder there Forgejo leaves .github/workflows alone, so a tag builds no release on it)
 ```
 
@@ -113,7 +113,7 @@ cargo test --workspace --exclude weep      # library tests (fast)
 #     'target/debug/deps/postgres-<hash>'
 # DuckDB and SQL's grammar are off for now, for the binary's size (some 49 MB and 13 MB of it):
 # the features `duckdb` (weep-db, weep) and `sql` (weep-syntax, weep) compile them in, and their
-# tests run only with them. Without them a DuckDB connection says this build has none
+# tests run only with them (CI runs those on Linux). Without them a DuckDB connection says this build has none
 # (`weep-db/src/duck_absent.rs`) and a `.sql` file is plain text (`Language::bundled`):
 #   cargo test -p weep-db --features duckdb && cargo test -p weep-syntax --features sql
 #   cargo build --release -p weep --features duckdb,sql
