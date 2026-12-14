@@ -286,6 +286,8 @@ pub static LANGUAGES: &[Language] = &[
         line_comment: Some("# "),
         servers: &["pyright", "ruff"],
         toolchain: Some("python"),
+        test_runners: &[("python-tests", "python-tests")],
+        run_types: &["python", "python-tests"],
         ..TEXT
     },
 ];

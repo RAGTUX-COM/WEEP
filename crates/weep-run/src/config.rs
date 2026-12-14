@@ -330,6 +330,12 @@ impl RunConfig {
                 default_cwd = line.dir;
                 (line.program, line.args)
             }
+            // The Python pack: Fleet's `python` and `python-tests` rows
+            // (`python.rs`), in their `workingDir` or the root.
+            "python" | "python-tests" => {
+                let line = crate::python::row_line(self, root, &x)?;
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program

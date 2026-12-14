@@ -67,6 +67,7 @@
 pub mod command;
 pub mod event;
 pub mod failure;
+pub mod python;
 pub mod runner;
 pub mod tree;
 pub mod web;

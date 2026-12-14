@@ -16,7 +16,8 @@
 //! libtest's ([`super::command`], [`super::event`]) was the first; the
 //! tests' line protocol (`lines.rs`) keeps the seam honest; the web
 //! pack's four ([`super::web`]: Vitest, Jest, Mocha and Node's own) hang
-//! on the `vitest`, `jest`, `mocha` and `node` rows.
+//! on the `vitest`, `jest`, `mocha` and `node` rows; the Python pack's
+//! ([`super::python`]: pytest and unittest) on `python-tests` rows.
 
 use super::event::{Stream, Suite, TestEvent};
 use super::failure::{Comparison, Failure, Location};
@@ -252,17 +253,26 @@ pub struct Runner {
 
 /// Every test runner WEEP knows.
 pub fn runners() -> &'static [Runner] {
+    use super::python::PYTHON_TESTS;
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     #[cfg(not(test))]
-    static RUNNERS: [Runner; 5] = [super::command::LIBTEST, VITEST, JEST, MOCHA, NODE_TEST];
-    #[cfg(test)]
     static RUNNERS: [Runner; 6] = [
+        super::command::LIBTEST,
+        VITEST,
+        JEST,
+        MOCHA,
+        NODE_TEST,
+        PYTHON_TESTS,
+    ];
+    #[cfg(test)]
+    static RUNNERS: [Runner; 7] = [
         super::command::LIBTEST,
         super::lines::LINES,
         VITEST,
         JEST,
         MOCHA,
         NODE_TEST,
+        PYTHON_TESTS,
     ];
     &RUNNERS
 }

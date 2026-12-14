@@ -208,11 +208,18 @@ const REPORTERS_DIR: &str = "test-reporters";
 /// missing) and gives that folder; a file that is already right is left
 /// alone, so another window's run keeps reading it.
 pub fn install_reporters(cache: &Path) -> Result<PathBuf, String> {
+    install_files(cache, &REPORTERS)
+}
+
+/// Writes `files` (name, text) into `cache`'s `test-reporters` folder as
+/// [`install_reporters`] does: every runner's reporters go there (the
+/// Python pack's too, `testing::python`).
+pub fn install_files(cache: &Path, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = cache.join(REPORTERS_DIR);
     let error = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(&dir).map_err(error)?;
-    for (name, text) in REPORTERS {
+    for &(name, text) in files {
         let path = dir.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|have| have == text) {
             continue;
