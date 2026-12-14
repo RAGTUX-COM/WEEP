@@ -5,22 +5,29 @@
 //! `dapDebugServer.js` is the first: started with `[port|socket path]
 //! [host]`, it prints `Debug server listening at <address>` on its stdout.
 //!
-//! Where the address is: a Unix socket in a folder of its own that only
-//! the user can enter (so no other user of the machine can drive the
-//! debugger), where the platform has them (under `/tmp` when the usual
-//! folders' paths are too long for a socket's name); else, on Windows or
-//! with `WEEP_DAP_TCP`, a TCP port the system picks on 127.0.0.1, which
-//! any local user could connect to (`docs/web/debug.md`, "Left").
+//! Where the address is ([`Listen`]): a Unix socket in a folder of its own
+//! that only the user can enter (so no other user of the machine can drive
+//! the debugger; under `/tmp` when the usual folders' paths are too long
+//! for a socket's name); on Windows a named pipe with an unguessable name,
+//! which other users can only read, its server checked to be the adapter's
+//! own ([`pipe`]); only with `WEEP_DAP_TCP` (or where no socket's folder
+//! could be made) a TCP port the system picks on 127.0.0.1, which any
+//! local user could connect to.
 //!
 //! The server and everything it starts (the debuggees, their children, a
-//! browser) run in a process group of their own, killed as a whole when
-//! the [`Server`] is dropped. On Unix a watchdog (a `sh` reading a pipe
-//! this process holds) kills the group when WEEP itself is gone, however
-//! it went: the server would otherwise listen on, and a debuggee stopped at
-//! a breakpoint would stay stopped for good.
+//! browser) run in a process group of their own on Unix, in a Job Object
+//! on Windows (`weep_toolchain::job`), killed as a whole when the
+//! [`Server`] is dropped. On Unix a watchdog (a `sh` reading a pipe this
+//! process holds) kills the group when WEEP itself is gone, however it
+//! went: the server would otherwise listen on, and a debuggee stopped at a
+//! breakpoint would stay stopped for good. On Windows the job stands for
+//! it: the kernel closes the job's handle when WEEP ends, which kills it.
+
+pub(crate) mod pipe;
 
 use crate::transport::Wake;
 use crate::AdapterCommand;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -31,9 +38,77 @@ use std::time::{Duration, Instant};
 /// starts js-debug in a fraction of a second; a cold disk takes longer).
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a connection waits for a free instance of a busy named pipe
+/// (estimate: Node keeps a few instances listening and makes the next as
+/// one is taken).
+#[cfg(windows)]
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The longest path a Unix socket's name can have, short of the smallest
 /// platform limit (104 bytes on macOS, 108 on Linux).
+#[cfg_attr(windows, allow(dead_code))]
 const SOCKET_PATH_LIMIT: usize = 100;
+
+/// Where a server is told to listen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Listen {
+    /// A Unix socket, in a folder only the user can enter.
+    Socket(PathBuf),
+    /// A Windows named pipe.
+    Pipe(String),
+    /// A TCP port the system picks on 127.0.0.1.
+    Tcp,
+}
+
+impl Listen {
+    /// Where to listen: TCP when it is asked for (`WEEP_DAP_TCP`); else a
+    /// named pipe on Windows, a socket in a fresh private folder elsewhere,
+    /// and TCP only where no such folder could be made. `folder` makes the
+    /// folder and `pipe` names the pipe, each only when it is the answer.
+    pub fn choose(
+        windows: bool,
+        tcp: bool,
+        folder: impl FnOnce() -> Option<PathBuf>,
+        pipe: impl FnOnce() -> String,
+    ) -> Listen {
+        match (tcp, windows) {
+            (true, _) => Listen::Tcp,
+            (false, true) => Listen::Pipe(pipe()),
+            (false, false) => folder()
+                .map(|f| Listen::Socket(f.join("dap")))
+                .unwrap_or(Listen::Tcp),
+        }
+    }
+
+    /// The arguments that follow the adapter's own: js-debug's
+    /// `[port|socket path] [host]`, where anything not a number is a path
+    /// (a named pipe's name on Windows).
+    pub fn args(&self) -> Vec<OsString> {
+        match self {
+            Listen::Socket(path) => vec![path.into()],
+            Listen::Pipe(name) => vec![name.into()],
+            Listen::Tcp => vec!["0".into(), "127.0.0.1".into()],
+        }
+    }
+
+    /// Where to connect once the server has said where it listens: the
+    /// socket or pipe WEEP chose, never another the server's words name;
+    /// for TCP the port it announced.
+    pub fn reached_at(&self, announced: Address) -> Address {
+        match self {
+            Listen::Socket(path) => Address::Path(path.clone()),
+            Listen::Pipe(name) => Address::Path(PathBuf::from(name)),
+            Listen::Tcp => announced,
+        }
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        match self {
+            Listen::Socket(path) => path.parent().map(PathBuf::from),
+            _ => None,
+        }
+    }
+}
 
 /// Where a server listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +147,8 @@ pub(crate) enum Closer {
     Tcp(std::net::TcpStream),
     #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
+    #[cfg(windows)]
+    Pipe(std::sync::Arc<pipe::Pipe>),
 }
 
 impl Closer {
@@ -84,6 +161,8 @@ impl Closer {
             Closer::Unix(s) => {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             }
+            #[cfg(windows)]
+            Closer::Pipe(p) => p.close(),
         }
     }
 }
@@ -97,6 +176,10 @@ pub(crate) struct Server {
     /// The watchdog and the pipe it reads: closed (by a drop, or by this
     /// process ending) it kills the server's process group.
     watchdog: Option<Child>,
+    /// The job the server and all it starts run in (Windows): killed on
+    /// drop, and by the kernel when WEEP ends.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
 }
 
 impl Server {
@@ -111,12 +194,14 @@ impl Server {
         wake: Wake,
         tcp: bool,
     ) -> Result<Server, String> {
-        let folder = if tcp { None } else { socket_folder() };
-        let mut args: Vec<std::ffi::OsString> = adapter.args.iter().map(|a| a.into()).collect();
-        match &folder {
-            Some(folder) => args.push(folder.join("dap").into()),
-            None => args.extend(["0".into(), "127.0.0.1".into()]),
-        }
+        let listen = Listen::choose(cfg!(windows), tcp, socket_folder, || {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            pipe::name(std::process::id(), n, pipe::secret())
+        });
+        let folder = listen.folder();
+        let mut args: Vec<OsString> = adapter.args.iter().map(|a| a.into()).collect();
+        args.extend(listen.args());
         let cwd = cwd.filter(|c| c.is_dir());
         let mut cmd = match cwd {
             // Under the workspace's toolchain (its `bin` first on `PATH`),
@@ -146,12 +231,12 @@ impl Server {
             // A group of its own: what the server starts is killed with it.
             cmd.process_group(0);
         }
+        // On Windows started inside a job of its own, before it runs.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(crate::client::CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().map_err(|e| {
+        let spawned = weep_toolchain::job::Job::spawn(&mut cmd, crate::client::CREATE_NO_WINDOW);
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        let spawned = spawned.map_err(|e| {
             remove_folder(&folder);
             // estimate: the words. An installed release is found without
             // a node (`adapters.rs`): its absence shows here.
@@ -164,6 +249,10 @@ impl Server {
             };
             format!("cannot start {}: {e}{node}", adapter.program.display())
         })?;
+        #[cfg(windows)]
+        let (mut child, job) = spawned;
+        #[cfg(not(windows))]
+        let mut child = spawned;
         let watchdog = watchdog(child.id());
         let stdout = child.stdout.take();
         let err = child.stderr.take();
@@ -172,6 +261,8 @@ impl Server {
             address: Address::Tcp(String::new(), 0),
             folder,
             watchdog,
+            #[cfg(windows)]
+            job,
         };
         if let Some(err) = err {
             crate::transport::spawn_stderr(Box::new(err), stderr, wake);
@@ -193,7 +284,8 @@ impl Server {
                 }
             }
         });
-        server.address = wait_for(&rx, &mut server.child, &adapter.name)?;
+        let announced = wait_for(&rx, &mut server.child, &adapter.name)?;
+        server.address = listen.reached_at(announced);
         Ok(server)
     }
 
@@ -208,13 +300,15 @@ impl Server {
 
     /// A server that is only `child` (in a process group of its own), for
     /// tests that speak for the adapter themselves.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn stand_in(child: Child) -> Server {
         Server {
             child,
             address: Address::Tcp(String::new(), 0),
             folder: None,
             watchdog: None,
+            #[cfg(windows)]
+            job: None,
         }
     }
 
@@ -244,7 +338,30 @@ impl Server {
                     closer: Closer::Unix(stream),
                 })
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            Address::Path(name) => {
+                let cannot = |e: &dyn std::fmt::Display| {
+                    format!("cannot connect to {}: {e}", name.display())
+                };
+                let deadline = Instant::now() + CONNECT_TIMEOUT;
+                let pipe = pipe::connect(name.as_os_str(), deadline).map_err(|e| cannot(&e))?;
+                // Only to the adapter WEEP started: a pipe of that name
+                // made by anyone else is refused before a word is sent.
+                let peer = pipe.server_pid().map_err(|e| cannot(&e))?;
+                let in_job = self.job.as_ref().map(|job| job.holds(peer));
+                if !pipe::peer_is_ours(peer, self.child.id(), in_job) {
+                    return Err(cannot(&format!(
+                        "the pipe's server (process {peer}) is not the adapter WEEP started"
+                    )));
+                }
+                let (reader, writer) = pipe.halves().map_err(|e| cannot(&e))?;
+                Ok(Stream {
+                    reader: Box::new(reader),
+                    writer: Box::new(writer),
+                    closer: Closer::Pipe(pipe),
+                })
+            }
+            #[cfg(not(any(unix, windows)))]
             Address::Path(path) => Err(format!(
                 "cannot connect to {}: no Unix sockets here",
                 path.display()
@@ -260,6 +377,10 @@ impl Server {
             let _ = watchdog.wait();
         }
         kill_group(self.child.id());
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            job.kill();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         remove_folder(&self.folder.take());
@@ -436,6 +557,67 @@ mod tests {
         assert!(body.contains(r#""command":"initialize""#), "{body}");
         assert!(body.contains(r#""success":true"#), "{body}");
         stream.closer.close();
+    }
+
+    #[test]
+    fn where_a_server_listens() {
+        let folder = || Some(PathBuf::from("/run/user/1000/weep-dap-1-0-0"));
+        let pipe = || pipe::name(1, 0, 0xab);
+        let none = || -> Option<PathBuf> { panic!("no folder is made") };
+        let unnamed = || -> String { panic!("no pipe is named") };
+        // Windows: a named pipe, never TCP unless it is asked for.
+        let on_windows = Listen::choose(true, false, none, pipe);
+        assert_eq!(
+            on_windows,
+            Listen::Pipe(r"\\.\pipe\weep-dap-1-0-00000000000000ab".into())
+        );
+        assert_eq!(
+            on_windows.args(),
+            vec![OsString::from(r"\\.\pipe\weep-dap-1-0-00000000000000ab")]
+        );
+        assert_eq!(on_windows.folder(), None);
+        assert_eq!(Listen::choose(true, true, none, unnamed), Listen::Tcp);
+        // Elsewhere a socket in the private folder, TCP without one.
+        let on_unix = Listen::choose(false, false, folder, unnamed);
+        assert_eq!(
+            on_unix,
+            Listen::Socket(PathBuf::from("/run/user/1000/weep-dap-1-0-0/dap"))
+        );
+        assert_eq!(
+            on_unix.folder(),
+            Some(PathBuf::from("/run/user/1000/weep-dap-1-0-0"))
+        );
+        assert_eq!(Listen::choose(false, false, || None, unnamed), Listen::Tcp);
+        assert_eq!(Listen::choose(false, true, none, unnamed), Listen::Tcp);
+        assert_eq!(
+            Listen::Tcp.args(),
+            vec![OsString::from("0"), OsString::from("127.0.0.1")]
+        );
+        assert_eq!(Listen::Tcp.folder(), None);
+    }
+
+    #[test]
+    fn a_server_is_reached_where_weep_chose() {
+        let elsewhere = Address::Path(PathBuf::from("/tmp/other"));
+        let pipe = Listen::Pipe(r"\\.\pipe\weep-dap-1-0-00000000000000ab".into());
+        assert_eq!(
+            pipe.reached_at(elsewhere.clone()),
+            Address::Path(PathBuf::from(r"\\.\pipe\weep-dap-1-0-00000000000000ab"))
+        );
+        let socket = Listen::Socket(PathBuf::from("/run/user/1000/w/dap"));
+        assert_eq!(
+            socket.reached_at(elsewhere.clone()),
+            Address::Path(PathBuf::from("/run/user/1000/w/dap"))
+        );
+        let port = Address::Tcp("127.0.0.1".into(), 8123);
+        assert_eq!(Listen::Tcp.reached_at(port.clone()), port);
+        // A pipe's name in the announcement is a path, not host:port.
+        assert_eq!(
+            announced(r"Debug server listening at \\.\pipe\weep-dap-1-0-00000000000000ab"),
+            Some(Address::Path(PathBuf::from(
+                r"\\.\pipe\weep-dap-1-0-00000000000000ab"
+            )))
+        );
     }
 
     #[cfg(unix)]

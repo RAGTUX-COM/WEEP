@@ -11,5 +11,15 @@ publish.workspace = true
 # `package.json`'s `engines` and `volta`, Volta's own default (the Node.js kind).
 serde_json.workspace = true
 
+# A process and all it starts as one Job Object on Windows (`job.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
