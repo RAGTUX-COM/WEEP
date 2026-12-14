@@ -128,6 +128,10 @@ mod web;
 #[cfg(test)]
 mod web_markup;
 
+// The Python pack's rung 1 against the real servers.
+#[cfg(test)]
+mod python;
+
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]
 mod frameworks;

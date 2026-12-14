@@ -284,6 +284,7 @@ pub static LANGUAGES: &[Language] = &[
         extensions: &["py", "pyi", "pyw"],
         grammar: Some("python"),
         line_comment: Some("# "),
+        servers: &["pyright", "ruff"],
         toolchain: Some("python"),
         ..TEXT
     },
@@ -472,7 +473,89 @@ pub static SERVERS: &[Server] = &[
     SVELTE_SERVER,
     ASTRO_SERVER,
     TAILWIND_SERVER,
+    PYRIGHT_SERVER,
+    RUFF_SERVER,
 ];
+
+/// The Python pack's type checker (`docs/python.md`, "The server"):
+/// basedpyright, else Pyright, both MIT, the second the engine PyCharm
+/// offers and the first the same engine with the editor's requests
+/// Pyright leaves to Pylance (semantic tokens, inlay hints, the import
+/// fixes). Both are run under the workspace's interpreter
+/// (`weep_toolchain::python`): its environment's folder first on `PATH`,
+/// so the server's own `python` is the chosen one and its packages are
+/// the project's. A project that has either in its environment runs its
+/// own (the toolchain's programs come first). It asks for `python`,
+/// `python.analysis`, `basedpyright` and `basedpyright.analysis`, each an
+/// object; WEEP's prefixes answer them (Fleet's `python.*` keys are the
+/// interpreter's and the runs', not the checker's).
+const PYRIGHT_SERVER: Server = Server {
+    id: "pyright",
+    name: "Pyright",
+    programs: &[
+        Program::new("basedpyright-langserver", &["--stdio"]),
+        Program::new("pyright-langserver", &["--stdio"]),
+    ],
+    root_markers: &[
+        "pyproject.toml",
+        "pyrightconfig.json",
+        "setup.py",
+        "setup.cfg",
+    ],
+    roots: Roots::Workspace,
+    settings: "weep.basedpyright",
+    section: "basedpyright",
+    more_sections: &[
+        Section {
+            settings: "weep.python",
+            section: "python",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.pyright",
+            section: "pyright",
+            defaults: "{}",
+        },
+    ],
+    defaults: "{}",
+    toolchain: Some("python"),
+    install: Some(Install {
+        line: "npm install -g basedpyright (or: uv tool install basedpyright, pipx install basedpyright)",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &["basedpyright"],
+        }),
+    }),
+    ..Server::BLANK
+};
+
+/// Ruff's own server (`ruff server`, MIT): lint and the formatter beside
+/// the type checker, as ESLint is beside a TypeScript server. It reads
+/// the project's `pyproject.toml` or `ruff.toml` itself, and lints with
+/// Ruff's defaults where there is none (the import and syntax rules), so
+/// it runs on every Python file; optional, a file being read well without
+/// it, so a missing Ruff is said once on the machine. Reformat Code goes to
+/// it (Pyright has no formatter). It is on PyPI alone: uv installs it into
+/// WEEP's folder on the user's click.
+const RUFF_SERVER: Server = Server {
+    id: "ruff",
+    name: "Ruff",
+    programs: &[Program::new("ruff", &["server"])],
+    root_markers: &["pyproject.toml", "ruff.toml", ".ruff.toml"],
+    roots: Roots::Workspace,
+    settings: "weep.ruff",
+    section: "ruff",
+    toolchain: Some("python"),
+    optional: true,
+    install: Some(Install {
+        line: "uv tool install ruff (or: pipx install ruff)",
+        into_folder: Some(Package {
+            manager: "uv",
+            packages: &["ruff"],
+        }),
+    }),
+    ..Server::BLANK
+};
 
 const RUST_ANALYZER: Server = Server {
     id: "rust-analyzer",
