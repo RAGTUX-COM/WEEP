@@ -252,17 +252,28 @@ pub struct Runner {
 
 /// Every test runner WEEP knows.
 pub fn runners() -> &'static [Runner] {
+    use super::cc::{CTEST, TEST_BINARY};
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     #[cfg(not(test))]
-    static RUNNERS: [Runner; 5] = [super::command::LIBTEST, VITEST, JEST, MOCHA, NODE_TEST];
+    static RUNNERS: [Runner; 7] = [
+        super::command::LIBTEST,
+        VITEST,
+        JEST,
+        MOCHA,
+        NODE_TEST,
+        TEST_BINARY,
+        CTEST,
+    ];
     #[cfg(test)]
-    static RUNNERS: [Runner; 6] = [
+    static RUNNERS: [Runner; 8] = [
         super::command::LIBTEST,
         super::lines::LINES,
         VITEST,
         JEST,
         MOCHA,
         NODE_TEST,
+        TEST_BINARY,
+        CTEST,
     ];
     &RUNNERS
 }

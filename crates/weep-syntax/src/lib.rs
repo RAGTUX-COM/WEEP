@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as TsHighlighter};
 
 mod cc;
+mod cctests;
 pub mod complete;
 mod highlight;
 pub mod layers;
