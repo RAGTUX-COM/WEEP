@@ -319,6 +319,56 @@ fn clangd_serves_c_and_cpp_in_one_project() {
             },
         );
     }
+
+    // C and C++'s cheap extras: clangd's switch between a source and its
+    // header, both ways, `null` where there is none; and the lines a
+    // preprocessor condition leaves out, sent as `comment` tokens to a
+    // client that declares no `inactiveRegionsCapabilities` (WEEP), so
+    // they are drawn in the comment's colour.
+    let (source, own_header) = (root.join("shape.cpp"), root.join("shape.h"));
+    std::fs::write(&own_header, "int area();\n").unwrap();
+    let text =
+        "#include \"shape.h\"\nint area() {\n#if 0\n  return dead;\n#endif\n  return 1;\n}\n";
+    std::fs::write(&source, text).unwrap();
+    let uri = crate::uri(&source).unwrap();
+    h.open(&uri, text);
+    let same = |v: &Value, want: &Path| {
+        crate::clangd::counterpart(v).and_then(|p| std::fs::canonicalize(p).ok())
+            == std::fs::canonicalize(want).ok()
+    };
+    let doc = |uri: &Url| lsp_types::TextDocumentIdentifier { uri: uri.clone() };
+    h.ask::<crate::clangd::SwitchSourceHeader>(10, || doc(&uri), |v| same(v, &own_header));
+    let header_uri = crate::uri(&own_header).unwrap();
+    h.ask::<crate::clangd::SwitchSourceHeader>(10, || doc(&header_uri), |v| same(v, &source));
+    let lonely = crate::uri(&root.join("b.cpp")).unwrap();
+    h.ask::<crate::clangd::SwitchSourceHeader>(10, || doc(&lonely), Value::is_null);
+    let legend = h
+        .client
+        .semantic_tokens_legend()
+        .cloned()
+        .expect("clangd's semantic tokens");
+    h.ask::<lsp_types::request::SemanticTokensFullRequest>(
+        10,
+        || lsp_types::SemanticTokensParams {
+            text_document: doc(&uri),
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        },
+        |v| {
+            let data: Vec<lsp_types::SemanticToken> = v
+                .get("data")
+                .and_then(|d| {
+                    serde_json::from_value::<lsp_types::SemanticTokens>(json!({"data": d})).ok()
+                })
+                .map(|t| t.data)
+                .unwrap_or_default();
+            crate::semantic::decode(&data, &legend).iter().any(|t| {
+                t.line == 3
+                    && t.kind == "comment"
+                    && crate::semantic::fleet_attribute(&t.kind, &t.modifiers) == Some("comment")
+            })
+        },
+    );
 }
 
 fn write_crate(root: &Path, name: &str, main: &str, build: Option<&str>) {

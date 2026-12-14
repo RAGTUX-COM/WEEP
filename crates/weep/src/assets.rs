@@ -85,6 +85,8 @@ bundle!(
     "icons/weep/cargo.svg",
     // The web pack: npm's kind of project in the build tool's tool.
     "icons/weep/npm.svg",
+    // C and C++: CMake's projects in the build tool's tool.
+    "icons/weep/cmake.svg",
     "icons/weep/coverage.svg",
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",

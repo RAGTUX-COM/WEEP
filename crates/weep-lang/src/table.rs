@@ -70,7 +70,29 @@ pub static LANGUAGES: &[Language] = &[
             "cppm", "ccm", "cxxm", "c++m", "ixx",
         ],
         grammar: Some("cpp"),
+        // GoogleTest's and Catch2's tests in a C++ file: the run icons of
+        // its `TEST` and `TEST_CASE` lines, run as a CMake target's test
+        // binary (CMake's row below has the type).
+        test_runners: &[("weep.cmake", "test-binary")],
         ..C_FAMILY
+    },
+    // C and C++'s build tool (`docs/c-cpp.md`): CMake, a language of its
+    // own (its files make it present, not C's or C++'s), with WEEP's own
+    // run.json types for a target and for CTest (Fleet has none), debugged
+    // by LLDB as a C or C++ program is. No grammar: CMake's files are
+    // plain text with `#` comments.
+    Language {
+        id: "cmake",
+        name: "CMake",
+        extensions: &["cmake"],
+        file_names: &["CMakeLists.txt"],
+        line_comment: Some("# "),
+        adapter: Some("lldb-dap"),
+        test_runners: &[("weep.cmake", "test-binary"), ("weep.ctest", "ctest")],
+        build_tool: Some("cmake"),
+        manifests: &["CMakeLists.txt"],
+        run_types: &["weep.cmake", "weep.ctest"],
+        ..TEXT
     },
     // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
     // that is opened. `jsonc` is JSON with comments, which the server

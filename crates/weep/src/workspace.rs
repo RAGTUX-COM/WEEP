@@ -31,6 +31,7 @@ mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git ro
 mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
+mod main_icons; // C and C++: a run icon on a source's `main`
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
@@ -1192,6 +1193,7 @@ pub struct Workspace {
     run_icons: smart::runnables::State,
     /// The web pack: the documents whose tests the syntax tree names.
     test_icons: test_icons::State,
+    main_icons: main_icons::State,
     /// M8: the debug sessions this workspace started, the last one debugged.
     debug: debug::DebugState,
     /// M8: the Debug, Breakpoints and Debugger Console tools' views.
@@ -1482,6 +1484,7 @@ impl Workspace {
             smart: smart::SmartMode::new(layout.smart_mode),
             run_icons: Default::default(),
             test_icons: Default::default(),
+            main_icons: Default::default(),
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
@@ -1674,6 +1677,8 @@ impl Workspace {
         self.todo_document_opened(&doc, cx);
         // The web pack: run icons on the tests the syntax tree shows.
         self.test_icons_document_opened(&doc, cx);
+        // C and C++: a run icon on a source's `main`.
+        self.main_icons_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -7052,6 +7057,7 @@ impl Render for Workspace {
             // M9: each lane's own actions, registered in its own file.
             .map(|d| tests::actions(d, self.offers_tests(), cx))
             .map(|d| smart::hierarchy::actions(d, cx))
+            .map(|d| smart::source_header::actions(d, cx))
             .map(|d| smart::flycheck::actions(d, cx))
             .map(|d| smart::marks::actions(d, cx))
             .map(|d| debug_tools::actions(d, cx))

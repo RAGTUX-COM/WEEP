@@ -48,6 +48,7 @@
 //!   refused.
 
 pub mod checker;
+pub mod clangd;
 pub mod client;
 pub mod color;
 pub mod editing;

@@ -77,6 +77,13 @@ impl Language {
         Language::from_grammar(weep_lang::of_path(path)?.grammar?)
     }
 
+    /// The grammar of a file on disk as a document opens it: C and C++'s
+    /// `.h` by its folder's sources (`weep_lang::of_file`), every other
+    /// file as [`Language::from_path`].
+    pub fn from_file(path: &Path) -> Option<Language> {
+        Language::from_grammar(weep_lang::of_file(path)?.grammar?)
+    }
+
     /// The grammar the language table calls `name`.
     pub fn from_grammar(name: &str) -> Option<Language> {
         Language::all()

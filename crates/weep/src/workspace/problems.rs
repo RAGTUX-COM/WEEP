@@ -146,9 +146,15 @@ fn build_entry(root: &Path, d: &BuildDiagnostic) -> Option<(PathBuf, Entry)> {
     };
     let span = d.primary_span()?;
     // A lint of a tool is named `tool::lint`; the rest is the compiler's.
-    let source = match d.code.as_deref().and_then(|c| c.split_once("::")) {
-        Some((tool, _)) => tool.to_string(),
-        None => "rustc".to_string(),
+    // C and C++: a CMake build's messages say who says them first
+    // (`compiler::-Wunused-variable`, `cmake::`), the code after it.
+    let (source, code) = match d.code.as_deref().and_then(|c| c.split_once("::")) {
+        Some((who, code)) if weep_cmake::messages::SOURCES.contains(&who) => (
+            who.to_string(),
+            (!code.is_empty()).then(|| code.to_string()),
+        ),
+        Some((tool, _)) => (tool.to_string(), d.code.clone()),
+        None => ("rustc".to_string(), d.code.clone()),
     };
     let entry = Entry {
         line: span.line_start.saturating_sub(1) as u32,
@@ -156,7 +162,7 @@ fn build_entry(root: &Path, d: &BuildDiagnostic) -> Option<(PathBuf, Entry)> {
         severity,
         message: d.message.clone(),
         source,
-        code: d.code.clone(),
+        code,
     };
     Some((root.join(&span.file_name), entry))
 }

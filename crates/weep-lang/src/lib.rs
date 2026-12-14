@@ -407,6 +407,66 @@ pub fn of_path(path: &Path) -> Option<&'static Language> {
         .find(|l| l.extensions.contains(&ext.as_str()))
 }
 
+/// C and C++: whether a `.h` file is read as C++, its folder holding the
+/// files named `siblings`. `.h` is C (as `of_path` says), but where its
+/// folder holds a C++ source of the same name and no C source of it
+/// (`foo.cpp` beside `foo.h`, no `foo.c`), or C++ sources and no C source
+/// at all. A folder of a C project holds C sources, or headers alone, so
+/// its headers stay C; a folder of headers alone stays C too.
+pub fn header_is_cpp<'a>(path: &Path, siblings: impl IntoIterator<Item = &'a str>) -> bool {
+    let is_h = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("h"));
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()).filter(|_| is_h) else {
+        return false;
+    };
+    let cpp = language("cpp").map(|l| l.extensions).unwrap_or(&[]);
+    // C++'s sources: its extensions but its headers'.
+    let is_source = |ext: &str| cpp.contains(&ext) && !ext.starts_with('h') && ext != "inl";
+    let (mut cpp_of_it, mut c_of_it, mut any_cpp, mut any_c) = (false, false, false, false);
+    for name in siblings {
+        let p = Path::new(name);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let same = p.file_stem().and_then(|s| s.to_str()) == Some(stem);
+        if ext == "c" {
+            any_c = true;
+            c_of_it |= same;
+        } else if is_source(&ext) {
+            any_cpp = true;
+            cpp_of_it |= same;
+        }
+    }
+    (cpp_of_it && !c_of_it) || (any_cpp && !any_c)
+}
+
+/// The language of a file on disk: [`of_path`]'s, but a `.h` read as C++
+/// where [`header_is_cpp`] says so of its folder (read once here; asked
+/// when a file opens, not for every file of a workspace).
+pub fn of_file(path: &Path) -> Option<&'static Language> {
+    let row = of_path(path)?;
+    if row.id != "c" {
+        return Some(row);
+    }
+    let siblings: Vec<String> = path
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    if header_is_cpp(path, siblings.iter().map(String::as_str)) {
+        language("cpp")
+    } else {
+        Some(row)
+    }
+}
+
 /// The server with this id.
 pub fn server(id: &str) -> Option<&'static Server> {
     SERVERS.iter().find(|s| s.id == id)
@@ -1030,7 +1090,79 @@ mod tests {
             }
         }
         assert_eq!(of_path(Path::new("src/MAIN.RS")).unwrap().id, "rust");
-        assert!(present(["CMakeLists.txt", ".clangd", "compile_flags.txt"]).is_empty());
+        // The clangd markers make neither present; a `CMakeLists.txt`
+        // makes CMake's row present, not C's or C++'s.
+        assert!(present([".clangd", "compile_flags.txt"]).is_empty());
+        let ids: Vec<&str> = present(["CMakeLists.txt", ".clangd"])
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ids, ["cmake"]);
+    }
+
+    /// C and C++'s build tool: CMake's row, with WEEP's own types.
+    #[test]
+    fn cmake_is_a_row_of_its_own() {
+        let cmake = language("cmake").unwrap();
+        assert_eq!(cmake.name, "CMake");
+        assert_eq!(cmake.grammar, None);
+        assert_eq!(cmake.line_comment, Some("# "));
+        assert_eq!(cmake.build_tool, Some("cmake"));
+        assert!(cmake.servers().next().is_none() && cmake.toolchain.is_none());
+        let id = |p: &str| of_path(Path::new(p)).map(|l| l.id);
+        assert_eq!(id("CMakeLists.txt"), Some("cmake"));
+        assert_eq!(id("sub/CMakeLists.txt"), Some("cmake"));
+        assert_eq!(id("cmake/Find.cmake"), Some("cmake"));
+        assert_eq!(id("notes.txt"), None);
+        assert_eq!(
+            of_manifest(Path::new("/w/CMakeLists.txt")).map(|l| l.id),
+            Some("cmake")
+        );
+        for kind in ["weep.cmake", "weep.ctest"] {
+            assert_eq!(of_run_type(kind).map(|l| l.id), Some("cmake"));
+        }
+        assert_eq!(test_runner_of_run_type("weep.ctest"), Some("ctest"));
+        assert_eq!(test_runner_of_run_type("weep.cmake"), Some("test-binary"));
+        // A C++ file's tests are a CMake target's test binary's; C has none.
+        assert_eq!(
+            language("cpp").unwrap().test_runners,
+            [("weep.cmake", "test-binary")]
+        );
+        assert!(language("c").unwrap().test_runners.is_empty());
+    }
+
+    #[test]
+    fn a_header_is_cpp_only_beside_cpp_sources() {
+        let h = |name: &str, siblings: &[&str]| {
+            header_is_cpp(Path::new(name), siblings.iter().copied())
+        };
+        // Its own source is C++.
+        assert!(h("src/foo.h", &["foo.h", "foo.cpp", "bar.c"]));
+        // Extensions without regard to case.
+        assert!(h("FOO.H", &["FOO.H", "FOO.CC"]));
+        assert!(h("src/foo.h", &["foo.h", "foo.cxx"]));
+        // C++ sources and no C source.
+        assert!(h("src/util.h", &["util.h", "main.cpp", "api.hpp"]));
+        // A C project's folder, or headers alone: C.
+        assert!(!h("src/util.h", &["util.h", "main.c"]));
+        assert!(!h("include/util.h", &["util.h", "other.h", "api.hpp"]));
+        assert!(!h("src/util.h", &["util.h"]));
+        // Both kinds: only by its own name.
+        assert!(!h("src/util.h", &["util.h", "a.c", "b.cpp"]));
+        assert!(!h("src/foo.h", &["foo.h", "foo.cpp", "foo.c"]));
+        // Not a `.h`.
+        assert!(!h("src/foo.hpp", &["foo.cpp"]));
+        assert!(!h("src/foo.c", &["foo.cpp"]));
+        // On disk.
+        let dir = std::env::temp_dir().join(format!("weep-lang-h-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.h"), "").unwrap();
+        assert_eq!(of_file(&dir.join("a.h")).map(|l| l.id), Some("c"));
+        std::fs::write(dir.join("a.cpp"), "").unwrap();
+        assert_eq!(of_file(&dir.join("a.h")).map(|l| l.id), Some("cpp"));
+        assert_eq!(of_file(&dir.join("a.cpp")).map(|l| l.id), Some("cpp"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The databases pack's language: comment marks for the toggle, the

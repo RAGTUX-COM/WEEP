@@ -400,6 +400,12 @@ impl Workspace {
         }
     }
 
+    /// C and C++: a run that may have configured a project ended
+    /// (`pack::reads_projects_after`): its projects are read again.
+    pub(super) fn build_projects_read_again(&mut self, cx: &mut Context<Self>) {
+        self.load_build_projects(cx);
+    }
+
     /// Reads the workspace's projects again (a workspace without a build
     /// tool's manifest has none).
     fn load_build_projects(&mut self, cx: &mut Context<Self>) {

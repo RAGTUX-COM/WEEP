@@ -67,9 +67,68 @@ pub fn build_tool(row: &Language) -> Option<&'static BuildTool> {
 
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
-/// pack's in `weep-npm`).
+/// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`).
 pub fn build_tool_named(name: &str) -> Option<&'static BuildTool> {
-    weep_cargo::build_tool(name).or_else(|| weep_npm::build_tool(name))
+    weep_cargo::build_tool(name)
+        .or_else(|| weep_npm::build_tool(name))
+        .or_else(|| weep_cmake::build_tool(name))
+}
+
+/// C and C++: the reader of a run step's compiler messages where its
+/// build tool prints them as text, not in a form it can be asked for
+/// (`BuildTool::with_messages`): CMake's builds, through the launcher's
+/// call the step's command is (its source and build folders place the
+/// messages' files). `None` for any other step.
+pub fn text_messages(kind: &str, command: &Command) -> Option<weep_cmake::messages::Reader> {
+    if build_tool_of_run_type(kind)?.id != weep_cmake::CMAKE.id {
+        return None;
+    }
+    let call = weep_run::cmake::call_of(command)?;
+    Some(weep_cmake::messages::Reader::new(&call.source, &call.build))
+}
+
+/// C and C++: the languages whose program a build tool builds from their
+/// sources, so that a source's `main` gets a run icon: each with that
+/// build tool.
+const SOURCE_PROGRAMS: &[(&str, &str)] = &[("c", "cmake"), ("cpp", "cmake")];
+
+/// Whether a file's `main` may get a run icon ([`program_launch`]).
+pub fn runs_programs(path: &Path) -> bool {
+    weep_lang::of_path(path).is_some_and(|row| SOURCE_PROGRAMS.iter().any(|(id, _)| *id == row.id))
+}
+
+/// What a run icon on the `main` of the file at `path` starts, by the
+/// build tool that builds its language's programs: CMake's target that
+/// compiles it. Reads files; starts nothing.
+pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Launch> {
+    let row = weep_lang::of_path(path)?;
+    let (_, tool) = SOURCE_PROGRAMS.iter().find(|(id, _)| *id == row.id)?;
+    match *tool {
+        "cmake" => weep_cmake::places::program(path, root),
+        _ => None,
+    }
+}
+
+/// C and C++: whether a run of this `"type"` can leave its build tool's
+/// projects reading otherwise, so that they are read again when it ends:
+/// a CMake row's configure writes the reply the targets are read from.
+pub fn reads_projects_after(kind: &str) -> bool {
+    build_tool_of_run_type(kind).is_some_and(|t| t.id == weep_cmake::CMAKE.id)
+}
+
+/// C and C++: the arguments a server is started with beside the user's
+/// own (`lsp.clangd.arguments`): clangd is told of a CMake build folder's
+/// `compile_commands.json` it would not find by itself (a preset's
+/// folder; `weep_cmake::folder::compile_commands_dir`), unless the user
+/// names a folder. Reads files; starts nothing.
+pub fn server_arguments(server: &weep_lang::Server, root: &Path, args: &mut Vec<String>) {
+    const FLAG: &str = "--compile-commands-dir";
+    if server.id != "clangd" || args.iter().any(|a| a.starts_with(FLAG)) {
+        return;
+    }
+    if let Some(dir) = weep_cmake::folder::compile_commands_dir(root) {
+        args.push(format!("{FLAG}={}", dir.display()));
+    }
 }
 
 /// The manifest help of the build tool with this name, in whichever
@@ -442,6 +501,12 @@ pub enum Rung {
     NativeDebug,
 }
 
+/// The actions that are a language server's own extension, each with the
+/// server: Goto and the keymap leave them out of a workspace where no
+/// language present has that server (rule 4 of admission). Fleet has no
+/// id for clangd's switch between a source and its header.
+pub const SERVER_ACTIONS: &[(&str, &str)] = &[("weep/switch-source-header", "clangd")];
+
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
 /// has the rung (rule 4 of admission). An old id (`weep/cargo/*`) is
@@ -536,10 +601,17 @@ impl Present {
     /// The starts of the action ids Goto leaves out here and the keymap
     /// does not answer: those of a tool on a rung no language present has.
     pub fn hidden_actions(&self) -> Vec<&'static str> {
+        let has_server = |server: &str| self.0.iter().any(|row| row.servers.contains(&server));
         RUNG_ACTIONS
             .iter()
             .filter(|(_, rung)| !self.has(*rung))
             .map(|(start, _)| *start)
+            .chain(
+                SERVER_ACTIONS
+                    .iter()
+                    .filter(|(_, server)| !has_server(server))
+                    .map(|(id, _)| *id),
+            )
             .collect()
     }
 
@@ -971,7 +1043,9 @@ mod tests {
                 hidden[..3],
                 ["weep/build/", "weep/coverage/", "weep/linter/"]
             );
-            assert_eq!(hidden.len(), if web { 7 } else { 3 });
+            // And clangd's switch, no language present having clangd.
+            assert_eq!(hidden.last(), Some(&"weep/switch-source-header"));
+            assert_eq!(hidden.len(), if web { 8 } else { 4 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
         // A Rust file, or its manifest alone: all of today's.
@@ -979,7 +1053,7 @@ mod tests {
             for tool in Tool::ALL {
                 assert!(here.offers(tool), "{tool:?}");
             }
-            assert!(here.hidden_actions().is_empty());
+            assert_eq!(here.hidden_actions(), ["weep/switch-source-header"]);
             let tools: Vec<&str> = here.build_tools().iter().map(|t| t.id).collect();
             assert_eq!(tools, ["cargo"]);
             let checkers: Vec<(&str, &str)> =
@@ -1142,5 +1216,115 @@ mod tests {
         assert!(Present::at(root, &[]).offers(Tool::Cargo));
         assert!(Present::at(root, &[]).offers(Tool::Coverage));
         assert!(!Present::of(&[]).offers(Tool::Cargo));
+    }
+
+    /// C and C++: CMake is the build tool of its own row, its rows are
+    /// debugged by LLDB after the launcher's build, and nothing of it is
+    /// there before a CMake file is (rule 4 of admission).
+    #[test]
+    fn cmake_is_c_and_cpps_build_tool() {
+        let cmake = weep_lang::language("cmake").unwrap();
+        assert_eq!(build_tool(cmake).map(|t| t.id), Some("cmake"));
+        assert_eq!(
+            build_tool_named("cmake").map(|t| t.words.name),
+            Some("CMake")
+        );
+        let manifest = Path::new("/w/CMakeLists.txt");
+        assert_eq!(
+            build_tool_of_manifest(manifest).map(|t| t.id),
+            Some("cmake")
+        );
+        assert!(build_tool_of_manifest(manifest).unwrap().places.is_some());
+        assert!(manifest_help(manifest).is_none());
+        for kind in ["weep.cmake", "weep.ctest"] {
+            assert_eq!(adapter_name(kind), Some(weep_dap::LLDB_DAP), "{kind}");
+            assert!(debuggable(kind) && debugs_its_language(kind));
+            assert!(debug_start(kind).is_none(), "launched, not configured");
+            assert!(debug_build(kind).is_some());
+            assert!(reads_projects_after(kind));
+        }
+        assert!(!reads_projects_after("cargo") && !reads_projects_after(COMMAND));
+        assert_eq!(
+            test_runner_of_run_type("weep.ctest").map(|r| r.id),
+            Some("ctest")
+        );
+        assert_eq!(
+            test_runner_of_run_type("weep.cmake").map(|r| r.id),
+            Some("test-binary")
+        );
+        // A launcher's step reads its compiler messages as text; a cargo
+        // step's are JSON, a plain program's none.
+        let call = weep_cmake::Call::new(weep_cmake::Action::Build, "/w".into(), "/w/build".into());
+        let launcher = Command {
+            args: call.to_args(),
+            ..command("weep", &[])
+        };
+        assert!(text_messages("weep.cmake", &launcher).is_some());
+        assert!(text_messages("cargo", &launcher).is_none());
+        assert!(text_messages("weep.cmake", &command("make", &[])).is_none());
+
+        // Rule 4: a C or C++ file alone brings neither the CMake tool nor
+        // a CMake type; a C++ file its test icons' runner (the Tests tool).
+        let c = present(&["src/main.c", "include/a.h"]);
+        assert!(c.build_tools().is_empty() && !c.offers(Tool::Cargo));
+        assert!(!c.has(Rung::TestRunner) && !c.offers(Tool::Tests));
+        assert!(!c.has(Rung::Coverage));
+        assert_eq!(c.debug_types(), "'command'");
+        assert!(!c.hidden_actions().contains(&"weep/switch-source-header"));
+        let cpp = present(&["main.cpp"]);
+        assert!(cpp.has(Rung::TestRunner) && cpp.build_tools().is_empty());
+        // A CMakeLists.txt: the tool, named CMake, the Tests tool and the
+        // types; no coverage yet; the switch waits for a C or C++ file.
+        let with = present(&["CMakeLists.txt"]);
+        let tools: Vec<&str> = with.build_tools().iter().map(|t| t.id).collect();
+        assert_eq!(tools, ["cmake"]);
+        assert_eq!(
+            with.build_tool_title(),
+            Some(("CMake".to_string(), "weep/cmake"))
+        );
+        assert!(with.offers(Tool::Cargo) && with.offers(Tool::Tests));
+        assert!(!with.has(Rung::Coverage) && with.has(Rung::NativeDebug));
+        assert_eq!(
+            with.debug_types(),
+            "'weep.cmake', 'weep.ctest' and 'command'"
+        );
+        assert!(with.hidden_actions().contains(&"weep/switch-source-header"));
+        let both = present(&["CMakeLists.txt", "src/main.cpp", "Cargo.toml"]);
+        let tools: Vec<&str> = both.build_tools().iter().map(|t| t.id).collect();
+        assert_eq!(tools, ["cargo", "cmake"]);
+        assert_eq!(
+            both.build_tool_title().map(|t| t.0),
+            Some("Cargo and CMake".to_string())
+        );
+        assert!(!command_formatters(&present(&["CMakeLists.txt", "main.c"])));
+    }
+
+    #[test]
+    fn clangd_is_told_of_a_folder_it_would_not_find() {
+        let dir = Scratch::new("clangd");
+        let root = dir.path();
+        let clangd = weep_lang::server("clangd").unwrap();
+        let args = |server: &weep_lang::Server, given: &[&str]| {
+            let mut args: Vec<String> = given.iter().map(|a| a.to_string()).collect();
+            server_arguments(server, root, &mut args);
+            args
+        };
+        assert!(args(clangd, &[]).is_empty(), "no CMake project");
+        std::fs::write(root.join("CMakeLists.txt"), "project(x)\n").unwrap();
+        std::fs::write(
+            root.join("CMakePresets.json"),
+            r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "out/dev"}]}"#,
+        )
+        .unwrap();
+        assert!(args(clangd, &[]).is_empty(), "not configured yet");
+        std::fs::create_dir_all(root.join("out/dev")).unwrap();
+        std::fs::write(root.join("out/dev/compile_commands.json"), "[]").unwrap();
+        let dir_arg = format!("--compile-commands-dir={}", root.join("out/dev").display());
+        assert_eq!(args(clangd, &["-j=2"]), ["-j=2".to_string(), dir_arg]);
+        // The user's own folder wins; another server is left alone.
+        let own = ["--compile-commands-dir=/mine"];
+        assert_eq!(args(clangd, &own), own);
+        let ra = weep_lang::server("rust-analyzer").unwrap();
+        assert!(args(ra, &[]).is_empty());
     }
 }

@@ -513,6 +513,12 @@ fn main() {
     if let Some(code) = weep_run::testing::helper_main(&helper_args) {
         std::process::exit(code);
     }
+    // C and C++: WEEP as the launcher a `weep.cmake` or `weep.ctest` row
+    // starts (`weep_cmake::launcher`): configure, build, run, as `cargo
+    // run` does. It answers only to its flag.
+    if let Some(code) = weep_cmake::launcher::main(&helper_args) {
+        std::process::exit(code);
+    }
     #[cfg(all(windows, not(debug_assertions)))]
     drop(console);
     // Before anything starts a child process.
