@@ -221,17 +221,7 @@ impl Server {
     /// One more connection: a session of its own.
     pub fn connect(&self) -> Result<Stream, String> {
         match &self.address {
-            Address::Tcp(host, port) => {
-                let stream = std::net::TcpStream::connect((host.as_str(), *port))
-                    .map_err(|e| format!("cannot connect to {host}:{port}: {e}"))?;
-                let _ = stream.set_nodelay(true);
-                let clone = |s: &std::net::TcpStream| s.try_clone().map_err(|e| e.to_string());
-                Ok(Stream {
-                    reader: Box::new(clone(&stream)?),
-                    writer: Box::new(clone(&stream)?),
-                    closer: Closer::Tcp(stream),
-                })
-            }
+            Address::Tcp(host, port) => tcp(host, *port),
             #[cfg(unix)]
             Address::Path(path) => {
                 let stream = std::os::unix::net::UnixStream::connect(path)
@@ -270,6 +260,20 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// A connection to `host:port` over TCP: a server's session, or one an
+/// adapter names for a child session of its own (debugpy's, `tree.rs`).
+pub(crate) fn tcp(host: &str, port: u16) -> Result<Stream, String> {
+    let stream = std::net::TcpStream::connect((host, port))
+        .map_err(|e| format!("cannot connect to {host}:{port}: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    let clone = |s: &std::net::TcpStream| s.try_clone().map_err(|e| e.to_string());
+    Ok(Stream {
+        reader: Box::new(clone(&stream)?),
+        writer: Box::new(clone(&stream)?),
+        closer: Closer::Tcp(stream),
+    })
 }
 
 fn wait_for(rx: &Receiver<Address>, child: &mut Child, name: &str) -> Result<Address, String> {

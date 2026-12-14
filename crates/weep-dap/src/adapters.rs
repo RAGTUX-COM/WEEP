@@ -24,6 +24,12 @@ pub const NATIVE: &str = LLDB_DAP;
 /// (`server.rs`) with a session per process (`tree.rs`).
 pub const JS_DEBUG: &str = "js-debug";
 
+/// debugpy (Python pack): the language table's `adapter` for Python. An
+/// adapter on its pipes, run by the workspace's interpreter, whose child
+/// processes are sessions reached at the address it names (`python.rs`,
+/// `tree.rs`).
+pub const DEBUGPY: &str = "debugpy";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
@@ -35,9 +41,19 @@ pub fn find(name: &str) -> Option<AdapterCommand> {
 /// folder) looked in after `PATH`: where an adapter installed on the
 /// user's click is (`install.rs`).
 pub fn find_in(name: &str, own: Option<&Path>) -> Option<AdapterCommand> {
+    let dir = std::env::current_dir().unwrap_or_default();
+    find_at(name, own, &dir)
+}
+
+/// [`find_in`] for a debuggee in `dir` (the workspace's root): an adapter
+/// that runs on the workspace's own toolchain is found with it. debugpy's
+/// is the workspace's interpreter, which must have debugpy
+/// (`python::adapter`); the others are the machine's, wherever `dir` is.
+pub fn find_at(name: &str, own: Option<&Path>, dir: &Path) -> Option<AdapterCommand> {
     match name {
         LLDB_DAP => AdapterCommand::find_lldb(),
         JS_DEBUG => find_js_debug(own),
+        DEBUGPY => crate::python::adapter(dir, own).ok(),
         _ => None,
     }
 }
@@ -54,6 +70,9 @@ pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crat
             cwd,
             &[crate::js::NODE_INTERNALS.to_string()],
         )),
+        DEBUGPY if crate::python::is_python(process) => {
+            Some(crate::python::attach_pid(process, pid, cwd, true))
+        }
         _ => None,
     }
 }
@@ -69,7 +88,40 @@ pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP || name == JS_DEBUG
+    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY
+}
+
+/// Whether the adapter's child sessions are reached at an address its
+/// `startDebugging` names (debugpy's listener for more clients), though
+/// it is no server of WEEP's starting: the session tree keeps such an
+/// adapter's sessions as it keeps a server's (`tree.rs`).
+pub(crate) fn connects_children(adapter: &AdapterCommand) -> bool {
+    adapter.name == DEBUGPY
+}
+
+/// Where a child session of `adapter` is reached, from the configuration
+/// its `startDebugging` carries.
+pub(crate) fn child_address(
+    adapter: &AdapterCommand,
+    configuration: &serde_json::Value,
+) -> Option<(String, u16)> {
+    match adapter.name.as_str() {
+        DEBUGPY => crate::python::child_address(configuration),
+        _ => None,
+    }
+}
+
+/// Where the first session of `adapter` is reached when the start is no
+/// process of WEEP's: debugpy's attach by `connect` speaks to the adapter
+/// the debuggee started.
+pub(crate) fn first_address(
+    adapter: &AdapterCommand,
+    start: &crate::Start,
+) -> Option<(String, u16)> {
+    match adapter.name.as_str() {
+        DEBUGPY => crate::python::connect_address(start),
+        _ => None,
+    }
 }
 
 /// js-debug: `js-debug` on `PATH` (nixpkgs' `vscode-js-debug`: a wrapper
@@ -101,7 +153,14 @@ fn find_js_debug(own: Option<&Path>) -> Option<AdapterCommand> {
 /// What to say where [`find`] found nothing: what was looked for and what
 /// brings it (WEEP downloads no adapter).
 pub fn missing(name: &str) -> String {
+    let dir = std::env::current_dir().unwrap_or_default();
+    missing_at(name, &dir)
+}
+
+/// [`missing`] for a debuggee in `dir`, as [`find_at`] looked.
+pub fn missing_at(name: &str, dir: &Path) -> String {
     match name {
+        DEBUGPY => crate::python::missing(dir),
         LLDB_DAP => {
             let how = if cfg!(target_os = "macos") {
                 "It comes with Xcode or its command line tools (xcode-select --install)"
@@ -359,7 +418,16 @@ mod tests {
             find(LLDB_DAP).map(|a| a.name),
             AdapterCommand::find_lldb().map(|a| a.name)
         );
-        assert!(find("debugpy").is_none());
+        assert!(find("no-such-adapter").is_none());
+        // debugpy is the interpreter's, when it has it; else its words say
+        // which interpreter lacks it.
+        match find(DEBUGPY) {
+            Some(adapter) => {
+                assert_eq!(adapter.name, DEBUGPY);
+                assert!(!adapter.server && !adapter.is_lldb());
+            }
+            None => assert!(missing(DEBUGPY).starts_with("Debugging Python needs ")),
+        }
     }
 
     #[test]
@@ -367,7 +435,8 @@ mod tests {
         assert!(has_formatters(LLDB_DAP, "rust"));
         assert!(!has_formatters(LLDB_DAP, "node"));
         assert!(!has_formatters(JS_DEBUG, "rust"));
-        assert!(known(LLDB_DAP) && known(JS_DEBUG) && !known("debugpy"));
+        assert!(known(LLDB_DAP) && known(JS_DEBUG) && known(DEBUGPY) && !known("codelldb"));
+        assert!(!has_formatters(DEBUGPY, "python"));
         assert!(missing(LLDB_DAP)
             .starts_with("Debugging needs lldb-dap (or lldb-vscode) on PATH. It comes with "));
         assert_eq!(NATIVE, LLDB_DAP);
@@ -423,6 +492,9 @@ mod tests {
         assert!(attach_to(JS_DEBUG, "nodemon", 7, cwd).is_none());
         assert!(attach_to(JS_DEBUG, "cargo", 7, cwd).is_none());
         assert!(attach_to(LLDB_DAP, "node", 7, cwd).is_none());
+        assert!(attach_to(DEBUGPY, "python3.13", 7, cwd).is_some_and(|s| s.is_attach()));
+        assert!(attach_to(DEBUGPY, "node", 7, cwd).is_none());
+        assert!(attach_to(JS_DEBUG, "python3", 7, cwd).is_none());
     }
 
     #[test]

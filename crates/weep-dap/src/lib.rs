@@ -9,7 +9,9 @@
 //! with `startDebugging` (a child process, a worker, a browser's targets)
 //! behind the one client; `server` starts an adapter that listens on a
 //! socket instead of speaking on its pipes; `js` holds vscode-js-debug's
-//! configurations for Node and the browsers (`docs/web/debug.md`).
+//! configurations for Node and the browsers (`docs/web/debug.md`);
+//! `python` holds debugpy's, whose child processes are sessions the tree
+//! connects to at the address debugpy names.
 //!
 //! Modules: `transport` (the `Content-Length` framing on worker threads),
 //! `protocol` (the JSON both ways, 0-based lines to 1-based and back),
@@ -30,6 +32,7 @@ pub mod install;
 pub mod js;
 pub mod memory;
 pub mod protocol;
+pub mod python;
 mod server;
 pub mod transport;
 mod tree;
@@ -39,6 +42,7 @@ pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,
     NATIVE as NATIVE_ADAPTER,
 };
+pub use adapters::{find_at as find_adapter_at, missing_at as missing_adapter_at, DEBUGPY};
 pub use adapters::{
     find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };

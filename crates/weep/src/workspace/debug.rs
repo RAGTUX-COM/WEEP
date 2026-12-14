@@ -103,7 +103,7 @@ impl Workspace {
         // The adapter is the one the language of the row's type names
         // (`pack.rs`): missing words are an estimate, Fleet ships its own
         // debugger and never shows any.
-        crate::pack::adapter(&config.kind, &config.name, &self.present)
+        crate::pack::adapter(&config.kind, &config.name, &self.present, &self.root)
             .err()
             .map(|refusal| refusal.words().1)
     }
@@ -112,14 +112,15 @@ impl Workspace {
     /// `command` row's program directly. Whether a session was made; a
     /// notification says why not.
     pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let adapter = match crate::pack::adapter(&config.kind, &config.name, &self.present) {
-            Ok(adapter) => adapter,
-            Err(refusal) => {
-                let (title, text) = refusal.words();
-                self.notify_error(title, text, cx);
-                return false;
-            }
-        };
+        let adapter =
+            match crate::pack::adapter(&config.kind, &config.name, &self.present, &self.root) {
+                Ok(adapter) => adapter,
+                Err(refusal) => {
+                    let (title, text) = refusal.words();
+                    self.notify_error(title, text, cx);
+                    return false;
+                }
+            };
         // A row its adapter's module reads (web pack): no command, the
         // adapter's own configuration.
         if let Some(start_of) = crate::pack::debug_start(&config.kind) {
@@ -127,7 +128,12 @@ impl Workspace {
                 .run_environment_file()
                 .map(|f| self.root.join(f));
             let config_dir = weep_settings::weep_config_dir();
+            let python_paths = super::runs::extra_python_paths(
+                &self.root,
+                &Self::settings(cx).python_extra_paths(),
+            );
             let context = crate::js_debug::Context {
+                python_paths: &python_paths,
                 root: &self.root,
                 env_file: env_file.as_deref(),
                 config_dir: config_dir.as_deref(),

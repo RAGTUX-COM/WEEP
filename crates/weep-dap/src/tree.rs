@@ -10,6 +10,14 @@
 //! session is only a parent: every thread, stack and breakpoint lives in a
 //! child.
 //!
+//! debugpy (Python pack, `python.rs`) is on its pipes, yet has children
+//! the same way: its `startDebugging` names, in the configuration's
+//! `connect`, the address where it listens for more clients, and a child
+//! session is a TCP connection there. Unlike js-debug's, its first session
+//! is a process with threads of its own. An attach by `connect` has no
+//! adapter process at all: the first session is a connection to the
+//! adapter the debuggee started.
+//!
 //! The owner still sees **one** session (`docs/web/debug.md`, "One
 //! session, its processes as threads"):
 //!
@@ -203,6 +211,9 @@ struct Join {
 pub struct Prepared {
     wake: Wake,
     server: Option<(Server, crate::server::Stream, Receiver<String>)>,
+    /// The first session's connection when no process of WEEP's is the
+    /// adapter (debugpy's attach by `connect`).
+    link: Option<crate::server::Stream>,
 }
 
 /// One debug session: the adapter, and every session it asked for.
@@ -213,6 +224,11 @@ pub struct Client {
     ids: Ids,
     /// A server adapter's process (none for an adapter on its pipes).
     server: Option<Server>,
+    /// The adapter may have child sessions: a server, or an adapter that
+    /// names where its children are reached (debugpy,
+    /// `adapters::connects_children`). Its sessions' breakpoint ids are the
+    /// tree's own, and what every session is told is kept for the next.
+    many: bool,
     wake: Wake,
     /// What every session is told: each file's breakpoints, with the ids
     /// the owner knows them by ...
@@ -271,6 +287,14 @@ impl Client {
         if let Start::Configured(configuration) = start {
             run_before(&configuration.before)?;
         }
+        if let Some((host, port)) = crate::adapters::first_address(adapter, start) {
+            let link = crate::server::tcp(&host, port)?;
+            return Ok(Prepared {
+                wake,
+                server: None,
+                link: Some(link),
+            });
+        }
         let server = if adapter.server {
             let (err_tx, err_rx) = channel::<String>();
             let tcp = std::env::var_os("WEEP_DAP_TCP").is_some();
@@ -280,7 +304,11 @@ impl Client {
         } else {
             None
         };
-        Ok(Prepared { wake, server })
+        Ok(Prepared {
+            wake,
+            server,
+            link: None,
+        })
     }
 
     /// The rest of [`Client::start`], quick: the first session opened on
@@ -292,12 +320,13 @@ impl Client {
         start: Start,
         breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
     ) -> Result<Client, String> {
-        let Prepared { wake, server } = prepared;
+        let Prepared { wake, server, link } = prepared;
         let mut client = Client {
             adapter: adapter.clone(),
             nodes: Vec::new(),
             ids: Ids::default(),
             server: None,
+            many: adapter.server || crate::adapters::connects_children(adapter),
             wake: wake.clone(),
             breakpoints: BTreeMap::new(),
             next_breakpoint: BREAKPOINT_BASE,
@@ -311,16 +340,23 @@ impl Client {
             over: false,
             stopping: false,
         };
-        let root = match (adapter.server, server) {
-            (true, Some((server, stream, err_rx))) => {
-                for (path, rows) in &breakpoints {
-                    client.remember_breakpoints(path, rows);
-                }
+        if client.many {
+            for (path, rows) in &breakpoints {
+                client.remember_breakpoints(path, rows);
+            }
+        }
+        let root = match (adapter.server, server, link) {
+            (true, Some((server, stream, err_rx)), None) => {
                 let pid = server.pid();
                 client.server = Some(server);
                 Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
             }
-            (false, None) => Connection::start(adapter, start, breakpoints, wake)?,
+            // No process to read the stderr of: a channel nothing writes to.
+            (false, None, Some(stream)) => {
+                let (_, no_stderr) = channel();
+                Connection::connect(adapter, stream, 0, no_stderr, start, breakpoints, wake)
+            }
+            (false, None, None) => Connection::start(adapter, start, breakpoints, wake)?,
             _ => {
                 return Err(format!(
                     "{}: prepared for another kind of adapter",
@@ -355,7 +391,8 @@ impl Client {
     /// The session a request with nothing to route by goes to: the one
     /// last stopped while it lives, else the newest, else the first.
     fn focus(&self) -> usize {
-        if self.live(self.focus) && (self.focus != 0 || self.nodes.len() == 1) {
+        let root_ok = self.nodes.len() == 1 || self.root_has_threads();
+        if self.live(self.focus) && (self.focus != 0 || root_ok) {
             return self.focus;
         }
         (1..self.nodes.len())
@@ -375,12 +412,22 @@ impl Client {
         Some((conn, session, inner))
     }
 
+    /// Whether the first session is a process with threads of its own
+    /// (debugpy's), not only a parent (js-debug's): it told of a thread,
+    /// or stopped.
+    fn root_has_threads(&self) -> bool {
+        self.nodes
+            .first()
+            .is_some_and(|n| !n.threads.is_empty() || n.stopped.is_some())
+    }
+
     /// A thread's session; a thread of the first session while children
     /// have the threads (an owner that knew none says thread 0) is the
-    /// focused session's first.
+    /// focused session's first. A first session with threads of its own
+    /// keeps its own.
     fn route_thread(&mut self, thread_id: i64) -> Option<(&mut Connection, usize, i64)> {
         let (session, _) = self.ids.split(thread_id);
-        if session == 0 && self.nodes.len() > 1 {
+        if session == 0 && self.nodes.len() > 1 && !self.root_has_threads() {
             let focus = self.focus();
             if focus != 0 {
                 let inner = self.nodes[focus].threads.first().copied()?;
@@ -529,7 +576,7 @@ impl Client {
     /// Replaces the breakpoints of one file (an empty list clears them),
     /// in every session.
     pub fn set_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) -> RequestId {
-        if self.server.is_none() {
+        if !self.many {
             return self.broadcast(|c| c.set_breakpoints(path, breakpoints));
         }
         self.remember_breakpoints(path, breakpoints);
@@ -562,7 +609,7 @@ impl Client {
     /// its slot in the answer carries that breakpoint's id, which a stop
     /// on it names in `hit_breakpoint_ids`.
     pub fn set_function_breakpoints(&mut self, breakpoints: &[FunctionBreakpoint]) -> RequestId {
-        if self.server.is_some() {
+        if self.many {
             self.function = Some(breakpoints.to_vec());
         }
         self.broadcast(|c| c.set_function_breakpoints(breakpoints))
@@ -572,7 +619,7 @@ impl Client {
     /// `exceptionBreakpointFilters`; others are left out) and every other
     /// off, in every session.
     pub fn set_exception_breakpoints(&mut self, filters: &[String]) -> RequestId {
-        if self.server.is_some() {
+        if self.many {
             self.exceptions = Some(filters.to_vec());
         }
         self.broadcast(|c| c.set_exception_breakpoints(filters))
@@ -931,7 +978,7 @@ impl Client {
                     None if session != 0 => node.threads.first().copied(),
                     known => known,
                 };
-                let hit_breakpoint_ids = if self.server.is_some() {
+                let hit_breakpoint_ids = if self.many {
                     hit_breakpoint_ids
                         .iter()
                         .filter_map(|id| node.breakpoint_ids.get(id).map(|(_, _, own)| *own))
@@ -968,7 +1015,7 @@ impl Client {
                     self.next_stop(events);
                 }
             }
-            Event::BreakpointChanged { path, breakpoint } if self.server.is_some() => {
+            Event::BreakpointChanged { path, breakpoint } if self.many => {
                 self.breakpoint_changed(session, path, breakpoint, events);
             }
             Event::RunInTerminal(mut request) => {
@@ -1045,12 +1092,17 @@ impl Client {
     }
 
     /// The adapter asked for a child session: one more connection to the
-    /// server, started with the request's configuration and told every
+    /// server, or to the address the request's configuration names
+    /// (debugpy's), started with that configuration and told every
     /// breakpoint before its `configurationDone`.
     fn start_child(&mut self, parent: usize, start: StartDebugging, events: &mut Vec<Event>) {
-        let connected = match &self.server {
-            Some(server) => server.connect().map(|stream| (stream, server.pid())),
-            None => Err(format!(
+        let address = crate::adapters::child_address(&self.adapter, &start.configuration);
+        let connected = match (&self.server, address) {
+            (Some(server), _) => server.connect().map(|stream| (stream, server.pid())),
+            (None, Some((host, port))) => {
+                crate::server::tcp(&host, port).map(|stream| (stream, self.root().adapter_pid()))
+            }
+            (None, None) => Err(format!(
                 "{} speaks on its pipes: it has one session",
                 self.adapter.name
             )),
@@ -1122,7 +1174,7 @@ impl Client {
         }
         // A file's breakpoints: this session's verdicts, the owner's ids.
         let result = match result {
-            Ok(Response::SetBreakpoints { path, breakpoints }) if self.server.is_some() => {
+            Ok(Response::SetBreakpoints { path, breakpoints }) if self.many => {
                 let request = self.ids.split(id.0).1;
                 let answered =
                     self.breakpoints_answered(session, request, &path, breakpoints, events);
@@ -1530,6 +1582,7 @@ mod tests {
         let prepared = Prepared {
             wake: Arc::new(|| {}),
             server: Some((Server::stand_in(child), stream, stderr)),
+            link: None,
         };
         Client::open(&adapter, prepared, start, breakpoints).unwrap()
     }
