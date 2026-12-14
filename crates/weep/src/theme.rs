@@ -1698,6 +1698,31 @@ pub mod metrics {
     pub const SETTINGS_TREE_CHEVRON_X: f32 = 15.33;
     pub const SETTINGS_TREE_INDENT: f32 = 16.67;
     pub const SETTINGS_CONTENT_GAP: f32 = 26.;
+    /// The Keymap tab (`keymap_view.rs`; `docs/fleet-probe.md`, "Settings
+    /// menu and Keymap", Linux at scale 2): a fixed column centred in the
+    /// island, the field 556 x 24 and the rows 561 wide on a 26 pitch with
+    /// a 24 px wash, their titles 12 in and their chords ending 18 from the
+    /// row's end, each chord of a selected or hovered row in an 18 px box
+    /// about 4.5 wider at each side (radius about 2, estimate); the "⋮"
+    /// (20 px) and the gear in a column of their own beside them. The
+    /// field's top under the tab row and the gaps are estimates.
+    pub const KEYMAP_FIELD_TOP: f32 = 26.;
+    pub const KEYMAP_FIELD_HEIGHT: f32 = 24.;
+    pub const KEYMAP_FIELD_PAD_RIGHT: f32 = 6.;
+    pub const KEYMAP_LIST_GAP: f32 = 12.;
+    pub const KEYMAP_COLUMN_WIDTH: f32 = 561.;
+    pub const KEYMAP_ROW_HEIGHT: f32 = 26.;
+    pub const KEYMAP_ROW_WASH: f32 = 24.;
+    pub const KEYMAP_ROW_PAD_X: f32 = 12.;
+    pub const KEYMAP_ROW_PAD_RIGHT: f32 = 18.;
+    pub const KEYMAP_CHORD_GAP: f32 = 6.;
+    pub const KEYMAP_CHORD_HEIGHT: f32 = 18.;
+    pub const KEYMAP_CHORD_PAD_X: f32 = 4.5;
+    pub const KEYMAP_CHORD_RADIUS: f32 = 2.;
+    pub const KEYMAP_BUTTON: f32 = 20.;
+    pub const KEYMAP_SIDE_WIDTH: f32 = 32.;
+    /// The Keymap tab's shortcut dialog: 416 wide (the probe).
+    pub const SHORTCUT_DIALOG_WIDTH: f32 = 416.;
     pub const SETTINGS_TITLE_TOP: f32 = 24.;
     pub const SETTINGS_TITLE_SIZE: f32 = 20.;
     pub const SETTINGS_TITLE_LINE: f32 = 32.;
@@ -2649,6 +2674,22 @@ scaled_metrics!(
     settings_column_inset = SETTINGS_COLUMN_INSET,
     settings_field_top = SETTINGS_FIELD_TOP,
     settings_field_height = SETTINGS_FIELD_HEIGHT,
+    keymap_field_top = KEYMAP_FIELD_TOP,
+    keymap_field_height = KEYMAP_FIELD_HEIGHT,
+    keymap_field_pad_right = KEYMAP_FIELD_PAD_RIGHT,
+    keymap_list_gap = KEYMAP_LIST_GAP,
+    keymap_column_width = KEYMAP_COLUMN_WIDTH,
+    keymap_row_height = KEYMAP_ROW_HEIGHT,
+    keymap_row_wash = KEYMAP_ROW_WASH,
+    keymap_row_pad_x = KEYMAP_ROW_PAD_X,
+    keymap_row_pad_right = KEYMAP_ROW_PAD_RIGHT,
+    keymap_chord_gap = KEYMAP_CHORD_GAP,
+    keymap_chord_height = KEYMAP_CHORD_HEIGHT,
+    keymap_chord_pad_x = KEYMAP_CHORD_PAD_X,
+    keymap_chord_radius = KEYMAP_CHORD_RADIUS,
+    keymap_button = KEYMAP_BUTTON,
+    keymap_side_width = KEYMAP_SIDE_WIDTH,
+    shortcut_dialog_width = SHORTCUT_DIALOG_WIDTH,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,
     settings_scope_name_gap = SETTINGS_SCOPE_NAME_GAP,

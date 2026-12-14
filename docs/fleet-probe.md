@@ -6739,3 +6739,153 @@ used as a plain name, like a macro; a macro's value as a number only when it is 
 a designated initialiser's field and `Base<T>(w)` in an initialiser list as the stock queries
 have them. Also seen in WEEP: with Smart Mode on and no clangd, the toast
 "Smart Mode / clangd was not found: no clangd on PATH" as information, once.
+
+## Settings menu and Keymap (Linux, `xprobe.py` display 243, scale 2, 2026-12-14)
+
+Fleet 1.48.261 offline in Preview on the fixture, dark theme, 1280 x 800, zoom 1.0, a fresh
+scratch profile (no user keymap file at the start). Driven step by step (`xprobe.py open`, `key`,
+`move`, `click`, `shot`), the files read from the scratch home after each step; the main shots
+replay as `tools/fleet-probe/scenes/keymap.json` (Fleet steps only, nothing saved). Shots:
+`tools/fleet-probe/out/keymap/`. Logical px = device px / 2 read off the shot (the shot includes
+the window's 1 device px border); colours as painted. Where a value is not measured it says so.
+
+### The toolbar gear's dropdown
+
+| | Fleet |
+| --- | --- |
+| rows, in order | **Settings** (chord "Ctrl+," at the right), **Keymap**, **Theme**, **Plugins**, **What's New**, **Configure Workspace...**, a separator, **License Manager**. "Configure Workspace..." was not in the list we expected; it shows with a workspace open (not checked without one). No other row has a chord (`gear-menu.png`) |
+| icons | each row a 16 px line icon in `#E0E1E4` (ink 13 x 14.5, 1005.5–1018.5 x 48.5–63 on Settings): Settings the hexagon gear (the toolbar's), Keymap a keyboard, Theme a half-filled circle, Plugins a puzzle piece, What's New a gift box, Configure Workspace a window with a small gear, License Manager a card with a rosette. Fleet's own pictures: WEEP needs expui or its own |
+| box | 990–1272 x 36–256.5: **282 wide**, `#252629` fill, 1 device px border `#414245`, corner radius about 6 (estimate, from the anti-aliasing), a shadow about 10 deep below and left |
+| place | its top on the toolbar's bottom (36, the islands' top line), 4 under the gear button's hover box (1116.5–1143.5 x 4–32, `#1E1E1E` under the pointer); its right edge at 1272, the island's right edge (8 in from the window), not the button's (1143.5). Whether it is right-aligned to that inset or left-aligned to the button and pushed back inside the window was not told apart (one window size only) |
+| rows | **28 pitch**, the first at 42–70 (6 padding under the border's top), the last (License Manager) 222.5–250.5 with 6 to the bottom. The hover wash `#194474` 28 tall, inset 6 from both sides (996–1266), radius about 4 (estimate); the pointer moves it, keys not tried |
+| text | label `#E0E1E4` from 1024 (icon box 1004–1020 at a 14 inset, 4 to the text); chord `#969798`, right-aligned, ending at 1257.5 (14.5 from the box's right edge) |
+| separator | 1 device px `#414245` at y 216, inset 8 from both sides (998–1264); 6 from the row above, 6.5 to the row below |
+
+What each row opens:
+
+| Row | Opens |
+| --- | --- |
+| Settings | the Settings tab (`open-settings`, Ctrl+,) |
+| Keymap | **the Keymap selector** (`select-keymap`), not the Keymap tab |
+| Theme | **the Theme selector** (`select-theme`): the same frame, title "Theme", placeholder "Select color theme"; rows Fleet Dark, Fleet Light, Sync with OS, a separator, a group header "Custom themes" (`text.secondary`-grey, not a row) with Dark Purple, a separator, "Edit Color Theme..." (`edit-color-theme`). The current theme is selected when it opens (`select-theme.png`). **It previews**: each selection move applies the theme to the whole window and writes it to `settings.json` at once (`"theme": "light"`, `"sync-with-os"`, `"dark_purple"`, `"dark"`); the "Edit Color Theme..." row puts back the theme it opened with; Escape writes the original back (`"theme": "dark"`), so a fresh profile gains a `"theme"` key just by opening and closing it (`select-theme-preview-light.png`) |
+| Plugins | the Plugins tab (`open-plugins`; a puzzle icon, "Plugins": "Search marketplace", "Bundled 69") |
+| What's New | nothing visible offline: Fleet's log says "Unable to fetch blogpost data for What's New page: java.net.SocketException" (`show-whats-new`); the tool it would open was not seen |
+| Configure Workspace... | the Settings tab with the workspace's scope chip selected (its id not found among the inventory's documented ids) |
+| License Manager | a "License Manager" tab (`open-license-manager`): "Your Licenses", "You don't have any licenses yet", Refresh, "Recommended Plugins" |
+
+### The Keymap selector (`select-keymap`)
+
+The Goto frame (as the Toolchains and Run & Debug selectors): 300–979.5 x 64–354.5, 680 wide,
+centred on the window, `#252629`, border `#414245` (`select-keymap.png`).
+
+| | Fleet |
+| --- | --- |
+| title | "Keymap", bold, `#FFFFFF`, its text from 316.5 |
+| field | placeholder "Select keymap" (`#898E94`, from 321.5); the ring box 308–972 x 108–136 (28 tall), ring 1 px `#2A7DEB` with a 2 px halo `#224271` outside it, fill the popup's |
+| rows | **Fleet, IntelliJ IDEA, Eclipse, VS Code, Sublime Text, Emacs**, a separator, **Edit Keymap...**. The presets `ij-classic` and `visual-studio` of `out/keymaps/` are not offered. No icons, no check mark, no chord |
+| which is selected | **the current keymap, moved to the top** and selected: after choosing VS Code the list reads VS Code, Fleet, IntelliJ IDEA, Eclipse, Sublime Text, Emacs (`select-keymap-current-first.png`); the others keep their order |
+| row geometry | 26 pitch, the wash 24 tall (`#194474`), inset 6 (306–974); the first row 148–172 (10 under the field's halo); text from 315 in `#E0E1E4`; the last preset row ends 302, 8 to the separator (1 px `#38393B` at 310), 8 to "Edit Keymap..." (319–343), 11.5 to the bottom |
+| pointer and keys | the selection follows the pointer (no separate hover wash); Down and Up wrap through the whole list, "Edit Keymap..." included (Up from Fleet selects it) |
+| typing | filters with the Goto matcher, matched letters washed (`#5C5640` over the selection); **"Edit Keymap..." is filtered like a row**: "e" keeps all seven (Fleet, IntelliJ IDEA, Eclipse, VS Code, Sublime Text, Emacs on the first pass; Fleet, IntelliJ IDEA, VS Code, Sublime Text, Emacs, Eclipse on the scene's run: a filtered list is ranked, ties not stable), "ec" leaves Eclipse alone (no separator, no Edit row), "map" leaves "Edit Keymap..." alone, "ecz" shows "No keymaps found" centred in a shorter popup (bottom 286) |
+| choosing a preset (click or Enter) | the popup closes and `settings.json` gets **`"keymap": "vscode"`** (choosing Fleet writes **`"keymap": "fleet"`**, the key is not removed); no toast; the new chords apply at once (the empty pane's hints became "Ctrl+Shift+A Go To...", "F1 Actions..."); `localStorage/keymap.0.json` (the resolved keymap) is rewritten. The ids of the other presets were not written in this pass |
+| no preview | moving the selection changes nothing; Escape leaves `settings.json` as it was |
+| "Edit Keymap..." | opens the Keymap tab (below) |
+
+Actions with "keymap" in Actions (Ctrl+Shift+K): "Edit Keymap in JSON File..." (`edit-keymap-file`),
+"Edit Keymap..." (`open-keymap`), "Select Keymap..." (`select-keymap`) (`actions-keymap.png`).
+
+### The Keymap tab (`open-keymap`)
+
+An editor tab: a keyboard icon and "Keymap" (the usual 28 px tab pill, `#142F4D` with a `#0E4F98`
+border when focused). It opens with the field focused and the first row selected
+(`keymap-tab.png`; `keymap-tab-no-left-panel.png` with the Files panel hidden).
+
+| | Fleet |
+| --- | --- |
+| field | placeholder **"Search actions"** (`#898E94`, text from 28.5 inside the ring); ring box 538–1094 x 96–120 (**556 x 24**) with the left panel open, 354–910 without; ring `#2A7DEB` 1 px, halo `#224271` 2 px, fill the editor's `#18191B`. A magnifier at the left (ink from 7 in, about 11 x 11, `#909192`); a **keyboard icon at the right** (ink 14 x 10, 892–906 x 103–113, 3 from the ring, `#E0E1E4`), tooltip **"Search by Shortcut"**. No results: the ring turns `#E1465E` with a `#742831` halo and the list is empty |
+| the keyboard icon | a toggle: on, the icon turns blue, the query is cleared, the placeholder becomes **"Search shortcuts"** and the field records keys: Ctrl+C shows "Ctrl+C" and lists only Copy (Ctrl+C or Ctrl+Insert), exact chord, not Ctrl+Shift+C; the next chord replaces the text (Ctrl+K: "Goto \| Go To..."). Clicking the icon again goes back to text search (`search-by-shortcut-*.png`) |
+| text search | matches titles (washed letters, as Goto) and **action ids** ("debug/step-into" lists Debug \| Step Into and Debug \| Force Step Into, unwashed); **not chord text** ("F11", "ctrl+insert" found nothing) |
+| gear button | right of the field: a 20 x 20 ghost button at 926–946 x 98–118 (16 after the field's ring), `#2C2D2F` under the pointer, tooltip **"More Actions..."**; its menu opens with its top-left at the button's top-right (946–1127 x 98–166, 181 wide): **"Restore All Defaults..."**, **"Keyboard Shortcuts PDF"** (`keymap-tab-gear-menu.png`) |
+| Restore All Defaults... | a dialog **"Restore Default Keymap"**, "Do you want to restore all default shortcuts?", a close cross, Cancel and a red **Restore** (focused); Restore empties the user keymap file's array (`{"keymap": []}`, below) and leaves `settings.json`'s `"keymap"` alone (`restore-all-defaults.png`) |
+| Keyboard Shortcuts PDF | hands Fleet's bundled `lib/app/keymaps/keymap.pdf` to the system opener (the stand-in `xdg-open` got the path); nothing in the window. Not for WEEP (clean room) |
+| rows | title left, chords right-aligned, joined by **" or "** (the word in `#E0E1E4`, as the chords and the title). A title with a group reads "Debug \| Step Into": the group, then a **drawn vertical bar** (1 device px, about 16.5 tall, `#E0E1E4`, taller than the caps), then the title |
+| row geometry | **26 pitch, 24 tall** (the wash), the first at 132–156 (12 under the field's ring); the row spans 536–1097 (561: 2 left of the ring, 3 right of it); title text from 548 (12 in), chord text ending at 1079 (18 from the row's right edge); the list scrolls under the field to the island's bottom; a 6 px scrollbar thumb (`#363739`) at 940–946, in the gear's column right of the rows |
+| content width | fixed: the field 556 and the rows 561 at both island widths seen (896 and 1264); the field and rows are centred 7.5 left of the island's centre (centre 816.5 in an island 376–1272, 632.5 in 8–1272). The 7.5 is unexplained (the scrollbar column at the right is a guess); the gear and the ⋮ stand outside that block |
+| selected row | wash `#113C6B` focused (`#363739` while the gear's menu has the focus); **each chord in a box** of the editor's background `#18191B`: 18 tall (3 inside the row), the text padded about 4.5 on each side (the text keeps its place; the box grows round it), radius about 2 (estimate); "or" between the boxes stays unboxed. The **⋮ button** (three dots 5 apart, `#E0E1E4`) 20 x 20 at 926–946, centred on the row; tooltip not read |
+| hovered row | wash `#222325`, its chords boxed and its own ⋮ shown as the selected row's |
+| chord tooltip | over a row's chords: **"From default keymap"** when every chord is the preset's; mixed: **"Shift+Numpad Enter is from default keymap, Ctrl+Alt+Shift+P is defined by user"** (`chord-tooltip-*.png`). No other mark on a changed row: **no modified mark** in the list |
+| order | **bound actions first, ordered by action id** (ai/generate-code, ai/terminal-fix-command, alternative-confirm, apply-primary-quick-fix, arrow-down, arrow-left "Move Caret Left", arrow-right, arrow-up, back, cancel, ... comment-block "Toggle Block Comment", ..., confirm "Go to Next Placeholder", ...: `out/actions-bound.txt`'s order exactly), **then the unbound actions** (listed too: "Debug \| Force Step Into", "Copy Path", ...), in an order consistent with id (or title; not told apart). A row changes group as it gains or loses its last chord. With a query the same two groups hold; which row is selected after typing was not always the first ("copy" selected "Editor \| Copy", the 9th): not settled |
+| Enter / double-click | Enter on an unbound row opens **Add Shortcut**; Enter on a bound row and a double-click on a bound row's title open **Replace Shortcut**, which replaces the row's **first** chord (Alternative Confirm: `shift-return` removed, the new chord added) |
+
+The ⋮ menu (opens with its top-left at the button's top-right, as the gear's; 186 wide for Step
+Into's; `keymap-row-menu*.png`):
+
+| Row | Shown |
+| --- | --- |
+| "Replace Ctrl+; Shortcut...", "Replace F11 Shortcut..." | one per chord, in the row's order |
+| "Add Shortcut..." | always |
+| separator, **"Reset Shortcuts"** | always; disabled (`#717173`) until the action's bindings differ from the preset, then enabled |
+| separator, "Remove Ctrl+;", "Remove F11" | one per chord, in **red** `#EC5D6F`; none (and no separator) on an unbound row |
+
+Menu rows 28 pitch, 6 padding top and bottom, separators 6 + 1 px + 6, `#252629` fill, border
+`#414245`, as the gear dropdown.
+
+The shortcut dialog (`add-shortcut-*.png`, `replace-shortcut-dialog.png`): a modal card at the
+Goto top, centred on the window, 432–848 x 64–256 (**416 wide**), title **"Add Shortcut"** or
+**"Replace Shortcut"**, the line **"Select shortcut for 'Debug | Step Into':"** (the title as
+the row shows it, bar included), a recording field with placeholder **"Press key combination"**
+(empty also for Replace), Cancel and Save (Save disabled while empty).
+
+| | Fleet |
+| --- | --- |
+| recording | every key is recorded, **Escape and Enter included** (Escape does not close the dialog; the mouse's Cancel does); a chord is shown as "Ctrl+Alt+Shift+I"; a second chord within about 0.3 s of the last **appends a stroke** ("Ctrl+K Ctrl+S", three strokes kept: "Ctrl+K Ctrl+S Ctrl+D"), one about 0.5 s or more later **replaces** the text (the threshold lies between, an estimate from xdotool's timing) |
+| conflict | under the field an info icon (blue) and **"This shortcut may conflict with 'Copy'"**; several: "...with 'Go to Next Placeholder', 'Wrap Line'" (comma-separated, wrapping, the dialog growing). Save stays enabled: a conflict does not block |
+| Save | closes the dialog and writes the file at once; the chord joins the row's chords **at the end** |
+
+**What Fleet writes.** The user keymap is **`~/.config/JetBrains/Fleet/user.json`**
+(`edit-keymap-file` opens it; it appeared, as `{"keymap": []}`, once the Keymap tab and its dialog
+had been used). Fleet keeps the array of the current file; each edit, in order:
+
+```jsonc
+// Add Shortcut (Ctrl+Alt+Shift+I on "Debug | Step Into"):
+{"keymap": [{"key": "ctrl-shift-alt-i", "action": "debug/step-into"}]}
+
+// Remove F11 (a preset chord), then Remove Ctrl+Alt+Shift+I (the one just added):
+// the preset chord gets an entry with "-" before the action id; the user's own entry is deleted.
+{"keymap": [{"key": "f11", "action": "-debug/step-into"}]}
+
+// Remove Ctrl+; as well (the row now unbound, moved to the unbound group):
+{"keymap": [{"key": "f11", "action": "-debug/step-into"},
+            {"key": "ctrl-semicolon", "action": "-debug/step-into"}]}
+
+// Reset Shortcuts on the row: every entry of the action deleted.
+{"keymap": []}
+
+// Replace F11 Shortcut... with Ctrl+Alt+Shift+O: a removal and an addition.
+{"keymap": [{"key": "f11", "action": "-debug/step-into"},
+            {"key": "ctrl-shift-alt-o", "action": "debug/step-into"}]}
+
+// Add Shortcut on "Editor | Copy" with three quick strokes: strokes joined by a space.
+{"key": "ctrl-k ctrl-s ctrl-d", "action": "editor/copy"}   // appended to the array
+
+// Replace (double-click) on Alternative Confirm: the first chord removed.
+{"key": "shift-return", "action": "-alternative-confirm"}, {"key": "ctrl-shift-alt-p", "action": "alternative-confirm"}
+
+// Restore All Defaults...: the array emptied.
+```
+
+The file as written: two-space indent, `"key"` before `"action"`, no trailing newline; the
+empty form is `{\n  "keymap": [\n\n  ]\n}` when Fleet creates the file (the scene's run: it
+exists after the dialog was only cancelled) and `{\n  "keymap": [\n    \n  ]\n}` after
+Restore All Defaults. Modifiers are spelled in Fleet's keymap order
+**ctrl-shift-alt** (not the title's Ctrl+Alt+Shift), keys in Fleet's names (`semicolon`,
+`return`, `f11`). With `user.json` open in an editor tab, the Keymap tab's edits went into that
+document (its tab marked modified) and reached the disk only on its save. One removal (the first,
+Remove F11) did not show in the row or the file until the next edit, which wrote both: once,
+not repeated by the later removals; taken as a timing quirk of the probe, not Fleet's rule.
+
+Not seen or not settled: the What's New tool (offline), the gear dropdown's anchoring rule, the
+⋮ button's tooltip, the keyboard focus order in the tab (Tab not tried), the font sizes (the
+same UI face as the menus; not measured here), the stroke timeout's exact value, how a chord
+already bound to the same action is treated, the ids written for IntelliJ IDEA, Eclipse,
+Sublime Text and Emacs.

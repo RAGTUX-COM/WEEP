@@ -53,6 +53,7 @@ mod input;
 mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;
 mod keymap;
+mod keymap_view;
 mod label; // a label cut only when its box is narrower than its text
 mod layout;
 mod list; // every list's keys, built once (Fleet's ids in the `List` context)
@@ -76,9 +77,11 @@ mod run_tool;
 mod rust_tools; // M9: what the seven tools share
 mod scrollbar;
 mod search_tool;
+mod selector_popup;
 mod settings;
 mod settings_schema;
 mod settings_view;
+mod shortcut_dialog;
 mod skin;
 mod smooth_scroll; // a scroll gliding to its target (`smoothScrolling`; plain)
 mod snapshots_tool; // M10: the Snapshots tool (the history lane)
@@ -572,14 +575,7 @@ fn main() {
             run_popup::bind_keys(cx);
             // M12: Goto's run rows debug on Alt+Enter too.
             goto::bind_keys(cx);
-            let preset = cx
-                .global::<settings::AppSettings>()
-                .settings
-                .keymap()
-                .to_string();
-            let keymap = keymap::load(&preset);
-            keymap::bind(&keymap, cx);
-            cx.set_global(keymap::Hints::from_keymap(&keymap));
+            keymap::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", actions::Quit, None),
                 KeyBinding::new("up", actions::PopupUp, Some("Popup")),
@@ -588,6 +584,16 @@ fn main() {
                 KeyBinding::new("right", actions::PopupRight, Some("Popup")),
                 KeyBinding::new("pageup", actions::PopupPageUp, Some("Popup")),
                 KeyBinding::new("pagedown", actions::PopupPageDown, Some("Popup")),
+                // The Keymap tab's rows (`keymap_view.rs`).
+                KeyBinding::new("up", actions::PopupUp, Some(keymap_view::CONTEXT)),
+                KeyBinding::new("down", actions::PopupDown, Some(keymap_view::CONTEXT)),
+                KeyBinding::new("pageup", actions::PopupPageUp, Some(keymap_view::CONTEXT)),
+                KeyBinding::new(
+                    "pagedown",
+                    actions::PopupPageDown,
+                    Some(keymap_view::CONTEXT),
+                ),
+                KeyBinding::new("enter", actions::PopupConfirm, Some(keymap_view::CONTEXT)),
                 KeyBinding::new("pageup", actions::PopupPageUp, Some("SettingsTool")),
                 KeyBinding::new("pagedown", actions::PopupPageDown, Some("SettingsTool")),
                 KeyBinding::new("tab", actions::PopupTab, Some("Popup")),

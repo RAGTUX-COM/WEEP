@@ -1,0 +1,471 @@
+//! The toolbar gear's menu and what it opens (`docs/fleet-probe.md`,
+//! "Settings menu and Keymap"): Fleet's rows Settings (`open-settings`),
+//! Keymap (`select-keymap`) and Theme (`select-theme`), each with its icon,
+//! the menu hanging from the toolbar's bottom with its right edge on the
+//! island's. Fleet's Plugins, What's New, Configure Workspace... and License
+//! Manager rows have nothing behind them in WEEP and are left out.
+//!
+//! The Keymap and Theme selectors are `selector_popup.rs`. The Keymap
+//! selector lists the current preset first; a choice writes the `keymap`
+//! setting into WEEP's file, which binds the keymap again
+//! (`keymap::refresh`); its last row, "Edit Keymap...", opens the Keymap
+//! tab (`open-keymap`). The Theme selector previews: each row the selection
+//! moves onto is written as `theme`, and Escape writes the first one back,
+//! as Fleet does.
+
+use super::*;
+use crate::actions::{OpenKeymap, SelectKeymap, SelectTheme, ShowSettingsMenu};
+use crate::dialog::DialogButton;
+use crate::keymap_view::{KeymapView, KeymapViewEvent};
+use crate::menu::{MenuEntry, MenuIcon};
+use crate::selector_popup::{Choice, Entry, SelectorEvent, SelectorPopup};
+use crate::shortcut_dialog::{ShortcutDialog, ShortcutEvent};
+use gpui::AnyElement;
+
+/// Which setting the open selector writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Selects {
+    Keymap,
+    Theme,
+}
+
+impl Selects {
+    fn key(self) -> &'static str {
+        match self {
+            Selects::Keymap => "keymap",
+            Selects::Theme => "theme",
+        }
+    }
+}
+
+/// The Theme selector's rows as Fleet lists them: Fleet Dark, Fleet
+/// Light, a rule, "Custom themes" with Dark Purple, then the theme files
+/// in WEEP's and Fleet's `themes` folders by their file names. Fleet's
+/// "Sync with OS" and "Edit Color Theme..." have nothing behind them in
+/// WEEP.
+fn theme_entries() -> Vec<Entry> {
+    let choice = |key: &str, name: &str| {
+        Entry::Choice(Choice {
+            key: key.to_string(),
+            name: name.to_string(),
+        })
+    };
+    let mut entries = vec![
+        choice("dark", "Fleet Dark"),
+        choice("light", "Fleet Light"),
+        Entry::Separator,
+        Entry::Header("Custom themes".into()),
+        choice("dark_purple", "Dark Purple"),
+    ];
+    let dirs = [
+        weep_settings::weep_config_dir(),
+        weep_settings::fleet_config_dir(),
+    ];
+    let mut found: Vec<String> = dirs
+        .into_iter()
+        .flatten()
+        .filter_map(|d| std::fs::read_dir(d.join("themes")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|e| {
+            let path = e.path();
+            (path.extension()? == "json").then(|| path.file_stem()?.to_str().map(str::to_string))?
+        })
+        .filter(|stem| !["dark", "light", "dark_purple"].contains(&stem.as_str()))
+        .collect();
+    found.sort();
+    found.dedup();
+    entries.extend(found.iter().map(|stem| choice(stem, stem)));
+    entries
+}
+
+impl Workspace {
+    /// `weep/show-settings-menu`: the gear's menu.
+    pub(super) fn show_settings_menu(
+        &mut self,
+        _: &ShowSettingsMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = *cx.global::<Metrics>();
+        let theme = cx.global::<Theme>().clone();
+        let viewport = window.viewport_size();
+        let position = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+            // Under the bar, its right edge on the gear's cell.
+            let gear = self.settings_bounds.get();
+            let right = if gear.size.width > px(0.) {
+                gear.right()
+            } else {
+                viewport.width
+            };
+            point(right, crate::toolbar::tui_height(window, cx))
+        } else {
+            // On the toolbar's bottom, its right edge on the island's (the
+            // probe: 990-1272 in a 1280 window, the island ending at 1272).
+            point(viewport.width - px(m.island_margin), px(m.toolbar_height))
+        };
+        let rows: [(&str, &str, &str, &str); 3] = [
+            ("Settings", "open-settings", "expui/general/settings", "≡"),
+            ("Keymap", "select-keymap", "weep/keyboard", "⌨"),
+            ("Theme", "select-theme", "weep/theme", "●"),
+        ];
+        let entries: Vec<MenuEntry> = rows
+            .iter()
+            .filter_map(|(label, id, path, glyph)| {
+                let mut entry = MenuEntry::labelled(*label, id, cx)?;
+                if let MenuEntry::Item(item) = &mut entry {
+                    item.icon = Some(MenuIcon {
+                        path: (*path).into(),
+                        color: theme.icon_primary,
+                        glyph,
+                    });
+                }
+                Some(entry)
+            })
+            .collect();
+        let focus = window.focused(cx);
+        let menu = cx.new(|cx| ContextMenu::new(entries, position, focus, cx).anchored_right());
+        self.show_menu(menu, cx);
+        self.menu_button = Some(crate::toolbar::Button::Settings);
+    }
+
+    /// `select-keymap`: Fleet's "Keymap" selector, the current preset first.
+    pub(super) fn select_keymap(
+        &mut self,
+        _: &SelectKeymap,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = cx
+            .global::<crate::settings::AppSettings>()
+            .settings
+            .keymap()
+            .to_string();
+        let mut entries: Vec<Entry> = crate::keymap::PRESETS
+            .iter()
+            .map(|(key, name)| {
+                Entry::Choice(Choice {
+                    key: key.to_string(),
+                    name: name.to_string(),
+                })
+            })
+            .collect();
+        entries.push(Entry::Separator);
+        entries.push(Entry::Action("Edit Keymap...".into()));
+        let entries = crate::selector_popup::current_first(entries, &current);
+        self.open_selector(
+            Selects::Keymap,
+            "Keymap",
+            "Select keymap",
+            entries,
+            current,
+            "No keymaps found",
+            cx,
+        );
+    }
+
+    /// `select-theme`: the "Theme" selector, previewing as it moves.
+    pub(super) fn select_theme(&mut self, _: &SelectTheme, _: &mut Window, cx: &mut Context<Self>) {
+        let current = cx
+            .global::<crate::settings::AppSettings>()
+            .settings
+            .theme()
+            .to_string();
+        self.open_selector(
+            Selects::Theme,
+            "Theme",
+            "Select theme",
+            theme_entries(),
+            current,
+            "No themes found",
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_selector(
+        &mut self,
+        selects: Selects,
+        title: &str,
+        placeholder: &str,
+        entries: Vec<Entry>,
+        current: String,
+        empty: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title.to_string();
+        let placeholder = placeholder.to_string();
+        let empty = empty.to_string();
+        let first = current.clone();
+        let popup =
+            cx.new(|cx| SelectorPopup::new(title, placeholder, entries, Some(first), empty, cx));
+        cx.subscribe(&popup, move |this, popup, event: &SelectorEvent, cx| {
+            if this.selector.as_ref().map(|(p, _)| p) != Some(&popup) {
+                return;
+            }
+            let write = |key: &str, cx: &mut Context<Self>| {
+                crate::settings::set_value(selects.key(), serde_json::json!(key), cx)
+            };
+            match event {
+                SelectorEvent::Selected(key) => {
+                    // Only the Theme selector previews (the probe).
+                    if selects == Selects::Theme {
+                        write(key, cx);
+                    }
+                    return;
+                }
+                SelectorEvent::Choose(key) => write(key, cx),
+                SelectorEvent::Action => {
+                    let window = this.window;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenKeymap), cx)
+                        });
+                    });
+                }
+                SelectorEvent::Cancel => {
+                    if selects == Selects::Theme {
+                        write(&current, cx);
+                    }
+                }
+            }
+            this.selector = None;
+            this.focus_active_editor(cx);
+            cx.notify();
+        })
+        .detach();
+        let handle = popup.read(cx).focus_handle(cx);
+        self.selector = Some((popup, selects));
+        self.focus_later(handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn selector_overlay(&self) -> Option<AnyElement> {
+        self.selector
+            .as_ref()
+            .map(|(p, _)| p.clone().into_any_element())
+    }
+}
+
+/// The gear menu's actions on the workspace's root.
+pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
+    d.on_action(cx.listener(Workspace::show_settings_menu))
+        .on_action(cx.listener(Workspace::select_keymap))
+        .on_action(cx.listener(Workspace::select_theme))
+        .on_action(cx.listener(Workspace::open_keymap))
+}
+
+impl Workspace {
+    /// `open-keymap`: the Keymap tab in the active split (one per
+    /// workspace; an open one is activated), as `open-settings` does.
+    pub(super) fn open_keymap(
+        &mut self,
+        _: &OpenKeymap,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let docked = self
+            .docked
+            .iter()
+            .find_map(|(_, tab)| matches!(tab.view, TabView::Keymap(_)).then(|| tab.id()));
+        if let Some(id) = docked {
+            if self.reveal_docked(id, cx) {
+                return;
+            }
+        }
+        for p in 0..self.panes.len() {
+            if let Some(ix) = self.panes[p]
+                .tabs
+                .iter()
+                .position(|t| matches!(t.view, TabView::Keymap(_)))
+            {
+                self.activate_tab(p, ix, window, cx);
+                return;
+            }
+        }
+        let view = cx.new(crate::keymap_view::KeymapView::new);
+        cx.subscribe(
+            &view,
+            |this, view, event: &KeymapViewEvent, cx| match event {
+                KeymapViewEvent::RowMenu { id, at } => this.keymap_row_menu(view, id, *at, cx),
+                KeymapViewEvent::MoreActions { at } => this.keymap_more_actions(view, *at, cx),
+                KeymapViewEvent::Edit { id, replace } => {
+                    this.open_shortcut_dialog(view, id, replace.clone(), cx)
+                }
+            },
+        )
+        .detach();
+        let p = self.active_pane;
+        let pane = &mut self.panes[p];
+        pane.tabs.push(Tab {
+            view: TabView::Keymap(view),
+            preview: false,
+        });
+        pane.active = Some(pane.tabs.len() - 1);
+        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
+        self.focus_editor_now(window, cx);
+        self.after_activate(cx);
+    }
+}
+
+impl Workspace {
+    /// The Keymap tab's "⋮" for action `id`, Fleet's rows: "Replace
+    /// <chord> Shortcut..." for each chord, "Add Shortcut...", Reset
+    /// Shortcuts (enabled while the user's file has entries for it), then a
+    /// red "Remove <chord>" for each chord.
+    fn keymap_row_menu(
+        &mut self,
+        view: Entity<KeymapView>,
+        id: &'static str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let chords = view
+            .read(cx)
+            .row(id)
+            .map(|r| r.chords.clone())
+            .unwrap_or_default();
+        let text = crate::settings::keymap_file().and_then(|p| std::fs::read_to_string(p).ok());
+        let dangerous = cx.global::<Theme>().text_dangerous;
+        let this = cx.weak_entity();
+        let dialog = |replace: Option<String>| {
+            let (this, view) = (this.clone(), view.clone());
+            move |_: &mut Window, cx: &mut App| {
+                let replace = replace.clone();
+                let view = view.clone();
+                let _ = this.update(cx, |w, cx| w.open_shortcut_dialog(view, id, replace, cx));
+            }
+        };
+        let mut entries = Vec::new();
+        for chord in &chords {
+            let label = format!("Replace {} Shortcut...", crate::keymap::presentable(chord));
+            entries.push(MenuEntry::custom(label, dialog(Some(chord.clone()))));
+        }
+        entries.push(MenuEntry::custom("Add Shortcut...", dialog(None)));
+        entries.push(MenuEntry::Separator);
+        let mut reset = MenuEntry::custom("Reset Shortcuts", move |_, cx| {
+            edit_keymap_file(cx, |text| weep_keymap::user::reset(text, id));
+        });
+        if !weep_keymap::user::touches(text.as_deref(), id) {
+            if let MenuEntry::Item(item) = &mut reset {
+                item.enabled = false;
+            }
+        }
+        entries.push(reset);
+        if !chords.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        for chord in chords {
+            let label = format!("Remove {}", crate::keymap::presentable(&chord));
+            let mut remove = MenuEntry::custom(label, move |_, cx| {
+                edit_keymap_file(cx, |text| {
+                    weep_keymap::user::remove(text, id, &chord, weep_keymap::Platform::current())
+                });
+            });
+            if let Some(extra) = remove.extra_mut() {
+                extra.color = Some(dangerous);
+            }
+            entries.push(remove);
+        }
+        let focus = Some(view.read(cx).focus_handle(cx));
+        self.open_menu(entries, at, focus, cx);
+    }
+
+    /// The gear's "More Actions...": Restore All Defaults..., which asks
+    /// first ("Restore Default Keymap") and empties the user's file's
+    /// bindings, the `keymap` preset left as it is. Fleet's "Keyboard
+    /// Shortcuts PDF" is its own document and has no WEEP counterpart.
+    fn keymap_more_actions(
+        &mut self,
+        view: Entity<KeymapView>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let entries = vec![MenuEntry::custom(
+            "Restore All Defaults...",
+            move |_, cx| {
+                let _ = this.update(cx, |w, cx| {
+                    w.confirm(
+                        "Restore Default Keymap".into(),
+                        Some("Every shortcut you changed goes back to the keymap's own.".into()),
+                        vec![
+                            DialogButton::dangerous("Restore"),
+                            DialogButton::secondary("Cancel"),
+                        ],
+                        cx,
+                        |_, ix, cx| {
+                            if ix == 0 {
+                                edit_keymap_file(cx, weep_keymap::user::restore_all);
+                            }
+                        },
+                    )
+                });
+            },
+        )];
+        let focus = Some(view.read(cx).focus_handle(cx));
+        self.open_menu(entries, at, focus, cx);
+    }
+
+    /// "Add Shortcut" or, with `replace`, "Replace Shortcut" for `id`: the
+    /// dialog records a shortcut, Save writes it.
+    fn open_shortcut_dialog(
+        &mut self,
+        view: Entity<KeymapView>,
+        id: &'static str,
+        replace: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = view.read(cx).rows().to_vec();
+        let replacing = replace.is_some();
+        let dialog = cx.new(|cx| ShortcutDialog::new(replacing, id, rows, cx));
+        cx.subscribe(&dialog, move |this, dialog, event: &ShortcutEvent, cx| {
+            if this.shortcut_dialog.as_ref() != Some(&dialog) {
+                return;
+            }
+            this.shortcut_dialog = None;
+            if let ShortcutEvent::Save(chord) = event {
+                let platform = weep_keymap::Platform::current();
+                let chord = chord.clone();
+                let replace = replace.clone();
+                edit_keymap_file(cx, |text| match &replace {
+                    Some(old) => weep_keymap::user::replace(text, id, old, &chord, platform),
+                    None => weep_keymap::user::add(text, id, &chord, platform),
+                });
+            }
+            let handle = view.read(cx).focus_handle(cx);
+            this.focus_later(handle, cx);
+            cx.notify();
+        })
+        .detach();
+        let handle = dialog.read(cx).focus_handle(cx);
+        self.shortcut_dialog = Some(dialog);
+        self.focus_later(handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn shortcut_dialog_overlay(&self) -> Option<AnyElement> {
+        self.shortcut_dialog
+            .as_ref()
+            .map(|d| d.clone().into_any_element())
+    }
+}
+
+/// The user's `keymap.json` changed by `edit` and written back, then bound
+/// again; a file that does not parse is left alone and said.
+fn edit_keymap_file(cx: &mut App, edit: impl FnOnce(Option<&str>) -> anyhow::Result<String>) {
+    let Some(path) = crate::settings::keymap_file() else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).ok();
+    let result = edit(text.as_deref()).and_then(|out| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, out)?;
+        Ok(())
+    });
+    match result {
+        Ok(()) => crate::keymap::reload(cx),
+        Err(e) => crate::workspace::notify_settings_error(format!("{}: {e:#}", path.display()), cx),
+    }
+}

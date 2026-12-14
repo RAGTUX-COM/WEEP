@@ -31,6 +31,7 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 | `weep/show-smart-mode` | action | What a click on the toolbar's lightning does, by keys: Smart Mode on when it was off, and its card opened with the focus, Tab walking its button and its "Try again" links. Fleet's lightning has no action id |
 | `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
+| `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`) and Theme (`select-theme`); Fleet's Plugins, What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
 | `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
 | `weep/prev-tool-tab` | action | The tool tab before, likewise |
 | `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |

@@ -11,6 +11,8 @@
 //! Fleet allows `//` comments and trailing commas, so the parser strips
 //! them first.
 
+pub mod user;
+
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
@@ -143,19 +145,31 @@ impl Keymap {
 
     /// Every binding that applies on `platform`, in file order. Chords that
     /// gpui cannot express (mouse buttons) are left out.
+    ///
+    /// An entry whose action starts with `-` (`{"key": "f11", "action":
+    /// "-debug/step-into"}`, what Fleet's Keymap tab writes to remove a
+    /// chord the preset gives) takes that chord away from that action as
+    /// bound by the entries before it, and binds nothing.
     pub fn resolved(&self, platform: Platform) -> Vec<Resolved> {
-        self.bindings
-            .iter()
-            .filter_map(|b| {
-                let chord = b.chord_for(platform)?;
-                let keystroke = chord_to_gpui_on(chord, platform)?;
-                Some(Resolved {
-                    chord: chord.to_string(),
-                    keystroke,
-                    action: b.action.clone(),
-                })
-            })
-            .collect()
+        let mut out: Vec<Resolved> = Vec::new();
+        for b in &self.bindings {
+            let Some(chord) = b.chord_for(platform) else {
+                continue;
+            };
+            if let Some(action) = b.action.strip_prefix('-') {
+                out.retain(|r| !(r.action == action && same_chord(&r.chord, chord, platform)));
+                continue;
+            }
+            let Some(keystroke) = chord_to_gpui_on(chord, platform) else {
+                continue;
+            };
+            out.push(Resolved {
+                chord: chord.to_string(),
+                keystroke,
+                action: b.action.clone(),
+            });
+        }
+        out
     }
 
     /// Adds or overrides bindings with those of `other` (a user keymap over
@@ -216,9 +230,12 @@ impl Keymap {
 }
 
 /// Whether two chords in Fleet's spelling are one key on `platform`
-/// (`return` and `numpadenter` are both gpui's `enter`).
-fn same_chord(a: &str, b: &str, platform: Platform) -> bool {
-    match (chord_to_gpui_on(a, platform), chord_to_gpui_on(b, platform)) {
+/// (`return` and `numpadenter` are both gpui's `enter`; `shift-ctrl-w`
+/// is `ctrl-shift-w`).
+pub fn same_chord(a: &str, b: &str, platform: Platform) -> bool {
+    // Through gpui's spelling and back: the modifiers in one order.
+    let norm = |c: &str| chord_to_gpui_on(c, platform).map(|k| chord_from_gpui(&k, platform));
+    match (norm(a), norm(b)) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,
     }
@@ -245,7 +262,7 @@ fn key_name(fleet: &str) -> Option<String> {
         "quote" | "apostrophe" => "'",
         "backquote" | "grave" | "graveaccent" | "backtick" => "`",
         "minus" | "numpadsubtract" => "-",
-        "equals" | "equal" => "=",
+        "equals" | "equal" | "equalssign" => "=",
         "plus" | "numpadadd" => "+",
         "numpadmultiply" | "asterisk" => "*",
         "leftbracket" | "openbracket" => "[",
@@ -361,9 +378,175 @@ fn single_chord_to_gpui(chord: &str, fold_shift: bool) -> Option<String> {
     Some(out)
 }
 
+/// A shortcut as gpui reports a key press (`ctrl-shift-[`, `super-k`,
+/// Linux's shift-folded `ctrl-~`) in Fleet's keymap spelling, for writing
+/// into a keymap file: `ctrl-shift-leftbracket`, `meta-k` (`cmd-k` on
+/// macOS), `ctrl-shift-graveaccent`. Modifiers in Fleet's order (ctrl,
+/// shift, alt, then meta or cmd); a sequence stays one, space-separated.
+pub fn chord_from_gpui(keystroke: &str, platform: Platform) -> String {
+    keystroke
+        .split_whitespace()
+        .map(|chord| single_chord_from_gpui(chord, platform))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The key under a shifted symbol on a US keyboard (`~` is Shift+`).
+fn unshifted(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "~" => "`",
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        "_" => "-",
+        "+" => "=",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        _ => return None,
+    })
+}
+
+/// A key's name in Fleet's files.
+fn fleet_key_name(key: &str) -> String {
+    match key {
+        "enter" => "return".into(),
+        "escape" => "escape".into(),
+        "/" => "slash".into(),
+        "\\" => "backslash".into(),
+        "." => "period".into(),
+        "," => "comma".into(),
+        ";" => "semicolon".into(),
+        "'" => "apostrophe".into(),
+        "`" => "graveaccent".into(),
+        "-" => "minus".into(),
+        "=" => "equalssign".into(),
+        "[" => "leftbracket".into(),
+        "]" => "rightbracket".into(),
+        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => format!("digit{k}"),
+        k => k.to_ascii_lowercase(),
+    }
+}
+
+fn single_chord_from_gpui(chord: &str, platform: Platform) -> String {
+    let mut parts: Vec<&str> = chord.split('-').collect();
+    // The "-" key itself: `ctrl--` splits into a last empty part.
+    let mut key = parts.pop().unwrap_or_default().to_string();
+    if key.is_empty() && parts.last() == Some(&"") {
+        parts.pop();
+        key = "-".into();
+    }
+    let has = |names: &[&str]| {
+        parts
+            .iter()
+            .any(|p| names.contains(&p.to_ascii_lowercase().as_str()))
+    };
+    let mut shift = has(&["shift"]);
+    if let Some(base) = unshifted(&key) {
+        key = base.to_string();
+        shift = true;
+    }
+    // Fleet's Keymap tab writes `ctrl-shift-alt-i` (the probe); meta and
+    // cmd last, an estimate.
+    let mut out = Vec::new();
+    if has(&["ctrl", "control"]) {
+        out.push("ctrl".to_string());
+    }
+    if shift {
+        out.push("shift".to_string());
+    }
+    if has(&["alt", "option"]) {
+        out.push("alt".to_string());
+    }
+    if has(&["cmd", "super", "win", "platform", "meta", "command"]) {
+        out.push(
+            if platform == Platform::Mac {
+                "cmd"
+            } else {
+                "meta"
+            }
+            .to_string(),
+        );
+    }
+    out.push(fleet_key_name(&key));
+    out.join("-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pressed_key_in_fleet_spelling() {
+        let l = Platform::Linux;
+        assert_eq!(chord_from_gpui("ctrl-shift-[", l), "ctrl-shift-leftbracket");
+        assert_eq!(chord_from_gpui("ctrl-~", l), "ctrl-shift-graveaccent");
+        assert_eq!(chord_from_gpui("super-k", l), "meta-k");
+        assert_eq!(chord_from_gpui("cmd-k", Platform::Mac), "cmd-k");
+        assert_eq!(chord_from_gpui("shift-alt-enter", l), "shift-alt-return");
+        assert_eq!(chord_from_gpui("ctrl-alt-shift-i", l), "ctrl-shift-alt-i");
+        assert_eq!(chord_from_gpui("ctrl--", l), "ctrl-minus");
+        assert_eq!(chord_from_gpui("ctrl-1", l), "ctrl-digit1");
+        assert_eq!(chord_from_gpui("f5", l), "f5");
+        assert_eq!(
+            chord_from_gpui("ctrl-shift-g ctrl-shift-a", l),
+            "ctrl-shift-g ctrl-shift-a"
+        );
+        // Back again, as the keymap binds it.
+        for k in [
+            "ctrl-shift-[",
+            "shift-alt-enter",
+            "ctrl-1",
+            "ctrl-/",
+            "ctrl-=",
+        ] {
+            let fleet = chord_from_gpui(k, Platform::Mac);
+            assert_eq!(
+                chord_to_gpui_on(&fleet, Platform::Mac).as_deref(),
+                Some(k),
+                "{k} via {fleet}"
+            );
+        }
+        assert_eq!(
+            chord_to_gpui_on(&chord_from_gpui("ctrl-~", l), l).as_deref(),
+            Some("ctrl-~")
+        );
+    }
+
+    #[test]
+    fn a_minus_entry_takes_a_chord_from_its_action() {
+        let k = Keymap::parse(
+            r#"{"keymap": [
+                {"key": "f11", "action": "debug/step-into"},
+                {"key": "ctrl-semicolon", "action": "debug/step-into"},
+                {"key": "f11", "action": "debug/other"},
+                {"key": "f11", "action": "-debug/step-into"}
+            ]}"#,
+        )
+        .unwrap();
+        let r = k.resolved(Platform::Linux);
+        let of = |a: &str| {
+            r.iter()
+                .filter(|x| x.action == a)
+                .map(|x| x.chord.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("debug/step-into"), ["ctrl-semicolon"]);
+        assert_eq!(of("debug/other"), ["f11"]);
+        assert!(of("-debug/step-into").is_empty());
+    }
 
     #[test]
     fn chords() {

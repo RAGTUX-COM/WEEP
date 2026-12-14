@@ -254,6 +254,11 @@ action_table! {
     "edit-settings-file" => EditSettingsFile, WORKSPACE;
     "edit-keymap-file" => EditKeymapFile, WORKSPACE;
     "open-settings" => OpenSettings, WORKSPACE;
+    "select-keymap" => SelectKeymap, WORKSPACE;
+    "open-keymap" => OpenKeymap, WORKSPACE;
+    "select-theme" => SelectTheme, WORKSPACE;
+    // WEEP's own: the toolbar gear's menu by keys (Fleet's has no id).
+    "weep/show-settings-menu" => ShowSettingsMenu, WORKSPACE;
     "quit" => Quit, WORKSPACE;
     "find" => Find, WORKSPACE;
     "replace" => Replace, WORKSPACE;
@@ -641,6 +646,11 @@ pub fn action_title(id: &str) -> String {
         "edit-settings-file" => Some("Edit Settings File"),
         "edit-keymap-file" => Some("Edit Keymap File"),
         "open-settings" => Some("Settings"),
+        "select-keymap" => Some("Select Keymap"),
+        // Fleet's Actions list (the probe).
+        "open-keymap" => Some("Edit Keymap..."),
+        "select-theme" => Some("Select Theme"),
+        "weep/show-settings-menu" => Some("Settings Menu"),
         "editor/paste-from-history" => Some("Paste from History"),
         "editor/change-line-endings" => Some("Change Line Endings"),
         "editor/move-caret-to-start-of-document" => Some("Move Caret to Start of Document"),
@@ -866,6 +876,18 @@ pub fn merge_preset(keymap: &mut Keymap, preset: &str, file: Keymap, platform: P
 /// `~/.config/weep/keymaps/`, else the bundled Fleet defaults) under the
 /// user's own file.
 pub fn load(preset: &str) -> Keymap {
+    load_reporting(preset).0
+}
+
+/// Where a preset's file is looked for: WEEP bundles none of Fleet's
+/// presets but its own, so the user copies Fleet's file there.
+pub fn preset_file(preset: &str) -> Option<std::path::PathBuf> {
+    weep_settings::weep_config_dir().map(|d| d.join("keymaps").join(format!("{preset}.json")))
+}
+
+/// [`load`], with the preset's file when it was looked for and not found.
+fn load_reporting(preset: &str) -> (Keymap, Option<std::path::PathBuf>) {
+    let mut missing = None;
     let mut keymap = match Keymap::parse(crate::assets::DEFAULT_KEYMAP) {
         Ok(k) => k,
         Err(e) => {
@@ -874,17 +896,21 @@ pub fn load(preset: &str) -> Keymap {
         }
     };
     if !preset.is_empty() && preset != "fleet" {
-        let file = weep_settings::weep_config_dir()
-            .map(|d| d.join("keymaps").join(format!("{preset}.json")));
+        let file = preset_file(preset);
         match file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
             Some(text) => match Keymap::parse(&text) {
                 Ok(p) => merge_preset(&mut keymap, preset, p, Platform::current()),
                 Err(e) => eprintln!("weep: keymap preset {preset}: {e:#}"),
             },
-            None => eprintln!(
-                "weep: keymap preset {preset:?} not found; copy Fleet's {preset}.json to {}",
-                file.map(|p| p.display().to_string()).unwrap_or_default()
-            ),
+            None => {
+                eprintln!(
+                    "weep: keymap preset {preset:?} not found; copy Fleet's {preset}.json to {}",
+                    file.as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                );
+                missing = file;
+            }
         }
     }
     if let Some(path) = crate::settings::keymap_file() {
@@ -895,7 +921,124 @@ pub fn load(preset: &str) -> Keymap {
             }
         }
     }
-    keymap
+    (keymap, missing)
+}
+
+/// The keymap bound now, with what it was made from: the `keymap` preset
+/// and the user's `keymap.json` as it was on disk. A global, so the Keymap
+/// tab lists what is bound and a change of either is bound again
+/// ([`refresh`]).
+#[derive(Clone, Debug, Default)]
+pub struct Loaded {
+    pub keymap: Keymap,
+    pub preset: String,
+    stamp: Option<std::time::SystemTime>,
+}
+
+impl Global for Loaded {}
+
+/// The bindings [`bind`] makes carry this mark, so [`refresh`] can take
+/// them out and leave every other binding (the components' own keys, the
+/// popups', those a tool binds when first opened) where it was.
+const KEYMAP_META: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(0x7EE9);
+
+fn keymap_stamp() -> Option<std::time::SystemTime> {
+    crate::settings::keymap_file()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+}
+
+fn current_preset(cx: &App) -> String {
+    cx.global::<crate::settings::AppSettings>()
+        .settings
+        .keymap()
+        .to_string()
+}
+
+/// The first binding: the `keymap` setting's preset under the user's file.
+pub fn init(cx: &mut App) {
+    let preset = current_preset(cx);
+    let stamp = keymap_stamp();
+    let keymap = load(&preset);
+    bind(&keymap, cx);
+    cx.set_global(Hints::from_keymap(&keymap));
+    cx.set_global(Loaded {
+        keymap,
+        preset,
+        stamp,
+    });
+}
+
+/// Binds the keymap again when the `keymap` setting or the user's
+/// `keymap.json` changed since it was bound (the Keymap selector, the
+/// Keymap tab, the file edited by hand): its bindings replaced in place,
+/// the hints remade. A preset whose file is missing is said in a window.
+pub fn refresh(cx: &mut App) {
+    rebind(false, cx);
+}
+
+/// The user's `keymap.json` was just written (the Keymap tab): bound again
+/// whatever its time says, two writes in one tick of the file system's
+/// clock being one time.
+pub fn reload(cx: &mut App) {
+    rebind(true, cx);
+}
+
+fn rebind(force: bool, cx: &mut App) {
+    let preset = current_preset(cx);
+    let stamp = keymap_stamp();
+    // Not bound yet: `init` binds it first.
+    let Some(loaded) = cx.try_global::<Loaded>() else {
+        return;
+    };
+    if !force && loaded.preset == preset && loaded.stamp == stamp {
+        return;
+    }
+    let preset_changed = loaded.preset != preset;
+    let (keymap, missing) = load_reporting(&preset);
+    let old: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+    let ours = |b: &KeyBinding| b.meta() == Some(KEYMAP_META);
+    let at = old.iter().position(ours).unwrap_or(old.len());
+    let mut all: Vec<KeyBinding> = old[..at].iter().filter(|b| !ours(b)).cloned().collect();
+    all.extend(bindings_of(&keymap, cx));
+    all.extend(old[at..].iter().filter(|b| !ours(b)).cloned());
+    cx.clear_key_bindings();
+    cx.bind_keys(all);
+    cx.set_global(Hints::from_keymap(&keymap));
+    cx.set_global(Loaded {
+        keymap,
+        preset: preset.clone(),
+        stamp,
+    });
+    if let (true, Some(file)) = (preset_changed, missing) {
+        crate::workspace::notify_keymap_missing(preset_title(&preset), file, cx);
+    }
+    cx.refresh_windows();
+}
+
+/// The presets Fleet's Keymap selector lists, in its order: the `keymap`
+/// setting's value and the row's name.
+pub const PRESETS: &[(&str, &str)] = &[
+    ("fleet", "Fleet"),
+    ("intellij", "IntelliJ IDEA"),
+    ("eclipse", "Eclipse"),
+    ("vscode", "VS Code"),
+    ("sublimeText", "Sublime Text"),
+    ("emacs", "Emacs"),
+];
+
+/// A preset's name as the selector and the Settings tool write it.
+pub fn preset_title(preset: &str) -> String {
+    PRESETS
+        .iter()
+        .find(|(id, _)| *id == preset)
+        .map(|(_, t)| t.to_string())
+        .or_else(|| match preset {
+            "ij-classic" => Some("IntelliJ IDEA Classic".into()),
+            "visual-studio" => Some("Visual Studio".into()),
+            _ => None,
+        })
+        .unwrap_or_else(|| preset.to_string())
 }
 
 /// A chord in Fleet's tooltip spelling for this platform ("Ctrl+Shift+F" on
@@ -926,6 +1069,10 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
                     // "Ctrl+." (eleventh pass), not the keymap's name for it.
                     if let Some(glyph) = punctuation(&part.to_ascii_lowercase()) {
                         return glyph.to_string();
+                    }
+                    // Fleet's Keymap tab: "Ctrl+Shift+Numpad /", "Numpad Enter".
+                    if let Some(key) = numpad(&part.to_ascii_lowercase()) {
+                        return key;
                     }
                     let mut c = part.chars();
                     match c.next() {
@@ -962,6 +1109,23 @@ fn fleet_order(chord: &str) -> Vec<&str> {
 }
 
 /// The character a punctuation key's keymap name stands for.
+/// A numeric keypad key as Fleet's Keymap tab writes it ("Numpad /",
+/// "Numpad Enter", "Numpad 7").
+fn numpad(key: &str) -> Option<String> {
+    let rest = key.strip_prefix("numpad")?;
+    let name = match rest {
+        "enter" => "Enter",
+        "divide" => "/",
+        "multiply" => "*",
+        "subtract" => "-",
+        "add" => "+",
+        "decimal" => ".",
+        d if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => d,
+        _ => return None,
+    };
+    Some(format!("Numpad {name}"))
+}
+
 fn punctuation(key: &str) -> Option<&'static str> {
     Some(match key {
         "period" => ".",
@@ -1098,6 +1262,12 @@ pub fn hint_for(cx: &App, action: &str) -> Option<String> {
 }
 
 pub fn bind(keymap: &Keymap, cx: &mut App) {
+    let bindings = bindings_of(keymap, cx);
+    cx.bind_keys(bindings);
+}
+
+/// The keymap's chords as gpui bindings, each marked as the keymap's.
+fn bindings_of(keymap: &Keymap, cx: &App) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     for r in keymap.resolved(Platform::current()) {
         let mut bound = self::bindings(&r.action);
@@ -1105,7 +1275,7 @@ pub fn bind(keymap: &Keymap, cx: &mut App) {
         for b in bound {
             // gpui's parser refuses a few spellings; a bad chord must not take the app down.
             match key_binding(&r.keystroke, b.action, b.context, cx) {
-                Some(binding) => bindings.push(binding),
+                Some(binding) => bindings.push(binding.with_meta(KEYMAP_META)),
                 None => {
                     eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action);
                     break;
@@ -1113,12 +1283,25 @@ pub fn bind(keymap: &Keymap, cx: &mut App) {
             }
         }
     }
-    cx.bind_keys(bindings);
+    bindings
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numpad_keys_as_fleets_keymap_tab_writes_them() {
+        assert_eq!(
+            presentable_on("ctrl-shift-numpaddivide", Platform::Linux),
+            "Ctrl+Shift+Numpad /"
+        );
+        assert_eq!(
+            presentable_on("numpadenter", Platform::Linux),
+            "Numpad Enter"
+        );
+        assert_eq!(presentable_on("numpad7", Platform::Linux), "Numpad 7");
+    }
 
     #[test]
     fn titles() {
@@ -1173,11 +1356,11 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 5
-        // (the lightning, the workspace menu, a panel's tool tabs); Linux's
-        // desktop entry, installed and removed; the tab row's menu's move
-        // and copy into a new window.
-        assert_eq!(own.len(), 81);
+        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 6
+        // (the lightning, the workspace menu, the gear's settings menu, a
+        // panel's tool tabs); Linux's desktop entry, installed and removed;
+        // the tab row's menu's move and copy into a new window.
+        assert_eq!(own.len(), 82);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

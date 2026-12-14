@@ -1,0 +1,37 @@
+{
+  "name": "keymap",
+  "about": "The settings menu and the keymap surfaces (docs/fleet-probe.md, 'Settings menu and Keymap'): the toolbar gear's dropdown (plain and with the Keymap row hovered), the Keymap selector (select-keymap) as it opens and filtered by 'e', the Theme selector (select-theme) with Fleet Light previewed, the Keymap tab (open-keymap, through the selector's 'Edit Keymap...' row) with the Files panel hidden, its gear menu, 'step into' searched, the row's menu, the Add Shortcut dialog with Ctrl+C recorded (the conflict line), and Search by Shortcut with Ctrl+C. Fleet only; nothing is saved (the dialog is cancelled), so the user's keymap file stays as it was. Coordinates are Fleet's at 1280 x 800 on Linux (the toolbar's gear at 1130, 18).",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 800],
+      ["move", 1130, 18], ["click"], ["wait", 1200], ["shot", "gear-menu"],
+      ["move", 1100, 84], ["wait", 600], ["shot", "gear-menu-hover"],
+      ["click"], ["wait", 1500], ["move", 640, 760], ["wait", 300], ["shot", "select-keymap"],
+      ["type", "e"], ["wait", 1500], ["shot", "select-keymap-e"],
+      ["key", "escape"], ["wait", 600],
+      ["move", 1130, 18], ["click"], ["wait", 1200], ["move", 1100, 112], ["click"], ["wait", 1500],
+      ["move", 640, 760], ["key", "down"], ["wait", 1500], ["shot", "select-theme-light"],
+      ["key", "escape"], ["wait", 1200],
+      ["move", 82, 18], ["click"], ["wait", 1200],
+      ["move", 1130, 18], ["click"], ["wait", 1200], ["move", 1100, 84], ["click"], ["wait", 1500],
+      ["key", "up"], ["wait", 300], ["key", "enter"], ["wait", 2500], ["move", 640, 790], ["wait", 500], ["shot", "keymap-tab"],
+      ["move", 936, 108], ["wait", 300], ["click"], ["wait", 1200], ["shot", "keymap-gear-menu"],
+      ["key", "escape"], ["wait", 500],
+      ["move", 600, 108], ["click"], ["type", "step into"], ["wait", 1500], ["shot", "keymap-search"],
+      ["move", 936, 144], ["wait", 300], ["click"], ["wait", 1200], ["shot", "keymap-row-menu"],
+      ["move", 1000, 210], ["click"], ["wait", 1200], ["key", "ctrl+c"], ["wait", 1000], ["shot", "add-shortcut-conflict"],
+      ["move", 730, 228], ["wait", 300], ["click"], ["wait", 1000],
+      ["move", 899, 108], ["click"], ["wait", 800], ["key", "ctrl+c"], ["wait", 1200], ["shot", "search-by-shortcut"]
+    ]
+  },
+  "scans": [
+    {"name": "gear dropdown, a column through it (x=1150)", "axis": "y", "at": 1150, "from": 0, "to": 280, "edges": ["dropdown top", "separator", "dropdown bottom"]},
+    {"name": "gear dropdown, a row through Theme (y=112)", "axis": "x", "at": 112, "from": 960, "to": 1280, "edges": ["dropdown left", "dropdown right"]},
+    {"name": "keymap tab, a column through the field and rows (x=640)", "axis": "y", "at": 640, "from": 40, "to": 200, "edges": ["field ring top", "field ring bottom", "selected row top", "selected row bottom"]},
+    {"name": "keymap tab, the selected row (y=150)", "axis": "x", "at": 150, "from": 300, "to": 1000, "edges": ["row left", "first chord box left", "first chord box right", "row right"]}
+  ],
+  "samples": []
+}

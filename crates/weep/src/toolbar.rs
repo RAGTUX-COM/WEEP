@@ -11,7 +11,7 @@
 //! on a double click (fourteenth pass).
 
 use crate::actions::{
-    CaptionClose, GotoEverything, GotoTool, OpenSettings, RunAndDebug, ShowMainMenu,
+    CaptionClose, GotoEverything, GotoTool, RunAndDebug, ShowMainMenu, ShowSettingsMenu,
     ToggleNotifications,
 };
 use crate::assets::icon;
@@ -227,6 +227,10 @@ pub struct ToolbarState {
     /// (the button then fills with the state's colour).
     pub smart: SmartIndicator,
     pub smart_card_open: bool,
+    /// Where the gear was laid out (its menu's right edge is the gear's),
+    /// and whether that menu is open (no tooltip then).
+    pub settings_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    pub settings_menu_open: bool,
 }
 
 /// The workspace name's button and its menu (`workspace/workspace_menu.rs`).
@@ -251,6 +255,8 @@ pub enum Button {
     Search,
     /// The workspace name (the workspace menu).
     WorkspaceName,
+    /// The gear (the settings menu).
+    Settings,
 }
 
 /// The button whose popup was open when the last mouse press came down, as
@@ -1332,11 +1338,24 @@ fn render_fleet(
                 }),
             )
         })
-        .child(
+        .child({
+            let bounds = state.settings_bounds.clone();
             icon_button("settings", "expui/general/settings", theme, m)
-                .tooltip(Tooltip::text("Settings"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
-        )
+                .when(!state.settings_menu_open, |b| {
+                    b.tooltip(Tooltip::text("Settings"))
+                })
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Settings, cx) {
+                        window.dispatch_action(Box::new(ShowSettingsMenu), cx)
+                    }
+                })
+                .relative()
+                .child(
+                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+        })
         .when(state.caption.shown(), |d| {
             d.child(div().w(px(caption_lead(state.caption, m))).flex_shrink_0())
                 .child(caption_group(state.caption, m).children([
@@ -1746,8 +1765,21 @@ fn render_tui(
         .child(
             tui_cell_button("settings", 1, cell, theme)
                 .text_color(mark)
-                .tooltip(Tooltip::text("Settings"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+                .when(!state.settings_menu_open, |b| {
+                    b.tooltip(Tooltip::text("Settings"))
+                })
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Settings, cx) {
+                        window.dispatch_action(Box::new(ShowSettingsMenu), cx)
+                    }
+                })
+                .relative()
+                .child({
+                    let bounds = state.settings_bounds.clone();
+                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full()
+                })
                 .child("≡"),
         );
 

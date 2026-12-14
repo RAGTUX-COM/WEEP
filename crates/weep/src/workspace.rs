@@ -37,6 +37,7 @@ mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-
 mod problems; // M12: the Problems tool's side (the common tools)
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
+mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
 mod smart;
 mod snapshots; // M10: the history lane (local history, the Gallery tool)
 mod snippets;
@@ -707,6 +708,8 @@ fn tui_geometry(cols: usize, rows: usize, panels: [Option<usize>; 3], status: bo
 enum TabView {
     Editor(Entity<EditorView>),
     Settings(Entity<SettingsView>),
+    /// The Keymap tab (`open-keymap`, `keymap_view.rs`).
+    Keymap(Entity<crate::keymap_view::KeymapView>),
     Diff(Entity<DiffView>),
     Tool(HostedTool),
 }
@@ -737,7 +740,7 @@ impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
             TabView::Editor(e) => Some(e),
-            TabView::Settings(_) | TabView::Diff(_) | TabView::Tool(_) => None,
+            TabView::Settings(_) | TabView::Keymap(_) | TabView::Diff(_) | TabView::Tool(_) => None,
         }
     }
 
@@ -745,6 +748,7 @@ impl Tab {
         match &self.view {
             TabView::Editor(e) => e.read(cx).focus_handle(cx),
             TabView::Settings(s) => s.read(cx).focus_handle(cx),
+            TabView::Keymap(k) => k.read(cx).focus_handle(cx),
             TabView::Diff(d) => d.read(cx).focus_handle(cx),
             TabView::Tool(t) => t.focus.clone(),
         }
@@ -754,6 +758,7 @@ impl Tab {
         match &self.view {
             TabView::Editor(e) => e.read(cx).title(cx),
             TabView::Settings(_) => "Settings".into(),
+            TabView::Keymap(_) => "Keymap".into(),
             TabView::Diff(d) => d.read(cx).title(),
             TabView::Tool(t) => t.title.to_string(),
         }
@@ -764,6 +769,7 @@ impl Tab {
         match &self.view {
             TabView::Editor(e) => Some(file_icon(&e.read(cx).title(cx))),
             TabView::Settings(_) => Some("expui/general/settings"),
+            TabView::Keymap(_) => Some("weep/keyboard"),
             // A tool's tab is its name alone, as in its panel.
             TabView::Diff(_) | TabView::Tool(_) => None,
         }
@@ -774,6 +780,7 @@ impl Tab {
         match &self.view {
             TabView::Editor(e) => e.entity_id(),
             TabView::Settings(s) => s.entity_id(),
+            TabView::Keymap(k) => k.entity_id(),
             TabView::Diff(d) => d.entity_id(),
             TabView::Tool(t) => t.key.entity_id(),
         }
@@ -1145,6 +1152,15 @@ pub struct Workspace {
     menu: Option<Entity<ContextMenu>>,
     /// The toolbar button the open menu hangs under, if one opened it.
     menu_button: Option<toolbar::Button>,
+    /// Where the toolbar laid out its gear (the settings menu hangs from it).
+    settings_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The open Keymap or Theme selector (`settings_menu.rs`).
+    selector: Option<(
+        Entity<crate::selector_popup::SelectorPopup>,
+        settings_menu::Selects,
+    )>,
+    /// The Keymap tab's "Add Shortcut" or "Replace Shortcut" dialog.
+    shortcut_dialog: Option<Entity<crate::shortcut_dialog::ShortcutDialog>>,
     /// The workspace's name in the toolbar and its menu (`workspace_menu.rs`).
     name_menu: workspace_menu::NameState,
     dialog: Option<Entity<ConfirmDialog>>,
@@ -1456,6 +1472,9 @@ impl Workspace {
             goto_return: None,
             menu: None,
             menu_button: None,
+            settings_bounds: Default::default(),
+            selector: None,
+            shortcut_dialog: None,
             name_menu,
             dialog: None,
             dialog_callback: None,
@@ -3619,6 +3638,7 @@ impl Workspace {
                     let (glyph, glyph_color) = match &tab.view {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
+                        TabView::Keymap(_) => ("⌨", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
                         TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
                     };
@@ -3972,6 +3992,7 @@ impl Workspace {
             TabView::Settings(settings) => {
                 div().flex_1().min_h_0().relative().child(settings.clone())
             }
+            TabView::Keymap(keymap) => div().flex_1().min_h_0().relative().child(keymap.clone()),
             TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
             // A tool among the editor's tabs: its own view, as in a panel.
             TabView::Tool(tool) => div()
@@ -4081,6 +4102,11 @@ impl Workspace {
                         Some(TabView::Tool(tool)) => {
                             self.tool_tui_edges(Some(tool.tab), cell, theme, m, cx)
                         }
+                        // The field's row, then a rule over the rows.
+                        Some(TabView::Keymap(_)) => crate::skin::Edges {
+                            rules_from_top: vec![2],
+                            ..Default::default()
+                        },
                         None => crate::skin::Edges::default(),
                     },
                     body.size_full().into_any_element(),
@@ -6837,6 +6863,9 @@ impl Render for Workspace {
                 notifications_open: self.notifications_open,
                 smart,
                 smart_card_open,
+                settings_bounds: self.settings_bounds.clone(),
+                settings_menu_open: self.menu.is_some()
+                    && self.menu_button == Some(toolbar::Button::Settings),
             },
             &theme,
             &m,
@@ -7057,6 +7086,7 @@ impl Render for Workspace {
             .map(|d| debug_tools::actions(d, cx))
             .map(|d| cargo::actions(d, cx))
             .map(|d| toolchains::actions(d, cx))
+            .map(|d| settings_menu::actions(d, cx))
             // M10: the history lane.
             .map(|d| snapshots::actions(d, cx))
             // M12: the Symbols in File tool.
@@ -7221,6 +7251,39 @@ pub fn notify_settings_error(error: String, cx: &mut App) {
         if let Some(window) = window {
             let _ = window.update(cx, |this, _, cx| {
                 this.notify(Level::Error, "Cannot save settings", Some(error), cx);
+            });
+        }
+    });
+}
+
+/// The `keymap` setting names a preset whose file is not where WEEP looks
+/// (`keymap::preset_file`): WEEP bundles none of Fleet's presets, so the
+/// window says where to copy Fleet's file. The bundled keymap stays bound.
+pub fn notify_keymap_missing(title: String, file: std::path::PathBuf, cx: &mut App) {
+    cx.defer(move |cx| {
+        let window = cx
+            .active_window()
+            .into_iter()
+            .chain(cx.windows())
+            .find_map(|w| w.downcast::<Workspace>());
+        if let Some(window) = window {
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let folder = file
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let _ = window.update(cx, |this, _, cx| {
+                this.notify(
+                    Level::Error,
+                    format!("The {title} keymap is not installed"),
+                    Some(format!(
+                        "Copy Fleet's {name} to {folder}. Fleet's own keymap is used meanwhile."
+                    )),
+                    cx,
+                );
             });
         }
     });

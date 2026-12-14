@@ -249,10 +249,13 @@ pub fn apply(cx: &mut App) {
     if Skin::current(cx) != skin {
         cx.set_global(skin);
     }
+    // The `keymap` preset bound again when it changed.
+    crate::keymap::refresh(cx);
     cx.refresh_windows();
 }
 
-/// Polls both settings files once a second; a change reloads them. The
+/// Polls both settings files once a second; a change reloads them (and
+/// the user's `keymap.json`: a change binds the keymap again). The
 /// look itself only reads the global: taking it mutably tells every
 /// observer of the settings, and some repaint, so an idle window drew a
 /// frame a second.
@@ -275,6 +278,9 @@ pub fn watch(cx: &mut App) {
         {
             // M10: a workspace's own file changed.
             cx.update(apply);
+        } else {
+            // The user's `keymap.json` written outside the Keymap tab.
+            cx.update(crate::keymap::refresh);
         }
     })
     .detach();

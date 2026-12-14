@@ -319,6 +319,9 @@ pub struct ContextMenu {
     /// The most the frame grows to (`with_max_width`); a row's detail is
     /// cut with "..." to fit (the workspace menu's recent paths).
     max_width: Option<f32>,
+    /// The position is the menu's top-right corner (the toolbar gear's
+    /// menu, its right edge on the gear's).
+    from_right: bool,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -355,7 +358,14 @@ impl ContextMenu {
             filter: None,
             child_is_more: false,
             max_width: None,
+            from_right: false,
         }
+    }
+
+    /// The position names the menu's top-right corner, not its top-left.
+    pub fn anchored_right(mut self) -> Self {
+        self.from_right = true;
+        self
     }
 
     /// The frame grows with its rows up to `width` (unzoomed), a row's
@@ -847,8 +857,12 @@ impl ContextMenu {
                 - self.row_inset(m);
             Some((menu.laid, offset))
         });
+        let mut position = self.position;
+        if self.from_right && parent.is_none() {
+            position.x -= desired.width;
+        }
         crate::menu_placement::context_menu(
-            self.position,
+            position,
             desired,
             viewport,
             px(m.island_margin),
@@ -1470,10 +1484,12 @@ impl ContextMenu {
         let cols = (inner + 2).min(max_cols);
         let rows = (self.entries.len() + head + 2).min(max_rows);
         let (width, height) = (cell.cols(cols), cell.rows(rows));
-        let left = skin::floor_to(
-            self.position.x.min(viewport.width - width).max(px(0.)),
-            cell.w,
-        );
+        let x = if self.from_right && self.parent.is_none() {
+            self.position.x - width
+        } else {
+            self.position.x
+        };
+        let left = skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w);
         let top = skin::floor_to(
             self.position.y.min(viewport.height - height).max(px(0.)),
             cell.h,

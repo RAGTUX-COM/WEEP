@@ -3366,6 +3366,8 @@ impl Workspace {
         }
         out.extend(self.smart_overlays(theme, m, self_entity.clone(), window));
         out.extend(self.toolchain_overlays()); // M10: the toolchain list
+        out.extend(self.selector_overlay()); // the Keymap and Theme selectors
+        out.extend(self.shortcut_dialog_overlay()); // the Keymap tab's shortcut dialog
         out.extend(self.console_overlays()); // a SQL file's connection list
         if let Some(menu) = &self.menu {
             out.push(menu.clone().into_any_element());

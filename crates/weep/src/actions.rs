@@ -128,6 +128,12 @@ actions!(
         ShowContextMenu,
         ShowMainMenu,
         OpenSettings,
+        // The toolbar gear's menu (WEEP's own id) and what it opens: Fleet's
+        // Keymap selector, Keymap tab and Theme selector.
+        ShowSettingsMenu,
+        SelectKeymap,
+        OpenKeymap,
+        SelectTheme,
         ShowRecentWorkspaces,
         // `rename-workspace`: the workspace menu's "Rename Workspace...".
         RenameWorkspace,
