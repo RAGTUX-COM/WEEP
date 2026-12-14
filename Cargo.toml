@@ -103,7 +103,7 @@ alacritty_terminal = "0.26"
 futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7); 0.95 keeps `url::Url`
 # for file URIs, which 0.97 drops.
-lsp-types = "0.95"
+lsp-types = "0.97"
 # The Markdown preview's parser (MIT): CommonMark with GFM's tables, task lists and
 # strikethrough, with source offsets; no HTML writer, no command line.
 pulldown-cmark = { version = "0.13", default-features = false }
