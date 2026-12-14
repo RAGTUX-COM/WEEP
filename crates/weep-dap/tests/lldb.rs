@@ -1809,6 +1809,7 @@ fn the_panic_breakpoint_switches_during_a_session() {
 }
 
 /// `lldb-server` beside lldb-dap (or on `PATH`).
+#[cfg(target_os = "linux")]
 fn lldb_server(adapter: &AdapterCommand) -> Option<PathBuf> {
     let beside = adapter
         .program
@@ -1849,11 +1850,13 @@ impl std::ops::DerefMut for Reaped {
 /// Kills what a test started outside the session when it ends, a failed
 /// assertion included: the gdb-remote server and the process it debugs
 /// (left stopped by a detach).
+#[cfg(target_os = "linux")]
 struct Reaper {
     server: std::process::Child,
     pids: Vec<u32>,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Reaper {
     fn drop(&mut self) {
         for pid in &self.pids {

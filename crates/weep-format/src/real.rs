@@ -54,10 +54,11 @@ fn fixture() -> Option<Fixture> {
         };
         #[cfg(unix)]
         std::os::unix::fs::symlink(&package, modules.join(name)).unwrap();
-        #[cfg(not(unix))]
-        {
-            let _ = package;
-            eprintln!("skipped: the fixture links packages (Unix only)");
+        // Windows makes a symbolic link only with Developer Mode on (or as
+        // an administrator).
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(&package, modules.join(name)) {
+            eprintln!("skipped: the fixture cannot link {name}: {e}");
             return None;
         }
     }
