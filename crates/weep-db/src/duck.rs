@@ -1,4 +1,5 @@
-//! DuckDB through the `duckdb` crate, compiled in.
+//! DuckDB through the `duckdb` crate, over the library [`crate::library`]
+//! loads at the first connect.
 
 use crate::catalog::{
     self, chosen, flag, name, text, Catalog, Check, ForeignKey, Index, Key, Routine, RoutineKind,
@@ -328,6 +329,8 @@ impl DuckDb {
     /// DuckDB reads `read_csv('data/a.csv')` against the folder WEEP was
     /// started from, which is nobody's workspace.
     pub fn open(target: &Target, options: &Options, home: Option<&Path>) -> Result<DuckDb, Error> {
+        // Nothing of the bindings may run before the library is loaded.
+        crate::library::load()?;
         // DuckDB fetches an extension it knows by itself the first time a
         // statement needs one (`httpfs` for a URL, a scanner for ATTACH).
         // WEEP downloads nothing unasked: off, and an `INSTALL` the user

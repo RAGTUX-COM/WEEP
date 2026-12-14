@@ -7,26 +7,30 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-# DuckDB compiled in. Without it a DuckDB connection is answered with an error saying so
-# (`src/duck_absent.rs`) and its results are read-only; SQLite and PostgreSQL are as ever.
-duckdb = ["dep:duckdb"]
-
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 # SQLite, compiled in (MIT; SQLite itself is public domain), so a SQLite file needs no download.
 # `column_metadata` gives each result column's origin table, which editing a result needs.
 rusqlite = { version = "0.43", features = ["bundled", "column_metadata", "column_decltype"] }
-# DuckDB, compiled in (MIT, as DuckDB is), with its JSON functions (`json_serialize_sql`, its
-# own parse of a statement) and Parquet reader. It brings Apache Arrow (Apache-2.0).
-# Behind the `duckdb` feature, off by default: compiled in it is some 49 MB of the binary.
-duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"], optional = true }
+# DuckDB's bindings (MIT, as DuckDB is; they bring Apache Arrow, Apache-2.0) without DuckDB:
+# compiled in, DuckDB was some 49 MB of the binary. `loadable-extension` makes every call of
+# theirs go through a table of function pointers, which `library.rs` fills from a libduckdb
+# 2.x found on the machine or installed into WEEP's folder on the user's click, loaded at run
+# time through libloading (ISC). No default features: they would download a libduckdb to link.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["loadable-extension"] }
+libloading = "0.8"
 # PostgreSQL's wire protocol (MIT or Apache-2.0). Its rows come as a stream, so a session stops
 # reading after a page; tokio (MIT; gpui brings it already) is run on the session's own thread.
 tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 futures.workspace = true
+# DuckDB's pinned release archive, fetched on the user's click (`library.rs`), as weep-dap's
+# adapters are: the download, its hash, the archive.
+ureq.workspace = true
+sha2.workspace = true
+flate2.workspace = true
+tar.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

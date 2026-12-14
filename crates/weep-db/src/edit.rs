@@ -440,28 +440,25 @@ pub mod duck {
     use crate::connections::Driver;
     use crate::value::ResultSet;
     use serde_json::Value as Json;
-    #[cfg(feature = "duckdb")]
     use std::sync::{Mutex, PoisonError};
 
     /// One parser for the process, never closed. Not a `thread_local!`: its
     /// destructor would close the database while the thread ends, after
     /// DuckDB's own thread-local state is gone, and DuckDB crashes there.
-    #[cfg(feature = "duckdb")]
     static PARSER: Mutex<Option<duckdb::Connection>> = Mutex::new(None);
 
-    /// Without DuckDB compiled in there is no parse, and no result of its
-    /// to edit either.
-    #[cfg(not(feature = "duckdb"))]
-    pub fn parse(_sql: &str) -> Result<Json, String> {
-        Err("this build of WEEP has no DuckDB".into())
-    }
-
-    /// DuckDB's parse of a statement as JSON.
-    #[cfg(feature = "duckdb")]
+    /// DuckDB's parse of a statement as JSON. Without DuckDB's library
+    /// there is none, and no result of DuckDB's to edit either.
     pub fn parse(sql: &str) -> Result<Json, String> {
+        crate::library::load().map_err(|e| e.to_string())?;
         let mut slot = PARSER.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
-            *slot = Some(duckdb::Connection::open_in_memory().map_err(|e| e.to_string())?);
+            // As a session's (`duck.rs`): no extension fetched by itself.
+            let config = duckdb::Config::default()
+                .with("autoinstall_known_extensions", "false")
+                .map_err(|e| e.to_string())?;
+            let connection = duckdb::Connection::open_in_memory_with_flags(config);
+            *slot = Some(connection.map_err(|e| e.to_string())?);
         }
         let connection = slot.as_ref().expect("opened above");
         let text: String = connection

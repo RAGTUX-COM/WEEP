@@ -19,8 +19,8 @@ changes its row in "What was seen" and nothing else.
   under `live/` are JetBrains' copyrighted material: read them, never copy text or images from
   them into this repo (rule 6 of admission: behaviour from the probe, looks from Fleet).
 - **The driver crates and the databases themselves.** `rusqlite` 0.43 (MIT; SQLite compiled
-  in), `duckdb` 1.20001 (MIT; compiled in, with its JSON functions and Parquet), `tokio-postgres`
-  0.7 (MIT or Apache-2.0). Each claim the pack stands on was checked in the crate's source or
+  in), `duckdb` 1.20001 (MIT; its bindings only, over DuckDB 2.0's library loaded at run time,
+  decision 11), `tokio-postgres` 0.7 (MIT or Apache-2.0). Each claim the pack stands on was checked in the crate's source or
   against the engine, and every library test runs the real engine (PostgreSQL's on a scratch
   cluster, below).
 - **Other clients**, checked 2026-12-06 by a web search of DataGrip's help for 2026.3,
@@ -73,6 +73,23 @@ built beside them, straight after M10.
     themes have no table keys. Every new constant is an estimate in `docs/fleet-probe.md`, "The
     database tools (WEEP's own, 2026-12-06)". No DataGrip size, colour, word or picture was
     taken.
+11. **DuckDB is a library loaded at run time** (2026-12-13, for the binary's size). Compiled in,
+    DuckDB was some 49 MB of the Linux release binary, so v0.7.0 left it out (a feature, off).
+    Now the `duckdb` crate is built with `loadable-extension`, which sends each of its calls
+    through a table of function pointers, and `weep-db/src/library.rs` fills that table from a
+    libduckdb of DuckDB 2.x by the functions' names (`duck_api.rs`, the 548 of the C API's
+    extension table) and hands it to the bindings once a process: `duck.rs` and the session
+    are the code they were. Looked for in this order: the system's (Linux's loader by name,
+    never the current folder; on macOS `DYLD_LIBRARY_PATH`, `/opt/homebrew/lib`,
+    `/usr/local/lib`; on Windows the absolute folders of `PATH`), the folder of WEEP's own
+    executable, then WEEP's folder (`libraries/duckdb/2.0.1/` in its config folder). A library
+    is taken only when it says it is DuckDB 2.x and has every function of the table. Without
+    one a connect fails with `ErrorKind::Missing` and what was looked for and where, and the
+    workspace says "DuckDB is not installed" with "Install into WEEP's folder": on that click
+    only (rule 4) DuckDB's pinned release archive for the system (`install.duckdb.org`, the
+    archive the crate's own pin names: 19 to 41 MB) is downloaded, checked against its size and
+    SHA-256 and unpacked there, as weep-dap's js-debug is; the next connect loads it. The
+    bindings bring Arrow (Apache-2.0) into the binary; DuckDB itself is MIT.
 
 ## Steps and files
 
@@ -91,8 +108,11 @@ built beside them, straight after M10.
 ### What each file owns
 
 `crates/weep-db` (`Cargo.toml`: `rusqlite` with `bundled`, `column_metadata` and
-`column_decltype`; `duckdb` with `bundled`, `json` and `parquet`; `tokio-postgres` with a tokio
-runtime on the session's own thread):
+`column_decltype`; `duckdb` with `loadable-extension` and no default features, its library
+loaded by `library`; `tokio-postgres` with a tokio runtime on the session's own thread):
+
+- `library` and `duck_api`: DuckDB's library found, checked and loaded, its functions handed to
+  the bindings; the pinned release per system and its install into WEEP's folder (decision 11).
 
 - `connections`: the two files and their twin pair in WEEP's config folder, parsed with unknown
   keys kept and written with only what differs from the default; what a connection resolves to
@@ -308,13 +328,20 @@ the idle disconnect (`autoDisconnectSeconds`, unset never).
 - PostgreSQL's socket is WEEP's own (`pg.rs` dials it and hands it to `tokio-postgres` through
   `connect_raw`); a cancel goes over a socket of its own.
 - Tested with the real engines; PostgreSQL's test makes a scratch cluster and is skipped
-  without `initdb` and `postgres` on `PATH` (seen on 17.12). DuckDB's first build takes
-  minutes.
+  without `initdb` and `postgres` on `PATH` (seen on 17.12). DuckDB's tests run where its
+  library is found as WEEP finds it, or with `WEEP_TEST_DUCKDB_INSTALL=1` against the pinned
+  release installed through `library::install` (CI does), and are skipped without either.
 
 **Left.** An encrypted connection (`ssl`) and an SSH tunnel (`ssh`) are read from the file and
 refused at the connect ("not built yet", `pg.rs`). DuckDB's time zones need its ICU extension,
-which is not compiled in, so a `TIMESTAMPTZ` shows in UTC. What the two compiled-in engines add
-to the binary is not measured (the app links `weep-db` since step 4; the size is unknown).
+which is not loaded, so a `TIMESTAMPTZ` shows in UTC. DuckDB loaded at run time (decision 11,
+2026-12-13): every DuckDB test of `drivers.rs` and `edit.rs` passed on Linux against DuckDB's
+own 2.0.1 library installed by `library::install` from the pinned archive, and against one
+linked from the bundled sources; the release archives of the other systems were downloaded and
+pinned, and their libraries never loaded (macOS and Windows not run). On NixOS a downloaded
+library finds no `libstdc++` (it says so); on Windows DuckDB's DLL may need Microsoft's C++
+runtime, which WEEP's own exe does not (not checked). The install link and its notification not
+looked at in a running app.
 
 ### Step 3: introspection and its cache
 

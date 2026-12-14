@@ -88,6 +88,9 @@ pub enum ErrorKind {
     Auth,
     /// The statement was stopped on request.
     Cancelled,
+    /// The engine's library is not on this machine (DuckDB's,
+    /// `crate::library`): it can be installed.
+    Missing,
     #[default]
     Other,
 }

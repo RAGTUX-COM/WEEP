@@ -211,6 +211,7 @@ by name.
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
+| `libraries/` in WEEP's config folder | file location | DuckDB's library installed on the user's click: `libraries/duckdb/2.0.1/` (the pinned release archive for the system, unpacked whole, `libduckdb.so`, `libduckdb.dylib` or `duckdb.dll` among its headers). Looked in after the system's library path and WEEP's own folder; never updated |
 
 ### The Database tool, the console, the grid and a CSV file as a table (steps 4 to 6)
 

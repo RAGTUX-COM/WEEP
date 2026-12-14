@@ -1061,7 +1061,7 @@ impl Workspace {
                 Some("It keeps the settings it was opened with: disconnect and connect again to use the new ones".into()),
                 cx,
             ),
-            StoreEvent::Password { .. } | StoreEvent::Tested { .. } => {}
+            StoreEvent::Password { .. } | StoreEvent::Tested { .. } | StoreEvent::Missing(_) => {}
         }
     }
 

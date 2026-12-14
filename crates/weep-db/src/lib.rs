@@ -9,8 +9,11 @@
 //! - [`secrets`]: where a password is kept and when it is asked for. It is
 //!   never in a connection file.
 //! - [`session`]: an open connection, the same for the three drivers
-//!   (SQLite and DuckDB compiled in, PostgreSQL over its wire protocol), and
-//!   the thread it lives on. [`value`] is what a statement gives back.
+//!   (SQLite compiled in, DuckDB through its library loaded at run time,
+//!   PostgreSQL over its wire protocol), and the thread it lives on.
+//!   [`value`] is what a statement gives back.
+//! - [`library`]: DuckDB's library: found on the machine, or installed into
+//!   WEEP's own folder on the user's click, and loaded.
 //! - [`catalog`]: what a database holds, read from its own catalog through
 //!   a session, and [`cache`], the file that keeps it between runs.
 //! - [`script`]: a `.sql` text as statements, the one at the caret and what
@@ -27,14 +30,12 @@ pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
-#[cfg(feature = "duckdb")]
 mod duck;
-#[cfg(not(feature = "duckdb"))]
-#[path = "duck_absent.rs"]
-mod duck;
+mod duck_api;
 pub mod edit;
 pub mod grid;
 pub mod inspect;
+pub mod library;
 pub mod log;
 mod pg;
 pub mod script;

@@ -1,20 +1,20 @@
-//! The sessions against the real engines: SQLite is compiled in, DuckDB with the `duckdb` feature,
-//! so these always run. PostgreSQL's are in `postgres.rs`.
+//! The sessions against the real engines: SQLite is compiled in, so its always run; DuckDB's
+//! run where its library is (`common::duckdb`). PostgreSQL's are in `postgres.rs`.
+
+mod common;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
-// `RoutineKind` is only DuckDB's tests'.
-#[cfg_attr(not(feature = "duckdb"), allow(unused_imports))]
 use weep_db::catalog::{Catalog, RoutineKind, Schema, Table, TableKind, EXPRESSION};
 use weep_db::{
     Auth, Closed, Credentials, Driver, ErrorKind, Event, Open, Options, Origin, Outcome, ResultSet,
     Session, Target, Value, Worker,
 };
 
-/// The engines compiled in: DuckDB only with its feature.
+/// The engines here: SQLite always, DuckDB where its library is.
 fn drivers() -> Vec<Driver> {
     let mut drivers = vec![Driver::Sqlite];
-    if cfg!(feature = "duckdb") {
+    if common::duckdb() {
         drivers.push(Driver::Duckdb);
     }
     drivers
@@ -342,9 +342,11 @@ fn a_running_statement_is_cancelled_from_another_thread() {
     }
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_values_read_as_duckdb_writes_them() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
     let info = session.info().unwrap();
     assert_eq!(info.product, "DuckDB");
@@ -428,9 +430,11 @@ fn duckdb_values_read_as_duckdb_writes_them() {
     );
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_runs_statements_and_says_what_each_did() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
     assert_eq!(
         session
@@ -468,9 +472,11 @@ fn duckdb_runs_statements_and_says_what_each_did() {
     );
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_does_not_hold_a_whole_result_to_give_a_page() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
     let started = Instant::now();
     // Two billion rows of text would not fit in memory, nor come in time.
@@ -492,9 +498,11 @@ fn duckdb_does_not_hold_a_whole_result_to_give_a_page() {
     );
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_reads_a_csv_file_and_its_own_parse_of_a_statement() {
+    if !common::duckdb() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let csv = dir.path().join("people.csv");
     std::fs::write(&csv, "id,name,joined\n1,Ann,2026-01-05\n2,Bob,2026-02-11\n").unwrap();
@@ -521,9 +529,11 @@ fn duckdb_reads_a_csv_file_and_its_own_parse_of_a_statement() {
     assert!(texts(&result)[0][0].contains("\"table_name\":\"t\""));
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_fetches_no_extension_by_itself() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
     let result = rows(
         &mut session,
@@ -543,9 +553,11 @@ fn duckdb_fetches_no_extension_by_itself() {
     assert_eq!(result.rows, [[Value::Bool(false)]]);
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_reads_a_relative_path_in_the_connections_folder() {
+    if !common::duckdb() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("da'ta");
     std::fs::create_dir(&data).unwrap();
@@ -598,9 +610,11 @@ fn duckdb_reads_a_relative_path_in_the_connections_folder() {
     assert_eq!(texts(&result), [["2"]]);
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn two_sessions_on_one_duckdb_file_share_its_database() {
+    if !common::duckdb() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shop.duckdb");
     let options = Options::default();
@@ -650,9 +664,11 @@ fn two_sessions_on_one_duckdb_file_share_its_database() {
     assert!(reader.run("insert into t values (4)", 500).is_err());
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_attaches_and_detaches_without_a_result() {
+    if !common::duckdb() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("other.duckdb");
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -673,9 +689,11 @@ fn duckdb_attaches_and_detaches_without_a_result() {
     assert!(result.rows.is_empty());
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_bits_and_quoted_index_columns_read_as_written() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
     let result = rows(
         &mut session,
@@ -1077,9 +1095,11 @@ fn sqlite_leaves_out_only_what_it_cannot_read() {
     assert!(broken.source.is_some());
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_says_what_it_holds() {
+    if !common::duckdb() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let other = dir.path().join("other.duckdb");
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());

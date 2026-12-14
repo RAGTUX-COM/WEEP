@@ -11,12 +11,6 @@ publish.workspace = true
 name = "weep"
 path = "src/main.rs"
 
-[features]
-# Off for now, for the binary's size (some 49 MB of it):
-#   cargo build --release -p weep --features duckdb
-# DuckDB compiled in. Without it a DuckDB connection says on connecting that this build has none.
-duckdb = ["weep-db/duckdb"]
-
 [dependencies]
 weep-text.workspace = true
 weep-syntax.workspace = true
