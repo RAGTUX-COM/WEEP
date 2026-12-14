@@ -12,9 +12,9 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
-//! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session |
+//! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
 //! | `toolchain` | `weep_toolchain::kind` | `Kind` |
 //! | `checker` | `weep_lsp::checker::checker` | `Checker`: the status bar's item for what a server runs over the project |

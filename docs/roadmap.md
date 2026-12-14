@@ -1026,9 +1026,11 @@ forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
 the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
 SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
 on rung 1 through their servers, with Tailwind's beside the host languages
-(step 7); TOML and Markdown on rung 0. C and C++ on rung 1 through clangd,
-with rung 4 as far as a `command` row goes (a contribution, 2026-12-10,
-not a pack: see "The packs" below and `docs/c-cpp.md`).
+(step 7); TOML and Markdown on rung 0. C and C++ on rung 5: clangd, then
+CMake as the build tool, its targets run and debugged, GoogleTest, Catch2
+and CTest in the Tests tool (rungs 0, 1 and 4 a contribution, 2026-12-10;
+2, 3 and 5 the `cc` lane, 2026-12-14; not a pack: see "The packs" below
+and `docs/c-cpp.md`).
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1894,10 +1896,14 @@ Rust, databases and the web first, then C#, Python, Go and Java.
 beside the web pack, where it is used most. C and C++ (CLion), PHP and Ruby
 are not in the order; PHP and Ruby wait for an install to probe.
 
-**C and C++, rungs 0, 1 and 4** (a contribution, pull request 5,
-2026-12-10; `docs/c-cpp.md` is the user's page). Rows in the table and no
-app code of their own, as rule 8 wants, and no probe of CLion: nothing of
-that IDE was taken.
+**C and C++, rungs 0 to 5** (rungs 0, 1 and 4 a contribution, pull
+request 5, 2026-12-10; rungs 2, 3 and 5 the `cc` lane, 2026-12-14, on
+`lane/cc`; `docs/c-cpp.md` is the user's page). No probe of CLion exists or
+can be made, so nothing of that IDE was taken: every form is Fleet's where
+Fleet has one (`lsp.clangd.arguments`) and WEEP's own otherwise
+(`docs/weep-ids.md`, "C and C++"). Rows in the table, CMake a third build
+tool in a crate of its own, two runners behind the test seam, and app code
+only where a seam had no place for it.
 
 - Rung 0: tree-sitter-c and tree-sitter-cpp (MIT) on the grammars' stock
   highlight queries (C++'s after C's, so its patterns have the last word)
@@ -1936,17 +1942,139 @@ that IDE was taken.
   of its debug information answers no. On Windows a launched program is
   handed WEEP's own `PATH` when lldb-dap's was extended by `lldb-python`
   (compiled and run nowhere but CI).
+- Rung 5, the build tool (`crates/weep-cmake`; `docs/c-cpp.md`, "CMake
+  projects"). CMake is a row of the table of its own (`CMakeLists.txt` and
+  `.cmake`, no grammar, `#` comments): its files make it present, not C's
+  or C++'s, so a C file alone brings no CMake tool and a `CMakeLists.txt`
+  alone brings no clangd. `CMAKE` is the third `BuildTool` (cargo's and
+  npm's the first two; `pack::build_tool_named` looks in `weep-cmake`
+  last). The project is read from files only: the presets
+  (`CMakePresets.json`, `CMakeUserPresets.json`, with `inherits`,
+  `include`, conditions and `binaryDir`'s macros) and CMake's file API
+  reply in the build folder (WEEP's own client query, `client-weep`, and
+  the reply's code model whoever asked: the targets of each configuration
+  with their kinds, sources, artifacts, the line that declared each and
+  what each links). The tree: the project, its configure and build presets
+  as check boxes (and the "⋯" menu's presets), its targets by kind
+  (programs, test programs, libraries, custom targets) with Run, Debug and
+  Build, and a CTest row; before the first configure, the project and its
+  presets with Configure. **The build folder** is decided from files
+  (`weep_cmake::folder`): the chosen (else the first visible) configure
+  preset's `binaryDir`; else a folder at most three levels below the
+  project configured for it (`build` first, then the newest); else WEEP's
+  own `build` beside the top `CMakeLists.txt` (CMake Tools' default and
+  clangd's own search place), `build-weep` where a `build` holds something
+  else. **CMake runs only on the user's act**: WEEP itself is the launcher
+  (`--weep-cmake`, called first thing in `main`), one process that writes
+  the query, configures where the folder has no reply (`--preset`, else
+  `-S -B` with `CMAKE_EXPORT_COMPILE_COMMANDS` on, and in a new folder of
+  WEEP's own Ninja when it is on `PATH`, on Windows only in a developer
+  prompt or with `CC`/`CXX` set, and the `Debug` build type for a
+  single-configuration generator), builds, then runs; the tool reads the
+  projects again after a CMake row's run (`pack::reads_projects_after`).
+  A build's compiler lines (GCC's and Clang's `file:line:col:`, MSVC's
+  `file(line,col):` with MSBuild's `[project]` taken off) and CMake's own
+  `CMake Error at file:line` go to the Problems tool, read from the run
+  tab's text (`pack::text_messages`, `weep_cmake::messages`), with the
+  sources `compiler` and `cmake`. clangd finds `compile_commands.json` in
+  `build/` itself; a preset's folder elsewhere is handed to it as
+  `--compile-commands-dir` unless the user's `lsp.clangd.arguments` names
+  one (`pack::server_arguments`). Manifest help: none (CMake has no
+  registry).
+- Rung 2, running. WEEP's own run types `weep.cmake` (a target, or the
+  executable that compiles a `file`; `action` run, build or configure;
+  `project`, `preset`, `buildPreset`, `config`, `args`) and `weep.ctest`
+  (`docs/weep-ids.md`), resolved in `weep_run::cmake` to the launcher's
+  call; the run tab shows the CMake commands they stand for. Run icons on
+  `add_executable` and `add_test` lines (`BuildTool::places`, a small
+  reader of CMake's syntax) and on a source's top-level `main`
+  (`workspace/main_icons.rs` with `pack::program_launch`: the executable
+  target the reply says compiles the file, before a configure the file
+  itself; the document's server slot, which clangd never fills). A
+  `weep.cmake` row is debugged by lldb-dap: the launcher builds and names
+  the executable in cargo's `compiler-artifact` message, so the debugger's
+  build path takes it unchanged (`DebugBuild::rust` false: no cargo
+  variables, no Rust formatters). **No toolchain kind**: the compiler is
+  the one CMake finds or the compilation database names, so the toolchain
+  item shows nothing for C, C++ or CMake (decided; a kind would only
+  restate `CC`/`CXX`).
+- Rung 3, tests (`weep_run::testing::cc`, the lane's subagent). Two
+  runners behind the seam: `test-binary` on `weep.cmake` rows (GoogleTest
+  and Catch2 told apart by the program's arguments, by what the target
+  links in the reply, before a configure by the file's includes; gtest's
+  text live and its JSON report for places and messages, Catch2's XML
+  reporter streamed; listing, rerun failed by `--gtest_filter` or Catch2's
+  test spec, a failed assertion's file and line with both sides of an
+  equality, MSVC's `file(line):` too) and `ctest` on `weep.ctest` rows
+  (CTest's result lines live, `--output-junit` for each test's output,
+  `--show-only=json-v1` to list, rerun failed by an anchored `-R`, the
+  plain output as the fallback before CTest 3.21). The launcher's
+  `##weep-cmake: built` line ends the build's part of a test run. The
+  gutter: `weep_syntax`'s `cctests` reads `TEST`, `TEST_F`, `TEST_P`,
+  `TYPED_TEST`, `TYPED_TEST_P`, Catch2's `TEST_CASE`, `SCENARIO`, the
+  template cases, `SECTION` and `GIVEN`/`WHEN`/`THEN`, and the file's
+  includes; the C++ row's runner on `weep.cmake` makes each a row of the
+  file's project, narrowed by the framework's own filter. Coverage: not
+  taken (the seam's `Coverer` would take it; gcov's or llvm-cov's lcov
+  through a build folder of its own was more than cheap).
+- The cheap items of the "Not there" list. clangd's
+  `textDocument/switchSourceHeader` as `weep/switch-source-header` (Fleet
+  has no id; in Goto's Actions only where a language present has clangd,
+  `pack::SERVER_ACTIONS`; no chord). Inactive regions needed nothing: a
+  client that declares no `inactiveRegionsCapabilities` (WEEP) gets them
+  from clangd 21 as `comment` semantic tokens, which WEEP already paints
+  in the comment's colour (checked in `live.rs`). A `.h` is C++ where its
+  folder holds a C++ source of its name and no C source of it, or C++
+  sources and no C source at all (`weep_lang::header_is_cpp`, read when a
+  document opens, `weep_syntax::Language::from_file`): a C project's
+  folders hold C sources or headers alone, so its headers stay C. The
+  id sent to clangd stays `c` (clangd reads a header by its compile
+  command, not by the id).
+- Tested against the real tools on Linux (2026-12-14): CMake 4.1.6, Ninja
+  1.13.2, GCC 15.3, GoogleTest 1.17.0, Catch2 3.14.0, clangd 21.1.8
+  (`weep-cmake`'s `tests/real.rs` through its own `weep-cmake-launcher`;
+  `weep-run`'s `cc::` tests; `weep-lsp`'s `live::clangd`), each skipping
+  with a message without them. Seen in the running app (`xprobe.py`,
+  release build, a fixture of a C library, a C++ program and a GoogleTest
+  target): the run icons of a `CMakeLists.txt`, a target run from its icon
+  (WEEP's own `build` configured with Ninja, built, run), the CMake tool
+  before and after the configure, the build's warning in the Problems
+  tool beside clangd's, `main`'s run icon named by its target, a test run
+  from its `TEST` icon in the Tests tool with the failed assertion's
+  place and values, a target debugged from `main`'s icon (built, lldb-dap
+  launched, stopped at a breakpoint in `main` with its frames),
+  Switch Header/Source from `geometry.c` to `geometry.h`, the `#if 0`
+  lines in the comment's colour. Not seen: the tui skin, presets in the
+  app, Catch2 and CTest in the app (tested against the real tools only),
+  macOS and Windows (nothing of this compiled or
+  ran there; MSVC's lines and `.exe` artifacts are unit tests).
+- **The quiet test** (2026-12-14, `tools/fleet-probe/quiet.py`, the
+  branch's release build against the commit it started from, `a847f75`,
+  both release; no Fleet shots, so the two builds compared with each
+  other): 45 scenes, 394 shots a build, 365 the same to the pixel. The 29
+  others are the fixture's folder name in the terminal's prompt and a
+  tooltip (`b0-176` against `b1-196`), the attach dialog's process list,
+  a caret's blink, and in `settings-live`'s light shot rust-analyzer's
+  semantic colours and a gutter mark come in one build's shot and not yet
+  in the other's: none is C's, C++'s or CMake's. Under an execve trace
+  both builds start the same programs (cargo, rustc, rust-analyzer, git,
+  the shells), `rustup` once more in one scene of each; neither starts
+  `cmake`, `ctest`, `ninja`, a compiler or clangd. With `pack.rs`' tests
+  of the presence functions (`cmake_is_c_and_cpps_build_tool`: a C file
+  alone brings no CMake tool, type or Tests tool, a `CMakeLists.txt` no
+  switch action), this is rule 4, measured.
 - Not there: a template parameter's colour where it is used (Fleet
   leaves it plain); in the symbols a qualified function whose class or
   namespace the file does not declare is told as a method, and overloads
   declared without parameter names pair with their definitions by count;
-  rung 2 (a run type, run icons, a toolchain kind: the compiler is
-  whatever the compilation database names), rung 3 (CTest, GoogleTest),
-  rung 5 (CMake); clangd's own extensions (switch between source and
-  header, the AST, inactive regions); a `.h` of a C++ project read as
-  C++; an install of clangd. Seen on Linux alone: on macOS CI's tests ran
-  (the clangd test failed there and was mended, not run again), on
-  Windows nothing of this has compiled or run yet.
+  coverage of C and C++ tests; a CMake grammar (CMake's files are plain
+  text with `#` comments); Fleet's `lsp.clangd.compilation.databases`;
+  clangd's AST view; Catch2's sections as rows of the Tests tool;
+  CTest's names of `gtest_discover_tests` (by value) matching the
+  binary's; a CTest test's debug row asks `ctest --show-only` on the
+  main thread; an install of clangd. On macOS CI's tests ran for rungs 0,
+  1 and 4 (the clangd test failed there and was mended, not run again);
+  on Windows nothing of C or C++ has compiled or run yet.
 
 ### When a phase 2 milestone ends
 

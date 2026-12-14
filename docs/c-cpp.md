@@ -3,19 +3,22 @@
 WEEP uses separate tree-sitter grammars for C and C++. Highlighting, folding,
 comments and the Symbols tool work with Smart Mode off. The Symbols tool
 lists a member function defined outside its class under the class when the
-file declares it. WEEP reads `.h` as C
-and `.hpp`, `.hh` and `.hxx` as C++. Extensions are matched without regard
-to case, so `.C` and `.H` are C too, as on Windows and on any volume that
-does not keep the case apart. The compiler flags clangd uses for a
-header can depend on the source file that includes it.
+file declares it. WEEP reads `.hpp`, `.hh` and `.hxx` as C++ and `.h` as C,
+but a `.h` is read as C++ when its folder holds a C++ source of the same name
+and no C source of that name (`shape.cpp` beside `shape.h`), or C++ sources
+and no C source at all. A folder of a C project, or of headers alone, keeps
+its headers C. Extensions are matched without regard to case, so `.C` and
+`.H` are C too, as on Windows and on any volume that does not keep the case
+apart. The compiler flags clangd uses for a header can depend on the source
+file that includes it.
 
 ## Enable Smart Mode
 
 1. Install clangd and put it on `PATH`. Check with `clangd --version`.
 2. Open the project folder and a C or C++ file. Turn on Smart Mode.
 3. For project-specific include paths and defines, give clangd a
-   `compile_commands.json` or `compile_flags.txt`. For example, with CMake
-   and Ninja, run `cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`.
+   `compile_commands.json` or `compile_flags.txt`. A CMake project gets one
+   the first time WEEP configures it (below).
 
 C and C++ share one clangd process per project root. For a compilation
 database outside clangd's search path, set `lsp.clangd.arguments` in your
@@ -28,11 +31,104 @@ the workspace's `.fleet/settings.json`.
 }
 ```
 
-## Debug an executable
+WEEP tells clangd of a CMake project's build folder itself when clangd would
+not find it (a preset's folder such as `out/build/dev`) and your arguments
+name no folder.
 
-Build the program with debug information and put `lldb-dap` on `PATH`.
-Point a `command` configuration in `.fleet/run.json` at the executable.
-On Windows, include the `.exe` extension.
+**Switch Header/Source** (`weep/switch-source-header`, in Goto's Actions; no
+key is bound) opens the header of the source file in the editor, or the
+source of the header, as clangd finds it. Lines a preprocessor condition
+leaves out (`#if 0`, the branch of an `#ifdef` not taken) are drawn in the
+comment colour while Smart Mode is on.
+
+## CMake projects
+
+A folder with a `CMakeLists.txt` gets the build tool's tool, named **CMake**
+(Goto's Tools, or the `+` of a panel). It shows the project, its configure
+and build presets as check boxes (one of each is chosen), and, once the
+project is configured, its targets: programs, test programs, libraries and
+custom targets, each with what it starts (Run, Debug, Build), and a **CTest**
+row where the project has tests. The project's own row configures it, builds
+everything and runs CTest.
+
+WEEP runs CMake only when you start something. Opening the folder, opening
+the tool and reading the project read files and start nothing. The first
+Run, Build or Configure configures the project, then builds, then runs; the
+tool reads the targets again when it ends.
+
+### The build folder
+
+WEEP builds where the project says, and decides by reading files:
+
+1. With `CMakePresets.json` or `CMakeUserPresets.json`: the chosen configure
+   preset's `binaryDir` (the first preset until you choose one). WEEP
+   configures with `cmake --preset <name>`.
+2. Else a folder you already configured for this project, at most three
+   levels below it (`build/`, `out/build/x64-debug/`, ...), `build` first,
+   then the one configured last.
+3. Else WEEP's own: `build` beside the top `CMakeLists.txt` (where
+   `cmake -B build` would put it, and where clangd looks by itself), or
+   `build-weep` when a `build` folder holds something else. WEEP configures
+   it with Ninja when Ninja is on `PATH` (on Windows only inside a developer
+   prompt, or with `CC` or `CXX` set; else Visual Studio's generator), and
+   with the `Debug` build type.
+
+Every configure turns `CMAKE_EXPORT_COMPILE_COMMANDS` on, so clangd finds the
+project's flags. WEEP writes its own file API query into the build folder
+(`.cmake/api/v1/query/client-weep/`) and reads CMake's reply for the
+targets; a folder another IDE configured is read as well.
+
+A build's compiler errors and warnings (GCC's, Clang's and MSVC's) and
+CMake's own errors go to the Problems tool, at their file and line.
+
+## Run a target
+
+Click the run icon on a `main` function in a source file of an executable
+target, or on an `add_executable` line in a `CMakeLists.txt`; an `add_test`
+line runs that test through CTest. Or run a target from the CMake tool. To
+keep a configuration, add a `weep.cmake` row to `.fleet/run.json` (a type
+of WEEP's own: Fleet has none for CMake):
+
+```json
+{
+  "configurations": [
+    {
+      "type": "weep.cmake",
+      "name": "hello",
+      "target": "hello",
+      "args": ["--verbose"]
+    },
+    {
+      "type": "weep.ctest",
+      "name": "unit tests",
+      "args": ["-R", "^unit"]
+    }
+  ]
+}
+```
+
+A `weep.cmake` row builds its target, then runs the executable with `args`
+in `workingDir` (the workspace folder unless the row names one). Instead of
+`target`, `file` names a source file and runs the executable that compiles
+it. `"action": "build"` only builds (everything, without a target), and
+`"action": "configure"` configures again. `project` names the folder of the
+top `CMakeLists.txt` when it is not the workspace folder; `preset`,
+`buildPreset` and `config` (a multi-configuration generator's, `Debug` by
+default) choose the build. A `weep.ctest` row builds everything, then runs
+CTest with its `args`.
+
+WEEP has no toolchain selector for C and C++: the compiler is the one CMake
+finds (`CC`, `CXX`, `PATH`), or the one the compilation database names.
+
+## Debug a target
+
+Debug a `weep.cmake` row (Alt+Enter in **Run & Debug**, or the Debug item of
+a run icon or of a target in the CMake tool). WEEP builds the target, then
+starts it under `lldb-dap`, which must be on `PATH`. Build with debug
+information: WEEP's own build folder uses the `Debug` build type.
+
+A program built some other way is debugged through a `command` row that
+points at the executable. On Windows, include the `.exe` extension.
 
 ```json
 {
@@ -46,5 +142,22 @@ On Windows, include the `.exe` extension.
 }
 ```
 
-Set a breakpoint and debug **Debug hello** from **Run & Debug**.
 Rebuild the executable after you change the source.
+
+## Tests
+
+GoogleTest and Catch2 tests get run icons in the gutter of a C++ file that
+includes `gtest/gtest.h` or Catch2's header and is in a CMake project: on
+`TEST`, `TEST_F`, `TEST_P` and `TYPED_TEST` lines, and on `TEST_CASE`,
+`SCENARIO` and `SECTION` lines. A test runs as its target's test program,
+and the Tests tool shows the tree, the results, the output and, for a failed
+assertion, its file and line. **Rerun Failed** runs the failed tests alone.
+A `weep.cmake` row whose target links GoogleTest or Catch2 runs in the Tests
+tool too, and so does a `weep.ctest` row (CTest's tests, by name).
+
+## Not there yet
+
+Coverage of C and C++ tests; a CMake grammar (`CMakeLists.txt` is plain text
+with `#` comments); clangd's AST view; Fleet's
+`lsp.clangd.compilation.databases`; an install of clangd. On macOS and Windows
+none of this has been run yet.

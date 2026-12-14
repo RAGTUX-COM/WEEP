@@ -873,6 +873,14 @@ tools, the notifications, the Settings rows), filled by other data.
   tool. Not seen: the reformat's notifications, the "On reformat" and lookups rows, the
   debugger on a web session, the attach dialog's js-debug choice.
 
+### C and C++ (`docs/c-cpp.md`)
+
+Nothing new is drawn: the CMake project is the build tool's tool, its targets' and tests' runs
+the run tab and the Tests tool, the `main`, `add_executable` and `add_test` icons the gutter's run
+icon. The one form of its own is CMake's glyph in the build tool's tool, `△` where cargo's
+package is `◆` and npm's `◇` (`Words::glyph`, checked against the bundled font by
+`skin.rs`' `every_build_tools_glyph_is_in_the_bundled_mono_font`). Not seen in this skin.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without
