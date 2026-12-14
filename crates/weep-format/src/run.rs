@@ -176,19 +176,19 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
         // Plain words in errors, whatever the user's terminal set.
         .env("NO_COLOR", "1")
         .env("FORCE_COLOR", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    // A group of its own, so a kill reaches what the tool started too.
+    // A group of its own (Unix), a job of its own (Windows), so a kill
+    // reaches what the tool started too, even once the tool has exited.
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    #[cfg(windows)]
+    let spawned = weep_toolchain::job::Job::spawn(&mut command, CREATE_NO_WINDOW);
+    #[cfg(not(windows))]
+    let spawned = command.spawn().map(|child| (child, Tree));
+    let (mut child, tree) = match spawned {
+        Ok(spawned) => spawned,
         Err(e) => {
             return Outcome::Failed(Failure::new(
                 FailureKind::NotStarted,
@@ -240,7 +240,7 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
             Err(_) => break None,
         }
         if cancel.is_cancelled() || Instant::now() >= deadline {
-            kill_tree(&mut child);
+            kill_tree(&mut child, &tree);
             let _ = child.wait();
             // The pipes' threads end when the last holder does; none is
             // waited for.
@@ -266,7 +266,7 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
         }
     });
     if outputs.iter().any(Option::is_none) {
-        kill_group(child.id());
+        kill_group(child.id(), &tree);
         return Outcome::Failed(if cancel.is_cancelled() {
             Failure::new(FailureKind::Cancelled, "")
         } else {
@@ -274,6 +274,12 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
         });
     }
     drop(writer);
+    // What the tool left that holds no pipe lives on, as a Unix group's
+    // leftovers do when nothing kills the group.
+    #[cfg(windows)]
+    if let Some(job) = tree {
+        job.let_go();
+    }
     let err = outputs[1].take().unwrap_or_default();
     let out = outputs[0].take().unwrap_or_default();
     let code = status.and_then(|s| s.code());
@@ -290,29 +296,41 @@ fn timed_out(request: &Request) -> Failure {
     )
 }
 
-/// Kills the tool and what it started: its process group on Unix, the
-/// tree under it on Windows (`prettier.cmd` is cmd.exe running node).
-fn kill_tree(child: &mut std::process::Child) {
-    kill_group(child.id());
+/// What holds the tool and all it starts: on Unix its process group (the
+/// tool's id names it), on Windows its job, when one could be made.
+#[cfg(not(windows))]
+struct Tree;
+#[cfg(windows)]
+type Tree = Option<weep_toolchain::job::Job>;
+
+/// Kills the tool and what it started: its process group on Unix, its job
+/// on Windows (`prettier.cmd` is cmd.exe running node).
+fn kill_tree(child: &mut std::process::Child, tree: &Tree) {
+    kill_group(child.id(), tree);
     let _ = child.kill();
 }
 
-/// Kills the process group `pid` leads (Unix), or the process tree under
-/// `pid` (Windows, `taskkill /T`). On Unix the id names that group as long
-/// as the tool is unreaped or any process of the group lives (a group's id
-/// is not handed to another process meanwhile): the timeout's kill comes
-/// before the reap, and the kill after the tool's exit only while a
-/// process of its holds a pipe. On Windows the tree is found from the
-/// tool, so once the tool has exited what it left is out of reach.
-fn kill_group(pid: u32) {
+/// Kills the process group `pid` leads (Unix), or the job the tool runs in
+/// (Windows). On Unix the id names that group as long as the tool is
+/// unreaped or any process of the group lives (a group's id is not handed
+/// to another process meanwhile): the timeout's kill comes before the
+/// reap, and the kill after the tool's exit only while a process of its
+/// holds a pipe. On Windows the job holds what the tool started even once
+/// the tool has exited; only without a job (an old Windows that could not
+/// nest one) is the tree found from the tool by `taskkill /T`, which
+/// misses what an exited tool left.
+fn kill_group(pid: u32, tree: &Tree) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(pid) {
+        let _ = tree;
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
     }
     #[cfg(windows)]
-    {
+    if let Some(job) = tree {
+        job.kill();
+    } else {
         use std::os::windows::process::CommandExt;
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -441,6 +459,7 @@ impl Running {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn request(program: &str, args: &[&str], text: &str) -> Request {
         Request {
             program: program.into(),
@@ -553,6 +572,77 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Windows: a tool that exits and leaves a process holding standard
+    /// output; the run ends by its timeout and kills that process, which
+    /// `taskkill /T` could no longer find from the exited tool. The tool
+    /// and its leftover are this test binary started again in a role.
+    #[cfg(windows)]
+    #[test]
+    fn a_timeout_kills_what_an_exited_tool_left() {
+        let me = std::env::current_exe().unwrap();
+        let mut r = Request {
+            program: me,
+            node: None,
+            args: [
+                "--exact",
+                "run::tests::role",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(String::from)
+            .to_vec(),
+            cwd: std::env::temp_dir(),
+            env: vec![("WEEP_FORMAT_ROLE".into(), "tool".into())],
+            text: String::new(),
+            timeout: Duration::from_millis(1500),
+            text_exits: vec![0],
+            unconfigured_exit: None,
+            empty_is_unchanged: false,
+        };
+        let pid_file = tempfile::NamedTempFile::new().unwrap();
+        r.env
+            .push(("WEEP_FORMAT_PID_FILE".into(), pid_file.path().into()));
+        let started = Instant::now();
+        let Outcome::Failed(f) = run(&r, &Cancel::default()) else {
+            panic!("the leftover holds standard output: no answer")
+        };
+        assert_eq!(f.kind, FailureKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let leftover: u32 = std::fs::read_to_string(pid_file.path())
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while weep_toolchain::job::alive(leftover) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!weep_toolchain::job::alive(leftover), "the leftover lives");
+    }
+
+    /// The roles of [`a_timeout_kills_what_an_exited_tool_left`]: the tool
+    /// starts a sleeper that inherits its standard output, writes the
+    /// sleeper's id and exits.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::zombie_processes)] // the sleeper is to outlive the tool
+    fn role() {
+        match std::env::var("WEEP_FORMAT_ROLE").as_deref() {
+            Ok("tool") => {
+                let sleeper = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "run::tests::role", "--test-threads=1"])
+                    .env("WEEP_FORMAT_ROLE", "sleep")
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let file = std::env::var_os("WEEP_FORMAT_PID_FILE").unwrap();
+                std::fs::write(file, sleeper.id().to_string()).unwrap();
+            }
+            Ok("sleep") => std::thread::sleep(Duration::from_secs(60)),
+            _ => {}
+        }
     }
 
     #[cfg(unix)]
