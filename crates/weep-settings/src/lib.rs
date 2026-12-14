@@ -380,6 +380,32 @@ impl Settings {
         self.get("nodejs.interpreters")
     }
 
+    /// `python.interpreters` (Fleet's key, "List of the python interpreters
+    /// installed on your local machine"): the list as it is written, absent
+    /// by default; each entry is a path (an environment's folder, an
+    /// interpreter, a prefix) the Python toolchain kind reads
+    /// (`weep_toolchain::python::from_folder`).
+    pub fn python_interpreters(&self) -> Option<&Value> {
+        self.get("python.interpreters")
+    }
+
+    /// Fleet's `python.extraPaths`: "Additional paths for python import
+    /// resolution. Paths will also be added to the `PYTHONPATH` environment
+    /// variable for run configurations." Empty by default; each a path,
+    /// relative ones to the workspace's root (the Python pack).
+    pub fn python_extra_paths(&self) -> Vec<String> {
+        match self.get("python.extraPaths") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .collect(),
+            Some(Value::String(one)) if !one.trim().is_empty() => vec![one.clone()],
+            _ => Vec::new(),
+        }
+    }
+
     /// `weep.editor.showInlineProblems`: a problem's message after the end
     /// of its line, and the labels on its related spans. On by default.
     pub fn weep_editor_show_inline_problems(&self) -> bool {
@@ -1446,6 +1472,18 @@ mod tests {
                 .and_then(|v| v.as_array())
                 .map(Vec::len),
             Some(1)
+        );
+        // The Python pack's list: absent by default, read as written.
+        assert!(s.python_interpreters().is_none());
+        let python =
+            Settings::parse(r#"{"python.interpreters": ["/opt/py/bin/python3", "~/proj/.venv"]}"#)
+                .unwrap();
+        assert_eq!(
+            python
+                .python_interpreters()
+                .and_then(|v| v.as_array())
+                .map(Vec::len),
+            Some(2)
         );
         assert!(!s.weep_editor_show_inline_problems());
         assert_eq!(s.weep_tests_runner(), TestRunner::Nextest);

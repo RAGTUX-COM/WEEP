@@ -7,7 +7,8 @@
 //!   ([`Kind::discover`], file reads only), how one is asked for its version
 //!   ([`Kind::probe`], which runs it) and when a command line picks its own
 //!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
-//!   ([`rust`]) and Node.js's ([`node`], the web pack). The language
+//!   ([`rust`]), Node.js's ([`node`], the web pack) and Python's
+//!   ([`python`], the Python pack). The language
 //!   table's rows name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub mod node;
+pub mod python;
 pub mod rust;
 
 /// A kind of toolchain, supplied by a language.
@@ -80,7 +82,7 @@ pub struct Kind {
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 2] = [rust::KIND, node::KIND];
+    static KINDS: [Kind; 3] = [rust::KIND, node::KIND, python::KIND];
     &KINDS
 }
 

@@ -284,6 +284,7 @@ pub static LANGUAGES: &[Language] = &[
         extensions: &["py", "pyi", "pyw"],
         grammar: Some("python"),
         line_comment: Some("# "),
+        toolchain: Some("python"),
         ..TEXT
     },
 ];
