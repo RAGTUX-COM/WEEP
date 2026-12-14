@@ -262,9 +262,9 @@ the licenses of what it bundles:
 
 | Platform | Command | Archive |
 | --- | --- | --- |
-| Linux | `tools/linux/package.sh` (`just package-linux`) | `weep-<version>-linux-x64.tar.gz`, with the `.desktop` entry, its icons and `install-desktop.sh` |
-| macOS | `tools/macos/package.sh` (`just package-macos`) | `weep-<version>-macos-universal.zip`, a `WEEP.app` for both arches |
-| Windows | `pwsh tools/windows/package.ps1` (`just package-windows`) | `weep-<version>-windows-x64.zip` |
+| Linux | `tools/linux/package.sh` (`jig package`) | `weep-<version>-linux-x64.tar.gz`, with the `.desktop` entry, its icons and `install-desktop.sh` |
+| macOS | `tools/macos/package.sh` (`jig package`) | `weep-<version>-macos-universal.zip`, a `WEEP.app` for both arches |
+| Windows | `pwsh tools/windows/package.ps1` (`jig package`) | `weep-<version>-windows-x64.zip` |
 
 `.github/workflows/release.yml` runs the three on a `v*` tag and attaches the archives,
 with their `.sha256` files, to the release; Linux is built on Ubuntu 22.04, so the tarball
