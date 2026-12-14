@@ -309,6 +309,8 @@ impl RunConfig {
         // Where a row runs that names no `workingDir`, when not the root
         // (an `npm` row's `packageFile`, a test row's project).
         let mut default_cwd: Option<PathBuf> = None;
+        // What the run tab shows, where it is not the command line itself.
+        let mut display: Option<String> = None;
         let (program, args) = match self.kind.as_str() {
             // The web pack's test rows (`vitest`, `jest`, `mocha`, and a
             // `node` row passing `--test`, Node's own runner), in their
@@ -345,6 +347,12 @@ impl RunConfig {
                 "cargo".to_string(),
                 self.cargo_args.iter().map(|a| x(a)).collect(),
             ),
+            // C and C++: WEEP's own CMake rows, through the launcher.
+            kind if crate::cmake::is_row(kind) => {
+                let (program, args, shown) = crate::cmake::row_command(self, root, &x)?;
+                display = Some(shown);
+                (program, args)
+            }
             "" => {
                 return Err(format!("'{}' has no type", self.name));
             }
@@ -356,10 +364,12 @@ impl RunConfig {
             }
         };
         let (cwd, env) = self.place_with_home(root, default_env_file, default_cwd, home);
-        let display = std::iter::once(program.as_str())
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let display = display.unwrap_or_else(|| {
+            std::iter::once(program.as_str())
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         Ok(Command {
             program,
             args,

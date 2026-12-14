@@ -6634,6 +6634,7 @@ dependencies = [
  "serde_json",
  "trash",
  "weep-cargo",
+ "weep-cmake",
  "weep-crates",
  "weep-dap",
  "weep-db",
@@ -6665,6 +6666,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "weep-toolchain",
+]
+
+[[package]]
+name = "weep-cmake"
+version = "0.7.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "weep-cargo",
 ]
 
 [[package]]
@@ -6807,6 +6817,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-cmake",
  "weep-toolchain",
 ]
 

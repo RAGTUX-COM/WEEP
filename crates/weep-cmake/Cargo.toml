@@ -1,0 +1,24 @@
+[package]
+name = "weep-cmake"
+description = "CMake for WEEP's common tools, free of gpui: the project through CMake's file API, presets, the build folder, the launcher a CMake target runs through, the compilers' messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The neutral shapes the build tool's tool reads (`build`), the row a build tool is found by,
+# and the compiler messages' shape the Problems tool reads.
+weep-cargo.workspace = true
+serde_json.workspace = true
+
+# The launcher on its own, for the tests against the real CMake and for a probe that runs
+# rows without WEEP (`WEEP_CMAKE_LAUNCHER`); WEEP itself is the launcher in the app.
+[[bin]]
+name = "weep-cmake-launcher"
+path = "src/bin/launcher.rs"
+test = false
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -41,6 +41,11 @@ pub struct DebugBuild {
     pub selector: Selector,
     /// The debuggee's arguments.
     pub program_args: Vec<String>,
+    /// The build is cargo's own: the debuggee gets cargo's variables
+    /// (`CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`) and LLDB Rust's
+    /// formatters. C and C++: a CMake target's build (`crate::cmake`)
+    /// answers in the same artifact message and gets neither.
+    pub rust: bool,
 }
 
 /// The cargo flags that take a value (`--bin x`; `--bin=x` is one word).
@@ -107,10 +112,14 @@ pub type BuildOf = fn(&Command) -> Result<DebugBuild, String>;
 /// The build a debug session starts with, for the rows of a build tool by
 /// the name the language table gives it (`weep_lang::Language::build_tool`):
 /// from a row's resolved command, the build whose executable is launched.
-/// `None` for a build tool whose rows are launched as they are. cargo's is
-/// the only one.
+/// `None` for a build tool whose rows are launched as they are. cargo's,
+/// and CMake's (`crate::cmake`, C and C++).
 pub fn debug_build(build_tool: &str) -> Option<BuildOf> {
-    (build_tool == "cargo").then_some(DebugBuild::from_cargo)
+    match build_tool {
+        "cargo" => Some(DebugBuild::from_cargo),
+        "cmake" => Some(crate::cmake::debug_build),
+        _ => None,
+    }
 }
 
 impl DebugBuild {
@@ -212,6 +221,7 @@ impl DebugBuild {
             target,
             selector,
             program_args,
+            rust: true,
         })
     }
 }
@@ -488,13 +498,14 @@ pub fn launch_place(build: &DebugBuild, picked: &Picked) -> (PathBuf, Vec<(Strin
         CargoTarget::Test => manifest_dir.clone(),
         CargoTarget::Run => build.command.cwd.clone(),
     };
-    let mut env = vec![
-        (
+    let mut env = Vec::new();
+    if build.rust {
+        env.push((
             "CARGO_MANIFEST_DIR".to_string(),
             manifest_dir.display().to_string(),
-        ),
-        ("CARGO_PKG_NAME".to_string(), picked.artifact.package_name()),
-    ];
+        ));
+        env.push(("CARGO_PKG_NAME".to_string(), picked.artifact.package_name()));
+    }
     for (k, v) in &build.command.env {
         env.retain(|(ek, _)| ek != k);
         env.push((k.clone(), v.clone()));
