@@ -2865,14 +2865,16 @@ impl EditorView {
     }
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         let indenter = self.options.indenter;
-        self.edit(cx, |c, b| c.newline_with(b, indenter));
+        let step = line_step(self.language(cx));
+        self.edit(cx, |c, b| c.newline_stepped(b, indenter, &step));
         self.after_edit(cx);
     }
     fn newline_below(&mut self, _: &NewlineBelow, _: &mut Window, cx: &mut Context<Self>) {
         let indenter = self.options.indenter;
+        let step = line_step(self.language(cx));
         self.edit(cx, |c, b| {
             c.move_line_end(b, false);
-            c.newline_with(b, indenter);
+            c.newline_stepped(b, indenter, &step);
         });
         self.after_edit(cx);
     }
@@ -8862,6 +8864,18 @@ fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> b
         .rows
         .iter()
         .any(|r| r.row == laid.row && r.continuation && r.cols.start == column)
+}
+
+/// What Enter does beyond the brackets in a file of `language`, by its
+/// own rule (`weep_syntax::indent`: the Python pack's `:` opening a body
+/// and `return` closing one); every other language keeps the line's
+/// indentation.
+fn line_step(language: Option<Language>) -> impl Fn(&str) -> weep_text::LineStep {
+    move |line| match language.map(|l| weep_syntax::indent::after_line(l, line)) {
+        Some(weep_syntax::indent::Step::Deeper) => weep_text::LineStep::Deeper,
+        Some(weep_syntax::indent::Step::Shallower) => weep_text::LineStep::Shallower,
+        _ => weep_text::LineStep::Same,
+    }
 }
 
 #[cfg(test)]

@@ -611,6 +611,8 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         // C and C++: the letter, each in a colour of its own.
         Some("c") => ("C", theme.icon_blue),
         Some("cpp") => ("C", theme.icon_red),
+        // The Python pack: its letter, in the blue of C's (an estimate).
+        Some("python") => ("P", theme.icon_blue),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),

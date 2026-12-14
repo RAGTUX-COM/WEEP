@@ -75,6 +75,7 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
         Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
+        Language::Python => tree_sitter_python::LANGUAGE.into(),
     })
 }
 
@@ -699,6 +700,23 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),
+        // A block, from its head's `:` to its last line of code; a string
+        // over several lines (a docstring) between its quotes.
+        (Language::Python, "block") => python_block_fold(node, text),
+        (Language::Python, "string") => {
+            let open = node.child(0).filter(|c| c.kind() == "string_start")?;
+            let close = node
+                .child(node.child_count() - 1)
+                .filter(|c| c.kind() == "string_end")?;
+            let start_row = node.start_position().row;
+            let end_row = close.start_position().row;
+            (end_row > start_row).then(|| Fold {
+                start_row,
+                end_row,
+                inner: open.end_byte()..close.start_byte(),
+                ends: node.start_byte()..close.start_byte(),
+            })
+        }
         // A `/* */` comment; a statement over several lines, from the end
         // of its first; a body between dollar quotes (`AS $$ … $$`).
         (Language::Sql, "marginalia") => block_comment_fold(node, text),
@@ -723,6 +741,28 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
         }
         _ => None,
     }
+}
+
+/// A Python block over several rows: from the end of its head's `:` to the
+/// end of its last non-blank line, what IntelliJ folds as `...`.
+fn python_block_fold(block: Node<'_>, text: &str) -> Option<Fold> {
+    let mut colon = block.prev_sibling()?;
+    // A comment after the head's `:` stands between.
+    while colon.kind() == "comment" {
+        colon = colon.prev_sibling()?;
+    }
+    if colon.kind() != ":" {
+        return None;
+    }
+    let end = block.start_byte() + text.get(block.byte_range())?.trim_end().len();
+    let start_row = colon.start_position().row;
+    let end_row = start_row + text.get(colon.start_byte()..end)?.matches('\n').count();
+    (end_row > start_row).then(|| Fold {
+        start_row,
+        end_row,
+        inner: colon.end_byte()..end,
+        ends: colon.start_byte()..end,
+    })
 }
 
 /// A `/* */` comment over several rows, folded between its marks.

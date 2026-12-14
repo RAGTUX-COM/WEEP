@@ -3,7 +3,9 @@
 //! callback, as Vitest, Jest, Mocha and Node's own runner have them
 //! (Mocha's `context`, `specify` and `suite`; the `x` and `f` prefixes;
 //! `.only`, `.skip`, `.todo`, `.concurrent`, `.each(table)(title, fn)` and
-//! the tagged form). For the JavaScript and TypeScript grammars; another
+//! the tagged form). For the JavaScript and TypeScript grammars, and for
+//! Python's (the Python pack: pytest's and unittest's test functions,
+//! classes and methods, and the main guard, `crate::python`); another
 //! grammar has none. The gutter's run icons stand on them where no
 //! language server names a file's tests (the web pack, `docs/roadmap.md`).
 //!
@@ -52,7 +54,7 @@ const TESTS: [&str; 6] = ["it", "test", "specify", "xit", "xtest", "fit"];
 pub fn reads(language: Language) -> bool {
     matches!(
         language,
-        Language::JavaScript | Language::TypeScript | Language::Tsx
+        Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Python
     )
 }
 
@@ -61,17 +63,23 @@ impl SyntaxTree {
     /// in it.
     pub fn test_calls(&self, text: &str) -> Vec<TestCall> {
         let mut out = Vec::new();
-        if reads(self.language()) {
+        if self.language() == Language::Python {
+            crate::python::test_calls(self.tree().root_node(), text, &mut out);
+        } else if reads(self.language()) {
             walk(self.tree().root_node(), text, None, &mut out);
         }
         out
     }
 
     /// The modules `text` imports: `import ... from 'x'`, `import 'x'`,
-    /// `export ... from 'x'` and `require('x')`, in source order.
+    /// `export ... from 'x'` and `require('x')`, in source order; Python's
+    /// `import a.b` and `from a.b import c` as the module's dotted name,
+    /// a relative one as written (`.`, `..pkg`).
     pub fn imports(&self, text: &str) -> Vec<String> {
         let mut out = Vec::new();
-        if reads(self.language()) {
+        if self.language() == Language::Python {
+            crate::python::imports(self.tree().root_node(), text, &mut out);
+        } else if reads(self.language()) {
             imports(self.tree().root_node(), text, &mut out);
         }
         out

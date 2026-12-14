@@ -272,6 +272,20 @@ pub static LANGUAGES: &[Language] = &[
         servers: &["astro", "eslint", "tailwind"],
         ..COMPONENT
     },
+    // The Python pack (`docs/python.md`): a type checker and Ruff on every
+    // file, the interpreter as the toolchain (a choice per workspace),
+    // debugpy, Fleet's two run.json types, the second of which runs pytest
+    // or unittest. No build tool: `pyproject.toml` alone makes nothing of
+    // Python present (rule 4 of admission), as a `CMakeLists.txt` does not
+    // make C.
+    Language {
+        id: "python",
+        name: "Python",
+        extensions: &["py", "pyi", "pyw"],
+        grammar: Some("python"),
+        line_comment: Some("# "),
+        ..TEXT
+    },
 ];
 
 /// What the three components share (the web pack's step 7): HTML's

@@ -181,6 +181,7 @@ impl Language {
             "c" => Language::C,
             "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
+            "python" | "py" => Language::Python,
             "sql" if Language::Sql.bundled() => Language::Sql,
             _ => return None,
         })

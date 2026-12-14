@@ -34,6 +34,8 @@ tree-sitter-less.workspace = true
 tree-sitter-vue-next.workspace = true
 tree-sitter-svelte-ng.workspace = true
 tree-sitter-astro-next.workspace = true
+# The Python pack's grammar.
+tree-sitter-python.workspace = true
 ropey.workspace = true
 
 [dev-dependencies]

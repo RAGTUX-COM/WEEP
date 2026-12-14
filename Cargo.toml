@@ -89,6 +89,8 @@ tree-sitter-less = "1.0"
 tree-sitter-vue-next = "=0.1.0"
 tree-sitter-svelte-ng = "=1.0.2"
 tree-sitter-astro-next = "=0.1.1"
+# The Python pack's grammar (MIT; tree-sitter/tree-sitter-python).
+tree-sitter-python = "0.25"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).

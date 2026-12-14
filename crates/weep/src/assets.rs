@@ -129,6 +129,8 @@ bundle!(
     // C and C++: a C, and a C with two pluses, as Fleet's tiles say them.
     "icons/weep/file-c.svg",
     "icons/weep/file-cpp.svg",
+    // The Python pack: a P with a small y, WEEP's own outline.
+    "icons/weep/file-python.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -340,6 +342,8 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("astro") => "weep/file-astro",
         Some("c") => "weep/file-c",
         Some("cpp") => "weep/file-cpp",
+        // The Python pack: WEEP's own monogram, as for C and Rust.
+        Some("python") => "weep/file-python",
         _ if extension(name) == "json5" => "weep/file-json",
         // A plain text file, the scratch files New File makes among them:
         // Fleet's text icon is the expui set's four lines, which as lines
@@ -395,6 +399,9 @@ mod tests {
             ("list.h", "weep/file-c"),
             ("shapes.cpp", "weep/file-cpp"),
             ("shapes.hpp", "weep/file-cpp"),
+            ("main.py", "weep/file-python"),
+            ("stubs.PYI", "weep/file-python"),
+            ("gui.pyw", "weep/file-python"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
@@ -413,6 +420,7 @@ mod tests {
             "weep/file-astro",
             "weep/file-c",
             "weep/file-cpp",
+            "weep/file-python",
             TEXT_FILE_ICON,
         ] {
             let path = format!("icons/{icon}.svg");
