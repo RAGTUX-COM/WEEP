@@ -196,6 +196,27 @@ id was added.
 | `WEEP_TEST_VUE2_NODE_MODULES` | environment variable, for tests | A `node_modules` holding `vue@2.7`, for `weep-lsp`'s `frameworks::vue` Vue 2 test (the v3 servers on an Options API component); without it that test skips |
 | `weep.fragment` | a tree-sitter injection property, `(#set! weep.fragment)` | WEEP's own, in `weep-syntax`'s injection queries (`layers.rs`): the layer is a piece of an expression in the host's markup (Vue's directive values, Svelte's and Astro's `{…}`), its syntax errors no problems and its comment marks the host's. Not a setting or an action; listed as a `weep.` name of WEEP's own |
 
+## The Python pack (`docs/python.md`)
+
+Fleet has the run.json types `python` (`file`, `module`, `arguments`) and `python-tests`
+(`targets`, `targetType`, `testFramework`, `arguments`), `python.interpreters`,
+`python.extraPaths` and `toolchains` (its `documentation.yaml`, `settings.txt`), so those are
+Fleet's and WEEP reads them verbatim (`python.extraPaths` goes on `PYTHONPATH` for the two
+types' runs and debugging). Fleet has no key for the type checker's or Ruff's settings, the test
+reporters or the debug adapter: those below are WEEP's own. No action id was added: the Tests
+tool's, the debugger's and `reformat-code` carry the pack.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.basedpyright.*` | settings prefix | basedpyright's own section (`basedpyright`, and `basedpyright.analysis` asked as a path into it): `weep.basedpyright.analysis.typeCheckingMode` and the rest |
+| `weep.python.*` | settings prefix | The `python` section the type checker asks for (`python.analysis.*` is Pyright's own section for its settings). Not Fleet's `python.*`, which are the interpreter's and the runs' |
+| `weep.pyright.*` | settings prefix | The `pyright` section (`disableLanguageServices` and the like) |
+| `weep.ruff.*` | settings prefix | Ruff's section; Ruff reads the project's `pyproject.toml` or `ruff.toml` first |
+| `servers/pyright`, `servers/ruff` | folders in WEEP's config folder | Where a click installs basedpyright (npm) and Ruff (uv, its programs in `bin`) |
+| `adapters/debugpy` | folder in WEEP's config folder | A debugpy put there by hand (`pip install --target`) is found when the interpreter has none; WEEP installs none |
+| `test-reporters/weep_pytest.py`, `weep_unittest.py`, `weep_protocol.py` | files in WEEP's cache folder | WEEP's pytest plugin (`-p weep_pytest`) and unittest runner (`python -m weep_unittest`), the folder first on the run's `PYTHONPATH`; the records' `runner` is `"pytest"` or `"unittest"` |
+| `uv:<name>`, `pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>` | `toolchains` keys | An interpreter a manager installed, by the manager's name for it; any other by its folder or file |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
