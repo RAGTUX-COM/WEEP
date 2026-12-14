@@ -37,7 +37,7 @@
 use crate::hierarchy::Item;
 use lsp_types::{
     DocumentSymbol, GotoDefinitionParams, GotoDefinitionResponse, Location, PartialResultParams,
-    Range, TextDocumentIdentifier, TextDocumentPositionParams, Url, WorkDoneProgressParams,
+    Range, TextDocumentIdentifier, TextDocumentPositionParams, Uri, WorkDoneProgressParams,
 };
 use std::collections::VecDeque;
 
@@ -81,7 +81,7 @@ pub struct Target {
 impl Target {
     /// The params of [`GotoImplementation`] or [`GotoDeclaration`] at the
     /// name.
-    pub fn params(&self, uri: &Url) -> GotoDefinitionParams {
+    pub fn params(&self, uri: &Uri) -> GotoDefinitionParams {
         GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -142,7 +142,7 @@ pub fn locations(answer: &serde_json::Value) -> Vec<Location> {
 /// implementation or declaration request, `None` when it gets none: the
 /// answers but the target itself (a server may answer a whole declaration
 /// holding the name, or the name).
-pub fn mark(target: &Target, uri: &Url, answer: &serde_json::Value) -> Option<Mark> {
+pub fn mark(target: &Target, uri: &Uri, answer: &serde_json::Value) -> Option<Mark> {
     let targets: Vec<Location> = locations(answer)
         .into_iter()
         .filter(|l| {
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn marks_leave_out_the_item_itself() {
-        let uri: Url = "file:///w/src/main.rs".parse().unwrap();
+        let uri: Uri = "file:///w/src/main.rs".parse().unwrap();
         let area = target(Subject::Member, "area", range(1, 7, 1, 11), false);
         assert_eq!(
             area.params(&uri).text_document_position_params.position,

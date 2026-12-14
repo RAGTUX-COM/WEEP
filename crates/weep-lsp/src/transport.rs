@@ -69,9 +69,12 @@ pub fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<String>
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
-/// Sorts a message body into a request, a notification or a response.
+/// Sorts a message body into a request, a notification or a response, its
+/// `file:` URIs mended where lsp-types' `Uri` would refuse them
+/// ([`crate::file_uri::repair_json`]).
 pub fn parse(body: &str) -> Option<Incoming> {
-    let v: Value = serde_json::from_str(body).ok()?;
+    let mut v: Value = serde_json::from_str(body).ok()?;
+    crate::file_uri::repair_json(&mut v);
     let method = v.get("method").and_then(Value::as_str).map(str::to_string);
     let id = v.get("id").cloned().filter(|id| !id.is_null());
     let params = || v.get("params").cloned().unwrap_or(Value::Null);

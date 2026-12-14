@@ -27,7 +27,7 @@ use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     DocumentSymbol, PartialResultParams, Position, Range, ServerCapabilities, SymbolKind,
-    TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyPrepareParams, Url,
+    TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyPrepareParams, Uri,
     WorkDoneProgressParams,
 };
 use std::path::PathBuf;
@@ -91,7 +91,7 @@ pub struct Item {
     pub kind: SymbolKind,
     /// The signature (`fn fact(n: u64) -> u64`).
     pub detail: Option<String>,
-    pub uri: Url,
+    pub uri: Uri,
     pub path: Option<PathBuf>,
     /// The whole item.
     pub range: Range,
@@ -147,7 +147,7 @@ pub struct Call {
     pub sites: Vec<Range>,
 }
 
-pub fn prepare_params(uri: Url, position: Position) -> CallHierarchyPrepareParams {
+pub fn prepare_params(uri: Uri, position: Position) -> CallHierarchyPrepareParams {
     CallHierarchyPrepareParams {
         text_document_position_params: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri },
@@ -174,7 +174,7 @@ pub fn outgoing_params(item: &Item) -> CallHierarchyOutgoingCallsParams {
 }
 
 /// The type hierarchy's prepare request at a position.
-pub fn type_prepare_params(uri: Url, position: Position) -> TypeHierarchyPrepareParams {
+pub fn type_prepare_params(uri: Uri, position: Position) -> TypeHierarchyPrepareParams {
     TypeHierarchyPrepareParams {
         text_document_position_params: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri },
@@ -266,7 +266,7 @@ pub fn outgoing(answer: &serde_json::Value) -> Vec<Call> {
 /// An item for a function or method of a document's symbols, asked about
 /// without a prepare (one request less per function for the recursion
 /// mark). `None` for a symbol that is not a function.
-pub fn item_for_symbol(uri: &Url, symbol: &DocumentSymbol) -> Option<Item> {
+pub fn item_for_symbol(uri: &Uri, symbol: &DocumentSymbol) -> Option<Item> {
     if !matches!(
         symbol.kind,
         SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR

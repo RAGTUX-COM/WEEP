@@ -135,7 +135,7 @@ impl Pair {
 
     /// `name` opened in both servers (a `.ts` file in vtsls only, as the
     /// app does: the Vue server's row has no TypeScript language).
-    fn open(&mut self, name: &str) -> Url {
+    fn open(&mut self, name: &str) -> Uri {
         let path = self.root.join(name);
         let text = std::fs::read_to_string(&path).unwrap();
         let uri = open(&mut self.types, &path, &text);
@@ -228,7 +228,7 @@ impl Pair {
     fn published(
         &mut self,
         to: To,
-        uri: &Url,
+        uri: &Uri,
         secs: u64,
         good: impl Fn(&[String]) -> bool,
     ) -> Vec<String> {
@@ -274,7 +274,7 @@ fn plugins(root: &Path, vue_program: &Path) -> Value {
     servers::global_plugins(&[(plugin, location)])
 }
 
-fn at(uri: &Url, text: &str, marker: &str) -> Value {
+fn at(uri: &Uri, text: &str, marker: &str) -> Value {
     let (line, character) = after(text, marker);
     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
 }

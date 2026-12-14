@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_publish_becomes_entries_without_the_echoes() {
-        let uri = lsp::Url::parse("file:///w/src/a.rs").unwrap();
+        let uri = "file:///w/src/a.rs".parse::<lsp::Uri>().unwrap();
         let range =
             json!({"start": {"line": 7, "character": 17}, "end": {"line": 7, "character": 20}});
         let at = json!({"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 5}});

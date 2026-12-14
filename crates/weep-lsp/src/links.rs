@@ -4,7 +4,7 @@
 //! `docs/web/markup.md`): a file of the disk in the editor, anything else
 //! handed to the system only on that key, never fetched.
 
-use lsp_types::{DocumentLink, Url};
+use lsp_types::{DocumentLink, Uri};
 use lsp_types::{DocumentLinkParams, Position, Range, ServerCapabilities, TextDocumentIdentifier};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ pub fn provided(capabilities: &ServerCapabilities) -> bool {
     capabilities.document_link_provider.is_some()
 }
 
-pub fn params(uri: Url) -> DocumentLinkParams {
+pub fn params(uri: Uri) -> DocumentLinkParams {
     DocumentLinkParams {
         text_document: TextDocumentIdentifier { uri },
         work_done_progress_params: Default::default(),
@@ -57,12 +57,13 @@ pub fn links(answer: &Value) -> Vec<Link> {
     out
 }
 
-fn target(url: &Url) -> Target {
+fn target(url: &Uri) -> Target {
     let Some(path) = crate::path(url) else {
         return Target::Address(url.to_string());
     };
     // `#L12` or `#L12,5` (also `#12`), 1-based.
     let place = url.fragment().and_then(|fragment| {
+        let fragment = fragment.as_str();
         let fragment = fragment.strip_prefix('L').unwrap_or(fragment);
         let mut parts = fragment.split(',');
         let line: u32 = parts.next()?.parse().ok()?;
@@ -97,8 +98,8 @@ mod tests {
         let answer = json!([
             {"range": at(3, 29, 38), "target": "https://example.org/a.css?x=1"},
             {"range": at(1, 8, 19), "target": file},
-            {"range": at(5, 0, 4), "target": format!("{file}#L12,5")},
-            {"range": at(6, 0, 4), "target": format!("{file}#7")},
+            {"range": at(5, 0, 4), "target": format!("{}#L12,5", file.as_str())},
+            {"range": at(6, 0, 4), "target": format!("{}#7", file.as_str())},
             {"range": at(7, 0, 4)},
         ]);
         let found = links(&answer);

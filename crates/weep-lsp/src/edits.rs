@@ -5,7 +5,7 @@
 
 use crate::position::{column_from_lsp, column_to_lsp, Encoding};
 use lsp_types::{
-    DocumentChangeOperation, DocumentChanges, OneOf, ResourceOp, TextEdit, Url, WorkspaceEdit,
+    DocumentChangeOperation, DocumentChanges, OneOf, ResourceOp, TextEdit, Uri, WorkspaceEdit,
 };
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -226,7 +226,7 @@ pub fn has_file_operations(edit: &WorkspaceEdit) -> bool {
     file_operations(edit, &|uri| crate::path(uri).is_some_and(|p| p.exists()))
 }
 
-fn file_operations(edit: &WorkspaceEdit, exists: &dyn Fn(&Url) -> bool) -> bool {
+fn file_operations(edit: &WorkspaceEdit, exists: &dyn Fn(&Uri) -> bool) -> bool {
     let idle = |op: &ResourceOp| match op {
         ResourceOp::Create(create) => {
             let options = create.options.as_ref();
@@ -247,7 +247,7 @@ fn file_operations(edit: &WorkspaceEdit, exists: &dyn Fn(&Url) -> bool) -> bool 
 /// A file's edits out of a workspace edit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileEdits {
-    pub uri: Url,
+    pub uri: Uri,
     /// The version of the document they are for, when the server names
     /// one: the oldest, should it name several.
     pub version: Option<i32>,
@@ -259,7 +259,7 @@ pub struct FileEdits {
 /// left out: WEEP applies text only.
 pub fn workspace_edit_files(edit: &WorkspaceEdit) -> Vec<FileEdits> {
     let mut out: Vec<FileEdits> = Vec::new();
-    let mut push = |uri: &Url, version: Option<i32>, edits: Vec<TextEdit>| {
+    let mut push = |uri: &Uri, version: Option<i32>, edits: Vec<TextEdit>| {
         if let Some(existing) = out.iter_mut().find(|f| &f.uri == uri) {
             existing.version = match (existing.version, version) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -298,7 +298,7 @@ pub fn workspace_edit_files(edit: &WorkspaceEdit) -> Vec<FileEdits> {
             push(&document.uri, document.version, text_edits);
         }
     } else if let Some(changes) = &edit.changes {
-        let mut uris: Vec<&Url> = changes.keys().collect();
+        let mut uris: Vec<&Uri> = changes.keys().collect();
         uris.sort_by_key(|u| u.as_str().to_string());
         for uri in uris {
             push(uri, None, changes[uri].clone());
@@ -437,8 +437,11 @@ mod tests {
     }
 
     #[test]
+    // lsp-types' `Uri` holds a `Cell` inside fluent-uri, yet hashes and
+    // compares by its text alone; `WorkspaceEdit::changes` is keyed by it.
+    #[allow(clippy::mutable_key_type)]
     fn workspace_edit_flattens_both_shapes() {
-        let uri = Url::parse("file:///tmp/a.rs").unwrap();
+        let uri = "file:///tmp/a.rs".parse::<Uri>().unwrap();
         let mut map = std::collections::HashMap::new();
         map.insert(uri.clone(), vec![edit(0, 0, 0, 1, "z")]);
         let by_changes = WorkspaceEdit {
@@ -523,8 +526,8 @@ mod tests {
             ]}))
             .unwrap()
         };
-        let there = |_: &Url| true;
-        let missing = |_: &Url| false;
+        let there = |_: &Uri| true;
+        let missing = |_: &Uri| false;
         let keep = edit(json!({"ignoreIfExists": true}));
         assert!(!file_operations(&keep, &there));
         // Its text edits are the file's all the same.

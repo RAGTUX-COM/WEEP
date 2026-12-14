@@ -270,7 +270,7 @@ fn server() -> Option<PathBuf> {
 
 /// The file's colours as `#rrggbb`, asked until `good` takes them (the
 /// project is built after the file opened; before, the answer is empty).
-fn colours(h: &mut Harness, uri: &Url, good: impl Fn(&[String]) -> bool) -> Vec<String> {
+fn colours(h: &mut Harness, uri: &Uri, good: impl Fn(&[String]) -> bool) -> Vec<String> {
     let answer = h.ask::<DocumentColor>(
         60,
         || color::params(uri.clone()),
@@ -287,7 +287,7 @@ fn colours(h: &mut Harness, uri: &Url, good: impl Fn(&[String]) -> bool) -> Vec<
 }
 
 /// Opens `file` of the project at `root`.
-fn open_file(h: &mut Harness, root: &Path, file: &str) -> (Url, String) {
+fn open_file(h: &mut Harness, root: &Path, file: &str) -> (Uri, String) {
     let text = std::fs::read_to_string(root.join(file)).unwrap();
     let uri = open(h, &root.join(file), &text);
     (uri, text)

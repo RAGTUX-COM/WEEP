@@ -4,7 +4,7 @@
 //! editor draws each as a swatch before its text (the web pack,
 //! `docs/web/markup.md`).
 
-use lsp_types::{DocumentColorParams, Range, ServerCapabilities, TextDocumentIdentifier, Url};
+use lsp_types::{DocumentColorParams, Range, ServerCapabilities, TextDocumentIdentifier, Uri};
 use serde_json::Value;
 
 pub use lsp_types::request::DocumentColor;
@@ -17,7 +17,7 @@ pub fn provided(capabilities: &ServerCapabilities) -> bool {
     )
 }
 
-pub fn params(uri: Url) -> DocumentColorParams {
+pub fn params(uri: Uri) -> DocumentColorParams {
     DocumentColorParams {
         text_document: TextDocumentIdentifier { uri },
         work_done_progress_params: Default::default(),

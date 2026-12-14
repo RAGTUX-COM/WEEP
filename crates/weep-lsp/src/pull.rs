@@ -12,7 +12,7 @@
 //! and shows what both hold once.
 
 use lsp_types::{
-    Diagnostic, DocumentDiagnosticParams, ServerCapabilities, TextDocumentIdentifier, Url,
+    Diagnostic, DocumentDiagnosticParams, ServerCapabilities, TextDocumentIdentifier, Uri,
 };
 use serde_json::Value;
 
@@ -31,7 +31,7 @@ pub fn pulls(client: &crate::Client) -> bool {
         || client.provides(<DocumentDiagnosticRequest as lsp_types::request::Request>::METHOD)
 }
 
-pub fn params(uri: Url) -> DocumentDiagnosticParams {
+pub fn params(uri: Uri) -> DocumentDiagnosticParams {
     DocumentDiagnosticParams {
         text_document: TextDocumentIdentifier { uri },
         identifier: None,
@@ -94,7 +94,8 @@ mod tests {
         }))
         .unwrap();
         assert!(provided(&eslint));
-        let request = serde_json::to_value(params(Url::parse("file:///w/a.js").unwrap())).unwrap();
+        let request =
+            serde_json::to_value(params("file:///w/a.js".parse::<Uri>().unwrap())).unwrap();
         assert_eq!(request["textDocument"], json!({"uri": "file:///w/a.js"}));
     }
 }
