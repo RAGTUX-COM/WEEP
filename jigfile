@@ -68,13 +68,12 @@ test(
     fi
     cargo test "${scope[@]}" {{--package}} --locked --no-fail-fast -- {{--nocapture}} {{filter}}
 
-# The tests behind the features a default build leaves out: DuckDB and SQL's grammar
+# The tests behind the feature a default build leaves out: DuckDB
 #
 # DuckDB's first build takes minutes.
 [group("check")]
 test-features:
     cargo test -p weep-db --features duckdb --locked --no-fail-fast
-    cargo test -p weep-syntax --features sql --locked --no-fail-fast
 
 # Run the tests that need real tools, each in a nix-shell that supplies them
 #
@@ -146,10 +145,10 @@ live(
 
 # Build the app
 [group("build")]
-[example("jig build --release --features duckdb,sql", "With DuckDB and SQL's grammar compiled in")]
+[example("jig build --release --features duckdb", "With DuckDB compiled in")]
 build(
     --release,                                # Optimised build, as shipped
-    --features: string = "",                  # Cargo features: duckdb, sql
+    --features: string = "",                  # Cargo features: duckdb
 ): gpui-env
     cargo build -p weep --locked {{--release}} ${features:+--features "$features"}
 

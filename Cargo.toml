@@ -25,7 +25,7 @@ members = [
     "crates/weep-vim",
     "crates/weep-spell",
 ]
-exclude = ["crates/tree-sitter-scss"]
+exclude = ["crates/tree-sitter-scss", "crates/tree-sitter-sequel"]
 
 [workspace.package]
 version = "0.7.0"
@@ -142,8 +142,11 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 # and MSVC's cl refuses it, so no Windows build gets past it. crates/tree-sitter-scss is the
 # published crate unchanged but for its build script, which picks the flag by compiler as
 # tree-sitter-less does (MIT, its LICENSE beside it). Drop the patch once upstream fixes it.
+# crates/tree-sitter-sequel is tree-sitter-sequel 0.3.13's grammar with its parse tables written
+# compact at build time (its Cargo.toml): the same trees in some 4 MB of the binary, not 13.
 [patch.crates-io]
 tree-sitter-scss = { path = "crates/tree-sitter-scss" }
+tree-sitter-sequel = { path = "crates/tree-sitter-sequel" }
 
 [profile.dev]
 opt-level = 0

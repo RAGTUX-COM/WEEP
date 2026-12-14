@@ -92,13 +92,11 @@ jobs:
         shell: bash
         run: cargo test --workspace --locked --no-fail-fast
 
-      # DuckDB and SQL's grammar are behind features that are off by default, and their
-      # tests run only with them: once, here (DuckDB's first build takes minutes).
-      - name: Test, with the duckdb and sql features
+      # DuckDB is behind a feature that is off by default, and its tests run only with it: once, here (DuckDB's first build takes minutes).
+      - name: Test, with the duckdb feature
         shell: bash
         run: |
           cargo test -p weep-db --features duckdb --locked --no-fail-fast
-          cargo test -p weep-syntax --features sql --locked --no-fail-fast
 
   windows:
     name: test, windows-x64

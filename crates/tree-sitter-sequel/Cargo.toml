@@ -1,0 +1,28 @@
+# tree-sitter-sequel 0.3.13 as published (MIT, its LICENSE beside it), but for where its parse
+# tables are written. Its `src/parser.c` is here gzipped (`src/parser.c.gz`, the published
+# file's bytes: SHA-256 2ffbdfaf1ee174fe3d6567dd82ffcdeb86280c82cb58465786a75ab67a434473
+# unzipped), and the build script writes the parser out with its 6,235 "large" states in the
+# compact form tree-sitter's runtime reads for every other state (`bindings/rust/compact.rs`):
+# the same grammar, the same trees, some 9 MB less of the binary. Only what WEEP uses is kept
+# (no grammar.json or node-types.json). Put in through `[patch.crates-io]`, outside the workspace.
+[package]
+edition = "2021"
+name = "tree-sitter-sequel"
+version = "0.3.13"
+authors = ["derek stride"]
+build = "bindings/rust/build.rs"
+description = "Tree-sitter Grammar for SQL"
+license = "MIT"
+repository = "https://github.com/derekstride/tree-sitter-sql.git"
+publish = false
+
+[lib]
+name = "tree_sitter_sequel"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2.1"
+flate2 = "1"

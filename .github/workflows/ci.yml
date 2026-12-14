@@ -5,8 +5,7 @@
 # The same command on Linux, macOS and Windows: `cargo test --workspace --locked`, the
 # libraries and the app's plain functions. Tests that need a tool the runner lacks (a
 # language server, lldb-dap, coverage tools, PostgreSQL) skip themselves and say so.
-# Linux also runs weep-db's tests with `duckdb` and weep-syntax's with `sql`, the two
-# features a default build leaves out. Tags are left to release.yml.
+# Linux also runs weep-db's tests with `duckdb`, the feature a default build leaves out. Tags are left to release.yml.
 name: CI
 
 on:
@@ -104,14 +103,12 @@ jobs:
         shell: bash
         run: cargo test --workspace --locked --no-fail-fast
 
-      # DuckDB and SQL's grammar are behind features that are off by default, and their
-      # tests run only with them: once, on Linux (DuckDB's first build takes minutes).
-      - name: Test, with the duckdb and sql features
+      # DuckDB is behind a feature that is off by default, and its tests run only with it: once, on Linux (DuckDB's first build takes minutes).
+      - name: Test, with the duckdb feature
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cargo test -p weep-db --features duckdb --locked --no-fail-fast
-          cargo test -p weep-syntax --features sql --locked --no-fail-fast
 
       # The debugger has not been run on Windows: the image's lldb-dap ends every
       # session at once, so weep-dap's tests against the real adapter stay out.

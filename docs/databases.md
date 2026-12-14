@@ -585,13 +585,23 @@ for these.
 **Built** (2026-12-06). A row in `weep-lang` (`sql`: `.sql` and `.ddl`, `--` and `/* */`, no
 server or tool; `csv` and `tsv` rows with no grammar, so those files are known by language and
 still open as plain text) and the eighth grammar in `weep-syntax`, `tree-sitter-sequel` 0.3.13
-(MIT; 45 MB of C, slow to build the first time): colours through the keys the other grammars
+(MIT; 45 MB of C, slow to build the first time; its parse tables written compact at build time,
+below): colours through the keys the other grammars
 use, folds (a block comment, a statement over several rows, a bracketed list, a dollar-quoted
 body), brackets, expand and shrink, `complete-statement`, and the outline of what a script
 creates. The grammar is one dialect: of 45 valid statements pinned in a test, 23 parse with an
 error (none of the 11 common ones, 4 of 12 of PostgreSQL's, all 9 of SQLite's, 10 of 13 of
 DuckDB's). Hence decision 7; the outline parses each statement again alone where the top level
 has an error, or takes the name from the words after `CREATE`.
+
+**Size** (2026-12-13). Compiled as published, the grammar was some 13 MB of the binary, and
+v0.7.0 left it out (a feature, off: a `.sql` file was plain text). 10.2 MB of it was the 6,237
+"large" states of its parse table, a `uint16_t` for each of 820 symbols, mostly zeros.
+`crates/tree-sitter-sequel` (patched in for the published crate, its `parser.c` the published
+file's bytes gzipped) writes all but the first two in the compact form tree-sitter's runtime
+reads for every other state (`bindings/rust/compact.rs`), so the grammar is 4.4 MB: the same
+trees (1,058 parses of 77 SQL files, whole, cut short and edited, alike with the published
+grammar's) at some 17% more parse time. Back in every build.
 
 **Left.** No file icon of its own for `.sql`, `.csv` or `.tsv`. Colours inside the statements
 the grammar does not know are only partly right. No SQL inside dollar quotes or other languages'
