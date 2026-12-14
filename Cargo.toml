@@ -109,7 +109,7 @@ lsp-types = "0.95"
 pulldown-cmark = { version = "0.13", default-features = false }
 # A preview image's pixel size from its header (MIT; gpui depends on it already), so the
 # image is drawn at the zoom like the text round it.
-imagesize = "0.13"
+imagesize = "0.15"
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
 # Cargo's version requirements (MIT/Apache-2.0): the crate cargo itself matches with.
