@@ -64,10 +64,12 @@ pub enum Language {
     Vue,
     Svelte,
     Astro,
+    /// jig's command files (`jigfile`, `*.jig`).
+    Jig,
 }
 
 /// How many grammars there are ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 17;
+pub(crate) const LANGUAGES: usize = 18;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -112,6 +114,7 @@ impl Language {
             Language::Vue => "vue",
             Language::Svelte => "svelte",
             Language::Astro => "astro",
+            Language::Jig => "jig",
         }
     }
 
@@ -180,6 +183,10 @@ impl Language {
     /// C and C++ are parsed without preprocessing, so macros and even
     /// valid conditional declarations can look like errors. The language
     /// server diagnoses them with the compilation settings.
+    ///
+    /// jig's grammar is for colours and folds, looser than jig's parser
+    /// and not checked against each release of the language; `jig --lsp`
+    /// says what is wrong, in jig's own words.
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
@@ -193,6 +200,7 @@ impl Language {
                 | Language::Vue
                 | Language::Svelte
                 | Language::Astro
+                | Language::Jig
         )
     }
 
@@ -215,6 +223,7 @@ impl Language {
             Language::Vue,
             Language::Svelte,
             Language::Astro,
+            Language::Jig,
         ]
     }
 }
@@ -497,6 +506,13 @@ fn compile(language: Language) -> Option<Compiled> {
             injections(language),
             "",
         ),
+        Language::Jig => HighlightConfiguration::new(
+            tree_sitter_jig::LANGUAGE.into(),
+            "jig",
+            tree_sitter_jig::HIGHLIGHTS_QUERY,
+            "",
+            "",
+        ),
     };
     match config {
         Ok(mut config) => {
@@ -631,7 +647,8 @@ fn injections(language: Language) -> &'static str {
         | Language::Sql
         | Language::Css
         | Language::Scss
-        | Language::Less => "",
+        | Language::Less
+        | Language::Jig => "",
     }
 }
 

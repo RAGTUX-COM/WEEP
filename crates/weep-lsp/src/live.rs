@@ -321,6 +321,46 @@ fn clangd_serves_c_and_cpp_in_one_project() {
     }
 }
 
+#[test]
+fn jig_reports_its_load_errors_on_unsaved_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let row = weep_lang::server("jig").unwrap();
+    let settings = serde_json::Map::new();
+    let command = match crate::servers::find_for_user(row, &root, None, &settings) {
+        Ok(command) => command,
+        Err(missing) => {
+            eprintln!("skipped: {}", missing.summary());
+            return;
+        }
+    };
+    // A jig from before `--lsp` would refuse the option.
+    let help = std::process::Command::new(&command.program)
+        .arg("--help")
+        .output();
+    if !help.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--lsp")) {
+        eprintln!("skipped: the jig on PATH has no --lsp");
+        return;
+    }
+    let mut h = Harness::start_command(
+        &command,
+        &root,
+        crate::servers::config(row, &settings),
+        crate::servers::sections(row, &settings),
+    );
+    let jigfile = root.join("jigfile");
+    std::fs::write(&jigfile, "build:\n    echo ok\n").unwrap();
+    let uri = crate::uri(&jigfile).unwrap();
+    // The editor's text, not the disk's: a dependency that is no recipe.
+    h.open(&uri, "build: tset\n    echo ok\n\ntest:\n    echo test\n");
+    let published = h
+        .diagnostics(&uri, 20, |p| !p.diagnostics.is_empty())
+        .expect("jig's diagnostic for the unknown dependency");
+    let problem = &published.diagnostics[0];
+    assert_eq!(problem.range.start, Position::new(0, 7));
+    assert!(problem.message.contains("`tset`"), "{}", problem.message);
+}
+
 fn write_crate(root: &Path, name: &str, main: &str, build: Option<&str>) {
     std::fs::write(
         root.join("Cargo.toml"),

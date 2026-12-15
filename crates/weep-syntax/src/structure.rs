@@ -75,6 +75,7 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
         Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
+        Language::Jig => tree_sitter_jig::LANGUAGE.into(),
     })
 }
 

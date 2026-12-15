@@ -114,6 +114,18 @@ pub static LANGUAGES: &[Language] = &[
         line_comment: Some("# "),
         ..TEXT
     },
+    // jig's command files: the root `jigfile` by its names, a module by
+    // its extension. Its own server says what jig finds wrong.
+    Language {
+        id: "jig",
+        name: "jig",
+        extensions: &["jig"],
+        file_names: &["jigfile", "Jigfile", ".jigfile"],
+        grammar: Some("jig"),
+        line_comment: Some("# "),
+        servers: &["jig"],
+        ..TEXT
+    },
     Language {
         id: "typescript",
         name: "TypeScript",
@@ -330,6 +342,17 @@ pub static SERVERS: &[Server] = &[
         section: "clangd",
         optional: true,
         arguments_key: Some("lsp.clangd.arguments"),
+        ..Server::BLANK
+    },
+    // jig's own checks on the jigfiles open, unsaved text included; it
+    // finds each file's root jigfile itself. Diagnostics only. On `PATH`,
+    // with no install line: jig comes with the projects that use it.
+    Server {
+        id: "jig",
+        name: "jig",
+        programs: &[Program::new("jig", &["--lsp"])],
+        roots: Roots::Workspace,
+        optional: true,
         ..Server::BLANK
     },
     // A TypeScript server, for JavaScript too. vtsls first (it wraps the

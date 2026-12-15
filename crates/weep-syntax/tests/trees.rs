@@ -380,6 +380,13 @@ const VUE_PIECES: &[&str] = &[
     "</script>",
 ];
 
+const JIG: &str = "# Tasks\nset shell := [\"bash\", \"-c\"]\nversion := `git describe`\nmod db\n\n# Deploy {{version}}\n[group(\"deploy\"), confirm(\"Go {{env}}?\")]\ndeploy(\n    env: \"dev\" | \"prod\",    # Where\n    --replicas -r: int(1..16) = 2,\n    --dry-run,\n): (build --release) test\n    echo \"$env {{version}}\" {{--replicas}}\r\n\n    #!/bin/sh {{{raw}}} {{{{ x\ncheck: build\nalias c := check\nx := if os() == \"linux\" { \"é\" } else { 'b' }\n";
+
+/// jig's own: what opens and ends an interpolation, a body's line.
+const JIG_PIECES: &[&str] = &[
+    "{{", "}}", "{{{", "\n    ", "\n", ":", "(", "--x", "\"", "`",
+];
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -391,6 +398,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
         Language::Html => pieces.extend_from_slice(HTML_PIECES),
         Language::Svelte => pieces.extend_from_slice(SVELTE_PIECES),
         Language::Astro => pieces.extend_from_slice(ASTRO_PIECES),
+        Language::Jig => pieces.extend_from_slice(JIG_PIECES),
         Language::Vue => pieces.extend_from_slice(VUE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         _ => {}
@@ -554,6 +562,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Less, LESS),
         (Language::Svelte, SVELTE),
         (Language::Vue, VUE),
+        (Language::Jig, JIG),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -624,6 +633,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Scss, SCSS),
         (Language::Less, LESS),
         (Language::Svelte, SVELTE),
+        (Language::Jig, JIG),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

@@ -944,6 +944,48 @@ fn walk_toml(node: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
     }
 }
 
+/// A jigfile's items: its recipes (with their parameters as written on the
+/// command line), aliases, variables and modules. Settings and imports are
+/// not named things.
+fn walk_jig(root: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
+    let mut cursor = root.walk();
+    for item in root.named_children(&mut cursor) {
+        let Some(name) = item.child_by_field_name("name") else {
+            continue;
+        };
+        let kind = match item.kind() {
+            "recipe" | "alias" => SymbolKind::Function,
+            "variable" => SymbolKind::Variable,
+            "module" => SymbolKind::Module,
+            _ => continue,
+        };
+        let signature = match item.kind() {
+            "recipe" => item.child_by_field_name("parameters").map(|parameters| {
+                let mut c = parameters.walk();
+                let names: Vec<String> = parameters
+                    .named_children(&mut c)
+                    .filter_map(|p| p.child_by_field_name("name"))
+                    .map(|n| text_of(n, text))
+                    .collect();
+                format!("{}({})", text_of(name, text), names.join(", "))
+            }),
+            "alias" => item
+                .child_by_field_name("target")
+                .map(|target| format!("{} := {}", text_of(name, text), text_of(target, text))),
+            _ => None,
+        };
+        out.push(symbol(
+            name,
+            text_of(name, text),
+            signature,
+            kind,
+            item,
+            0,
+            None,
+        ));
+    }
+}
+
 /// Markdown's headings. Fleet's row keeps the `#`s (`## Part`; a setext
 /// heading gets one or two, an ATX one loses its closing `#`s), and its
 /// crumb is the heading's own line as written, shown only with the caret
@@ -1055,6 +1097,7 @@ impl SyntaxTree {
             Language::Css | Language::Scss | Language::Less => {
                 crate::markup::walk_css(root, text, 0, None, &mut out)
             }
+            Language::Jig => walk_jig(root, text, &mut out),
         }
         out
     }

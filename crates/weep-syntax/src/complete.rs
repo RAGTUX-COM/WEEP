@@ -137,6 +137,7 @@ fn inside_string_or_comment(
                 )
             }
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
+            Language::Jig => matches!(kind, "string" | "raw_string" | "backtick"),
             Language::Markdown
             | Language::Html
             | Language::Css
@@ -276,6 +277,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         | Language::Vue
         | Language::Svelte
         | Language::Astro
+        | Language::Jig
         | Language::Sql => return None,
     };
     let mut node = tree
@@ -333,6 +335,7 @@ fn statement_start(
             | Language::Vue
             | Language::Svelte
             | Language::Astro
+            | Language::Jig
             | Language::Sql => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
@@ -539,6 +542,7 @@ fn several_lines(
         | Language::Vue
         | Language::Svelte
         | Language::Astro
+        | Language::Jig
         | Language::Sql => {}
     }
     let caret = insert.len() + tail_len;
@@ -703,6 +707,7 @@ fn complete_line(
         | Language::Vue
         | Language::Svelte
         | Language::Astro
+        | Language::Jig
         | Language::Sql => {}
     }
     if insert.is_empty() {
@@ -757,7 +762,8 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         | Language::Less
         | Language::Vue
         | Language::Svelte
-        | Language::Astro => false,
+        | Language::Astro
+        | Language::Jig => false,
     }
 }
 
@@ -832,6 +838,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
         | Language::Vue
         | Language::Svelte
         | Language::Astro
+        | Language::Jig
         | Language::Sql => false,
     }
 }
@@ -970,7 +977,7 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Tsx
             | Language::C
             | Language::Cpp => rest.starts_with("//"),
-            Language::Toml => b == b'#',
+            Language::Toml | Language::Jig => b == b'#',
             Language::Sql => rest.starts_with("--"),
             Language::Markdown
             | Language::Html

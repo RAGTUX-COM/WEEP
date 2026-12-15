@@ -1028,7 +1028,9 @@ SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
 on rung 1 through their servers, with Tailwind's beside the host languages
 (step 7); TOML and Markdown on rung 0. C and C++ on rung 1 through clangd,
 with rung 4 as far as a `command` row goes (a contribution, 2026-12-10,
-not a pack: see "The packs" below and `docs/c-cpp.md`).
+not a pack: see "The packs" below and `docs/c-cpp.md`). jig's command
+files on rung 1 through `jig --lsp` (2026-12-13, not a pack either: see
+"The packs" below).
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1947,6 +1949,36 @@ that IDE was taken.
   C++; an install of clangd. Seen on Linux alone: on macOS CI's tests ran
   (the clangd test failed there and was mended, not run again), on
   Windows nothing of this has compiled or run yet.
+
+**jig, rungs 0 and 1** (2026-12-13). jig is a command runner of the
+owner's (its own repository, beside this one); its files are `jigfile`,
+`Jigfile`, `.jigfile` and `*.jig`. Rows in the table and no app code, as
+for C and C++; no IDE has jig, so nothing was probed.
+
+- Rung 0: tree-sitter-jig (MIT), the grammar kept in jig's repository
+  (`editors/tree-sitter-jig`, with an external scanner for the two places
+  where a newline matters: a recipe's header end and its indented body),
+  copied whole into `crates/tree-sitter-jig` and built from there; its
+  highlight query on the capture table every grammar uses: keywords,
+  comments, strings and backticks, a recipe's name as a declaration and a
+  dependency as a call, parameters and flags, types, attributes as
+  metadata, the `{{…}}`, `{{{…}}}` and `{{--name}}` interpolations in
+  strings and bodies. A body's script is plain text (no shell grammar is
+  bundled); the symbols are recipes (with their parameters), aliases,
+  variables and modules. Its syntax errors are not problems: the grammar is
+  looser than jig's parser, and the server says what is wrong. Tested with
+  the randomized reparse and highlight tests every grammar has
+  (`tests/trees.rs`) and `tests/jig.rs`.
+- Rung 1: one `jig` row, `jig --lsp` on `PATH`, once a workspace (it
+  finds each file's root jigfile itself, unsaved documents included).
+  It publishes jig's own load errors and warnings and nothing else: no
+  completion, hover or navigation. Optional, so a missing jig is said
+  once on a machine as information, with no install line. Loading
+  evaluates only constants: no recipe and no backtick runs while a file
+  is checked. Tested in jig's repository against the real binary.
+- Not there: a file icon of its own; the body's shell highlighted (it
+  would need a shell grammar, and a body may be any interpreter's);
+  `jig` run types and run icons (rung 2). Not yet looked at on a screen.
 
 ### When a phase 2 milestone ends
 
