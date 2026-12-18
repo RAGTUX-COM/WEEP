@@ -7,8 +7,9 @@
 //!   tool is offered (the `+` chooser, Goto's Tools) and its actions are
 //!   listed in Goto only in a workspace that holds a `.sql` file, a
 //!   database file (`.sqlite`, `.sqlite3`, `.db`, `.duckdb`) or the
-//!   connections file `.fleet/weep.connections.json`. Looked at with the
-//!   file index and when the connection files change.
+//!   connections file `.weep/connections.json` (or Fleet's folder's
+//!   `.fleet/weep.connections.json`, read while `.weep` has none). Looked
+//!   at with the file index and when the connection files change.
 //! - **No connection unasked**: the store opens one on Connect, Refresh,
 //!   Test Connection or a statement, never by itself.
 //! - **The password** is asked in Fleet's confirm dialog with a field
@@ -17,8 +18,10 @@
 //!   (`weep_db::secrets` decides, the store carries it out).
 //! - **`weep/database/open-connections`** opens the connections file in the
 //!   editor: the workspace's, or WEEP's own where the selected connection is
-//!   from there. A workspace without one gets it written on this action
-//!   alone ([`skeleton`], tested): a row for each database file found in
+//!   from there. The workspace's is always `.weep`'s, the one WEEP writes:
+//!   where only Fleet's folder has one, it is copied to `.weep` first, so
+//!   Fleet's is never edited in place. A workspace without one gets it
+//!   written on this action alone ([`skeleton`], tested): a row for each database file found in
 //!   the workspace, or one SQLite database in memory as the example (a row
 //!   naming a file that is not there would make SQLite create it), with the
 //!   format said in the first row's `comment` (the file is JSON and takes
@@ -155,7 +158,8 @@ fn is_sql(name: &str) -> bool {
 }
 
 /// Rule 4 for the database tools: whether a workspace with these files
-/// shows them. `connections_file`: it has `.fleet/weep.connections.json`.
+/// shows them. `connections_file`: it has a connections file
+/// (`.weep/connections.json` or Fleet's folder's).
 pub fn shows<'a>(files: impl IntoIterator<Item = &'a str>, connections_file: bool) -> bool {
     connections_file
         || files
@@ -529,23 +533,35 @@ impl Workspace {
             .selected_scope()
             .unwrap_or(Scope::Workspace);
         let files = match self.databases.store.read(cx).files(scope) {
-            Some(files) if scope == Scope::Workspace || files.shared.is_file() => files,
+            Some(files) if scope == Scope::Workspace || files.shared.read().is_file() => files,
             _ => Files::workspace(&self.root),
         };
-        if !files.shared.exists() {
+        // Fleet's folder's file is opened as `.weep`'s copy, the file WEEP
+        // writes, never edited in place.
+        match files.shared.carry_forward() {
+            Ok(false) => {}
+            Ok(true) => {
+                self.databases
+                    .store
+                    .update(cx, |store, cx| store.reload_now(cx));
+                self.files_changed(cx);
+            }
+            Err(e) => {
+                let message = format!("{}: {e}", files.shared.write.display());
+                self.notify_error("Cannot write the connections file", message, cx);
+                return;
+            }
+        }
+        let path = files.shared.write.clone();
+        if !path.exists() {
             let top = top_files(&self.root);
             let names = top
                 .iter()
                 .chain(self.file_index.entries())
                 .map(String::as_str);
             let text = skeleton(&self.root, names);
-            let written = files
-                .shared
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&files.shared, text));
-            if let Err(e) = written {
-                let message = format!("{}: {e}", files.shared.display());
+            if let Err(e) = files.shared.write(&text) {
+                let message = format!("{}: {e}", path.display());
                 self.notify_error("Cannot write the connections file", message, cx);
                 return;
             }
@@ -554,7 +570,7 @@ impl Workspace {
                 .update(cx, |store, cx| store.reload_now(cx));
             self.files_changed(cx);
         }
-        self.open_path(files.shared, false, cx);
+        self.open_path(path, false, cx);
         self.focus_active_editor(cx);
     }
 }

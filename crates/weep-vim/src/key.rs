@@ -23,6 +23,8 @@ pub enum KeyCode {
     End,
     PageUp,
     PageDown,
+    /// A function key, `F1` to `F12`.
+    F(u8),
 }
 
 /// A key with its modifiers. `shift` matters only beside a named key (an
@@ -149,6 +151,7 @@ impl Key {
             End => shifted(0xE007),
             PageUp => shifted(0xE008),
             PageDown => shifted(0xE009),
+            F(n) => shifted(0xE010 + n.clamp(1, 12) as u32 - 1),
         }
     }
 
@@ -166,11 +169,14 @@ impl Key {
             '\x1e' => Key::ctrl('^'),
             '\x1f' => Key::ctrl('_'),
             '\x01'..='\x1a' => Key::ctrl(char::from_u32(c as u32 - 1 + 'a' as u32).unwrap()),
-            '\u{E000}'..='\u{E029}' => {
+            '\u{E000}'..='\u{E03F}' => {
                 let n = c as u32 - 0xE000;
-                let code = [
-                    Delete, Insert, Up, Down, Left, Right, Home, End, PageUp, PageDown,
-                ][(n % 0x20).min(9) as usize];
+                let code = match n % 0x20 {
+                    k @ 0x10..=0x1B => F((k - 0x0F) as u8),
+                    k => [
+                        Delete, Insert, Up, Down, Left, Right, Home, End, PageUp, PageDown,
+                    ][k.min(9) as usize],
+                };
                 Key {
                     shift: n >= 0x20,
                     ..Key::named(code)
@@ -218,6 +224,7 @@ impl fmt::Display for Key {
             KeyCode::Char('<') if mods.is_empty() => return write!(f, "<lt>"),
             KeyCode::Char(c) if mods.is_empty() => return write!(f, "{c}"),
             KeyCode::Char(c) => c.to_string(),
+            KeyCode::F(n) => format!("F{n}"),
             code => NAMES
                 .iter()
                 .find(|(_, k)| *k == code)
@@ -228,10 +235,12 @@ impl fmt::Display for Key {
     }
 }
 
-/// Keys from Vim's notation: plain chars, and `<Esc>`, `<CR>`, `<BS>`,
-/// `<Tab>`, `<Del>`, arrows, `<lt>`, `<Space>`, with `C-`, `A-`, `S-`
-/// prefixes (`<C-r>`, `<S-Right>`). A `<` that starts no known name is a
-/// plain `<`.
+/// Keys from Vim's notation, its names in any case: plain chars, and
+/// `<Esc>`, `<CR>`, `<BS>`, `<Tab>`, `<Del>`, `<Insert>`, the arrows,
+/// `<Home>`, `<End>`, `<PageUp>`, `<PageDown>`, `<F1>` to `<F12>`, `<lt>`,
+/// `<Space>`, `<Bar>`, `<Bslash>`, `<NL>`, with `C-`, `A-` (or `M-`) and
+/// `S-` prefixes (`<C-r>`, `<M-x>`, `<S-Right>`, `<S-a>` the same as `A`).
+/// A `<` that starts no known name is a plain `<`.
 pub fn parse_keys(text: &str) -> Vec<Key> {
     let chars: Vec<char> = text.chars().collect();
     let mut keys = Vec::new();
@@ -275,9 +284,24 @@ fn parse_name(inner: &str) -> Option<Key> {
         KeyCode::Char(' ')
     } else if rest.eq_ignore_ascii_case("bar") {
         KeyCode::Char('|')
+    } else if rest.eq_ignore_ascii_case("bslash") {
+        KeyCode::Char('\\')
+    } else if rest.eq_ignore_ascii_case("nl") {
+        ctrl = true;
+        KeyCode::Char('j')
+    } else if rest.eq_ignore_ascii_case("ins") {
+        KeyCode::Insert
+    } else if let Some(n) = function_key(rest) {
+        KeyCode::F(n)
     } else if rest.chars().count() == 1 && (ctrl || alt || shift) {
         let c = rest.chars().next()?;
-        KeyCode::Char(if ctrl { c.to_ascii_lowercase() } else { c })
+        KeyCode::Char(if ctrl {
+            c.to_ascii_lowercase()
+        } else if shift {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        })
     } else {
         NAMES
             .iter()
@@ -291,6 +315,15 @@ fn parse_name(inner: &str) -> Option<Key> {
         alt,
         shift,
     })
+}
+
+/// `F1` to `F12`'s number.
+fn function_key(name: &str) -> Option<u8> {
+    let digits = name.strip_prefix(['F', 'f'])?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| (1..=12).contains(n))
 }
 
 /// Keys as a register keeps them ([`Key::to_register_char`]).

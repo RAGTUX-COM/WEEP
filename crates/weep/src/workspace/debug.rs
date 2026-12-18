@@ -1,5 +1,5 @@
 //! Debug sessions in the workspace (M8): Fleet debugs a run configuration
-//! (`.fleet/run.json`). Which adapter debugs a row, and whether it is
+//! (`run.json`). Which adapter debugs a row, and whether it is
 //! built first, the language of the row's `"type"` says (M11, `pack.rs`:
 //! the row's `adapter` and `build_tool`; a `command` row and an attach go
 //! to the adapter for a program of no known language). A `cargo` row is built first with cargo's JSON

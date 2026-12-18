@@ -920,7 +920,7 @@ fn nothing() -> EmptyState {
         icon: "weep/database",
         glyph: "◆",
         title: "Database",
-        description: "Describe a connection in .fleet/weep.connections.json to see its tables here",
+        description: "Describe a connection in .weep/connections.json to see its tables here",
         button: Some(EmptyButton {
             id: "database-open-connections",
             label: "Open Connections File",

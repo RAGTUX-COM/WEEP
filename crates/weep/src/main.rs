@@ -102,6 +102,7 @@ mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
 mod usages;
 mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
+mod vim_rc; // vim mode's vimrc and its state between runs (`vim-state`)
 mod wheel; // the window's wheel listener: notches glide, for every view
 mod window_frame; // Linux: the border and resize bands of a window WEEP decorates itself
 mod workspace;
@@ -549,6 +550,8 @@ fn main() {
         .run(move |cx: &mut App| {
             settings::init(overrides, cx);
             settings::watch(cx);
+            // Vim mode: the vimrc, then the last run's state, before a key.
+            vim_rc::init(cx);
             workspace::closing::init(cx);
             // M10: the app ends where WEEP says: the startup page may take
             // the last window's place (`start_page::last_workspace_closed`).

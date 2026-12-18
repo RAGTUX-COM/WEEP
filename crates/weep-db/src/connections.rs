@@ -1,8 +1,12 @@
-//! The connection files. A workspace has two: `.fleet/weep.connections.json`,
-//! meant for version control, and `.fleet/weep.connections.local.json`, the
+//! The connection files. A workspace has two: `.weep/connections.json`,
+//! meant for version control, and `.weep/connections.local.json`, the
 //! user's own part of each connection (the user name, how the password is
-//! kept, the schemas chosen, what the server said it is). WEEP's config
-//! folder holds the same pair for connections of no workspace. Fleet has no
+//! kept, the schemas chosen, what the server said it is). Each is read from
+//! Fleet's folder while `.weep` has none, as `.fleet/weep.connections.json`
+//! and `.fleet/weep.connections.local.json` (where WEEP kept them before it
+//! had a folder of its own), and written to `.weep` alone (`weep_folder`).
+//! WEEP's config folder holds the same pair for connections of no
+//! workspace. Fleet has no
 //! such file; the split is DataGrip's (`dataSources.xml` and its `.local`
 //! twin), the format WEEP's own.
 //!
@@ -19,12 +23,10 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
+use weep_folder::FilePaths;
 
-/// The shared file's path in a workspace.
-pub const SHARED: &str = ".fleet/weep.connections.json";
-/// Its per-user twin.
-pub const LOCAL: &str = ".fleet/weep.connections.local.json";
-/// The same pair in WEEP's config folder.
+/// The pair in WEEP's config folder (in a workspace's, `weep_folder`'s
+/// `CONNECTIONS` and `CONNECTIONS_LOCAL`).
 pub const USER_SHARED: &str = "connections.json";
 pub const USER_LOCAL: &str = "connections.local.json";
 
@@ -736,17 +738,18 @@ impl LocalFile {
 /// relative to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Files {
-    pub shared: PathBuf,
-    pub local: PathBuf,
+    pub shared: FilePaths,
+    pub local: FilePaths,
     pub root: PathBuf,
 }
 
 impl Files {
-    /// A workspace's pair, under its `.fleet`.
+    /// A workspace's pair, in its `.weep` over its `.fleet`, each file on
+    /// its own.
     pub fn workspace(root: &Path) -> Files {
         Files {
-            shared: root.join(SHARED),
-            local: root.join(LOCAL),
+            shared: weep_folder::CONNECTIONS.at(root),
+            local: weep_folder::CONNECTIONS_LOCAL.at(root),
             root: root.to_path_buf(),
         }
     }
@@ -754,8 +757,8 @@ impl Files {
     /// The pair in WEEP's config folder, for connections of no workspace.
     pub fn user(config_dir: &Path) -> Files {
         Files {
-            shared: config_dir.join(USER_SHARED),
-            local: config_dir.join(USER_LOCAL),
+            shared: FilePaths::alone(config_dir.join(USER_SHARED)),
+            local: FilePaths::alone(config_dir.join(USER_LOCAL)),
             root: config_dir.to_path_buf(),
         }
     }
@@ -795,24 +798,27 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl Connections {
-    /// Reads the pair. A missing file is an empty one; a file that does not
-    /// parse is an error naming it, and nothing is loaded, so WEEP never
+    /// Reads the pair, each file from where it is read (`.weep`'s, else
+    /// Fleet's folder's). A missing file is an empty one; a file that does
+    /// not parse is an error naming it, and nothing is loaded, so WEEP never
     /// writes over a file it could not read.
     pub fn load(files: &Files) -> Result<Connections, String> {
         let named = |path: &Path, e: String| format!("{}: {e}", path.display());
-        let shared = match read(&files.shared)? {
-            Some(text) => SharedFile::parse(&text).map_err(|e| named(&files.shared, e))?,
+        let (shared_path, local_path) = (files.shared.read(), files.local.read());
+        let shared = match read(&shared_path)? {
+            Some(text) => SharedFile::parse(&text).map_err(|e| named(&shared_path, e))?,
             None => SharedFile::default(),
         };
-        let local = match read(&files.local)? {
-            Some(text) => LocalFile::parse(&text).map_err(|e| named(&files.local, e))?,
+        let local = match read(&local_path)? {
+            Some(text) => LocalFile::parse(&text).map_err(|e| named(&local_path, e))?,
             None => LocalFile::default(),
         };
         Ok(Connections { shared, local })
     }
 
-    /// Writes each file whose text is not the disk's. A file that would say
-    /// nothing is not created.
+    /// Writes each file whose text is not what it was read from, always in
+    /// its written place (`.weep`, never Fleet's folder). A file that would
+    /// say nothing is not created.
     pub fn save(&self, files: &Files) -> Result<(), String> {
         let shared_empty = self.shared.connections.is_empty() && self.shared.rest.is_empty();
         for (path, text, empty) in [
@@ -823,11 +829,11 @@ impl Connections {
                 self.local.says_nothing(),
             ),
         ] {
-            let on_disk = read(path)?;
+            let on_disk = read(&path.read())?;
             if on_disk.as_deref() == Some(text.as_str()) || (empty && on_disk.is_none()) {
                 continue;
             }
-            write(path, &text)?;
+            write(&path.write, &text)?;
         }
         Ok(())
     }
@@ -838,13 +844,13 @@ impl Connections {
     /// a file under version control that the user wrote by hand.
     pub fn save_local(&self, files: &Files) -> Result<(), String> {
         let text = self.local.to_text();
-        let on_disk = read(&files.local)?;
+        let on_disk = read(&files.local.read())?;
         if on_disk.as_deref() == Some(text.as_str())
             || (self.local.says_nothing() && on_disk.is_none())
         {
             return Ok(());
         }
-        write(&files.local, &text)
+        write(&files.local.write, &text)
     }
 
     pub fn get(&self, key: &str) -> Option<&Connection> {
@@ -1420,11 +1426,11 @@ mod tests {
     fn the_users_part_is_written_without_touching_the_shared_file() {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::workspace(dir.path());
-        std::fs::create_dir_all(files.shared.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(files.shared.write.parent().unwrap()).unwrap();
         // Written by hand: one line, a password where none belongs.
         let by_hand = r#"{"connections": [{"id": "a", "name": "app", "driver": "postgresql",
             "url": "postgresql://ann:hunter2@db/app", "properties": {"sslmode": "prefer"}}]}"#;
-        std::fs::write(&files.shared, by_hand).unwrap();
+        std::fs::write(&files.shared.write, by_hand).unwrap();
         let mut connections = Connections::load(&files).unwrap();
         let local = Local {
             user: Some("ann".to_string()),
@@ -1432,12 +1438,15 @@ mod tests {
         };
         connections.set_local("a", local);
         connections.save_local(&files).unwrap();
-        assert_eq!(std::fs::read_to_string(&files.shared).unwrap(), by_hand);
-        let written = std::fs::read_to_string(&files.local).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&files.shared.write).unwrap(),
+            by_hand
+        );
+        let written = std::fs::read_to_string(&files.local.write).unwrap();
         assert!(written.contains("ann") && !written.contains("hunter2"));
         // The whole pair, which an edit of the list writes, has none.
         connections.save(&files).unwrap();
-        assert!(!std::fs::read_to_string(&files.shared)
+        assert!(!std::fs::read_to_string(&files.shared.write)
             .unwrap()
             .contains("hunter2"));
     }
@@ -1450,12 +1459,12 @@ mod tests {
         let mut connections = Connections::load(&files).unwrap();
         assert_eq!(connections, Connections::default());
         connections.save(&files).unwrap();
-        assert!(!dir.path().join(".fleet").exists());
+        assert!(!dir.path().join(".weep").exists());
 
         let key = connections.add(sqlite("shop.db"), Local::default(), &files.root);
         connections.save(&files).unwrap();
-        assert!(files.shared.exists());
-        assert!(!files.local.exists(), "no user's part, no file");
+        assert!(files.shared.write.exists());
+        assert!(!files.local.write.exists(), "no user's part, no file");
 
         let local = Local {
             user: Some("ann".to_string()),
@@ -1473,11 +1482,11 @@ mod tests {
         connections.set_local(&key, Local::default());
         connections.save(&files).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&files.local).unwrap(),
+            std::fs::read_to_string(&files.local.write).unwrap(),
             "{\n  \"connections\": {}\n}\n"
         );
         // No temporary file is left behind.
-        let left: Vec<_> = std::fs::read_dir(dir.path().join(".fleet"))
+        let left: Vec<_> = std::fs::read_dir(dir.path().join(".weep"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".tmp"))
@@ -1494,13 +1503,13 @@ mod tests {
         connections.save(&files).unwrap();
         // A hand-edited layout that parses to the same thing is rewritten;
         // the same text is left alone (its time stays).
-        let before = std::fs::metadata(&files.shared)
+        let before = std::fs::metadata(&files.shared.write)
             .unwrap()
             .modified()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         connections.save(&files).unwrap();
-        let after = std::fs::metadata(&files.shared)
+        let after = std::fs::metadata(&files.shared.write)
             .unwrap()
             .modified()
             .unwrap();
@@ -1511,21 +1520,79 @@ mod tests {
     fn a_file_that_does_not_parse_is_named_and_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::workspace(dir.path());
-        std::fs::create_dir_all(dir.path().join(".fleet")).unwrap();
-        std::fs::write(&files.shared, "{\"connections\": [").unwrap();
+        std::fs::create_dir_all(dir.path().join(".weep")).unwrap();
+        std::fs::write(&files.shared.write, "{\"connections\": [").unwrap();
         let error = Connections::load(&files).unwrap_err();
-        assert!(error.contains("weep.connections.json"), "{error}");
+        assert!(error.contains(".weep/connections.json"), "{error}");
         assert_eq!(
-            std::fs::read_to_string(&files.shared).unwrap(),
+            std::fs::read_to_string(&files.shared.write).unwrap(),
             "{\"connections\": ["
         );
         // A port that is not a number says where.
         std::fs::write(
-            &files.shared,
+            &files.shared.write,
             "{\"connections\": [\n  {\"name\": \"a\", \"driver\": \"postgresql\", \"port\": \"5432\"}\n]}",
         )
         .unwrap();
         let error = Connections::load(&files).unwrap_err();
         assert!(error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn fleets_pair_is_read_and_weeps_written_in_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet = dir.path().join(".fleet");
+        std::fs::create_dir_all(&fleet).unwrap();
+        let shared = "{\"connections\": [{\"id\": \"a\", \"name\": \"app\", \"driver\": \"sqlite\", \"file\": \"app.db\"}]}";
+        let local = "{\"connections\": {\"a\": {\"user\": \"ann\"}}}";
+        std::fs::write(fleet.join("weep.connections.json"), shared).unwrap();
+        std::fs::write(fleet.join("weep.connections.local.json"), local).unwrap();
+        let files = Files::workspace(dir.path());
+        assert_eq!(
+            files.shared.write,
+            dir.path().join(".weep/connections.json")
+        );
+        assert_eq!(
+            files.local.write,
+            dir.path().join(".weep/connections.local.json")
+        );
+        let mut connections = Connections::load(&files).unwrap();
+        assert_eq!(connections.shared.connections[0].name, "app");
+        assert_eq!(connections.local("a").unwrap().user.as_deref(), Some("ann"));
+        // The user's part changed: `.weep`'s local file alone is written.
+        let bob = Local {
+            user: Some("bob".to_string()),
+            ..Local::default()
+        };
+        connections.set_local("a", bob);
+        connections.save_local(&files).unwrap();
+        assert!(files.local.write.exists() && !files.shared.write.exists());
+        // Each file on its own: the shared one still read from Fleet's.
+        let again = Connections::load(&files).unwrap();
+        assert_eq!(again.local("a").unwrap().user.as_deref(), Some("bob"));
+        assert_eq!(again.shared.connections[0].name, "app");
+        // Every connection removed: `.weep`'s says so, Fleet's is not back.
+        connections.remove("a");
+        connections.save(&files).unwrap();
+        assert!(files.shared.write.exists());
+        assert!(Connections::load(&files)
+            .unwrap()
+            .shared
+            .connections
+            .is_empty());
+        // Fleet's folder is as it was.
+        assert_eq!(
+            std::fs::read_to_string(fleet.join("weep.connections.json")).unwrap(),
+            shared
+        );
+        assert_eq!(
+            std::fs::read_to_string(fleet.join("weep.connections.local.json")).unwrap(),
+            local
+        );
+        let names: Vec<_> = std::fs::read_dir(&fleet)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 }

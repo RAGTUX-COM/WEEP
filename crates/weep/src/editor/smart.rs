@@ -751,7 +751,7 @@ impl EditorView {
         self.cancel(a, w, cx);
     }
 
-    fn complete_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn complete_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let Some(popup) = self.smart.completion.as_mut() else {
             return false;
         };

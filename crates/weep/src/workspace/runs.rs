@@ -1,4 +1,5 @@
-//! Run configurations in the workspace (M6): `.fleet/run.json` read through
+//! Run configurations in the workspace (M6): `.weep/run.json` (Fleet's
+//! `.fleet/run.json` while `.weep` has none, `weep_folder`) read through
 //! `weep-run`, the Run & Debug popup (`run-and-debug`), `run/run-in-context`
 //! (the configuration at the caret in run.json, or of the source file's run
 //! icon on the caret's row, else the last run),
@@ -141,20 +142,30 @@ enum IconTarget {
 }
 
 impl Workspace {
+    /// run.json in both its places: `.weep`'s, the one written, and
+    /// Fleet's, read while `.weep` has none.
+    pub(super) fn run_file(&self) -> weep_folder::FilePaths {
+        weep_folder::RUN.at(&self.root)
+    }
+
+    /// The run.json the configurations are read from.
     pub(super) fn run_file_path(&self) -> PathBuf {
-        self.root.join(".fleet").join("run.json")
+        self.run_file().read()
+    }
+
+    /// The text of the open document of `path`, unsaved edits and all.
+    fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
+        self.documents
+            .iter()
+            .find(|d| d.read(cx).path.as_deref() == Some(path))
+            .map(|d| d.read(cx).buffer.text())
     }
 
     /// The configurations: the open document's text when run.json is open
     /// (unsaved edits count), else the file's. An absent file is an empty list.
     pub(super) fn run_configurations(&self, cx: &App) -> Result<Vec<RunConfig>, String> {
         let path = self.run_file_path();
-        let open = self
-            .documents
-            .iter()
-            .find(|d| d.read(cx).path.as_deref() == Some(path.as_path()))
-            .map(|d| d.read(cx).buffer.text());
-        let text = match open {
+        let text = match self.open_text(&path, cx) {
             Some(text) => text,
             None => match std::fs::read_to_string(&path) {
                 Ok(text) => text,
@@ -604,6 +615,11 @@ impl Workspace {
                 (IconTarget::Source(Box::new(g)), name, debug)
             }
             None => {
+                // The rows are the read run.json's: a `.fleet/run.json`
+                // that `.weep`'s shadows, or another folder's, runs nothing.
+                if editor.read(cx).path(cx) != Some(self.run_file_path()) {
+                    return;
+                }
                 let configs = self.run_configurations_or_notify(cx);
                 let Some(config) = configs.get(ix) else {
                     return;
@@ -767,16 +783,22 @@ impl Workspace {
         }
     }
 
-    /// "Edit Run Configurations...": `.fleet/run.json` in a tab, written
-    /// with Fleet's template when there is none; the caret on a
-    /// configuration's line when one is named.
+    /// "Edit Run Configurations...": `.weep/run.json` in a tab, the file
+    /// WEEP writes, never Fleet's: where only `.fleet/run.json` is, its text
+    /// (an open tab's, unsaved edits and all) is copied to `.weep` first and
+    /// shadows it from then on; with neither, written with Fleet's template.
+    /// The caret on a configuration's line when one is named.
     pub(super) fn edit_run_configurations(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
-        let path = self.run_file_path();
+        let file = self.run_file();
+        let path = file.write.clone();
         if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&path, weep_run::config::TEMPLATE) {
+            let read = file.read();
+            let text = match self.open_text(&read, cx) {
+                Some(text) => Ok(text),
+                None if read != path => std::fs::read_to_string(&read),
+                None => Ok(weep_run::config::TEMPLATE.to_string()),
+            };
+            if let Err(e) = text.and_then(|text| file.write(&text)) {
                 self.notify_error("Cannot create run.json", e.to_string(), cx);
                 return;
             }
@@ -802,9 +824,12 @@ impl Workspace {
     }
 
     /// `run/delete-configuration`: the row goes from run.json, through the
-    /// open document when there is one (one undo step), else on disk.
+    /// open document when there is one (one undo step), else on disk. One
+    /// read from Fleet's `.fleet/run.json` is written to `.weep/run.json`
+    /// instead, which shadows it from then on.
     fn delete_run_configuration(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let path = self.run_file_path();
+        let file = self.run_file();
+        let path = file.read();
         let open = self
             .documents
             .iter()
@@ -820,24 +845,26 @@ impl Workspace {
                 }
             },
         };
-        let file = match RunFile::parse(&text) {
+        let run_file = match RunFile::parse(&text) {
             Ok(f) => f,
             Err(e) => {
                 self.notify_error("run.json could not be read", e, cx);
                 return;
             }
         };
-        if ix >= file.configurations.len() {
+        if ix >= run_file.configurations.len() {
             return;
         }
-        let new_text = file.without(ix).to_text();
+        let new_text = run_file.without(ix).to_text();
         match open {
-            Some(doc) => doc.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text))),
-            None => {
-                if let Err(e) = std::fs::write(&path, new_text) {
-                    self.notify_error("Cannot write run.json", e.to_string(), cx);
-                }
+            Some(doc) if path == file.write => {
+                doc.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text)))
             }
+            _ => match file.write(&new_text) {
+                Ok(()) if path != file.write => self.files_changed(cx),
+                Ok(()) => {}
+                Err(e) => self.notify_error("Cannot write run.json", e.to_string(), cx),
+            },
         }
     }
 

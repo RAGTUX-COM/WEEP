@@ -1,6 +1,6 @@
 [package]
 name = "weep-run"
-description = "WEEP's run configurations: Fleet's .fleet/run.json and the processes it starts, free of gpui"
+description = "WEEP's run configurations: Fleet's run.json and the processes it starts, free of gpui"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

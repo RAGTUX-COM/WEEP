@@ -111,14 +111,25 @@ fn modes_and_carets() {
 }
 
 #[test]
-fn completion_chords_stay_the_apps() {
+fn completion_chords_ask_the_app() {
+    // Ctrl+N and Ctrl+P open the app's completion (or move in it), the
+    // text untouched; `.` leaves them out.
     let mut r = Run::new("|a");
     r.keys("i<C-n>");
-    assert!(!r.consumed);
+    assert!(r.consumed);
+    assert_eq!(r.effects, vec![Effect::Complete { forward: true }]);
     r.keys("<C-p>");
-    assert!(!r.consumed);
+    assert!(r.consumed);
+    assert_eq!(r.effects, vec![Effect::Complete { forward: false }]);
+    assert_eq!(r.shown(), "|a");
     r.keys("x");
     assert!(r.consumed);
+    r.keys("<Esc>.");
+    assert_eq!(r.shown(), "|xxa");
+    let mut r = Run::new("|ab");
+    r.keys("R<C-n>x<Esc>");
+    assert_eq!(r.shown(), "|xb");
+    assert!(ENGINE_CTRL_CHORDS.contains(&'n') && ENGINE_CTRL_CHORDS.contains(&'p'));
 }
 
 #[test]
@@ -136,4 +147,25 @@ fn auto_pairs_follow_the_context() {
     let mut e = editor("|fn f() {");
     vim.feed_keys(&mut view, &mut e, &ctx, &parse_keys("ox<Esc>"));
     assert_eq!(e.text(), "fn f() {\n    x");
+}
+
+#[test]
+fn arrows_over_row_ends() {
+    // Insert mode's arrows stop at a row's ends unless `whichwrap` has
+    // `[` (left) or `]` (right).
+    check(&[
+        ("ab\n|cd", "i<Left>x<Esc>", "ab\n|xcd"),
+        ("a|b\ncd", "a<Right>x<Esc>", "ab|x\ncd"),
+        ("a|b", "i<Left><Left>x<Esc>", "|xab"),
+    ]);
+    for (before, keys, after) in [
+        ("ab\n|cd", "i<Left>x<Esc>", "ab|x\ncd"),
+        ("a|b\ncd", "a<Right>x<Esc>", "ab\n|xcd"),
+        ("|a\n|b", "A<Right>x<Esc>", "a\n|xb|x"),
+    ] {
+        let mut r = Run::new(before);
+        r.vim.options.whichwrap = "b,s,[,]".into();
+        r.keys(keys);
+        assert_eq!(r.shown(), after, "{before:?} + {keys:?}");
+    }
 }

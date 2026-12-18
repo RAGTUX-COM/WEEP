@@ -24,7 +24,7 @@
 //!   the settings keys the project names (`Project::settings`; cargo:
 //!   Fleet's `rust-analyzer.cargo.features` and
 //!   `rust-analyzer.cargo.noDefaultFeatures`) into the workspace's
-//!   `.fleet/settings.json` (M10; a key that comes back to what the user's
+//!   `.weep/settings.json` (M10; a key that comes back to what the user's
 //!   settings say is taken out of it again) and calls
 //!   `server_config_changed`, the lsp lane's, so the workspace's running
 //!   server reads them. The user's own values of the keys are the

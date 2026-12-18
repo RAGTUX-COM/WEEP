@@ -92,7 +92,7 @@ pub enum EditorEvent {
     /// Files tab on this file.
     ShowDiff,
     /// A left click on a run icon: `config` is the configuration's index in
-    /// `.fleet/run.json`, or a source file's icon (`Document::run_icon`).
+    /// run.json, or a source file's icon (`Document::run_icon`).
     /// With the click's Shift and Alt, the workspace opens the icon's menu
     /// with its top-left corner at `anchor`, or runs or debugs it straight away
     /// (`run_popup::gutter_click`; twenty-fourth pass).
@@ -351,6 +351,8 @@ struct ViewOptions {
     foldings: bool,
     scrollbar_marks: bool,
     line_numbers: LineNumbers,
+    /// Vim's `relativenumber` without `number`: the caret's row shows `0`.
+    caret_number_zero: bool,
     caret_shape: CaretShape,
     caret_blink: bool,
     smooth_caret: bool,
@@ -416,6 +418,7 @@ impl ViewOptions {
             foldings: settings.editor_show_foldings(),
             scrollbar_marks: settings.editor_show_scrollbar_marks(),
             line_numbers: settings.editor_line_numbers(),
+            caret_number_zero: false,
             caret_shape: settings.editor_caret_shape(),
             caret_blink: settings.editor_caret_blinking_enabled(),
             smooth_caret: settings.editor_caret_smooth_animation(),
@@ -1164,7 +1167,7 @@ pub struct EditorView {
     /// The caret moved: the next frame scrolls sideways to show it (the
     /// caret's x is known only from a shaped line, so in prepaint).
     reveal_x: bool,
-    /// M6: the rows of `.fleet/run.json`'s configurations (row, index) for
+    /// M6: the rows of run.json's configurations (row, index) for
     /// the gutter's run icons, per buffer version.
     run_rows: Option<(u64, Vec<(usize, usize)>)>,
     /// A SQL file attached to a connection of this driver: a run icon per
@@ -1414,16 +1417,15 @@ impl EditorView {
     }
 
     /// The rows of the gutter's run icons with their index: those of
-    /// `.fleet/run.json`'s configurations, or of a source file's runnables
+    /// run.json's configurations, or of a source file's runnables
     /// (M7; none in a bare view, a preview).
     fn run_rows(&mut self, cx: &App) -> Vec<(usize, usize)> {
         let doc = self.document.read(cx);
-        let is_run_file = doc.path.as_deref().is_some_and(|p| {
-            p.file_name().is_some_and(|n| n == "run.json")
-                && p.parent()
-                    .and_then(|d| d.file_name())
-                    .is_some_and(|n| n == ".fleet")
-        });
+        // `.weep/run.json`, or Fleet's `.fleet/run.json`.
+        let is_run_file = doc
+            .path
+            .as_deref()
+            .is_some_and(|p| weep_folder::is_file(p, weep_folder::RUN));
         if let (Some(driver), false, false) = (&self.sql_driver, is_run_file, self.bare) {
             let version = doc.buffer.version();
             if let Some((v, rows)) = &self.run_rows {
@@ -6136,7 +6138,7 @@ impl Element for EditorElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let theme = cx.global::<Theme>().clone();
         // M10: a file's view follows its workspace's settings (its
-        // `.fleet/settings.json` over the user's).
+        // own settings file over the user's).
         let path = self.editor.read(cx).path(cx);
         let language = self.editor.read(cx).language(cx);
         let mut options = ViewOptions::for_file(
@@ -6157,6 +6159,11 @@ impl Element for EditorElement {
         if embed.is_some() {
             embed::embed_options(&mut options);
         }
+        // Vim's `number` and `relativenumber` (`editor/vim.rs`).
+        (options.line_numbers, options.caret_number_zero) = self
+            .editor
+            .read(cx)
+            .vim_line_numbers(options.line_numbers, cx);
         let mut tm = TextMetrics::zoomed(cx, self.editor.read(cx).text_zoom);
         let lines = self.editor.read(cx).document.read(cx).buffer.line_count();
         if tm.cell.is_some() {
@@ -6787,12 +6794,12 @@ impl Element for EditorElement {
                     } else {
                         theme.line_number
                     };
-                    let text = match options.line_numbers {
-                        LineNumbers::Relative if row != cursor.row => {
-                            row.abs_diff(cursor.row).to_string()
-                        }
-                        _ => (row + 1).to_string(),
-                    };
+                    let text = crate::vim::effects::number_text(
+                        options.line_numbers,
+                        options.caret_number_zero,
+                        row,
+                        cursor.row,
+                    );
                     shape_number(text, color, window)
                 });
                 let blame = blame_lines.as_ref().and_then(|lines| {

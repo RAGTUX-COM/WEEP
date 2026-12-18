@@ -121,7 +121,16 @@ impl Exec<'_> {
         self.view.insert_normal = false;
     }
 
+    /// A key in insert or replace mode, its change noted in the change
+    /// list.
     pub fn insert_key(&mut self, key: Key) -> bool {
+        let version = self.buf.version();
+        let taken = self.typing_key(key);
+        self.note_change(version);
+        taken
+    }
+
+    fn typing_key(&mut self, key: Key) -> bool {
         if self.view.insert.is_none() {
             let depth = self.buf.undo_depth();
             self.begin_insert_session(depth, 1, Repeat::None, None, false);
@@ -155,8 +164,9 @@ impl Exec<'_> {
             return true;
         }
         let handled = self.insert_edit(key);
-        // Ctrl+O's command is not the insert's: `.` leaves it out.
-        if handled && !key.is_ctrl('o') {
+        // Ctrl+O's command is not the insert's, nor what completion puts
+        // in: `.` leaves them out.
+        if handled && !key.is_ctrl('o') && !key.is_ctrl('n') && !key.is_ctrl('p') {
             if let Some(s) = &mut self.view.insert {
                 s.keys.push(key);
             }
@@ -274,8 +284,15 @@ impl Exec<'_> {
             }
             return true;
         }
+        if key.is_ctrl('n') || key.is_ctrl('p') {
+            // The completion popup is the app's: open it, or move in it.
+            self.out.push(Effect::Complete {
+                forward: key.is_ctrl('n'),
+            });
+            return true;
+        }
         if key.ctrl || key.alt {
-            // Ctrl+N, Ctrl+P (completion), Ctrl+V and the others are the app's.
+            // Ctrl+V and the others are the app's.
             return false;
         }
         match key.code {
@@ -291,8 +308,33 @@ impl Exec<'_> {
             KeyCode::Insert => {
                 self.view.mode = if replace { Mode::Insert } else { Mode::Replace };
             }
-            KeyCode::Left => self.cur.move_left(self.buf, false),
-            KeyCode::Right => self.cur.move_right(self.buf, false),
+            KeyCode::Left | KeyCode::Right => {
+                // Over a row's end only with `[` or `]` in `whichwrap`.
+                let wrap = self.flags().wrap;
+                let left = key.code == KeyCode::Left;
+                let b = &*self.buf;
+                let rows = b.line_count();
+                let heads: Vec<usize> = self
+                    .heads()
+                    .into_iter()
+                    .map(|h| {
+                        let row = row_of(b, h);
+                        if left && h > line_start(b, row) {
+                            h - 1
+                        } else if left && wrap.insert_left && row > 0 {
+                            line_end(b, row - 1)
+                        } else if !left && h < line_end(b, row) {
+                            h + 1
+                        } else if !left && wrap.insert_right && row + 1 < rows {
+                            line_start(b, row + 1)
+                        } else {
+                            h
+                        }
+                    })
+                    .collect();
+                let p = self.primary();
+                self.set_carets(heads, p);
+            }
             KeyCode::Up => self.cur.move_up(self.buf, false),
             KeyCode::Down => self.cur.move_down(self.buf, false),
             KeyCode::Home => {

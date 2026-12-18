@@ -7,7 +7,7 @@
 //!   where it is a choice, a check box ([`Check`]). The choices are the
 //!   project's own to read and change; the app keeps them as JSON
 //!   ([`Choices`]) and shows what [`Project::tree`] makes of them.
-//! - A [`Launch`] is what an action starts: a `.fleet/run.json` row, which
+//! - A [`Launch`] is what an action starts: a `run.json` row, which
 //!   the app runs as it runs any other.
 //! - [`Coverage`] is a coverage run's result: per file, per line, the hits
 //!   ([`FileHits`], [`LineHits`]); [`Coverer`] is how a build tool makes
@@ -123,7 +123,7 @@ pub fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
 /// What an action starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
-    /// The `.fleet/run.json` row that runs it (`name`, `type` and the
+    /// The `run.json` row that runs it (`name`, `type` and the
     /// type's own fields).
     pub row: Value,
     /// Whether a debug session of the row launches what it runs (one
@@ -276,7 +276,7 @@ pub type CoverageRun = fn(&Path, Option<&Path>, &[String]) -> Result<Coverage, S
 /// How a build tool runs tests under coverage.
 #[derive(Clone, Copy, Debug)]
 pub struct Coverer {
-    /// What a coverage run passes on from a `.fleet/run.json` row of the
+    /// What a coverage run passes on from a `run.json` row of the
     /// build tool's type; `None` when the row runs no tests.
     pub args: fn(&Value) -> Option<Vec<String>>,
     /// A coverage run of everything: what the tool calls it, and its

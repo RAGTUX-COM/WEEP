@@ -6337,6 +6337,8 @@ terminal and the Markdown preview under vim.
 | The record icon | a ring round a dot in `text.dangerous` | WEEP's own drawing: the expui set has no record icon |
 | Ctrl+D and Ctrl+U in a list | half of the list's 10-row page | estimate |
 | Completion and Escape | the first Escape closes the popup, the second leaves insert | WEEP's own: Fleet's plugin does both with one |
+| The yank flash (`highlightedyank`) | the yanked text in `search_result_bg` for 200 ms or until the next key | WEEP's own form, estimate (IdeaVim's default is 300 ms) |
+| `:{range}!`, `:r !` and `:!` | the command waits at most 10 s, then it and what it started are killed (`E485`) | estimate; the editor waits for it, as Vim does |
 
 ## The keyboard milestone's closing pass (Linux, `xprobe.py`, 2026-12-09)
 
@@ -6549,7 +6551,7 @@ WEEP (`weep_settings::reset`, tested plain functions; `settings_view.rs`):
 | a click | the default written into the scope's file by the existing writers (`settings::set_value`, `set_workspace_value`): Global into WEEP's file, which wins over Fleet's, so the default applies whatever Fleet's file says; Fleet's file is never written. The writers re-serialise the file, so a comment in it is not kept (Fleet's is) | Fleet's behaviour, the comments aside |
 | a default WEEP cannot write | a row whose schema default is `null` (unknown: the links but `editor.guides`, `terminal.caretShape`'s "Same as in the editor") and `terminal.profile.default` (the first shell found; the page's `pwsh` is Windows') take the key **out** of the scope's file (`Reset::Remove`; `Settings::unset`, Fleet's file's value then applies again); the tooltip names no value for them but a drop-down's label | WEEP's own; Fleet's form not seen |
 | keyboard | the button is a Tab stop just before its row's control (only on a modified row), with the focus ring, in both skins (the tui's mark through `tui_stops`); Enter or Space resets and the focus goes to the stop after the button: the row's control, or on a link row (no stop of its own) the next row's stop; it shows while it or the row's control has the focus | WEEP's own (Fleet's has no stop) |
-| scope routing | `reset::apply_global` (WEEP's file: `set` or `unset`) and `reset::apply_workspace` (`.fleet/settings.json`: Fleet's default or the key out), tested plain functions the app calls | WEEP's |
+| scope routing | `reset::apply_global` (WEEP's file: `set` or `unset`) and `reset::apply_workspace` (`.weep/settings.json`, read over `.fleet/settings.json`: Fleet's default or the key out), tested plain functions the app calls | WEEP's |
 | `editor.guides`'s default | `[]` (the tooltip's), was `null` | measured |
 
 Seen in WEEP on display 232 (scratch config, the same keys): the button's box at 1336–1368 device
@@ -6681,7 +6683,7 @@ need it. The shots are in the session's scratch folder, not kept.
 | hover card | info icon; title the suggestion when exactly one, else "Incorrect spelling"; "<fix> Alt+Shift+Enter  All fixes... Alt+Enter"; with none only "Add '<word>' to the project dictionary Alt+Shift+Enter" | measured | the problem hover card's form with those words |
 | quick fixes (Alt+Enter) | the same title in the header; the suggestions in the dictionary's order, then "Add '<word>' to the project dictionary"; footer "Preview fix Ctrl+P"; a suggestion replaces that occurrence only | measured | the same; at most 5 suggestions (estimate); the dictionary row's preview is empty (Fleet showed a card titled "project-dictionary.txt .fleet") |
 | Alt+Shift+Enter | the card's first link | measured on the card | `apply-primary-quick-fix` on a typo applies its first row |
-| project dictionary | `.fleet/project-dictionary.txt`, one word a line (`wrods\n`, then `wrods\nzxqvbnw`); applies at once | measured | the same file, a word appended as Fleet's second write (no newline after the last); read again when another program changes it; a file in no workspace uses `project-dictionary.txt` in WEEP's config folder |
+| project dictionary | `.fleet/project-dictionary.txt`, one word a line (`wrods\n`, then `wrods\nzxqvbnw`); applies at once | measured | the same file in WEEP's own folder, `.weep/project-dictionary.txt` (Fleet's read while it has none, `docs/weep-ids.md`), a word appended as Fleet's second write (no newline after the last); read again when another program changes it; a file in no workspace uses `project-dictionary.txt` in WEEP's config folder |
 | toast | "Add 'wrods' to the project dictionary" / "Applying Add 'wrods' to the project dictionary to 1 files!" | measured | not shown (left out) |
 | context menu, actions | no spelling rows; no action ids | measured | the typo's rows (suggestions, the dictionary's row, a separator) at the menu's top: WEEP's, at the owner's ask, as Windows Notepad lists them |
 | autocorrect | none | measured | WEEP's own, `weep.autocorrect.*` (`docs/weep-ids.md`) |

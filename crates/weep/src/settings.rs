@@ -9,7 +9,7 @@ use crate::theme::{Metrics, Theme, ThemeSource};
 use gpui::{App, Global};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
 
 /// What the command line fixed for this run, overriding the files.
@@ -28,15 +28,18 @@ pub struct AppSettings {
     theme_name: String,
     /// The last save's error, until a save works: the same one is shown once.
     save_error: Option<String>,
-    /// M10: each open workspace's `.fleet/settings.json` over the user's
-    /// settings (the Settings tool's workspace scope).
+    /// M10: each open workspace's own settings file (`.weep/settings.json`,
+    /// else Fleet's `.fleet/settings.json`) over the user's settings (the
+    /// Settings tool's workspace scope).
     workspaces: HashMap<PathBuf, WorkspaceLayer>,
 }
 
 /// A workspace's own keys and the settings they make with the user's.
 pub struct WorkspaceLayer {
     pub keys: serde_json::Map<String, serde_json::Value>,
-    stamp: Option<SystemTime>,
+    /// Both places of the file: a write to either, or `.weep`'s appearing
+    /// over Fleet's, reads it again.
+    stamp: weep_folder::Stamp,
     pub effective: Settings,
 }
 
@@ -153,8 +156,9 @@ fn relayer(app: &mut AppSettings, reread: bool) -> bool {
     changed
 }
 
-/// M10: a workspace window opened on `root`: its `.fleet/settings.json` is
-/// read, and followed while the app runs.
+/// M10: a workspace window opened on `root`: its own settings file
+/// (`.weep/settings.json` over `.fleet/settings.json`) is read, and both
+/// places followed while the app runs.
 pub fn register_workspace(root: &Path, cx: &mut App) {
     let app = cx.global_mut::<AppSettings>();
     if !app.workspaces.contains_key(root) {
@@ -204,7 +208,7 @@ pub fn workspace_value<'a>(cx: &'a App, root: &Path, key: &str) -> Option<&'a se
 }
 
 /// The Settings tool's workspace scope wrote a value (`None` takes the key
-/// out): into the workspace's `.fleet/settings.json`, then applied.
+/// out): into the workspace's `.weep/settings.json`, then applied.
 pub fn set_workspace_value(root: &Path, key: &str, value: Option<serde_json::Value>, cx: &mut App) {
     if let Err(e) = weep_settings::workspace::set_key(root, key, value) {
         let error = format!("{e:#}");
@@ -282,6 +286,9 @@ pub fn watch(cx: &mut App) {
             // The user's `keymap.json` written outside the Keymap tab.
             cx.update(crate::keymap::refresh);
         }
+        // Vim mode's vimrc and state (`vim_rc.rs`): the mode turned on, the
+        // file changed, the minute's write.
+        cx.update(crate::vim_rc::tick);
     })
     .detach();
 }
@@ -360,7 +367,7 @@ pub fn reset_workspace_value(root: &Path, key: &str, default: &serde_json::Value
     apply(cx);
 }
 
-/// A workspace's own `.fleet/settings.json` keys, as last read.
+/// A workspace's own settings file's keys, as last read.
 pub fn workspace_keys<'a>(
     cx: &'a App,
     root: &Path,

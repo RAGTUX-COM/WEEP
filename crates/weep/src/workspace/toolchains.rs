@@ -9,7 +9,7 @@
 //! a kind (its name, the programs whose path a row shows, the line that
 //! installs a missing one) is the kind's own (`weep_toolchain::Kind`).
 //!
-//! - **The choice**: the workspace's `.fleet/settings.json` `toolchains`
+//! - **The choice**: the workspace's own settings file's `toolchains`
 //!   entry for the kind, else the user's (`weep_settings::toolchains`). It
 //!   is read when the workspace opens and applied at once
 //!   (`weep_toolchain::activate`), before any file opens and so before any
@@ -516,7 +516,7 @@ impl Workspace {
     }
 
     /// M10: "Edit in settings.json" in the Settings tool's workspace scope:
-    /// the workspace's `.fleet/settings.json` with `key` in it (a list, as
+    /// the workspace's `.weep/settings.json` with `key` in it (a list, as
     /// each such key is), the caret in its value; `toolchains` as the
     /// selector's link does it.
     pub(super) fn edit_workspace_settings(
@@ -697,7 +697,7 @@ impl Workspace {
         self.probe_toolchains(ix, cx);
     }
 
-    /// "Edit in settings.json": the workspace's `.fleet/settings.json` with
+    /// "Edit in settings.json": the workspace's `.weep/settings.json` with
     /// the `toolchains` key in it, opened at its brackets.
     fn edit_toolchains_setting(&mut self, cx: &mut Context<Self>) {
         match setting::prepare_workspace_edit(&self.root) {

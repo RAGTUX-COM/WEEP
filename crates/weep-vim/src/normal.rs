@@ -6,6 +6,7 @@ use crate::key::{Key, KeyCode};
 use crate::motion::*;
 use crate::object::{object, Span};
 use crate::register::{RegKind, Register, Write};
+use crate::surround::{self, Surround, WithParse};
 use std::ops::Range;
 use weep_text::Point;
 
@@ -25,6 +26,8 @@ pub(crate) enum Op {
     Format,
     /// `gw`: wrap, the caret kept.
     FormatKeep,
+    /// `gc` (commentary): comment the rows, or uncomment them.
+    Comment,
 }
 
 /// An operator waiting for the search that gives its motion (`d/foo<CR>`).
@@ -114,8 +117,15 @@ pub(crate) enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Motion(Motion),
-    Object { name: char, inner: bool },
+    Object {
+        name: char,
+        inner: bool,
+    },
     Line,
+    /// `gn` (`true`), `gN`: the last search's next or previous match.
+    Match(bool),
+    /// `gc` after an operator: the commented rows around the caret.
+    CommentBlock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +158,10 @@ pub(crate) enum Act {
     Visual(VisualKind),
     Select(VisualKind),
     Reselect,
-    Put { before: bool, after: bool },
+    Put {
+        before: bool,
+        after: bool,
+    },
     Join(bool),
     ReplaceChar(char),
     Tilde,
@@ -156,7 +169,10 @@ pub(crate) enum Act {
     Redo,
     LineUndo,
     Repeat,
-    Increment { delta: i64, progressive: bool },
+    Increment {
+        delta: i64,
+        progressive: bool,
+    },
     Record(char),
     StopRecord,
     Play(char),
@@ -173,6 +189,17 @@ pub(crate) enum Act {
     CharInfo,
     FileInfo,
     Tab(bool),
+    /// An action of the app's by its id (`K`, `gr`, `gy`, `]d`, `[d`).
+    Action(&'static str),
+    Fold(FoldCmd),
+    /// `g;` (older) and `g,`.
+    ChangeList(bool),
+    /// `gf`.
+    GotoFile,
+    /// `gx`.
+    OpenUrl,
+    /// `gn` (`true`), `gN`: select the last search's match.
+    SelectMatch(bool),
     // Visual mode's own.
     SwapEnds(bool),
     BlockInsert(bool),
@@ -192,6 +219,7 @@ pub(crate) enum What {
         inner: bool,
     },
     Act(Act),
+    Surround(Surround),
 }
 
 #[derive(Clone, Debug)]
@@ -205,8 +233,55 @@ pub(crate) struct Cmd {
 
 pub(crate) enum Parse {
     More,
+    /// More keys, a surround's tag being typed (Backspace takes one back).
+    Tag,
     Bad,
     Done(Cmd),
+}
+
+/// Which keys `whichwrap` lets move over a row's end, Vim's letters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Wrap {
+    /// `b`: Backspace (and Ctrl+H).
+    pub backspace: bool,
+    /// `s`: Space.
+    pub space: bool,
+    pub h: bool,
+    pub l: bool,
+    /// `<`, `>`: the arrows in normal and visual mode.
+    pub left: bool,
+    pub right: bool,
+    /// `[`, `]`: the arrows in insert and replace mode.
+    pub insert_left: bool,
+    pub insert_right: bool,
+    /// `~`.
+    pub tilde: bool,
+}
+
+impl Wrap {
+    pub fn new(letters: &str) -> Wrap {
+        let has = |c: char| letters.contains(c);
+        Wrap {
+            backspace: has('b'),
+            space: has('s'),
+            h: has('h'),
+            l: has('l'),
+            left: has('<'),
+            right: has('>'),
+            insert_left: has('['),
+            insert_right: has(']'),
+            tilde: has('~'),
+        }
+    }
+}
+
+/// What the grammar takes from the options: the plugins on, `whichwrap`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Flags {
+    pub recording: bool,
+    pub surround: bool,
+    pub commentary: bool,
+    pub wrap: Wrap,
 }
 
 enum Word {
@@ -217,6 +292,11 @@ enum Word {
     /// `x`, `D` and kin: an operator with its target, or in visual mode
     /// an operator (on rows for the upper-case ones).
     Short(Op, Target, bool),
+    /// `gn`, `gN`: a selection in normal and visual mode, a target after
+    /// an operator.
+    Match(bool),
+    /// `gc` after an operator.
+    CommentBlock,
 }
 
 enum P {
@@ -241,8 +321,10 @@ fn arg_char(k: &Key) -> Option<char> {
 }
 
 /// One command word at the start of `keys`.
-fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
+fn word(keys: &[Key], visual: bool, after_op: bool, f: &Flags) -> P {
     use Motion as M;
+    let left = |wrap: bool| if wrap { M::LeftWrap } else { M::Left };
+    let right = |wrap: bool| if wrap { M::RightWrap } else { M::Right };
     let Some(k) = keys.first() else {
         return P::More;
     };
@@ -266,7 +348,7 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
             return P::Bad;
         };
         return match c {
-            'h' => mo(M::LeftWrap),
+            'h' => mo(left(f.wrap.backspace)),
             'j' | 'n' => mo(M::Down),
             'p' => mo(M::Up),
             'm' => mo(M::NextLineStart),
@@ -310,19 +392,25 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
         return P::Bad;
     }
     match k.code {
-        KeyCode::Left => return mo(M::Left),
-        KeyCode::Right => return mo(M::Right),
+        KeyCode::Left => return mo(left(f.wrap.left)),
+        KeyCode::Right => return mo(right(f.wrap.right)),
         KeyCode::Up => return mo(M::Up),
         KeyCode::Down => return mo(M::Down),
         KeyCode::Home => return mo(M::LineStart),
         KeyCode::End => return mo(M::LineEnd),
-        KeyCode::Backspace => return mo(M::LeftWrap),
+        KeyCode::Backspace => return mo(left(f.wrap.backspace)),
         KeyCode::Enter => return mo(M::NextLineStart),
         KeyCode::Tab if !visual => return one(Word::Act(Act::JumpNewer)),
         KeyCode::PageDown => return one(Word::Act(Act::Scroll(Scroll::PageDown))),
         KeyCode::PageUp => return one(Word::Act(Act::Scroll(Scroll::PageUp))),
         KeyCode::Insert if !visual => return one(Word::Act(Act::Insert(InsertHow::Before))),
-        KeyCode::Delete => return one(Word::Short(Op::Delete, Target::Motion(M::Right), false)),
+        KeyCode::Delete => {
+            return one(Word::Short(
+                Op::Delete,
+                Target::Motion(right(f.wrap.l)),
+                false,
+            ))
+        }
         KeyCode::Char(_) => {}
         _ => return P::Bad,
     }
@@ -332,15 +420,15 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
     if (after_op || visual) && (c == 'i' || c == 'a') {
         let inner = c == 'i';
         return with_arg(&|n| {
-            "wWsp()b[]{}B<>\"'`t"
+            "wWsp()b[]{}B<>\"'`taiIe"
                 .contains(n)
                 .then_some(Word::Object(n, inner))
         });
     }
     match c {
-        'h' => mo(M::Left),
-        'l' => mo(M::Right),
-        ' ' => mo(M::RightWrap),
+        'h' => mo(left(f.wrap.h)),
+        'l' => mo(right(f.wrap.l)),
+        ' ' => mo(right(f.wrap.space)),
         'j' => mo(M::Down),
         'k' => mo(M::Up),
         'w' => mo(M::WordFwd(false)),
@@ -397,6 +485,15 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
         '[' | ']' => {
             let forward = c == ']';
             with_arg(&|n| {
+                if n == 'd' {
+                    // `]d`, `[d`: the next or previous problem, the app's.
+                    let id = if forward {
+                        "editor/go-to-next-problem"
+                    } else {
+                        "editor/go-to-previous-problem"
+                    };
+                    return (!visual).then_some(Word::Act(Act::Action(id)));
+                }
                 Some(Word::Motion(match (n, forward) {
                     ('(', false) | (')', true) => M::Unmatched {
                         open: '(',
@@ -499,12 +596,26 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
                     Some('T') => Word::Act(Act::Tab(false)),
                     Some('&') => Word::Act(Act::SubRepeatAll),
                     Some('a') => Word::Act(Act::CharInfo),
+                    // `gr` is Vim's virtual replace, which the engine has not.
+                    Some('r') if !visual => Word::Act(Act::Action("find-usages")),
+                    Some('y') if !visual => Word::Act(Act::Action("go-to-type-declaration")),
+                    Some(';') if !visual => Word::Act(Act::ChangeList(true)),
+                    Some(',') if !visual => Word::Act(Act::ChangeList(false)),
+                    Some('f') => Word::Act(Act::GotoFile),
+                    Some('x') => Word::Act(Act::OpenUrl),
+                    Some('n') => Word::Match(true),
+                    Some('N') => Word::Match(false),
+                    Some('c') if f.commentary && after_op => Word::CommentBlock,
+                    Some('c') if f.commentary => Word::Op(Op::Comment),
                     _ => return P::Bad,
                 },
             };
             P::Ok(w, 2)
         }
+        // The folds are the app's; manual ones (`zf`, `zd`, `zE`) are not
+        // made, and beep as any other unknown `z` command.
         'z' => with_arg(&|n| {
+            let fold = |cmd: FoldCmd| Some(Word::Act(Act::Fold(cmd)));
             let s = match n {
                 'z' => Scroll::Caret(ScrollTo::Center, false),
                 't' => Scroll::Caret(ScrollTo::Top, false),
@@ -512,6 +623,23 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
                 '\n' => Scroll::Caret(ScrollTo::Top, true),
                 '.' => Scroll::Caret(ScrollTo::Center, true),
                 '-' => Scroll::Caret(ScrollTo::Bottom, true),
+                'o' | 'O' | 'v' => {
+                    return fold(FoldCmd::Open {
+                        recursive: n == 'O',
+                    })
+                }
+                'c' | 'C' => {
+                    return fold(FoldCmd::Close {
+                        recursive: n == 'C',
+                    })
+                }
+                'a' | 'A' => {
+                    return fold(FoldCmd::Toggle {
+                        recursive: n == 'A',
+                    })
+                }
+                'R' => return fold(FoldCmd::OpenAll),
+                'M' => return fold(FoldCmd::CloseAll),
                 _ => return None,
             };
             Some(Word::Act(Act::Scroll(s)))
@@ -527,11 +655,23 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
         '>' => one(Word::Op(Op::Indent)),
         '<' => one(Word::Op(Op::Outdent)),
         '=' => one(Word::Op(Op::Reindent)),
-        'x' => one(Word::Short(Op::Delete, Target::Motion(M::Right), false)),
-        'X' => one(Word::Short(Op::Delete, Target::Motion(M::Left), true)),
+        'x' => one(Word::Short(
+            Op::Delete,
+            Target::Motion(right(f.wrap.l)),
+            false,
+        )),
+        'X' => one(Word::Short(
+            Op::Delete,
+            Target::Motion(left(f.wrap.h)),
+            true,
+        )),
         'D' => one(Word::Short(Op::Delete, Target::Motion(M::LineEnd), true)),
         'C' => one(Word::Short(Op::Change, Target::Motion(M::LineEnd), true)),
-        's' => one(Word::Short(Op::Change, Target::Motion(M::Right), false)),
+        's' => one(Word::Short(
+            Op::Change,
+            Target::Motion(right(f.wrap.l)),
+            false,
+        )),
         'S' => one(Word::Short(Op::Change, Target::Line, true)),
         'Y' => one(Word::Short(Op::Yank, Target::Line, true)),
         'R' if visual => one(Word::Short(Op::Change, Target::Line, true)),
@@ -545,6 +685,7 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
             after: false,
         })),
         'J' => one(Word::Act(Act::Join(true))),
+        'K' if !visual => one(Word::Act(Act::Action("show-documentation"))),
         'r' => with_arg(&|ch| Some(Word::Act(Act::ReplaceChar(ch)))),
         '~' if visual => one(Word::Op(Op::Toggle)),
         '~' => one(Word::Act(Act::Tilde)),
@@ -553,7 +694,7 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
         'u' => one(Word::Act(Act::Undo)),
         'U' => one(Word::Act(Act::LineUndo)),
         '.' if !visual => one(Word::Act(Act::Repeat)),
-        'q' if recording => one(Word::Act(Act::StopRecord)),
+        'q' if f.recording => one(Word::Act(Act::StopRecord)),
         'q' => with_arg(&|r| {
             (r.is_ascii_alphanumeric() || r == '"').then_some(Word::Act(Act::Record(r)))
         }),
@@ -583,29 +724,145 @@ fn word(keys: &[Key], visual: bool, after_op: bool, recording: bool) -> P {
     }
 }
 
+/// A count at `keys[*i..]`, read on to `count` (a `0` first is no count).
+fn read_count(keys: &[Key], i: &mut usize, count: &mut Option<usize>) {
+    while let Some(Some(d @ '0'..='9')) = plain(keys, *i) {
+        if d == '0' && count.is_none() {
+            break;
+        }
+        *count = Some(
+            count
+                .unwrap_or(0)
+                .saturating_mul(10)
+                .saturating_add(d as usize - '0' as usize)
+                .min(99_999),
+        );
+        *i += 1;
+    }
+}
+
+/// Why a surround's keys make no command yet.
+enum Halt {
+    More,
+    Tag,
+    Bad,
+}
+
+impl From<Halt> for Parse {
+    fn from(h: Halt) -> Parse {
+        match h {
+            Halt::More => Parse::More,
+            Halt::Tag => Parse::Tag,
+            Halt::Bad => Parse::Bad,
+        }
+    }
+}
+
+/// Surround's command, where its keys end and a count typed inside it.
+type SurroundParse = Result<(Surround, usize, Option<usize>), Halt>;
+
+/// A [`WithParse`] as the surrounding and the keys it took.
+fn with_or(p: WithParse) -> Result<(surround::With, usize), Halt> {
+    match p {
+        WithParse::More => Err(Halt::More),
+        WithParse::Tag => Err(Halt::Tag),
+        WithParse::Bad => Err(Halt::Bad),
+        WithParse::Ok(with, n) => Ok((with, n)),
+    }
+}
+
+/// Surround's commands after their operator (`ys`, `yS`, `ds`, `cs`, `cS`,
+/// `keys[j]` the `s`): the command, where its keys end, and a count typed
+/// after `ys`. `None` when `op` and the key are none of them.
+fn surround_after(op: Op, keys: &[Key], j: usize, f: &Flags) -> Option<SurroundParse> {
+    let c = keys.get(j)?.plain()?;
+    let more = |k: Option<&Key>| match k {
+        None => Some(Err(Halt::More)),
+        Some(k) if k.is_escape() => Some(Err(Halt::Bad)),
+        Some(_) => None,
+    };
+    Some(match (op, c) {
+        (Op::Yank, 's' | 'S') => {
+            let lines = c == 'S';
+            let mut k = j + 1;
+            let mut count = None;
+            read_count(keys, &mut k, &mut count);
+            if let Some(stop) = more(keys.get(k)) {
+                return Some(stop);
+            }
+            let line =
+                matches!(keys[k].plain(), Some('s')) || (lines && keys[k].plain() == Some('S'));
+            let (target, k) = if line {
+                (Target::Line, k + 1)
+            } else {
+                match word(&keys[k..], false, true, f) {
+                    P::More => return Some(Err(Halt::More)),
+                    P::Bad => return Some(Err(Halt::Bad)),
+                    P::Ok(w, n) => {
+                        let target = match w {
+                            Word::Motion(Motion::Prompt(_)) => return Some(Err(Halt::Bad)),
+                            Word::Motion(m) => Target::Motion(m),
+                            Word::Object(name, inner) => Target::Object { name, inner },
+                            Word::Match(forward) => Target::Match(forward),
+                            Word::CommentBlock => Target::CommentBlock,
+                            _ => return Some(Err(Halt::Bad)),
+                        };
+                        (target, k + n)
+                    }
+                }
+            };
+            with_or(surround::with_at(&keys[k..])).map(|(with, n)| {
+                (
+                    Surround::Add {
+                        target,
+                        with,
+                        lines,
+                    },
+                    k + n,
+                    count,
+                )
+            })
+        }
+        (Op::Delete, 's') => {
+            if let Some(stop) = more(keys.get(j + 1)) {
+                return Some(stop);
+            }
+            match keys[j + 1].plain().filter(|&c| surround::target_char(c)) {
+                Some(ch) => Ok((Surround::Delete { ch }, j + 2, None)),
+                None => Err(Halt::Bad),
+            }
+        }
+        (Op::Change, 's' | 'S') => {
+            if let Some(stop) = more(keys.get(j + 1)) {
+                return Some(stop);
+            }
+            let Some(old) = keys[j + 1].plain().filter(|&c| surround::target_char(c)) else {
+                return Some(Err(Halt::Bad));
+            };
+            with_or(surround::with_at(&keys[j + 2..])).map(|(with, n)| {
+                (
+                    Surround::Change {
+                        old,
+                        with,
+                        lines: c == 'S',
+                    },
+                    j + 2 + n,
+                    None,
+                )
+            })
+        }
+        _ => return None,
+    })
+}
+
 /// The command in `keys`, or whether more keys may complete it.
-pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
+pub(crate) fn parse(keys: &[Key], visual: bool, f: &Flags) -> Parse {
     let mut i = 0;
     let mut reg = None;
     let mut count: Option<usize> = None;
     let mut kept: Vec<Key> = Vec::new();
-    let read_count = |i: &mut usize, count: &mut Option<usize>| loop {
-        match plain(keys, *i) {
-            Some(Some(d @ '0'..='9')) if d != '0' || count.is_some() => {
-                *count = Some(
-                    count
-                        .unwrap_or(0)
-                        .saturating_mul(10)
-                        .saturating_add(d as usize - '0' as usize)
-                        .min(99_999),
-                );
-                *i += 1;
-            }
-            _ => break,
-        }
-    };
     loop {
-        read_count(&mut i, &mut count);
+        read_count(keys, &mut i, &mut count);
         match plain(keys, i) {
             None => return Parse::More,
             Some(Some('"')) => {
@@ -634,7 +891,18 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
             keys: std::mem::take(kept),
         })
     };
-    match word(&keys[i..], visual, false, recording) {
+    if visual && f.surround && plain(keys, i) == Some(Some('S')) {
+        return match with_or(surround::with_at(&keys[i + 1..])) {
+            Ok((with, n)) => done(
+                What::Surround(Surround::Visual { with }),
+                &keys[i..i + 1 + n],
+                count,
+                &mut kept,
+            ),
+            Err(h) => h.into(),
+        };
+    }
+    match word(&keys[i..], visual, false, f) {
         P::More => Parse::More,
         P::Bad => Parse::Bad,
         P::Ok(w, n) => {
@@ -642,6 +910,10 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
             match w {
                 Word::Motion(m) => done(What::Motion(m), used, count, &mut kept),
                 Word::Act(a) => done(What::Act(a), used, count, &mut kept),
+                Word::Match(forward) => {
+                    done(What::Act(Act::SelectMatch(forward)), used, count, &mut kept)
+                }
+                Word::CommentBlock => Parse::Bad,
                 Word::Object(name, inner) if visual => {
                     done(What::Object { name, inner }, used, count, &mut kept)
                 }
@@ -655,7 +927,7 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
                     kept.extend_from_slice(used);
                     let mut j = i + n;
                     let mut count2 = None;
-                    read_count(&mut j, &mut count2);
+                    read_count(keys, &mut j, &mut count2);
                     let total = match (count, count2) {
                         (None, None) => None,
                         (a, b) => Some(a.unwrap_or(1).saturating_mul(b.unwrap_or(1)).min(99_999)),
@@ -667,6 +939,21 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
                     if next.is_escape() {
                         return Parse::Bad;
                     }
+                    if f.surround && n == 1 {
+                        match surround_after(op, keys, j, f) {
+                            None => {}
+                            Some(Err(h)) => return h.into(),
+                            Some(Ok((cmd, end, count3))) => {
+                                let total = match (total, count3) {
+                                    (None, None) => None,
+                                    (a, b) => Some(
+                                        a.unwrap_or(1).saturating_mul(b.unwrap_or(1)).min(99_999),
+                                    ),
+                                };
+                                return done(What::Surround(cmd), &keys[j..end], total, &mut kept);
+                            }
+                        }
+                    }
                     if next.plain().is_some() && next.plain() == op_char {
                         return done(
                             What::Op(op, Target::Line),
@@ -675,7 +962,8 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
                             &mut kept,
                         );
                     }
-                    if n == 2 && next.plain() == Some('g') {
+                    // `g~g~` is `g~~`, but `gcgc` is `gc` on the comment block.
+                    if n == 2 && op != Op::Comment && next.plain() == Some('g') {
                         match keys.get(j + 1) {
                             None => return Parse::More,
                             Some(k) if k.plain() == op_char => {
@@ -689,23 +977,19 @@ pub(crate) fn parse(keys: &[Key], visual: bool, recording: bool) -> Parse {
                             _ => {}
                         }
                     }
-                    match word(&keys[j..], false, true, recording) {
+                    match word(&keys[j..], false, true, f) {
                         P::More => Parse::More,
                         P::Bad => Parse::Bad,
                         P::Ok(w, m) => {
                             let used = &keys[j..j + m];
-                            match w {
-                                Word::Motion(mo) => {
-                                    done(What::Op(op, Target::Motion(mo)), used, total, &mut kept)
-                                }
-                                Word::Object(name, inner) => done(
-                                    What::Op(op, Target::Object { name, inner }),
-                                    used,
-                                    total,
-                                    &mut kept,
-                                ),
-                                _ => Parse::Bad,
-                            }
+                            let target = match w {
+                                Word::Motion(mo) => Target::Motion(mo),
+                                Word::Object(name, inner) => Target::Object { name, inner },
+                                Word::Match(forward) => Target::Match(forward),
+                                Word::CommentBlock => Target::CommentBlock,
+                                _ => return Parse::Bad,
+                            };
+                            done(What::Op(op, target), used, total, &mut kept)
                         }
                     }
                 }
@@ -722,8 +1006,29 @@ pub(crate) struct Region {
 }
 
 impl Exec<'_> {
+    /// What the grammar takes from the options now.
+    pub fn flags(&self) -> Flags {
+        let o = &self.vim.options;
+        Flags {
+            recording: self.vim.recording.is_some(),
+            surround: o.surround,
+            commentary: o.commentary,
+            wrap: Wrap::new(&o.whichwrap),
+        }
+    }
+
+    /// A key in normal, visual or select mode, its change noted in the
+    /// change list.
     pub fn normal_key(&mut self, key: Key) -> bool {
+        let version = self.buf.version();
+        let taken = self.command_key(key);
+        self.note_change(version);
+        taken
+    }
+
+    fn command_key(&mut self, key: Key) -> bool {
         let visual = self.visual_kind().is_some();
+        let flags = self.flags();
         if let Some(Mode::Select(_)) = Some(self.view.mode) {
             if self.view.pending.is_empty() {
                 if let Some(done) = self.select_key(key) {
@@ -754,9 +1059,19 @@ impl Exec<'_> {
             }
             return false;
         }
+        if key.is_backspace() && matches!(parse(&self.view.pending, visual, &flags), Parse::Tag) {
+            // Backspace in a surround's tag takes back a char; with none
+            // typed the command is dropped.
+            self.view.pending.pop();
+            if !matches!(parse(&self.view.pending, visual, &flags), Parse::Tag) {
+                self.view.pending.clear();
+                self.fail();
+            }
+            return true;
+        }
         self.view.pending.push(key);
-        match parse(&self.view.pending, visual, self.vim.recording.is_some()) {
-            Parse::More => true,
+        match parse(&self.view.pending, visual, &flags) {
+            Parse::More | Parse::Tag => true,
             Parse::Bad => {
                 let alone = self.view.pending.len() == 1;
                 self.view.pending.clear();
@@ -769,6 +1084,8 @@ impl Exec<'_> {
             }
             Parse::Done(cmd) => {
                 self.view.pending.clear();
+                // An undo or a redo moves the change list's last entry.
+                self.view.change_open = matches!(cmd.what, What::Act(Act::Undo | Act::Redo));
                 self.run(cmd);
                 self.after_command();
                 true
@@ -822,6 +1139,16 @@ impl Exec<'_> {
             }
             What::Object { name, inner } => self.visual_object(name, inner, cmd.count),
             What::Act(act) => self.act(act, &cmd, visual),
+            What::Surround(s) => {
+                let repeat = !matches!(s, Surround::Visual { .. });
+                if self.surround(s, cmd.count) {
+                    if repeat {
+                        self.record_change(Some((cmd.keys.clone(), cmd.count, None)));
+                    }
+                } else if !self.failed {
+                    self.fail();
+                }
+            }
         }
     }
 
@@ -876,35 +1203,66 @@ impl Exec<'_> {
                 };
                 (to, Kind::Exclusive, None)
             }
-            M::LeftWrap | M::RightWrap => {
+            M::LeftWrap => {
+                // Over a row's start to the row above's last char; an
+                // operator's to its line break, which it takes.
                 let mut p = from;
                 for _ in 0..n {
-                    if matches!(m, M::LeftWrap) {
-                        if p == 0 {
-                            break;
-                        }
+                    let r = row_of(b, p);
+                    if p > line_start(b, r) {
                         p -= 1;
-                        if ch(b, p) == '\n' && col_of(b, p) > 0 {
-                            p -= 1;
-                        }
+                    } else if r > 0 {
+                        let end = line_end(b, r - 1);
+                        p = if op || end == line_start(b, r - 1) {
+                            end
+                        } else {
+                            end - 1
+                        };
                     } else {
-                        if p + 1 >= len {
-                            break;
-                        }
-                        p += 1;
-                        if ch(b, p) == '\n' && col_of(b, p) > 0 && !op {
-                            if p + 1 >= len || row_of(b, p + 1) > last {
-                                p -= 1;
-                                break;
-                            }
-                            p += 1;
-                        }
+                        break;
                     }
                 }
                 if p == from {
                     return None;
                 }
                 (p, Kind::Exclusive, None)
+            }
+            M::RightWrap => {
+                // Vim's loop: an operator at a row's last char takes that
+                // char first (inclusive), then the line break.
+                let mut p = from;
+                let mut inclusive = false;
+                let mut moved = false;
+                for _ in 0..n {
+                    let r = row_of(b, p);
+                    let (start, end) = (line_start(b, r), line_end(b, r));
+                    if p + 1 < end {
+                        p += 1;
+                    } else if r < last {
+                        if op && !inclusive && end > start {
+                            inclusive = true;
+                        } else {
+                            p = line_start(b, r + 1);
+                            inclusive = false;
+                        }
+                    } else {
+                        if op && end > start {
+                            inclusive = true;
+                            moved = true;
+                        }
+                        break;
+                    }
+                    moved = true;
+                }
+                if !moved {
+                    return None;
+                }
+                let kind = if inclusive {
+                    Kind::Inclusive
+                } else {
+                    Kind::Exclusive
+                };
+                (p, kind, None)
             }
             M::Up | M::Down => {
                 let to_row = if matches!(m, M::Up) {
@@ -1367,8 +1725,9 @@ impl Exec<'_> {
 
     // ---- operators ---------------------------------------------------------
 
-    /// The text `target` takes from caret `h` for operator `op`.
-    fn region(
+    /// The text `target` takes from caret `h` for operator `op`, and
+    /// whether a delete of it is big (numbered registers).
+    pub(crate) fn region(
         &mut self,
         op: Op,
         h: usize,
@@ -1397,6 +1756,30 @@ impl Exec<'_> {
                     range
                 };
                 Some((Region { range, linewise }, true))
+            }
+            Target::Match(forward) => {
+                let range = self.match_range(h, *forward, count.unwrap_or(1), false)?;
+                Some((
+                    Region {
+                        range,
+                        linewise: false,
+                    },
+                    false,
+                ))
+            }
+            Target::CommentBlock => {
+                let Some((first, last)) = self.comment_block(h, op == Op::Change) else {
+                    self.fail();
+                    return None;
+                };
+                let b = &*self.buf;
+                Some((
+                    Region {
+                        range: line_start(b, first)..line_start(b, last),
+                        linewise: true,
+                    },
+                    true,
+                ))
             }
             Target::Motion(m) => {
                 let m = match (op, m) {
@@ -1458,7 +1841,11 @@ impl Exec<'_> {
                             }
                         }
                         let (sr, er) = (row_of(b, start), row_of(b, end));
-                        if er > sr && end == line_start(b, er) && !matches!(m, Motion::WordFwd(_)) {
+                        // A wrap left over a row's start takes just the break.
+                        if er > sr
+                            && end == line_start(b, er)
+                            && !matches!(m, Motion::WordFwd(_) | Motion::LeftWrap)
+                        {
                             if start <= first_non_blank(b, sr) {
                                 Region {
                                     range: start..line_end(b, er - 1),
@@ -1651,6 +2038,20 @@ impl Exec<'_> {
             Op::Yank => {
                 self.write_register(reg, register, Write::Yank);
                 let b = &*self.buf;
+                if self.vim.options.highlightedyank {
+                    let ranges = regions
+                        .iter()
+                        .zip(&rows)
+                        .map(|(r, &(f, l))| {
+                            if r.linewise {
+                                line_start(b, f)..line_end(b, l)
+                            } else {
+                                r.range.clone()
+                            }
+                        })
+                        .collect();
+                    self.out.push(Effect::Yanked(ranges));
+                }
                 let heads: Vec<usize> = regions
                     .iter()
                     .zip(&rows)
@@ -1771,6 +2172,33 @@ impl Exec<'_> {
                 }
                 self.set_carets(heads, primary);
             }
+            Op::Comment => {
+                // The caret where Vim's operator function finds it: the
+                // region's start, at a row's start for rows.
+                let b = &*self.buf;
+                let carets: Vec<(usize, usize)> = regions
+                    .iter()
+                    .zip(&rows)
+                    .map(|(r, &(f, _))| {
+                        if r.linewise || from_visual {
+                            (f, 0)
+                        } else {
+                            (f, col_of(b, r.range.start))
+                        }
+                    })
+                    .collect();
+                if !self.toggle_comments(&rows) {
+                    self.fail();
+                    return;
+                }
+                let b = &*self.buf;
+                let heads = carets
+                    .into_iter()
+                    .map(|(row, col)| clamp_normal(b, b.point_to_offset(Point::new(row, col))))
+                    .collect();
+                self.set_carets(heads, primary);
+                self.record_change(dot);
+            }
             Op::Format | Op::FormatKeep => {
                 let width = self.vim.options.textwidth.max(1);
                 let keep = self.heads();
@@ -1829,6 +2257,9 @@ impl Exec<'_> {
         match op {
             Op::Yank => {
                 self.write_register(reg, block_reg, Write::Yank);
+                if self.vim.options.highlightedyank {
+                    self.out.push(Effect::Yanked(pieces));
+                }
             }
             Op::Delete | Op::Change => {
                 self.write_register(reg, block_reg, Write::Delete { big: true });
@@ -1874,7 +2305,7 @@ impl Exec<'_> {
             Op::Reindent => {
                 self.out.push(Effect::Reindent(r0..r1 + 1));
             }
-            Op::Format | Op::FormatKeep => {
+            Op::Format | Op::FormatKeep | Op::Comment => {
                 let regions = vec![Region {
                     range: line_start(self.buf, r0)..line_start(self.buf, r1),
                     linewise: true,
@@ -2092,6 +2523,16 @@ impl Exec<'_> {
                 let step = if next { 1 } else { -1 };
                 self.out.push(Effect::NextTab(step * n as isize));
             }
+            Act::Action(id) => {
+                for _ in 0..n {
+                    self.out.push(Effect::Action(id.to_string()));
+                }
+            }
+            Act::Fold(f) => self.out.push(Effect::Fold(f)),
+            Act::ChangeList(older) => self.change_list(older, n),
+            Act::GotoFile => self.goto_file(),
+            Act::OpenUrl => self.open_url(),
+            Act::SelectMatch(forward) => self.select_match(forward, n),
             Act::SwapEnds(columns) => {
                 let kind = self.visual_kind().unwrap_or(VisualKind::Char);
                 for v in &mut self.view.visual {
@@ -2628,6 +3069,9 @@ impl Exec<'_> {
     }
 
     fn tilde(&mut self, n: usize) {
+        if self.flags().wrap.tilde {
+            return self.tilde_wrapping(n);
+        }
         let b = &*self.buf;
         let heads = self.heads();
         let mut edits = Vec::new();
@@ -3018,6 +3462,167 @@ impl Exec<'_> {
         }
         self.set_carets(carets, 0);
         self.begin_insert_session(depth, 1, Repeat::None, dot, true);
+    }
+}
+
+impl Exec<'_> {
+    /// The match of the last search `gn` (`forward`) or `gN` takes from
+    /// `from`, the `count`th: forward the first whose last char is at or
+    /// after it, backward the last that starts at or before it (from the
+    /// char after or before it in visual mode, so the selection grows). An
+    /// empty match is its char.
+    pub fn match_range(
+        &mut self,
+        from: usize,
+        forward: bool,
+        count: usize,
+        visual: bool,
+    ) -> Option<Range<usize>> {
+        let Some(search) = self.vim.last_search.clone() else {
+            self.error("E35: No previous regular expression");
+            return None;
+        };
+        let re = match crate::search::compile(&self.vim.options, &search.pattern, false) {
+            Ok(re) => re,
+            Err(e) => {
+                self.error(e);
+                return None;
+            }
+        };
+        let len = self.buf.len_chars();
+        let mut all: Vec<Range<usize>> = crate::search::all_matches(self.buf, &re)
+            .into_iter()
+            .map(|r| {
+                if r.is_empty() {
+                    r.start..(r.start + 1).min(len)
+                } else {
+                    r
+                }
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+        all.dedup();
+        if all.is_empty() {
+            self.error(format!("E486: Pattern not found: {}", search.pattern));
+            return None;
+        }
+        let wrap = self.vim.options.wrapscan;
+        let count = count.max(1);
+        let found = if forward {
+            let at = if visual { from + 1 } else { from };
+            let i = all.iter().position(|r| r.end > at).unwrap_or(all.len());
+            let wrapped = if wrap { &all[..i] } else { &[] };
+            all[i..].iter().chain(wrapped).nth(count - 1).cloned()
+        } else {
+            let at = if visual { from.saturating_sub(1) } else { from };
+            let i = all.iter().rposition(|r| r.start <= at).map_or(0, |i| i + 1);
+            let wrapped = if wrap { &all[i..] } else { &[] };
+            all[..i]
+                .iter()
+                .rev()
+                .chain(wrapped.iter().rev())
+                .nth(count - 1)
+                .cloned()
+        };
+        if found.is_none() {
+            self.error(if forward {
+                format!(
+                    "E385: Search hit BOTTOM without match for: {}",
+                    search.pattern
+                )
+            } else {
+                format!("E384: Search hit TOP without match for: {}", search.pattern)
+            });
+        }
+        found
+    }
+
+    /// `gn`, `gN`: the match as a char visual selection at every caret, or
+    /// the selection taken on to it.
+    fn select_match(&mut self, forward: bool, count: usize) {
+        let visual = self.visual_kind().is_some();
+        let from: Vec<Vis> = if visual {
+            self.view.visual.clone()
+        } else {
+            self.heads()
+                .into_iter()
+                .map(|h| Vis { anchor: h, head: h })
+                .collect()
+        };
+        let mut vis = Vec::with_capacity(from.len());
+        for v in from {
+            let Some(m) = self.match_range(v.head, forward, count, visual) else {
+                return;
+            };
+            let (start, last) = (m.start, m.end - 1);
+            vis.push(match (visual, forward) {
+                (false, true) => Vis {
+                    anchor: start,
+                    head: last,
+                },
+                (false, false) => Vis {
+                    anchor: last,
+                    head: start,
+                },
+                (true, true) if v.anchor <= last => Vis {
+                    anchor: v.anchor,
+                    head: last,
+                },
+                (true, _) => Vis {
+                    anchor: v.anchor,
+                    head: start,
+                },
+            });
+        }
+        if !visual {
+            self.view.visual_primary = self.primary();
+            self.view.block_dollar = false;
+        }
+        self.view.visual = vis;
+        self.view.mode = Mode::Visual(VisualKind::Char);
+        self.render_visual();
+    }
+
+    /// `~` with `~` in `whichwrap`: on over row ends to the next row, where
+    /// the caret ends when the count ran out at one.
+    fn tilde_wrapping(&mut self, n: usize) {
+        let b = &*self.buf;
+        let last = last_row(b);
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut heads = Vec::new();
+        for h in self.heads() {
+            let mut p = h;
+            for _ in 0..n {
+                let row = row_of(b, p);
+                let end = line_end(b, row);
+                if p < end {
+                    let c = case_op(Op::Toggle, ch(b, p));
+                    if c != ch(b, p) && !edits.iter().any(|(r, _)| r.start == p) {
+                        edits.push((p..p + 1, c.to_string()));
+                    }
+                    p += 1;
+                }
+                if p >= end {
+                    if row < last {
+                        p = line_start(b, row + 1);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            heads.push(clamp_normal(b, p));
+        }
+        if edits.is_empty() && heads == self.heads() {
+            self.fail();
+            return;
+        }
+        edits.sort_by_key(|(r, _)| r.start);
+        let primary = self.primary();
+        if !edits.is_empty() {
+            self.note_line_undo();
+            self.cur.replace_ranges_in_place(self.buf, edits);
+        }
+        self.set_carets(heads, primary);
     }
 }
 

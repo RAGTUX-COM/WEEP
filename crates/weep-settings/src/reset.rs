@@ -87,7 +87,8 @@ pub const TOOLTIP_TO_FLEETS: &str = "Reset to the value in Fleet's settings.json
 pub enum Scope {
     /// The user's settings: WEEP's file over Fleet's.
     Global,
-    /// A workspace's `.fleet/settings.json`.
+    /// A workspace's own settings file, `.weep/settings.json` (read over
+    /// Fleet's `.fleet/settings.json`).
     Workspace,
 }
 
@@ -137,8 +138,8 @@ pub fn apply_global(user: &mut Settings, key: &str, default: &Value) {
 }
 
 /// A reset in the workspace scope: Fleet's default, never the user's
-/// value, written into the workspace's `.fleet/settings.json`, or the key
-/// taken out of it.
+/// value, written into the workspace's `.weep/settings.json`, or the key
+/// taken out of it (`crate::workspace::set_key`).
 pub fn apply_workspace(root: &Path, key: &str, default: &Value) -> anyhow::Result<()> {
     let value = match reset(key, default) {
         Reset::Write(v) => Some(v),
@@ -378,7 +379,7 @@ mod tests {
     #[test]
     fn the_workspace_scope_writes_fleets_default_not_the_users_value() {
         let root = scratch("workspace");
-        std::fs::create_dir_all(root.join(".fleet")).unwrap();
+        std::fs::create_dir_all(root.join(".weep")).unwrap();
         std::fs::write(
             crate::workspace::file(&root),
             r#"{"autoSave": "AfterDelay", "editor.lineSpacing": 2.0, "files.exclude": ["x"]}"#,

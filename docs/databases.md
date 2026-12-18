@@ -159,12 +159,13 @@ Rule 4 of admission, as built on 2026-12-06 (`shows` in `workspace/databases.rs`
     files included; gitignored files and `files.exclude` left out) and the files in the
     workspace's root folder itself, read directly, so an ignored database file at the root
     counts and one below it does not;
-  - the file `.fleet/weep.connections.json`.
+  - the file `.weep/connections.json`, or `.fleet/weep.connections.json` where `.weep/` has
+    none (read only, `docs/weep-ids.md`, "The workspace's own folder").
 
   It is looked at again whenever the file index is built (at open, and after WEEP creates,
   renames, moves or deletes a file) and whenever the store sees the connection files change.
   A connection in WEEP's config folder does not count, nor does the per-user
-  `.fleet/weep.connections.local.json` alone, nor a `.ddl`, `.csv`, `.tsv` or `.tab` file.
+  `.weep/connections.local.json` (or Fleet's folder's) alone, nor a `.ddl`, `.csv`, `.tsv` or `.tab` file.
   A tool already in a panel is not taken out when the rule turns false; panels' tools are not
   kept in `layout.json`, so this lasts until WEEP quits.
 - **Query Output** is offered once a statement was run, a table's rows were asked for, or a
@@ -258,12 +259,13 @@ SQLite, DuckDB's own parse for DuckDB; PostgreSQL read, not run against a server
 
 ### Step 1: the connection file
 
-**Built** (2026-12-03, `connections`, `url`, `secrets`). `.fleet/weep.connections.json`, meant
+**Built** (2026-12-03, `connections`, `url`, `secrets`). `.weep/connections.json` (until
+2026-12-17 `.fleet/weep.connections.json`, still read where `.weep/` has none), meant
 for version control: `id`, `name`, `driver`, `file` or `host`, `port`, `database`, or one `url`;
 `options` (`readOnly`, `transactions`, `isolation`, `switchSchema`, `timeZone`,
 `keepAliveSeconds`, `autoDisconnectSeconds`, `startupScript`, `autoSync`), `ssl`, `ssh`,
 `properties`, `folder`, `color`, `comment`. Its per-user twin
-`.fleet/weep.connections.local.json`: `user`, `auth` (`password`, `none`, `pgpass`),
+`.weep/connections.local.json` (read over `.fleet/weep.connections.local.json`): `user`, `auth` (`password`, `none`, `pgpass`),
 `savePassword` (`forever`, `untilRestart`, `never`), `schemas`, `server`. The same pair
 (`connections.json`, `connections.local.json`) in WEEP's config folder for connections of no
 workspace. The split is DataGrip's (`dataSources.xml` and its `.local` twin); the format is

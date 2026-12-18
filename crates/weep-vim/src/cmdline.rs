@@ -5,9 +5,10 @@ use crate::engine::*;
 use crate::key::{Key, KeyCode};
 use crate::motion::*;
 use crate::normal::{shift_row, Motion, Target};
-use crate::register::{Register, Write};
+use crate::register::{Register, Registers, Write};
 use crate::search::{compile, find};
 use std::ops::Range;
+use weep_text::Indent;
 
 impl Exec<'_> {
     pub fn open_command_line(
@@ -297,23 +298,7 @@ impl Exec<'_> {
     }
 
     pub fn highlight_effect(&mut self) {
-        if !self.vim.options.hlsearch {
-            return;
-        }
-        let Some(s) = &self.vim.last_search else {
-            return;
-        };
-        if let Ok(p) = crate::pattern::translate(&s.pattern) {
-            let o = &self.vim.options;
-            let case_sensitive = match p.case {
-                Some(c) => c,
-                None => !o.ignorecase || (o.smartcase && p.has_upper),
-            };
-            self.out.push(Effect::SearchHighlight(Some(SearchHighlight {
-                regex: p.source,
-                case_sensitive,
-            })));
-        }
+        self.vim.highlight_effect(&mut self.out);
     }
 
     /// The search motion: `n` matches of `pattern` from `from`, with the
@@ -548,6 +533,13 @@ impl Exec<'_> {
             i += 1;
         }
         let rest: String = s[i..].iter().collect();
+        // `:nmap a b | nmap c d`: a command after a `|`.
+        let (rest, next) = if sees_bar(&name) {
+            let (a, b) = split_bar(&rest);
+            (a.to_string(), b.map(str::to_string))
+        } else {
+            (rest, None)
+        };
         let arg = rest.trim().to_string();
         let path = (!arg.is_empty()).then(|| arg.clone());
         let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name.as_str());
@@ -562,6 +554,20 @@ impl Exec<'_> {
                 self.set_carets(vec![at], 0);
             }
             return Ok(());
+        }
+        let free = self.vim.free_command(
+            &name,
+            bang,
+            &rest,
+            Some(&mut self.buf.indent),
+            &mut self.out,
+        );
+        if let Some(done) = free {
+            done?;
+            return match next {
+                Some(next) => self.ex_line(&next),
+                None => Ok(()),
+            };
         }
         match () {
             _ if is("write", 1) => self.out.push(Effect::Write { path, force: bang }),
@@ -593,6 +599,62 @@ impl Exec<'_> {
             _ if is("close", 3) => self.out.push(Effect::Close { force: bang }),
             _ if is("only", 2) => self.out.push(Effect::CloseOthers),
             _ if is("tabnext", 4) => self.out.push(Effect::NextTab(1)),
+            _ if is("tabnew", 6) || is("tabedit", 4) => self.out.push(Effect::NewTab(path)),
+            _ if is("tabclose", 4) => self.out.push(Effect::Close { force: bang }),
+            _ if is("bnext", 2) || is("bprevious", 2) || is("bNext", 2) => {
+                let n = match arg.parse::<usize>() {
+                    Ok(n) => n,
+                    Err(_) if arg.is_empty() => range.map_or(1, |(_, l)| l.max(1)),
+                    Err(_) => return Err(format!("E488: Trailing characters: {arg}")),
+                };
+                let n = n as isize;
+                self.out
+                    .push(Effect::NextTab(if name.starts_with("bn") { n } else { -n }));
+            }
+            _ if name == "ls" || name == "buffers" || name == "files" => {
+                self.out.push(Effect::ListBuffers)
+            }
+            _ if is("buffer", 1) => {
+                let which = match (arg.is_empty(), range) {
+                    (false, _) => Some(arg.clone()),
+                    (true, Some((_, l))) => Some(l.to_string()),
+                    (true, None) => None,
+                };
+                if let Some(which) = which {
+                    self.out.push(Effect::Buffer(which));
+                }
+            }
+            _ if is("read", 1) => {
+                let shell = bang || arg.starts_with('!');
+                let what = arg.trim_start_matches('!').trim();
+                self.read_below(last, what, shell)?;
+            }
+            _ if name == "!" => {
+                let shell = self
+                    .ctx
+                    .shell
+                    .ok_or("Shell commands are not available here")?;
+                if arg.is_empty() {
+                    return Err("E471: Argument required".into());
+                }
+                match range {
+                    Some(_) => self.filter(rows, &arg)?,
+                    None => {
+                        let output = shell(&arg, "")?;
+                        let output = output.trim_end_matches('\n');
+                        if !output.is_empty() {
+                            self.out.push(Effect::Message(output.to_string()));
+                        }
+                    }
+                }
+            }
+            _ if is("action", 3) => {
+                if arg.is_empty() {
+                    return Err("E471: Argument required".into());
+                }
+                self.action(arg.clone());
+            }
+            _ if is("source", 2) => self.source_file(&arg)?,
             _ if is("tabprevious", 4) || is("tabNext", 4) => self.out.push(Effect::NextTab(-1)),
             _ if is("substitute", 1) || name == "&" || name == "~" => {
                 return self.substitute(rows, &rest);
@@ -696,9 +758,9 @@ impl Exec<'_> {
                     Some(_) => {
                         let starts: Vec<usize> =
                             (rows.0..=rows.1).map(|r| line_start(self.buf, r)).collect();
-                        self.each_line(starts, |ex| ex.normal(&keys));
+                        self.each_line(starts, |ex| ex.normal(&keys, !bang));
                     }
-                    None => self.normal(&keys),
+                    None => self.normal(&keys, !bang),
                 }
             }
             _ if is("registers", 3) || is("display", 2) => {
@@ -810,7 +872,6 @@ impl Exec<'_> {
                 self.vim.highlight = false;
                 self.out.push(Effect::SearchHighlight(None));
             }
-            _ if is("set", 2) => return self.set(&arg),
             _ if is("undo", 1) => {
                 self.cur.undo(self.buf);
             }
@@ -851,6 +912,103 @@ impl Exec<'_> {
                 self.set_mark(c, at);
             }
             _ => return Err(format!("E492: Not an editor command: {}", line.trim())),
+        }
+        match next {
+            Some(next) => self.ex_line(&next),
+            None => Ok(()),
+        }
+    }
+
+    /// `:r {file}` and `:r !{cmd}`: the file's lines, or the command's
+    /// output, below line `line` (1-based; 0 above the first), the caret
+    /// on the first of them.
+    fn read_below(&mut self, line: usize, what: &str, shell: bool) -> Result<(), String> {
+        let text = if shell {
+            if what.is_empty() {
+                return Err("E471: Argument required".into());
+            }
+            let run = self
+                .ctx
+                .shell
+                .ok_or("Shell commands are not available here")?;
+            run(what, "")?
+        } else {
+            let path = match (what.is_empty(), self.ctx.file) {
+                (false, _) => what.to_string(),
+                (true, Some(f)) => f.to_string(),
+                (true, None) => return Err("E32: No file name".into()),
+            };
+            let read = self
+                .ctx
+                .read_file
+                .ok_or_else(|| format!("E484: Can't open file {path}: no file access here"))?;
+            read(&path)?
+        };
+        let mut text = text.replace("\r\n", "\n");
+        if text.is_empty() {
+            return Ok(());
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        self.insert_rows_after(line, &text);
+        let at = first_non_blank(self.buf, line.min(last_row(self.buf)));
+        self.set_carets(vec![at], 0);
+        Ok(())
+    }
+
+    /// `:{range}!{cmd}`: the rows through the command, its output in their
+    /// place.
+    fn filter(&mut self, rows: (usize, usize), cmd: &str) -> Result<(), String> {
+        let run = self
+            .ctx
+            .shell
+            .ok_or("Shell commands are not available here")?;
+        let input = self.rows_text(rows);
+        let output = run(cmd, &input)?.replace("\r\n", "\n");
+        let b = &*self.buf;
+        let edit = if output.is_empty() {
+            (rows_range(b, rows.0, rows.1), String::new())
+        } else {
+            let text = output.strip_suffix('\n').unwrap_or(&output).to_string();
+            (line_start(b, rows.0)..line_end(b, rows.1), text)
+        };
+        self.note_line_undo();
+        self.cur.replace_ranges_in_place(self.buf, vec![edit]);
+        let at = first_non_blank(self.buf, rows.0.min(last_row(self.buf)));
+        self.set_carets(vec![at], 0);
+        let n = rows.1 - rows.0 + 1;
+        if n > 2 {
+            self.out
+                .push(Effect::Message(format!("{n} lines filtered")));
+        }
+        Ok(())
+    }
+
+    /// `:source {file}`: a file's lines as ex commands, read through the
+    /// app. A `:source` inside it whose file cannot be read is passed over.
+    fn source_file(&mut self, path: &str) -> Result<(), String> {
+        if path.is_empty() {
+            return Err("E471: Argument required".into());
+        }
+        let nested = self.vim.source_depth > 0;
+        let text = match self.ctx.read_file {
+            Some(read) => read(path),
+            None => Err(format!("E484: Can't open file {path}: no file access here")),
+        };
+        let text = match text {
+            Ok(t) => t,
+            Err(_) if nested => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if self.vim.source_depth >= 20 {
+            return Err("E169: Command too recursive".into());
+        }
+        self.vim.source_depth += 1;
+        let errors = run_script(&text, &mut |line| self.ex_line(line));
+        self.vim.source_depth -= 1;
+        if !errors.is_empty() {
+            self.error(errors.join("\n"));
         }
         Ok(())
     }
@@ -909,10 +1067,15 @@ impl Exec<'_> {
         self.cur.replace_ranges_in_place(self.buf, vec![edit]);
     }
 
-    /// `:normal` keys at the caret, ending back in normal mode.
-    fn normal(&mut self, keys: &[Key]) {
+    /// `:normal` keys at the caret, through the mappings unless `:normal!`,
+    /// ending back in normal mode.
+    fn normal(&mut self, keys: &[Key], remap: bool) {
         self.failed = false;
-        self.play(keys);
+        if remap {
+            self.play_mapped(keys);
+        } else {
+            self.play(keys);
+        }
         if self.view.mode != Mode::Normal || !self.view.pending.is_empty() {
             self.view.pending.clear();
             self.key(Key::esc());
@@ -1063,137 +1226,6 @@ impl Exec<'_> {
             .replace_ranges_in_place(self.buf, vec![(range, lines.join("\n"))]);
         let at = line_start(self.buf, rows.0);
         self.set_carets(vec![at], 0);
-        Ok(())
-    }
-
-    fn set(&mut self, arg: &str) -> Result<(), String> {
-        if arg.is_empty() {
-            let o = &self.vim.options;
-            let flag = |on: bool, name: &str| {
-                if on {
-                    name.to_string()
-                } else {
-                    format!("no{name}")
-                }
-            };
-            let text = [
-                flag(o.hlsearch, "hlsearch"),
-                flag(o.ignorecase, "ignorecase"),
-                flag(o.incsearch, "incsearch"),
-                flag(o.smartcase, "smartcase"),
-                flag(o.wrapscan, "wrapscan"),
-                format!("textwidth={}", o.textwidth),
-                format!("shiftwidth={}", self.buf.indent.width),
-                flag(!self.buf.indent.use_tabs, "expandtab"),
-            ];
-            self.out.push(Effect::Message(text.join("  ")));
-            return Ok(());
-        }
-        for item in arg.split_whitespace() {
-            let (name, value) = match item.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (item, None),
-            };
-            let query = name.ends_with('?');
-            let toggle = name.ends_with('!') || name.starts_with("inv");
-            let name = name.trim_end_matches(['?', '!']);
-            let name = name.strip_prefix("inv").unwrap_or(name);
-            let (name, on) = match name.strip_prefix("no") {
-                Some(n) if !matches!(name, "number") => (n, false),
-                _ => (name, true),
-            };
-            let full = match name {
-                "ignorecase" | "ic" => "ignorecase",
-                "smartcase" | "scs" => "smartcase",
-                "hlsearch" | "hls" => "hlsearch",
-                "incsearch" | "is" => "incsearch",
-                "wrapscan" | "ws" => "wrapscan",
-                "expandtab" | "et" => "expandtab",
-                "textwidth" | "tw" => "textwidth",
-                "shiftwidth" | "sw" | "tabstop" | "ts" | "softtabstop" | "sts" => "shiftwidth",
-                "clipboard" | "cb" => "clipboard",
-                _ => return Err(format!("E518: Unknown option: {name}")),
-            };
-            let o = &mut self.vim.options;
-            let indent = &mut self.buf.indent;
-            let bool_slot: Option<&mut bool> = match full {
-                "ignorecase" => Some(&mut o.ignorecase),
-                "smartcase" => Some(&mut o.smartcase),
-                "hlsearch" => Some(&mut o.hlsearch),
-                "incsearch" => Some(&mut o.incsearch),
-                "wrapscan" => Some(&mut o.wrapscan),
-                _ => None,
-            };
-            let shown: String;
-            if let Some(slot) = bool_slot {
-                if query {
-                    shown = if *slot {
-                        full.to_string()
-                    } else {
-                        format!("no{full}")
-                    };
-                    self.out.push(Effect::Message(shown));
-                    continue;
-                }
-                *slot = if toggle { !*slot } else { on };
-                shown = slot.to_string();
-            } else if full == "expandtab" {
-                if query {
-                    let m = if indent.use_tabs {
-                        "noexpandtab"
-                    } else {
-                        "expandtab"
-                    };
-                    self.out.push(Effect::Message(m.into()));
-                    continue;
-                }
-                indent.use_tabs = if toggle { !indent.use_tabs } else { !on };
-                shown = (!indent.use_tabs).to_string();
-            } else if full == "clipboard" {
-                if query || value.is_none() {
-                    let m = format!(
-                        "clipboard={}",
-                        if o.clipboard_unnamed { "unnamed" } else { "" }
-                    );
-                    self.out.push(Effect::Message(m));
-                    continue;
-                }
-                let v = value.unwrap_or("");
-                o.clipboard_unnamed = v.contains("unnamed");
-                shown = v.to_string();
-            } else {
-                let current = if full == "textwidth" {
-                    o.textwidth
-                } else {
-                    indent.width
-                };
-                let Some(v) = value else {
-                    self.out.push(Effect::Message(format!("{full}={current}")));
-                    continue;
-                };
-                let n: usize = v
-                    .parse()
-                    .map_err(|_| format!("E521: Number required after =: {item}"))?;
-                if full == "textwidth" {
-                    o.textwidth = n;
-                } else {
-                    indent.width = n.max(1);
-                }
-                shown = n.to_string();
-            }
-            if full == "hlsearch" {
-                if self.vim.options.hlsearch {
-                    self.vim.highlight = true;
-                    self.highlight_effect();
-                } else {
-                    self.out.push(Effect::SearchHighlight(None));
-                }
-            }
-            self.out.push(Effect::OptionSet {
-                name: full.to_string(),
-                value: shown,
-            });
-        }
         Ok(())
     }
 
@@ -1501,6 +1533,829 @@ impl Exec<'_> {
             _ => {}
         }
         true
+    }
+}
+
+// ---- what needs no editor: a vimrc's commands --------------------------------
+
+/// How `:set` changes an option.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptKind {
+    Bool,
+    Number,
+    /// A comma list of flags (`whichwrap`).
+    Flags,
+    Clipboard,
+    /// The document's own (`expandtab`), not there without one.
+    IndentBool,
+    IndentNumber,
+    /// Vim's or IdeaVim's, of no use in WEEP: taken and dropped.
+    Ignored,
+}
+
+/// The options `:set` knows: full name, short name, kind.
+const OPTIONS: &[(&str, &str, OptKind)] = &[
+    ("ignorecase", "ic", OptKind::Bool),
+    ("smartcase", "scs", OptKind::Bool),
+    ("hlsearch", "hls", OptKind::Bool),
+    ("incsearch", "is", OptKind::Bool),
+    ("wrapscan", "ws", OptKind::Bool),
+    ("number", "nu", OptKind::Bool),
+    ("relativenumber", "rnu", OptKind::Bool),
+    ("timeout", "to", OptKind::Bool),
+    ("surround", "", OptKind::Bool),
+    ("commentary", "", OptKind::Bool),
+    ("highlightedyank", "", OptKind::Bool),
+    ("textwidth", "tw", OptKind::Number),
+    ("scrolloff", "so", OptKind::Number),
+    ("timeoutlen", "tm", OptKind::Number),
+    ("whichwrap", "ww", OptKind::Flags),
+    ("clipboard", "cb", OptKind::Clipboard),
+    ("expandtab", "et", OptKind::IndentBool),
+    ("shiftwidth", "sw", OptKind::IndentNumber),
+    ("tabstop", "ts", OptKind::IndentNumber),
+    ("softtabstop", "sts", OptKind::IndentNumber),
+];
+
+/// Options a vimrc sets that WEEP has no use for: Vim's own and IdeaVim's
+/// switches, taken without an error.
+const IGNORED_OPTIONS: &[&str] = &[
+    "compatible",
+    "cp",
+    "hidden",
+    "hid",
+    "backspace",
+    "bs",
+    "encoding",
+    "enc",
+    "fileencoding",
+    "fenc",
+    "fileencodings",
+    "fencs",
+    "fileformat",
+    "ff",
+    "fileformats",
+    "ffs",
+    "mouse",
+    "showcmd",
+    "sc",
+    "showmode",
+    "smd",
+    "ruler",
+    "ru",
+    "laststatus",
+    "ls",
+    "wildmenu",
+    "wmnu",
+    "wildmode",
+    "wim",
+    "history",
+    "hi",
+    "undolevels",
+    "ul",
+    "autoindent",
+    "ai",
+    "smartindent",
+    "si",
+    "cindent",
+    "cin",
+    "background",
+    "bg",
+    "termguicolors",
+    "tgc",
+    "cursorline",
+    "cul",
+    "cursorcolumn",
+    "cuc",
+    "list",
+    "listchars",
+    "lcs",
+    "wrap",
+    "linebreak",
+    "lbr",
+    "belloff",
+    "bo",
+    "visualbell",
+    "vb",
+    "errorbells",
+    "eb",
+    "updatetime",
+    "ut",
+    "signcolumn",
+    "scl",
+    "splitbelow",
+    "sb",
+    "splitright",
+    "spr",
+    "backup",
+    "bk",
+    "writebackup",
+    "wb",
+    "swapfile",
+    "swf",
+    "undofile",
+    "udf",
+    "autoread",
+    "ar",
+    "showmatch",
+    "sm",
+    "matchpairs",
+    "mps",
+    "sidescrolloff",
+    "siso",
+    "ttimeout",
+    "ttimeoutlen",
+    "ttm",
+    "lazyredraw",
+    "lz",
+    "title",
+    "shortmess",
+    "shm",
+    "completeopt",
+    "cot",
+    "startofline",
+    "sol",
+    "gdefault",
+    "gd",
+    "magic",
+    "nrformats",
+    "nf",
+    "keymodel",
+    "km",
+    "selection",
+    "sel",
+    "selectmode",
+    "slm",
+    "virtualedit",
+    "ve",
+    "matchtime",
+    "mat",
+    "colorcolumn",
+    "cc",
+    "foldmethod",
+    "fdm",
+    "foldlevel",
+    "fdl",
+    "foldenable",
+    "fen",
+    "conceallevel",
+    "cole",
+    "spell",
+    "spelllang",
+    "spl",
+    "guifont",
+    "gfn",
+    "guicursor",
+    "gcr",
+    "shell",
+    "sh",
+    "ideajoin",
+    "idearefactormode",
+    "ideaput",
+    "ideamarks",
+    "ideastatusicon",
+    "ideawrite",
+    "ideavimsupport",
+    "ideaglobalmode",
+    "ideacopypreprocess",
+    "ideatracetime",
+    "lookupkeys",
+    "visualdelay",
+    "NERDTree",
+    "easymotion",
+    "multiple-cursors",
+    "argtextobj",
+    "exchange",
+    "ReplaceWithRegister",
+    "textobj-entire",
+    "textobj-indent",
+    "sneak",
+    "which-key",
+    "matchit",
+    "quickscope",
+    "mini-ai",
+    "peekaboo",
+    "functiontextobj",
+    "dial",
+];
+
+fn option(name: &str) -> Option<(&'static str, OptKind)> {
+    if let Some(&(full, _, kind)) = OPTIONS
+        .iter()
+        .find(|(full, short, _)| *full == name || (!short.is_empty() && *short == name))
+    {
+        return Some((full, kind));
+    }
+    IGNORED_OPTIONS
+        .iter()
+        .find(|n| **n == name)
+        .map(|n| (*n, OptKind::Ignored))
+}
+
+/// `:set`'s items, split at white space but for `\ `, up to a `"` comment.
+fn set_items(arg: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut item = String::new();
+    let mut chars = arg.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek().is_some_and(|n| *n == ' ' || *n == '\\') => {
+                item.push(chars.next().unwrap());
+            }
+            ' ' | '\t' => {
+                if !item.is_empty() {
+                    items.push(std::mem::take(&mut item));
+                }
+            }
+            '"' if item.is_empty() => break,
+            c => item.push(c),
+        }
+    }
+    if !item.is_empty() {
+        items.push(item);
+    }
+    items
+}
+
+/// `whichwrap`'s flags, each once, in the order given.
+fn flags(value: &str) -> Result<Vec<char>, String> {
+    let mut out = Vec::new();
+    for c in value.chars().filter(|c| *c != ',') {
+        if !"bshl<>[]~".contains(c) {
+            return Err(format!("E474: Invalid argument: whichwrap={value}"));
+        }
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+fn join_flags(f: &[char]) -> String {
+    f.iter().map(char::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Whether an ex command ends at a `|`, the next command after it: the
+/// ones a vimrc chains (`:nmap a b | nmap c d`), not `:normal`, `:g` or
+/// `:s`, whose `|` is their own.
+pub(crate) fn sees_bar(name: &str) -> bool {
+    let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name);
+    crate::mapping::is_map_command(name)
+        || is("set", 2)
+        || is("let", 3)
+        || is("source", 2)
+        || name == "Plug"
+}
+
+/// A command and what follows its first `|` (a `\|` or Ctrl+V `|` is no
+/// end).
+pub(crate) fn split_bar(text: &str) -> (&str, Option<&str>) {
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' | '\u{16}' => {
+                chars.next();
+            }
+            '|' => return (&text[..i], Some(&text[i + 1..])),
+            _ => {}
+        }
+    }
+    (text, None)
+}
+
+/// A Vim script string (`"\<Space>"`, `','`) as keys: a double-quoted
+/// one with its escapes, `\<...>` a key's name; a single-quoted one as it
+/// is.
+fn script_string(value: &str) -> Result<Vec<Key>, String> {
+    let v = value.trim();
+    let mut chars = v.chars();
+    let bad = || format!("E15: Invalid expression: \"{v}\"");
+    let mut keys = Vec::new();
+    match chars.next() {
+        Some('\'') => loop {
+            match chars.next() {
+                Some('\'') => {
+                    if chars.clone().next() == Some('\'') {
+                        chars.next();
+                        keys.push(Key::char('\''));
+                    } else {
+                        return Ok(keys);
+                    }
+                }
+                Some(c) => keys.push(Key::char(c)),
+                None => return Err(bad()),
+            }
+        },
+        Some('"') => loop {
+            match chars.next() {
+                Some('"') => return Ok(keys),
+                Some('\\') => match chars.next() {
+                    Some('<') => {
+                        let rest = chars.as_str();
+                        let end = rest.find('>').ok_or_else(bad)?;
+                        keys.extend(crate::key::parse_keys(&format!("<{}>", &rest[..end])));
+                        chars = rest[end + 1..].chars();
+                    }
+                    Some('n') => keys.push(Key::ctrl('j')),
+                    Some('r') => keys.push(Key::named(KeyCode::Enter)),
+                    Some('t') => keys.push(Key::named(KeyCode::Tab)),
+                    Some('e') => keys.push(Key::esc()),
+                    Some(c) => keys.push(Key::char(c)),
+                    None => return Err(bad()),
+                },
+                Some(c) => keys.push(Key::char(c)),
+                None => return Err(bad()),
+            }
+        },
+        _ => Err(bad()),
+    }
+}
+
+/// A vimrc's lines run one by one through `run`, `"line N: message"` for
+/// each that fails. Comments, blank lines and what WEEP has no use for are
+/// passed over: `if` and `function` blocks, `augroup` blocks, `syntax`,
+/// `filetype`, `colorscheme`, `autocmd`, `call plug#...`. A line starting
+/// with `\` goes on the one before.
+pub(crate) fn run_script(
+    text: &str,
+    run: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Vec<String> {
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let raw = raw.trim_end_matches('\r');
+        if let Some(more) = raw.trim_start().strip_prefix('\\') {
+            if let Some((_, last)) = lines.last_mut() {
+                last.push_str(more);
+                continue;
+            }
+        }
+        lines.push((n + 1, raw.to_string()));
+    }
+    let is = |word: &str, full: &str, min: usize| word.len() >= min && full.starts_with(word);
+    let mut errors = Vec::new();
+    let mut depth = 0usize;
+    let mut augroup = false;
+    for (n, line) in lines {
+        let t = line.trim_start_matches([' ', '\t', ':']);
+        if t.is_empty() || t.starts_with('"') {
+            continue;
+        }
+        let word: String = t.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let arg = t[word.len()..].trim_start_matches('!').trim();
+        let opens = word == "if"
+            || is(&word, "while", 2)
+            || word == "for"
+            || is(&word, "function", 2)
+            || word == "try";
+        let closes = word.starts_with("en")
+            && ["endif", "endwhile", "endfor", "endfunction", "endtry"]
+                .iter()
+                .any(|f| f.starts_with(word.as_str()));
+        if augroup {
+            if is(&word, "augroup", 3) && arg.eq_ignore_ascii_case("end") {
+                augroup = false;
+            }
+            continue;
+        }
+        if depth > 0 {
+            if opens {
+                depth += 1;
+            } else if closes {
+                depth -= 1;
+            }
+            continue;
+        }
+        if opens {
+            depth = 1;
+            continue;
+        }
+        if is(&word, "augroup", 3) {
+            augroup = !arg.eq_ignore_ascii_case("end");
+            continue;
+        }
+        let quiet = is(&word, "syntax", 2)
+            || is(&word, "filetype", 5)
+            || is(&word, "colorscheme", 4)
+            || is(&word, "autocmd", 2)
+            || is(&word, "highlight", 2)
+            || is(&word, "runtime", 2)
+            || is(&word, "packadd", 2)
+            || is(&word, "scriptencoding", 7)
+            || is(&word, "echo", 2)
+            || is(&word, "echomsg", 5)
+            || word == "sethandler"
+            || (is(&word, "call", 3) && (arg.starts_with("plug#") || arg.starts_with("vundle#")));
+        if quiet {
+            continue;
+        }
+        if let Err(e) = run(t) {
+            errors.push(format!("line {n}: {e}"));
+        }
+    }
+    errors
+}
+
+impl Vim {
+    /// The ex commands that need no editor (the map commands, `:set`,
+    /// `:let`, `Plug`), if `name` is one; `indent` is the document's,
+    /// when there is one.
+    pub(crate) fn free_command(
+        &mut self,
+        name: &str,
+        bang: bool,
+        arg: &str,
+        indent: Option<&mut Indent>,
+        out: &mut Vec<Effect>,
+    ) -> Option<Result<(), String>> {
+        if let Some(done) = self.map_command(name, bang, arg, out) {
+            return Some(done);
+        }
+        let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name);
+        Some(match () {
+            _ if is("set", 2) => self.set_options(arg, indent, out),
+            _ if is("let", 3) => self.let_command(arg),
+            _ if name == "Plug" || name == "Plugin" => {
+                let o = &mut self.options;
+                if arg.contains("vim-surround") {
+                    o.surround = true;
+                }
+                if arg.contains("vim-commentary") {
+                    o.commentary = true;
+                }
+                if arg.contains("vim-highlightedyank") {
+                    o.highlightedyank = true;
+                }
+                Ok(())
+            }
+            _ => return None,
+        })
+    }
+
+    /// One line of [`Vim::source`], with no editor.
+    pub(crate) fn vimrc_line(&mut self, line: &str, out: &mut Vec<Effect>) -> Result<(), String> {
+        let s: Vec<char> = line.trim_start_matches([' ', ':', '\t']).chars().collect();
+        let mut i = 0;
+        while s.get(i).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+        }
+        let name: String = s[..i].iter().collect();
+        let bang = s.get(i) == Some(&'!') && !name.is_empty();
+        if bang {
+            i += 1;
+        }
+        let rest: String = s[i..].iter().collect();
+        let (rest, next) = if sees_bar(&name) {
+            split_bar(&rest)
+        } else {
+            (rest.as_str(), None)
+        };
+        let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name.as_str());
+        if is("source", 2) {
+            return Err(format!(
+                "E484: Can't open file {}: a vimrc read alone has no file access",
+                rest.trim()
+            ));
+        }
+        match self.free_command(&name, bang, rest, None, out) {
+            Some(done) => done?,
+            None => {
+                return Err(format!(
+                    "E492: Not a command without an editor: {}",
+                    line.trim()
+                ))
+            }
+        }
+        match next {
+            Some(next) => self.vimrc_line(next, out),
+            None => Ok(()),
+        }
+    }
+
+    /// `:let mapleader = ","`, `:let maplocalleader`, `:let @a = "..."`;
+    /// any other variable is taken and dropped.
+    fn let_command(&mut self, arg: &str) -> Result<(), String> {
+        let Some((target, value)) = arg.split_once('=') else {
+            return Ok(());
+        };
+        let target = target.trim();
+        if target.ends_with(['+', '-', '.', '*', '/', '%']) {
+            return Ok(());
+        }
+        let name = target.strip_prefix("g:").unwrap_or(target);
+        match name {
+            "mapleader" => self.mappings.leader = Some(script_string(value)?),
+            "maplocalleader" => self.mappings.local_leader = Some(script_string(value)?),
+            _ if target.starts_with('@') && target.chars().count() == 2 => {
+                let r = target.chars().nth(1).unwrap();
+                let text = crate::key::keys_to_register(&script_string(value)?);
+                if r == '/' {
+                    let forward = self.last_search.as_ref().is_none_or(|s| s.forward);
+                    self.last_search = Some(LastSearch {
+                        pattern: text.clone(),
+                        forward,
+                        offset: SearchOffset::default(),
+                    });
+                }
+                if !(Registers::writable(r) || matches!(r, '/' | ':')) || matches!(r, '+' | '*') {
+                    return Err(format!("E354: Invalid register name: '{r}'"));
+                }
+                self.registers.set(r, Register::chars(text));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The search highlight's effect, with `hlsearch`.
+    pub(crate) fn highlight_effect(&self, out: &mut Vec<Effect>) {
+        if !self.options.hlsearch {
+            return;
+        }
+        let Some(s) = &self.last_search else {
+            return;
+        };
+        if let Ok(p) = crate::pattern::translate(&s.pattern) {
+            let o = &self.options;
+            let case_sensitive = match p.case {
+                Some(c) => c,
+                None => !o.ignorecase || (o.smartcase && p.has_upper),
+            };
+            out.push(Effect::SearchHighlight(Some(SearchHighlight {
+                regex: p.source,
+                case_sensitive,
+            })));
+        }
+    }
+
+    /// `:set`: with no argument the options as they are, else each item:
+    /// `name`, `noname`, `invname`, `name!`, `name?`, `name&`, `name=v`,
+    /// `name+=v`, `name-=v`, `name^=v`.
+    pub(crate) fn set_options(
+        &mut self,
+        arg: &str,
+        mut indent: Option<&mut Indent>,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let items = set_items(arg);
+        if items.is_empty() {
+            let o = &self.options;
+            let flag = |on: bool, name: &str| {
+                if on {
+                    name.to_string()
+                } else {
+                    format!("no{name}")
+                }
+            };
+            let mut text = vec![
+                flag(o.hlsearch, "hlsearch"),
+                flag(o.ignorecase, "ignorecase"),
+                flag(o.incsearch, "incsearch"),
+                flag(o.smartcase, "smartcase"),
+                flag(o.wrapscan, "wrapscan"),
+                format!("textwidth={}", o.textwidth),
+            ];
+            if let Some(i) = &indent {
+                text.push(format!("shiftwidth={}", i.width));
+                text.push(flag(!i.use_tabs, "expandtab"));
+            }
+            text.extend([
+                flag(o.number, "number"),
+                flag(o.relativenumber, "relativenumber"),
+                format!("scrolloff={}", o.scrolloff),
+                format!("whichwrap={}", o.whichwrap),
+                flag(o.timeout, "timeout"),
+                format!("timeoutlen={}", o.timeoutlen),
+            ]);
+            out.push(Effect::Message(text.join("  ")));
+            return Ok(());
+        }
+        for item in items {
+            self.set_option(&item, indent.as_deref_mut(), out)?;
+        }
+        Ok(())
+    }
+
+    fn set_option(
+        &mut self,
+        item: &str,
+        indent: Option<&mut Indent>,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), String> {
+        let (lhs, op, value) = match item.find(['=', ':']) {
+            Some(at) => {
+                let (n, v) = (&item[..at], &item[at + 1..]);
+                match n.chars().last() {
+                    Some(c @ ('+' | '-' | '^')) => (&n[..n.len() - 1], Some(c), Some(v)),
+                    _ => (n, None, Some(v)),
+                }
+            }
+            None => (item, None, None),
+        };
+        let query = lhs.ends_with('?');
+        let mut name = lhs.trim_end_matches('?');
+        let reset = name.ends_with('&') || name.ends_with("&vim");
+        name = name.trim_end_matches("&vim").trim_end_matches('&');
+        let mut toggle = name.ends_with('!');
+        name = name.trim_end_matches('!');
+        if option(name).is_none() {
+            if let Some(n) = name.strip_prefix("inv") {
+                toggle = true;
+                name = n;
+            }
+        }
+        let (full, kind, on) = match option(name) {
+            Some((full, kind)) => (full, kind, true),
+            None => match name.strip_prefix("no").and_then(option) {
+                Some((full, kind)) => (full, kind, false),
+                None => return Err(format!("E518: Unknown option: {name}")),
+            },
+        };
+        let bool_kind = matches!(kind, OptKind::Bool | OptKind::IndentBool);
+        if (!on || toggle) && !bool_kind && kind != OptKind::Ignored {
+            return Err(format!("E474: Invalid argument: {item}"));
+        }
+        if value.is_some() && bool_kind {
+            return Err(format!("E474: Invalid argument: {item}"));
+        }
+        let default = Options::default();
+        let o = &mut self.options;
+        let shown = match kind {
+            OptKind::Ignored => return Ok(()),
+            OptKind::Bool => {
+                let (slot, def) = match full {
+                    "ignorecase" => (&mut o.ignorecase, default.ignorecase),
+                    "smartcase" => (&mut o.smartcase, default.smartcase),
+                    "hlsearch" => (&mut o.hlsearch, default.hlsearch),
+                    "incsearch" => (&mut o.incsearch, default.incsearch),
+                    "wrapscan" => (&mut o.wrapscan, default.wrapscan),
+                    "number" => (&mut o.number, default.number),
+                    "relativenumber" => (&mut o.relativenumber, default.relativenumber),
+                    "timeout" => (&mut o.timeout, default.timeout),
+                    "surround" => (&mut o.surround, default.surround),
+                    "commentary" => (&mut o.commentary, default.commentary),
+                    _ => (&mut o.highlightedyank, default.highlightedyank),
+                };
+                if query {
+                    let m = if *slot {
+                        full.to_string()
+                    } else {
+                        format!("no{full}")
+                    };
+                    out.push(Effect::Message(m));
+                    return Ok(());
+                }
+                *slot = if reset {
+                    def
+                } else if toggle {
+                    !*slot
+                } else {
+                    on
+                };
+                slot.to_string()
+            }
+            OptKind::IndentBool => {
+                let Some(indent) = indent else {
+                    return Ok(());
+                };
+                if query {
+                    let m = if indent.use_tabs {
+                        "noexpandtab"
+                    } else {
+                        "expandtab"
+                    };
+                    out.push(Effect::Message(m.into()));
+                    return Ok(());
+                }
+                if reset {
+                    return Ok(());
+                }
+                indent.use_tabs = if toggle { !indent.use_tabs } else { !on };
+                (!indent.use_tabs).to_string()
+            }
+            OptKind::Number | OptKind::IndentNumber => {
+                let current = match full {
+                    "textwidth" => o.textwidth as u64,
+                    "scrolloff" => o.scrolloff as u64,
+                    "timeoutlen" => o.timeoutlen,
+                    _ => match &indent {
+                        Some(i) => i.width as u64,
+                        None => return Ok(()),
+                    },
+                };
+                if query || (value.is_none() && !reset) {
+                    out.push(Effect::Message(format!("{full}={current}")));
+                    return Ok(());
+                }
+                let n = if reset {
+                    match full {
+                        "textwidth" => default.textwidth as u64,
+                        "scrolloff" => default.scrolloff as u64,
+                        "timeoutlen" => default.timeoutlen,
+                        _ => return Ok(()),
+                    }
+                } else {
+                    let v = value.unwrap_or("");
+                    let n: u64 = v
+                        .parse()
+                        .map_err(|_| format!("E521: Number required after =: {item}"))?;
+                    match op {
+                        Some('+') => current.saturating_add(n),
+                        Some('-') => current.saturating_sub(n),
+                        Some('^') => current.saturating_mul(n),
+                        _ => n,
+                    }
+                };
+                match full {
+                    "textwidth" => o.textwidth = n as usize,
+                    "scrolloff" => o.scrolloff = n as usize,
+                    "timeoutlen" => o.timeoutlen = n,
+                    _ => {
+                        if let Some(i) = indent {
+                            i.width = (n as usize).max(1);
+                        }
+                    }
+                }
+                n.to_string()
+            }
+            OptKind::Flags => {
+                if query || (value.is_none() && !reset) {
+                    out.push(Effect::Message(format!("whichwrap={}", o.whichwrap)));
+                    return Ok(());
+                }
+                let current = flags(&o.whichwrap).unwrap_or_default();
+                let given = flags(value.unwrap_or(""))?;
+                let new = if reset {
+                    flags(&default.whichwrap).unwrap_or_default()
+                } else {
+                    match op {
+                        Some('+') => {
+                            let mut f = current;
+                            f.extend(
+                                given
+                                    .into_iter()
+                                    .filter(|c| !f.contains(c))
+                                    .collect::<Vec<_>>(),
+                            );
+                            f
+                        }
+                        Some('^') => {
+                            let mut f = given;
+                            f.extend(
+                                current
+                                    .into_iter()
+                                    .filter(|c| !f.contains(c))
+                                    .collect::<Vec<_>>(),
+                            );
+                            f
+                        }
+                        Some('-') => current.into_iter().filter(|c| !given.contains(c)).collect(),
+                        _ => given,
+                    }
+                };
+                o.whichwrap = join_flags(&new);
+                o.whichwrap.clone()
+            }
+            OptKind::Clipboard => {
+                if query || value.is_none() {
+                    let m = format!(
+                        "clipboard={}",
+                        if o.clipboard_unnamed { "unnamed" } else { "" }
+                    );
+                    out.push(Effect::Message(m));
+                    return Ok(());
+                }
+                let v = value.unwrap_or("");
+                let named = v.contains("unnamed");
+                o.clipboard_unnamed = match op {
+                    Some('+') | Some('^') => o.clipboard_unnamed || named,
+                    Some('-') => o.clipboard_unnamed && !named,
+                    _ => named,
+                };
+                if op.is_some() {
+                    if o.clipboard_unnamed { "unnamed" } else { "" }.to_string()
+                } else {
+                    v.to_string()
+                }
+            }
+        };
+        if full == "hlsearch" {
+            if self.options.hlsearch {
+                self.highlight = true;
+                self.highlight_effect(out);
+            } else {
+                out.push(Effect::SearchHighlight(None));
+            }
+        }
+        let name = if matches!(full, "tabstop" | "softtabstop") {
+            "shiftwidth"
+        } else {
+            full
+        };
+        out.push(Effect::OptionSet {
+            name: name.to_string(),
+            value: shown,
+        });
+        Ok(())
     }
 }
 

@@ -47,7 +47,8 @@ pub enum RunPopupEvent {
     Debug(usize),
     /// Run the typed text through the shell.
     Command(String),
-    /// Open `.fleet/run.json`, at a configuration's line when given.
+    /// Open `.weep/run.json` (Edit Run Configurations), at a configuration's
+    /// line when given.
     Edit(Option<usize>),
     /// `run/delete-configuration` on a configuration.
     Delete(usize),

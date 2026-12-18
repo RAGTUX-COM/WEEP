@@ -26,6 +26,7 @@ weep-syntax.workspace = true
 weep-theme.workspace = true
 weep-keymap.workspace = true
 weep-settings.workspace = true
+weep-folder.workspace = true
 weep-search.workspace = true
 weep-git.workspace = true
 weep-terminal.workspace = true

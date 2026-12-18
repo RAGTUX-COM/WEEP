@@ -7,9 +7,12 @@
 //!
 //! Fleet's "Add '<word>' to the project dictionary" writes the word to
 //! `<workspace>/.fleet/project-dictionary.txt`, one a line (probed
-//! 2026-12-10); WEEP reads and writes the same file, and reads it again
-//! when another program changes it. A file in no workspace keeps its words
-//! in WEEP's config folder ([`LOOSE_WORDS`], WEEP's own).
+//! 2026-12-10); WEEP keeps the same file in its own folder,
+//! `<workspace>/.weep/project-dictionary.txt`, reads Fleet's while it has
+//! none and writes its own alone (`weep_folder`, the first word carrying
+//! Fleet's words forward), and reads it again when another program changes
+//! either. A file in no workspace keeps its words in WEEP's config folder
+//! ([`LOOSE_WORDS`], WEEP's own).
 //!
 //! Documents check their own text (`document/spell.rs`) with
 //! [`speller_for`]; [`generation`] goes up whenever what a speller knows
@@ -20,11 +23,8 @@ use gpui::{App, AppContext, Global, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use weep_folder::FilePaths;
 use weep_spell::{Autocorrect, Dictionary, Speller, WordList};
-
-/// Fleet's project dictionary, under a workspace's root.
-pub const PROJECT_DICTIONARY: &str = ".fleet/project-dictionary.txt";
 
 /// The words added in a file outside every workspace, in WEEP's config
 /// folder (WEEP's own; Fleet has no file outside a workspace).
@@ -54,7 +54,7 @@ pub struct Spelling {
 type Replacements = Vec<(String, String)>;
 
 struct Project {
-    stamp: Option<SystemTime>,
+    stamp: weep_folder::Stamp,
     /// The generation the speller was made at.
     made_at: u64,
     speller: Speller,
@@ -85,11 +85,12 @@ pub fn enabled_for(path: Option<&Path>, cx: &App) -> bool {
 }
 
 /// The dictionary file the words added in `path` go to: the project
-/// dictionary of the workspace that holds it, else [`LOOSE_WORDS`].
-pub fn dictionary_file(path: Option<&Path>, cx: &App) -> Option<PathBuf> {
+/// dictionary of the workspace that holds it (`.weep`'s, read over
+/// Fleet's), else [`LOOSE_WORDS`].
+pub fn dictionary_file(path: Option<&Path>, cx: &App) -> Option<FilePaths> {
     match path.and_then(|p| crate::settings::root_of(cx, p)) {
-        Some(root) => Some(root.join(PROJECT_DICTIONARY)),
-        None => weep_settings::weep_config_dir().map(|d| d.join(LOOSE_WORDS)),
+        Some(root) => Some(weep_folder::PROJECT_DICTIONARY.at(&root)),
+        None => weep_settings::weep_config_dir().map(|d| FilePaths::alone(d.join(LOOSE_WORDS))),
     }
 }
 
@@ -105,8 +106,8 @@ pub fn speller_for(path: Option<&Path>, cx: &mut App) -> Option<Speller> {
     let Some(file) = file else {
         return Some(base);
     };
-    let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-    if let Some(p) = s.projects.get(&file) {
+    let stamp = file.stamp();
+    if let Some(p) = s.projects.get(&file.write) {
         if p.stamp == stamp && p.made_at == s.generation {
             return Some(p.speller.clone());
         }
@@ -115,10 +116,10 @@ pub fn speller_for(path: Option<&Path>, cx: &mut App) -> Option<Speller> {
             s.generation += 1;
         }
     }
-    let speller = base.with_saved(WordList::load(&file));
+    let speller = base.with_saved(WordList::load(&file.read()));
     let made_at = s.generation;
     s.projects.insert(
-        file,
+        file.write,
         Project {
             stamp,
             made_at,
@@ -183,22 +184,21 @@ fn ensure(cx: &mut App) {
 
 /// "Add '<word>' to the project dictionary": the word goes on a line of its
 /// own at the end of the file (Fleet wrote `wrods\nzxqvbnw`), at once, and
-/// every document checks again. The error when the file cannot be written.
+/// every document checks again: to the text read (Fleet's file's while
+/// `.weep` has none), written in `.weep`. The error when the file cannot be
+/// written.
 pub fn add_word(word: &str, path: Option<&Path>, cx: &mut App) -> Result<(), String> {
     let Some(file) = dictionary_file(path, cx) else {
         return Err("WEEP has no config folder".into());
     };
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let text = std::fs::read_to_string(file.read()).unwrap_or_default();
     let new = weep_spell::words::append_word(&text, word);
     if new != text {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&file, &new).map_err(|e| e.to_string())?;
+        file.write(&new).map_err(|e| e.to_string())?;
     }
     // Read again by the next `speller_for`.
     let s = state(cx);
-    s.projects.remove(&file);
+    s.projects.remove(&file.write);
     s.generation += 1;
     cx.refresh_windows();
     Ok(())

@@ -23,6 +23,40 @@ its row here before it ends (`docs/roadmap.md`, "When a phase 2 milestone ends")
 inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never given a
 `weep/` twin.
 
+## The workspace's own folder, `.weep`
+
+A workspace's own files are in `.weep/`, WEEP's folder, beside Fleet's `.fleet/`, which WEEP
+reads and never writes (`crates/weep-folder`, tested):
+
+- **Per file**: a file is read from `.weep/<name>` when that exists, else from `.fleet/<Fleet's
+  name>`.
+- **Writes** go to `.weep/<name>` alone, the folder made as needed. As WEEP edits what it read,
+  the first write of a file read from `.fleet/` carries it forward, and from then on `.weep/`'s
+  shadows Fleet's. A file WEEP would take away (a settings file left with no key) stays, saying
+  nothing (`{}`), while Fleet's would otherwise show again. Nothing in `.fleet/` is created,
+  changed, renamed or deleted.
+- **Edit buttons** (Edit Run Configurations, "Edit in settings.json" in the workspace scope, Open
+  Connections File) open the `.weep/` file, the one a write goes to; where only Fleet's exists,
+  its text is copied to `.weep/` first (comments and layout kept), so Fleet's is never edited in
+  place.
+- **Watched in both places**: settings, the project dictionary and the connections are read
+  again when either place changes, a `.weep/` file appearing over Fleet's included.
+- **Special cases** treat both folders alike: their files ask no optional language server
+  (a JSON server for `run.json`), and the gutter's run icons show in either `run.json`, the
+  rows run being those of the one read.
+
+| `.weep/` | read over | Holds |
+|---|---|---|
+| `settings.json` | `.fleet/settings.json` | The workspace's settings, Fleet's format |
+| `run.json` | `.fleet/run.json` | The run configurations, Fleet's format |
+| `project-dictionary.txt` | `.fleet/project-dictionary.txt` | The spellchecker's project dictionary |
+| `connections.json` | `.fleet/weep.connections.json` | WEEP's database connections (below) |
+| `connections.local.json` | `.fleet/weep.connections.local.json` | Their per-user part |
+
+The names drop the `weep.` that Fleet's folder needed; the formats and keys inside are
+unchanged. The user's own settings are not part of this: Fleet's user file is read only, and
+WEEP's config folder is WEEP's.
+
 ## The base
 
 | Id | Kind | Does |
@@ -45,13 +79,18 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 Fleet's `vimEmulationEnabled` turns the mode on (its Settings row, "Enable Vim emulation",
 General). Fleet's plugin reaches only the editor; these take it further, and are read only
 while `vimEmulationEnabled` is on (`crates/weep-settings/src/vim.rs`). Fleet has no action ids
-for vim, and WEEP adds none: the keys go to the engine (`weep-vim`) before the keymap.
+for vim; the keys go to the engine (`weep-vim`) before the keymap, and WEEP's own actions are
+only for the vimrc (`crates/weep/src/vim_rc.rs`).
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.vim.lists` | setting, bool, default `true` | j and k, gg and G, Ctrl+D and Ctrl+U (half a page) and `/` (the type-to-search, where a list has one) in every list (`list.rs`) and the Files tree, where Fleet's j and k open the tree's speed search; Ctrl+W then h/j/k/l/w in a panel moves to the editor or the panel on that side. Fleet's plugin leaves lists alone |
 | `weep.vim.fields` | setting, bool, default `true` | Escape in a single-line field (the find bar, Goto, the prompts) goes to vim's normal mode, a second Escape does what one did before; normal mode takes h l w b e 0 $ x, i a A I, dw cw dd cc D C and u (`crate::vim::FieldVim`). Fleet's plugin has no fields |
 | `weep.vim.ctrlKeys` | setting, string, default absent | The Ctrl chords vim mode takes from the keymap, as their keys (`"dufbeyorawx["`); absent, the ones Fleet's plugin takes (Ctrl+D U F B E Y O R A X W and Ctrl+[, `weep_vim::FLEET_CTRL_CHORDS`). Adding `v` gives Ctrl+V to visual block mode instead of Fleet's paste. Fleet's plugin has no such choice |
+| `weep.vim.rcFile` | setting, string, default absent | The vimrc vim mode sources: a path, `~` the home folder, a relative one in WEEP's config folder. Absent (or empty), `vimrc` in WEEP's config folder, else `~/.ideavimrc` (Fleet's plugin is IdeaVim's engine); never `~/.vimrc`. Sourced at the start and whenever vim mode turns on, and again, the old mappings cleared, when the file changes (the settings' once-a-second poll); its errors in one notification a load, the first lines and "and N more", with Edit Vim RC File as the link. Fleet's plugin reads no file it says |
+| `weep.vim.persistState` | setting, bool, default `true` | Keeps the engine's registers, file marks, command and search histories and last search and substitute between runs (Vim's viminfo) in `vim-state` in WEEP's config folder, one file for every window: read after the vimrc the first time vim mode is on, written whole (a temporary file renamed) at the quit and every minute while it changed; only a run that read it writes it. Fleet's plugin keeps nothing |
+| `weep/vim/edit-rc` | action, no chord | "Edit Vim RC File": the vimrc `weep.vim.rcFile` names or the one found, in a tab; with none, an empty `vimrc` made in WEEP's config folder. A save sources it again |
+| `weep/vim/reload-rc` | action, no chord | "Reload Vim RC File": sources the vimrc again now, its mappings cleared first; a notification says what came of it |
 
 ## Rust (M9), and what M10 added
 
@@ -207,8 +246,8 @@ by name.
 
 | Id | Kind | Does |
 |---|---|---|
-| `.fleet/weep.connections.json` | file location | A workspace's database connections, meant for version control: name, driver, the file or the host, options. Never a password. Named with `weep.` because Fleet has no such file beside its `run.json` |
-| `.fleet/weep.connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control |
+| `.weep/connections.json` | file location | A workspace's database connections, meant for version control: name, driver, the file or the host, options. Never a password. Read from `.fleet/weep.connections.json` (named with `weep.` because Fleet has no such file beside its `run.json`) while `.weep/` has none, never written there |
+| `.weep/connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control. Read from `.fleet/weep.connections.local.json` while `.weep/` has none |
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
@@ -229,7 +268,7 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/database/test-connection` | action | Connects on the side and says in a notification what answered, and how fast |
 | `weep/database/copy-name` | action | Copies the selected object's name |
 | `weep/database/copy-qualified-name` | action | Copies the selected object's name as a statement writes it: quoted, after its schema (and DuckDB's database), a column after its table |
-| `weep/database/open-connections` | action | Opens `.fleet/weep.connections.json` in the editor; where the workspace has none it writes one first, a row per database file found (eight at most), or one in-memory SQLite row |
+| `weep/database/open-connections` | action | Opens `.weep/connections.json` in the editor (a copy of `.fleet/weep.connections.json` where only that exists); where the workspace has neither it writes one first, a row per database file found (eight at most), or one in-memory SQLite row |
 | `weep/database/run` | action, `ctrl-return` (`cmd-return`) in a SQL file's editor | Runs the statement at the caret, or the selection's statements in order up to the first error, on the file's connection. Outside a SQL file the chord stays Fleet's `editor/insert-new-line-below` |
 | `weep/database/run-file` | action | Runs every statement of the SQL file, up to the first error |
 | `weep/database/attach` | action | Chooses the connection the active SQL file runs on (the status bar item's list) |
@@ -366,4 +405,4 @@ spellchecker"). Fleet has no autocorrect, so its two keys are WEEP's own, at the
 |---|---|---|
 | `weep.autocorrect.enabled` | setting, bool, default `true` | While the spellchecker is on (`spellchecker.daemon.enable`), in a plain text or Markdown file (in Markdown only in its text) with one caret, a word of the list typed and ended by a space or closing punctuation (`. , ; : ! ? ) ] } "`) is replaced by its correction, keeping its case (`teh` → `the`, `Teh` → `The`, `TEH` → `THE`; a lone `i` → `I`). The replacement is an undo step of its own after the typing's. A word in the project dictionary is never corrected, nor one in a run with a URL or code character. The list is WEEP's own, 150 common misspellings, each outside the bundled dictionary and its correction inside it (tested, `weep_spell::autocorrect::BUILTIN`). On the Settings page's Editor, Spelling group |
 | `weep.autocorrect.replacements` | setting, object, default `{}` | A person's own pairs, `{"teh": "the"}`, over WEEP's list; an empty value takes one of WEEP's pairs away. The Settings page links to it in the file |
-| `.fleet/project-dictionary.txt` outside a workspace | file | Fleet's project dictionary is the workspace's; a file in no workspace adds its words to `project-dictionary.txt` in WEEP's config folder |
+| `.weep/project-dictionary.txt` outside a workspace | file | The project dictionary (`.weep/`'s, read over Fleet's `.fleet/project-dictionary.txt`) is the workspace's; a file in no workspace adds its words to `project-dictionary.txt` in WEEP's config folder |

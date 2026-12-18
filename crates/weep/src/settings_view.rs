@@ -101,7 +101,8 @@ fn list_fits(pane: f32, inset: f32, column: f32) -> bool {
 }
 
 /// M10: which settings the page shows and writes: the user's (WEEP's file
-/// over Fleet's) or the workspace's own `.fleet/settings.json`.
+/// over Fleet's) or the workspace's own, `.weep/settings.json` (read over
+/// Fleet's `.fleet/settings.json`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Global,
@@ -831,7 +832,7 @@ impl SettingsView {
     fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         match self.scope {
             Scope::Global => settings::set_value(key, value, cx),
-            // M10: into the workspace's `.fleet/settings.json`.
+            // M10: into the workspace's `.weep/settings.json`.
             Scope::Workspace => settings::set_workspace_value(&self.root, key, Some(value), cx),
         }
         cx.notify();

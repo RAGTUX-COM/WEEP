@@ -3,20 +3,28 @@
 //! this view's cursor, typed text handed on from the text input (so insert
 //! mode keeps the IME, dead keys and auto-pairs), the caret's shape and
 //! place, the search highlight's boxes, the scrolls and re-indent the
-//! engine asks for, and its messages for the status bar. What only the
-//! workspace can do goes out as [`EditorEvent::Vim`].
+//! engine asks for, and its messages for the status bar; Ctrl+N and Ctrl+P's
+//! completion, the `z` commands' folds, a yank's flash, `gx`'s browser, the
+//! wait for a longer mapping, `scrolloff` and the gutter's `number` and
+//! `relativenumber`. The context a key is fed with carries the comment marks
+//! of the language at the caret, `:r`'s file reader and the shell for
+//! filters (`crate::vim::effects`). What only the workspace can do goes out
+//! as [`EditorEvent::Vim`].
 //!
 //! Nothing here runs with `vimEmulationEnabled` off: [`EditorView::vim_active`]
 //! is false and the view keeps no state.
 
-use super::{EditorEvent, EditorView};
-use crate::vim::{self as app, Status};
+use super::{EditorEvent, EditorView, Folded};
+use crate::vim::{self as app, effects, Status};
 use gpui::{px, App, ClipboardItem, Context, Pixels};
+use std::collections::BTreeMap;
 use std::ops::Range;
-use weep_settings::CaretShape;
-use weep_syntax::Language;
-use weep_text::Buffer;
-use weep_vim::{Effect, Key, Mode, Outcome, ScrollTo, Viewport, VimView};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use weep_settings::{CaretShape, LineNumbers};
+use weep_syntax::{Fold, Language};
+use weep_text::{Buffer, Cursor};
+use weep_vim::{Effect, FoldCmd, Key, Mode, Outcome, ScrollTo, Viewport, VimView};
 
 /// The view's vim state while vim mode is on.
 #[derive(Default)]
@@ -31,7 +39,20 @@ pub struct VimState {
     /// A message of several lines (`:reg`, `:marks`), shown over the
     /// status bar until the next key.
     output: Option<Vec<String>>,
+    /// Counts the keys fed: a wait for a longer mapping (`Effect::Timeout`)
+    /// runs out only if none came since, and only the last wait asked for.
+    keys: u64,
+    timeout_serial: u64,
+    /// The workspace's root (`vim_set_root`).
+    root: Option<PathBuf>,
+    /// `highlightedyank`: the char ranges just yanked, boxed for
+    /// `YANK_FLASH_MS` or until the next key; the last flash's serial.
+    flash: Vec<Range<usize>>,
+    flash_serial: u64,
 }
+
+/// How long a yank's flash shows (`highlightedyank`; estimate).
+const YANK_FLASH_MS: u64 = 200;
 
 impl EditorView {
     /// Whether vim mode acts in this view: on, and a view of its own (not
@@ -102,6 +123,17 @@ impl EditorView {
         }
     }
 
+    /// A message of the workspace's as the engine's own are shown: one
+    /// line on the status bar's line, several in the box over it (`:ls`).
+    pub fn vim_show(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.vim {
+            let (line, lines) = app::split_message(&text);
+            state.message = Some((line, false));
+            state.output = lines;
+            cx.notify();
+        }
+    }
+
     /// The rows the view shows, for `H`, `M`, `L` and the scrolls.
     fn vim_viewport(&mut self, cx: &App) -> Viewport {
         self.sync_map(cx);
@@ -122,20 +154,79 @@ impl EditorView {
         clipboard: Option<String>,
         cx: &mut Context<Self>,
     ) -> Outcome {
+        self.vim_run(
+            clipboard,
+            Some(key),
+            |vim, view, buffer, cursor, ctx| vim.feed(view, buffer, cursor, ctx, key),
+            cx,
+        )
+    }
+
+    /// The workspace's root, where `gf` and `:r` look after the document's
+    /// folder and where a shell command runs: the workspace tells it with
+    /// each key.
+    pub fn vim_set_root(&mut self, root: PathBuf) {
+        if let Some(state) = &mut self.vim {
+            state.root = Some(root);
+        }
+    }
+
+    /// The engine's `op` (a key, or a pending mapping's wait run out) on
+    /// the document's buffer and this view's cursor, with a [`weep_vim::Context`]
+    /// built for it; then its effects, as for a key.
+    fn vim_run(
+        &mut self,
+        clipboard: Option<String>,
+        fed: Option<Key>,
+        op: impl FnOnce(
+            &mut weep_vim::Vim,
+            &mut VimView,
+            &mut Buffer,
+            &mut Cursor,
+            &weep_vim::Context,
+        ) -> Outcome,
+        cx: &mut Context<Self>,
+    ) -> Outcome {
         let mut state = self.vim.take().unwrap_or_default();
         state.message = None;
         state.output = None;
-        let path = self.path(cx).map(|p| p.to_string_lossy().into_owned());
+        state.flash.clear();
+        if fed.is_some() {
+            // A wait for a longer mapping ends with any key.
+            state.keys += 1;
+        }
+        let path = self.path(cx);
+        let file = path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let viewport = self.vim_viewport(cx);
         let pairs = self.language(cx).is_some_and(Language::auto_pairs);
         let indenter = self.options.indenter;
+        // `gc`'s marks: the language at the caret's, as `comment-line` finds them.
+        let comments = self.comment_language(cx);
+        let dir = path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let root = state.root.clone();
+        let home = crate::open_path::home();
+        let cwd = root
+            .clone()
+            .or_else(|| dir.clone())
+            .unwrap_or_else(|| PathBuf::from("."));
         let read = move || clipboard.clone();
+        let read_file =
+            |name: &str| effects::read_file(name, dir.as_deref(), root.as_deref(), home.as_deref());
+        let shell =
+            |line: &str, input: &str| effects::run_shell(line, input, &cwd, effects::SHELL_TIMEOUT);
         let ctx = weep_vim::Context {
-            file: path.as_deref(),
+            file: file.as_deref(),
             viewport,
             clipboard: Some(&read),
             auto_pairs: pairs,
             indenter,
+            line_comment: comments.and_then(|l| l.line_comment),
+            block_comment: comments.and_then(|l| l.block_comment),
+            read_file: Some(&read_file),
+            shell: Some(&shell),
         };
         let before = self.document.read(cx).buffer.version();
         let scroll_before = self.scroll_y;
@@ -151,7 +242,7 @@ impl EditorView {
                 document.update(cx, |doc, cx| {
                     cursor.sync(&doc.buffer);
                     let mut out = Outcome::default();
-                    doc.edit(cx, |buffer| out = vim.feed(view, buffer, cursor, &ctx, key));
+                    doc.edit(cx, |buffer| out = op(vim, view, buffer, cursor, &ctx));
                     out
                 })
             })
@@ -163,16 +254,19 @@ impl EditorView {
             self.cursor.sync(&buffer);
             let view = &mut state.view;
             let cursor = &mut self.cursor;
-            let out = app::with(cx, |vim, _| vim.feed(view, &mut buffer, cursor, &ctx, key));
+            let out = app::with(cx, |vim, _| op(vim, view, &mut buffer, cursor, &ctx));
             if buffer.version() != before {
                 (state.view, self.cursor) = saved;
                 self.refuse_edit(cx);
             }
             out
         };
-        state.last = Some(key);
+        if fed.is_some() {
+            state.last = fed;
+        }
         let mut rest = Vec::new();
         let mut scroll = None;
+        let mut complete = None;
         for effect in &outcome.effects {
             match effect {
                 Effect::Scroll(rows) => scroll = Some(Err(*rows)),
@@ -187,15 +281,70 @@ impl EditorView {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     cx.emit(EditorEvent::Copied(text.clone()));
                 }
-                Effect::Beep | Effect::SearchHighlight(_) | Effect::OptionSet { .. } => {}
-                Effect::Reindent(_) => {}
+                // `number`, `relativenumber`: every editor's gutter at once.
+                Effect::OptionSet { .. } => cx.refresh_windows(),
+                Effect::Complete { forward } => complete = Some(*forward),
+                Effect::Yanked(ranges) => {
+                    state.flash = ranges.clone();
+                    state.flash_serial += 1;
+                    let serial = state.flash_serial;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(YANK_FLASH_MS))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(state) = &mut this.vim {
+                                if state.flash_serial == serial {
+                                    state.flash.clear();
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Effect::Timeout(ms) => {
+                    // Fires only if no key came meanwhile, and only for the
+                    // last wait asked for.
+                    let keys = state.keys;
+                    state.timeout_serial += 1;
+                    let serial = state.timeout_serial;
+                    let ms = *ms;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(ms))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            let waiting = this
+                                .vim
+                                .as_ref()
+                                .is_some_and(|s| s.keys == keys && s.timeout_serial == serial);
+                            if waiting && this.vim_active(cx) {
+                                this.vim_timeout(cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Effect::OpenUrl(url) => match effects::url_to_open(url) {
+                    Some(url) => cx.open_url(&url),
+                    None => state.message = Some((effects::not_a_link(url), true)),
+                },
+                Effect::Beep | Effect::SearchHighlight(_) => {}
+                Effect::Reindent(_) | Effect::Fold(_) => {}
                 other => rest.push(other.clone()),
             }
         }
         self.vim = Some(state);
         for effect in &outcome.effects {
-            if let Effect::Reindent(rows) = effect {
-                self.vim_reindent(rows.clone(), cx);
+            match effect {
+                Effect::Reindent(rows) => self.vim_reindent(rows.clone(), cx),
+                Effect::Fold(cmd) => {
+                    if let Err(e) = self.vim_fold(*cmd, cx) {
+                        self.vim_say(e, true, cx);
+                    }
+                }
+                _ => {}
             }
         }
         if self.document.read(cx).buffer.version() != before {
@@ -206,13 +355,158 @@ impl EditorView {
         match scroll {
             Some(Err(rows)) => self.vim_scroll(scroll_before, rows, cx),
             Some(Ok(to)) => self.vim_scroll_caret(to, cx),
-            None => {}
+            None => self.vim_scrolloff(cx),
+        }
+        if let Some(forward) = complete {
+            self.vim_complete(forward, cx);
         }
         if !rest.is_empty() {
             cx.emit(EditorEvent::Vim(rest));
         }
         cx.notify();
         outcome
+    }
+
+    /// The wait for a longer mapping ran out (`Effect::Timeout`): the
+    /// mapping the keys pending are runs, as a key's would.
+    fn vim_timeout(&mut self, cx: &mut Context<Self>) {
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        self.vim_run(
+            clipboard,
+            None,
+            |vim, view, buffer, cursor, ctx| vim.timeout(view, buffer, cursor, ctx),
+            cx,
+        );
+    }
+
+    /// Insert mode's Ctrl+N and Ctrl+P: the completion popup's selection
+    /// down or up while it is open, else the popup opened as `completion`
+    /// opens it.
+    fn vim_complete(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.complete_step(if forward { 1 } else { -1 }, cx) {
+            cx.emit(EditorEvent::Completion { explicit: true });
+        }
+    }
+
+    /// The `z` commands on this view's folds (the syntax tree's blocks, as
+    /// `editor/collapse-folding` folds them); a caret left inside a fold
+    /// goes to its head row. Vim's error when the caret is in no fold.
+    fn vim_fold(&mut self, cmd: FoldCmd, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.embed.is_some() {
+            return Ok(());
+        }
+        let row = self.cursor_position(cx).row;
+        // The widest block on each head row, as a fold made by a click is.
+        let mut widest: BTreeMap<usize, Fold> = BTreeMap::new();
+        let folds = self
+            .document
+            .update(cx, |doc, _| doc.exact_folds().to_vec());
+        for fold in folds {
+            if widest
+                .get(&fold.start_row)
+                .is_none_or(|w| w.end_row < fold.end_row)
+            {
+                widest.insert(fold.start_row, fold);
+            }
+        }
+        let mut spans: BTreeMap<usize, usize> =
+            widest.iter().map(|(s, f)| (*s, f.end_row)).collect();
+        for f in &self.map.folds {
+            spans.entry(f.start_row).or_insert(f.end_row);
+        }
+        let spans: Vec<(usize, usize)> = spans.into_iter().collect();
+        let closed: Vec<usize> = self.map.folds.iter().map(|f| f.start_row).collect();
+        let heads = effects::fold_heads(&spans, &closed, row, cmd)
+            .ok_or_else(|| "E490: No fold found".to_string())?;
+        let folded: Vec<Folded> = {
+            let buffer = &self.document.read(cx).buffer;
+            heads
+                .iter()
+                .filter_map(|head| {
+                    let kept = self.map.folds.iter().find(|f| f.start_row == *head);
+                    kept.cloned()
+                        .or_else(|| widest.get(head).map(|f| Folded::from_fold(f, buffer)))
+                })
+                .collect()
+        };
+        if folded == self.map.folds {
+            return Ok(());
+        }
+        self.map.folds = folded;
+        self.rebuild_map(cx);
+        // Vim's caret on a closed fold is on its first line, in its column;
+        // other carets hidden by a fold are let go, as a fold's click does.
+        let folds = self.map.folds.clone();
+        let hidden_in = |row: usize| {
+            folds
+                .iter()
+                .find(|f| row > f.start_row && row <= f.end_row)
+                .map(|f| f.start_row)
+        };
+        let (at, any_hidden) = self.with_buffer(cx, |c, b| {
+            let any = c
+                .selections()
+                .iter()
+                .any(|s| hidden_in(b.offset_to_point(s.head).row).is_some());
+            (b.offset_to_point(c.selection.head), any)
+        });
+        if any_hidden {
+            let head = hidden_in(at.row);
+            self.go(cx, |c, b| {
+                let offset = match head {
+                    Some(head) => {
+                        let column = at.column.min(b.line_len(head).saturating_sub(1));
+                        b.point_to_offset(weep_text::Point::new(head, column))
+                    }
+                    None => c.selection.head,
+                };
+                c.set_cursor(b, offset);
+            });
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// `scrolloff` after a key moved the caret: as many rows kept in view
+    /// above and below it (at most half the view's).
+    fn vim_scrolloff(&mut self, cx: &App) {
+        let so = cx
+            .try_global::<app::VimGlobal>()
+            .map_or(0, |g| g.vim.options.scrolloff);
+        if so == 0 || self.embed.is_some() {
+            return;
+        }
+        self.sync_map(cx);
+        let lh = f32::from(self.line_height());
+        let height = f32::from(self.last_bounds.size.height);
+        if height <= 0. || lh <= 0. {
+            return;
+        }
+        let point = self.cursor_position(cx);
+        let row = self.map.display_row(point.row, point.column);
+        let sticky = self.sticky_rows.iter().filter(|r| **r < point.row).count() as f32;
+        let covered = lh * sticky + f32::from(self.top_inset);
+        let rows = ((height - covered) / lh).floor().max(0.) as usize;
+        let so = effects::scrolloff_rows(so, rows);
+        let above = f32::from(self.map.top(row.saturating_sub(so)));
+        let below = f32::from(self.map.top(row + so)) + lh;
+        let y = effects::scrolloff_y(f32::from(self.scroll_y), height, covered, above, below);
+        let max = self.max_scroll_y(cx);
+        self.scroll_y = px(y).clamp(self.min_scroll_y(), max.max(self.min_scroll_y()));
+    }
+
+    /// The gutter's numbers with vim mode on: `relativenumber` and `number`
+    /// over `editor.lineNumbers` (`crate::vim::effects::gutter_numbers`).
+    pub(super) fn vim_line_numbers(&self, setting: LineNumbers, cx: &App) -> (LineNumbers, bool) {
+        if !self.vim_active(cx) {
+            return (setting, false);
+        }
+        match cx.try_global::<app::VimGlobal>() {
+            Some(g) => {
+                effects::gutter_numbers(setting, g.vim.options.number, g.vim.options.relativenumber)
+            }
+            None => (setting, false),
+        }
     }
 
     /// Text from the text input with vim mode on: a typed char goes to the
@@ -325,6 +619,15 @@ impl EditorView {
             .map(|g| g.vim.highlights(buffer, rows))
             .unwrap_or_default();
         boxes.extend(preview);
+        // A yank's flash, in the search highlight's colour.
+        let len = buffer.len_chars();
+        boxes.extend(
+            state
+                .flash
+                .iter()
+                .map(|r| r.start.min(len)..r.end.min(len))
+                .filter(|r| !r.is_empty()),
+        );
         boxes
     }
 

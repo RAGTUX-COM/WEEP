@@ -16,6 +16,8 @@ use gpui::{App, BorrowAppContext, Global, Keystroke};
 use std::ops::Range;
 use weep_vim::{Key, KeyCode, Mode, Vim, FLEET_CTRL_CHORDS};
 
+pub mod effects;
+
 /// The one [`Vim`] of the app: what Vim shares between its windows.
 #[derive(Default)]
 pub struct VimGlobal {
@@ -44,11 +46,20 @@ pub fn fields(cx: &App) -> bool {
 }
 
 /// The Ctrl chords vim takes from the keymap: `weep.vim.ctrlKeys`, or the
-/// ones Fleet's plugin takes.
+/// ones Fleet's plugin takes, and those the user's mappings start with.
 pub fn ctrl_chords(cx: &App) -> Vec<char> {
-    cx.try_global::<AppSettings>()
+    let mut chords = cx
+        .try_global::<AppSettings>()
         .and_then(|s| s.settings.weep_vim_ctrl_keys())
-        .unwrap_or_else(|| FLEET_CTRL_CHORDS.to_vec())
+        .unwrap_or_else(|| FLEET_CTRL_CHORDS.to_vec());
+    if let Some(g) = cx.try_global::<VimGlobal>() {
+        for c in g.vim.mapped_ctrl_chords() {
+            if !chords.contains(&c) {
+                chords.push(c);
+            }
+        }
+    }
+    chords
 }
 
 /// Takes the global for `f`, made the first time it is asked for.
@@ -60,9 +71,9 @@ pub fn with<R>(cx: &mut App, f: impl FnOnce(&mut Vim, &mut App) -> R) -> R {
 }
 
 /// A keystroke as the engine's key: a printable key by the char it types,
-/// a Ctrl chord by its key, the named keys by name. None for what the
-/// engine never takes: Alt and the platform's modifier, Ctrl with Shift,
-/// the function keys.
+/// a Ctrl chord by its key, the named keys and F1 to F12 by name. None
+/// for what the engine never takes: Alt and the platform's modifier, Ctrl
+/// with Shift.
 pub fn key_of(k: &Keystroke) -> Option<Key> {
     let m = &k.modifiers;
     if m.platform || m.function || m.alt {
@@ -93,6 +104,9 @@ pub fn key_of(k: &Keystroke) -> Option<Key> {
         "pagedown" => return named(KeyCode::PageDown),
         _ => {}
     }
+    if let Some(n) = function_key(&k.key) {
+        return named(KeyCode::F(n));
+    }
     if m.control {
         if m.shift {
             return None;
@@ -122,6 +136,13 @@ pub fn key_of(k: &Keystroke) -> Option<Key> {
     }
 }
 
+/// F1 to F12's number from gpui's key name (`f5`); None for the others
+/// (F13 and on, which Vim's notation has but no mapping here names).
+fn function_key(key: &str) -> Option<u8> {
+    let n: u8 = key.strip_prefix('f')?.parse().ok()?;
+    (1..=12).contains(&n).then_some(n)
+}
+
 /// Where a key goes with vim mode on and an editor focused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -141,12 +162,15 @@ pub enum Route {
 /// expansion, the inline usages, a snippet's tabstops: the named keys stay
 /// the popup's, so Escape closes it first and a second leaves insert mode,
 /// where Fleet's plugin's one Escape does both), the Ctrl chords vim takes
-/// being `chords`.
+/// being `chords`. Insert mode's Ctrl+N and Ctrl+P are the engine's while
+/// a popup is up, whatever `chords` says: they move the completion's
+/// selection, as Vim's, where Fleet's chords would act behind the popup.
 pub fn route(k: &Keystroke, mode: Mode, popup: bool, chords: &[char]) -> Route {
     let Some(key) = key_of(k) else {
         return Route::Keymap;
     };
     match key.code {
+        KeyCode::Char('n' | 'p') if key.ctrl && popup && mode == Mode::Insert => Route::Engine,
         KeyCode::Char(c) if key.ctrl => {
             if chords.contains(&c) {
                 Route::Engine
@@ -471,7 +495,17 @@ mod tests {
         // Never the engine's.
         assert_eq!(key_of(&ks("alt-x")), None);
         assert_eq!(key_of(&ks("ctrl-shift-k")), None);
-        assert_eq!(key_of(&ks("f5")), None);
+        // F1 to F12, for the user's mappings.
+        let f5 = key_of(&ks("f5")).unwrap();
+        assert!(f5.code == KeyCode::F(5) && !f5.ctrl);
+        assert_eq!(key_of(&ks("f12")).map(|k| k.code), Some(KeyCode::F(12)));
+        assert_eq!(
+            key_of(&ks("ctrl-f1")).map(|k| (k.code, k.ctrl)),
+            Some((KeyCode::F(1), true))
+        );
+        assert_eq!(function_key("f13"), None);
+        assert_eq!(function_key("f"), None);
+        assert_eq!(function_key("fx"), None);
         assert_eq!(key_of(&ks("cmd-s")), None);
     }
 
@@ -502,7 +536,10 @@ mod tests {
         assert_eq!(route(&ks("ctrl-shift-v"), n, false, c), Route::Keymap);
         assert_eq!(route(&ks("alt-j"), n, false, c), Route::Keymap);
         assert_eq!(route(&ks("ctrl-up"), n, false, c), Route::Keymap);
-        assert_eq!(route(&ks("f2"), n, false, c), Route::Keymap);
+        // An F key goes to the engine for the user's mappings; one it
+        // leaves goes on to Fleet's keymap.
+        assert_eq!(route(&ks("f2"), n, false, c), Route::Engine);
+        assert_eq!(route(&ks("ctrl-f2"), n, false, c), Route::Keymap);
         // Visual and the command line take printable keys too.
         let v = Mode::Visual(VisualKind::Line);
         assert_eq!(route(&typed("d", "d", false), v, false, c), Route::Engine);
@@ -574,6 +611,11 @@ mod tests {
         for key in ["enter", "tab", "up", "down", "pagedown"] {
             assert_eq!(route(&ks(key), Mode::Insert, true, c), Route::Keymap);
         }
+        // Ctrl+N and Ctrl+P move the completion's selection through the engine.
+        assert_eq!(route(&ks("ctrl-n"), Mode::Insert, true, c), Route::Engine);
+        assert_eq!(route(&ks("ctrl-p"), Mode::Insert, true, c), Route::Engine);
+        assert_eq!(route(&ks("ctrl-n"), Mode::Insert, false, c), Route::Keymap);
+        assert_eq!(route(&ks("ctrl-n"), Mode::Normal, true, c), Route::Keymap);
         // Typing goes on into the text, filtering the popup.
         assert_eq!(
             route(&typed("x", "x", false), Mode::Insert, true, c),

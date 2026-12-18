@@ -391,7 +391,7 @@ impl MarkdownPreview {
         }
     }
 
-    /// The workspace's settings (its `.fleet/settings.json` over the user's).
+    /// The workspace's settings (its own settings file over the user's).
     fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
         match &self.root {
             Some(root) => crate::settings::for_root(cx, root),

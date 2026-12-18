@@ -23,7 +23,7 @@ mod snippets;
 pub mod toolchains; // M10: Fleet's `toolchains` key
 mod vim; // vim mode: Fleet's `vimEmulationEnabled` and WEEP's `weep.vim.*`
 mod workbench;
-pub mod workspace; // M10: the workspace scope, `.fleet/settings.json`
+pub mod workspace; // M10: the workspace scope, `.weep/settings.json` over `.fleet/settings.json`
 pub use editorconfig::{EditorConfig, EndOfLine};
 pub use snippets::{
     language_id, parse_snippets, read_user_snippets, user_snippets_dir, SnippetDef,

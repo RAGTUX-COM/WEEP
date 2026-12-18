@@ -1,4 +1,6 @@
-//! `.fleet/run.json`: `{"configurations": [{"type": ..., "name": ..., ...}]}`.
+//! Fleet's `run.json`: `{"configurations": [{"type": ..., "name": ..., ...}]}`,
+//! a workspace's `.weep/run.json`, read over Fleet's `.fleet/run.json` while
+//! it has none (`weep_folder::RUN`, where the app finds it).
 //! Parsed with serde (unknown keys kept, so a rewrite loses nothing) and
 //! scanned once more for the line each configuration's `"type"` key sits on,
 //! which is where Fleet puts the gutter's run icon (batch 11).
@@ -10,9 +12,6 @@ use std::path::{Path, PathBuf};
 /// The file Fleet writes for "Edit Run Configurations..." when there is none
 /// (estimate: an empty list).
 pub const TEMPLATE: &str = "{\n  \"configurations\": [\n  ]\n}\n";
-
-/// The relative path of the file in a workspace.
-pub const FILE: &str = ".fleet/run.json";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

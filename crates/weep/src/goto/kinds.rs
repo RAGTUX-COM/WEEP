@@ -35,7 +35,7 @@ use weep_git::{Commit, RefRow, Repo};
 use weep_history::Snapshot;
 use weep_search::everywhere::{self as ev, Kind, Tier};
 
-/// A row of `.fleet/run.json` as Goto lists it.
+/// A row of run.json as Goto lists it.
 #[derive(Clone, Debug)]
 pub struct RunRow {
     pub name: String,

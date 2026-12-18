@@ -3765,6 +3765,22 @@ mod tests {
         assert!(matches!(&rows[3], TreeRow::Folder { files, .. } if files.len() == 2));
         // M10: nothing changed, no root row.
         assert!(tree_rows(&[], std::path::Path::new("/w"), "hunks", &none).is_empty());
+        // WEEP's own folder is a folder as Fleet's is, beside it.
+        let entries = [
+            at("src/main.rs"),
+            at(".weep/run.json"),
+            at(".fleet/settings.json"),
+        ];
+        let refs: Vec<&StatusEntry> = entries.iter().collect();
+        let rows = tree_rows(&refs, std::path::Path::new("/w"), "hunks", &none);
+        let folders: Vec<String> = rows
+            .iter()
+            .filter_map(|r| match r {
+                TreeRow::Folder { label, depth, .. } => Some(format!("{depth} {label}")),
+                TreeRow::File { .. } => None,
+            })
+            .collect();
+        assert_eq!(folders, ["0 hunks", "1 .fleet", "1 .weep", "1 src"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! A source file's run icons (M7): the language server's runnables
 //! (`weep_lsp::runnables`) as the rows they are drawn on and as the run
 //! configurations they start. A configuration is made in memory, never
-//! written to `.fleet/run.json`. The gutter, the menu and the clicks are
+//! written to run.json. The gutter, the menu and the clicks are
 //! the run.json icons' own (`editor.rs`, `workspace/runs.rs`);
 //! `workspace/smart/runnables.rs` asks the server.
 //!

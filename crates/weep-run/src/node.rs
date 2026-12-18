@@ -1,4 +1,4 @@
-//! Fleet's `npm` and `node` rows of `.fleet/run.json` (the web pack,
+//! Fleet's `npm` and `node` rows of `run.json` (the web pack,
 //! `docs/web/package.md`), with Fleet's field names
 //! (`fleet.plugins.javascript.frontend :: documentation.yaml`):
 //!

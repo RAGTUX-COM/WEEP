@@ -6645,6 +6645,7 @@ dependencies = [
  "weep-crates",
  "weep-dap",
  "weep-db",
+ "weep-folder",
  "weep-format",
  "weep-git",
  "weep-history",
@@ -6713,6 +6714,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "weep-folder",
+]
+
+[[package]]
+name = "weep-folder"
+version = "0.7.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -6834,6 +6843,7 @@ dependencies = [
  "anyhow",
  "serde_json",
  "tempfile",
+ "weep-folder",
 ]
 
 [[package]]

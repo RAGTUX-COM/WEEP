@@ -76,10 +76,13 @@ fn keys_left_to_the_app() {
 #[test]
 fn clipboard() {
     let mut r = Run::new("|ab\ncd");
+    // The yank's flash (`highlightedyank`) after it.
     r.keys("\"+yy");
-    assert_eq!(r.effects, vec![Effect::ClipboardWrite("ab\n".into())]);
+    assert_eq!(r.effects[0], Effect::ClipboardWrite("ab\n".into()));
+    assert!(matches!(r.effects[1..], [Effect::Yanked(_)]));
     r.keys("\"*yiw");
-    assert_eq!(r.effects, vec![Effect::ClipboardWrite("ab".into())]);
+    assert_eq!(r.effects[0], Effect::ClipboardWrite("ab".into()));
+    assert!(matches!(r.effects[1..], [Effect::Yanked(_)]));
     let mut r = Run::new("|ab\ncd");
     r.keys_in("j\"+p", 0, 40, Some("xy\n"));
     assert_eq!(r.shown(), "ab\ncd\n|xy");

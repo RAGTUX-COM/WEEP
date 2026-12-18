@@ -1070,7 +1070,7 @@ impl Workspace {
             }
             // A server the language does without (a JSON file's) only for
             // the project's own files: WEEP's settings.json opened from
-            // Settings, or the workspace's `.fleet/run.json` from Edit Run
+            // Settings, or the workspace's `.weep/run.json` from Edit Run
             // Configurations, starts nothing and asks for no install (quiet).
             if row.optional && editors_own(&self.root, path) {
                 continue;
@@ -1113,7 +1113,7 @@ impl Workspace {
                 return None;
             }
         };
-        // The workspace's own `.fleet/settings.json` over the user's (M10:
+        // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
@@ -4246,13 +4246,13 @@ fn completion_lane(manifest: bool, sql: bool) -> CompletionLane {
 }
 
 /// Whether `path` is the editor's own file rather than the project's: one
-/// outside the workspace's `root` (WEEP's settings.json) or in its `.fleet`
-/// folder (Fleet's `run.json` and `settings.json`, which WEEP reads
+/// outside the workspace's `root` (WEEP's settings.json) or in its `.weep`
+/// or `.fleet` folder (`run.json` and `settings.json`, which WEEP reads
 /// itself). A language's optional server is not asked for them: a Rust
 /// workspace's run.json brings no JSON server (the closing pass of the web
 /// pack, `docs/web/closing.md`).
 fn editors_own(root: &Path, path: &Path) -> bool {
-    !path.starts_with(root) || path.starts_with(root.join(".fleet"))
+    !path.starts_with(root) || weep_folder::in_own_folder(root, path)
 }
 
 #[cfg(test)]
@@ -4260,12 +4260,17 @@ mod editors_own_tests {
     use super::*;
 
     #[test]
-    fn the_editors_own_files_are_outside_the_root_or_in_its_fleet_folder() {
+    fn the_editors_own_files_are_outside_the_root_or_in_its_own_folders() {
         let root = Path::new("/w");
         for (path, own) in [
             ("/home/u/.config/weep/settings.json", true),
             ("/w/.fleet/run.json", true),
             ("/w/.fleet/settings.json", true),
+            ("/w/.weep/run.json", true),
+            ("/w/.weep/settings.json", true),
+            ("/w/.weep/connections.json", true),
+            ("/w/.weepish/a.json", false),
+            ("/w/sub/.weep/run.json", false),
             ("/w/data/config.json", false),
             ("/w/package.json", false),
             ("/w/.fleetish/a.json", false),

@@ -185,3 +185,67 @@ fn upper_case_marks_cross_files() {
         offset: 2
     }));
 }
+
+/// Each case with `whichwrap` set to `ww`, on a fresh engine.
+fn check_wrap(ww: &str, cases: &[(&str, &str, &str)]) {
+    let mut failures = Vec::new();
+    for (before, keys, after) in cases {
+        let mut run = Run::new(before);
+        run.vim.options.whichwrap = ww.to_string();
+        run.keys(keys);
+        if run.shown() != *after {
+            failures.push(format!(
+                "{ww:?}: {before:?} + {keys:?}: expected {after:?}, got {:?}",
+                run.shown()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn whichwrap() {
+    // The default, "b,s": Backspace and Space only.
+    check(&[
+        ("a|b\ncd", "l", "a|b\ncd"),
+        ("ab\n|cd", "h", "ab\n|cd"),
+        ("a|b\ncd", "<Right>", "a|b\ncd"),
+        ("a|b\ncd", " ", "ab\n|cd"),
+        ("ab\n|cd", "<BS>", "a|b\ncd"),
+        ("ab\n|cd", "<C-h>", "a|b\ncd"),
+        ("a\n\n|b", "<BS><BS>", "|a\n\nb"),
+        ("|a\n\nb", "   ", "a\n\n|b"),
+        ("a|b\ncd", "~", "a|B\ncd"),
+    ]);
+    check_wrap(
+        "",
+        &[("ab\n|cd", "<BS>", "ab\n|cd"), ("a|b\ncd", " ", "a|b\ncd")],
+    );
+    check_wrap(
+        "h,l",
+        &[
+            ("a|b\ncd", "l", "ab\n|cd"),
+            ("ab\n|cd", "h", "a|b\ncd"),
+            ("a|b\ncd", "3l", "ab\nc|d"),
+            ("ab\n|cd", "<BS>", "ab\n|cd"),
+        ],
+    );
+    check_wrap(
+        "<,>",
+        &[
+            ("a|b\ncd", "<Right>", "ab\n|cd"),
+            ("ab\n|cd", "<Left>", "a|b\ncd"),
+            ("ab\n|cd", "h", "ab\n|cd"),
+        ],
+    );
+    check_wrap(
+        "~",
+        &[
+            ("a|b\ncd", "~", "aB\n|cd"),
+            ("a|b\ncd", "3~", "aB\nC|D"),
+            ("ab\n|cd", "3~", "ab\nC|D"),
+        ],
+    );
+    // In visual mode too.
+    check_wrap("l", &[("a|b\ncd", "vld", "a|d")]);
+}

@@ -148,12 +148,20 @@ impl Registers {
         self.unnamed = Some(reg);
     }
 
-    /// Sets a register's text as it is (a macro recorded, `:let @a`).
+    /// Sets a register's text as it is (a macro recorded, `:let @a`, a
+    /// restart's registers): the unnamed one for `"`, the last command
+    /// line for `:`, the last search for `/`, the last insert for `.`.
     pub fn set(&mut self, name: char, reg: Register) {
-        if name.is_ascii_uppercase() {
-            self.store(Some(name), reg, Write::Yank);
-        } else {
-            self.stored.insert(name, reg);
+        match name {
+            '"' => self.unnamed = Some(reg),
+            ':' => self.command = reg.text,
+            '/' => self.search = reg.text,
+            '.' => self.inserted = reg.text,
+            '_' => {}
+            c if c.is_ascii_uppercase() => self.store(Some(c), reg, Write::Yank),
+            c => {
+                self.stored.insert(c, reg);
+            }
         }
     }
 

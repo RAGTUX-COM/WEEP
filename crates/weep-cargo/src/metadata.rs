@@ -410,7 +410,7 @@ pub struct TargetRun {
 }
 
 impl TargetRun {
-    /// The `.fleet/run.json` row that runs it, as the in-memory
+    /// The `run.json` row that runs it, as the in-memory
     /// configuration of a source file's run icons is: `type` cargo,
     /// `cargoArgs`, `workingDir`.
     pub fn row(&self) -> serde_json::Value {

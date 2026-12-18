@@ -283,6 +283,14 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                     "With Vim emulation, Escape in a single-line field (find, Goto, the prompts) goes to normal mode; a second Escape closes it",
                 ),
+                // Empty: WEEP's own `vimrc`, else `~/.ideavimrc` (`vim_rc.rs`).
+                item("Vim RC file", "weep.vim.rcFile", Kind::Text, "\"\""),
+                described(
+                    "Keep Vim state between runs",
+                    "weep.vim.persistState",
+                    "true",
+                    "With Vim emulation, registers, file marks, the command and search histories and the last search and substitute are kept in vim-state in WEEP's config folder",
+                ),
             ],
         }],
     },

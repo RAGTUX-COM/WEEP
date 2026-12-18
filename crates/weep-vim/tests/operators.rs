@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use weep_vim::*;
 
 #[test]
 fn delete_change_yank() {
@@ -246,4 +247,85 @@ fn macros() {
     let mut r = Run::new("|x\nabc");
     r.keys("\"ay$j@a");
     assert_eq!(r.shown(), "x\n|bc");
+}
+
+#[test]
+fn operators_over_row_ends() {
+    // `whichwrap` with `l`: at a row's last char an operator takes that
+    // char, then the line break; with `h` (and `b`, Backspace) one left
+    // of a row's start takes the break before it.
+    let wrap = |ww: &str, cases: &[(&str, &str, &str)]| {
+        for (before, keys, after) in cases {
+            let mut run = Run::new(before);
+            run.vim.options.whichwrap = ww.to_string();
+            run.keys(keys);
+            assert_eq!(run.shown(), *after, "{ww:?}: {before:?} + {keys:?}");
+        }
+    };
+    wrap(
+        "b,s,h,l",
+        &[
+            ("a|b\ncd", "dl", "|a\ncd"),
+            ("a|b\ncd", "x", "|a\ncd"),
+            ("a|b\ncd", "3x", "a|d"),
+            ("ab\n|cd", "X", "ab|cd"),
+            ("ab\n|cd", "dh", "ab|cd"),
+            ("ab\nc|d", "3dh", "a|d"),
+            ("ab\n|cd", "d<BS>", "ab|cd"),
+            ("a|b\ncd", "d<Space>", "|a\ncd"),
+            ("a|b\ncd", "2d<Space>", "|a\ncd"),
+        ],
+    );
+    check(&[
+        ("ab\n|cd", "X", "ab\n|cd"),
+        ("a|b\ncd", "3x", "|a\ncd"),
+        ("ab\n|cd", "d<BS>", "ab|cd"),
+    ]);
+}
+
+#[test]
+fn argument_indent_and_entire_objects() {
+    check(&[
+        ("f(a, |b, c)", "dia", "f(a, |, c)"),
+        ("f(a, |b, c)", "daa", "f(a, |c)"),
+        ("f(|a, b, c)", "daa", "f(|b, c)"),
+        ("f(a, b, |c)", "daa", "f(a, b|)"),
+        ("f(|a)", "daa", "f(|)"),
+        ("f(|a)", "cia1<Esc>", "f(|1)"),
+        ("f(a, g(|x, y), z)", "daa", "f(a, g(|y), z)"),
+        ("f(a, g(|x, y), z)", "d2aa", "f(a, |z)"),
+        ("f(\n    a,\n    |b,\n)", "daa", "f(\n    a,\n    |)"),
+        ("|x", "dia", "|x"),
+        ("x\n  |a\n\n  b\ny", "dii", "x\n|y"),
+        ("x\n  |a\n  b\ny", "dai", "|y"),
+        ("x\n  |a\n  b\ny\nz", "daI", "|z"),
+        ("x\n  |a\n  b\ny", "yiiP", "x\n  |a\n  b\n  a\n  b\ny"),
+        ("a\n|b", "dae", "|"),
+        ("\na\n|b\n\n", "die", "\n|\n"),
+    ]);
+}
+
+#[test]
+fn search_match_objects() {
+    check(&[
+        ("|x foo y foo", "/foo<CR>0dgn", "x | y foo"),
+        ("x foo |y", "?foo<CR>ldgn", "x | y"),
+        ("|x foo y foo", "/foo<CR>0cgnbar<Esc>", "x ba|r y foo"),
+        ("|x foo y foo", "/foo<CR>0cgnbar<Esc>.", "x bar y ba|r"),
+        ("|x foo y foo z", "/foo<CR>$dgN", "x foo y | z"),
+        ("|a x x x", "/x<CR>0d2gn", "a x | x"),
+        ("|x foo y foo", "/foo<CR>0dgnu", "|x foo y foo"),
+    ]);
+    let mut r = Run::new("|ab");
+    r.keys("/b<CR>xgn");
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error("E486: Pattern not found: b".into())]
+    );
+    let mut r = Run::new("|ab");
+    r.keys("dgn");
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error("E35: No previous regular expression".into())]
+    );
 }

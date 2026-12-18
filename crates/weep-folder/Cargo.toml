@@ -1,0 +1,13 @@
+[package]
+name = "weep-folder"
+description = "A workspace's own folder: WEEP's `.weep` read and written, Fleet's `.fleet` read where `.weep` has no file (no gpui, no dependency)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

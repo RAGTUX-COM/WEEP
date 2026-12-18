@@ -189,7 +189,7 @@ fn exceptions_from_json(value: Option<&Value>) -> Vec<ExceptionBreakpoint> {
 /// Writes `text` to a temporary file beside `path` and renames it over
 /// `path`, so a kill mid-write leaves the old file or the new one, never
 /// half of one (the session is written while WEEP runs).
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);

@@ -43,6 +43,37 @@ pub struct Context<'a> {
     /// Typing in insert mode with Fleet's indenter (`o` and Enter after an
     /// opening bracket go one level deeper).
     pub indenter: bool,
+    /// The line comment mark of the language at the caret (`//`), for `gc`
+    /// (commentary); without it `gc` uses `block_comment`, without both it
+    /// beeps.
+    pub line_comment: Option<&'a str>,
+    /// The block comment marks of the language at the caret (`/*`, `*/`).
+    pub block_comment: Option<(&'a str, &'a str)>,
+    /// Reads a file for `:r {file}` and `:source {file}`: the path as typed,
+    /// resolved by the app; an `Err` is the message to show.
+    #[allow(clippy::type_complexity)]
+    pub read_file: Option<&'a dyn Fn(&str) -> Result<String, String>>,
+    /// Runs a shell command line with `input` on its standard input, for
+    /// `:{range}!cmd` and `:r !cmd`: its standard output, or the message to
+    /// show. Synchronous; the app bounds its time.
+    #[allow(clippy::type_complexity)]
+    pub shell: Option<&'a dyn Fn(&str, &str) -> Result<String, String>>,
+}
+
+/// A fold command (`zo`, `zc`, `za`, `zR`, `zM` and their capitals): the
+/// folds are the app's, from the syntax tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldCmd {
+    /// `zo` (`zO` recursive): open the fold at the caret.
+    Open { recursive: bool },
+    /// `zc` (`zC` recursive): close the innermost open fold at the caret.
+    Close { recursive: bool },
+    /// `za` (`zA` recursive): open the fold at the caret if closed, else close it.
+    Toggle { recursive: bool },
+    /// `zR`: open every fold.
+    OpenAll,
+    /// `zM`: close every fold.
+    CloseAll,
 }
 
 /// A window to focus (Ctrl+W h/j/k/l/w/W).
@@ -130,6 +161,43 @@ pub enum Effect {
     GotoDeclaration,
     /// `=`: re-indent these rows (the language's indenter is the app's).
     Reindent(Range<usize>),
+    /// Run a Fleet or WEEP action by its id, as its shortcut would in this
+    /// editor: `K` `show-documentation`, `gr` `find-usages`, `gI`
+    /// `go-to-sub`, `gy` `go-to-type-declaration`, `]d` and `[d`
+    /// `editor/go-to-next-problem` and `editor/go-to-previous-problem`, a
+    /// mapping's `<Action>(id)`, `:action {id}`. A count comes as that many.
+    Action(String),
+    /// `gf`: open the file the text under the caret names, resolved by the
+    /// app (from the document's folder, then the workspace's root), at its
+    /// 1-based `line` and `column` when the text gave them (`a.rs:12:5`).
+    OpenFile {
+        path: String,
+        line: Option<usize>,
+        column: Option<usize>,
+    },
+    /// `gx`: open the URL under the caret in the system's browser.
+    OpenUrl(String),
+    /// Insert mode's Ctrl+N (`forward`) and Ctrl+P: open the completion
+    /// popup, or move its selection when it is open.
+    Complete {
+        forward: bool,
+    },
+    /// The folds (`z` commands).
+    Fold(FoldCmd),
+    /// `highlightedyank`: these char ranges were just yanked; flash them.
+    Yanked(Vec<Range<usize>>),
+    /// The keys pending are a whole mapping and also the start of a longer
+    /// one: unless another key comes first, call [`Vim::timeout`] after
+    /// this many milliseconds (`timeoutlen`).
+    Timeout(u64),
+    /// `:ls`, `:buffers`, `:files`: list the editor tabs as a message.
+    ListBuffers,
+    /// `:b {N}` or `:b {name}`: the tab numbered `N` in `:ls`'s order, or
+    /// the one tab whose path contains `name`.
+    Buffer(String),
+    /// `:tabnew [file]`, `:tabedit {file}`: a new tab with the file, or an
+    /// empty untitled one. (`:bn` and `:bp` are [`Effect::NextTab`].)
+    NewTab(Option<String>),
 }
 
 /// A search highlight's pattern.
@@ -191,6 +259,26 @@ pub struct Options {
     /// `clipboard=unnamed` or `unnamedplus`: the unnamed register is the
     /// system clipboard.
     pub clipboard_unnamed: bool,
+    /// `number`: the gutter shows line numbers (Fleet always does).
+    pub number: bool,
+    /// `relativenumber`: the gutter shows each row's distance from the
+    /// caret's (the caret's own row absolute with `number`).
+    pub relativenumber: bool,
+    /// `scrolloff`: rows kept in view above and below the caret.
+    pub scrolloff: usize,
+    /// `whichwrap`: which keys move over a line's end (`b`, `s`, `h`, `l`,
+    /// `<`, `>`, `[`, `]`, `~`), Vim's letters.
+    pub whichwrap: String,
+    /// `timeout`: a key that is a whole mapping and the start of a longer one
+    /// waits `timeoutlen` ms for the next.
+    pub timeout: bool,
+    pub timeoutlen: u64,
+    /// IdeaVim's emulated plugins, on by default in WEEP: `surround` (`ys`,
+    /// `cs`, `ds`, visual `S`), `commentary` (`gc`, `gcc`),
+    /// `highlightedyank` (the [`Effect::Yanked`] flash).
+    pub surround: bool,
+    pub commentary: bool,
+    pub highlightedyank: bool,
 }
 
 impl Default for Options {
@@ -203,6 +291,15 @@ impl Default for Options {
             wrapscan: true,
             textwidth: 80,
             clipboard_unnamed: false,
+            number: true,
+            relativenumber: false,
+            scrolloff: 0,
+            whichwrap: "b,s".to_string(),
+            timeout: true,
+            timeoutlen: 1000,
+            surround: true,
+            commentary: true,
+            highlightedyank: true,
         }
     }
 }
@@ -332,6 +429,9 @@ pub(crate) struct Confirm {
 pub(crate) struct FileMarks {
     pub version: u64,
     pub marks: HashMap<char, usize>,
+    /// The change list (`g;`, `g,`): where the file's changes were made,
+    /// oldest first, moved through the edits as the marks are.
+    pub changes: Vec<usize>,
 }
 
 /// What Vim shares between every view: one per app.
@@ -352,6 +452,10 @@ pub struct Vim {
     pub(crate) search_history: Vec<String>,
     /// The search highlight shows (`hlsearch` until `:noh`).
     pub(crate) highlight: bool,
+    /// `:map` and its kin, every view's.
+    pub(crate) mappings: crate::mapping::Mappings,
+    /// How deep `:source` is in `:source`.
+    pub(crate) source_depth: usize,
 }
 
 /// One editor view's modal state.
@@ -379,6 +483,15 @@ pub struct VimView {
     pub(crate) line_undo: Option<(usize, String)>,
     /// incsearch's match while `/` is typed.
     pub(crate) preview: Option<Range<usize>>,
+    /// Keys waiting for the mappings: typed ones that may start a longer
+    /// mapping, and a mapping's right side being run.
+    pub(crate) typeahead: Vec<crate::mapping::Typed>,
+    /// Mappings applied with no typed key between them (E223's count).
+    pub(crate) map_depth: usize,
+    /// Where `g;` and `g,` stand in the change list (past its end after a
+    /// change), and whether the command under way already has its entry.
+    pub(crate) change_at: usize,
+    pub(crate) change_open: bool,
 }
 
 impl Default for VimView {
@@ -401,6 +514,10 @@ impl Default for VimView {
             goals: Vec::new(),
             line_undo: None,
             preview: None,
+            typeahead: Vec::new(),
+            map_depth: 0,
+            change_at: usize::MAX,
+            change_open: false,
         }
     }
 }
@@ -435,8 +552,14 @@ impl VimView {
 
     /// The keys typed of a command not yet complete, as the status bar
     /// shows them left of the caret's place: `d`, `"a`, `3`, `^W`.
+    /// Keys waiting for a longer mapping show after them.
     pub fn pending_keys(&self) -> String {
         let mut s: String = self.pending.iter().map(Key::showcmd).collect();
+        for t in &self.typeahead {
+            if let crate::mapping::MapItem::Key(k) = t.item {
+                s.push_str(&k.showcmd());
+            }
+        }
         if let Some(i) = &self.insert {
             if i.register_pending {
                 s.push_str("^R");
@@ -524,6 +647,80 @@ impl Vim {
         Self::default()
     }
 
+    /// Runs Vim script lines, a vimrc's: ex commands one a line, `"`
+    /// comments, `:map` and its kin, `let mapleader`, `:set`. What a line
+    /// could not do comes back as `"line N: message"`, the rest still run.
+    ///
+    /// It runs with no editor: the commands of a vimrc (the map commands,
+    /// `:let`, `:set`, `Plug`) run; one that needs a buffer (`:s`, `:d`)
+    /// or a file (`:source`) is an error. What a vimrc may hold that WEEP
+    /// has no use for (`syntax`, `filetype`, `colorscheme`, `autocmd` and
+    /// `augroup` blocks, `if` blocks, other `let g:` variables, Vim's other
+    /// options) is passed over in silence.
+    pub fn source(&mut self, text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        crate::cmdline::run_script(text, &mut |line| self.vimrc_line(line, &mut out))
+    }
+
+    /// Forgets every mapping (`:mapclear` in every mode), before a vimrc is
+    /// sourced again.
+    pub fn clear_mappings(&mut self) {
+        self.mappings.clear();
+    }
+
+    /// The Ctrl chords some mapping's left side starts with, lower-case:
+    /// what the app routes to the engine beyond [`crate::FLEET_CTRL_CHORDS`].
+    pub fn mapped_ctrl_chords(&self) -> Vec<char> {
+        self.mappings.ctrl_chords()
+    }
+
+    /// The pending keys' wait ran out (after [`Effect::Timeout`]): the
+    /// whole mapping they are runs, or with none they go on unmapped.
+    /// Nothing happens when no keys wait (a timer the app did not stop).
+    pub fn timeout(
+        &mut self,
+        view: &mut VimView,
+        buffer: &mut Buffer,
+        cursor: &mut Cursor,
+        ctx: &Context,
+    ) -> Outcome {
+        if view.typeahead.is_empty() {
+            return Outcome::default();
+        }
+        cursor.sync(buffer);
+        let mut ex = Exec {
+            vim: self,
+            view,
+            buf: buffer,
+            cur: cursor,
+            ctx,
+            out: Vec::new(),
+            failed: false,
+        };
+        ex.sync_marks();
+        ex.observe();
+        ex.drain(true, false);
+        Outcome {
+            consumed: true,
+            effects: ex.out,
+        }
+    }
+
+    /// What outlives a restart, as text (Vim's viminfo, in WEEP's own
+    /// form): registers, file marks, histories, the last search and
+    /// substitute.
+    ///
+    /// The format is lines of text, the first `weep-vim 1`; see
+    /// `persist.rs`.
+    pub fn persist(&self) -> String {
+        crate::persist::write(self)
+    }
+
+    /// Takes back what [`Vim::persist`] wrote; what it cannot read it skips.
+    pub fn restore(&mut self, text: &str) {
+        crate::persist::read(self, text);
+    }
+
     /// The register a macro is being recorded into, upper-case as Fleet's
     /// tag shows it.
     pub fn recording(&self) -> Option<char> {
@@ -566,7 +763,9 @@ impl Vim {
         out
     }
 
-    /// Takes one key for `view`, acting on `cursor` over `buffer`.
+    /// Takes one key for `view`, acting on `cursor` over `buffer`, through
+    /// the mappings: a key that may start a longer mapping waits (see
+    /// [`Effect::Timeout`]).
     pub fn feed(
         &mut self,
         view: &mut VimView,
@@ -587,10 +786,7 @@ impl Vim {
         };
         ex.sync_marks();
         ex.observe();
-        if let Some((_, keys)) = &mut ex.vim.recording {
-            keys.push(key);
-        }
-        let consumed = ex.key(key);
+        let consumed = ex.feed_key(key);
         Outcome {
             consumed,
             effects: ex.out,
@@ -676,7 +872,14 @@ pub(crate) struct Exec<'a> {
 }
 
 impl Exec<'_> {
+    /// One key past the mappings (they are [`Exec::feed_key`]'s): what `.`,
+    /// a macro and `:normal!` play.
     pub fn key(&mut self, key: Key) -> bool {
+        // A function key no mapping took is the app's: Fleet's F-key
+        // shortcuts work in vim mode as they do without it.
+        if matches!(key.code, crate::key::KeyCode::F(_)) {
+            return false;
+        }
         if self.view.confirm.is_some() {
             return self.confirm_key(key);
         }
@@ -843,13 +1046,13 @@ impl Exec<'_> {
         match self.buf.edits_since(marks.version) {
             Some(edits) => {
                 for edit in edits {
-                    for at in marks.marks.values_mut() {
+                    for at in marks.marks.values_mut().chain(marks.changes.iter_mut()) {
                         *at = edit.adjust(*at);
                     }
                 }
             }
             None => {
-                for at in marks.marks.values_mut() {
+                for at in marks.marks.values_mut().chain(marks.changes.iter_mut()) {
                     *at = (*at).min(len);
                 }
             }
@@ -1128,7 +1331,7 @@ pub(crate) fn printable(text: &str) -> String {
                 out.push('^');
                 out.push(char::from_u32(c as u32 + 0x40).unwrap());
             }
-            '\u{E000}'..='\u{E029}' => out.push_str(&Key::from_register_char(c).to_string()),
+            '\u{E000}'..='\u{E03F}' => out.push_str(&Key::from_register_char(c).to_string()),
             c => out.push(c),
         }
     }

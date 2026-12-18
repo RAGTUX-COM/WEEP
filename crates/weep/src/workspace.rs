@@ -52,6 +52,7 @@ mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod vim; // vim mode: the keys before the keymap, the effects, the status bar's pill
+mod vim_rc; // vim mode's `weep/vim/edit-rc` and `weep/vim/reload-rc`, the vimrc's errors
 mod workbench;
 mod workspace_menu; // the workspace menu: a click on the toolbar's workspace name
 use crate::dialog::{ConfirmDialog, DialogButton};
@@ -7003,6 +7004,7 @@ impl Render for Workspace {
             .map(|d| Self::table_actions(d, cx))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(|_: &ToggleFrameRate, _, cx| crate::frame_meter::toggle(cx))
+            .map(|d| Self::vim_rc_actions(d, cx))
             .on_action(cx.listener(Self::toggle_full_screen))
             .on_action(cx.listener(Self::minimize_window))
             .on_action(cx.listener(Self::edit_settings_file))

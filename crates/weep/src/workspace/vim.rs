@@ -18,7 +18,11 @@
 //!   down or right, Ctrl+W h/j/k/l the split beside or else the panel on
 //!   that side, Ctrl+W w/W the next or previous split, `:only` and Ctrl+W o
 //!   join the other splits' tabs into this one, `gt`/`gT` the tabs, `gd` the
-//!   declaration (Smart Mode's).
+//!   declaration (Smart Mode's), `:action` and the keys made of an action
+//!   (`K`, `gr`, a mapping's `<Action>`) the action as its shortcut runs
+//!   it, `gf` the file from the document's folder or the root at its line,
+//!   `:ls` the editor tabs as Vim's buffers (numbered once a session) and
+//!   `:b` one of them, `:tabnew` a file or `new-file`'s new one.
 //! - **Panels**: with `weep.vim.lists` on, Ctrl+W in a panel (not in a
 //!   field or the terminal) waits for h/j/k/l/w and goes back to the editor
 //!   or to the panel on that side.
@@ -29,7 +33,7 @@
 //!   `:marks`) in a box over the bar until the next key.
 
 use super::*;
-use crate::vim::{self as app, Route};
+use crate::vim::{self as app, effects, Route};
 use gpui::{AnyElement, FontWeight, Global, KeystrokeEvent};
 use weep_vim::{Effect, Focus};
 
@@ -121,7 +125,11 @@ impl Workspace {
             .then(|| cx.read_from_clipboard())
             .flatten()
             .and_then(|item| item.text());
-        let outcome = editor.update(cx, |e, cx| e.vim_feed(key, clipboard, cx));
+        let root = self.root.clone();
+        let outcome = editor.update(cx, |e, cx| {
+            e.vim_set_root(root);
+            e.vim_feed(key, clipboard, cx)
+        });
         cx.notify();
         outcome.consumed
     }
@@ -308,9 +316,207 @@ impl Workspace {
                 self.focus_editor_now(window, cx);
             }
             Effect::GotoDeclaration => self.go_to_declaration(&GoToDeclaration, window, cx),
+            Effect::Action(id) => self.vim_action(editor, &id, window, cx),
+            Effect::OpenFile { path, line, column } => {
+                self.vim_open_file(editor, &path, line, column, window, cx)
+            }
+            Effect::ListBuffers => {
+                let lines: Vec<String> = self
+                    .vim_buffers(editor, cx)
+                    .iter()
+                    .map(|(row, _)| effects::ls_line(row))
+                    .collect();
+                editor.update(cx, |e, cx| e.vim_show(lines.join("\n"), cx));
+            }
+            Effect::Buffer(arg) => self.vim_buffer(editor, &arg, window, cx),
+            Effect::NewTab(Some(path)) => {
+                self.open_path(self.vim_path(&path), false, cx);
+                self.focus_editor_now(window, cx);
+            }
+            // `new-file`'s way: a scratch file, or its prompt for a name.
+            Effect::NewTab(None) => self.new_file(&NewFile, window, cx),
             // The view's own (`editor/vim.rs`) never come here.
             _ => {}
         }
+    }
+
+    /// `:action {id}`, `K`, `gr` and the others, a mapping's `<Action>`:
+    /// the action as its shortcut runs it in this editor (an editor's
+    /// action with the editor focused first; any other from it, up to the
+    /// workspace).
+    fn vim_action(
+        &mut self,
+        editor: &Entity<EditorView>,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = crate::keymap::action_for(id) else {
+            editor.update(cx, |e, cx| {
+                e.vim_say(format!("Unknown action: {id}"), true, cx)
+            });
+            return;
+        };
+        if crate::keymap::is_editor_action(id) {
+            editor.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        window.dispatch_action(action, cx);
+    }
+
+    /// `gf`: the file found from the document's folder, then the root (or
+    /// `~`), opened in a tab at its line and column when given.
+    fn vim_open_file(
+        &mut self,
+        editor: &Entity<EditorView>,
+        name: &str,
+        line: Option<usize>,
+        column: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = editor
+            .read(cx)
+            .path(cx)
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let home = crate::open_path::home();
+        let found = effects::resolve(
+            name,
+            dir.as_deref(),
+            Some(&self.root),
+            home.as_deref(),
+            |p| p.is_file(),
+        );
+        let Some(path) = found else {
+            editor.update(cx, |e, cx| e.vim_say(effects::not_found(name), true, cx));
+            return;
+        };
+        self.open_path(path.clone(), false, cx);
+        let opened = self
+            .active_editor()
+            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
+            .cloned();
+        if let (Some(line), Some(opened)) = (line, opened) {
+            opened.update(cx, |e, cx| {
+                let at = effects::line_column(&e.document.read(cx).buffer, line, column);
+                e.select_range(at..at, cx);
+            });
+        }
+        self.focus_editor_now(window, cx);
+    }
+
+    /// The editor tabs' documents as `:ls` and `:b` number them (each
+    /// document once, at its first tab), in number order, with the tab's
+    /// editor.
+    fn vim_buffers(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(effects::BufferRow, Entity<EditorView>)> {
+        let current = editor.read(cx).document.entity_id();
+        let alternate = self.switch_used.iter().copied().find(|d| *d != current);
+        let shown: Vec<EntityId> = self
+            .panes
+            .iter()
+            .filter_map(|p| p.active_tab().and_then(Tab::editor))
+            .map(|e| e.read(cx).document.entity_id())
+            .collect();
+        let mut seen = Vec::new();
+        let mut editors = Vec::new();
+        for e in self.every_tab().filter_map(Tab::editor) {
+            let doc = e.read(cx).document.entity_id();
+            if !seen.contains(&doc) {
+                seen.push(doc);
+                editors.push(e.clone());
+            }
+        }
+        let keys: Vec<BufferKey> = editors
+            .iter()
+            .map(|e| {
+                let doc = e.read(cx).document.read(cx);
+                match &doc.path {
+                    Some(path) => BufferKey::Path(path.clone()),
+                    None => BufferKey::Untitled(e.read(cx).document.entity_id()),
+                }
+            })
+            .collect();
+        let numbers = {
+            let workspace = cx.entity_id();
+            let known = cx
+                .default_global::<VimBuffers>()
+                .0
+                .entry(workspace)
+                .or_default();
+            effects::number_buffers(known, &keys)
+        };
+        let mut rows: Vec<(effects::BufferRow, Entity<EditorView>)> = editors
+            .into_iter()
+            .zip(numbers)
+            .map(|(e, number)| {
+                let line = e.update(cx, |e, cx| e.cursor_position(cx).row + 1);
+                let document = e.read(cx).document.clone();
+                let doc = document.read(cx);
+                let name = match &doc.path {
+                    Some(path) => path
+                        .strip_prefix(&self.root)
+                        .unwrap_or(path)
+                        .display()
+                        .to_string(),
+                    None => doc.title(),
+                };
+                let id = document.entity_id();
+                let row = effects::BufferRow {
+                    number,
+                    name,
+                    current: id == current,
+                    alternate: Some(id) == alternate,
+                    active: shown.contains(&id),
+                    read_only: doc.is_read_only(),
+                    modified: doc.is_dirty(),
+                    line,
+                };
+                (row, e)
+            })
+            .collect();
+        rows.sort_by_key(|(row, _)| row.number);
+        rows
+    }
+
+    /// `:b {N}`, `:b {name}`: the buffer's tab is shown and focused.
+    fn vim_buffer(
+        &mut self,
+        editor: &Entity<EditorView>,
+        arg: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if arg.trim().is_empty() {
+            return;
+        }
+        let rows = self.vim_buffers(editor, cx);
+        let names: Vec<(usize, &str)> = rows
+            .iter()
+            .map(|(row, _)| (row.number, row.name.as_str()))
+            .collect();
+        let number = match effects::match_buffer(arg, &names) {
+            Ok(number) => number,
+            Err(e) => {
+                editor.update(cx, |ed, cx| ed.vim_say(e, true, cx));
+                return;
+            }
+        };
+        let Some((_, target)) = rows.into_iter().find(|(row, _)| row.number == number) else {
+            return;
+        };
+        match target.read(cx).path(cx) {
+            Some(path) => self.open_path(path, false, cx),
+            None => {
+                let place = self.vim_tab_id(&target).and_then(|id| self.tab_place(id));
+                if let Some((p, ix)) = place {
+                    self.activate_tab(p, ix, window, cx);
+                }
+            }
+        }
+        self.focus_editor_now(window, cx);
     }
 
     /// `:q`, Ctrl+W c: the editor's tab closes as any close does, asking
@@ -432,6 +638,20 @@ impl Workspace {
 struct PanelCtrlW(bool);
 
 impl Global for PanelCtrlW {}
+
+/// What `:ls` numbers: a file, or a document with no file yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BufferKey {
+    Path(PathBuf),
+    Untitled(EntityId),
+}
+
+/// Every buffer numbered so far, per workspace, in number order: a
+/// number is kept for the session, as Vim's.
+#[derive(Default)]
+struct VimBuffers(std::collections::HashMap<EntityId, Vec<BufferKey>>);
+
+impl Global for VimBuffers {}
 
 /// What the status bar draws of vim mode.
 pub(super) struct VimBar {

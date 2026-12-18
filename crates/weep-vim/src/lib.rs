@@ -13,19 +13,25 @@
 //! [`Vim::feed`] takes a [`Key`] and returns an [`Outcome`]: whether the
 //! key was taken, and the [`Effect`]s only the app can carry out.
 
+mod changes;
 mod cmdline;
+mod commentary;
 mod engine;
+mod goto;
 mod insert;
 pub mod key;
+mod mapping;
 pub mod motion;
 mod normal;
 pub mod object;
 pub mod pattern;
+mod persist;
 pub mod register;
 pub mod search;
+mod surround;
 
 pub use engine::{
-    CaretShape, CommandLineView, Context, Effect, Focus, Mode, Options, Outcome, ScrollTo,
+    CaretShape, CommandLineView, Context, Effect, Focus, FoldCmd, Mode, Options, Outcome, ScrollTo,
     SearchHighlight, Viewport, Vim, VimView, VisualKind,
 };
 pub use key::{parse_keys, Key, KeyCode, ENGINE_CTRL_CHORDS, FLEET_CTRL_CHORDS};

@@ -4,9 +4,11 @@
 //! (`database_tool.rs`) draws it; the SQL console and the data grid are to
 //! stand on the same entity.
 //!
-//! The store reads the workspace's `.fleet/weep.connections.json` with its
-//! `.local` twin and the same pair in WEEP's config folder, and reads them
-//! again when one changes on disk. It writes neither. It opens no
+//! The store reads the workspace's `.weep/connections.json` with its
+//! `.local` twin (each, while `.weep` has none, Fleet's folder's
+//! `.fleet/weep.connections.json` and `.local` twin) and the same pair in
+//! WEEP's config folder, and reads them again when one changes on disk, in
+//! either place. It writes neither. It opens no
 //! connection by itself: a connection is opened by [`DatabaseStore::connect`],
 //! by [`DatabaseStore::test`] or by the first [`DatabaseStore::run`] on it.
 //! Each open connection is one `weep_db::Worker` (a thread of its own),
@@ -99,7 +101,7 @@ use weep_db::{
 /// Which pair of files a connection is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
-    /// The workspace's `.fleet/weep.connections.json`.
+    /// The workspace's `.weep/connections.json` (or Fleet's folder's).
     Workspace,
     /// `connections.json` in WEEP's config folder.
     User,
@@ -503,11 +505,6 @@ pub fn problems(connections: &Connections) -> Vec<String> {
     out
 }
 
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
 fn error(message: &str) -> weep_db::Error {
     weep_db::Error::new(message)
 }
@@ -581,7 +578,8 @@ impl DatabaseStore {
         [Scope::Workspace, Scope::User]
             .into_iter()
             .filter_map(|scope| self.files(scope))
-            .flat_map(|files| [stamp(&files.shared), stamp(&files.local)])
+            .flat_map(|files| [files.shared.stamp(), files.local.stamp()])
+            .flatten()
             .collect()
     }
 
@@ -599,9 +597,9 @@ impl DatabaseStore {
         self.reload(cx);
     }
 
-    /// Whether the workspace has a connections file.
+    /// Whether the workspace has a connections file, in either folder.
     pub fn has_workspace_file(&self) -> bool {
-        Files::workspace(&self.root).shared.is_file()
+        Files::workspace(&self.root).shared.read().is_file()
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {

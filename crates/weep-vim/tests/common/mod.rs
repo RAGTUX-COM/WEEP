@@ -41,6 +41,9 @@ impl Run {
             clipboard: Some(&read),
             auto_pairs: false,
             indenter: false,
+            line_comment: Some("//"),
+            block_comment: Some(("/*", "*/")),
+            ..Default::default()
         };
         self.effects.clear();
         let mut consumed = false;

@@ -322,7 +322,7 @@ pub fn find_for_user(
 /// ([`weep_lang::Server::program_key`], `tailwindcss.languageServerPath`:
 /// "Path to the tailwindcss language server executable"), started with
 /// the row's first program's arguments. `user` is the user's settings
-/// alone: a workspace's `.fleet/settings.json` never names a program WEEP
+/// alone: a workspace's own settings file never names a program WEEP
 /// runs. A leading `~` is the home folder. A path that is not there is
 /// still returned, so the start fails with the path in its words rather
 /// than another server starting in its place.
@@ -522,7 +522,7 @@ pub fn set_plugins(config: &mut serde_json::Value, at: &str, plugins: serde_json
 }
 
 /// Settings that make a server download something, or choose a module or
-/// a program it runs, which a workspace's own `.fleet/settings.json` (a
+/// a program it runs, which a workspace's own settings file (a
 /// cloned repository's) may not set: each a settings prefix (a server's
 /// or a section's), the pointer in the tree it makes, and whether a list
 /// keeps the workspace's local entries. Their values are the user's own
@@ -903,7 +903,7 @@ mod tests {
         }
     }
 
-    /// A cloned repository's `.fleet/settings.json` cannot turn on what
+    /// A cloned repository's own settings file cannot turn on what
     /// downloads: schema downloads, a remote schema, type acquisition (npm
     /// runs). Those come from the user's own settings alone.
     #[test]
@@ -966,7 +966,7 @@ mod tests {
         );
     }
 
-    /// Step 7's review: a cloned repository's `.fleet/settings.json` cannot
+    /// Step 7's review: a cloned repository's own settings file cannot
     /// choose what vtsls' tsserver loads or runs on (a TypeScript library,
     /// plugins, the folders plugins are looked for in, its Node.js, npm);
     /// the user's own settings can.

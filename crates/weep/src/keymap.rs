@@ -475,6 +475,9 @@ action_table! {
     "weep/todo/refresh" => TodoRefresh, WORKSPACE;
     // The frame rate counter (`frame_meter.rs`), WEEP's own; no chord.
     "weep/toggle-frame-rate" => ToggleFrameRate, WORKSPACE;
+    // Vim mode's vimrc (`vim_rc.rs`), WEEP's own; no chord.
+    "weep/vim/edit-rc" => EditVimRc, WORKSPACE;
+    "weep/vim/reload-rc" => ReloadVimRc, WORKSPACE;
     "jump-to-gallery-tool" => GalleryJumpToTool, WORKSPACE;
     "new-gallery-tool" => NewGalleryTool, WORKSPACE;
     // M12, the structure lane: Fleet's ids, no chord in Fleet's keymap.
@@ -786,6 +789,8 @@ pub fn action_title(id: &str) -> String {
         "weep/todo/refresh" => Some("Refresh TODO"),
         // WEEP's words (estimate: Fleet has no such action).
         "weep/toggle-frame-rate" => Some("Toggle Frame Rate Counter"),
+        "weep/vim/edit-rc" => Some("Edit Vim RC File"),
+        "weep/vim/reload-rc" => Some("Reload Vim RC File"),
         "weep/run/apply-fix" => Some("Apply Suggested Fix"),
         // M12: WEEP's words (estimate, Fleet has no bookmarks), the tool's
         // row in the form "Jump to X Tool".
@@ -1359,8 +1364,9 @@ mod tests {
         // bookmarks' 4; the frame rate counter's toggle; the keyboard's 6
         // (the lightning, the workspace menu, the gear's settings menu, a
         // panel's tool tabs); Linux's desktop entry, installed and removed;
-        // the tab row's menu's move and copy into a new window.
-        assert_eq!(own.len(), 82);
+        // the tab row's menu's move and copy into a new window; vim mode's
+        // vimrc, edited and reloaded.
+        assert_eq!(own.len(), 84);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

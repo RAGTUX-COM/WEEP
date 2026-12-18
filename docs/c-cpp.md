@@ -20,7 +20,7 @@ header can depend on the source file that includes it.
 C and C++ share one clangd process per project root. For a compilation
 database outside clangd's search path, set `lsp.clangd.arguments` in your
 user settings and restart Smart Mode. WEEP ignores launch arguments in
-the workspace's `.fleet/settings.json`.
+the workspace's `.weep/settings.json` (or Fleet's `.fleet/settings.json`).
 
 ```json
 {
@@ -31,7 +31,8 @@ the workspace's `.fleet/settings.json`.
 ## Debug an executable
 
 Build the program with debug information and put `lldb-dap` on `PATH`.
-Point a `command` configuration in `.fleet/run.json` at the executable.
+Point a `command` configuration in `.weep/run.json` at the executable (Edit Run
+Configurations opens it; a `.fleet/run.json` from Fleet is read until `.weep/run.json` exists).
 On Windows, include the `.exe` extension.
 
 ```json

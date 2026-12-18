@@ -35,7 +35,7 @@ fn char_and_line() {
         ("|ab\ncd", "vjyP", "|ab\ncab\ncd"),
         ("|ab\ncd", "Vyjp", "ab\ncd\n|ab"),
         ("|abc", "vlcx<Esc>", "|xc"),
-        ("|a\nb\nc", "VjSx<Esc>", "|x\nc"),
+        ("|a\nb\nc", "VjRx<Esc>", "|x\nc"),
         ("|1 1\n1", "Vj<C-a>", "|2 1\n2"),
         ("|0\n0\n0", "VG<C-a>", "|1\n1\n1"),
         ("|0\n0\n0", "VGg<C-a>", "|1\n2\n3"),
@@ -147,4 +147,47 @@ fn selections_drawn() {
         .map(|s| (s.anchor, s.head))
         .collect();
     assert_eq!(s, vec![(0, 2), (4, 6)]);
+}
+
+#[test]
+fn search_match_selection() {
+    check(&[
+        ("|x foo y foo", "/foo<CR>0gn", "x fo|o y foo"),
+        ("x foo |y", "?foo<CR>gn", "x fo|o y"),
+        ("x f|oo y", "/o<CR>gn", "x fo|o y"),
+        ("|x foo y foo z", "/foo<CR>$gN", "x foo y |foo z"),
+        ("|foo x foo", "/foo<CR>0vgn", "fo|o x foo"),
+        ("|foo x foo", "/foo<CR>0vgngnd", "|"),
+        ("|a x x x", "/x<CR>02gn", "a x |x x"),
+        ("|x foo y foo", "/foo<CR>0gnd", "x | y foo"),
+    ]);
+    let mut r = Run::new("|x foo");
+    r.keys("/foo<CR>0gn");
+    assert_eq!(r.view.mode(), Mode::Visual(VisualKind::Char));
+}
+
+#[test]
+fn plugin_objects_in_visual_mode() {
+    check(&[
+        ("f(a, |bc)", "vaad", "f(a|)"),
+        ("f(a, |bc)", "viad", "f(a, |)"),
+        ("x\n  |a\n  b\ny", "viid", "x\n|y"),
+        ("a\n|b", "vaed", "|"),
+    ]);
+    let mut r = Run::new("x\n  |a\n  b\ny");
+    r.keys("vii");
+    assert_eq!(r.view.mode(), Mode::Visual(VisualKind::Line));
+}
+
+#[test]
+fn search_match_at_every_caret() {
+    let mut r = Run::new("|x foo\ny foo");
+    r.keys("/foo<CR>");
+    let sels = vec![
+        weep_text::Selection::caret(0),
+        weep_text::Selection::caret(6),
+    ];
+    r.editor.cursor.set_selections(&r.editor.buffer, sels, 0);
+    r.keys("dgn");
+    assert_eq!(r.shown(), "x| \ny| ");
 }

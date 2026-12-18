@@ -947,8 +947,8 @@ A feature from an IDE comes in when it passes all of these.
    before it is unpacked into that folder, on the click alone and never
    updated: a newer one comes with a newer WEEP (2026-12-08, vscode-js-debug
    for the web pack, `docs/web.md`). A key that turns on the network is read
-   from the user's own settings, never from a workspace's
-   `.fleet/settings.json`, which a cloned repository brings.
+   from the user's own settings, never from a workspace's own settings file
+   (`.weep/settings.json` or `.fleet/settings.json`), which a cloned repository brings.
 5. **Fleet's forms, not the IDE's.** No project model: a folder is opened. No
    wizard and no tree of modal dialogs. What an IDE asks in a dialog is a
    JSON file in Fleet's format (as `run.json` is), a list in the Goto frame,
@@ -975,7 +975,7 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Search Everywhere (files, symbols, actions, text) | Goto with its four tabs | Have, with run configurations, Git's branches and commits, snapshots and snippets as groups (M12) |
 | Find in Files | Text Search, the Search tool | Have |
 | Commit, the Git log, annotate, diff | Git, History, blame, Changed Files | Have, with branches and the three-way merge (M10); stash left (Fleet has no form for it) |
-| Run configurations, the run widget, gutter run icons | `.fleet/run.json`, Run & Debug, the gutter | Have; types beyond `command` and `cargo` come with their packs |
+| Run configurations, the run widget, gutter run icons | `run.json` (`.weep/run.json` over `.fleet/run.json`), Run & Debug, the gutter | Have; types beyond `command` and `cargo` come with their packs |
 | The debugger's tool window | Debug, Breakpoints, Debugger Console over DAP | Have |
 | Inspections and Alt+Enter | Diagnostics in the problems widget, quick fixes | Have |
 | Completion, parameter info, quick documentation, inlay hints, code vision | Smart Mode over LSP | Have |
@@ -1995,7 +1995,7 @@ for C and C++; no IDE has jig, so nothing was probed.
 
 ### Later or never
 
-Vim mode (`vim.*`, 21 keys, a plugin in Fleet too), ~~Markdown preview and the
+~~Vim mode~~ (built as `weep-vim`, beyond Fleet's plugin: mappings, a vimrc, IdeaVim's emulated plugins; `CLAUDE.md`'s layout), ~~Markdown preview and the
 `markdown/*` actions~~ (ported after M10, `docs/fleet-probe.md`, "Ported
 leftovers: markdown-port"), ~~spellchecker~~ (ported with WEEP's own autocorrect at the owner's
 ask, `docs/fleet-probe.md`, "The spellchecker"), SSH and WSL

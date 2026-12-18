@@ -20,8 +20,10 @@ fn chars(range: Range<usize>) -> Option<Span> {
     })
 }
 
-/// The object `name` (`w`, `W`, `s`, `p`, a bracket, a quote, `t`) around
-/// `at`, `inner` for `i`, the `count`th enclosing for brackets and tags.
+/// The object `name` (`w`, `W`, `s`, `p`, a bracket, a quote, `t`; the
+/// plugins' `a` argument, `i` and `I` indent, `e` entire) around `at`,
+/// `inner` for `i`, the `count`th enclosing for brackets, tags and
+/// arguments.
 pub fn object(b: &Buffer, at: usize, name: char, inner: bool, count: usize) -> Option<Span> {
     let count = count.max(1);
     match name {
@@ -34,6 +36,10 @@ pub fn object(b: &Buffer, at: usize, name: char, inner: bool, count: usize) -> O
         '<' | '>' => bracket(b, at, '<', '>', inner, count),
         '"' | '\'' | '`' => quote(b, at, name, inner),
         't' => tag(b, at, inner, count),
+        'a' => argument(b, at, inner, count),
+        'i' => indent(b, at, !inner, false),
+        'I' => indent(b, at, !inner, !inner),
+        'e' => entire(b, inner),
         _ => None,
     }
 }
@@ -285,6 +291,223 @@ fn tag(b: &Buffer, at: usize, inner: bool, count: usize) -> Option<Span> {
     }
 }
 
+/// `ia`, `aa` (argtextobj, targets.vim): an item between the commas of the
+/// nearest `()`, `[]`, `{}` or `<>` around `at`, the brackets and quotes
+/// inside it skipped. `aa` takes one comma with it and the white space
+/// after it, or for the last item the comma and white space before it.
+fn argument(b: &Buffer, at: usize, inner: bool, count: usize) -> Option<Span> {
+    let text: Vec<char> = b.text().chars().collect();
+    let (pairs, commas) = brackets(&text);
+    let mut around: Vec<(usize, usize)> = pairs
+        .into_iter()
+        .filter(|&(open, close)| open < at && at <= close)
+        .collect();
+    around.sort_by_key(|&(open, close)| close - open);
+    let (open, close) = *around.get(count - 1)?;
+    let mut bounds = vec![open];
+    bounds.extend(
+        commas
+            .iter()
+            .filter(|&&(_, owner)| owner == open)
+            .map(|&(p, _)| p),
+    );
+    bounds.push(close);
+    // The comma under the caret ends the argument before it.
+    let i = (0..bounds.len() - 1).find(|&i| bounds[i] < at && at <= bounds[i + 1])?;
+    let trim = |mut s: usize, mut e: usize| {
+        while s < e && text[s].is_whitespace() {
+            s += 1;
+        }
+        while e > s && text[e - 1].is_whitespace() {
+            e -= 1;
+        }
+        (s, e)
+    };
+    let (s, e) = trim(bounds[i] + 1, bounds[i + 1]);
+    if inner {
+        return chars(s..e);
+    }
+    let last = bounds.len() - 2;
+    if i < last {
+        let (next, _) = trim(bounds[i + 1] + 1, bounds[i + 2]);
+        chars(s..next)
+    } else if i > 0 {
+        let (_, prev) = trim(bounds[i - 1] + 1, bounds[i]);
+        chars(prev..e)
+    } else {
+        chars(s..e)
+    }
+}
+
+/// A comma's offset and its opening bracket's.
+type Comma = (usize, usize);
+
+/// Every bracket pair in `text` (`()`, `[]`, `{}`, and `<>` where they
+/// look like a generic's rather than a comparison or an arrow), and every
+/// comma with the opening bracket it stands directly in. Strings and char
+/// literals are skipped; a `'` after `&` or `<` is a lifetime.
+fn brackets(text: &[char]) -> (Vec<(usize, usize)>, Vec<Comma>) {
+    let at = |i: usize| text.get(i).copied().unwrap_or('\n');
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut pairs = Vec::new();
+    let mut commas: Vec<Comma> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            // A string left open ends with its row (but a template's).
+            if c == q || (c == '\n' && q != '`') {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' | '`' => quote = Some(c),
+            '\'' => {
+                let prev = if i > 0 { at(i - 1) } else { ' ' };
+                let ident = at(i + 1).is_alphabetic() || at(i + 1) == '_';
+                let mut end = i + 1;
+                while is_keyword(at(end)) {
+                    end += 1;
+                }
+                let lifetime = ident
+                    && at(end) != '\''
+                    && (matches!(prev, '&' | '<') || stack.last().is_some_and(|&(o, _)| o == '<'));
+                if !prev.is_alphanumeric() && !lifetime {
+                    quote = Some('\'');
+                }
+            }
+            '(' | '[' | '{' => stack.push((c, i)),
+            '<' if !at(i + 1).is_whitespace()
+                && !matches!(at(i + 1), '=' | '<')
+                && at(i.wrapping_sub(1)) != '<' =>
+            {
+                stack.push(('<', i))
+            }
+            ')' | ']' | '}' => {
+                let open = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                // A `<` left open was a comparison: its commas are the
+                // bracket's around it.
+                while let Some(&('<', p)) = stack.last() {
+                    stack.pop();
+                    let owner = stack.last().map(|&(_, q)| q);
+                    for comma in commas.iter_mut().rev() {
+                        if comma.1 != p {
+                            break;
+                        }
+                        comma.1 = owner.unwrap_or(usize::MAX);
+                    }
+                }
+                if let Some(&(o, p)) = stack.last() {
+                    if o == open {
+                        stack.pop();
+                        pairs.push((p, i));
+                    }
+                }
+            }
+            '>' if !matches!(at(i.wrapping_sub(1)), '-' | '=' | ' ' | '\t' | '\n')
+                && at(i + 1) != '=' =>
+            {
+                if let Some(&('<', p)) = stack.last() {
+                    stack.pop();
+                    pairs.push((p, i));
+                }
+            }
+            ',' => {
+                if let Some(&(_, p)) = stack.last() {
+                    commas.push((i, p));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (pairs, commas)
+}
+
+/// The indent of `row` in columns, a tab a level of the document's width.
+fn indent_of(b: &Buffer, row: usize) -> usize {
+    let width = b.indent.width.max(1);
+    b.line(row)
+        .chars()
+        .take_while(|c| is_blank_char(*c))
+        .map(|c| if c == '\t' { width } else { 1 })
+        .sum()
+}
+
+/// `ii`, `ai`, `aI` (vim-indent-object): the rows around `at` indented at
+/// least as far as its own, blank rows inside them included; `above` adds
+/// the row before them, `below` the row after (a block's opening and
+/// closing rows). A blank row goes by the next row that is not.
+fn indent(b: &Buffer, at: usize, above: bool, below: bool) -> Option<Span> {
+    let last = last_row(b);
+    let row = row_of(b, at).min(last);
+    let base = (row..=last)
+        .chain((0..row).rev())
+        .find(|&r| !row_is_blank(b, r))?;
+    let level = indent_of(b, base);
+    let inside = |r: usize| row_is_blank(b, r) || indent_of(b, r) >= level;
+    let (mut first, mut end) = (base, base);
+    while first > 0 && inside(first - 1) {
+        first -= 1;
+    }
+    while end < last && inside(end + 1) {
+        end += 1;
+    }
+    while first < end && row_is_blank(b, first) {
+        first += 1;
+    }
+    while end > first && row_is_blank(b, end) {
+        end -= 1;
+    }
+    if above && first > 0 {
+        let mut r = first - 1;
+        while r > 0 && row_is_blank(b, r) {
+            r -= 1;
+        }
+        first = r;
+    }
+    if below && end < last {
+        let mut r = end + 1;
+        while r < last && row_is_blank(b, r) {
+            r += 1;
+        }
+        end = r;
+    }
+    Some(Span {
+        range: line_start(b, first)..line_with_break(b, end).end,
+        linewise: true,
+    })
+}
+
+/// `ae`, `ie` (textobj-entire): every row, or for `ie` those between the
+/// leading and trailing blank ones.
+fn entire(b: &Buffer, inner: bool) -> Option<Span> {
+    let (mut first, mut end) = (0, last_row(b));
+    if inner {
+        while first < end && row_is_blank(b, first) {
+            first += 1;
+        }
+        while end > first && row_is_blank(b, end) {
+            end -= 1;
+        }
+    }
+    Some(Span {
+        range: line_start(b, first)..line_with_break(b, end).end,
+        linewise: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +549,41 @@ mod tests {
             obj("<a><b>x</b> y</a>", 12, 't', false),
             "<a><b>x</b> y</a>"
         );
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(obj("f(a, b, c)", 5, 'a', true), "b");
+        assert_eq!(obj("f(a, b, c)", 5, 'a', false), "b, ");
+        assert_eq!(obj("f(a, b, c)", 8, 'a', false), ", c");
+        assert_eq!(obj("f(a)", 2, 'a', false), "a");
+        assert_eq!(obj("f(a, g(b, c), d)", 5, 'a', true), "g(b, c)");
+        assert_eq!(obj("f(a, g(b, c), d)", 10, 'a', true), "c");
+        assert_eq!(obj("f(\"a, b\", c)", 3, 'a', true), "\"a, b\"");
+        assert_eq!(obj("f('a, b', c)", 3, 'a', true), "'a, b'");
+        assert_eq!(obj("Map<K, V>", 7, 'a', true), "V");
+        assert_eq!(
+            obj("fn f<'a, T>(x: &'a T, y: u8)", 13, 'a', true),
+            "x: &'a T"
+        );
+        assert_eq!(obj("f(a -> b, c)", 3, 'a', true), "a -> b");
+        assert_eq!(obj("f(a < b, c)", 3, 'a', true), "a < b");
+        assert_eq!(obj("[1,\n  2,\n  3]", 6, 'a', false), "2,\n  ");
+    }
+
+    #[test]
+    fn indents_and_entire() {
+        let t = "fn f() {\n    a;\n\n    if x {\n        b;\n    }\n}\n";
+        assert_eq!(
+            obj(t, 14, 'i', true),
+            "    a;\n\n    if x {\n        b;\n    }\n"
+        );
+        assert_eq!(obj(t, 38, 'i', true), "        b;\n");
+        assert_eq!(obj(t, 38, 'i', false), "    if x {\n        b;\n");
+        assert_eq!(obj(t, 38, 'I', false), "    if x {\n        b;\n    }\n");
+        assert_eq!(obj(t, 38, 'I', true), "        b;\n");
+        assert_eq!(obj("\n\na\nb\n\n", 3, 'e', true), "a\nb\n");
+        assert_eq!(obj("\n\na\nb\n\n", 3, 'e', false), "\n\na\nb\n\n");
     }
 
     #[test]

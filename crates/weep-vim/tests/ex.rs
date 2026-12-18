@@ -379,3 +379,382 @@ fn command_line_editing() {
     assert_eq!(r.view.preview(), None);
     assert_eq!(r.shown(), "ab |ab");
 }
+
+/// Keys with a context that reads files from `files` and runs a pretend
+/// shell (`sort`, `rev`, `echo`, `fail`).
+fn keys_with_io(r: &mut Run, keys: &str, files: &[(&str, &str)], io: bool) {
+    let read = |path: &str| -> Result<String, String> {
+        files
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, t)| t.to_string())
+            .ok_or_else(|| format!("E484: Can't open file {path}"))
+    };
+    let shell = |cmd: &str, input: &str| -> Result<String, String> {
+        let mut lines: Vec<&str> = input.lines().collect();
+        match cmd.split_whitespace().next() {
+            Some("sort") => {
+                lines.sort();
+                Ok(lines.iter().map(|l| format!("{l}\n")).collect())
+            }
+            Some("rev") => Ok(lines
+                .iter()
+                .map(|l| format!("{}\n", l.chars().rev().collect::<String>()))
+                .collect()),
+            Some("echo") => Ok(format!("{}\n", &cmd[5..])),
+            Some("true") => Ok(String::new()),
+            _ => Err(format!("shell returned 1: {cmd}")),
+        }
+    };
+    let ctx = Context {
+        file: Some("/w/main.rs"),
+        read_file: io.then_some(&read as &dyn Fn(&str) -> Result<String, String>),
+        shell: io.then_some(&shell as &dyn Fn(&str, &str) -> Result<String, String>),
+        ..Default::default()
+    };
+    r.effects.clear();
+    for key in parse_keys(keys) {
+        let o = r.vim.feed_editor(&mut r.view, &mut r.editor, &ctx, key);
+        r.effects.extend(o.effects);
+    }
+}
+
+#[test]
+fn buffers_and_tabs() {
+    let cases: &[(&str, Vec<Effect>)] = &[
+        (":bn<CR>", vec![Effect::NextTab(1)]),
+        (":bnext 3<CR>", vec![Effect::NextTab(3)]),
+        (":bp<CR>", vec![Effect::NextTab(-1)]),
+        (":bprevious 2<CR>", vec![Effect::NextTab(-2)]),
+        (":bN<CR>", vec![Effect::NextTab(-1)]),
+        (":ls<CR>", vec![Effect::ListBuffers]),
+        (":buffers<CR>", vec![Effect::ListBuffers]),
+        (":files<CR>", vec![Effect::ListBuffers]),
+        (":b 2<CR>", vec![Effect::Buffer("2".into())]),
+        (":buffer main<CR>", vec![Effect::Buffer("main".into())]),
+        (":1b<CR>", vec![Effect::Buffer("1".into())]),
+        (":b<CR>", vec![]),
+        (":tabnew<CR>", vec![Effect::NewTab(None)]),
+        (
+            ":tabnew a.rs<CR>",
+            vec![Effect::NewTab(Some("a.rs".into()))],
+        ),
+        (":tabe b.rs<CR>", vec![Effect::NewTab(Some("b.rs".into()))]),
+        (":tabedit<CR>", vec![Effect::NewTab(None)]),
+        (":tabclose<CR>", vec![Effect::Close { force: false }]),
+        (":tabc!<CR>", vec![Effect::Close { force: true }]),
+        (":tabn<CR>", vec![Effect::NextTab(1)]),
+    ];
+    let mut failures = Vec::new();
+    for (keys, want) in cases {
+        let mut r = Run::new("|a\nb");
+        r.keys(keys);
+        if r.effects != *want {
+            failures.push(format!("{keys}: {:?}", r.effects));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn read_and_filter() {
+    let files = [("x.txt", "one\ntwo\n"), ("bare", "three"), ("empty", "")];
+    let cases = [
+        ("a\n|b\nc", ":r x.txt<CR>", "a\nb\n|one\ntwo\nc"),
+        ("a\n|b\nc", ":r bare<CR>", "a\nb\n|three\nc"),
+        ("a\n|b\nc", ":r empty<CR>", "a\n|b\nc"),
+        ("a\n|b\nc", ":0r x.txt<CR>", "|one\ntwo\na\nb\nc"),
+        ("a\n|b\nc", ":$r x.txt<CR>", "a\nb\nc\n|one\ntwo"),
+        ("a\n|b", ":r !echo hi<CR>", "a\nb\n|hi"),
+        ("a\n|b", ":r!echo hi<CR>", "a\nb\n|hi"),
+        ("|c\nb\na\nz", ":1,3!sort<CR>", "|a\nb\nc\nz"),
+        ("|c\nb\na", ":%!sort<CR>", "|a\nb\nc"),
+        ("|ab\ncd", ":.!rev<CR>", "|ba\ncd"),
+        ("ab\n|cd", ":.!rev<CR>", "ab\n|dc"),
+        ("|ab\ncd\nef", ":2,3!true<CR>", "|ab"),
+        // One undo step takes each back.
+        ("a\n|b\nc", ":r x.txt<CR>u", "a\n|b\nc"),
+        ("|c\nb\na", ":%!sort<CR>u", "|c\nb\na"),
+    ];
+    let mut failures = Vec::new();
+    for (before, keys, after) in cases {
+        let mut r = Run::new(before);
+        keys_with_io(&mut r, keys, &files, true);
+        if r.shown() != after {
+            failures.push(format!(
+                "{before:?} {keys}: {:?} {:?}",
+                r.shown(),
+                r.effects
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let mut r = Run::new("|a");
+    keys_with_io(&mut r, ":r nope<CR>", &files, true);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error("E484: Can't open file nope".into())]
+    );
+    keys_with_io(&mut r, ":.!fail<CR>", &files, true);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error("shell returned 1: fail".into())]
+    );
+    assert_eq!(r.text(), "a");
+    keys_with_io(&mut r, ":!echo hello<CR>", &files, true);
+    assert_eq!(r.effects, vec![Effect::Message("hello".into())]);
+    keys_with_io(&mut r, ":r x.txt<CR>", &files, false);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error(
+            "E484: Can't open file x.txt: no file access here".into()
+        )]
+    );
+    keys_with_io(&mut r, ":%!sort<CR>", &files, false);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error(
+            "Shell commands are not available here".into()
+        )]
+    );
+    keys_with_io(&mut r, ":r !ls<CR>", &files, false);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error(
+            "Shell commands are not available here".into()
+        )]
+    );
+    assert_eq!(r.text(), "a");
+}
+
+#[test]
+fn source_command() {
+    let files = [
+        (
+            "rc",
+            "\" mine\nnnoremap Q dd\nsource more\nsource gone\nset rnu\nbogus\n",
+        ),
+        ("more", "nnoremap W x\n"),
+        ("loop", "source loop\n"),
+    ];
+    let mut r = Run::new("|ab\ncd");
+    keys_with_io(&mut r, ":so rc<CR>", &files, true);
+    assert_eq!(
+        r.effects,
+        vec![
+            Effect::OptionSet {
+                name: "relativenumber".into(),
+                value: "true".into()
+            },
+            Effect::Error("line 6: E492: Not an editor command: bogus".into())
+        ]
+    );
+    r.keys("WQ");
+    assert_eq!(r.shown(), "|cd");
+    keys_with_io(&mut r, ":source gone<CR>", &files, true);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error("E484: Can't open file gone".into())]
+    );
+    keys_with_io(&mut r, ":source loop<CR>", &files, true);
+    assert!(
+        matches!(&r.effects[..], [Effect::Error(e)] if e.contains("E169: Command too recursive")),
+        "{:?}",
+        r.effects
+    );
+    keys_with_io(&mut r, ":source rc<CR>", &files, false);
+    assert_eq!(
+        r.effects,
+        vec![Effect::Error(
+            "E484: Can't open file rc: no file access here".into()
+        )]
+    );
+}
+
+#[test]
+fn new_options() {
+    let mut r = Run::new("|a");
+    r.keys(":set nu rnu so=4 tm=200 noto<CR>");
+    let o = &r.vim.options;
+    assert!(o.number && o.relativenumber && !o.timeout);
+    assert_eq!((o.scrolloff, o.timeoutlen), (4, 200));
+    assert_eq!(
+        r.effects,
+        vec![
+            Effect::OptionSet {
+                name: "number".into(),
+                value: "true".into()
+            },
+            Effect::OptionSet {
+                name: "relativenumber".into(),
+                value: "true".into()
+            },
+            Effect::OptionSet {
+                name: "scrolloff".into(),
+                value: "4".into()
+            },
+            Effect::OptionSet {
+                name: "timeoutlen".into(),
+                value: "200".into()
+            },
+            Effect::OptionSet {
+                name: "timeout".into(),
+                value: "false".into()
+            },
+        ]
+    );
+    let steps: &[(&str, Effect)] = &[
+        (
+            ":set nonu<CR>:set nu?<CR>",
+            Effect::Message("nonumber".into()),
+        ),
+        (
+            ":set rnu!<CR>:set rnu?<CR>",
+            Effect::Message("norelativenumber".into()),
+        ),
+        (
+            ":set invrnu<CR>:set rnu?<CR>",
+            Effect::Message("relativenumber".into()),
+        ),
+        (
+            ":set so+=3<CR>:set so?<CR>",
+            Effect::Message("scrolloff=7".into()),
+        ),
+        (
+            ":set so-=10<CR>:set so<CR>",
+            Effect::Message("scrolloff=0".into()),
+        ),
+        (
+            ":set tm^=2<CR>:set tm?<CR>",
+            Effect::Message("timeoutlen=400".into()),
+        ),
+        (
+            ":set tm&<CR>:set tm?<CR>",
+            Effect::Message("timeoutlen=1000".into()),
+        ),
+        (":set ww?<CR>", Effect::Message("whichwrap=b,s".into())),
+        (
+            ":set ww+=h,l,h<CR>:set ww?<CR>",
+            Effect::Message("whichwrap=b,s,h,l".into()),
+        ),
+        (
+            ":set ww-=s,b<CR>:set ww?<CR>",
+            Effect::Message("whichwrap=h,l".into()),
+        ),
+        (
+            ":set ww^=<lt>,><CR>:set ww?<CR>",
+            Effect::Message("whichwrap=<,>,h,l".into()),
+        ),
+        (
+            ":set ww=bshl<CR>:set ww?<CR>",
+            Effect::Message("whichwrap=b,s,h,l".into()),
+        ),
+        (
+            ":set ww&<CR>:set ww?<CR>",
+            Effect::Message("whichwrap=b,s".into()),
+        ),
+        (
+            ":set ww=x<CR>",
+            Effect::Error("E474: Invalid argument: whichwrap=x".into()),
+        ),
+        (
+            ":set nosurround<CR>:set surround?<CR>",
+            Effect::Message("nosurround".into()),
+        ),
+        (
+            ":set commentary&<CR>:set commentary?<CR>",
+            Effect::Message("commentary".into()),
+        ),
+        (
+            ":set nohighlightedyank<CR>:set highlightedyank?<CR>",
+            Effect::Message("nohighlightedyank".into()),
+        ),
+        (":set to<CR>:set to?<CR>", Effect::Message("timeout".into())),
+        (
+            ":set noso<CR>",
+            Effect::Error("E474: Invalid argument: noso".into()),
+        ),
+        (
+            ":set nu=3<CR>",
+            Effect::Error("E474: Invalid argument: nu=3".into()),
+        ),
+        (
+            ":set so=x<CR>",
+            Effect::Error("E521: Number required after =: so=x".into()),
+        ),
+        (
+            ":set cb+=unnamed<CR>:set cb?<CR>",
+            Effect::Message("clipboard=unnamed".into()),
+        ),
+        (
+            ":set cb-=unnamed<CR>:set cb?<CR>",
+            Effect::Message("clipboard=".into()),
+        ),
+        (
+            ":set ic&<CR>:set ic?<CR>",
+            Effect::Message("noignorecase".into()),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (keys, want) in steps {
+        r.keys(keys);
+        if r.effects.last() != Some(want) {
+            failures.push(format!("{keys}: {:?}", r.effects));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Vim's options of no use here are taken without a word.
+    r.keys(":set hidden nocompatible ttimeoutlen=10 listchars=tab:>\\<Space>,trail:- \" note<CR>");
+    assert!(r.effects.is_empty(), "{:?}", r.effects);
+}
+
+#[test]
+fn persist_and_restore() {
+    let mut r = Run::new("|foo bar\nsecond line\nthird");
+    r.keys("\"ayiw\"byyj<C-v>j\"cy");
+    r.keys(":let @d = \"a b\\\\ c\\n\"<CR>");
+    r.keys("ggmajmB/sec<CR>:s/line/row/g<CR>:echo<CR>");
+    r.keys("?foo<CR>x");
+    let text = r.vim.persist();
+    assert!(text.starts_with("weep-vim 1\n"), "{text}");
+    assert!(text.contains("\nreg a c foo\n"), "{text}");
+    assert!(text.contains("\nreg b l foo\\sbar\\n\n"), "{text}");
+    assert!(text.contains("\nreg c b "), "{text}");
+    assert!(text.contains("\nreg d c a\\sb\\\\\\sc\\n\n"), "{text}");
+    assert!(text.contains("\nsearch b s 0 - foo\n"), "{text}");
+    assert!(text.contains("\nsub line row g\n"), "{text}");
+    assert!(
+        text.contains("\nmark B 7 /w/main.rs\nmark a 0 /w/main.rs\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nhistory : s/line/row/g\n"), "{text}");
+    assert!(text.contains("\nhistory / sec\nhistory / foo\n"), "{text}");
+
+    // Another engine takes it back whole.
+    let mut back = Run::new("|oo bar\nsecond line\nthird foo");
+    back.vim.restore(&text);
+    assert_eq!(back.vim.persist(), text);
+    back.keys("`B");
+    assert_eq!(back.shown(), "oo bar\n|second line\nthird foo");
+    back.keys("n");
+    assert_eq!(back.shown(), "oo bar\nsecond line\nthird |foo");
+    back.keys("\"ap");
+    assert_eq!(back.shown(), "oo bar\nsecond line\nthird ffo|ooo");
+    back.keys("`B:s<CR>");
+    assert_eq!(back.shown(), "oo bar\n|second row\nthird ffoooo");
+
+    // Anything cut short or garbled is passed over, never a panic.
+    for end in 0..=text.len() {
+        if text.is_char_boundary(end) {
+            let mut v = Vim::new();
+            v.restore(&text[..end]);
+        }
+    }
+    let mut v = Vim::new();
+    v.restore("weep-vim 1\nreg a x y\nreg ab c y\nreg a c \\q\nmark a x /f\nsearch f e 1 2\nhistory : \\0\nnonsense\nreg z c ok\n");
+    assert_eq!(v.persist(), "weep-vim 1\nreg z c ok\n");
+    let mut v = Vim::new();
+    v.restore("weep-vim 2\nreg z c ok\n");
+    assert_eq!(v.persist(), "weep-vim 1\n");
+}

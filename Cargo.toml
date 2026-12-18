@@ -8,6 +8,7 @@ members = [
     "crates/weep-theme",
     "crates/weep-keymap",
     "crates/weep-settings",
+    "crates/weep-folder",
     "crates/weep-search",
     "crates/weep-git",
     "crates/weep-terminal",
@@ -41,6 +42,7 @@ weep-syntax = { path = "crates/weep-syntax" }
 weep-theme = { path = "crates/weep-theme" }
 weep-keymap = { path = "crates/weep-keymap" }
 weep-settings = { path = "crates/weep-settings" }
+weep-folder = { path = "crates/weep-folder" }
 weep-search = { path = "crates/weep-search" }
 weep-git = { path = "crates/weep-git" }
 weep-terminal = { path = "crates/weep-terminal" }

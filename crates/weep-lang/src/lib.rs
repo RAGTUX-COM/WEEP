@@ -68,7 +68,7 @@ pub struct Language {
     pub build_tool: Option<&'static str>,
     /// The file names of the build tool's manifests.
     pub manifests: &'static [&'static str],
-    /// The `"type"`s of `.fleet/run.json` rows that are this language's.
+    /// The `"type"`s of `run.json` rows that are this language's.
     pub run_types: &'static [&'static str],
 }
 
@@ -412,14 +412,14 @@ pub fn server(id: &str) -> Option<&'static Server> {
     SERVERS.iter().find(|s| s.id == id)
 }
 
-/// The language a `.fleet/run.json` row of this `"type"` is of
+/// The language a `run.json` row of this `"type"` is of
 /// ([`Language::run_types`]). `None` for a type that is no language's
 /// (`command`).
 pub fn of_run_type(kind: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|l| l.run_types.contains(&kind))
 }
 
-/// The name of the test runner of `.fleet/run.json` rows of this `"type"`
+/// The name of the test runner of `run.json` rows of this `"type"`
 /// ([`Language::test_runners`]). `None` for a type no runner is named
 /// for: a language's type that runs no tests, or no language's (`command`).
 pub fn test_runner_of_run_type(kind: &str) -> Option<&'static str> {

@@ -12,14 +12,16 @@
 //!
 //! One entry per kind; the first of a kind counts. A key is what the kind
 //! names a toolchain by (rustup's name, `PATH`) or an absolute folder that
-//! holds one. "The folder" is the workspace: its `.fleet/settings.json`
-//! holds the choice and `select-toolchain` writes it there. The same key in
+//! holds one. "The folder" is the workspace: its own settings file holds
+//! the choice and `select-toolchain` writes it there (`.weep/settings.json`,
+//! read over Fleet's `.fleet/settings.json`, `crate::workspace`). The same key in
 //! the user's settings (WEEP's file over Fleet's) is the choice of every
 //! workspace whose own file has none for the kind.
 //!
 //! The forms probe settled where the key lives (Fleet's "Edit in
 //! settings.json" opens the workspace's `.fleet/settings.json` with
-//! `"toolchains": []`, [`prepare_workspace_edit`]) but not its entries:
+//! `"toolchains": []`; WEEP's [`prepare_workspace_edit`] opens
+//! `.weep/settings.json`) but not its entries:
 //! Fleet writes nothing on a choice, keeping the binding in its workspace
 //! store, which WEEP does not have. Writing the entry is WEEP's departure.
 
@@ -67,28 +69,22 @@ pub fn key_of<'a>(entries: &'a [ToolchainEntry], kind: &str) -> Option<&'a str> 
 
 impl Settings {
     /// `toolchains` in the user's settings: the choice of every workspace
-    /// whose own `.fleet/settings.json` makes none. Default empty.
+    /// whose own settings file makes none. Default empty.
     pub fn toolchains(&self) -> Vec<ToolchainEntry> {
         entries(self.get("toolchains"))
     }
 }
 
-/// The workspace's own settings file, Fleet's `.fleet/settings.json`.
+/// The workspace's own settings file as WEEP writes it,
+/// `.weep/settings.json` (`crate::workspace::file`).
 pub fn workspace_file(root: &Path) -> PathBuf {
-    root.join(".fleet").join("settings.json")
+    crate::workspace::file(root)
 }
 
-/// The workspace file's `toolchains`; none when it has no file.
+/// The workspace file's `toolchains` (`.weep`'s, else Fleet's); none when
+/// it has no file.
 pub fn read_workspace(root: &Path) -> Result<Vec<ToolchainEntry>> {
-    let path = workspace_file(root);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let map = parse_object(&text).with_context(|| path.display().to_string())?;
-            Ok(entries(map.get(KEY)))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e).with_context(|| path.display().to_string()),
-    }
+    Ok(entries(crate::workspace::read(root)?.get(KEY)))
 }
 
 /// The choice for `kind` in a workspace: its own file's, else the user's.
@@ -125,11 +121,15 @@ pub fn value_offset(text: &str) -> Option<usize> {
 
 /// What Fleet's "Edit in settings.json" does for the key (the forms probe:
 /// the workspace's `.fleet/settings.json` opened with `"toolchains": []`
-/// inserted and the caret in the brackets): the file made to hold the key
-/// (an empty list when it had none; the rest kept), its path and the
+/// inserted and the caret in the brackets), in `.weep/settings.json` (a
+/// copy of Fleet's file where only Fleet's is): the file made to hold the
+/// key (an empty list when it had none; the rest kept), its path and the
 /// caret's char offset.
 pub fn prepare_workspace_edit(root: &Path) -> Result<(PathBuf, Option<usize>)> {
     let path = workspace_file(root);
+    crate::workspace::paths(root)
+        .carry_forward()
+        .with_context(|| path.display().to_string())?;
     let mut map = match std::fs::read_to_string(&path) {
         Ok(text) => {
             let map = parse_object(&text).with_context(|| path.display().to_string())?;
@@ -150,40 +150,29 @@ pub fn prepare_workspace_edit(root: &Path) -> Result<(PathBuf, Option<usize>)> {
     Ok((path, value_offset(&text)))
 }
 
-/// Writes the choice for `kind` into the workspace's `.fleet/settings.json`
-/// (`None` takes it out), keeping its other keys. A missing file is created
-/// with its folder, unless there is nothing to write; one that cannot be
-/// read as settings is left alone and named in the error; one the entry
-/// was all of is removed. Fleet's
+/// Writes the choice for `kind` into the workspace's settings file
+/// (`None` takes it out), keeping its other keys: into
+/// `.weep/settings.json`, from what was read (Fleet's file carried forward
+/// on the first write). Nothing changed writes nothing. A missing file is
+/// created with its folder; one that cannot be read as settings is left
+/// alone and named in the error; one the entry was all of is removed,
+/// unless Fleet's would then show again, when it stays as `{}`. Fleet's
 /// comments in that file do not survive the write (as in WEEP's own).
 pub fn write_workspace(root: &Path, kind: &str, key: Option<&str>) -> Result<()> {
-    let path = workspace_file(root);
-    let mut map = match std::fs::read_to_string(&path) {
-        Ok(text) => parse_object(&text).with_context(|| path.display().to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if key.is_none() {
-                return Ok(());
-            }
-            Map::new()
-        }
-        Err(e) => return Err(e).with_context(|| path.display().to_string()),
-    };
+    let old = crate::workspace::read(root)?;
+    let mut map = old.clone();
     match with_choice(map.get(KEY), kind, key) {
         Some(v) => {
             map.insert(KEY.into(), v);
         }
         None => {
-            if map.remove(KEY).is_some() && map.is_empty() {
-                // Nothing else was in it: no empty file is left behind.
-                return std::fs::remove_file(&path).with_context(|| path.display().to_string());
-            }
+            map.remove(KEY);
         }
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+    if map == old {
+        return Ok(());
     }
-    let text = serde_json::to_string_pretty(&Value::Object(map))?;
-    std::fs::write(&path, text + "\n").with_context(|| path.display().to_string())
+    crate::workspace::write_or_remove(&crate::workspace::paths(root), &map)
 }
 
 #[cfg(test)]
@@ -257,7 +246,7 @@ mod tests {
         // Nothing to take out of a missing file: none is made.
         write_workspace(root, "rust", None).unwrap();
         assert!(!workspace_file(root).exists());
-        std::fs::create_dir_all(root.join(".fleet")).unwrap();
+        std::fs::create_dir_all(root.join(".weep")).unwrap();
         std::fs::write(
             workspace_file(root),
             "{\n  // Fleet's comment\n  \"rust-analyzer.checkOnSave\": false,\n}\n",
@@ -281,6 +270,41 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(workspace_file(root)).unwrap(),
             "not json"
+        );
+    }
+
+    #[test]
+    fn a_choice_over_fleets_file_goes_to_weeps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let fleet = root.join(".fleet/settings.json");
+        std::fs::create_dir_all(fleet.parent().unwrap()).unwrap();
+        let text = r#"{"toolchains": [{"kind": "rust", "key": "beta"}]}"#;
+        std::fs::write(&fleet, text).unwrap();
+        assert_eq!(read_workspace(root).unwrap()[0].key, "beta");
+        // The same choice again writes nothing.
+        write_workspace(root, "rust", Some("beta")).unwrap();
+        assert!(!workspace_file(root).exists());
+        write_workspace(root, "rust", Some("stable")).unwrap();
+        assert_eq!(workspace_file(root), root.join(".weep/settings.json"));
+        assert_eq!(read_workspace(root).unwrap()[0].key, "stable");
+        // Taken out, `.weep`'s stays empty so Fleet's choice is not back.
+        write_workspace(root, "rust", None).unwrap();
+        assert!(read_workspace(root).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&fleet).unwrap(), text);
+        // Edit in settings.json opens `.weep`'s.
+        let other = tempfile::tempdir().unwrap();
+        let fleet = other.path().join(".fleet/settings.json");
+        std::fs::create_dir_all(fleet.parent().unwrap()).unwrap();
+        std::fs::write(&fleet, "{\"autoSave\": \"Off\"}").unwrap();
+        let (path, at) = prepare_workspace_edit(other.path()).unwrap();
+        assert_eq!(path, other.path().join(".weep/settings.json"));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("autoSave") && written.contains("\"toolchains\": []"));
+        assert_eq!(written.chars().nth(at.unwrap()), Some(']'));
+        assert_eq!(
+            std::fs::read_to_string(&fleet).unwrap(),
+            "{\"autoSave\": \"Off\"}"
         );
     }
 }

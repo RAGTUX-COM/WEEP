@@ -585,7 +585,7 @@ pub mod metrics {
     pub const LINE_STATUS_POPUP_WIDTH: f32 = 198.;
     pub const LINE_STATUS_POPUP_HEIGHT: f32 = 35.33;
 
-    /// M6, batch 11 (twelfth pass). The run icon in `.fleet/run.json`'s
+    /// M6, batch 11 (twelfth pass). The run icon in run.json's
     /// gutter: WEEP's `run-gutter.svg` (a 10 x 10.67 triangle at 3,2.67 in
     /// its 16 px box) whose ink spans 399.33-409.33 x 147.33-158 on the
     /// 142-164 row of an island whose left edge is 376, in
