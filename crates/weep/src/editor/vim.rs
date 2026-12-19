@@ -65,6 +65,25 @@ impl EditorView {
             && self.rename.is_none()
     }
 
+    /// Vim mode hides the row after the text's final line break
+    /// (`weep_vim::motion::last_row`), unless insert mode's caret is on it:
+    /// a line Enter just broke at the end of a text that had no final line
+    /// break, which Escape keeps (`weep_vim` adds a second line break).
+    pub fn vim_hides_last_row(&self, cx: &App) -> bool {
+        if !self.vim_active(cx) {
+            return false;
+        }
+        if !matches!(self.vim_mode(), Mode::Insert | Mode::Replace) {
+            return true;
+        }
+        let buffer = &self.document.read(cx).buffer;
+        let len = buffer.len_chars();
+        let on_it = len > 0
+            && buffer.char_at(len - 1) == Some('\n')
+            && self.cursor.selections().iter().any(|s| s.head >= len);
+        !on_it
+    }
+
     pub fn vim_mode(&self) -> Mode {
         self.vim.as_ref().map_or(Mode::Normal, |s| s.view.mode())
     }

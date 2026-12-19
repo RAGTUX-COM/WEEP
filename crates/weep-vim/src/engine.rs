@@ -394,6 +394,10 @@ pub(crate) struct InsertSession {
     pub block: bool,
     /// Insert's Ctrl+R: waiting for the register's name.
     pub register_pending: bool,
+    /// The text had no final line break before the change began: leaving
+    /// insert mode keeps a line it left empty at the end
+    /// ([`Exec::keep_last_line`]).
+    pub bare_end: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -696,6 +700,7 @@ impl Vim {
             ctx,
             out: Vec::new(),
             failed: false,
+            bare_end: false,
         };
         ex.sync_marks();
         ex.observe();
@@ -783,6 +788,7 @@ impl Vim {
             ctx,
             out: Vec::new(),
             failed: false,
+            bare_end: false,
         };
         ex.sync_marks();
         ex.observe();
@@ -833,6 +839,7 @@ impl Vim {
             ctx: &ctx,
             out: Vec::new(),
             failed: false,
+            bare_end: false,
         };
         ex.observe();
     }
@@ -869,6 +876,9 @@ pub(crate) struct Exec<'a> {
     pub out: Vec<Effect>,
     /// A motion or search failed: a macro stops.
     pub failed: bool,
+    /// The text had no final line break when the current command began,
+    /// for an insert session it starts ([`InsertSession::bare_end`]).
+    pub bare_end: bool,
 }
 
 impl Exec<'_> {
@@ -882,6 +892,9 @@ impl Exec<'_> {
         }
         if self.view.confirm.is_some() {
             return self.confirm_key(key);
+        }
+        if self.view.insert.is_none() {
+            self.bare_end = !ends_with_break(self.buf);
         }
         match self.view.mode {
             Mode::Insert | Mode::Replace => self.insert_key(key),
@@ -958,6 +971,23 @@ impl Exec<'_> {
             .iter()
             .find(|(h, _)| *h == at)
             .map(|(_, g)| *g)
+    }
+
+    /// Leaving insert mode on a text that had no final line break
+    /// (`bare_end`) and now ends with one: the insert left an empty last line
+    /// (Enter or `o` at the end), which [`last_row`] would read as the final
+    /// line break and so as no line at all. Vim keeps that line (and with
+    /// 'fixeol' writes a line break after each line), so a second line
+    /// break goes at the end, in the step from `depth` up, the carets staying
+    /// where they are.
+    pub fn keep_last_line(&mut self, bare_end: bool, depth: usize) {
+        if !bare_end || !ends_with_break(self.buf) {
+            return;
+        }
+        let len = self.buf.len_chars();
+        self.cur
+            .replace_ranges_in_place(self.buf, vec![(len..len, "\n".to_string())]);
+        self.buf.merge_undo_steps(depth);
     }
 
     /// Replaces ranges of the text (as it is) with new text in one undo
@@ -1336,4 +1366,10 @@ pub(crate) fn printable(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether the text ends with a line break: Vim's final one, not a line.
+pub(crate) fn ends_with_break(b: &Buffer) -> bool {
+    let len = b.len_chars();
+    len > 0 && b.char_at(len - 1) == Some('\n')
 }

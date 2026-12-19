@@ -2295,7 +2295,7 @@ impl EditorView {
         }
         self.map.lh = self.tm.line_height;
         self.map.lens_h = self.tm.code_vision_height;
-        let vim_rows = self.vim_active(cx);
+        let vim_rows = self.vim_hides_last_row(cx);
         if self.map.vim_rows != vim_rows {
             self.map.vim_rows = vim_rows;
             self.map.version = None;

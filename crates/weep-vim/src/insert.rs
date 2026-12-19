@@ -116,6 +116,7 @@ impl Exec<'_> {
             replaced: Vec::new(),
             block,
             register_pending: false,
+            bare_end: self.bare_end,
         });
         self.view.mode = Mode::Insert;
         self.view.insert_normal = false;
@@ -364,12 +365,19 @@ impl Exec<'_> {
     /// Insert mode's Up, Down and the pages: each caret `delta` rows on,
     /// keeping its goal column, no further than the first or the last row
     /// Vim has ([`last_row`]: never onto the empty row after a final line
-    /// break); a caret already at that end stays where it is.
+    /// break, unless it is a line Escape will keep: [`Exec::keep_last_line`]);
+    /// a caret already at that end stays where it is.
     fn vertical(&mut self, delta: isize) {
+        let bare_end = self.view.insert.as_ref().is_some_and(|s| s.bare_end);
         self.cur.move_each(self.buf, false, |b, sel, goal| {
             let p = point(b, sel.head);
             let column = goal.unwrap_or(p.column);
-            let row = (p.row as isize + delta).clamp(0, last_row(b) as isize) as usize;
+            let last = if bare_end {
+                b.line_count() - 1
+            } else {
+                last_row(b)
+            };
+            let row = (p.row as isize + delta).clamp(0, last as isize) as usize;
             if row == p.row {
                 return (sel.head, goal);
             }
@@ -444,6 +452,7 @@ impl Exec<'_> {
         }
         self.view.insert = None;
         self.buf.merge_undo_steps(session.depth);
+        self.keep_last_line(session.bare_end, session.depth);
         let mut typed = String::new();
         for k in &session.keys {
             if let Some(c) = k.plain() {
