@@ -721,6 +721,9 @@ struct DisplayMap {
     /// A text row's height and a code vision row's, in pixels.
     lh: f32,
     lens_h: f32,
+    /// Vim mode is on: the empty row after a final line break is no row
+    /// (`weep_vim::last_row`), so it is hidden, as Vim shows the text.
+    vim_rows: bool,
 }
 
 /// Where a line breaks when soft-wrapped at `cols` display columns: a blank
@@ -859,8 +862,14 @@ impl DisplayMap {
         let blocks = &self.blocks;
         let mut lens_ix = 0;
         let mut lens_rows = Vec::new();
+        // Vim has no row after a final line break.
+        let shown_rows = if self.vim_rows {
+            weep_vim::motion::last_row(buffer) + 1
+        } else {
+            line_count
+        };
         for row in 0..line_count {
-            if hidden_until.is_some_and(|end| row <= end) {
+            if row >= shown_rows || hidden_until.is_some_and(|end| row <= end) {
                 rows.push(RowInfo {
                     display_start: next,
                     segments: Vec::new(),
@@ -955,6 +964,7 @@ impl DisplayMap {
             && self.wrap_cols.is_none()
             && self.blocks.is_empty()
             && self.lens_rows.is_empty()
+            && !self.vim_rows
     }
 
     /// Whether display row `d` shows no text: one of an interline block's
@@ -2285,6 +2295,11 @@ impl EditorView {
         }
         self.map.lh = self.tm.line_height;
         self.map.lens_h = self.tm.code_vision_height;
+        let vim_rows = self.vim_active(cx);
+        if self.map.vim_rows != vim_rows {
+            self.map.vim_rows = vim_rows;
+            self.map.version = None;
+        }
         let doc = self.document.read(cx);
         let buffer = &doc.buffer;
         let version = buffer.version();
@@ -9027,6 +9042,38 @@ mod tests {
         // A block row belongs to the row above it; text resumes after it.
         assert_eq!(map.at(2), (0, 0));
         assert_eq!(map.at(4), (1, 0));
+    }
+
+    #[test]
+    fn vim_mode_hides_the_row_after_a_final_line_break() {
+        // Vim (and Neovim) show "a\nb\n" as two lines: the empty row after
+        // the final line break is no row, so it is neither drawn nor reached.
+        let buffer = Buffer::new("a\nb\n");
+        let mut map = DisplayMap {
+            vim_rows: true,
+            ..Default::default()
+        };
+        map.rebuild(&buffer, None);
+        assert!(!map.is_identity());
+        assert_eq!(map.total, 2);
+        assert!(map.is_hidden(2) && !map.is_hidden(1));
+        assert_eq!(map.at(5), (1, 0));
+        // Down from the last row goes to its end, not onto the hidden row.
+        assert_eq!(map.move_rows(&buffer, 0, None, 1).0, 2);
+        assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 3);
+        // Text without a final line break, and an empty text, keep each row.
+        for text in ["a\nb", "", "\n"] {
+            let buffer = Buffer::new(text);
+            map.rebuild(&buffer, None);
+            let rows = weep_vim::motion::last_row(&buffer) + 1;
+            assert_eq!(map.total, rows, "{text:?}");
+        }
+        // Without vim mode the row is there, as in Fleet.
+        let buffer = Buffer::new("a\nb\n");
+        let mut map = DisplayMap::default();
+        map.rebuild(&buffer, None);
+        assert_eq!(map.total, 3);
+        assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 4);
     }
 
     #[test]

@@ -527,7 +527,15 @@ impl DisplayMap {
             target = next;
         }
         if target == d {
-            let end = if delta < 0 { 0 } else { buffer.len_chars() };
+            let end = if delta < 0 {
+                0
+            } else if self.vim_rows {
+                // Vim mode: the last row's end, not the hidden row after it.
+                let (row, _) = self.at(last_display.max(0) as usize);
+                buffer.line_to_char(row) + buffer.line_len(row)
+            } else {
+                buffer.len_chars()
+            };
             return (end, goal);
         }
         let (row, seg) = self.at(target as usize);

@@ -335,8 +335,8 @@ impl Exec<'_> {
                 let p = self.primary();
                 self.set_carets(heads, p);
             }
-            KeyCode::Up => self.cur.move_up(self.buf, false),
-            KeyCode::Down => self.cur.move_down(self.buf, false),
+            KeyCode::Up => self.vertical(-1),
+            KeyCode::Down => self.vertical(1),
             KeyCode::Home => {
                 let b = &*self.buf;
                 let heads: Vec<usize> = self
@@ -349,13 +349,33 @@ impl Exec<'_> {
             }
             KeyCode::End => self.cur.move_line_end(self.buf, false),
             KeyCode::PageUp | KeyCode::PageDown => {
-                let rows = self.ctx.viewport.rows.max(1);
-                self.cur
-                    .move_page(self.buf, rows, key.code == KeyCode::PageUp, false);
+                let rows = self.ctx.viewport.rows.max(1) as isize;
+                self.vertical(if key.code == KeyCode::PageUp {
+                    -rows
+                } else {
+                    rows
+                });
             }
             _ => return false,
         }
         true
+    }
+
+    /// Insert mode's Up, Down and the pages: each caret `delta` rows on,
+    /// keeping its goal column, no further than the first or the last row
+    /// Vim has ([`last_row`]: never onto the empty row after a final line
+    /// break); a caret already at that end stays where it is.
+    fn vertical(&mut self, delta: isize) {
+        self.cur.move_each(self.buf, false, |b, sel, goal| {
+            let p = point(b, sel.head);
+            let column = goal.unwrap_or(p.column);
+            let row = (p.row as isize + delta).clamp(0, last_row(b) as isize) as usize;
+            if row == p.row {
+                return (sel.head, goal);
+            }
+            let head = b.point_to_offset(weep_text::Point::new(row, column));
+            (head, Some(column))
+        });
     }
 
     /// Replace mode's typing: over the char at each caret, or added at a

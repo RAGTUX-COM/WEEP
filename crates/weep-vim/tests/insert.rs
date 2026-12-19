@@ -22,6 +22,12 @@ fn entering_and_typing() {
         ("|ab", "i<End>x<Esc>", "ab|x"),
         ("a|b", "a<Home>x<Esc>", "|xab"),
         ("|a\nb", "i<Down>x<Esc>", "a\n|xb"),
+        // Vim has no row after a final line break: Down stops at the last
+        // row, Up at the first, each caret staying where it was.
+        ("a\n|b\n", "i<Down>x<Esc>", "a\n|xb\n"),
+        ("|a\nb\n", "i<Down><Down><Down>x<Esc>", "a\n|xb\n"),
+        ("a|b\nc", "i<Up>x<Esc>", "a|xb\nc"),
+        ("|a\nb\n", "i<PageDown>x<Esc>", "a\n|xb\n"),
         ("|ab", "ax<Esc>gix<Esc>", "ax|xb"),
         ("|x", "3ia<Esc>", "aa|ax"),
         ("|x", "2ab<Esc>", "xb|b"),
