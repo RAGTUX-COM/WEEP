@@ -1,11 +1,26 @@
-//! What Fleet's Settings tool shows, page by page, read off its pages on
-//! 2026-11-02 (batch 8, `docs/fleet-probe.md` seventh pass): the sections
-//! and groups of its left tree, each row's label, the `settings.json` key it
-//! writes (from `documentation.yaml`), the kind of control and Fleet's
-//! default as the page displayed it. Rows whose key Fleet's documentation
-//! does not name (the AI rows, inlay hints, the scrollbar toggles, the shell
-//! integration rows, the collaboration username) are left out rather than
-//! bound to a guessed key.
+//! What Fleet's Settings tool shows, page by page: the sections and groups
+//! of its left tree, each row's label, the `settings.json` key it writes,
+//! the kind of control and Fleet's default as the page displayed it. Read
+//! off its pages on 2026-11-02 (batch 8, `docs/fleet-probe.md` seventh pass)
+//! and again in Fleet 1.48.261 on Linux, each control changed and the file
+//! Fleet wrote read back: that pass named the keys the first did not know
+//! (inlay hints, the two scrollbar rows, the terminal's shell integration
+//! and toolchain rows), the dropdowns' values and order, and which rows grey
+//! out while another is off.
+//!
+//! In each group Fleet's rows come first, in Fleet's order, then WEEP's own:
+//! its `weep.*` keys and the Fleet keys that have no row on Fleet's page
+//! (`editor.showBreakpoints`, `smoothScrolling`, `scrollSensitivity`,
+//! `git.enable3WayDiffView`). Groups of WEEP's alone (Spelling, Smart Mode,
+//! TODO) come after Fleet's in their section.
+//!
+//! Left out: Editor > Code's two AI rows ("Enable AI code completion",
+//! "Enable syntax highlighting in AI code completion": WEEP has no AI
+//! completion), Application > Collaboration (WEEP has no collaboration), the
+//! Account section (no JetBrains account), and in the workspace scope
+//! General's "Exclude folders from workspace" (`excluded`, which WEEP does
+//! not read) and Run and Debug's "Reload classes after compilation" (the
+//! JVM's).
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -21,6 +36,32 @@ pub enum Kind {
     /// "Toolchains" selector. Shown only while a file of the kind is in the
     /// workspace, as Fleet shows its Node.js row.
     Toolchain(&'static str),
+    /// A dropdown of the machine's font families (Fleet lists every family
+    /// installed, in the system's order, and writes the family's name). With
+    /// `same_as_editor`, "Same as in the editor" comes first and is written
+    /// as that string (Fleet's `terminal.fontFamily` default).
+    Font {
+        same_as_editor: bool,
+    },
+    /// The terminal's default profile: a dropdown of the shells found
+    /// (`weep-terminal`'s profiles), Fleet's "system" for the system's shell,
+    /// a separator and "Edit Terminal Profiles..." (inserting
+    /// `"terminal.profiles": []` into settings.json).
+    TerminalProfile,
+}
+
+/// When a row is enabled: Fleet greys a row out, keeping its value, while
+/// another key's value says it does not apply (Tooltip delay while the hover
+/// tooltip is off, Auto-fetch interval while auto-fetch is off, a
+/// formatter's glob while its mode is Never).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Enable {
+    /// The key the row depends on.
+    pub key: &'static str,
+    /// A JSON literal compared with that key's value (its default when unset).
+    pub value: &'static str,
+    /// Enabled while the value equals `value` (true), or while it differs (false).
+    pub equal: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +75,15 @@ pub struct Item {
     pub description: Option<&'static str>,
     /// Drawn a step in (Fleet indents "Tooltip delay" under its checkbox).
     pub indent: bool,
+    /// When the row is enabled; None for always.
+    pub enabled: Option<Enable>,
+    /// A sub-heading drawn above the row inside its group (On reformat's
+    /// "ESLint" and "StyleLint"); Fleet puts the row's modified mark on it.
+    pub heading: Option<&'static str>,
+    /// A drop-down row whose label Fleet centres on the control: most
+    /// raise it 3 (`SETTINGS_LABEL_RAISE`), its enum rows below do not.
+    /// No rule in what the page shows tells the two apart.
+    pub centred: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +107,9 @@ const fn item(label: &'static str, key: &'static str, kind: Kind, default: &'sta
         default,
         description: None,
         indent: false,
+        enabled: None,
+        heading: None,
+        centred: false,
     }
 }
 
@@ -66,14 +119,7 @@ const fn described(
     default: &'static str,
     description: &'static str,
 ) -> Item {
-    Item {
-        label,
-        key,
-        kind: Kind::Checkbox,
-        default,
-        description: Some(description),
-        indent: false,
-    }
+    check(label, key, default).describe(description)
 }
 
 const fn check(label: &'static str, key: &'static str, default: &'static str) -> Item {
@@ -82,6 +128,53 @@ const fn check(label: &'static str, key: &'static str, default: &'static str) ->
 
 const fn link(label: &'static str, key: &'static str) -> Item {
     item(label, key, Kind::Link, "null")
+}
+
+impl Item {
+    /// With the secondary line under the row.
+    const fn describe(mut self, description: &'static str) -> Item {
+        self.description = Some(description);
+        self
+    }
+
+    /// Drawn a step in, under the row it depends on.
+    const fn indented(mut self) -> Item {
+        self.indent = true;
+        self
+    }
+
+    /// Enabled only while `key`'s value is `value` (a JSON literal).
+    const fn enabled_if(mut self, key: &'static str, value: &'static str) -> Item {
+        self.enabled = Some(Enable {
+            key,
+            value,
+            equal: true,
+        });
+        self
+    }
+
+    /// Enabled only while `key`'s value is not `value` (a JSON literal).
+    const fn enabled_unless(mut self, key: &'static str, value: &'static str) -> Item {
+        self.enabled = Some(Enable {
+            key,
+            value,
+            equal: false,
+        });
+        self
+    }
+
+    /// With a sub-heading above it.
+    const fn under(mut self, heading: &'static str) -> Item {
+        self.heading = Some(heading);
+        self
+    }
+
+    /// A drop-down whose label is centred on the control, as Fleet's
+    /// Theme, Show whitespace, Line numbers, Indent using and Caret shape.
+    const fn centred(mut self) -> Item {
+        self.centred = true;
+        self
+    }
 }
 
 /// `editor.guides`' link row: its default `[]` as Fleet's reset tooltip
@@ -96,135 +189,180 @@ const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
     ("\"nextest\"", "cargo nextest"),
 ];
-// The web pack's step 2: the mode's choices. The first two labels as
-// Fleet's "On reformat" page shows them (`settings-workspace-scope-on-
-// reformat.png`); the third was not seen and is WEEP's words. The JSON
-// values are an estimate (`docs/web/format.md`).
-const TOOL_MODES: &[(&str, &str)] = &[
+// The "On reformat" modes as Fleet's page lists them and the values it
+// writes (the 1.48.261 probe). Prettier's "Never" is plain; ESLint's and
+// StyleLint's say what runs instead.
+const PRETTIER_MODES: &[(&str, &str)] = &[
     ("\"Auto\"", "If detected (run if found in the project)"),
     ("\"Disabled\"", "Never"),
-    ("\"Enabled\"", "On every file it takes"),
+    ("\"Enabled\"", "Always"),
 ];
+const LINTER_MODES: &[(&str, &str)] = &[
+    ("\"Auto\"", "If detected (run if found in the project)"),
+    ("\"Disabled\"", "Never (run only fleet formatter)"),
+    ("\"Enabled\"", "Always"),
+];
+// The words under each mode and each glob. Fleet links "Code – Reformat on
+// save" and "glob pattern"; WEEP shows them as text.
+const ON_SAVE: &str = "To run on save, enable Code – Reformat on save";
+const GLOB: &str = "Use a glob pattern, for example: {**/*,*}.{js,ts,jsx,tsx}";
+/// Fleet's dropdown order. "Sync with OS" follows the system's light or
+/// dark appearance (`settings.rs`).
 const THEMES: &[(&str, &str)] = &[
+    ("\"dark_purple\"", "Dark Purple"),
     ("\"dark\"", "Fleet Dark"),
     ("\"light\"", "Fleet Light"),
-    ("\"dark_purple\"", "Fleet Dark Purple"),
+    ("\"sync-with-os\"", "Sync with OS"),
 ];
-/// Fleet's zoom steps are not documented; these are the values the probe
-/// has seen it accept (estimate), and past Fleet's 2.0 WEEP's own up to its
-/// 3.0 (`weep_settings::ZOOM_MAX`).
+/// Fleet's ten steps, then WEEP's own 2.5 and 3.0, past Fleet's 2.0 up to
+/// WEEP's `weep_settings::ZOOM_MAX`.
 const ZOOMS: &[(&str, &str)] = &[
     ("0.7", "70%"),
     ("0.8", "80%"),
     ("0.9", "90%"),
     ("1.0", "100%"),
     ("1.1", "110%"),
-    ("1.25", "125%"),
+    ("1.2", "120%"),
+    ("1.3", "130%"),
     ("1.5", "150%"),
-    ("1.75", "175%"),
+    ("1.7", "170%"),
     ("2.0", "200%"),
+    // WEEP's own.
     ("2.5", "250%"),
     ("3.0", "300%"),
 ];
+/// Fleet's list on Linux, in its order.
+#[cfg(target_os = "linux")]
+const KEYMAPS: &[(&str, &str)] = &[
+    ("\"fleet\"", "Fleet"),
+    ("\"intellij\"", "IntelliJ IDEA"),
+    ("\"vscode\"", "VS Code"),
+    ("\"emacs\"", "Emacs"),
+    ("\"eclipse\"", "Eclipse"),
+    ("\"sublimeText\"", "Sublime Text"),
+];
+/// Off Linux, Linux's list with IntelliJ IDEA Classic and Visual Studio,
+/// which Fleet does not list on Linux: an estimate, Fleet's list there was
+/// not read.
+#[cfg(not(target_os = "linux"))]
 const KEYMAPS: &[(&str, &str)] = &[
     ("\"fleet\"", "Fleet"),
     ("\"intellij\"", "IntelliJ IDEA"),
     ("\"ij-classic\"", "IntelliJ IDEA Classic"),
     ("\"visual-studio\"", "Visual Studio"),
     ("\"vscode\"", "VS Code"),
-    ("\"sublimeText\"", "Sublime Text"),
-    ("\"eclipse\"", "Eclipse"),
     ("\"emacs\"", "Emacs"),
+    ("\"eclipse\"", "Eclipse"),
+    ("\"sublimeText\"", "Sublime Text"),
 ];
 const AUTO_SAVE: &[(&str, &str)] = &[
     ("\"Off\"", "Off"),
     ("\"OnFocus\"", "On focus change"),
     ("\"AfterDelay\"", "After delay"),
 ];
-const FONTS: &[(&str, &str)] = &[
-    ("\"JetBrains Mono\"", "JetBrains Mono"),
-    ("\"Cascadia Mono\"", "Cascadia Mono"),
-    ("\"Consolas\"", "Consolas"),
-    ("\"Courier New\"", "Courier New"),
-];
-const WHITESPACE: &[(&str, &str)] = &[("false", "None"), ("true", "All")];
+const WHITESPACE: &[(&str, &str)] = &[("\"All\"", "All"), ("\"None\"", "None")];
 const LINE_NUMBERS: &[(&str, &str)] = &[
-    ("\"On\"", "On"),
     ("\"Off\"", "Off"),
+    ("\"On\"", "On"),
     ("\"Relative\"", "Relative"),
 ];
 const INDENT: &[(&str, &str)] = &[("\"Spaces\"", "Spaces"), ("\"Tabs\"", "Tabs")];
-// Fleet's values as its Settings dropdown writes them (sixteenth pass): Block,
-// Outline, Underline, Vertical (the default) and VerticalThin; WEEP draws the
-// three listed.
+// Fleet's values as its Settings dropdown writes and labels them; WEEP
+// draws all five.
 const CARETS: &[(&str, &str)] = &[
-    ("\"Vertical\"", "Vertical"),
     ("\"Block\"", "Block"),
+    ("\"Outline\"", "Outline"),
     ("\"Underline\"", "Underline"),
+    ("\"Vertical\"", "Vertical"),
+    ("\"VerticalThin\"", "VerticalThin"),
 ];
 const CLICKS: &[(&str, &str)] = &[
-    ("\"Single\"", "Single click"),
-    ("\"Double\"", "Double click"),
+    ("\"singleClick\"", "Single click"),
+    ("\"doubleClick\"", "Double click"),
 ];
+// Each written as its label; "Same as in the editor" follows
+// `editor.caretShape` (`weep_settings::Settings::terminal_caret_shape`).
 const TERMINAL_CARETS: &[(&str, &str)] = &[
-    ("null", "Same as in the editor"),
-    ("\"Vertical\"", "Vertical"),
     ("\"Block\"", "Block"),
+    ("\"Outline\"", "Outline"),
+    ("\"Same as in the editor\"", "Same as in the editor"),
     ("\"Underline\"", "Underline"),
+    ("\"Vertical\"", "Vertical"),
+    ("\"VerticalThin\"", "VerticalThin"),
 ];
+/// `terminal.profile.default`: Fleet's "system", the system's shell
+/// (`weep_terminal::Profile::default_of`); Windows' page showed `pwsh`.
+#[cfg(not(windows))]
+const DEFAULT_PROFILE: &str = "\"system\"";
+#[cfg(windows)]
+const DEFAULT_PROFILE: &str = "\"pwsh\"";
 
-/// The web pack's step 2: Fleet's "On reformat" group (Tools), its keys
-/// from `documentation.yaml`, its labels and defaults as Fleet's page shows
-/// them (`settings-workspace-scope-on-reformat.png` and `-end.png`, the
-/// forms pass) but Prettier's mode, which is WEEP's `Auto` where Fleet's
-/// page shows "Never" (the owner's decision 5). Shown only while the
-/// workspace holds a file a row's glob takes (`settings_view`,
-/// [`formatting_key`]).
+/// The web pack's step 2: Fleet's "On reformat" group (Tools), in the
+/// workspace scope only, as Fleet shows it. Its keys from
+/// `documentation.yaml`, its labels, values, descriptions and sub-headings
+/// as Fleet 1.48.261's page shows them, but two of the owner's decisions:
+/// Prettier's mode defaults to WEEP's `Auto` where Fleet's page shows
+/// "Never" (decision 5), and the globs take Vue, Svelte and Astro files too.
+/// Shown only while the workspace holds a file a row's glob takes
+/// (`settings_view`, [`formatting_key`]): WEEP's rule, where Fleet always
+/// shows it.
 const ON_REFORMAT: Group = Group {
     title: Some("On reformat"),
     items: &[
         item(
             "Run Prettier",
             "prettier.mode",
-            Kind::Dropdown(TOOL_MODES),
+            Kind::Dropdown(PRETTIER_MODES),
             "\"Auto\"",
-        ),
+        )
+        .describe(ON_SAVE),
         item(
             "Run for files",
             "prettier.applicableFilesGlob",
             Kind::Text,
             "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
-        ),
+        )
+        .describe(GLOB)
+        .enabled_unless("prettier.mode", "\"Disabled\""),
         item(
             "Path to Prettier binary",
             "prettier.specificBinary",
             Kind::Text,
             "\"\"",
-        ),
+        )
+        .enabled_if("prettier.mode", "\"Enabled\""),
         item(
             "Run ESLint",
             "nodejs.editor.formatOnSave.eslint.mode",
-            Kind::Dropdown(TOOL_MODES),
+            Kind::Dropdown(LINTER_MODES),
             "\"Auto\"",
-        ),
+        )
+        .describe(ON_SAVE)
+        .under("ESLint"),
         item(
             "Run for files",
             "nodejs.editor.formatOnSave.eslint.glob",
             Kind::Text,
             "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
-        ),
+        )
+        .describe(GLOB)
+        .enabled_unless("nodejs.editor.formatOnSave.eslint.mode", "\"Disabled\""),
         item(
             "Run StyleLint",
             "nodejs.editor.formatOnSave.stylelint.mode",
-            Kind::Dropdown(TOOL_MODES),
+            Kind::Dropdown(LINTER_MODES),
             "\"Auto\"",
-        ),
+        )
+        .describe(ON_SAVE)
+        .under("StyleLint"),
         item(
             "Run for files",
             "nodejs.editor.formatOnSave.stylelint.glob",
             Kind::Text,
             "\"{**/*,*}.{css, less, scss}\"",
-        ),
+        )
+        .describe(GLOB)
+        .enabled_unless("nodejs.editor.formatOnSave.stylelint.mode", "\"Disabled\""),
     ],
 };
 
@@ -242,12 +380,20 @@ pub const SECTIONS: &[Section] = &[
         groups: &[Group {
             title: None,
             items: &[
-                item("Theme", "theme", Kind::Dropdown(THEMES), "\"dark\""),
-                // WEEP's own row: Fleet has no skin (`weep.skin`).
-                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
+                item("Theme", "theme", Kind::Dropdown(THEMES), "\"dark\"").centred(),
                 item("Zoom", "zoomLevel", Kind::Dropdown(ZOOMS), "1.0"),
                 item("Keymap", "keymap", Kind::Dropdown(KEYMAPS), "\"fleet\""),
                 item("Auto save", "autoSave", Kind::Dropdown(AUTO_SAVE), "\"OnFocus\""),
+                // Fleet's row as its General page shows it (the vim probe,
+                // `21-settings-vim.png`); Fleet links "limited features".
+                described(
+                    "Enable Vim emulation",
+                    "vimEmulationEnabled",
+                    "false",
+                    "Experimental version with limited features",
+                ),
+                // WEEP's own row: Fleet has no skin (`weep.skin`).
+                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
                 // WEEP's own row: Fleet has no frame rate overlay (`frame_meter.rs`).
                 described(
                     "Show the frame rate",
@@ -261,14 +407,6 @@ pub const SECTIONS: &[Section] = &[
                     "weep.window.customTitleBar",
                     "true",
                     "On Linux, the toolbar is the window's title bar, with WEEP's own caption buttons, where the system allows it; off, the system's title bar",
-                ),
-                // Fleet's row as its General page shows it (the vim probe,
-                // `21-settings-vim.png`); Fleet links "limited features".
-                described(
-                    "Enable Vim emulation",
-                    "vimEmulationEnabled",
-                    "false",
-                    "Experimental version with limited features",
                 ),
                 // WEEP's own rows: vim mode beyond the editor (`crate::vim`).
                 described(
@@ -300,7 +438,14 @@ pub const SECTIONS: &[Section] = &[
             Group {
                 title: Some("Font"),
                 items: &[
-                    item("Font", "editor.fontFamily", Kind::Dropdown(FONTS), "\"JetBrains Mono\""),
+                    item(
+                        "Font",
+                        "editor.fontFamily",
+                        Kind::Font {
+                            same_as_editor: false,
+                        },
+                        "\"JetBrains Mono\"",
+                    ),
                     item("Font size", "editor.fontSize", Kind::Number, "13.0"),
                     item("Line height", "editor.lineSpacing", Kind::Number, "1.7"),
                     check("Enable ligatures", "editor.ligatures", "true"),
@@ -310,7 +455,13 @@ pub const SECTIONS: &[Section] = &[
                 title: Some("Appearance"),
                 items: &[
                     check("Enable soft wraps", "editor.softWrapEnabled", "false"),
-                    item("Show whitespace", "editor.renderWhitespace", Kind::Dropdown(WHITESPACE), "false"),
+                    item(
+                        "Show whitespace",
+                        "editor.renderWhitespace",
+                        Kind::Dropdown(WHITESPACE),
+                        "\"None\"",
+                    )
+                    .centred(),
                     check("Show indent guides", "editor.showIndentGuides", "true"),
                     described(
                         "Show code interlines",
@@ -319,10 +470,28 @@ pub const SECTIONS: &[Section] = &[
                         "Show markers in the code with the number of usages and implementations (code vision)",
                     ),
                     described(
+                        "Show inlay hints",
+                        "editor.showInlayHints",
+                        "true",
+                        "Inlay hints provide additional information about your code, such as parameter names and variable types",
+                    ),
+                    described(
                         "Show sticky lines",
                         "editor.showStickyLines",
                         "true",
                         "Show the nested scopes at the top of the editor while scrolling",
+                    ),
+                    // Off, the bar shows only for a while after a scroll and
+                    // under the pointer (`editor.rs`, `scrollbar.rs`).
+                    check(
+                        "Always show vertical scrollbar",
+                        "editor.alwaysShowVerticalScrollbar",
+                        "true",
+                    ),
+                    check(
+                        "Always show horizontal scrollbar",
+                        "editor.alwaysShowHorizontalScrollbar",
+                        "false",
                     ),
                     check("Show inspections status in the top-right corner", "editor.showFileStatus", "true"),
                     check(
@@ -331,7 +500,25 @@ pub const SECTIONS: &[Section] = &[
                         "true",
                     ),
                     check("Show run icons in the gutter", "editor.renderRunInGutter", "true"),
-                    // M8: the label is the documentation's line (estimate: Fleet's page unprobed).
+                    item(
+                        "Line numbers",
+                        "editor.lineNumbers",
+                        Kind::Dropdown(LINE_NUMBERS),
+                        "\"On\"",
+                    )
+                    .centred(),
+                    check("Show visual guides", "editor.showVisualGuides", "true"),
+                    guides(),
+                    check(
+                        "Show problems and documentation tooltip on hover",
+                        "editor.showTooltipOnHover",
+                        "true",
+                    ),
+                    item("Tooltip delay", "editor.hoverTooltipDelayMs", Kind::Number, "500")
+                        .indented()
+                        .enabled_if("editor.showTooltipOnHover", "true"),
+                    // M8: a Fleet key with no row on Fleet 1.48's page; the
+                    // label is the documentation's line.
                     check("Show breakpoints in the gutter", "editor.showBreakpoints", "true"),
                     // M9, WEEP's own rows (`docs/rust-tools.md`): Fleet has none of the three.
                     described(
@@ -354,28 +541,13 @@ pub const SECTIONS: &[Section] = &[
                         "Name the author of most of a declaration's lines, from Git, in its code interline",
                     ),
                     check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
-                    item("Line numbers", "editor.lineNumbers", Kind::Dropdown(LINE_NUMBERS), "\"On\""),
-                    check("Show visual guides", "editor.showVisualGuides", "true"),
-                    guides(),
-                    check(
-                        "Show problems and documentation tooltip on hover",
-                        "editor.showTooltipOnHover",
-                        "true",
-                    ),
-                    Item {
-                        label: "Tooltip delay",
-                        key: "editor.hoverTooltipDelayMs",
-                        kind: Kind::Number,
-                        default: "500",
-                        description: None,
-                        indent: true,
-                    },
                 ],
             },
             Group {
                 title: Some("Code"),
                 items: &[
-                    item("Indent using", "editor.indentStyle", Kind::Dropdown(INDENT), "\"Spaces\""),
+                    item("Indent using", "editor.indentStyle", Kind::Dropdown(INDENT), "\"Spaces\"")
+                        .centred(),
                     item("Tab size", "editor.tabSize", Kind::Number, "4"),
                     described(
                         "Automatically detect indentation based on file content",
@@ -395,46 +567,6 @@ pub const SECTIONS: &[Section] = &[
                     ),
                 ],
             },
-            // Fleet's spellchecker has no row on Fleet's page (probed 2026-12-10:
-            // "spell" finds nothing); these are WEEP's, at the owner's ask, the
-            // switch on Fleet's own key and default, the labels estimates.
-            Group {
-                title: Some("Spelling"),
-                items: &[
-                    described(
-                        "Check spelling",
-                        "spellchecker.daemon.enable",
-                        "false",
-                        "Underline misspelled words in text files, Markdown, and the comments and strings of code",
-                    ),
-                    Item {
-                        label: "Correct common misspellings while typing",
-                        key: "weep.autocorrect.enabled",
-                        kind: Kind::Checkbox,
-                        default: "true",
-                        description: Some("In text files and Markdown, as a word is ended by a space or punctuation"),
-                        indent: true,
-                    },
-                    item("Custom dictionaries", "spellchecker.dictionaries.hunspell", Kind::Link, "[]"),
-                    item("Autocorrect replacements", "weep.autocorrect.replacements", Kind::Link, "{}"),
-                ],
-            },
-            // M7: the Smart Mode rows. Fleet's page for them was not shot
-            // (batch 12); the labels are estimates, the keys and defaults
-            // from `documentation.yaml`.
-            Group {
-                title: Some("Smart Mode"),
-                items: &[
-                    described(
-                        "Semantic highlighting",
-                        "editor.semanticHighlighting",
-                        "true",
-                        "Highlight code based on its semantics, as the language server resolves it",
-                    ),
-                    item("Completion auto popup delay", "completion.autoPopupDelay", Kind::Number, "100"),
-                    check("Rename symbol usages automatically when typing", "rename.autoRenameOnTyping", "true"),
-                ],
-            },
             Group {
                 title: Some("Tabs"),
                 items: &[
@@ -448,7 +580,8 @@ pub const SECTIONS: &[Section] = &[
                 items: &[
                     check("Enable caret blinking", "editor.caretBlinkingEnabled", "true"),
                     check("Enable smooth caret animation", "editor.caretSmoothAnimation", "true"),
-                    item("Caret shape", "editor.caretShape", Kind::Dropdown(CARETS), "\"Vertical\""),
+                    item("Caret shape", "editor.caretShape", Kind::Dropdown(CARETS), "\"Vertical\"")
+                        .centred(),
                 ],
             },
             Group {
@@ -466,6 +599,46 @@ pub const SECTIONS: &[Section] = &[
                     ),
                 ],
             },
+            // Fleet's spellchecker has no row on Fleet's page (probed 2026-12-10:
+            // "spell" finds nothing); these are WEEP's, at the owner's ask, the
+            // switch on Fleet's own key and default, the labels estimates.
+            Group {
+                title: Some("Spelling"),
+                items: &[
+                    described(
+                        "Check spelling",
+                        "spellchecker.daemon.enable",
+                        "false",
+                        "Underline misspelled words in text files, Markdown, and the comments and strings of code",
+                    ),
+                    described(
+                        "Correct common misspellings while typing",
+                        "weep.autocorrect.enabled",
+                        "true",
+                        "In text files and Markdown, as a word is ended by a space or punctuation",
+                    )
+                    .indented()
+                    .enabled_if("spellchecker.daemon.enable", "true"),
+                    item("Custom dictionaries", "spellchecker.dictionaries.hunspell", Kind::Link, "[]"),
+                    item("Autocorrect replacements", "weep.autocorrect.replacements", Kind::Link, "{}"),
+                ],
+            },
+            // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
+            // 1.48.261 probe); the labels are estimates, the keys and
+            // defaults from `documentation.yaml`.
+            Group {
+                title: Some("Smart Mode"),
+                items: &[
+                    described(
+                        "Semantic highlighting",
+                        "editor.semanticHighlighting",
+                        "true",
+                        "Highlight code based on its semantics, as the language server resolves it",
+                    ),
+                    item("Completion auto popup delay", "completion.autoPopupDelay", Kind::Number, "100"),
+                    check("Rename symbol usages automatically when typing", "rename.autoRenameOnTyping", "true"),
+                ],
+            },
         ],
     },
     Section {
@@ -479,7 +652,6 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                 )],
             },
-            ON_REFORMAT,
             Group {
                 title: Some("Files"),
                 items: &[
@@ -490,15 +662,20 @@ pub const SECTIONS: &[Section] = &[
                         "Display nested subfolders in a compact, single-line view to save vertical space",
                     ),
                     check("Select open file in Files tool", "files.selectOpenedFile", "true"),
-                    item("Open file on", "files.openFileMode", Kind::Dropdown(CLICKS), "\"Single\""),
-                    item("Expand folder on", "files.toggleFolderMode", Kind::Dropdown(CLICKS), "\"Double\""),
-                    link("Exclude", "files.exclude"),
+                    item(
+                        "Open file on",
+                        "files.openFileMode",
+                        Kind::Dropdown(CLICKS),
+                        "\"singleClick\"",
+                    ),
+                    item(
+                        "Expand folder on",
+                        "files.toggleFolderMode",
+                        Kind::Dropdown(CLICKS),
+                        "\"doubleClick\"",
+                    ),
+                    item("Exclude", "files.exclude", Kind::Link, "[\".DS_Store\", \".git\"]"),
                 ],
-            },
-            // M12, WEEP's own (`weep.todo.patterns`): the TODO tool's patterns.
-            Group {
-                title: Some("TODO"),
-                items: &[link("Patterns", "weep.todo.patterns")],
             },
             Group {
                 title: Some("Run and Debug"),
@@ -537,17 +714,13 @@ pub const SECTIONS: &[Section] = &[
                 title: Some("Git"),
                 items: &[
                     check("Auto-fetch repositories", "git.autoFetch", "true"),
-                    Item {
-                        label: "Auto-fetch interval",
-                        key: "git.fetchInterval",
-                        kind: Kind::Number,
-                        default: "15.0",
-                        description: None,
-                        indent: true,
-                    },
+                    item("Auto-fetch interval", "git.fetchInterval", Kind::Number, "15.0")
+                        .indented()
+                        .enabled_if("git.autoFetch", "true"),
                     check("Show changes in the gutter", "editor.showLineStatus", "true"),
                     check("Show confirmation on push", "git.push.confirm", "true"),
                     check("Show confirmation on revert", "git.revert.confirm", "true"),
+                    // A Fleet key with no row on Fleet 1.48's page.
                     check(
                         "Show conflicts in 3 sides view",
                         "git.enable3WayDiffView",
@@ -558,17 +731,61 @@ pub const SECTIONS: &[Section] = &[
             Group {
                 title: Some("Terminal"),
                 items: &[
-                    item("Font", "terminal.fontFamily", Kind::Dropdown(FONTS), "\"JetBrains Mono\""),
+                    // Fleet's row writes `editor.fontFamily` (its bug, the
+                    // 1.48.261 probe); WEEP's writes the key the row resets.
+                    item(
+                        "Font",
+                        "terminal.fontFamily",
+                        Kind::Font {
+                            same_as_editor: true,
+                        },
+                        "\"Same as in the editor\"",
+                    ),
                     item("Font size", "terminal.fontSize", Kind::Number, "13.0"),
                     item("Line height", "terminal.lineSpacing", Kind::Number, "1.7"),
-                    item("Caret shape", "terminal.caretShape", Kind::Dropdown(TERMINAL_CARETS), "null"),
+                    item(
+                        "Caret shape",
+                        "terminal.caretShape",
+                        Kind::Dropdown(TERMINAL_CARETS),
+                        "\"Same as in the editor\"",
+                    )
+                    .centred(),
                     check("Clear terminal on ⌘K", "terminal.clearTerminalOnCmdK", "false"),
+                    // Shown on Linux too, as Fleet does; it acts on macOS only.
+                    check("Use ⌥ Option as Meta key", "terminal.useMacOptionAsMeta", "false"),
                     check("Focus editor on Esc", "terminal.enableFocusEditorOnEsc", "false"),
                     check("Copy to clipboard on selection", "terminal.copyOnSelection", "false"),
                     check("Terminal bell", "terminal.bell", "true"),
                     check("Launch terminal in new workspaces", "launchTerminalOnOpen", "false"),
-                    item("Default profile", "terminal.profile.default", Kind::Text, "\"pwsh\""),
-                    link("Terminal profiles", "terminal.profiles"),
+                    check(
+                        "Enable integration with the system shell",
+                        "terminal.shellIntegration",
+                        "true",
+                    ),
+                    check(
+                        "Add JDK to JAVA_HOME and PATH",
+                        "java.terminal.addJavaToolchain",
+                        "true",
+                    ),
+                    // A new terminal's PATH starts with the workspace's
+                    // `node_modules/.bin` where it has one (`workspace/terminals.rs`).
+                    check(
+                        "Add 'node_modules/.bin' to PATH",
+                        "nodejs.terminal.addNodeModules",
+                        "true",
+                    ),
+                    check(
+                        "Activate Python virtual environment",
+                        "python.terminal.activateVirtualEnv",
+                        "true",
+                    ),
+                    item(
+                        "Default profile",
+                        "terminal.profile.default",
+                        Kind::TerminalProfile,
+                        DEFAULT_PROFILE,
+                    ),
+                    item("Terminal profiles", "terminal.profiles", Kind::Link, "[]"),
                 ],
             },
             Group {
@@ -580,6 +797,11 @@ pub const SECTIONS: &[Section] = &[
                     "\"docker\"",
                 )],
             },
+            // M12, WEEP's own (`weep.todo.patterns`): the TODO tool's patterns.
+            Group {
+                title: Some("TODO"),
+                items: &[link("Patterns", "weep.todo.patterns")],
+            },
         ],
     },
     Section {
@@ -589,22 +811,23 @@ pub const SECTIONS: &[Section] = &[
                 title: Some("Appearance"),
                 items: &[
                     check("Enable UI animations", "animationEnabled", "true"),
-                    // Fleet's keys (its page's place for them was not seen);
-                    // the time is WEEP's own (`smooth_scroll.rs`).
+                    check("Show key combinations when using shortcuts", "showShortcuts", "false"),
+                    // Fleet's keys with no row on Fleet 1.48's page; the time
+                    // is WEEP's own (`smooth_scroll.rs`).
                     described(
                         "Smooth scrolling",
                         "smoothScrolling",
                         "false",
                         "Animate the scroll of a mouse wheel's notch; a touchpad's scroll is left as it is",
                     ),
-                    Item {
-                        label: "Smooth scrolling time, ms",
-                        key: "weep.smoothScrolling.duration",
-                        kind: Kind::Number,
-                        default: "150",
-                        description: None,
-                        indent: true,
-                    },
+                    item(
+                        "Smooth scrolling time, ms",
+                        "weep.smoothScrolling.duration",
+                        Kind::Number,
+                        "150",
+                    )
+                    .indented()
+                    .enabled_if("smoothScrolling", "true"),
                     item("Scroll sensitivity", "scrollSensitivity", Kind::Number, "1.0"),
                     // WEEP's own (`zoom.rs`): Fleet has no wheel zoom.
                     described(
@@ -613,7 +836,6 @@ pub const SECTIONS: &[Section] = &[
                         "true",
                         "Cmd on macOS. The text under the pointer, a split's editors or a terminal; with Alt (Option) too, the whole window",
                     ),
-                    check("Show key combinations when using shortcuts", "showShortcuts", "false"),
                 ],
             },
             Group {
@@ -632,12 +854,20 @@ pub const SECTIONS: &[Section] = &[
                 items: &[
                     check("Reopen workspaces on startup", "restoreWorkspacesOnStartup", "true"),
                     check(
-                        "Show startup page when closing the last window",
+                        "Show startup page when closing the last workspace",
                         "showEmptyStateOnLastClosedWindow",
                         // WEEP's default, not Fleet's (`weep-settings::workbench`).
                         "false",
                     ),
-                    check("Confirm before quitting", "warn.before.quitting", "false"),
+                    // Fleet's words are "When enabled, hold ⌘Q or press it
+                    // twice to quit"; WEEP asks in a dialog instead
+                    // (`workspace/closing.rs`), so its own words.
+                    described(
+                        "Warn before quitting",
+                        "warn.before.quitting",
+                        "false",
+                        "When enabled, quitting, or closing the last window when that quits, asks \"Quit WEEP?\" first",
+                    ),
                 ],
             },
         ],
@@ -645,11 +875,9 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 /// M10: the workspace scope (`settings-workspace-scope.png`,
-/// `f-ws-*.png`): what Fleet's page shows for the workspace's
-/// `.fleet/settings.json`, less what WEEP does not do. Left out: General's
-/// "Exclude folders from workspace" (`excluded`, which WEEP does not read)
-/// and "Run and Debug" ("Reload classes after compilation": the JVM's).
-/// Tools' "On reformat" came with the web pack's step 2.
+/// `f-ws-*.png`, and the 1.48.261 probe): what Fleet's page shows for the
+/// workspace's `.fleet/settings.json`, less the rows the module's comment
+/// leaves out. Tools' "On reformat" shows in this scope alone, as Fleet's.
 pub fn workspace_sections() -> &'static [Section] {
     static SECTIONS: std::sync::OnceLock<Vec<Section>> = std::sync::OnceLock::new();
     SECTIONS.get_or_init(|| {
@@ -669,6 +897,11 @@ fn toolchains_section(kinds: &[&'static weep_toolchain::Kind]) -> Section {
         title: None,
         items: ADD,
     }];
+    // Fleet's kinds first (those Fleet keeps a list of in its settings,
+    // Node.js), WEEP's own after (Rust), as its groups come after Fleet's
+    // in every section; each part in the language table's order.
+    let mut kinds = kinds.to_vec();
+    kinds.sort_by_key(|k| k.list_key.is_none());
     for kind in kinds {
         let row = item(kind.name, "toolchains", Kind::Toolchain(kind.id), "null");
         groups.push(Group {
@@ -728,7 +961,12 @@ const WORKSPACE_FIXED: &[Section] = &[
             ON_REFORMAT,
             Group {
                 title: Some("Files"),
-                items: &[link("Exclude", "files.exclude")],
+                items: &[item(
+                    "Exclude",
+                    "files.exclude",
+                    Kind::Link,
+                    "[\".DS_Store\", \".git\"]",
+                )],
             },
         ],
     },
@@ -767,29 +1005,49 @@ pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn defaults_parse_and_keys_are_unique() {
+    fn items(sections: &[Section]) -> impl Iterator<Item = &Item> {
+        sections
+            .iter()
+            .flat_map(|s| s.groups.iter().flat_map(|g| g.items.iter()))
+    }
+
+    /// In one scope: each default parses, a key has one row, a dropdown's
+    /// default is among its options, and a row's `enabled` names a row of
+    /// the same scope with a JSON value.
+    fn check_scope(sections: &[Section]) {
         let mut keys = Vec::new();
-        for s in SECTIONS {
-            for g in s.groups {
-                for i in g.items {
-                    serde_json::from_str::<serde_json::Value>(i.default)
-                        .unwrap_or_else(|e| panic!("{}: {e}", i.key));
-                    assert!(!keys.contains(&i.key), "duplicate {}", i.key);
-                    keys.push(i.key);
-                    if let Kind::Dropdown(options) = i.kind {
-                        let default: serde_json::Value = serde_json::from_str(i.default).unwrap();
-                        assert!(
-                            options.iter().any(|(json, _)| {
-                                values_equal(&serde_json::from_str(json).unwrap(), &default)
-                            }),
-                            "{}: default not among its options",
-                            i.key
-                        );
-                    }
-                }
+        for i in items(sections) {
+            let default: serde_json::Value =
+                serde_json::from_str(i.default).unwrap_or_else(|e| panic!("{}: {e}", i.key));
+            assert!(
+                !keys.contains(&i.key) || i.key == "toolchains",
+                "duplicate {}",
+                i.key
+            );
+            keys.push(i.key);
+            if let Kind::Dropdown(options) = i.kind {
+                assert!(
+                    options.iter().any(|(json, _)| {
+                        values_equal(&serde_json::from_str(json).unwrap(), &default)
+                    }),
+                    "{}: default not among its options",
+                    i.key
+                );
             }
         }
+        for i in items(sections) {
+            if let Some(enable) = i.enabled {
+                serde_json::from_str::<serde_json::Value>(enable.value)
+                    .unwrap_or_else(|e| panic!("{}: {e}", i.key));
+                assert!(keys.contains(&enable.key), "{}: {}", i.key, enable.key);
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_parse_and_keys_are_unique() {
+        check_scope(SECTIONS);
+        check_scope(workspace_sections());
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
         // What an f32 zoom written as f64 left in settings files.
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1.1f32)), "110%");
@@ -817,6 +1075,15 @@ mod tests {
                 row.binary_key.is_some(),
                 row.binary_key.and_then(of).is_some()
             );
+            // A glob is greyed while its tool's mode is Never.
+            assert_eq!(
+                glob.enabled,
+                Some(Enable {
+                    key: row.mode_key,
+                    value: "\"Disabled\"",
+                    equal: false
+                })
+            );
         }
         assert!(ON_REFORMAT.items.iter().all(|i| formatting_key(i.key)));
         assert!(!formatting_key("editor.formatOnSave"));
@@ -824,23 +1091,99 @@ mod tests {
 
     #[test]
     fn the_workspace_scope_uses_the_global_keys() {
-        let global: Vec<&str> = SECTIONS
-            .iter()
-            .flat_map(|s| s.groups.iter().flat_map(|g| g.items.iter().map(|i| i.key)))
-            .collect();
-        for s in workspace_sections() {
-            for g in s.groups {
-                for i in g.items {
-                    assert!(
-                        global.contains(&i.key) || i.key == "toolchains",
-                        "{} is not a key of the Global scope",
-                        i.key
-                    );
-                }
+        let global: Vec<&Item> = items(SECTIONS).collect();
+        for i in items(workspace_sections()) {
+            // On reformat is the workspace scope's alone, as Fleet's.
+            if formatting_key(i.key) {
+                assert!(!global.iter().any(|g| g.key == i.key), "{}", i.key);
+                continue;
             }
+            if i.key == "toolchains" {
+                continue;
+            }
+            let g = global
+                .iter()
+                .find(|g| g.key == i.key)
+                .unwrap_or_else(|| panic!("{} is not a key of the Global scope", i.key));
+            assert_eq!(g.default, i.default, "{}", i.key);
         }
         // Fleet's order of sections in the workspace scope.
         let titles: Vec<&str> = workspace_sections().iter().map(|s| s.title).collect();
         assert_eq!(titles, ["General", "Toolchains", "Editor", "Tools"]);
+        // Fleet's Node.js group before WEEP's own Rust one.
+        let groups: Vec<&str> = workspace_sections()[1]
+            .groups
+            .iter()
+            .filter_map(|g| g.title)
+            .collect();
+        let at = |name: &str| groups.iter().position(|g| *g == name);
+        assert!(at("Node.js").unwrap() < at("Rust").unwrap(), "{groups:?}");
+    }
+
+    #[test]
+    fn fleets_rows_come_before_weeps_own() {
+        // General's Fleet part ends at Vim emulation.
+        let general: Vec<&str> = SECTIONS[0].groups[0].items.iter().map(|i| i.key).collect();
+        let vim = general
+            .iter()
+            .position(|k| *k == "vimEmulationEnabled")
+            .unwrap();
+        assert!(general[vim + 1..].iter().all(|k| k.starts_with("weep.")));
+        assert!(general[..vim].iter().all(|k| !k.starts_with("weep.")));
+        // In every group, no Fleet row after one of WEEP's own.
+        for s in SECTIONS {
+            for g in s.groups {
+                let first_own = g.items.iter().position(|i| i.key.starts_with("weep."));
+                if let Some(at) = first_own {
+                    assert!(
+                        g.items[at..]
+                            .iter()
+                            .all(|i| i.key.starts_with("weep.") || !fleets_row(i.key)),
+                        "{:?}",
+                        g.title
+                    );
+                }
+            }
+        }
+        // Groups of WEEP's alone after Fleet's.
+        let titles =
+            |s: usize| -> Vec<&str> { SECTIONS[s].groups.iter().filter_map(|g| g.title).collect() };
+        assert_eq!(
+            titles(1),
+            [
+                "Font",
+                "Appearance",
+                "Code",
+                "Tabs",
+                "Caret",
+                "New File",
+                "Spelling",
+                "Smart Mode"
+            ]
+        );
+        assert_eq!(
+            titles(2),
+            [
+                "Gradle",
+                "Files",
+                "Run and Debug",
+                "Git",
+                "Terminal",
+                "Docker",
+                "TODO"
+            ]
+        );
+    }
+
+    /// Fleet keys some row of WEEP's shows though Fleet's page has none.
+    fn fleets_row(key: &str) -> bool {
+        ![
+            "editor.showBreakpoints",
+            "smoothScrolling",
+            "scrollSensitivity",
+            "git.enable3WayDiffView",
+            "spellchecker.dictionaries.hunspell",
+        ]
+        .contains(&key)
     }
 }

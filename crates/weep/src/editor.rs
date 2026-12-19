@@ -391,6 +391,10 @@ struct ViewOptions {
     coverage: bool,
     /// M12: bookmarks (no setting: off only in a hosted view).
     bookmarks: bool,
+    /// `editor.alwaysShowVerticalScrollbar`, `editor.alwaysShowHorizontalScrollbar`:
+    /// off, a bar shows for a while after a scroll and under the pointer.
+    vertical_bar: bool,
+    horizontal_bar: bool,
 }
 
 /// Whether a file in `language` soft-wraps whatever `editor.softWrapEnabled`
@@ -401,6 +405,19 @@ struct ViewOptions {
 /// editor-gaps").
 fn always_wraps(language: Option<Language>) -> bool {
     language == Some(Language::Markdown)
+}
+
+/// A bar shown only after a scroll is drawn again when it starts to go
+/// (`scrollbar::BarState::wake_at`).
+fn wake_later(editor: &Entity<EditorView>, wake: Option<std::time::Duration>, cx: &mut App) {
+    if let Some(wait) = wake {
+        let editor = editor.downgrade();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = editor.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
 }
 
 impl ViewOptions {
@@ -448,6 +465,8 @@ impl ViewOptions {
             gutter_marks: settings.weep_editor_show_gutter_marks(),
             coverage: settings.weep_coverage_show_in_gutter(),
             bookmarks: true,
+            vertical_bar: settings.editor_always_show_vertical_scrollbar(),
+            horizontal_bar: settings.editor_always_show_horizontal_scrollbar(),
         }
     }
 
@@ -1161,6 +1180,9 @@ pub struct EditorView {
     /// No status badge and no scroll bar marks: a preview inside another
     /// surface (the inline usages').
     pub bare: bool,
+    /// `toggle-soft-wrap`: this view's soft wrap over the settings' (Fleet's
+    /// "in Current Editor"), until the view closes.
+    soft_wrap_override: Option<bool>,
     /// `goto` asked to centre before the view had a size: centred on the
     /// first layout.
     center_pending: bool,
@@ -1340,6 +1362,7 @@ impl EditorView {
             interline: None,
             line_wash: None,
             bare: false,
+            soft_wrap_override: None,
             center_pending: false,
             reveal_x: false,
             goals: inlay::Goals::default(),
@@ -3001,6 +3024,24 @@ impl EditorView {
         self.edit(cx, |c, b| c.toggle_block_comment(b, open, close));
         self.after_edit(cx);
     }
+    /// Whether the view soft-wraps its lines, as it last painted them.
+    pub fn soft_wraps(&self) -> bool {
+        self.options.soft_wrap
+    }
+
+    /// `toggle-soft-wrap`: this view's lines wrapped or not, whatever the
+    /// settings say, until it closes.
+    fn toggle_soft_wrap(&mut self, _: &ToggleSoftWrap, _: &mut Window, cx: &mut Context<Self>) {
+        self.soft_wrap_override = Some(!self.options.soft_wrap);
+        cx.notify();
+    }
+
+    /// Whether the document holds an edit to undo, and one to redo.
+    pub fn can_undo_redo(&self, cx: &App) -> (bool, bool) {
+        let buffer = &self.document.read(cx).buffer;
+        (buffer.can_undo(), buffer.can_redo())
+    }
+
     fn join_lines(&mut self, _: &JoinLines, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, |c, b| {
             let row = c.cursor_point(b).row;
@@ -5588,6 +5629,7 @@ impl EditorView {
             .on_action(cx.listener(Self::complete_statement))
             .on_action(cx.listener(Self::comment_block))
             .on_action(cx.listener(Self::join_lines))
+            .on_action(cx.listener(Self::toggle_soft_wrap))
             .on_action(cx.listener(Self::toggle_case))
             .on_action(cx.listener(Self::smart_cancel))
             .on_action(cx.listener(Self::add_caret_above))
@@ -6148,6 +6190,9 @@ impl Element for EditorElement {
             },
             language,
         );
+        if let Some(wrap) = self.editor.read(cx).soft_wrap_override {
+            options.soft_wrap = wrap;
+        }
         if self.editor.read(cx).bare {
             options.file_status = false;
             options.scrollbar_marks = false;
@@ -7968,14 +8013,16 @@ impl Element for EditorElement {
             let bar = bar.map(|thumb| {
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
-                let (look, animating) = self.editor.update(cx, |e, _| {
+                let shown = options.vertical_bar;
+                let (look, animating, wake) = self.editor.update(cx, |e, _| {
                     let hovered = e.bar_hovered && over;
-                    let look = e.bar.frame(hovered, thumb.start, true, now);
-                    (look, e.bar.animating(true, now))
+                    let look = e.bar.frame(hovered, thumb.start, shown, now);
+                    (look, e.bar.animating(shown, now), e.bar.wake_at(shown, now))
                 });
                 if animating {
                     window.request_animation_frame();
                 }
+                wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
                 let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
                 let short = m.scrollbar_track_end;
@@ -8038,13 +8085,22 @@ impl Element for EditorElement {
                 let thumb = e.hbar_thumb(cx)?;
                 let now = std::time::Instant::now();
                 let hovered = e.hbar_hovered && prepaint.hitbox.is_hovered(window);
-                let look = e.hbar.frame(hovered, thumb.start, true, now);
-                Some((thumb, look, e.hbar.animating(true, now), e.text_area()))
+                let shown = options.horizontal_bar;
+                let look = e.hbar.frame(hovered, thumb.start, shown, now);
+                let wake = e.hbar.wake_at(shown, now);
+                Some((
+                    thumb,
+                    look,
+                    e.hbar.animating(shown, now),
+                    wake,
+                    e.text_area(),
+                ))
             });
-            if let Some((thumb, look, animating, (left, width))) = level {
+            if let Some((thumb, look, animating, wake, (left, width))) = level {
                 if animating {
                     window.request_animation_frame();
                 }
+                wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
                 let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
                 let area = Bounds::new(

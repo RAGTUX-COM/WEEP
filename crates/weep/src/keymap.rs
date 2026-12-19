@@ -259,6 +259,8 @@ action_table! {
     "select-theme" => SelectTheme, WORKSPACE;
     // WEEP's own: the toolbar gear's menu by keys (Fleet's has no id).
     "weep/show-settings-menu" => ShowSettingsMenu, WORKSPACE;
+    // WEEP's own: the gear's "Configure Workspace..." (Fleet's row has no id).
+    "weep/configure-workspace" => ConfigureWorkspace, WORKSPACE;
     "quit" => Quit, WORKSPACE;
     "find" => Find, WORKSPACE;
     "replace" => Replace, WORKSPACE;
@@ -338,7 +340,19 @@ action_table! {
     "local-history/make-snapshot" => MakeSnapshot, WORKSPACE;
     "tabs/close-all-tabs" => CloseAllTabs, WORKSPACE;
     "copy-relative-path" => CopyRelativePath, WORKSPACE;
-    "about" => About, WORKSPACE;
+    // Fleet's Help › About id; `about`, WEEP's id before it, kept so a
+    // user's keymap naming it binds.
+    "show-about-dialog" | "about" => About, WORKSPACE;
+    // The main menu's rows (`main_menu.rs`), Fleet's ids. The app answers
+    // them but for `toggle-soft-wrap`, the focused editor's.
+    "new-workspace" => NewWorkspace, WORKSPACE;
+    "save-file-as" => SaveFileAs, WORKSPACE;
+    "unsplit-all" => UnsplitAll, WORKSPACE;
+    "toggle-soft-wrap" => ToggleSoftWrap, EDITOR;
+    "clear-recents" => ClearRecents, WORKSPACE;
+    "maximize-window" => MaximizeWindow, WORKSPACE;
+    "help/show-documentation" => HelpShowDocumentation, WORKSPACE;
+    "help/report-issue" => HelpReportIssue, WORKSPACE;
     "editor/change-line-endings" => ChangeLineEndings, WORKSPACE;
     "editor/paste-from-history" => PasteFromHistory, WORKSPACE;
     // M7: Smart Mode. Run by the workspace, which owns the language servers,
@@ -642,7 +656,11 @@ pub fn action_title(id: &str) -> String {
         "copy-path" => Some("Copy Path"),
         "copy-relative-path" => Some("Copy Relative Path"),
         "tabs/close-all-tabs" => Some("Close All Tabs"),
-        "about" => Some("About WEEP"),
+        "show-about-dialog" => Some("About WEEP"),
+        // The main menu's rows (`main_menu.rs`).
+        "new-workspace" => Some("New Window"),
+        "toggle-soft-wrap" => Some("Toggle Soft Wraps in Current Editor"),
+        "help/show-documentation" => Some("WEEP Documentation"),
         // Fleet's File menu row.
         "open" => Some("Open..."),
         "open-in-associated-application" => Some("Open in Associated Application"),
@@ -654,6 +672,7 @@ pub fn action_title(id: &str) -> String {
         "open-keymap" => Some("Edit Keymap..."),
         "select-theme" => Some("Select Theme"),
         "weep/show-settings-menu" => Some("Settings Menu"),
+        "weep/configure-workspace" => Some("Configure Workspace..."),
         "editor/paste-from-history" => Some("Paste from History"),
         "editor/change-line-endings" => Some("Change Line Endings"),
         "editor/move-caret-to-start-of-document" => Some("Move Caret to Start of Document"),
@@ -1075,6 +1094,13 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
                     if let Some(glyph) = punctuation(&part.to_ascii_lowercase()) {
                         return glyph.to_string();
                     }
+                    // Fleet's main menu: "Ctrl+Page Up", "Ctrl+Page Down" (Goto's
+                    // tab rows, the 2026-12-18 Linux menu pass).
+                    match part.to_ascii_lowercase().as_str() {
+                        "pageup" | "page_up" => return "Page Up".to_string(),
+                        "pagedown" | "page_down" => return "Page Down".to_string(),
+                        _ => {}
+                    }
                     // Fleet's Keymap tab: "Ctrl+Shift+Numpad /", "Numpad Enter".
                     if let Some(key) = numpad(&part.to_ascii_lowercase()) {
                         return key;
@@ -1306,6 +1332,14 @@ mod tests {
             "Numpad Enter"
         );
         assert_eq!(presentable_on("numpad7", Platform::Linux), "Numpad 7");
+        assert_eq!(
+            presentable_on("ctrl-pageup", Platform::Linux),
+            "Ctrl+Page Up"
+        );
+        assert_eq!(
+            presentable_on("ctrl-pagedown", Platform::Windows),
+            "Ctrl+Page Down"
+        );
     }
 
     #[test]
@@ -1365,8 +1399,8 @@ mod tests {
         // (the lightning, the workspace menu, the gear's settings menu, a
         // panel's tool tabs); Linux's desktop entry, installed and removed;
         // the tab row's menu's move and copy into a new window; vim mode's
-        // vimrc, edited and reloaded.
-        assert_eq!(own.len(), 84);
+        // vimrc, edited and reloaded; the gear's Configure Workspace....
+        assert_eq!(own.len(), 85);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

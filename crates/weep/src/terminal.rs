@@ -162,12 +162,9 @@ fn caret_shape(settings: &weep_settings::Settings) -> CursorShape {
 }
 
 impl TerminalView {
-    pub fn new(profile: Profile, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::with_env(profile, cwd, &[], cx)
-    }
-
     /// A terminal running `profile`'s program with `env` over the app's
-    /// environment (M8: a debug adapter's `runInTerminal`).
+    /// environment (M8: a debug adapter's `runInTerminal`; a shell's
+    /// `node_modules/.bin` on `PATH`).
     pub fn with_env(
         profile: Profile,
         cwd: PathBuf,

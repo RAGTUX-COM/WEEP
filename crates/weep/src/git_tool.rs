@@ -219,6 +219,8 @@ pub struct GitTool {
     branch: Option<String>,
     /// The upstream's name, for the Push button's label.
     upstream: Option<String>,
+    /// The repository has a remote.
+    has_remote: bool,
     /// Commits not on the upstream (every commit without one).
     unsynced: usize,
     commits: Vec<Commit>,
@@ -294,6 +296,7 @@ struct GitToolData {
     entries: Vec<StatusEntry>,
     branch: Option<String>,
     upstream: Option<String>,
+    has_remote: bool,
     unsynced: usize,
     commits: Vec<Commit>,
     /// Each commit's parents, for the tui skin's graph.
@@ -331,6 +334,7 @@ impl GitToolData {
             entries,
             branch: repo.branch(),
             upstream,
+            has_remote: repo.has_remote(),
             unsynced: match ahead_behind {
                 Some(ab) => ab.ahead,
                 None => repo.commit_count(),
@@ -378,6 +382,7 @@ impl GitTool {
             entries: Vec::new(),
             branch: None,
             upstream: None,
+            has_remote: false,
             unsynced: 0,
             commits: Vec::new(),
             parents: Parents::new(),
@@ -431,6 +436,7 @@ impl GitTool {
         cx.background_spawn(async move { drop(old) }).detach();
         self.branch = data.branch;
         self.upstream = data.upstream;
+        self.has_remote = data.has_remote;
         self.unsynced = data.unsynced;
         self.commits = data.commits;
         self.parents = data.parents;
@@ -2052,6 +2058,11 @@ fn unsynced_commit_row(ix: usize, commit: &Commit, theme: &Theme, m: &Metrics) -
 impl GitTool {
     /// The main menu's Push row is live: there are commits to push, or no
     /// upstream yet (Fleet greys it with nothing to push, menu-02).
+    /// Whether the repository has a remote, as last read.
+    pub fn has_remote(&self) -> bool {
+        self.has_remote
+    }
+
     pub fn can_push(&self) -> bool {
         self.upstream.is_none() || self.unsynced > 0
     }

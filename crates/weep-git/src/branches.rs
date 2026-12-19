@@ -454,7 +454,10 @@ mod tests {
         run(&work, &["commit", "-q", "-m", "one"]);
         run(dir.path(), &["init", "-q", "--bare", "origin.git"]);
         let bare = dir.path().join("origin.git");
+        // The main menu's Sync, Pull and Fetch wait for a remote.
+        assert!(!repo.has_remote());
         run(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        assert!(repo.has_remote());
         run(&work, &["push", "-q", "-u", "origin", "main"]);
         run(&work, &["checkout", "-q", "-b", "unmerged"]);
         std::fs::write(work.join("u.txt"), "u\n").unwrap();

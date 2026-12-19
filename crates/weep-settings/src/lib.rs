@@ -664,15 +664,15 @@ impl Settings {
     }
 
     /// `files.exclude`: "Listed files will be hidden from the Files tree", as
-    /// glob-like names. A fresh Fleet hides `.git` and nothing else that the
-    /// fixture showed, so that is the default.
+    /// glob-like names. Fleet's default is `[".DS_Store", ".git"]`, what its
+    /// Settings page's link inserts (the 1.48.261 probe).
     pub fn files_exclude(&self) -> Vec<String> {
         match self.get("files.exclude") {
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
-            _ => vec![".git".to_string()],
+            _ => vec![".DS_Store".to_string(), ".git".to_string()],
         }
     }
 
@@ -837,6 +837,21 @@ impl Settings {
         self.bool("editor.showFoldings").unwrap_or(true)
     }
 
+    /// `editor.alwaysShowVerticalScrollbar`: "Always show vertical
+    /// scrollbar"; off, the editor's bar shows for a while after a scroll and
+    /// under the pointer. True (Fleet's page, the 1.48.261 probe).
+    pub fn editor_always_show_vertical_scrollbar(&self) -> bool {
+        self.bool("editor.alwaysShowVerticalScrollbar")
+            .unwrap_or(true)
+    }
+
+    /// `editor.alwaysShowHorizontalScrollbar`: as the vertical one. False
+    /// (Fleet's page, the 1.48.261 probe).
+    pub fn editor_always_show_horizontal_scrollbar(&self) -> bool {
+        self.bool("editor.alwaysShowHorizontalScrollbar")
+            .unwrap_or(false)
+    }
+
     /// `editor.showScrollbarMarks`: "Show colored stripes on the vertical
     /// scrollbar that indicate warnings, errors, TODOs, and so on". Fleet's
     /// default is true.
@@ -998,10 +1013,11 @@ impl Settings {
     // Settings tool's Terminal page (seventh pass); the keys the page does
     // not show are estimates and say so.
 
-    /// `terminal.fontFamily`: "Font family". None means the editor's font
-    /// (the page shows JetBrains Mono).
+    /// `terminal.fontFamily`: "Font family". None means the editor's font:
+    /// unset, empty, or Fleet's default "Same as in the editor".
     pub fn terminal_font_family(&self) -> Option<&str> {
-        self.str("terminal.fontFamily").filter(|s| !s.is_empty())
+        self.str("terminal.fontFamily")
+            .filter(|s| !s.is_empty() && *s != SAME_AS_IN_THE_EDITOR)
     }
 
     /// `terminal.fontSize`: "Font size in pixels". 13.
@@ -1034,7 +1050,9 @@ impl Settings {
         self.font_features_of("terminal.fontFeatures")
     }
 
-    /// `terminal.caretShape`: "Caret shape"; null is "Same as in the editor".
+    /// `terminal.caretShape`: "Caret shape". None, the editor's shape, for
+    /// Fleet's default "Same as in the editor" (as its Settings page writes
+    /// it), null, or unset.
     pub fn terminal_caret_shape(&self) -> Option<CaretShape> {
         self.str("terminal.caretShape").and_then(CaretShape::parse)
     }
@@ -1089,11 +1107,19 @@ impl Settings {
     }
 
     /// `terminal.profile.default`: "Select default profile used in Terminal
-    /// tool", a profile's name (the page shows `pwsh` on Windows). None means
-    /// the first shell the machine has.
+    /// tool", a profile's name, or Fleet's default `system` on Linux and
+    /// macOS, the system's shell (`weep_terminal::Profile::default_of`; the
+    /// page shows `pwsh` on Windows). None means the first shell the machine
+    /// has.
     pub fn terminal_profile_default(&self) -> Option<&str> {
         self.str("terminal.profile.default")
             .filter(|s| !s.is_empty())
+    }
+
+    /// `nodejs.terminal.addNodeModules`: "Add 'node_modules/.bin' to PATH"
+    /// for a new terminal. True (Fleet's page, the 1.48.261 probe).
+    pub fn nodejs_terminal_add_node_modules(&self) -> bool {
+        self.bool("nodejs.terminal.addNodeModules").unwrap_or(true)
     }
 
     /// `launchTerminalOnOpen`: "Start a terminal session when opening a
@@ -1236,6 +1262,10 @@ pub const ZOOM_MAX: f32 = 3.0;
 /// One `zoom-in` or `zoom-out` step. Estimate: Fleet's step is not documented
 /// and the probe has not measured it yet (`docs/fleet-probe.md`).
 pub const ZOOM_STEP: f32 = 0.1;
+
+/// Fleet's value for `terminal.fontFamily` and `terminal.caretShape` that
+/// follows the editor's, as its Settings page writes it.
+pub const SAME_AS_IN_THE_EDITOR: &str = "Same as in the editor";
 
 fn click_mode(value: Option<&str>, default: ClickMode) -> ClickMode {
     match value.map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -1388,6 +1418,15 @@ mod tests {
         assert_eq!(s.terminal_line_capacity(), 10_000);
         assert_eq!(s.terminal_profile_default(), None);
         assert!(!s.launch_terminal_on_open());
+        assert!(s.nodejs_terminal_add_node_modules());
+        // Fleet's "Same as in the editor", as its page writes it.
+        let s = super::Settings::parse(
+            r#"{"terminal.caretShape": "Same as in the editor",
+                "terminal.fontFamily": "Same as in the editor"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.terminal_caret_shape(), None);
+        assert_eq!(s.terminal_font_family(), None);
         let s = super::Settings::parse(
             r#"{"terminal.caretShape": "Block", "terminal.profile.default": "cmd",
                 "terminal.lineCapacity": 500, "terminal.fontFeatures": ["ss01", "zero"],
@@ -1539,7 +1578,7 @@ mod tests {
         assert!(s.files_compact_directories());
         assert_eq!(s.files_open_file_mode(), ClickMode::Single);
         assert_eq!(s.files_toggle_folder_mode(), ClickMode::Double);
-        assert_eq!(s.files_exclude(), vec![".git".to_string()]);
+        assert_eq!(s.files_exclude(), vec![".DS_Store", ".git"]);
         assert_eq!(s.editor_tab_size(), 4);
         assert_eq!(s.editor_indent_style(), IndentStyle::Spaces);
         assert!(s.editor_auto_detect_indentation());
@@ -1703,6 +1742,13 @@ mod tests {
         assert_eq!(s.editor_font_size(), 15.0);
         assert_eq!(s.files_open_file_mode(), ClickMode::Double);
         assert_eq!(s.files_exclude(), vec!["**/.git", "*.log"]);
+        // As Fleet's Settings page writes them.
+        let s = Settings::parse(
+            r#"{"files.openFileMode": "doubleClick", "files.toggleFolderMode": "singleClick"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.files_open_file_mode(), ClickMode::Double);
+        assert_eq!(s.files_toggle_folder_mode(), ClickMode::Single);
     }
 
     #[test]

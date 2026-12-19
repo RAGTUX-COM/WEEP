@@ -102,7 +102,8 @@ pub(crate) fn dropdown_cells(
 }
 
 /// A context menu's box inside a window of `viewport`, `margin` clear of
-/// its edges, no taller than the window allows (the rows scroll). A root
+/// its sides (`width`) and of its top and bottom (`height`; Fleet keeps
+/// none there), no taller than the window allows (the rows scroll). A root
 /// menu starts at `pointer` and is pushed back inside; a submenu (`parent`:
 /// the parent's box and the opener row's offset from its top) goes right of
 /// the parent, overlapping it by `overlap`, or left of it when the right has
@@ -111,12 +112,12 @@ pub(crate) fn context_menu(
     pointer: Point<Pixels>,
     desired: Size<Pixels>,
     viewport: Size<Pixels>,
-    margin: Pixels,
+    margin: Size<Pixels>,
     parent: Option<(Bounds<Pixels>, Pixels)>,
     overlap: Pixels,
 ) -> Bounds<Pixels> {
-    let mx = margin.min(viewport.width / 2.);
-    let my = margin.min(viewport.height / 2.);
+    let mx = margin.width.min(viewport.width / 2.);
+    let my = margin.height.min(viewport.height / 2.);
     let width = desired.width.min(viewport.width - mx * 2.);
     let height = desired.height.min(viewport.height - my * 2.);
     let origin = if let Some((parent, offset)) = parent {
@@ -226,7 +227,7 @@ mod tests {
             point(px(495.), px(298.)),
             desired,
             viewport,
-            px(4.),
+            size(px(4.), px(4.)),
             None,
             px(4.),
         );
@@ -239,7 +240,7 @@ mod tests {
             Point::default(),
             size(px(140.), px(80.)),
             viewport,
-            px(4.),
+            size(px(4.), px(4.)),
             Some((menu, px(270.))),
             px(4.),
         );
@@ -250,7 +251,7 @@ mod tests {
             Point::default(),
             size(px(900.), px(80.)),
             viewport,
-            px(4.),
+            size(px(4.), px(4.)),
             Some((menu, px(20.))),
             px(4.),
         );
@@ -264,10 +265,40 @@ mod tests {
             Point::default(),
             size(px(80.), px(40.)),
             viewport,
-            px(4.),
+            size(px(4.), px(4.)),
             Some((parent, px(16.))),
             px(4.),
         );
         assert_eq!(right.origin, point(px(90.), px(20.)));
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_window_may_sit_on_its_top_and_bottom_edges() {
+        // Fleet's View submenu in a 500 px window: the frame from the
+        // window's top to its bottom, the sides keeping their margin.
+        let viewport = size(px(1280.), px(500.));
+        let margin = size(px(8.), px(0.));
+        let parent = Bounds::new(point(px(36.), px(36.)), size(px(140.), px(264.)));
+        let child = context_menu(
+            Point::default(),
+            size(px(320.), px(900.)),
+            viewport,
+            margin,
+            Some((parent, px(56.))),
+            px(6.),
+        );
+        assert_eq!((child.top(), child.bottom()), (px(0.), px(500.)));
+        assert_eq!(child.left(), px(170.));
+        // A short one keeps its place; pushed in from the bottom edge, it
+        // ends on it.
+        let low = context_menu(
+            point(px(1270.), px(450.)),
+            size(px(140.), px(120.)),
+            viewport,
+            margin,
+            None,
+            px(6.),
+        );
+        assert_eq!((low.right(), low.bottom()), (px(1272.), px(500.)));
     }
 }

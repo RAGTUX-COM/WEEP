@@ -9,14 +9,16 @@
 //!   (`hunks (git root)` first), typing searching the tracked files; the
 //!   author chip's "Author" over "all users", "me" (`user.name`) and each
 //!   author listed.
-//! - **The main menu's Git rows** (menu-01, -02): Commit..., Sync, Push,
-//!   Pull, Fetch / Show History, New Branch..., Branches... / Current File
-//!   › (File History, Toggle Git Blame, Compare with Branch..., Compare
-//!   with Commit...) / Create Git Repository..., Clone.... Push is grey with
-//!   nothing to push and "Create Git Repository..." inside a repository, as
-//!   in Fleet; the two Compare rows and Clone... are grey until WEEP has
-//!   them (`git/compare-with-branch`, `git/compare-with-commit`,
-//!   `git/clone`).
+//! - **The main menu's Git rows** (menu-01, -02; the rows themselves in
+//!   `main_menu.rs`): Commit..., Sync, Push, Pull, Fetch / Show History, New
+//!   Branch..., Branches... / Current File › (File History, Toggle Git
+//!   Blame, Compare with Branch..., Compare with Commit...) / Create Git
+//!   Repository..., Clone.... Sync, Push, Pull and Fetch are grey without a
+//!   remote, Push also with nothing to push, Toggle Git Blame without an
+//!   editor focused and "Create Git Repository..." inside a repository, as
+//!   in Fleet (the menu lanes' probe, 2026-12-18); the two Compare rows and
+//!   Clone... are grey until WEEP has them (`git/compare-with-branch`,
+//!   `git/compare-with-commit`, `git/clone`).
 //! - `git/fetch`, `git/pull-and-push` (Sync) and `git/init` ("Create Git
 //!   Repository...", `git init` in the workspace's folder), plain git
 //!   through `weep-git`.
@@ -30,55 +32,15 @@ use crate::menu::{ContextMenu, MenuEntry, MenuEvent, SearchFn};
 const PATH_RESULTS: usize = 50;
 
 impl Workspace {
-    /// The main menu's Git submenu, in Fleet's rows and order.
-    pub(super) fn main_git_menu(&self, cx: &App) -> Vec<MenuEntry> {
-        let row = |label: &str, id: &str, enabled: bool| -> Option<MenuEntry> {
-            let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
-            if let MenuEntry::Item(item) = &mut entry {
-                item.enabled = enabled;
-            }
-            Some(entry)
-        };
-        let in_repo = self.repo.is_some();
-        let can_push = in_repo && self.git_tool.read(cx).can_push();
-        let mut entries: Vec<MenuEntry> = [
-            row("Commit...", "git/commit/jump-to-tool", in_repo),
-            row("Sync", "git/pull-and-push", in_repo),
-            row("Push", "git/push", can_push),
-            row("Pull", "git/pull", in_repo),
-            row("Fetch", "git/fetch", in_repo),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        entries.push(MenuEntry::Separator);
-        entries.extend(
-            [
-                row("Show History", "git/history/jump-to-tool", in_repo),
-                row("New Branch...", "git/new-branch", in_repo),
-                row("Branches...", "git/branches", in_repo),
-            ]
-            .into_iter()
-            .flatten(),
-        );
-        entries.push(MenuEntry::Separator);
-        let mut current_file: Vec<MenuEntry> = [
-            row("File History", "git/file-history", in_repo),
-            row("Toggle Git Blame", "git/toggle-blame", in_repo),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        // Not in WEEP yet: Fleet's `git/compare-with-branch` and
-        // `git/compare-with-commit`.
-        current_file.push(MenuEntry::disabled("Compare with Branch..."));
-        current_file.push(MenuEntry::disabled("Compare with Commit..."));
-        entries.push(MenuEntry::submenu("Current File", current_file));
-        entries.push(MenuEntry::Separator);
-        entries.extend(row("Create Git Repository...", "git/init", !in_repo));
-        // `git/clone` asks for a URL and goes to the network: not built.
-        entries.push(MenuEntry::disabled("Clone..."));
-        entries
+    /// What the main menu's Git rows grey by (`main_menu::git`): the
+    /// repository, something to push, a remote.
+    pub(super) fn main_git_state(&self, cx: &App) -> crate::main_menu::GitState {
+        let tool = self.git_tool.read(cx);
+        crate::main_menu::GitState {
+            repo: self.repo.is_some(),
+            can_push: tool.can_push(),
+            remote: tool.has_remote(),
+        }
     }
 
     /// `git/fetch`: every remote, git's report in a notification.

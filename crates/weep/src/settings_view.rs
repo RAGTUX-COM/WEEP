@@ -16,6 +16,7 @@ use crate::search_tool::frame;
 use crate::settings::{self, AppSettings};
 use crate::settings_schema::{option_label, values_equal, Group, Item, Kind, Section, SECTIONS};
 use crate::skin::{self, Cell, Skin};
+use crate::theme::metrics::SETTINGS_OPTIONS_ROWS;
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
@@ -30,7 +31,7 @@ use std::rc::Rc;
 use weep_settings::reset;
 
 /// A row of the section tree: a section, or one of its titled groups.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TreeRow {
     Section(usize),
     Group(usize, usize),
@@ -58,15 +59,153 @@ fn entered(row: TreeRow, was: Option<usize>, collapsed: bool) -> (TreeRow, bool)
     }
 }
 
+/// Fleet's Settings search on one text (Linux probe 2026-12-18, lane C):
+/// the query's chars in order, case ignored; the first anywhere, each next
+/// one right after the one before or at the start of a later word; one
+/// after a space in the query, or an upper-case one after a lower-case one
+/// (a camel hump, "fontSize"), only at a word's start. So "sh wh" finds
+/// "Show whitespace", "git" finds "Show Gradle / Maven project
+/// auto-import widget in the top-right corner", "tab" finds "Docker
+/// executable" and the words' order counts. A match starting inside a word
+/// holds three chars together first. The matched chars' byte
+/// ranges, a run of them as one range, two runs with only spaces between
+/// them as one (Fleet washes "Font size" whole for "font size"); None
+/// without a match, Some(empty) for an empty query. Fleet's ranking was not seen and is not needed: the
+/// page keeps its order.
+fn search_match(query: &str, text: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    // Each query char, lower-cased, and whether it must start a word.
+    let mut wanted: Vec<(char, bool)> = Vec::new();
+    let mut after_space = false;
+    let mut prev: Option<char> = None;
+    for c in query.chars() {
+        if c.is_whitespace() {
+            after_space = true;
+            continue;
+        }
+        let hump = c.is_uppercase() && prev.is_some_and(|p| p.is_lowercase());
+        wanted.push((
+            c.to_lowercase().next().unwrap_or(c),
+            !wanted.is_empty() && (after_space || hump),
+        ));
+        after_space = false;
+        prev = Some(c);
+    }
+    if wanted.is_empty() {
+        return Some(Vec::new());
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|(_, c)| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let starts: Vec<bool> = (0..chars.len())
+        .map(|j| {
+            let c = chars[j].1;
+            j == 0 || {
+                let p = chars[j - 1].1;
+                (!p.is_alphanumeric() && c.is_alphanumeric())
+                    || (p.is_lowercase() && c.is_uppercase())
+            }
+        })
+        .collect();
+    // A match starting inside a word holds its first three chars together
+    // (the first word's, when shorter): Fleet's "tab" took "executable"
+    // but neither "indenTAtion Based" nor "sTAtus Bar" (lane C: "tab" found
+    // 5 rows, Code 1, Tabs 3, Docker 1).
+    let first_word = wanted.iter().skip(1).take_while(|(_, word)| !word).count() + 1;
+    let lead = first_word.min(3);
+    // Depth first, a run's next char before a later word's start, so the
+    // ranges come out as long as they can; dead ends remembered.
+    struct Walk<'a> {
+        wanted: &'a [(char, bool)],
+        lower: &'a [char],
+        starts: &'a [bool],
+        lead: usize,
+        dead: HashSet<(usize, usize, usize)>,
+        out: Vec<usize>,
+    }
+    impl Walk<'_> {
+        /// Matches `wanted[i..]` after a match at `prev`, the next `need`
+        /// chars right after it.
+        fn go(&mut self, i: usize, prev: Option<usize>, need: usize) -> bool {
+            if i == self.wanted.len() {
+                return true;
+            }
+            let key = (i, prev.unwrap_or(usize::MAX), need);
+            if self.dead.contains(&key) {
+                return false;
+            }
+            let (c, word) = self.wanted[i];
+            let len = self.lower.len();
+            let mut tries: Vec<usize> = Vec::new();
+            match prev {
+                None => {
+                    // The first char: a word's start first, then anywhere.
+                    tries.extend((0..len).filter(|&j| self.starts[j]));
+                    tries.extend((0..len).filter(|&j| !self.starts[j]));
+                }
+                Some(p) if need > 0 => tries.extend((p + 1 < len).then_some(p + 1)),
+                Some(p) => {
+                    if !word && p + 1 < len {
+                        tries.push(p + 1);
+                    }
+                    // Past the next char, which was tried as the run's own.
+                    let after = if word { p + 1 } else { p + 2 };
+                    tries.extend((after..len).filter(|&j| self.starts[j]));
+                }
+            }
+            for j in tries {
+                if self.lower[j] != c {
+                    continue;
+                }
+                let next = match prev {
+                    None if !self.starts[j] => self.lead - 1,
+                    None => 0,
+                    Some(_) => need.saturating_sub(1),
+                };
+                self.out.push(j);
+                if self.go(i + 1, Some(j), next) {
+                    return true;
+                }
+                self.out.pop();
+            }
+            self.dead.insert(key);
+            false
+        }
+    }
+    let mut walk = Walk {
+        wanted: &wanted,
+        lower: &lower,
+        starts: &starts,
+        lead,
+        dead: HashSet::new(),
+        out: Vec::new(),
+    };
+    if !walk.go(0, None, 0) {
+        return None;
+    }
+    let at = walk.out;
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for j in at {
+        let (start, c) = chars[j];
+        let end = start + c.len_utf8();
+        match ranges.last_mut() {
+            Some(r) if text[r.end..start].chars().all(char::is_whitespace) => r.end = end,
+            _ => ranges.push(start..end),
+        }
+    }
+    Some(ranges)
+}
+
 /// Whether the search `query` finds a row labelled `label` in a group
-/// titled `title`: in either, ignoring case, so "reformat" shows the whole
-/// "On reformat" group (WEEP's reading; Fleet's search was not probed on
-/// a group's title).
-fn found(query: &str, label: &str, title: Option<&str>) -> bool {
-    let query = query.to_lowercase();
-    query.is_empty()
-        || label.to_lowercase().contains(&query)
-        || title.is_some_and(|t| t.to_lowercase().contains(&query))
+/// titled `title` of a section titled `section`: in any of the three (a
+/// title found shows its whole group or section, lane C: "applic" shows
+/// all of Application); never in a description or a key.
+fn found(query: &str, section: &str, title: Option<&str>, label: &str) -> bool {
+    query.trim().is_empty()
+        || search_match(query, label).is_some()
+        || title.is_some_and(|t| search_match(query, t).is_some())
+        || search_match(query, section).is_some()
 }
 
 /// The page list's row for a page scrolled to `at`: the last of `starts`
@@ -94,10 +233,170 @@ fn probe(y: f32, max: f32, view: f32) -> f32 {
 }
 
 /// Whether the page list shows in a pane `pane` wide: while the column,
-/// the pane less `inset` at each side, has its whole width `column`; a pane
-/// not laid out yet (0) counts as wide.
-fn list_fits(pane: f32, inset: f32, column: f32) -> bool {
-    pane <= 0. || pane - 2. * inset >= column - 0.5
+/// the pane less `inset` at each side, is `least` wide or more; a pane not
+/// laid out yet (0) counts as wide. Fleet keeps its 200 px list in a 504 px
+/// column, the cards and controls narrowing beside it
+/// (`SETTINGS_LIST_MIN_COLUMN`).
+fn list_fits(pane: f32, inset: f32, least: f32) -> bool {
+    pane <= 0. || pane - 2. * inset >= least - 0.5
+}
+
+/// A row of an open dropdown's list.
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    /// What the row writes and its label; a shell's row also its path,
+    /// shown after the name, and whether it is the system's ("System" at
+    /// the row's end).
+    Value {
+        json: Value,
+        label: SharedString,
+        detail: Option<SharedString>,
+        system: bool,
+    },
+    Separator,
+    /// "Edit Terminal Profiles...": settings.json at `terminal.profiles`.
+    EditProfiles,
+}
+
+impl Choice {
+    fn plain(json: Value, label: impl Into<SharedString>) -> Choice {
+        Choice::Value {
+            json,
+            label: label.into(),
+            detail: None,
+            system: false,
+        }
+    }
+
+    fn selectable(&self) -> bool {
+        !matches!(self, Choice::Separator)
+    }
+}
+
+/// The machine's font families, as gpui's text system lists them (sorted,
+/// each once; names gpui keeps to itself, starting with a dot, left out),
+/// read once a run: Fleet's Font dropdown lists every installed family.
+fn font_families(cx: &App) -> &'static [SharedString] {
+    static FONTS: std::sync::OnceLock<Vec<SharedString>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut seen = HashSet::new();
+        cx.text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|n| !n.starts_with('.') && seen.insert(n.clone()))
+            .map(SharedString::from)
+            .collect()
+    })
+}
+
+/// The terminal font's first row, written as this text (Fleet's
+/// `terminal.fontFamily` default).
+const SAME_AS_EDITOR: &str = "Same as in the editor";
+
+/// `PATH`'s folders.
+fn path_var() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default()
+}
+
+/// The default terminal profile's rows: the system's shell first, as
+/// "System", writing Fleet's `"system"`; the shells of `terminal.profiles`
+/// and the others found by name, each with its path; a separator and
+/// "Edit Terminal Profiles...". Fleet's form (lane A): the name bold, the
+/// path grey, "System" at the row's end.
+fn profile_choices(cx: &App) -> Vec<Choice> {
+    use weep_terminal::Profile;
+    let settings = &cx.global::<AppSettings>().settings;
+    let mut profiles = Profile::from_setting(settings.terminal_profiles());
+    let found = Profile::discover();
+    // The system's shell: `$SHELL`, `discover`'s first (on Windows its first too).
+    let system = found.first().cloned();
+    for p in found.iter().skip(1) {
+        if !profiles.iter().any(|q| q.name == p.name) {
+            profiles.push(p.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(system) = &system {
+        out.push(Choice::Value {
+            json: Value::String(weep_terminal::profile::SYSTEM.into()),
+            label: system.name.clone().into(),
+            detail: Some(system.program.clone().into()),
+            system: true,
+        });
+    }
+    out.extend(profiles.into_iter().map(|p| Choice::Value {
+        json: Value::String(p.name.clone()),
+        label: p.name.into(),
+        detail: Some(p.program.into()),
+        system: false,
+    }));
+    out.push(Choice::Separator);
+    out.push(Choice::EditProfiles);
+    out
+}
+
+/// The row an Up or Down moves the highlight to among `choices` from `at`,
+/// over separators, stopping at the ends; from none, the first or last.
+fn step_choice(choices: &[Choice], at: Option<usize>, forward: bool) -> Option<usize> {
+    let rows: Vec<usize> = (0..choices.len())
+        .filter(|&i| choices[i].selectable())
+        .collect();
+    let here = at.and_then(|a| rows.iter().position(|&r| r == a));
+    let to = crate::list::step(
+        here,
+        rows.len(),
+        if forward {
+            crate::list::Move::Down
+        } else {
+            crate::list::Move::Up
+        },
+        1,
+    )?;
+    Some(rows[to])
+}
+
+/// What a path field refuses, in Fleet's words: "Path to Prettier binary"
+/// takes an absolute path to a file that exists ("Cargo.toml" in the
+/// workspace was refused, lane C); Docker's executable also a bare name
+/// found on `PATH` (its default is `docker`). Empty is taken (the key's
+/// default then applies).
+fn path_error(key: &str, text: &str, path_var: &[PathBuf]) -> Option<&'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match key {
+        "prettier.specificBinary" => {
+            let path = std::path::Path::new(text);
+            (!(path.is_absolute() && path.is_file())).then_some("Incorrect path for Workspace")
+        }
+        "docker.executable.path" => {
+            let path = std::path::Path::new(text);
+            let bare = !text.contains(['/', '\\']);
+            let ok = if bare {
+                weep_terminal::profile::find_program(text, path_var, cfg!(windows)).is_some()
+            } else {
+                path.is_file()
+            };
+            (!ok).then_some("Path is invalid")
+        }
+        _ => None,
+    }
+}
+
+/// The JSON a number field writes for `text`: an integer where the key's
+/// default is one (`editor.tabSize`, `editor.tabLimit`,
+/// `editor.hoverTooltipDelayMs`), else a float (`editor.fontSize` 14.0, as
+/// Fleet wrote it); None when the text is no such number.
+fn number_value(text: &str, default: &Value) -> Option<Value> {
+    let n = text.trim().parse::<f64>().ok().filter(|n| n.is_finite())?;
+    if default.is_i64() || default.is_u64() {
+        (n.fract() == 0.).then(|| Value::from(n as i64))
+    } else {
+        serde_json::Number::from_f64(n).map(Value::Number)
+    }
 }
 
 /// M10: which settings the page shows and writes: the user's (WEEP's file
@@ -164,15 +463,27 @@ pub struct SettingsView {
     list_shown: bool,
     /// The pane's width as last laid out (the Fleet skin), 0 before.
     pane_width: Rc<std::cell::Cell<f32>>,
-    /// The text fields, one per key, made when first shown.
+    /// The text fields, one per key, made when first shown, and the row
+    /// each is for.
     fields: HashMap<&'static str, Entity<TextInput>>,
-    field_kinds: HashMap<&'static str, Kind>,
+    field_items: HashMap<&'static str, &'static Item>,
+    /// A field's text set a moment after the typing stops, as Fleet's
+    /// fields apply while typed into (`SETTINGS_FIELD_APPLY_MS`).
+    pending: HashMap<&'static str, gpui::Task<()>>,
     /// The field that had the focus in the last frame, and its text when
     /// the focus came: a field left with another text is set, as Enter
     /// sets it (`follow_field_focus`).
     focused_field: Option<(&'static str, String)>,
     /// The key of the open dropdown; its list hangs under the control.
+    /// Up and Down move `highlight` over its rows, Enter, Space or a click
+    /// writes one (Fleet's list writes nothing before).
     dropdown: Option<&'static str>,
+    highlight: Option<usize>,
+    options_scroll: ScrollHandle,
+    /// Where each listed row's part of the page began in the last frame,
+    /// from the page's top (a section's block, a group's title): what the
+    /// list scrolls to and follows, wrapped descriptions included.
+    anchors: Rc<std::cell::RefCell<HashMap<TreeRow, f32>>>,
     content_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
     /// The page's scroll the selected row was last taken from, or set by:
@@ -188,6 +499,11 @@ pub struct SettingsView {
     /// drop-down's own, and the page's stops in the order the last frame
     /// drew them (`focus_cycle.rs`).
     tree_focus: FocusHandle,
+    /// The Plugins link's stop and the one of the list's "Edit in
+    /// settings.json" (Fleet's Tab order: the field, Plugins, the list,
+    /// its link, the page).
+    plugins_focus: FocusHandle,
+    tree_link_focus: FocusHandle,
     control_focus: HashMap<&'static str, FocusHandle>,
     page_stops: Vec<FocusHandle>,
     focused_control: Option<&'static str>,
@@ -198,8 +514,11 @@ pub struct SettingsView {
     reset_hover: Option<&'static str>,
     reset_focus: HashMap<&'static str, FocusHandle>,
     focused_reset: Option<&'static str>,
-    /// The text field with the focus, for the reset button's showing.
+    /// The text field with the focus, for its ring.
     focused_field_now: Option<&'static str>,
+    /// One device pixel, a popup's border on Linux (`theme::popup_border`),
+    /// as of the last frame.
+    hairline: f32,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -276,6 +595,7 @@ impl SettingsView {
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Changed = event {
                 this.query = this.search.read(cx).text().to_string();
+                this.select_first_match(cx);
                 cx.notify();
             }
         })
@@ -297,9 +617,13 @@ impl SettingsView {
             list_shown: true,
             pane_width: Rc::new(std::cell::Cell::new(0.)),
             fields: HashMap::new(),
-            field_kinds: HashMap::new(),
+            field_items: HashMap::new(),
+            pending: HashMap::new(),
             focused_field: None,
             dropdown: None,
+            highlight: None,
+            options_scroll: ScrollHandle::new(),
+            anchors: Default::default(),
             content_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             scroll_seen: 0.,
@@ -307,6 +631,8 @@ impl SettingsView {
             page_section: Some(0),
             focus_handle: cx.focus_handle(),
             tree_focus: cx.focus_handle(),
+            plugins_focus: cx.focus_handle(),
+            tree_link_focus: cx.focus_handle(),
             control_focus: HashMap::new(),
             page_stops: Vec::new(),
             focused_control: None,
@@ -315,6 +641,7 @@ impl SettingsView {
             reset_focus: HashMap::new(),
             focused_reset: None,
             focused_field_now: None,
+            hairline: 1.,
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
             tui_scroll: skin::RowScroll::default(),
@@ -340,7 +667,9 @@ impl SettingsView {
         self.scope = scope;
         // The fields hold the other scope's values.
         self.fields.clear();
+        self.pending.clear();
         self.dropdown = None;
+        self.anchors.borrow_mut().clear();
         self.reset_row = None;
         self.reset_hover = None;
         self.selected = TreeRow::Section(0);
@@ -351,6 +680,37 @@ impl SettingsView {
         self.page_section = Some(0);
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
+        // The query stays (lane C) and picks its first group there too.
+        if !self.query.trim().is_empty() {
+            self.select_first_match(cx);
+        }
+        cx.notify();
+    }
+
+    /// A search changed: the page from its top and the first group found
+    /// selected (Fleet selects "Font" for "font"), or the first section
+    /// when it has no titled group found.
+    fn select_first_match(&mut self, cx: &mut Context<Self>) {
+        let rows = self.rows(false);
+        let first = match rows.as_slice() {
+            [TreeRow::Section(s), TreeRow::Group(t, g), ..] if s == t => TreeRow::Group(*t, *g),
+            [row, ..] => *row,
+            [] => TreeRow::Section(0),
+        };
+        if self.query.trim().is_empty() {
+            self.selected = TreeRow::Section(0);
+        } else {
+            self.selected = first;
+        }
+        self.dropdown = None;
+        self.content_scroll.set_offset(point(px(0.), px(0.)));
+        self.tree_scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll_seen = 0.;
+        self.tui_seen = 0;
+        self.page_section = Some(self.selected.section());
+        self.tui_scroll.reset();
+        self.tui_tree_scroll.reset();
+        self.anchors.borrow_mut().clear();
         cx.notify();
     }
 
@@ -486,17 +846,12 @@ impl SettingsView {
     }
 
     /// Whether a modified row's reset button shows: under the pointer (the
-    /// row's label and control, or the button), as Fleet's; and, WEEP's
-    /// own, while the button or the row's control has the focus.
+    /// row's label and control, or the button), as Fleet's, which does not
+    /// show it while the row's control has the focus (`docs/fleet-probe.md`,
+    /// "Reset to default"); and, WEEP's own, while the button, a Tab stop,
+    /// has the focus.
     fn reset_shown(&self, key: &'static str) -> bool {
-        [
-            self.reset_row,
-            self.reset_hover,
-            self.focused_reset,
-            self.focused_control,
-            self.focused_field_now,
-        ]
-        .contains(&Some(key))
+        [self.reset_row, self.reset_hover, self.focused_reset].contains(&Some(key))
     }
 
     /// Follows the pointer into and out of a modified row (`button`
@@ -529,11 +884,13 @@ impl SettingsView {
     /// button left of a modified row's card edge, its icon only while it
     /// shows (`reset_shown`). A Tab stop just before the row's control
     /// (WEEP's own: Fleet's button takes no focus); made before the
-    /// control's stop.
+    /// control's stop. Centred on a line `line` tall (the row's, or its
+    /// sub-heading's).
     fn reset_button(
         &mut self,
         item: &'static Item,
         modified: bool,
+        line: f32,
         theme: &Theme,
         m: &Metrics,
         cx: &mut Context<Self>,
@@ -575,7 +932,7 @@ impl SettingsView {
             div()
                 .absolute()
                 .left(px(-(m.settings_reset_gap + m.settings_reset_box)))
-                .top(px((m.settings_row - m.settings_reset_box) / 2.))
+                .top(px((line - m.settings_reset_box) / 2.))
                 .size(px(m.settings_reset_box))
                 .child(crate::focus_cycle::ring(
                     button,
@@ -604,10 +961,23 @@ impl SettingsView {
         }
     }
 
-    /// Whether `item` of `group` shows: present, and the query found in
-    /// its label or in its group's title (a group found by its title shows
-    /// all its rows).
-    fn matches(&self, group: &Group, item: &Item) -> bool {
+    /// The scope's settings.json, opened at `key` in the workspace's (the
+    /// link rows' "Edit in settings.json").
+    fn open_file(
+        &mut self,
+        key: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.scope {
+            Scope::Global => window.dispatch_action(Box::new(EditSettingsFile), cx),
+            Scope::Workspace => cx.emit(SettingsViewEvent::EditWorkspaceFile(key)),
+        }
+    }
+
+    /// Whether `item` of `group` in `section` shows: present, and the query
+    /// found in its label or in its group's or section's title (`found`).
+    fn matches(&self, section: &Section, group: &Group, item: &Item) -> bool {
         if let Kind::Toolchain(kind) = item.kind {
             // A kind's row only while a file of it is in the workspace.
             if !self.present_kinds.contains(&kind) {
@@ -620,16 +990,20 @@ impl SettingsView {
         if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
             return false;
         }
-        found(&self.query, item.label, group.title)
+        found(&self.query, section.title, group.title, item.label)
     }
 
-    fn group_count(&self, section: usize, group: usize) -> usize {
-        let group = &self.sections()[section].groups[group];
+    fn count_in(&self, section: &Section, group: &Group) -> usize {
         group
             .items
             .iter()
-            .filter(|i| self.matches(group, i))
+            .filter(|i| self.matches(section, group, i))
             .count()
+    }
+
+    fn group_count(&self, section: usize, group: usize) -> usize {
+        let s = &self.sections()[section];
+        self.count_in(s, &s.groups[group])
     }
 
     fn section_count(&self, section: usize) -> usize {
@@ -638,24 +1012,82 @@ impl SettingsView {
             .sum()
     }
 
-    fn total_count(&self) -> usize {
-        (0..self.sections().len())
-            .map(|s| self.section_count(s))
+    /// The rows a scope shows for the query (the count on its chip).
+    fn scope_count(&self, scope: Scope) -> usize {
+        let sections = match scope {
+            Scope::Global => SECTIONS,
+            Scope::Workspace => crate::settings_schema::workspace_sections(),
+        };
+        sections
+            .iter()
+            .flat_map(|s| s.groups.iter().map(move |g| (s, g)))
+            .map(|(s, g)| self.count_in(s, g))
             .sum()
     }
 
-    /// The height of one item row in a card.
-    fn item_height(item: &Item, m: &Metrics) -> f32 {
-        m.settings_row
-            + item
-                .description
-                .map(|_| 2. * m.settings_description_line)
-                .unwrap_or(0.)
+    fn total_count(&self) -> usize {
+        self.scope_count(self.scope)
     }
 
-    /// Where a section (or a group inside it) starts in the content column.
-    fn offset_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        let mut y = 0.;
+    /// An item's height in its card, a description taken as one line
+    /// (what the page lays out replaces it, `anchors`): a row; a check
+    /// box's description `SETTINGS_CHECK_DESCRIPTION_TOP` under its label's
+    /// line and `SETTINGS_CHECK_DESCRIPTION_BOTTOM` over the next row (at
+    /// the card's end, `card_end`); another control's description under
+    /// its row; a sub-heading's line over it.
+    fn item_height(item: &Item, m: &Metrics) -> f32 {
+        let heading = if item.heading.is_some() {
+            m.settings_heading_height
+        } else {
+            0.
+        };
+        let body = match (item.description, item.kind) {
+            (None, _) => m.settings_row,
+            (Some(_), Kind::Checkbox) => {
+                (m.settings_row + m.settings_label_line) / 2.
+                    + m.settings_check_description_top
+                    + m.settings_description_line
+                    + m.settings_check_description_bottom
+            }
+            (Some(_), _) => {
+                m.settings_row
+                    + m.settings_row_description_top
+                    + m.settings_description_line
+                    + m.settings_row_description_bottom
+            }
+        };
+        heading + body
+    }
+
+    /// The card's padding under its last row: less after a check box's
+    /// description, which ends the card 11 under its line (Fleet's General
+    /// card ending on Vim emulation's) where it leaves 8.5 before another
+    /// row.
+    fn card_end(&self, section: &Section, m: &Metrics) -> f32 {
+        let last = section
+            .groups
+            .iter()
+            .flat_map(|g| g.items.iter().filter(move |i| self.matches(section, g, i)))
+            .last();
+        let described_check =
+            last.is_some_and(|i| i.description.is_some() && matches!(i.kind, Kind::Checkbox));
+        m.settings_card_pad_bottom
+            + if described_check {
+                m.settings_check_description_end - m.settings_check_description_bottom
+            } else {
+                0.
+            }
+    }
+
+    /// Where a listed row's part of the page starts: a section's block, a
+    /// group's title. As the page was laid out in the last frame, else as
+    /// counted from the metrics.
+    fn start_of(&self, row: TreeRow, m: &Metrics) -> f32 {
+        if let Some(y) = self.anchors.borrow().get(&row) {
+            return *y;
+        }
+        let mut y = m.settings_content_top;
+        let gap = self.card_gap(m);
         for (s, section) in self.sections().iter().enumerate() {
             if self.section_count(s) == 0 {
                 continue;
@@ -670,29 +1102,50 @@ impl SettingsView {
                 if self.group_count(s, g) == 0 {
                     continue;
                 }
-                if row == TreeRow::Group(s, g) {
-                    let lead = if first {
-                        m.settings_card_pad + m.settings_title_gap
-                    } else {
-                        m.settings_group_spacer
-                    };
-                    return (y - lead).max(0.);
-                }
                 if group.title.is_some() {
                     if first {
                         first = false;
                     } else {
                         y += m.settings_group_spacer;
                     }
+                    if row == TreeRow::Group(s, g) {
+                        return y + m.settings_group_top;
+                    }
                     y += m.settings_group_top + m.settings_group_title_line + m.settings_group_gap;
                 }
-                for item in group.items.iter().filter(|i| self.matches(group, i)) {
+                for item in group
+                    .items
+                    .iter()
+                    .filter(|i| self.matches(section, group, i))
+                {
                     y += Self::item_height(item, m);
                 }
             }
-            y += m.settings_card_pad + m.settings_card_gap;
+            y += self.card_end(section, m) + gap;
         }
         y
+    }
+
+    /// The gap under a card: less while searching (Fleet: 65 from a card's
+    /// bottom to the next card's top, 55 in a search's results).
+    fn card_gap(&self, m: &Metrics) -> f32 {
+        if self.query.trim().is_empty() {
+            m.settings_card_gap
+        } else {
+            m.settings_card_gap_search
+        }
+    }
+
+    /// Where the page scrolls to for a listed row: a section from its
+    /// block's top, the first one too (Fleet's General title 222.5 in the
+    /// window after a click on it, the polish pass), a group with its title
+    /// `SETTINGS_GROUP_SCROLL_LEAD` under the view's top (Fleet's group
+    /// title ink 26 under the separator).
+    fn offset_of(&self, row: TreeRow, m: &Metrics) -> f32 {
+        match row {
+            TreeRow::Section(_) => self.start_of(row, m),
+            TreeRow::Group(..) => (self.start_of(row, m) - m.settings_group_scroll_lead).max(0.),
+        }
     }
 
     /// Scrolls to the group titled `title` (`terminal/select-default-profile`
@@ -706,6 +1159,18 @@ impl SettingsView {
                     return;
                 }
             }
+        }
+    }
+
+    /// Selects the section titled `title` in the page list without
+    /// scrolling the page: Fleet's gear row "Configure Workspace..."
+    /// selects Toolchains and leaves the page at General's top (lane C's
+    /// probe, 2026-12-18).
+    pub fn mark_section(&mut self, title: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.sections().iter().position(|s| s.title == title) {
+            self.collapsed.remove(&s);
+            self.selected = TreeRow::Section(s);
+            cx.notify();
         }
     }
 
@@ -796,8 +1261,11 @@ impl SettingsView {
     }
 
     /// Called each frame: once the page has been scrolled, selects the
-    /// listed row whose part of the page is at its top, and brings that row
-    /// into the list's view.
+    /// listed row whose part of the page is a third down the view (Fleet
+    /// switched as the next group's title passed about 1/3 of the view, an
+    /// estimate) and brings it into the list's view. A section whose first
+    /// group starts in the view gives way to that group: Fleet selects
+    /// "Font", never "Editor", scrolling into the Editor section.
     fn follow_scroll(&mut self, m: &Metrics) {
         let y = -f32::from(self.content_scroll.offset().y);
         if (y - self.scroll_seen).abs() < 0.5 {
@@ -807,18 +1275,22 @@ impl SettingsView {
         let starts: Vec<(TreeRow, f32)> = self
             .rows(false)
             .into_iter()
-            .map(|row| (row, self.offset_of(row, m)))
+            .map(|row| (row, self.start_of(row, m)))
             .collect();
-        // A part counts from where its title has come to the page's top
-        // edge, the margin over it gone by.
-        let lead = m.settings_title_top + m.settings_title_line;
-        let at = probe(
-            y,
-            f32::from(self.content_scroll.max_offset().y),
-            f32::from(self.content_scroll.bounds().size.height),
-        );
-        let Some(row) = row_at(&starts, at + lead) else {
+        let view = f32::from(self.content_scroll.bounds().size.height);
+        let max = f32::from(self.content_scroll.max_offset().y);
+        let at = probe(y, max, view).max(y + view * crate::theme::metrics::SETTINGS_FOLLOW_AT);
+        let Some(row) = row_at(&starts, at) else {
             return;
+        };
+        let row = match row {
+            TreeRow::Section(s) => starts
+                .iter()
+                .skip_while(|(r, _)| *r != row)
+                .nth(1)
+                .filter(|(r, start)| r.section() == s && *start < y + view)
+                .map_or(row, |(r, _)| *r),
+            group => group,
         };
         let row = self.enter(row);
         if row != self.selected {
@@ -838,56 +1310,98 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn field(&mut self, item: &Item, cx: &mut Context<Self>) -> Entity<TextInput> {
+    fn field(&mut self, item: &'static Item, cx: &mut Context<Self>) -> Entity<TextInput> {
         if let Some(f) = self.fields.get(item.key) {
             return f.clone();
         }
         let text = value_text(&self.value_of(item, cx));
         let key = item.key;
-        let kind = item.kind;
         let input = cx.new(|cx| {
             let mut i = TextInput::new("", cx);
             i.set_text_at_end(&text, cx);
             i.pass_tab = true;
             i
         });
-        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Submit { .. } = event {
-                this.commit_field(key, cx);
+        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Submit { .. } => {
+                this.pending.remove(key);
+                this.commit_field(key, true, cx);
             }
+            // Fleet writes while typed into (`editor.fontSize` 14.0 in the
+            // file before Enter): each change a moment after the typing.
+            InputEvent::Changed => this.commit_later(key, cx),
+            _ => {}
         })
         .detach();
         self.fields.insert(item.key, input.clone());
-        self.field_kinds.insert(item.key, kind);
+        self.field_items.insert(item.key, item);
         input
     }
 
-    /// A field's text into its key: a number field's only when it is one.
-    fn commit_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        let (Some(input), Some(kind)) = (self.fields.get(key), self.field_kinds.get(key)) else {
+    /// The field's text set `SETTINGS_FIELD_APPLY_MS` after its last change.
+    fn commit_later(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let wait = std::time::Duration::from_millis(crate::theme::metrics::SETTINGS_FIELD_APPLY_MS);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending.remove(key);
+                this.commit_field(key, false, cx);
+            });
+        });
+        // A pending one is dropped, and with it its write.
+        self.pending.insert(key, task);
+        cx.notify();
+    }
+
+    /// The text a field holds, for the error under it.
+    fn field_text(&self, key: &str, cx: &App) -> Option<String> {
+        self.fields.get(key).map(|f| f.read(cx).text().to_string())
+    }
+
+    /// A field's text into its key when it is a value the key takes: a
+    /// number field's a number (`number_value`), a path field's a path
+    /// that is there (`path_error`); nothing written when the value is the
+    /// one in force. `tidy` (Enter, the focus leaving) shows the value as
+    /// written ("14.0").
+    fn commit_field(&mut self, key: &'static str, tidy: bool, cx: &mut Context<Self>) {
+        let (Some(input), Some(item)) = (self.fields.get(key).cloned(), self.field_items.get(key))
+        else {
             return;
         };
+        let item: &'static Item = item;
         let text = input.read(cx).text().trim().to_string();
-        let value = match kind {
-            Kind::Number => match text.parse::<f64>() {
-                Ok(n) => serde_json::Number::from_f64(n)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null),
-                Err(_) => return,
+        let value = match item.kind {
+            Kind::Number => match number_value(&text, &default_of(item)) {
+                Some(v) => v,
+                None => return,
             },
-            _ => Value::String(text),
+            _ => {
+                if path_error(key, &text, &path_var()).is_some() {
+                    return;
+                }
+                Value::String(text)
+            }
         };
+        let shown = value_text(&value);
         if let Some((k, was)) = &mut self.focused_field {
             if *k == key {
-                *was = input.read(cx).text().to_string();
+                *was = if tidy {
+                    shown.clone()
+                } else {
+                    input.read(cx).text().to_string()
+                };
             }
         }
-        self.set(key, value, cx);
+        if tidy && input.read(cx).text() != shown {
+            input.update(cx, |i, cx| i.set_text_at_end(&shown, cx));
+        }
+        if !values_equal(&value, &self.value_of(item, cx)) {
+            self.set(key, value, cx);
+        }
     }
 
     /// Called each frame: a field the focus has left since the last one is
-    /// set if its text changed, so a value typed and left without Enter is
-    /// not lost (estimate: when Fleet's fields apply was not measured).
+    /// set if its text changed and shown as written.
     fn follow_field_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self
             .fields
@@ -899,23 +1413,250 @@ impl SettingsView {
             return;
         }
         let left = std::mem::replace(&mut self.focused_field, now);
-        if let Some((key, was)) = left {
-            let changed = self
-                .fields
-                .get(key)
-                .is_some_and(|f| f.read(cx).text() != was);
-            if changed {
+        if let Some((key, _)) = left {
+            if self.fields.contains_key(key) {
+                self.pending.remove(key);
                 let entity = cx.entity();
                 window.defer(cx, move |_, cx| {
-                    entity.update(cx, |this, cx| this.commit_field(key, cx));
+                    entity.update(cx, |this, cx| this.commit_field(key, true, cx));
                 });
             }
         }
     }
 
+    /// Whether `item` takes input: its `enabled` key's value (the scope's,
+    /// else its default) as the row asks, else always (Fleet greys the
+    /// Tooltip delay out while the hover tooltip is off).
+    fn enabled(&self, item: &Item, cx: &App) -> bool {
+        let Some(rule) = item.enabled else {
+            return true;
+        };
+        let Some(want) = serde_json::from_str::<Value>(rule.value).ok() else {
+            return true;
+        };
+        let have = self.key_value(rule.key, cx);
+        values_equal(&have, &want) == rule.equal
+    }
+
+    /// A key's value in the scope shown, its schema default when unset.
+    fn key_value(&self, key: &'static str, cx: &App) -> Value {
+        let item = SECTIONS
+            .iter()
+            .chain(crate::settings_schema::workspace_sections())
+            .flat_map(|s| s.groups.iter())
+            .flat_map(|g| g.items.iter())
+            .find(|i| i.key == key);
+        match item {
+            Some(item) => self.value_of(item, cx),
+            None => cx
+                .global::<AppSettings>()
+                .settings
+                .get(key)
+                .cloned()
+                .unwrap_or(Value::Null),
+        }
+    }
+
+    /// A dropdown's rows: the schema's options, the machine's fonts, the
+    /// shells; None for a row with no list.
+    fn choices(&self, item: &Item, cx: &App) -> Option<Vec<Choice>> {
+        match item.kind {
+            Kind::Dropdown(options) => Some(
+                options
+                    .iter()
+                    .filter_map(|(json, label)| {
+                        serde_json::from_str::<Value>(json)
+                            .ok()
+                            .map(|v| Choice::plain(v, *label))
+                    })
+                    .collect(),
+            ),
+            Kind::Font { same_as_editor } => {
+                let mut out = Vec::new();
+                if same_as_editor {
+                    out.push(Choice::plain(
+                        Value::String(SAME_AS_EDITOR.into()),
+                        SAME_AS_EDITOR,
+                    ));
+                }
+                out.extend(
+                    font_families(cx)
+                        .iter()
+                        .map(|f| Choice::plain(Value::String(f.to_string()), f.clone())),
+                );
+                Some(out)
+            }
+            Kind::TerminalProfile => Some(profile_choices(cx)),
+            _ => None,
+        }
+    }
+
+    /// What a dropdown shows as text (the tui skin): its value's row's
+    /// label, else the value.
+    fn choice_label(&self, item: &Item, value: &Value, cx: &App) -> SharedString {
+        if let Kind::Dropdown(options) = item.kind {
+            return option_label(options, value).into();
+        }
+        self.choices(item, cx)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|c| match c {
+                Choice::Value { json, label, .. } if values_equal(&json, value) => Some(label),
+                _ => None,
+            })
+            .unwrap_or_else(|| value_text(value).into())
+    }
+
+    /// What a dropdown shows: its value's row as the list shows it (a
+    /// shell's name bold, its path grey, "System" at the end, as Fleet's
+    /// closed Default profile), else the value.
+    fn choice_content(
+        &self,
+        item: &Item,
+        value: &Value,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        if let Kind::Dropdown(options) = item.kind {
+            return SharedString::from(option_label(options, value)).into_any_element();
+        }
+        let found = self
+            .choices(item, cx)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|c| match c {
+                Choice::Value {
+                    json,
+                    label,
+                    detail,
+                    system,
+                } if values_equal(&json, value) => Some((label, detail, system)),
+                _ => None,
+            });
+        match found {
+            Some((label, None, false)) => label.into_any_element(),
+            Some((label, detail, system)) => choice_parts(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(m.popup_row_icon_gap)),
+                label,
+                detail,
+                system,
+                theme,
+            )
+            .into_any_element(),
+            None => SharedString::from(value_text(value)).into_any_element(),
+        }
+    }
+
+    /// Opens `item`'s list with its value's row highlighted, or shuts it.
+    fn toggle_dropdown(&mut self, item: &'static Item, cx: &mut Context<Self>) {
+        if self.dropdown == Some(item.key) {
+            self.dropdown = None;
+        } else {
+            self.dropdown = Some(item.key);
+            let value = self.value_of(item, cx);
+            let choices = self.choices(item, cx).unwrap_or_default();
+            self.highlight = choices
+                .iter()
+                .position(|c| matches!(c, Choice::Value { json, .. } if values_equal(json, &value)))
+                .or_else(|| step_choice(&choices, None, true));
+            self.options_scroll.set_offset(point(px(0.), px(0.)));
+            self.reveal_highlight(choices.len(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Up or Down on a focused dropdown: the highlight moves over the open
+    /// list (a shut one opens first); nothing is written until Enter, Space
+    /// or a click (Fleet's Theme list, lane D).
+    fn step_option(&mut self, item: &'static Item, forward: bool, cx: &mut Context<Self>) {
+        if self.dropdown != Some(item.key) {
+            self.toggle_dropdown(item, cx);
+            return;
+        }
+        let choices = self.choices(item, cx).unwrap_or_default();
+        self.highlight = step_choice(&choices, self.highlight, forward).or(self.highlight);
+        self.reveal_highlight(choices.len(), cx);
+        cx.notify();
+    }
+
+    /// Home or End on an open list.
+    fn end_option(&mut self, item: &'static Item, last: bool, cx: &mut Context<Self>) {
+        if self.dropdown != Some(item.key) {
+            return cx.propagate();
+        }
+        let choices = self.choices(item, cx).unwrap_or_default();
+        self.highlight = step_choice(&choices, None, !last);
+        self.reveal_highlight(choices.len(), cx);
+        cx.notify();
+    }
+
+    /// Scrolls a long list (fonts) so the highlighted row shows.
+    fn reveal_highlight(&mut self, len: usize, cx: &App) {
+        let Some(at) = self.highlight else {
+            return;
+        };
+        if Skin::current(cx) == Skin::Tui {
+            return;
+        }
+        let m = cx.global::<Metrics>();
+        let pitch = m.settings_option_wash + m.settings_option_gap;
+        let top = at as f32 * pitch;
+        let shown = len.min(SETTINGS_OPTIONS_ROWS) as f32 * pitch - m.settings_option_gap;
+        let y = -f32::from(self.options_scroll.offset().y);
+        let y = if top < y {
+            top
+        } else if top + m.settings_option_wash > y + shown {
+            top + m.settings_option_wash - shown
+        } else {
+            y
+        };
+        self.options_scroll
+            .set_offset(point(px(0.), px(-y.max(0.))));
+    }
+
+    /// Enter, Space or a click on an open list's row: its value written,
+    /// or the profiles' file opened; the list shuts, the control keeps
+    /// the focus.
+    fn choose(
+        &mut self,
+        item: &'static Item,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choices = self.choices(item, cx).unwrap_or_default();
+        self.dropdown = None;
+        match choices.get(at) {
+            Some(Choice::Value { json, .. }) => self.set(item.key, json.clone(), cx),
+            Some(Choice::EditProfiles) => self.open_file(Some("terminal.profiles"), window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Enter or Space on a dropdown: opens it, or writes the highlighted row.
+    fn press_dropdown(&mut self, item: &'static Item, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.dropdown == Some(item.key), self.highlight) {
+            (true, Some(at)) => self.choose(item, at, window, cx),
+            _ => self.toggle_dropdown(item, cx),
+        }
+    }
+
     // ---- rendering --------------------------------------------------------------------
 
-    fn render_tree(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
+    fn render_tree(
+        &self,
+        tree_focused: bool,
+        link_focused: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for (s, section) in self.sections().iter().enumerate() {
@@ -930,13 +1671,14 @@ impl SettingsView {
             let open = !self.collapsed.contains(&s);
             // A section's own count only while its groups do not show theirs.
             let groups_shown = titled && open;
-            let searching = !self.query.is_empty();
+            let searching = !self.query.trim().is_empty();
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
                 titled.then_some(open),
                 0,
                 (searching && !groups_shown).then_some(count),
+                tree_focused,
                 theme,
                 m,
                 &entity,
@@ -953,7 +1695,8 @@ impl SettingsView {
                             title,
                             None,
                             1,
-                            (!self.query.is_empty()).then_some(n),
+                            searching.then_some(n),
+                            tree_focused,
                             theme,
                             m,
                             &entity,
@@ -962,6 +1705,20 @@ impl SettingsView {
                 }
             }
         }
+        // The list ends with the link to the scope's file, a Tab stop after
+        // the list (Fleet's Global list too, lane C; WEEP's user file there).
+        let press = entity.clone();
+        let link = crate::focus_cycle::stop(
+            div()
+                .id("settings-tree-edit")
+                .relative()
+                .text_color(theme.link)
+                .cursor_pointer()
+                .on_click(self.edit_link(None, cx))
+                .child("Edit in settings.json"),
+            &self.tree_link_focus,
+            move |window, cx| press.update(cx, |this, cx| this.open_file(None, window, cx)),
+        );
         div()
             .id("settings-tree")
             .w(px(m.settings_tree_width))
@@ -973,21 +1730,14 @@ impl SettingsView {
             .flex()
             .flex_col()
             .children(rows)
-            // M10: the workspace scope ends its list with the link to its
-            // file (`settings-workspace-scope.png`).
-            .when(self.scope == Scope::Workspace, |d| {
-                d.child(
-                    div()
-                        .id("settings-tree-edit")
-                        .mt(px(m.settings_tree_link_gap))
-                        .pl(px(m.settings_tree_link_pad))
-                        .flex_shrink_0()
-                        .text_color(theme.link)
-                        .cursor_pointer()
-                        .on_click(self.edit_link(None, cx))
-                        .child("Edit in settings.json"),
-                )
-            })
+            .child(
+                div()
+                    .mt(px(m.settings_tree_link_gap))
+                    .pl(px(m.settings_tree_link_pad))
+                    .flex_shrink_0()
+                    .flex()
+                    .child(link_ring(link, link_focused, theme, m)),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -999,6 +1749,7 @@ impl SettingsView {
         chevron: Option<bool>,
         depth: usize,
         count: Option<usize>,
+        tree_focused: bool,
         theme: &Theme,
         m: &Metrics,
         entity: &Entity<SettingsView>,
@@ -1032,7 +1783,16 @@ impl SettingsView {
                     .cursor_pointer()
                     .whitespace_nowrap()
                     .text_color(theme.list_text)
-                    .when(selected, |d| d.bg(theme.list_bg_selected))
+                    // Fleet's list draws no ring: its selected row turns
+                    // `listItem.background.focused` while it has the focus.
+                    .when(selected, |d| {
+                        if tree_focused {
+                            d.bg(theme.list_bg_focused)
+                                .text_color(theme.list_text_focused)
+                        } else {
+                            d.bg(theme.list_bg_selected)
+                        }
+                    })
                     .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.select(row, cx)))
                     .when_some(chevron, |d, open| {
@@ -1074,29 +1834,33 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// `text` with each run the search matched on `search.match.background`
+    /// (the text keeps its colour, lane C).
     fn highlighted(&self, text: &str, theme: &Theme) -> StyledText {
         let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-        if !self.query.is_empty() {
-            let lower = text.to_lowercase();
-            let q = self.query.to_lowercase();
-            let mut from = 0;
-            while let Some(pos) = lower[from..].find(&q) {
-                let start = from + pos;
+        if !self.query.trim().is_empty() {
+            for range in search_match(&self.query, text).unwrap_or_default() {
                 highlights.push((
-                    start..start + q.len(),
+                    range,
                     HighlightStyle {
-                        color: Some(theme.search_match_text),
                         background_color: Some(theme.search_match_bg),
                         ..Default::default()
                     },
                 ));
-                from = start + q.len().max(1);
-                if from >= lower.len() {
-                    break;
-                }
             }
         }
         StyledText::new(SharedString::from(text.to_string())).with_highlights(highlights)
+    }
+
+    /// The modified bar on a line `line` tall.
+    fn modified_mark(&self, line: f32, theme: &Theme, m: &Metrics) -> gpui::Div {
+        div()
+            .absolute()
+            .left_0()
+            .top(px((line - m.settings_modified_height) / 2.))
+            .w(px(m.settings_modified_width))
+            .h(px(m.settings_modified_height))
+            .bg(theme.settings_modified)
     }
 
     fn render_item(
@@ -1106,212 +1870,432 @@ impl SettingsView {
         m: &Metrics,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let entity = cx.entity();
         let value = self.value_of(item, cx);
         let modified = self.modified(item, cx);
-        // Before the control's own stop: Tab reaches it first.
-        let reset = self.reset_button(item, modified, theme, m, cx);
-        let mark = modified.then(|| {
-            div()
-                .absolute()
-                .left_0()
-                .top(px((m.settings_row - m.settings_modified_height) / 2.))
-                .w(px(m.settings_modified_width))
-                .h(px(m.settings_modified_height))
-                .bg(theme.settings_modified)
-        });
-        let indent = if item.indent {
-            m.settings_card_pad_x
+        let enabled = self.enabled(item, cx);
+        if !enabled && self.dropdown == Some(item.key) {
+            self.dropdown = None;
+        }
+        let indent = if item.indent { m.settings_indent } else { 0. };
+        // The modified bar and the reset button: on the sub-heading's line
+        // when the row has one (Fleet's "ESLint"), else on the row's.
+        let mark_line = if item.heading.is_some() {
+            m.settings_heading_height
         } else {
-            0.
+            m.settings_row
         };
+        // Before the control's own stop: Tab reaches it first.
+        let reset = self.reset_button(item, modified, mark_line, theme, m, cx);
+        let mark = modified.then(|| self.modified_mark(mark_line, theme, m));
+        let (mut mark, mut reset) = (mark, reset);
+        let heading = item.heading.map(|title| {
+            div()
+                .relative()
+                .h(px(m.settings_heading_height))
+                .flex_shrink_0()
+                .children(mark.take())
+                .children(reset.take())
+                .pl(px(m.settings_card_pad_x + indent))
+                .pt(px(m.settings_heading_top))
+                .child(
+                    div()
+                        .h(px(m.settings_heading_line))
+                        .flex()
+                        .items_center()
+                        .text_size(px(m.settings_group_title_size))
+                        .text_color(theme.text_primary)
+                        .child(self.highlighted(title, theme)),
+                )
+        });
+        let description = item.description.map(|d| {
+            div()
+                .line_height(px(m.settings_description_line))
+                .text_color(theme.text_secondary)
+                .child(d)
+        });
         let label = self.highlighted(item.label, theme);
-        let control: gpui::AnyElement = match item.kind {
-            Kind::Checkbox => {
-                let on = value.as_bool().unwrap_or(false);
-                let key = item.key;
-                let toggle = entity.clone();
-                let press = entity.clone();
-                let handle = self.control_stop(key, cx);
-                let focused = self.focused_control == Some(key);
-                return div()
-                    .min_h(px(Self::item_height(item, m)))
-                    .relative()
-                    .child(crate::focus_cycle::reveal(&handle))
-                    .children(mark)
-                    .children(reset)
-                    .pl(px(m.settings_card_pad_x + indent))
-                    .pr(px(m.settings_card_pad_right))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .child(crate::focus_cycle::stop(
+        let body: gpui::AnyElement = if let Kind::Checkbox = item.kind {
+            self.render_checkbox(
+                item,
+                &value,
+                enabled,
+                modified,
+                label,
+                description,
+                theme,
+                m,
+                cx,
+            )
+            .children(mark)
+            .children(reset)
+            .pl(px(m.settings_card_pad_x + indent))
+            .pr(px(m.settings_card_pad_right))
+            .into_any_element()
+        } else {
+            let control = self.render_control(item, &value, enabled, theme, m, cx);
+            let key = item.key;
+            let keymap = key == "keymap";
+            let dropdown = matches!(
+                item.kind,
+                Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile | Kind::Toolchain(_)
+            );
+            let raise = if dropdown && !item.centred {
+                m.settings_label_raise
+            } else {
+                0.
+            };
+            let row = div()
+                .h(px(m.settings_row))
+                .pl(px(m.settings_card_pad_x + indent))
+                .pr(px(m.settings_card_pad_right))
+                .flex_shrink_0()
+                .relative()
+                .children(mark)
+                .children(reset)
+                .flex()
+                .items_center()
+                .child(
+                    // The reset button's hover zone: the label and the
+                    // control at the control's height, as Fleet's (not the
+                    // card's padding at either side).
+                    div()
+                        .id(ElementId::Name(format!("settings-zone-{key}").into()))
+                        .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(m.settings_control_height))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .relative()
+                                .top(px(-raise))
+                                .min_w(px(m.settings_label_width - indent))
+                                .flex_shrink_0()
+                                .pr(px(m.settings_label_gap))
+                                .whitespace_nowrap()
+                                .line_height(px(m.settings_label_line))
+                                .text_color(theme.text_primary)
+                                .child(label),
+                        )
+                        .child(control),
+                )
+                .when(keymap, |d| {
+                    // Fleet's pencil after the keymap: `edit-keymap-file`.
+                    d.child(
                         div()
-                            .id(ElementId::Name(
-                                format!("settings-check-{}", item.key).into(),
-                            ))
-                            .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
+                            .id("settings-edit-keymap")
+                            .absolute()
+                            .right(px(m.settings_label_gap))
+                            .size(px(m.goto_icon_button))
                             .flex()
                             .items_center()
-                            .gap(px(m.settings_checkbox_gap))
+                            .justify_center()
+                            .rounded(px(m.button_radius))
                             .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(EditKeymapFile), cx)
                             })
-                            .child(crate::focus_cycle::check_ring(
-                                div()
-                                    .size(px(m.settings_checkbox))
-                                    .flex_shrink_0()
-                                    .rounded(px(3. * m.zoom))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .map(|d| {
-                                        if on {
-                                            d.bg(theme.checkbox_on_bg)
-                                        } else {
-                                            d.bg(theme.checkbox_off_bg)
-                                                .border_1()
-                                                .border_color(theme.checkbox_off_border)
-                                        }
-                                    })
-                                    .when(on, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .size(px(m.settings_checkbox))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(theme.checkbox_icon)
-                                                .text_size(px(11. * m.zoom))
-                                                .font_weight(FontWeight::BOLD)
-                                                .child("✓"),
-                                        )
-                                    }),
-                                focused,
-                                on,
-                                3. * m.zoom,
-                                theme,
-                                m,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(theme.text_primary)
-                                    .child(label),
-                            ),
-                        &handle,
-                        move |_, cx| {
-                            press.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
-                        },
-                    ))
-                    .children(item.description.map(|d| {
-                        div()
-                            .pl(px(m.settings_checkbox + m.settings_checkbox_gap))
-                            .line_height(px(m.settings_description_line))
-                            .text_color(theme.text_secondary)
-                            .child(d)
-                    }))
-                    .into_any_element();
-            }
-            Kind::Dropdown(options) => {
-                let key = item.key;
-                let open = entity.clone();
-                let list = (self.dropdown == Some(key))
-                    .then(|| self.render_options(item, options, &value, theme, m, cx));
-                let handle = self.control_stop(key, cx);
-                let focused = self.focused_control == Some(key);
-                let (press, up, down) = (entity.clone(), entity.clone(), entity.clone());
-                // Enter and Space open and close the list; Up and Down set
-                // the option before or after (`step_option`).
-                let control = div()
-                    .id(ElementId::Name(
-                        format!("settings-drop-{}", item.key).into(),
-                    ))
-                    .flex_1()
-                    .min_w_0()
-                    .relative()
-                    .children(list)
-                    .h(px(m.settings_control_height))
-                    .px(px(m.settings_control_pad_x))
+                            .child(icon("expui/general/edit", m.icon_size, theme.icon_primary)),
+                    )
+                });
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(row)
+                .children(description.map(|d| {
+                    // Under the label, 2 into the row's foot (lane C).
+                    d.mt(px(m.settings_row_description_top))
+                        .mb(px(m.settings_row_description_bottom))
+                        .pl(px(m.settings_card_pad_x + indent))
+                        .pr(px(m.settings_card_pad_right))
+                }))
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .children(heading)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// A check box row: the 14 px box and its label (wrapping in a narrow
+    /// card) on an 18 px line centred in the 40 px row, a label of more
+    /// lines with `SETTINGS_CHECK_WRAP_PAD` over and under it, the
+    /// description under the label. No ring: Fleet's focused check box
+    /// shows none (lane D); Enter and Space toggle it.
+    #[allow(clippy::too_many_arguments)]
+    fn render_checkbox(
+        &mut self,
+        item: &'static Item,
+        value: &Value,
+        enabled: bool,
+        modified: bool,
+        label: StyledText,
+        description: Option<gpui::Div>,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let on = value.as_bool().unwrap_or(false);
+        let key = item.key;
+        let pad = (m.settings_row - m.settings_label_line) / 2.;
+        let tick = if enabled {
+            theme.checkbox_icon
+        } else {
+            theme.checkbox_icon_disabled
+        };
+        let check = div()
+            .size(px(m.settings_checkbox))
+            .relative()
+            .top(px(-m.settings_checkbox_lift))
+            .flex_shrink_0()
+            .rounded(px(m.settings_checkbox_radius))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| match (on, enabled) {
+                (true, true) => d.bg(theme.checkbox_on_bg),
+                (true, false) => d.bg(theme.checkbox_on_bg_disabled),
+                (false, true) => d
+                    .bg(theme.checkbox_off_bg)
+                    .border_1()
+                    .border_color(theme.checkbox_off_border),
+                (false, false) => d
+                    .border_1()
+                    .border_color(theme.checkbox_off_border_disabled),
+            })
+            // The tick as the dialog's check box draws it (`dialog::check_box`).
+            .when(on, |d| {
+                d.child(icon("weep/check", m.settings_checkbox - 2. * m.zoom, tick))
+            });
+        let line = div()
+            .flex()
+            .items_start()
+            .gap(px(m.settings_checkbox_gap))
+            .child(
+                div()
+                    .h(px(m.settings_label_line))
                     .flex()
                     .items_center()
-                    .rounded(px(m.button_radius))
-                    .border_1()
-                    .border_color(theme.dropdown_border)
-                    .bg(theme.dropdown_bg)
-                    .text_color(theme.dropdown_text)
-                    .cursor_pointer()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |this, cx| {
-                            this.dropdown = match this.dropdown {
-                                Some(k) if k == key => None,
-                                _ => Some(key),
-                            };
-                            cx.notify();
-                        })
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(SharedString::from(option_label(options, &value))),
-                    )
-                    .child(icon(
-                        "expui/general/chevronDown",
-                        m.icon_size,
-                        theme.icon_secondary,
-                    ));
-                let control = crate::focus_cycle::stop(control, &handle, move |_, cx| {
-                    press.update(cx, |this, cx| {
-                        this.dropdown = match this.dropdown {
-                            Some(k) if k == key => None,
-                            _ => Some(key),
-                        };
-                        cx.notify();
-                    })
-                })
-                .key_context(crate::list::context(crate::focus_cycle::STOP))
-                .on_action(move |_: &crate::list::Up, _, cx| {
-                    up.update(cx, |this, cx| this.step_option(item, options, false, cx))
-                })
-                .on_action(move |_: &crate::list::Down, _, cx| {
-                    down.update(cx, |this, cx| this.step_option(item, options, true, cx))
-                });
-                crate::focus_cycle::ring(control, focused, m.button_radius, theme, m)
-                    .into_any_element()
-            }
-            Kind::Text | Kind::Number => {
-                let input = self.field(item, cx);
-                let handle = input.read(cx).focus_handle(cx);
-                self.page_stops.push(handle.clone());
+                    .child(check),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(px(m.settings_control_height))
-                    .px(px(m.settings_control_pad_x))
-                    .flex()
-                    .items_center()
-                    .rounded(px(m.button_radius))
-                    .border_1()
-                    .border_color(theme.input_border)
-                    .bg(theme.input_bg)
-                    .relative()
+                    .line_height(px(m.settings_label_line))
+                    .text_color(if enabled {
+                        theme.text_primary
+                    } else {
+                        theme.checkbox_text_disabled
+                    })
+                    .child(label),
+            );
+        let line: gpui::AnyElement = if enabled {
+            let handle = self.control_stop(key, cx);
+            let (toggle, press) = (cx.entity(), cx.entity());
+            crate::focus_cycle::stop(
+                line.id(ElementId::Name(format!("settings-check-{key}").into()))
+                    .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
+                    }),
+                &handle,
+                move |_, cx| press.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx)),
+            )
+            .into_any_element()
+        } else {
+            line.into_any_element()
+        };
+        let row = div().relative().flex_shrink_0().flex().flex_col();
+        match description {
+            Some(d) => row.pt(px(pad)).child(line).child(
+                d.mt(px(m.settings_check_description_top))
+                    .mb(px(m.settings_check_description_bottom))
+                    .pl(px(m.settings_checkbox + m.settings_checkbox_gap)),
+            ),
+            None => row
+                .min_h(px(m.settings_row))
+                .py(px(m.settings_check_wrap_pad))
+                .justify_center()
+                .child(line),
+        }
+    }
+
+    /// A row's control beside its label: a dropdown (the schema's, the
+    /// fonts, the shells, a toolchain), a field or a link; greyed out and
+    /// no stop while `enabled` is false.
+    fn render_control(
+        &mut self,
+        item: &'static Item,
+        value: &Value,
+        enabled: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let key = item.key;
+        match item.kind {
+            Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile => {
+                let text = self.choice_content(item, value, theme, m, cx);
+                if !enabled {
+                    return dropdown_box(text, false, false, theme, m)
+                        .border_color(theme.dropdown_border_disabled)
+                        .bg(theme.dropdown_bg_disabled)
+                        .text_color(theme.dropdown_text_disabled)
+                        .into_any_element();
+                }
+                let open = self.dropdown == Some(key);
+                let list = open.then(|| self.render_options(item, theme, m, cx));
+                let handle = self.control_stop(key, cx);
+                let focused = self.focused_control == Some(key);
+                let e = cx.entity();
+                let (click, press, up, down, home, end, escape) = (
+                    e.clone(),
+                    e.clone(),
+                    e.clone(),
+                    e.clone(),
+                    e.clone(),
+                    e.clone(),
+                    e,
+                );
+                let page = self.focus_handle.clone();
+                let control = dropdown_box(text, open, focused, theme, m)
+                    .id(ElementId::Name(format!("settings-drop-{key}").into()))
+                    .cursor_pointer()
+                    .children(list)
+                    // A click opens the list without giving the control the
+                    // focus: Fleet shows no ring then, and Space does not
+                    // open it again (the verification pass). The page takes
+                    // the focus, so a key goes to no field.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        window.focus(&page, cx);
+                    })
+                    .on_click(move |_, _, cx| {
+                        click.update(cx, |this, cx| this.toggle_dropdown(item, cx))
+                    });
+                // Enter and Space open the list and write its highlighted
+                // row; Up and Down move the highlight; Escape shuts it and
+                // the control keeps the focus (lane D).
+                crate::focus_cycle::stop(control, &handle, move |window, cx| {
+                    press.update(cx, |this, cx| this.press_dropdown(item, window, cx))
+                })
+                .key_context(crate::list::context(crate::focus_cycle::STOP))
+                .on_action(move |_: &crate::list::Up, _, cx| {
+                    up.update(cx, |this, cx| this.step_option(item, false, cx))
+                })
+                .on_action(move |_: &crate::list::Down, _, cx| {
+                    down.update(cx, |this, cx| this.step_option(item, true, cx))
+                })
+                .on_action(move |_: &crate::list::Home, _, cx| {
+                    home.update(cx, |this, cx| this.end_option(item, false, cx))
+                })
+                .on_action(move |_: &crate::list::End, _, cx| {
+                    end.update(cx, |this, cx| this.end_option(item, true, cx))
+                })
+                // Escape is `focus-editor` here, which would take the
+                // focus to the search field: an open list takes it first.
+                .on_action(move |_: &crate::actions::FocusEditor, _, cx| {
+                    escape.update(cx, |this, cx| {
+                        if this.dropdown == Some(key) {
+                            this.dropdown = None;
+                            cx.notify();
+                        } else {
+                            cx.propagate();
+                        }
+                    })
+                })
+                .into_any_element()
+            }
+            Kind::Text | Kind::Number => {
+                if !enabled {
+                    return field_box(theme, m)
+                        .border_color(theme.input_border_disabled)
+                        .bg(theme.input_bg_disabled)
+                        .text_color(theme.input_text_disabled)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(SharedString::from(value_text(value))),
+                        )
+                        .into_any_element();
+                }
+                let input = self.field(item, cx);
+                let handle = input.read(cx).focus_handle(cx);
+                self.page_stops.push(handle.clone());
+                let focused = self.focused_field_now == Some(key);
+                // Only typed text is judged: the value in force shows as it
+                // is (Fleet shows its default `docker` unmarked on a machine
+                // without Docker, the verification pass).
+                let in_force = value_text(&self.value_of(item, cx));
+                let error = self
+                    .field_text(key, cx)
+                    .filter(|t| t.trim() != in_force.trim())
+                    .and_then(|t| path_error(key, &t, &path_var()));
+                let (border, outline) = match (error.is_some(), focused) {
+                    (true, true) => (
+                        theme.input_focus_border_error,
+                        theme.input_focus_outline_error,
+                    ),
+                    (true, false) => (theme.input_border_error, theme.input_focus_outline_error),
+                    (false, true) => (theme.input_focus_border, theme.input_focus_outline),
+                    (false, false) => (theme.input_border, theme.input_focus_outline),
+                };
+                field_box(theme, m)
+                    .border_color(border)
                     .child(crate::focus_cycle::reveal(&handle))
                     .child(div().flex_1().min_w_0().h_full().child(input))
+                    .when(focused, |d| {
+                        d.child(crate::dialog::focus_ring(
+                            px(1.),
+                            m.focus_outline,
+                            m.button_radius,
+                            outline,
+                        ))
+                    })
+                    .children(error.map(|words| {
+                        // Fleet's red tag under the field (lane C).
+                        deferred(
+                            div()
+                                .absolute()
+                                .left(px(-1.))
+                                .top(px(m.settings_control_height - 1. + m.settings_error_tag_gap))
+                                .h(px(m.settings_error_tag))
+                                .px(px(m.tooltip_pad_x))
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .rounded(px(m.tooltip_radius))
+                                .bg(theme.tooltip_error_bg)
+                                .text_color(theme.tooltip_error_text)
+                                .shadow(vec![BoxShadow {
+                                    color: theme.shadow_medium,
+                                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
+                                    blur_radius: px(m.popup_shadow_blur),
+                                    spread_radius: px(0.),
+                                    inset: false,
+                                }])
+                                .child(words),
+                        )
+                    }))
                     .into_any_element()
             }
             Kind::Link => div()
-                .id(ElementId::Name(
-                    format!("settings-link-{}", item.key).into(),
-                ))
+                .id(ElementId::Name(format!("settings-link-{key}").into()))
                 .text_color(theme.link)
                 .cursor_pointer()
-                .on_click(self.edit_link(Some(item.key), cx))
+                .on_click(self.edit_link(Some(key), cx))
                 .child("Edit in settings.json")
                 .into_any_element(),
             // M10: the toolchain in use; a click opens the selector.
@@ -1322,94 +2306,16 @@ impl SettingsView {
                     .find(|r| r.kind == kind)
                     .map(|r| r.label)
                     .unwrap_or_default();
-                div()
+                dropdown_box(label, false, false, theme, m)
                     .id(ElementId::Name(format!("settings-toolchain-{kind}").into()))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(m.settings_control_height))
-                    .px(px(m.settings_control_pad_x))
-                    .flex()
-                    .items_center()
-                    .rounded(px(m.button_radius))
-                    .border_1()
-                    .border_color(theme.dropdown_border)
-                    .bg(theme.dropdown_bg)
-                    .text_color(theme.dropdown_text)
                     .cursor_pointer()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(crate::actions::SelectToolchain), cx)
                     })
-                    .child(div().flex_1().child(label))
-                    .child(icon(
-                        "expui/general/chevronDown",
-                        m.icon_size,
-                        theme.icon_secondary,
-                    ))
                     .into_any_element()
             }
-        };
-        let keymap = item.key == "keymap";
-        let key = item.key;
-        div()
-            .h(px(m.settings_row))
-            .pl(px(m.settings_card_pad_x + indent))
-            .pr(px(m.settings_card_pad_right))
-            .flex_shrink_0()
-            .relative()
-            .children(mark)
-            .children(reset)
-            .flex()
-            .items_center()
-            .child(
-                // The reset button's hover zone: the label and the control
-                // at the control's height, as Fleet's (not the card's
-                // padding at either side).
-                div()
-                    .id(ElementId::Name(format!("settings-zone-{key}").into()))
-                    .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(m.settings_control_height))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w(px(m.settings_label_width - indent))
-                            .flex_shrink_0()
-                            .pr(px(m.settings_label_gap))
-                            .whitespace_nowrap()
-                            .text_color(theme.text_primary)
-                            .child(label),
-                    )
-                    .child(control),
-            )
-            .when(keymap, |d| {
-                // Fleet's pencil after the keymap: `edit-keymap-file`.
-                d.child(
-                    div()
-                        .id("settings-edit-keymap")
-                        .absolute()
-                        .right(px(m.settings_label_gap))
-                        .size(px(m.goto_icon_button))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(m.button_radius))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(EditKeymapFile), cx)
-                        })
-                        .child(icon(
-                            "expui/general/edit",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                )
-            })
-            .into_any_element()
+            Kind::Checkbox => div().into_any_element(),
+        }
     }
 
     fn render_content(
@@ -1418,6 +2324,26 @@ impl SettingsView {
         m: &Metrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // Where each listed row's part starts, from the page's top: its
+        // place in the window less the page's, plus the scroll.
+        let origin = Rc::new(std::cell::Cell::new(0f32));
+        self.anchors.borrow_mut().clear();
+        let (anchors, scroll) = (self.anchors.clone(), self.content_scroll.clone());
+        let anchor = |row: TreeRow| {
+            let (anchors, origin, scroll) = (anchors.clone(), origin.clone(), scroll.clone());
+            gpui::canvas(
+                move |b, _, _| {
+                    let y = f32::from(b.top()) - origin.get() - f32::from(scroll.offset().y);
+                    anchors.borrow_mut().insert(row, y);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+        };
+        let card_gap = self.card_gap(m);
         let mut blocks: Vec<gpui::AnyElement> = Vec::new();
         for (s, section) in self.sections().iter().enumerate() {
             if self.section_count(s) == 0 {
@@ -1426,7 +2352,7 @@ impl SettingsView {
             let mut card: Vec<gpui::AnyElement> = Vec::new();
             // M10: the spacer goes between titled groups only; an untitled
             // first group (the workspace's "Add toolchain") has none after
-            // it, as `offset_of` counts (`toolchains-settings-workspace-full.png`).
+            // it, as `start_of` counts (`toolchains-settings-workspace-full.png`).
             let mut titled_before = false;
             for (g, group) in section.groups.iter().enumerate() {
                 if self.group_count(s, g) == 0 {
@@ -1438,6 +2364,8 @@ impl SettingsView {
                     }
                     card.push(
                         div()
+                            .relative()
+                            .child(anchor(TreeRow::Group(s, g)))
                             .h(px(m.settings_group_title_line))
                             .mt(px(m.settings_group_top))
                             .mb(px(m.settings_group_gap))
@@ -1446,6 +2374,9 @@ impl SettingsView {
                             .flex()
                             .items_center()
                             .text_size(px(m.settings_group_title_size))
+                            // A match's wash 18 tall, as a label's (Fleet's
+                            // "Git", the polish pass).
+                            .line_height(px(m.settings_label_line))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
                             .child(self.highlighted(title, theme))
@@ -1453,13 +2384,15 @@ impl SettingsView {
                     );
                 }
                 for item in group.items.iter() {
-                    if self.matches(group, item) {
+                    if self.matches(section, group, item) {
                         card.push(self.render_item(item, theme, m, cx));
                     }
                 }
             }
             blocks.push(
                 div()
+                    .relative()
+                    .child(anchor(TreeRow::Section(s)))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -1472,29 +2405,24 @@ impl SettingsView {
                             .flex()
                             .items_center()
                             .text_size(px(m.settings_title_size))
+                            // A match's wash 18 tall here too (Fleet's
+                            // "Application", the polish pass).
+                            .line_height(px(m.settings_label_line))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
-                            .child(section.title),
+                            .child(self.highlighted(section.title, theme)),
                     )
                     .child(
                         div()
-                            .py(px(m.settings_card_pad))
+                            .pt(px(m.settings_card_pad))
+                            .pb(px(self.card_end(section, m)))
                             .rounded(px(m.settings_card_radius))
                             .bg(theme.background_secondary)
                             .flex()
                             .flex_col()
                             .children(card),
                     )
-                    .child(div().h(px(m.settings_card_gap)))
-                    .into_any_element(),
-            );
-        }
-        if blocks.is_empty() {
-            blocks.push(
-                div()
-                    .mt(px(m.settings_title_top))
-                    .text_color(theme.text_secondary)
-                    .child("Nothing matches")
+                    .child(div().h(px(card_gap)))
                     .into_any_element(),
             );
         }
@@ -1505,18 +2433,36 @@ impl SettingsView {
         } else {
             0.
         };
+        // The page starts on the separator's line, 1 px over the row, so a
+        // card scrolled up shows through the translucent line, as Fleet's
+        // (`#414245` over a card, `#363739` over the page, the polish pass);
+        // the page's coordinates still start under the line.
+        let page_top = {
+            let origin = origin.clone();
+            gpui::canvas(
+                move |b, _, _| origin.set(f32::from(b.top())),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top(px(1.))
+            .left_0()
+            .size_0()
+        };
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
+            .child(page_top)
             .child(crate::focus_cycle::scrolls(&self.content_scroll))
             .ml(px(-gutter))
+            .mt(px(-1.))
             .child(
                 div()
                     .id("settings-content")
                     .size_full()
                     .pl(px(gutter))
+                    .pt(px(m.settings_content_top + 1.))
                     .overflow_y_scroll()
                     .track_scroll(&self.content_scroll)
                     .flex()
@@ -1533,10 +2479,40 @@ impl SettingsView {
             ))
     }
 
+    /// Fleet's empty search (`f-24-noresult.png`): the list gone, "No
+    /// settings found" over "Adjust your search or discover relevant
+    /// plugins".
+    fn render_empty(&self, theme: &Theme, m: &Metrics) -> impl IntoElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .pt(px(m.settings_empty_top))
+            .pl(px(m.settings_empty_pad_x))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(m.settings_empty_title_line))
+                    .flex()
+                    .items_center()
+                    .text_size(px(m.settings_empty_title_size))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child("No settings found"),
+            )
+            .child(
+                div()
+                    .line_height(px(m.settings_label_line))
+                    .text_color(theme.text_secondary)
+                    .child("Adjust your search or discover relevant plugins"),
+            )
+    }
+
     /// M10: a scope's chip in the scope row: filled with a border while
     /// shown (Fleet's selected tab), else the label alone where the chip's
-    /// text would be; a click shows the scope. The search's count rides on
-    /// the shown one.
+    /// text would be; a click shows the scope. While searching both carry
+    /// their count, 0 too, in a round `search.counter.background` badge
+    /// (lane D).
     fn scope_chip(
         &self,
         scope: Scope,
@@ -1558,10 +2534,10 @@ impl SettingsView {
             // M10: in a narrow pane the workspace's name is cut, "Global"
             // and "Plugins" stay whole (`fixes/f02.png`).
             .when(scope == Scope::Global, |d| d.flex_shrink_0())
-            .px(px(m.settings_scope_pad_x))
+            .pl(px(m.settings_scope_pad_x))
+            .pr(px(m.settings_scope_pad_end))
             .flex()
             .items_center()
-            .gap(px(m.settings_checkbox_gap))
             .rounded(px(m.button_radius))
             .border_1()
             .whitespace_nowrap()
@@ -1579,12 +2555,31 @@ impl SettingsView {
                         .hover(|s| s.bg(theme.list_bg_hovered))
                 }
             })
+            // The focus stays where it is: Fleet's search field keeps its
+            // ring and caret through a click on a chip.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
-            .child(label)
-            .children(count.filter(|_| shown).map(|n| {
+            .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .children(count.map(|n| {
+                div()
+                    .ml(px(m.settings_badge_gap))
+                    .mr(px(m.settings_badge_end))
+                    .size(px(m.settings_badge))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.search_counter_bg)
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(theme.text_secondary)
+                    .text_size(px(m.ui_font_size - 2. * m.zoom))
+                    .text_color(theme.text_primary)
                     .child(SharedString::from(n.to_string()))
             }))
     }
@@ -1604,7 +2599,9 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let step = (self.content_scroll.bounds().size.height - px(40.)).max(px(40.));
+        let m = cx.global::<Metrics>();
+        let overlap = px(m.settings_page_overlap);
+        let step = (self.content_scroll.bounds().size.height - overlap).max(overlap);
         let max = self.content_scroll.max_offset().y;
         let y = (self.content_scroll.offset().y - step * dir).clamp(-max, px(0.));
         self.content_scroll.set_offset(point(px(0.), y));
@@ -1619,55 +2616,78 @@ impl SettingsView {
         self.page(-1., cx);
     }
 
-    /// The open dropdown's list, hung under its control (ninth pass).
+    /// The open dropdown's list, hung under its control: the control's
+    /// width, its top on the control's bottom edge, 7 rows at most and
+    /// scrolling past them, the highlighted row in `listItem.background
+    /// .focused` (lane D). A shell's row has its path after its name and
+    /// "System" at the end for the system's.
     fn render_options(
         &self,
         item: &'static Item,
-        options: &'static [(&'static str, &'static str)],
-        value: &Value,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let key = item.key;
         let entity = cx.entity();
         let close = entity.clone();
-        let rows = options.iter().enumerate().map(|(ix, (json, label))| {
-            let chosen = serde_json::from_str::<Value>(json)
-                .map(|v| values_equal(&v, value))
-                .unwrap_or(false);
-            let entity = entity.clone();
-            let json = *json;
-            div()
-                .id(ElementId::NamedInteger("settings-option".into(), ix as u64))
-                .h(px(m.settings_option_wash))
-                .px(px(m.popup_row_pad_x))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .rounded(px(m.popup_row_radius))
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .text_color(theme.list_text)
-                .when(chosen, |d| d.bg(theme.list_bg_focused))
-                .hover(|s| s.bg(theme.list_bg_hovered))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        if let Ok(v) = serde_json::from_str::<Value>(json) {
-                            this.set(key, v, cx);
-                        }
-                        this.dropdown = None;
-                        cx.notify();
-                    })
-                })
-                .child(*label)
-        });
-        // The frame, its pads and the rows.
-        let height = 2.
-            + 2. * m.settings_options_pad
-            + 4.
-            + options.len() as f32 * m.settings_option_wash
-            + options.len().saturating_sub(1) as f32 * m.settings_option_gap;
+        let choices = self.choices(item, cx).unwrap_or_default();
+        let highlight = self.highlight;
+        let mut height = 0.;
+        let mut shown_rows = 0;
+        let rows: Vec<gpui::AnyElement> = choices
+            .iter()
+            .enumerate()
+            .map(|(ix, choice)| {
+                let gap = if ix == 0 { 0. } else { m.settings_option_gap };
+                if let Choice::Separator = choice {
+                    if shown_rows < SETTINGS_OPTIONS_ROWS {
+                        height += 1. + 2. * m.menu_separator_pad;
+                    }
+                    return div()
+                        .my(px(m.menu_separator_pad - m.settings_option_gap / 2.))
+                        .h(px(1.))
+                        .flex_shrink_0()
+                        .bg(theme.popup_separator)
+                        .into_any_element();
+                }
+                if shown_rows < SETTINGS_OPTIONS_ROWS {
+                    height += gap + m.settings_option_wash;
+                    shown_rows += 1;
+                }
+                let entity = entity.clone();
+                let lit = highlight == Some(ix);
+                let row = div()
+                    .id(ElementId::NamedInteger("settings-option".into(), ix as u64))
+                    .h(px(m.settings_option_wash))
+                    .px(px(m.popup_row_pad_x))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(m.popup_row_icon_gap))
+                    .rounded(px(m.popup_row_radius))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_color(theme.list_text)
+                    .when(lit, |d| d.bg(theme.list_bg_focused))
+                    .when(!lit, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                    .on_click(move |_, window, cx| {
+                        entity.update(cx, |this, cx| this.choose(item, ix, window, cx))
+                    });
+                match choice {
+                    Choice::Value {
+                        label,
+                        detail,
+                        system,
+                        ..
+                    } => choice_parts(row, label.clone(), detail.clone(), *system, theme)
+                        .into_any_element(),
+                    _ => row.child("Edit Terminal Profiles...").into_any_element(),
+                }
+            })
+            .collect();
+        // The frame, its pads and the rows that show.
+        let border = self.hairline;
+        let height = 2. * border + 2. * m.settings_options_pad + height;
         let gap = px(m.settings_options_gap);
         let control_height = px(m.settings_control_height);
         let margin = px(m.island_margin);
@@ -1678,21 +2698,16 @@ impl SettingsView {
                 .id("settings-dropdown")
                 .occlude()
                 .size_full()
-                .overflow_y_scroll()
-                .pt(px(m.settings_options_pad))
-                .pb(px(m.settings_options_pad + 4.))
+                .py(px(m.settings_options_pad))
                 .px(px(m.settings_options_pad_x))
-                .gap(px(m.settings_option_gap))
-                .flex()
-                .flex_col()
                 .rounded(px(m.popup_radius))
-                .border_1()
+                .map(|d| crate::theme::with_border(d, px(border)))
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
+                    offset: point(px(0.), px(m.settings_options_shadow_y)),
+                    blur_radius: px(m.settings_options_shadow_blur),
                     spread_radius: px(0.),
                     inset: false,
                 }])
@@ -1706,7 +2721,17 @@ impl SettingsView {
                         cx.notify();
                     })
                 })
-                .children(rows),
+                .child(
+                    div()
+                        .id("settings-dropdown-rows")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.options_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(px(m.settings_option_gap))
+                        .children(rows),
+                ),
             // `slot` is where the list hangs when it opens downwards; the
             // control is the row above it. With no room under it for the
             // list, the list opens above the control.
@@ -1725,15 +2750,155 @@ impl SettingsView {
             },
         );
         // The slot the list hangs from: as wide as the control and the
-        // overhang on both sides, under the control and the gap.
+        // overhang on both sides, under the control and the gap; the
+        // control's border box is its parent's padding box less 1.
         div()
             .absolute()
-            .left(px(-m.settings_options_overhang))
-            .right(px(-m.settings_options_overhang))
-            .top(px(m.settings_control_height + m.settings_options_gap))
+            .left(px(-1. - m.settings_options_overhang))
+            .right(px(-1. - m.settings_options_overhang))
+            .top(px(m.settings_control_height - 1. + m.settings_options_gap))
             .h(px(0.))
             .child(list)
     }
+}
+
+/// A dropdown's box: `text` cut with an ellipsis
+/// `SETTINGS_DROPDOWN_PAD_X` in from its border, the chevron (up while
+/// `open`) 12 before its end, `dropdown.*` colours, and while `focused`
+/// Fleet's ring: the border in `dropdown.focusBorder` and 2 px of
+/// `dropdown.focusOutline` outside it (lane D).
+fn dropdown_box(
+    text: impl IntoElement,
+    open: bool,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .relative()
+        .h(px(m.settings_control_height))
+        .pl(px(m.settings_dropdown_pad_x))
+        .pr(px(m.settings_chevron_right))
+        .flex()
+        .items_center()
+        .rounded(px(m.button_radius))
+        .border_1()
+        .border_color(if focused {
+            theme.dropdown_focus_border
+        } else {
+            theme.dropdown_border
+        })
+        .bg(theme.dropdown_bg)
+        .text_color(theme.dropdown_text)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text),
+        )
+        .child(
+            div()
+                .size(px(m.settings_chevron_box))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(
+                    if open {
+                        "expui/general/chevronUp"
+                    } else {
+                        "expui/general/chevronDown"
+                    },
+                    m.settings_chevron_box,
+                    theme.icon_primary,
+                )),
+        )
+        .when(focused, |d| {
+            d.child(crate::dialog::focus_ring(
+                px(1.),
+                m.focus_outline,
+                m.button_radius,
+                theme.dropdown_focus_outline,
+            ))
+        })
+}
+
+/// A choice's parts in a row of the list or in the closed control: its
+/// label, bold when a shell's path follows in grey, and "System" at the
+/// end for the system's shell (Fleet's form, lane A).
+fn choice_parts<E: ParentElement + FluentBuilder>(
+    row: E,
+    label: SharedString,
+    detail: Option<SharedString>,
+    system: bool,
+    theme: &Theme,
+) -> E {
+    row.child(
+        div()
+            .flex_shrink_0()
+            .when(detail.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
+            .child(label),
+    )
+    .children(detail.map(|path| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(theme.text_secondary)
+            .child(path)
+    }))
+    .when(system, |d| {
+        d.child(
+            div()
+                .flex_shrink_0()
+                .text_color(theme.text_secondary)
+                .child("System"),
+        )
+    })
+}
+
+/// A text or number field's box, its colours set by the caller.
+fn field_box(theme: &Theme, m: &Metrics) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .relative()
+        .h(px(m.settings_control_height))
+        .px(px(m.settings_control_pad_x))
+        .flex()
+        .items_center()
+        .rounded(px(m.button_radius))
+        .border_1()
+        .bg(theme.input_bg)
+}
+
+/// A link that is a Tab stop: 1 px of `link.focusOutline` round it while
+/// it has the focus (Fleet's Plugins link, lane D).
+fn link_ring<E: IntoElement>(
+    link: E,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> impl IntoElement {
+    div().relative().child(link).when(focused, |d| {
+        d.child(
+            div()
+                .absolute()
+                .top(px(-1.))
+                .bottom(px(-1.))
+                .left(px(-m.focus_outline))
+                .right(px(-m.focus_outline))
+                .rounded(px(m.popup_row_radius))
+                .border_1()
+                .border_color(theme.link_focus_outline),
+        )
+    })
 }
 
 impl SettingsView {
@@ -1749,17 +2914,26 @@ impl SettingsView {
         handle
     }
 
-    /// Tab's stops (the keyboard probe's `v-sttabs`: the search field, the
-    /// page list, then the page's controls top to bottom); Fleet's Plugins
-    /// link and its two ringless stops have no WEEP counterpart. The tui
-    /// skin draws only the page's rows in view, so its controls come from
-    /// the page's rows (`tui_stops`), in the same order.
+    /// Tab's stops (lane D's order on Linux: the search field, the Plugins
+    /// link, the page list, the list's "Edit in settings.json", then the
+    /// page's controls top to bottom; Fleet's invisible stop after the link
+    /// has no WEEP counterpart). The tui skin draws only the page's rows in
+    /// view, so its controls come from the page's rows (`tui_stops`), in
+    /// the same order, after the field and the list.
     fn focus_stops(&self, tui: &[(FocusHandle, usize)], cx: &App) -> Vec<FocusHandle> {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
-        if self.list_shown {
-            out.push(self.tree_focus.clone());
+        let tui_skin = Skin::current(cx) == Skin::Tui;
+        let empty = !self.query.trim().is_empty() && self.total_count() == 0;
+        if !tui_skin {
+            out.push(self.plugins_focus.clone());
         }
-        if Skin::current(cx) == Skin::Tui {
+        if self.list_shown && !empty {
+            out.push(self.tree_focus.clone());
+            if !tui_skin {
+                out.push(self.tree_link_focus.clone());
+            }
+        }
+        if tui_skin {
             out.extend(tui.iter().map(|(h, _)| h.clone()));
         } else {
             out.extend(self.page_stops.iter().cloned());
@@ -1786,12 +2960,16 @@ impl SettingsView {
                     .clone();
                 out.push((reset, row));
             }
+            if !self.enabled(item, cx) {
+                continue;
+            }
             let handle = match item.kind {
-                Kind::Checkbox | Kind::Dropdown(_) => self
-                    .control_focus
-                    .entry(item.key)
-                    .or_insert_with(|| cx.focus_handle())
-                    .clone(),
+                Kind::Checkbox | Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile => {
+                    self.control_focus
+                        .entry(item.key)
+                        .or_insert_with(|| cx.focus_handle())
+                        .clone()
+                }
                 Kind::Text | Kind::Number => self.field(item, cx).read(cx).focus_handle(cx),
                 _ => continue,
             };
@@ -1837,37 +3015,6 @@ impl SettingsView {
     ) {
         self.step_focus(false, window, cx);
     }
-
-    /// Up or Down on a focused drop-down: the option before or after the
-    /// one set, set at once (open or not).
-    fn step_option(
-        &mut self,
-        item: &'static Item,
-        options: &'static [(&'static str, &'static str)],
-        forward: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let value = self.value_of(item, cx);
-        let at = options.iter().position(|(json, _)| {
-            serde_json::from_str::<Value>(json).is_ok_and(|v| values_equal(&v, &value))
-        });
-        let to = crate::list::step(
-            at,
-            options.len(),
-            if forward {
-                crate::list::Move::Down
-            } else {
-                crate::list::Move::Up
-            },
-            1,
-        );
-        if let Some(v) = to
-            .filter(|to| Some(*to) != at)
-            .and_then(|to| serde_json::from_str::<Value>(options[to].0).ok())
-        {
-            self.set(item.key, v, cx);
-        }
-    }
 }
 
 /// The page list walks with the keys while it holds the focus: Up and
@@ -1888,10 +3035,18 @@ impl crate::list::ListKeys for SettingsView {
     fn list_focus(&self) -> Option<FocusHandle> {
         Some(self.tree_focus.clone())
     }
+    /// Left on a group selects its section and leaves the page where it
+    /// is (Fleet, lane D); on an open section it hides its groups.
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
             TreeRow::Section(s) if !self.collapsed.contains(&s) => self.toggle_section(s, cx),
-            TreeRow::Group(s, _) => self.select(TreeRow::Section(s), cx),
+            TreeRow::Group(s, _) => {
+                self.selected = TreeRow::Section(s);
+                if let Some(ix) = self.tree_rows().iter().position(|r| *r == self.selected) {
+                    self.tree_scroll.scroll_to_item(ix);
+                }
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -1930,24 +3085,26 @@ impl Render for SettingsView {
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         self.formatting_present = self.formatting.as_ref().is_some_and(|f| f(cx));
         self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
-        let count = (!self.query.is_empty()).then(|| self.total_count());
+        let count = (!self.query.trim().is_empty()).then(|| self.total_count());
+        self.hairline = f32::from(crate::theme::popup_border(window));
         if Skin::current(cx) == Skin::Tui {
             return self
                 .render_tui(count, &theme, &m, window, cx)
                 .into_any_element();
         }
         self.follow_scroll(&m);
+        let empty = count == Some(0);
         self.list_shown = list_fits(
             self.pane_width.get(),
             m.settings_column_inset,
-            m.settings_column_width,
+            m.settings_list_min_column,
         );
         // The pane's width for the next frame; drawn again at once when it
         // changes whether the list fits.
         let measure = {
             let seen = self.pane_width.clone();
             let shown = self.list_shown;
-            let (inset, column) = (m.settings_column_inset, m.settings_column_width);
+            let (inset, column) = (m.settings_column_inset, m.settings_list_min_column);
             let id = cx.entity_id();
             gpui::canvas(
                 move |bounds, _, cx| {
@@ -1967,6 +3124,15 @@ impl Render for SettingsView {
             .child(measure)
             .key_context("SettingsTool")
             .track_focus(&self.focus_handle)
+            // Escape with a list opened by a click (the page has the focus):
+            // the list shuts, as Fleet's.
+            .on_action(cx.listener(|this, _: &crate::actions::FocusEditor, _, cx| {
+                if this.dropdown.take().is_some() {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::focus_next))
@@ -2026,7 +3192,7 @@ impl Render for SettingsView {
                             .child(self.scope_chip(
                                 Scope::Global,
                                 SharedString::from("Global"),
-                                count,
+                                count.map(|_| self.scope_count(Scope::Global)),
                                 &theme,
                                 &m,
                                 cx,
@@ -2035,18 +3201,28 @@ impl Render for SettingsView {
                             .child(self.scope_chip(
                                 Scope::Workspace,
                                 self.root_name.clone(),
-                                count,
+                                count.map(|_| self.scope_count(Scope::Workspace)),
                                 &theme,
                                 &m,
                                 cx,
                             ))
                             .child(div().flex_1())
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(theme.link)
-                                    .child("Plugins"),
-                            ),
+                            .child(link_ring(
+                                crate::focus_cycle::stop(
+                                    div()
+                                        .id("settings-plugins")
+                                        .flex_shrink_0()
+                                        .text_color(theme.link)
+                                        .cursor_pointer()
+                                        .on_click(|_, window, cx| open_plugins(window, cx))
+                                        .child("Plugins"),
+                                    &self.plugins_focus,
+                                    open_plugins,
+                                ),
+                                self.plugins_focus.is_focused(window),
+                                &theme,
+                                &m,
+                            )),
                     )
                     .child(
                         div()
@@ -2063,27 +3239,33 @@ impl Render for SettingsView {
                             .relative()
                             .flex()
                             .gap(px(m.settings_content_gap))
-                            .when(self.list_shown, |d| {
+                            .when(self.list_shown && !empty, |d| {
                                 let tree_focused = self.tree_focus.is_focused(window);
+                                let link_focused = self.tree_link_focus.is_focused(window);
                                 let tree = crate::list::keys(
                                     div()
                                         .key_context(crate::list::context("SettingsTree"))
                                         .track_focus(&self.tree_focus)
                                         .h_full()
                                         .flex_shrink_0()
-                                        .rounded(px(m.popup_row_radius))
-                                        .child(self.render_tree(&theme, &m, cx)),
+                                        .child(self.render_tree(
+                                            tree_focused,
+                                            link_focused,
+                                            &theme,
+                                            &m,
+                                            cx,
+                                        )),
                                     cx,
                                 );
-                                d.child(crate::focus_cycle::ring(
-                                    tree,
-                                    tree_focused,
-                                    m.popup_row_radius,
-                                    &theme,
-                                    &m,
-                                ))
+                                d.child(tree)
                             })
-                            .child(self.render_content(&theme, &m, cx))
+                            .map(|d| {
+                                if empty {
+                                    d.child(self.render_empty(&theme, &m).into_any_element())
+                                } else {
+                                    d.child(self.render_content(&theme, &m, cx).into_any_element())
+                                }
+                            })
                             // The separator, after the page: at a zoom that
                             // puts its edge between device pixels, a card
                             // scrolled under it painted over the line.
@@ -2102,6 +3284,14 @@ impl Render for SettingsView {
     }
 }
 
+/// The Plugins link: Fleet's `open-plugins` (its Plugins tab), when the
+/// keymap's table has the id; nothing else in WEEP yet.
+fn open_plugins(window: &mut Window, cx: &mut App) {
+    if let Some(action) = crate::keymap::action_for("open-plugins") {
+        window.dispatch_action(action, cx);
+    }
+}
+
 // ---- the tui skin -----------------------------------------------------------------------
 
 /// One row of the page in the tui skin.
@@ -2114,6 +3304,8 @@ enum TuiLine {
     Item(&'static Item),
     /// A line of an item's description, under its label.
     Description(String, bool),
+    /// A row's sub-heading over it (On reformat's "ESLint"), bold.
+    Heading(&'static str),
     Blank,
 }
 
@@ -2204,7 +3396,14 @@ impl SettingsView {
                     lines.push(TuiLine::Blank);
                     lines.push(TuiLine::Group(s, g, title));
                 }
-                for item in group.items.iter().filter(|i| self.matches(group, i)) {
+                for item in group
+                    .items
+                    .iter()
+                    .filter(|i| self.matches(section, group, i))
+                {
+                    if let Some(heading) = item.heading {
+                        lines.push(TuiLine::Heading(heading));
+                    }
                     lines.push(TuiLine::Item(item));
                     if let Some(d) = item.description {
                         let indent = 2 + if item.indent { 2 } else { 0 };
@@ -2726,6 +3925,12 @@ impl SettingsView {
                     *m,
                 )
                 .into_any_element(),
+                TuiLine::Heading(title) => row()
+                    .pl(cell.cols(2))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.text_primary)
+                    .child(self.highlighted(title, theme))
+                    .into_any_element(),
                 TuiLine::Description(text, indent) => row()
                     .pl(cell.cols(2 + if indent { 2 } else { 0 }))
                     .text_color(theme.text_secondary)
@@ -2780,7 +3985,19 @@ impl SettingsView {
         // A check box or drop-down holding the focus (Tab) is filled as a
         // focused row; Enter and Space press it as in the Fleet skin.
         let focused = self.focused_control == Some(key);
+        // A row greyed out: its control in the disabled text, no stop.
+        let enabled = self.enabled(item, cx);
+        if !enabled && self.dropdown == Some(key) {
+            self.dropdown = None;
+        }
         let (control, control_cols): (gpui::AnyElement, usize) = match item.kind {
+            Kind::Checkbox if !enabled => (
+                div()
+                    .text_color(theme.checkbox_text_disabled)
+                    .child(skin::checkbox(value.as_bool().unwrap_or(false)))
+                    .into_any_element(),
+                3,
+            ),
             Kind::Checkbox => {
                 let on = value.as_bool().unwrap_or(false);
                 let handle = self.control_stop(key, cx);
@@ -2807,66 +4024,95 @@ impl SettingsView {
                     3,
                 )
             }
-            Kind::Dropdown(options) => {
+            Kind::Dropdown(_) | Kind::Font { .. } | Kind::TerminalProfile => {
                 let cols = if keymap {
                     value_cols.saturating_sub(9).max(8)
                 } else {
                     value_cols
                 };
-                let text = fit(&option_label(options, &value), cols - 6);
+                let text = fit(&self.choice_label(item, &value, cx), cols - 6);
                 let pad = cols - 6 - text.chars().count();
-                let open = entity.clone();
-                let list = (self.dropdown == Some(key)).then(|| {
-                    self.render_tui_options(item, options, &value, cols, room, cell, theme, m, cx)
-                });
-                let handle = self.control_stop(key, cx);
-                let (press, up, down) = (entity.clone(), entity.clone(), entity.clone());
-                let drop = div()
-                    .id(ElementId::Name(format!("settings-drop-{key}").into()))
-                    .relative()
-                    .w(cell.cols(cols))
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .text_color(theme.dropdown_text)
-                    .hover(|s| s.bg(theme.list_bg_hovered))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        open.update(cx, |this, cx| {
-                            this.dropdown = match this.dropdown {
-                                Some(k) if k == key => None,
-                                _ => Some(key),
-                            };
-                            cx.notify();
+                let face = SharedString::from(format!("[ {text}{} ▾ ]", " ".repeat(pad)));
+                if !enabled {
+                    (
+                        div()
+                            .w(cell.cols(cols))
+                            .flex_shrink_0()
+                            .text_color(theme.dropdown_text_disabled)
+                            .child(face)
+                            .into_any_element(),
+                        cols,
+                    )
+                } else {
+                    let open = entity.clone();
+                    let list = (self.dropdown == Some(key))
+                        .then(|| self.render_tui_options(item, cols, room, cell, theme, m, cx));
+                    let handle = self.control_stop(key, cx);
+                    let (press, up, down, escape) = (
+                        entity.clone(),
+                        entity.clone(),
+                        entity.clone(),
+                        entity.clone(),
+                    );
+                    let drop = div()
+                        .id(ElementId::Name(format!("settings-drop-{key}").into()))
+                        .relative()
+                        .w(cell.cols(cols))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_color(theme.dropdown_text)
+                        .hover(|s| s.bg(theme.list_bg_hovered))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            open.update(cx, |this, cx| this.toggle_dropdown(item, cx))
                         })
+                        .child(face)
+                        .children(list);
+                    // As in the Fleet skin: Enter and Space open the list and
+                    // write its highlighted row, Up and Down move the
+                    // highlight, Escape shuts it.
+                    let drop = crate::focus_cycle::stop(drop, &handle, move |window, cx| {
+                        press.update(cx, |this, cx| this.press_dropdown(item, window, cx))
                     })
-                    .child(SharedString::from(format!(
-                        "[ {text}{} ▾ ]",
-                        " ".repeat(pad)
-                    )))
-                    .children(list);
-                // Enter and Space open and close the list, Up and Down set
-                // the option before or after, as in the Fleet skin.
-                let drop = crate::focus_cycle::stop(drop, &handle, move |_, cx| {
-                    press.update(cx, |this, cx| {
-                        this.dropdown = match this.dropdown {
-                            Some(k) if k == key => None,
-                            _ => Some(key),
-                        };
-                        cx.notify();
+                    .key_context(crate::list::context(crate::focus_cycle::STOP))
+                    .on_action(move |_: &crate::list::Up, _, cx| {
+                        up.update(cx, |this, cx| this.step_option(item, false, cx))
                     })
-                })
-                .key_context(crate::list::context(crate::focus_cycle::STOP))
-                .on_action(move |_: &crate::list::Up, _, cx| {
-                    up.update(cx, |this, cx| this.step_option(item, options, false, cx))
-                })
-                .on_action(move |_: &crate::list::Down, _, cx| {
-                    down.update(cx, |this, cx| this.step_option(item, options, true, cx))
-                });
-                (
-                    crate::focus_cycle::tui_fill(drop, focused, theme).into_any_element(),
-                    cols,
-                )
+                    .on_action(move |_: &crate::list::Down, _, cx| {
+                        down.update(cx, |this, cx| this.step_option(item, true, cx))
+                    })
+                    .on_action(
+                        move |_: &crate::actions::FocusEditor, _, cx| {
+                            escape.update(cx, |this, cx| {
+                                if this.dropdown == Some(key) {
+                                    this.dropdown = None;
+                                    cx.notify();
+                                } else {
+                                    cx.propagate();
+                                }
+                            })
+                        },
+                    );
+                    (
+                        crate::focus_cycle::tui_fill(drop, focused, theme).into_any_element(),
+                        cols,
+                    )
+                }
             }
+            Kind::Text | Kind::Number if !enabled => (
+                div()
+                    .w(cell.cols(value_cols))
+                    .h(px(cell.h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .text_color(theme.input_text_disabled)
+                    .child(SharedString::from(format!(
+                        "[{}]",
+                        fit(&value_text(&value), value_cols.saturating_sub(2))
+                    )))
+                    .into_any_element(),
+                value_cols,
+            ),
             Kind::Text | Kind::Number => {
                 let input = self.field(item, cx);
                 // `[›value       ]`: the field between brackets, on
@@ -2943,7 +4189,7 @@ impl SettingsView {
             self.highlighted(item.label, theme).into_any_element()
         };
         let toggle = entity.clone();
-        let checkbox = matches!(item.kind, Kind::Checkbox);
+        let checkbox = matches!(item.kind, Kind::Checkbox) && enabled;
         let on = value.as_bool().unwrap_or(false);
         let mark = self.tui_mark(item, modified, 2 + indent, cell, theme, cx);
         div()
@@ -3043,15 +4289,14 @@ impl SettingsView {
         crate::focus_cycle::tui_fill(mark, focused, theme).into_any_element()
     }
 
-    /// The open dropdown's options as a box under its control (over it
-    /// when the page has no room below and more above), the chosen one
-    /// filled.
+    /// The open dropdown's rows as a box under its control (over it when
+    /// the page has no room below and more above), the highlighted one
+    /// filled; a long list (the fonts) shows `SETTINGS_OPTIONS_ROWS` rows
+    /// round the highlight.
     #[allow(clippy::too_many_arguments)]
     fn render_tui_options(
         &self,
         item: &'static Item,
-        options: &'static [(&'static str, &'static str)],
-        value: &Value,
         cols: usize,
         room: (usize, usize),
         cell: Cell,
@@ -3059,42 +4304,55 @@ impl SettingsView {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let key = item.key;
         let entity = cx.entity();
         let close = entity.clone();
-        let rows = options.iter().enumerate().map(|(ix, (json, label))| {
-            let chosen = serde_json::from_str::<Value>(json)
-                .map(|v| values_equal(&v, value))
-                .unwrap_or(false);
-            let entity = entity.clone();
-            let json = *json;
-            div()
-                .id(ElementId::NamedInteger("settings-option".into(), ix as u64))
-                .h(px(cell.h))
-                .flex_shrink_0()
-                .pl(cell.cols(1))
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .text_color(theme.popup_text)
-                .when(chosen, |d| {
-                    d.bg(theme.list_bg_focused)
-                        .text_color(theme.list_text_focused)
-                })
-                .when(!chosen, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    entity.update(cx, |this, cx| {
-                        if let Ok(v) = serde_json::from_str::<Value>(json) {
-                            this.set(key, v, cx);
-                        }
-                        this.dropdown = None;
-                        cx.notify();
+        let choices = self.choices(item, cx).unwrap_or_default();
+        let shown = choices.len().min(SETTINGS_OPTIONS_ROWS);
+        let at = self.highlight.unwrap_or(0);
+        let first = (at + 1).saturating_sub(shown).min(choices.len() - shown);
+        let rows = choices
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(shown)
+            .map(|(ix, choice)| {
+                let lit = self.highlight == Some(ix);
+                let entity = entity.clone();
+                let text = match choice {
+                    Choice::Value { label, .. } => label.to_string(),
+                    Choice::Separator => "─".repeat(cols.saturating_sub(2)),
+                    Choice::EditProfiles => "Edit Terminal Profiles...".to_string(),
+                };
+                div()
+                    .id(ElementId::NamedInteger("settings-option".into(), ix as u64))
+                    .h(px(cell.h))
+                    .flex_shrink_0()
+                    .pl(cell.cols(1))
+                    .whitespace_nowrap()
+                    .text_color(if choice.selectable() {
+                        theme.popup_text
+                    } else {
+                        theme.popup_border
                     })
-                })
-                .child(SharedString::from(fit(label, cols.saturating_sub(4))))
-        });
+                    .when(choice.selectable(), |d| {
+                        d.cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                entity.update(cx, |this, cx| this.choose(item, ix, window, cx))
+                            })
+                            .map(|d| {
+                                if lit {
+                                    d.bg(theme.list_bg_focused)
+                                        .text_color(theme.list_text_focused)
+                                } else {
+                                    d.hover(|s| s.bg(theme.list_bg_hovered))
+                                }
+                            })
+                    })
+                    .child(SharedString::from(fit(&text, cols.saturating_sub(4))))
+            });
         let body = div().flex().flex_col().children(rows).into_any_element();
-        let height = options.len() + 2;
+        let height = shown + 2;
         let (below, above) = room;
         let top = if height > below && above > below {
             -cell.rows(height)
@@ -3156,12 +4414,126 @@ mod tests {
     }
 
     #[test]
-    fn a_search_finds_a_label_or_its_groups_title() {
-        assert!(found("", "Anything", None));
-        assert!(found("SAVE", "Reformat code on save", Some("Editor")));
-        assert!(found("reformat", "Prettier", Some("On reformat")));
-        assert!(!found("reformat", "Font size", Some("Font")));
-        assert!(!found("reformat", "Font size", None));
+    fn a_search_finds_a_label_or_its_groups_or_sections_title() {
+        assert!(found("", "General", None, "Anything"));
+        assert!(found(
+            "SAVE",
+            "Editor",
+            Some("Code"),
+            "Reformat code on save"
+        ));
+        assert!(found("reformat", "Tools", Some("On reformat"), "Prettier"));
+        assert!(found(
+            "applic",
+            "Application",
+            Some("Window"),
+            "Warn before quitting"
+        ));
+        assert!(!found("reformat", "Editor", Some("Font"), "Font size"));
+        assert!(!found("reformat", "Editor", None, "Font size"));
+    }
+
+    /// The matched texts as Fleet showed them (lane C).
+    fn runs(query: &str, text: &str) -> Option<Vec<&'static str>> {
+        let text: &'static str = Box::leak(text.to_string().into_boxed_str());
+        search_match(query, text).map(|r| r.into_iter().map(|r| &text[r]).collect())
+    }
+
+    #[test]
+    fn the_search_takes_words_and_humps_in_order() {
+        assert_eq!(runs("sh wh", "Show whitespace"), Some(vec!["Sh", "wh"]));
+        assert_eq!(
+            runs("sh wh", "Show key combinations when using shortcuts"),
+            Some(vec!["Sh", "wh"])
+        );
+        assert!(runs("wh sh", "Show whitespace").is_none());
+        assert_eq!(
+            runs(
+                "git",
+                "Show Gradle / Maven project auto-import widget in the top-right corner"
+            ),
+            Some(vec!["G", "i", "t"])
+        );
+        assert_eq!(runs("tab", "Docker executable"), Some(vec!["tab"]));
+        assert_eq!(runs("fontSize", "Font size"), Some(vec!["Font size"]));
+        assert_eq!(runs("font size", "Font size"), Some(vec!["Font size"]));
+        assert_eq!(runs("font", "Font"), Some(vec!["Font"]));
+        assert!(runs("fontSize", "Font").is_none());
+        assert!(runs("zzqx", "Font size").is_none());
+        assert_eq!(runs("", "Font"), Some(vec![]));
+        // A char inside a word only right after the one before it.
+        assert!(runs("fs", "Refs").is_some());
+        assert!(runs("fx", "Refs").is_none());
+        assert!(runs("ot", "Font").is_none());
+        // Inside a word, three together first.
+        assert!(runs(
+            "tab",
+            "Automatically detect indentation based on file content"
+        )
+        .is_none());
+        assert!(runs("tab", "Status Bar").is_none());
+        assert!(runs("git", "Show coverage in the gutter").is_none());
+        assert_eq!(runs("ont", "Font"), Some(vec!["ont"]));
+    }
+
+    #[test]
+    fn the_highlight_skips_separators_and_stops_at_the_ends() {
+        let v = |s: &str| Choice::plain(Value::String(s.into()), s.to_string());
+        let rows = [v("zsh"), v("bash"), Choice::Separator, Choice::EditProfiles];
+        assert_eq!(step_choice(&rows, Some(0), true), Some(1));
+        assert_eq!(step_choice(&rows, Some(1), true), Some(3));
+        assert_eq!(step_choice(&rows, Some(3), true), Some(3));
+        assert_eq!(step_choice(&rows, Some(3), false), Some(1));
+        assert_eq!(step_choice(&rows, Some(0), false), Some(0));
+        assert_eq!(step_choice(&rows, None, true), Some(0));
+        assert_eq!(step_choice(&[], None, true), None);
+    }
+
+    #[test]
+    fn a_number_is_written_as_its_default_is() {
+        let int = Value::from(4);
+        let float: Value = serde_json::from_str("13.0").unwrap();
+        assert_eq!(number_value("8", &int), Some(Value::from(8)));
+        assert_eq!(number_value(" 8.0 ", &int), Some(Value::from(8)));
+        assert_eq!(number_value("8.5", &int), None);
+        assert_eq!(
+            number_value("14", &float).map(|v| v.to_string()),
+            Some("14.0".into())
+        );
+        assert_eq!(
+            number_value("14.5", &float).map(|v| v.to_string()),
+            Some("14.5".into())
+        );
+        assert_eq!(number_value("abc", &float), None);
+        assert_eq!(number_value("", &float), None);
+        assert_eq!(number_value("NaN", &float), None);
+    }
+
+    #[test]
+    fn a_path_field_refuses_what_is_not_there() {
+        let dir = std::env::temp_dir().join(format!("weep-settings-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("tool");
+        std::fs::write(&tool, "").unwrap();
+        let tool = tool.display().to_string();
+        let path = [dir.clone()];
+        let prettier = "prettier.specificBinary";
+        let docker = "docker.executable.path";
+        assert_eq!(path_error(prettier, "", &path), None);
+        assert_eq!(path_error(prettier, &tool, &path), None);
+        assert_eq!(
+            path_error(prettier, "tool", &path),
+            Some("Incorrect path for Workspace")
+        );
+        assert_eq!(
+            path_error(prettier, &format!("{tool}-gone"), &path),
+            Some("Incorrect path for Workspace")
+        );
+        assert_eq!(path_error(docker, "tool", &path), None);
+        assert_eq!(path_error(docker, &tool, &path), None);
+        assert_eq!(path_error(docker, "gone", &path), Some("Path is invalid"));
+        assert_eq!(path_error("editor.fontFamily", "anything", &path), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -3181,12 +4553,12 @@ mod tests {
     }
 
     #[test]
-    fn the_list_shows_while_the_column_is_whole() {
-        assert!(list_fits(0., 6., 720.));
-        assert!(list_fits(1200., 6., 720.));
-        assert!(list_fits(732., 6., 720.));
-        assert!(!list_fits(731., 6., 720.));
-        assert!(!list_fits(528., 6., 720.));
+    fn the_list_shows_down_to_a_504_column() {
+        assert!(list_fits(0., 6., 504.));
+        assert!(list_fits(1200., 6., 504.));
+        assert!(list_fits(516., 6., 504.));
+        assert!(!list_fits(515., 6., 504.));
+        assert!(!list_fits(400., 6., 504.));
     }
 
     #[test]

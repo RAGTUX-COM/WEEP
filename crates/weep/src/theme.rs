@@ -9,7 +9,7 @@
 
 use crate::assets::{self, MONO_FONT, UI_FONT};
 use anyhow::{anyhow, Context as _, Result};
-use gpui::{px, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, Window};
+use gpui::{px, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, Styled, Window};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use weep_theme::Color;
@@ -785,6 +785,12 @@ pub mod metrics {
     pub const RUN_POPUP_TITLE_HEIGHT: f32 = 43.33;
     pub const RUN_POPUP_TITLE_LIFT: f32 = 6.;
     pub const RUN_POPUP_HEADER_GAP: f32 = 8.;
+    /// The Keymap and Theme selectors' first row 12 under the field's box
+    /// (the Keymap selector's 148 under its 108-136, `docs/fleet-probe.md`,
+    /// "Settings menu and Keymap"; the Theme selector's 108 under 68-96 in
+    /// the polish pass, where the Run & Debug popup's 8 put WEEP's rows 4
+    /// higher).
+    pub const SELECTOR_LIST_GAP: f32 = 12.;
     pub const RUN_POPUP_ROWS_PAD_RIGHT: f32 = 4.67;
     pub const RUN_POPUP_SEPARATOR_ABOVE: f32 = 6.;
     pub const RUN_POPUP_SEPARATOR_BELOW: f32 = 4.;
@@ -1352,8 +1358,12 @@ pub mod metrics {
     pub const POPUP_SHADOW_OFFSET_Y: f32 = 8.;
     /// A tooltip (batch 3): padding 8, 13 px text on an 18 px line, radius 4
     /// (estimate), at most 600 wide (estimate), 2 px below the hovered tab.
+    /// On Linux a one-line tooltip is 28 tall (2026-12-18: the toolbar's
+    /// "Search Ctrl+K" 34-62, the Settings reset button's 147 x 28, its cap
+    /// 9 under the top), so 4 over and under the line inside the 1 px border;
+    /// the 8 stays elsewhere (the Windows tab tooltip's two lines were 50.67).
     pub const TOOLTIP_PAD_X: f32 = 8.;
-    pub const TOOLTIP_PAD_Y: f32 = 8.;
+    pub const TOOLTIP_PAD_Y: f32 = if cfg!(target_os = "linux") { 4. } else { 8. };
     /// The tooltip's top sits 16 px below the pointer (batch 3: pointer at 56, box at 72).
     pub const TOOLTIP_OFFSET_Y: f32 = 16.;
     pub const TOOLTIP_LINE: f32 = 18.;
@@ -1464,8 +1474,48 @@ pub mod metrics {
     pub const MENU_ROW_HEIGHT: f32 = 28.;
     pub const MENU_ROW_PAD_X: f32 = 8.;
     pub const MENU_MIN_WIDTH: f32 = 140.;
+    /// The toolbar gear's menu: 282 wide (990-1272, `docs/fleet-probe.md`,
+    /// "Settings menu and Keymap"), Fleet's with its seven rows; the width
+    /// kept for WEEP's four is an estimate (Fleet's may follow its rows).
+    pub const GEAR_MENU_WIDTH: f32 = 282.;
     pub const MENU_SHORTCUT_GAP: f32 = 40.;
-    pub const MENU_SEPARATOR_PAD: f32 = 5.5;
+    /// The separator on Linux (Fleet 1.48.261 at scale 2, 2026-12-18, the
+    /// menu lane's `f-file.png`): one device px of `popup.border` (#414245)
+    /// inset 8 from the frame's outer edge at both sides, 6 above it and 6
+    /// below, a block of 12.5 (WEEP's 12 put every row under a separator
+    /// 0.5 higher); the gear menu's separator reads the same (6 from the
+    /// row above, 6.5 to the row below). Elsewhere batch 7's 1 px
+    /// `popup.separator` across the rows with 5.5 above and below (Windows,
+    /// 1.5x).
+    pub const MENU_SEPARATOR_PAD: f32 = if cfg!(target_os = "linux") { 6. } else { 5.5 };
+    pub const MENU_SEPARATOR_INSET: f32 = 8.;
+    /// A menu's shadow (Linux, the menu lane, `f-menu.png`): Fleet's fades
+    /// out about 10.5 under the frame, 6.5 at the sides and 1 above, darkest
+    /// (#050505 on #18191B) at the edge, where the popups' 8 down and 6.75
+    /// of blur reached 21.5 and 13.5. The Settings dropdown list's fit of a
+    /// shadow of the same reach, 4 down and 3.25 of blur (estimate). Menus'
+    /// shadows were not measured elsewhere.
+    pub const MENU_SHADOW_Y: f32 = 4.;
+    pub const MENU_SHADOW_BLUR: f32 = 3.25;
+    /// A menu cut to the window's height (Linux, the menu lane, a 1280 x 500
+    /// window): its thumb shows while it can scroll, from the moment it
+    /// opens (not only after a scroll), 5.5 wide (11 device px; estimate) in
+    /// `scrollbar.thumb`, flush against the frame's border on the right,
+    /// from under the top border to 3.5 over the bottom one (`short-fleet-
+    /// view-wheel.png`: 211-991.5 device px in a frame 1-999). Elsewhere the
+    /// `+` popup's 4.67 thumb 1.33 inside the border (batch 2, Windows).
+    pub const MENU_SCROLLBAR_THUMB: f32 = if cfg!(target_os = "linux") {
+        5.5
+    } else {
+        POPUP_SCROLLBAR_THUMB
+    };
+    pub const MENU_SCROLLBAR_INSET: f32 = if cfg!(target_os = "linux") { 0. } else { 1.33 };
+    pub const MENU_SCROLLBAR_END: f32 = 3.5;
+    /// A menu taller than the window keeps no margin above or below: Fleet's
+    /// frame sat on the window's top and bottom edges, over the toolbar (the
+    /// menu lane's 1280 x 500 window, the View submenu), where WEEP kept the
+    /// islands' 8. The sides keep `ISLAND_MARGIN` (not measured).
+    pub const MENU_WINDOW_MARGIN_Y: f32 = 0.;
     /// M8, twenty-fourth pass: a hint line closing a menu (the run icon's
     /// "⇧Click on icon to Run, ⌥Click to Debug") is laid on a row's 28 px
     /// line, but its box ends 18.5 under its top, then the menu's padding:
@@ -1666,10 +1716,10 @@ pub mod metrics {
     /// 32 line, 8.67 under the card's padding or a 16 px spacer after the
     /// previous group, 1.33 above its first row (the three read off page 3:
     /// card top to first control centre 71.33, row centre to title centre
-    /// 60.67, title centre to row centre 37.33); 16 px checkboxes with the
-    /// label 8 after, a description line of 17 under it; cards 20.67 apart
-    /// before the next title; the content scrolls under the fixed tree with a
-    /// 6 px scrollbar at the card's right edge.
+    /// 60.67, title centre to row centre 37.33); the content scrolls under the
+    /// fixed tree with a 6 px scrollbar at the card's right edge. The Linux
+    /// pass of 2026-12-18 replaced the title's, the cards', the check boxes'
+    /// and the descriptions' sizes (below, `SETTINGS_CONTENT_TOP` on).
     pub const SETTINGS_COLUMN_WIDTH: f32 = 720.;
     /// M10: in a pane narrower than the column plus twice this, the column
     /// fills the pane less 6 at each side, the page list keeping its width and
@@ -1684,10 +1734,12 @@ pub mod metrics {
     /// M10 (start-forms): the scope row's two chips 4 apart (Linux, scale 2:
     /// Global's 464-521.5, the workspace's from 525.5; `f-ws-0.png`,
     /// `f-ws-1.png`), and the workspace scope's "Edit in settings.json"
-    /// 24 under the page list's last row, 16 in (estimate read off
-    /// `settings-workspace-scope.png`: ink centred 600, x 480).
+    /// 16 in (estimate read off `settings-workspace-scope.png`: ink centred
+    /// 600, x 480), its cap 48 under the page list's last row's (the
+    /// searches "git" and "applic", the polish pass: 20.5 of gap where 24
+    /// put it 3.5 lower).
     pub const SETTINGS_SCOPE_CHIP_GAP: f32 = 4.;
-    pub const SETTINGS_TREE_LINK_GAP: f32 = 24.;
+    pub const SETTINGS_TREE_LINK_GAP: f32 = 20.5;
     pub const SETTINGS_TREE_LINK_PAD: f32 = 16.;
     pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
@@ -1723,12 +1775,24 @@ pub mod metrics {
     pub const KEYMAP_SIDE_WIDTH: f32 = 32.;
     /// The Keymap tab's shortcut dialog: 416 wide (the probe).
     pub const SHORTCUT_DIALOG_WIDTH: f32 = 416.;
-    pub const SETTINGS_TITLE_TOP: f32 = 24.;
-    pub const SETTINGS_TITLE_SIZE: f32 = 20.;
+    /// The page's rhythm on Linux (Fleet 1.48.261 at scale 2, 2026-12-18,
+    /// lane D): the first section title's ink 37.5 under the separator, 16.5
+    /// over its card; the first control 16 under the card's top, the last
+    /// row's centre 33 over its bottom; 65 from a card's bottom to the next
+    /// card's top (55 in a search's results). So the page starts 13 under
+    /// the separator, a title is 16 under the card before it, its card 7
+    /// under its 32 px line, a card's padding 8 at the top and 13 at the
+    /// bottom, and cards 10 apart (none while searching). The title's 19 px
+    /// is an estimate: WEEP's 13 px text was 2 % narrower than Fleet's and
+    /// its 20 px title 6 % wider.
+    pub const SETTINGS_CONTENT_TOP: f32 = 13.;
+    pub const SETTINGS_TITLE_TOP: f32 = 16.;
+    pub const SETTINGS_TITLE_SIZE: f32 = 19.;
     pub const SETTINGS_TITLE_LINE: f32 = 32.;
-    pub const SETTINGS_TITLE_GAP: f32 = 12.;
+    pub const SETTINGS_TITLE_GAP: f32 = 7.;
     pub const SETTINGS_TITLE_PAD_X: f32 = 4.;
-    pub const SETTINGS_CARD_PAD: f32 = 9.33;
+    pub const SETTINGS_CARD_PAD: f32 = 8.;
+    pub const SETTINGS_CARD_PAD_BOTTOM: f32 = 13.;
     pub const SETTINGS_CARD_PAD_RIGHT: f32 = 40.;
     pub const SETTINGS_CARD_PAD_X: f32 = 26.67;
     pub const SETTINGS_CARD_RADIUS: f32 = 8.;
@@ -1745,10 +1809,108 @@ pub mod metrics {
     pub const SETTINGS_GROUP_SPACER: f32 = 16.;
     pub const SETTINGS_SCROLLBAR: f32 = 6.;
     pub const SETTINGS_SCOPE_PAD_X: f32 = 8.67;
-    pub const SETTINGS_CHECKBOX: f32 = 16.;
+    /// Rows on Linux (2026-12-18, lane D): a 14 px check box (717-731) with
+    /// its label 8 after (739) and a white tick about 9.5 x 7.5; a label's
+    /// line 18 (the search's wash behind a match is 18 tall); a check box's
+    /// description cap 21 under its label's cap, 16 a line, the card ending
+    /// 11 under the description's line (14 under its baseline) where a row
+    /// leaves 13; another control's description 2 into the 40 px row's
+    /// foot, the next row 60 after the control's (On reformat, lane C).
+    /// The polish pass (2026-12-18, `f-font.png`): a described check box's
+    /// label 74 over the next row's with two description lines (Show code
+    /// interlines, Show inlay hints), 57 with one, so 8.5 under the
+    /// description before another row in the card (the card's end keeps
+    /// its -2 and 13); a check box's label wrapped to two lines 55 over the
+    /// next label (the search "git", Gradle's widget row), so a label of
+    /// more lines than one has 7.5 over and under it, and the 40 px row
+    /// centres a single line; the box 2.5 above the label's cap where WEEP
+    /// drew it 1 to 1.5 lower, so it sits 1.5 above the line's centre.
+    pub const SETTINGS_CHECKBOX: f32 = 14.;
     pub const SETTINGS_CHECKBOX_GAP: f32 = 8.;
-    pub const SETTINGS_DESCRIPTION_LINE: f32 = 17.;
-    pub const SETTINGS_CARD_GAP: f32 = 20.67;
+    pub const SETTINGS_CHECKBOX_LIFT: f32 = 1.5;
+    /// The box's corners: 2 (Fleet's first rows of the box's edge 2 and 1
+    /// device px in from its corner, WEEP's 3 gave 4, 2, 1, 1).
+    pub const SETTINGS_CHECKBOX_RADIUS: f32 = 2.;
+    pub const SETTINGS_LABEL_LINE: f32 = 18.;
+    pub const SETTINGS_DESCRIPTION_LINE: f32 = 16.;
+    pub const SETTINGS_CHECK_DESCRIPTION_TOP: f32 = 4.;
+    pub const SETTINGS_CHECK_DESCRIPTION_BOTTOM: f32 = 8.5;
+    pub const SETTINGS_CHECK_DESCRIPTION_END: f32 = -2.;
+    pub const SETTINGS_CHECK_WRAP_PAD: f32 = 7.5;
+    /// An indented row (Tooltip delay, Auto-fetch interval): its label 21
+    /// further in than the card's other labels (Fleet's 738 against the
+    /// card's 717 in `pair-git.png`; 26.67, the card's padding, put WEEP's
+    /// 5.5 further).
+    pub const SETTINGS_INDENT: f32 = 21.;
+    /// A drop-down row's label 3 above the control's line (its cap 5 above
+    /// the chevron's top where a centred one is 2): Fleet's Zoom, Keymap,
+    /// Auto save, the two Font rows, Open file on, Expand folder on,
+    /// Default profile, Run Prettier and Run ESLint; its Theme, Show
+    /// whitespace, Line numbers, Indent using and both Caret shape rows
+    /// centre theirs (the polish pass's shots of every page, 2026-12-18).
+    pub const SETTINGS_LABEL_RAISE: f32 = 3.;
+    pub const SETTINGS_ROW_DESCRIPTION_TOP: f32 = -2.;
+    pub const SETTINGS_ROW_DESCRIPTION_BOTTOM: f32 = 6.;
+    pub const SETTINGS_CARD_GAP: f32 = 10.;
+    pub const SETTINGS_CARD_GAP_SEARCH: f32 = 0.;
+    /// A row's sub-heading in its card (On reformat's "ESLint", lane C): a
+    /// 30 px line over the row, the ink's cap 11.5 tall 11.5 under its top;
+    /// set as a group title of the row's 15 px in the regular weight (an
+    /// estimate: the shot's "ESLint" reads lighter than "Files"); the row's
+    /// modified bar on it.
+    pub const SETTINGS_HEADING_HEIGHT: f32 = 30.;
+    pub const SETTINGS_HEADING_TOP: f32 = 4.;
+    pub const SETTINGS_HEADING_LINE: f32 = 26.;
+    /// A group reached from the list: its title's box 15.5 under the view's
+    /// top (Fleet's title ink 26 under the separator, lane D).
+    pub const SETTINGS_GROUP_SCROLL_LEAD: f32 = 15.5;
+    /// Where the list's selection reads the page: a third down the view
+    /// (Fleet switched with the next title 150 to 180 under the top of a
+    /// 573 view, an estimate).
+    pub const SETTINGS_FOLLOW_AT: f32 = 1. / 3.;
+    /// Page Down: the view less 2 (Fleet moved 571 of a 573 view, an estimate).
+    pub const SETTINGS_PAGE_OVERLAP: f32 = 2.;
+    /// The page list shows down to a 504 px column (Fleet at 900 x 700:
+    /// the 200 px list kept, cards 278 wide, dropdowns 104 with an
+    /// ellipsis, check box labels wrapped; lane D, `narrow-*`).
+    pub const SETTINGS_LIST_MIN_COLUMN: f32 = 504.;
+    /// A dropdown's chevron 10 x 6 in `icon.primary` centred 12 before the
+    /// control's end, up while the list is open: the 16 px chevron drawn 20
+    /// wide (lane D). Its text's ink 7 from its outer edge (Fleet's "Fleet
+    /// Dark" 831 against the border's 824; WEEP's padding of 7 inside the
+    /// border put it 2.5 further, the polish pass).
+    pub const SETTINGS_DROPDOWN_PAD_X: f32 = 5.;
+    pub const SETTINGS_CHEVRON_BOX: f32 = 20.;
+    pub const SETTINGS_CHEVRON_RIGHT: f32 = 1.;
+    /// The scope chips' counts (lane D, `f-24-noresult.png`): a 16 px round
+    /// badge of `search.counter.background` 7.5 after the label's ink, 12.5
+    /// before the chip's outer edge (Global's chip 464-548.5, the badge
+    /// 520-536); so 6 after the label's box. A chip without a count ends
+    /// 8 after its label's ink (Global's 464-521.5, where `SETTINGS_SCOPE_PAD_X`
+    /// at both sides made WEEP's 2.5 wider, the polish pass): its padding
+    /// at the end 2.5 less, the badge's 5 more.
+    pub const SETTINGS_BADGE: f32 = 16.;
+    pub const SETTINGS_BADGE_GAP: f32 = 6.;
+    pub const SETTINGS_BADGE_END: f32 = 5.;
+    pub const SETTINGS_SCOPE_PAD_END: f32 = 6.17;
+    /// No result (`f-24-noresult.png`): "No settings found" 15 px semibold,
+    /// its cap 59 under the separator at the column's left plus 16, over
+    /// "Adjust your search or discover relevant plugins" in secondary text,
+    /// the caps 20.5 apart.
+    pub const SETTINGS_EMPTY_TOP: f32 = 54.5;
+    pub const SETTINGS_EMPTY_PAD_X: f32 = 16.;
+    pub const SETTINGS_EMPTY_TITLE_SIZE: f32 = 15.;
+    pub const SETTINGS_EMPTY_TITLE_LINE: f32 = 20.67;
+    /// A path field's error (lane C, `23-prettier-bin-rel.png`): the field's
+    /// border and ring in the error colours and a `tooltip.error` tag 24
+    /// tall on the field's left, 2 under its bottom (estimate for the gap).
+    pub const SETTINGS_ERROR_TAG: f32 = 24.;
+    pub const SETTINGS_ERROR_TAG_GAP: f32 = 2.;
+    /// How long a field waits after the last key before its text is written
+    /// (Fleet wrote within 1.5 s, before Enter; estimate).
+    pub const SETTINGS_FIELD_APPLY_MS: u64 = 300;
+    /// An open dropdown shows 7 rows and scrolls (Fleet's font list, lane A).
+    pub const SETTINGS_OPTIONS_ROWS: usize = 7;
     /// The modified-value bar (ninth pass): 2 wide at the card's left edge, 24
     /// tall on the row. The dropdown list: 2.33 outside the control each side,
     /// 3.33 under it, 4.67 padding, rows 26.67 apart with a 24 px wash.
@@ -1761,12 +1923,21 @@ pub mod metrics {
     pub const SETTINGS_RESET_BOX: f32 = 16.;
     pub const SETTINGS_RESET_GAP: f32 = 6.;
     pub const SETTINGS_RESET_RADIUS: f32 = 2.;
-    pub const SETTINGS_OPTIONS_OVERHANG: f32 = 2.33;
-    pub const SETTINGS_OPTIONS_GAP: f32 = 0.67;
-    pub const SETTINGS_OPTIONS_PAD: f32 = 1.;
-    pub const SETTINGS_OPTIONS_PAD_X: f32 = 6.33;
-    pub const SETTINGS_OPTION_GAP: f32 = 2.67;
-    pub const SETTINGS_OPTION_ROW: f32 = 26.67;
+    /// The open list on Linux (2026-12-18, lane D): exactly the control's
+    /// width, its top border on the control's bottom edge, rows 26 apart
+    /// with a 24 px wash, 5 of padding over and under them. The polish
+    /// pass: the rows' wash from 830 and their text from 839 (WEEP's 831.5
+    /// and 840.5 with 6.33 of side padding); the shadow under the list
+    /// fades out 10.5 under its border (WEEP's popup shadow took 22.5),
+    /// fitted as 4 down and a 3.25 blur (estimate).
+    pub const SETTINGS_OPTIONS_OVERHANG: f32 = 0.;
+    pub const SETTINGS_OPTIONS_GAP: f32 = 0.;
+    pub const SETTINGS_OPTIONS_PAD: f32 = 5.;
+    pub const SETTINGS_OPTIONS_PAD_X: f32 = 5.33;
+    pub const SETTINGS_OPTIONS_SHADOW_Y: f32 = 4.;
+    pub const SETTINGS_OPTIONS_SHADOW_BLUR: f32 = 3.25;
+    pub const SETTINGS_OPTION_GAP: f32 = 2.;
+    pub const SETTINGS_OPTION_ROW: f32 = 26.;
     pub const SETTINGS_OPTION_WASH: f32 = 24.;
     /// The `showShortcuts` pill (ninth pass): 56 tall, its bottom 64 above the
     /// window's, centred; 146.67 wide for "Ctrl+Shift+F" at about 18 px, so
@@ -2221,6 +2392,7 @@ scaled_metrics!(
     run_popup_title_height = RUN_POPUP_TITLE_HEIGHT,
     run_popup_title_lift = RUN_POPUP_TITLE_LIFT,
     run_popup_header_gap = RUN_POPUP_HEADER_GAP,
+    selector_list_gap = SELECTOR_LIST_GAP,
     run_popup_rows_pad_right = RUN_POPUP_ROWS_PAD_RIGHT,
     run_popup_separator_above = RUN_POPUP_SEPARATOR_ABOVE,
     run_popup_separator_below = RUN_POPUP_SEPARATOR_BELOW,
@@ -2584,6 +2756,13 @@ scaled_metrics!(
     menu_min_width = MENU_MIN_WIDTH,
     menu_shortcut_gap = MENU_SHORTCUT_GAP,
     menu_separator_pad = MENU_SEPARATOR_PAD,
+    menu_separator_inset = MENU_SEPARATOR_INSET,
+    menu_shadow_y = MENU_SHADOW_Y,
+    menu_shadow_blur = MENU_SHADOW_BLUR,
+    menu_scrollbar_thumb = MENU_SCROLLBAR_THUMB,
+    menu_scrollbar_inset = MENU_SCROLLBAR_INSET,
+    menu_scrollbar_end = MENU_SCROLLBAR_END,
+    menu_window_margin_y = MENU_WINDOW_MARGIN_Y,
     menu_hint_height = MENU_HINT_HEIGHT,
     menu_header_height = MENU_HEADER_HEIGHT,
     menu_more_button = MENU_MORE_BUTTON,
@@ -2705,12 +2884,14 @@ scaled_metrics!(
     settings_tree_chevron_x = SETTINGS_TREE_CHEVRON_X,
     settings_tree_indent = SETTINGS_TREE_INDENT,
     settings_content_gap = SETTINGS_CONTENT_GAP,
+    settings_content_top = SETTINGS_CONTENT_TOP,
     settings_title_top = SETTINGS_TITLE_TOP,
     settings_title_size = SETTINGS_TITLE_SIZE,
     settings_title_line = SETTINGS_TITLE_LINE,
     settings_title_gap = SETTINGS_TITLE_GAP,
     settings_title_pad_x = SETTINGS_TITLE_PAD_X,
     settings_card_pad = SETTINGS_CARD_PAD,
+    settings_card_pad_bottom = SETTINGS_CARD_PAD_BOTTOM,
     settings_card_pad_right = SETTINGS_CARD_PAD_RIGHT,
     settings_card_pad_x = SETTINGS_CARD_PAD_X,
     settings_card_radius = SETTINGS_CARD_RADIUS,
@@ -2729,8 +2910,39 @@ scaled_metrics!(
     settings_scope_pad_x = SETTINGS_SCOPE_PAD_X,
     settings_checkbox = SETTINGS_CHECKBOX,
     settings_checkbox_gap = SETTINGS_CHECKBOX_GAP,
+    settings_checkbox_lift = SETTINGS_CHECKBOX_LIFT,
+    settings_checkbox_radius = SETTINGS_CHECKBOX_RADIUS,
+    settings_label_line = SETTINGS_LABEL_LINE,
     settings_description_line = SETTINGS_DESCRIPTION_LINE,
+    settings_check_description_top = SETTINGS_CHECK_DESCRIPTION_TOP,
+    settings_check_description_bottom = SETTINGS_CHECK_DESCRIPTION_BOTTOM,
+    settings_check_description_end = SETTINGS_CHECK_DESCRIPTION_END,
+    settings_check_wrap_pad = SETTINGS_CHECK_WRAP_PAD,
+    settings_indent = SETTINGS_INDENT,
+    settings_label_raise = SETTINGS_LABEL_RAISE,
+    settings_row_description_top = SETTINGS_ROW_DESCRIPTION_TOP,
+    settings_row_description_bottom = SETTINGS_ROW_DESCRIPTION_BOTTOM,
     settings_card_gap = SETTINGS_CARD_GAP,
+    settings_card_gap_search = SETTINGS_CARD_GAP_SEARCH,
+    settings_heading_height = SETTINGS_HEADING_HEIGHT,
+    settings_heading_top = SETTINGS_HEADING_TOP,
+    settings_heading_line = SETTINGS_HEADING_LINE,
+    settings_group_scroll_lead = SETTINGS_GROUP_SCROLL_LEAD,
+    settings_page_overlap = SETTINGS_PAGE_OVERLAP,
+    settings_list_min_column = SETTINGS_LIST_MIN_COLUMN,
+    settings_dropdown_pad_x = SETTINGS_DROPDOWN_PAD_X,
+    settings_chevron_box = SETTINGS_CHEVRON_BOX,
+    settings_chevron_right = SETTINGS_CHEVRON_RIGHT,
+    settings_badge = SETTINGS_BADGE,
+    settings_badge_gap = SETTINGS_BADGE_GAP,
+    settings_badge_end = SETTINGS_BADGE_END,
+    settings_scope_pad_end = SETTINGS_SCOPE_PAD_END,
+    settings_empty_top = SETTINGS_EMPTY_TOP,
+    settings_empty_pad_x = SETTINGS_EMPTY_PAD_X,
+    settings_empty_title_size = SETTINGS_EMPTY_TITLE_SIZE,
+    settings_empty_title_line = SETTINGS_EMPTY_TITLE_LINE,
+    settings_error_tag = SETTINGS_ERROR_TAG,
+    settings_error_tag_gap = SETTINGS_ERROR_TAG_GAP,
     settings_modified_width = SETTINGS_MODIFIED_WIDTH,
     settings_modified_height = SETTINGS_MODIFIED_HEIGHT,
     settings_reset_box = SETTINGS_RESET_BOX,
@@ -2740,6 +2952,8 @@ scaled_metrics!(
     settings_options_gap = SETTINGS_OPTIONS_GAP,
     settings_options_pad = SETTINGS_OPTIONS_PAD,
     settings_options_pad_x = SETTINGS_OPTIONS_PAD_X,
+    settings_options_shadow_y = SETTINGS_OPTIONS_SHADOW_Y,
+    settings_options_shadow_blur = SETTINGS_OPTIONS_SHADOW_BLUR,
     settings_option_gap = SETTINGS_OPTION_GAP,
     settings_option_row = SETTINGS_OPTION_ROW,
     settings_option_wash = SETTINGS_OPTION_WASH,
@@ -3292,6 +3506,34 @@ pub struct Theme {
     // `checkbox.off.focus*` being `border.focused` and `focusOutline`).
     pub checkbox_on_focus_border: Hsla,
     pub checkbox_on_focus_outline: Hsla,
+    // dropdown.focusBorder.default, dropdown.focusOutline.default: a focused
+    // dropdown's border, replacing its own, and the 2 px halo outside it.
+    pub dropdown_focus_border: Hsla,
+    pub dropdown_focus_outline: Hsla,
+    // dropdown.*.disabled, inputField.*.disabled, checkbox.*.disabled: a
+    // Settings row greyed out while the key it depends on says it does not
+    // apply.
+    pub dropdown_bg_disabled: Hsla,
+    pub dropdown_border_disabled: Hsla,
+    pub dropdown_text_disabled: Hsla,
+    pub input_bg_disabled: Hsla,
+    pub input_border_disabled: Hsla,
+    pub input_text_disabled: Hsla,
+    pub checkbox_text_disabled: Hsla,
+    pub checkbox_icon_disabled: Hsla,
+    pub checkbox_on_bg_disabled: Hsla,
+    pub checkbox_off_border_disabled: Hsla,
+    // inputField.border.error, .focusBorder.error, .focusOutline.error: a
+    // field whose text is refused (a path that does not exist).
+    pub input_border_error: Hsla,
+    pub input_focus_border_error: Hsla,
+    pub input_focus_outline_error: Hsla,
+    // tooltip.error.*: the red tag under such a field.
+    pub tooltip_error_bg: Hsla,
+    pub tooltip_error_text: Hsla,
+    // link.focusOutline: the 1 px ring round a link holding the focus
+    // (Settings' Plugins link).
+    pub link_focus_outline: Hsla,
     // popup.goto.background, popup.footer.*
     pub popup_goto_bg: Hsla,
     pub popup_footer_bg: Hsla,
@@ -4065,6 +4307,42 @@ impl Theme {
             checkbox_icon: c("checkbox.icon.default", Color::rgb(0xFF, 0xFF, 0xFF)),
             checkbox_on_focus_border: c("checkbox.on.focusBorder", Color::rgb(0x18, 0x19, 0x1B)),
             checkbox_on_focus_outline: c("checkbox.on.focusOutline", Color::rgb(0x08, 0x70, 0xE4)),
+            dropdown_focus_border: c("dropdown.focusBorder.default", Color::rgb(0x2A, 0x7D, 0xEB)),
+            dropdown_focus_outline: c(
+                "dropdown.focusOutline.default",
+                Color::rgb(0x22, 0x42, 0x71),
+            ),
+            dropdown_bg_disabled: c("dropdown.background.disabled", transparent),
+            dropdown_border_disabled: c("dropdown.border.disabled", text_primary.with_alpha(0x2C)),
+            dropdown_text_disabled: c("dropdown.text.disabled", text_primary.with_alpha(0x59)),
+            input_bg_disabled: c(
+                "inputField.background.disabled",
+                text_primary.with_alpha(0x1B),
+            ),
+            input_border_disabled: c("inputField.border.disabled", text_primary.with_alpha(0x1B)),
+            input_text_disabled: c("inputField.text.disabled", text_primary.with_alpha(0x59)),
+            checkbox_text_disabled: c("checkbox.text.disabled", text_primary.with_alpha(0x59)),
+            checkbox_icon_disabled: c("checkbox.icon.disabled", text_primary.with_alpha(0x59)),
+            checkbox_on_bg_disabled: c(
+                "checkbox.on.background.disabled",
+                text_primary.with_alpha(0x1B),
+            ),
+            checkbox_off_border_disabled: c(
+                "checkbox.off.border.disabled",
+                text_primary.with_alpha(0x43),
+            ),
+            input_border_error: c("inputField.border.error", Color::rgb(0xE1, 0x46, 0x5E)),
+            input_focus_border_error: c(
+                "inputField.focusBorder.error",
+                Color::rgb(0xE1, 0x46, 0x5E),
+            ),
+            input_focus_outline_error: c(
+                "inputField.focusOutline.error",
+                Color::rgb(0x74, 0x28, 0x31),
+            ),
+            tooltip_error_bg: c("tooltip.error.background", Color::rgb(0xC7, 0x2C, 0x49)),
+            tooltip_error_text: c("tooltip.error.text", Color::rgb(0xFF, 0xFF, 0xFF)),
+            link_focus_outline: c("link.focusOutline", Color::rgb(0x2A, 0x7D, 0xEB)),
             popup_goto_bg: first(&["popup.goto.background", "popup.background"], bg_secondary),
             popup_footer_bg: first(
                 &["popup.footer.background", "popup.background"],
@@ -4098,6 +4376,30 @@ impl Theme {
         }
         None
     }
+}
+
+/// A popup's, menu's or dropdown list's border: one device pixel on Linux
+/// (Fleet 1.48 at scale 2 draws 0.5: the workbench pass, and the Settings
+/// pass of 2026-12-18 on the gear menu and the dropdown list), 1 px
+/// elsewhere, as the Windows passes measured.
+pub fn popup_border(window: &Window) -> Pixels {
+    if cfg!(target_os = "linux") {
+        px(1. / window.scale_factor().max(1.))
+    } else {
+        px(1.)
+    }
+}
+
+/// `element` with a border `width` wide on every side (gpui's `border_1`
+/// and its kin take whole steps only).
+pub fn with_border<E: Styled>(mut element: E, width: Pixels) -> E {
+    let width: gpui::AbsoluteLength = width.into();
+    let b = &mut element.style().border_widths;
+    b.top = Some(width);
+    b.right = Some(width);
+    b.bottom = Some(width);
+    b.left = Some(width);
+    element
 }
 
 /// A line `width` wide (zoomed already) rounded to whole device pixels and

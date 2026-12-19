@@ -21,6 +21,7 @@ use crate::editor::EditorView;
 use crate::git_tool::{GitToolEvent, HistoryToolEvent};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
+use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuItem};
 use crate::notifications::{Level, Notifications};
 use crate::search_tool::{SearchTool, SearchToolEvent};
@@ -1863,10 +1864,16 @@ impl Workspace {
 
     /// macOS: the menu bar as Fleet's, the application menu then the main
     /// menu's nine submenus, set when this window takes the focus (the Git
-    /// rows' greying follows the repository then).
+    /// rows' greying follows the repository then). The bar does not know
+    /// the focus when a row is chosen, so no row greys by it, and it lists
+    /// no recent workspace or window: a bar row runs an action, and those
+    /// rows run closures.
     pub(super) fn set_native_menus(&self, cx: &mut App) {
         let mut menus = vec![crate::app_menu()];
-        for entry in self.main_menu(cx) {
+        let mut state = self.main_menu_state(None, cx);
+        state.recents = self.main_menu_recents();
+        let rows = crate::main_menu::rows(&state);
+        for entry in Self::menu_rows(rows, &state, None, cx) {
             if let MenuEntry::Submenu { label, entries, .. } = entry {
                 menus.push(gpui::Menu::new(label).items(crate::menu::native_items(&entries)));
             }
@@ -1874,171 +1881,260 @@ impl Workspace {
         cx.set_menus(menus);
     }
 
-    /// The main menu (batch 7): Fleet's nine submenus; Git's rows are the
-    /// M10 git pass's (`git_forms.rs`).
-    fn main_menu(&self, cx: &App) -> Vec<MenuEntry> {
-        vec![
-            MenuEntry::submenu(
-                "File",
-                Self::entries(
-                    &[
-                        "New File...=new-file",
-                        "New Folder...=files/new-folder",
-                        "-",
-                        "save-file",
-                        "save-all",
-                        "-",
-                        "close-tab",
-                        "close-window",
-                        "-",
-                        "open-settings",
-                        "edit-settings-file",
-                        "edit-keymap-file",
-                        "-",
-                        "Recent Workspaces=show-recent-workspaces",
-                        "-",
-                        "quit",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu(
-                "Edit",
-                Self::entries(
-                    &[
-                        "undo",
-                        "redo",
-                        "-",
-                        "cut",
-                        "copy",
-                        "paste",
-                        "editor/paste-from-history",
-                        "-",
-                        "find",
-                        "replace",
-                        "find-in-path",
-                        "replace-in-path",
-                        "-",
-                        "select-all",
-                        "expand-selection",
-                        "shrink-selection",
-                        "-",
-                        "editor/change-line-endings",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu(
-                "View",
-                Self::entries(
-                    &[
-                        "toggle-left-panel",
-                        "toggle-bottom-panel",
-                        "toggle-right-panel",
-                        "hide-all-panels",
-                        "-",
-                        "split-right",
-                        "split-down",
-                        "unsplit",
-                        "-",
-                        "zoom-in",
-                        "zoom-out",
-                        "reset-zoom",
-                        "-",
-                        "toggle-full-screen",
-                        "toggle-hidden-files",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu(
-                "Goto",
-                Self::entries(
-                    &[
-                        "goto/everything",
-                        "goto/file",
-                        "goto/symbol",
-                        "goto/action",
-                        "goto/tool",
-                        "-",
-                        "goto/line",
-                        "show-file-symbols",
-                        "-",
-                        "goto/go-to-next-tab",
-                        "goto/go-to-previous-tab",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu(
-                "Code",
-                Self::entries(
-                    &[
-                        "completion",
-                        "show-parameter-info",
-                        "show-documentation",
-                        "quick-fixes",
-                        "-",
-                        "go-to-declaration",
-                        "go-to-type-declaration",
-                        "find-usages",
-                        "back",
-                        "forward",
-                        "-",
-                        "rename",
-                        "reformat-code",
-                        "optimize-imports",
-                        "-",
-                        "comment-line",
-                        "comment-block",
-                        "-",
-                        "expand-selection",
-                        "shrink-selection",
-                        "editor/move-caret-to-matching-bracket",
-                        "-",
-                        "toggle-case",
-                        "join-lines",
-                        "editor/duplicate-line",
-                        "editor/delete-line",
-                        "editor/expand-folding",
-                        "editor/collapse-folding",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu("Run", {
-                // The terminal rows' place in Fleet's menus is an estimate (M5).
-                let mut run = vec![MenuEntry::disabled("Run configurations arrive with M6")];
-                run.push(MenuEntry::Separator);
-                run.extend(Self::entries(
-                    &[
-                        "terminal/new-tool",
-                        "terminal/new-with-profile",
-                        "terminal/toggle",
-                    ],
-                    cx,
-                ));
-                run
-            }),
-            MenuEntry::submenu("Git", self.main_git_menu(cx)),
-            MenuEntry::submenu(
-                "Window",
-                Self::entries(
-                    &[
-                        "minimize-window",
-                        "toggle-full-screen",
-                        "-",
-                        "Recent Workspaces=show-recent-workspaces",
-                        "notifications/toggle",
-                    ],
-                    cx,
-                ),
-            ),
-            MenuEntry::submenu(
-                "Help",
-                Self::entries(&["edit-keymap-file", "-", "about"], cx),
-            ),
-        ]
+    /// The main menu: Fleet's nine submenus (`main_menu.rs`) in `state`;
+    /// `windows` are the Window menu's windows, in `state.windows`' order.
+    fn main_menu(
+        &self,
+        state: &MainMenuState,
+        windows: &[AnyWindowHandle],
+        cx: &App,
+    ) -> Vec<MenuEntry> {
+        Self::menu_rows(crate::main_menu::rows(state), state, Some(windows), cx)
+    }
+
+    /// `rows` as entries; with no `windows` (macOS's bar) without the rows
+    /// that run closures, the recent workspaces and the windows.
+    fn menu_rows(
+        rows: Vec<MainMenuRow>,
+        state: &MainMenuState,
+        windows: Option<&[AnyWindowHandle]>,
+        cx: &App,
+    ) -> Vec<MenuEntry> {
+        rows.into_iter()
+            .filter_map(|row| match row {
+                MainMenuRow::Action { label, id, live } => {
+                    let mut entry = MenuEntry::labelled(label, id, cx)?;
+                    if let MenuEntry::Item(item) = &mut entry {
+                        item.enabled = live;
+                    }
+                    Some(entry)
+                }
+                MainMenuRow::Off(label) => {
+                    let mut entry = MenuEntry::disabled(label);
+                    if let (MenuEntry::Item(item), Some(chord)) =
+                        (&mut entry, crate::main_menu::off_chord(label))
+                    {
+                        item.shortcut = Some(chord.into());
+                    }
+                    Some(entry)
+                }
+                MainMenuRow::Separator => Some(MenuEntry::Separator),
+                MainMenuRow::Submenu(label, rows) => Some(MenuEntry::submenu(
+                    label,
+                    Self::menu_rows(rows, state, windows, cx),
+                )),
+                // A recent workspace opens in a window of its own, as Recent
+                // Workspaces in Goto opens it.
+                MainMenuRow::Recent(i) => {
+                    windows?;
+                    let recent = state.recents.get(i)?;
+                    let root = recent.root.clone();
+                    let mut entry = MenuEntry::custom(recent.name.clone(), move |_, cx| {
+                        let root = root.clone();
+                        cx.defer(move |cx| {
+                            crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx)
+                        });
+                    });
+                    // The path over the row: beside the name it widens the
+                    // menu past the window's half.
+                    if let Some(extra) = entry.extra_mut() {
+                        extra.tooltip = Some(recent.path.clone().into());
+                    }
+                    Some(entry)
+                }
+                MainMenuRow::Window(i) => {
+                    let handle = *windows?.get(i)?;
+                    let label = state.windows.get(i)?.clone();
+                    Some(MenuEntry::custom(label, move |_, cx| {
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        });
+                    }))
+                }
+            })
+            .collect()
+    }
+
+    /// What the main menu's greying reads (`main_menu::MenuState`): with
+    /// `window`, whether an editor has the focus there.
+    fn main_menu_state(&self, window: Option<&Window>, cx: &App) -> MainMenuState {
+        let editor = self.active_editor();
+        let focused = window.map(|window| {
+            editor.is_some_and(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+        });
+        // The editor the rows act in: the focused one, or the active one
+        // where the focus is not known.
+        let acting = editor.filter(|_| focused != Some(false));
+        let (can_undo, can_redo) = acting.map_or((false, false), |e| e.read(cx).can_undo_redo(cx));
+        let tests = self.rust_tools.tests.read(cx);
+        MainMenuState {
+            editor: focused,
+            can_undo,
+            can_redo,
+            soft_wrap: acting.map(|e| e.read(cx).soft_wraps()),
+            paste_history: !self.clipboard_history.is_empty(),
+            split: self.panes.len() > 1,
+            splits: self.panes.len() > 2,
+            ran: !self.runs.is_empty() || tests.can_rerun(),
+            running: tests.running() || self.runs.iter().any(|(_, v)| v.read(cx).running(cx)),
+            debugging: !crate::debugger::Debugger::global(cx)
+                .read(cx)
+                .live(cx)
+                .is_empty(),
+            git: self.main_git_state(cx),
+            recents: Vec::new(),
+            windows: Vec::new(),
+        }
+    }
+
+    /// Open Recent's rows: Recent Workspaces' list, each under its name,
+    /// less this window's workspace (Fleet's menu leaves it out, the
+    /// 2026-12-18 verification pass).
+    fn main_menu_recents(&self) -> Vec<crate::main_menu::Recent> {
+        let home = crate::open_path::home();
+        super::workspace_menu::recent_rows(
+            &Layout::recent_workspaces(),
+            &self.root,
+            &Layout::workspace_names(),
+            home.as_deref(),
+        )
+        .into_iter()
+        .map(|row| crate::main_menu::Recent {
+            name: row.name,
+            path: row.path,
+            root: row.root,
+        })
+        .collect()
+    }
+
+    /// The Window menu's row for this window (`main_menu::window_label`):
+    /// the tool holding the focus, else the active tab.
+    fn window_menu_label(&self, window: &Window, cx: &App) -> String {
+        let tool = Side::ALL.into_iter().find_map(|side| {
+            let panel = self.panel(side);
+            let half = panel
+                .halves
+                .iter()
+                .find(|h| panel.open && h.focus_handle.contains_focused(window, cx))?;
+            half.tools
+                .get(half.active)
+                .map(|t| t.tool.label().to_string())
+        });
+        let tab = self
+            .docked_active
+            .and_then(|id| self.docked_tab(id))
+            .or_else(|| self.panes.get(self.active_pane).and_then(Pane::active_tab));
+        let focus = tool.or_else(|| tab.map(|t| t.title(cx)));
+        crate::main_menu::window_label(focus.as_deref(), &self.shown_workspace_name(cx))
+    }
+
+    /// Every open window's row for the Window menu, in their order: a
+    /// workspace's by `window_menu_label`, the startup page's as Fleet's
+    /// ("Untitled workspace").
+    fn window_menu_rows(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<String>, Vec<AnyWindowHandle>) {
+        let this = window.window_handle().window_id();
+        let mut labels = Vec::new();
+        let mut handles = Vec::new();
+        for handle in cx.windows() {
+            let label = if handle.window_id() == this {
+                Some(self.window_menu_label(window, cx))
+            } else if let Some(ws) = handle.downcast::<Workspace>() {
+                ws.update(cx, |ws, window, cx| ws.window_menu_label(window, cx))
+                    .ok()
+            } else if handle.downcast::<crate::start_page::StartPage>().is_some() {
+                Some("Untitled workspace".to_string())
+            } else {
+                None
+            };
+            if let Some(label) = label {
+                labels.push(label);
+                handles.push(handle);
+            }
+        }
+        (labels, handles)
+    }
+
+    /// `save-file-as` (File › Save As...): the platform's save dialog in the
+    /// file's folder; the document is written to the path chosen and its
+    /// tabs follow it there. The old file stays as it was saved.
+    pub(crate) fn save_file_as(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let path = editor.read(cx).path(cx);
+        let dir = path
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| self.root.clone(), Path::to_path_buf);
+        let name = path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned());
+        let chosen = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let chosen = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.notify_error("Save As failed", format!("{e:#}"), cx)
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| this.save_editor_as(&editor, chosen, cx));
+        })
+        .detach();
+    }
+
+    fn save_editor_as(&mut self, editor: &Entity<EditorView>, to: PathBuf, cx: &mut Context<Self>) {
+        let doc = editor.read(cx).document.clone();
+        let from = doc.read(cx).path.clone();
+        if from.as_deref() == Some(to.as_path()) {
+            self.save_editor(editor, cx);
+            return;
+        }
+        // One document a file: another tab's of the path chosen would not
+        // see this one's text.
+        let taken = self
+            .documents
+            .iter()
+            .any(|d| d.entity_id() != doc.entity_id() && d.read(cx).path.as_deref() == Some(&to));
+        if taken {
+            let name = to.display().to_string();
+            self.notify_error(
+                "Save As failed",
+                format!("{name} is open in another tab"),
+                cx,
+            );
+            return;
+        }
+        if let Some(from) = &from {
+            self.smart_document_closed(from);
+        }
+        doc.update(cx, |d, cx| d.set_path(Some(to.clone()), cx));
+        self.save_editor(editor, cx);
+        self.smart_document_opened(&doc, cx);
+        self.smart_refresh_editors(cx);
+        self.touch_recent(&to);
+        self.save_layout();
+        self.files_changed(cx);
+        self.file_tree.update(cx, |tree, _| {
+            tree.select_path(&to);
+        });
+        cx.notify();
+    }
+
+    /// `unsplit-all` (View › Layout › Unsplit All): every split's tabs in
+    /// one, the active tab staying active.
+    pub(crate) fn unsplit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.panes.len() > 1 {
+            self.unsplit(&Unsplit, window, cx);
+        }
     }
 
     /// The tree's events beyond opening a file: its menu, and rows moved by drag and drop.
@@ -2843,7 +2939,8 @@ impl Workspace {
         self.tab_context_menu(p, ix, at, window, cx);
     }
     /// The main menu, under the toolbar's menu button (batch 7: its left edge
-    /// on the button's, 2 px below the toolbar).
+    /// on the button's, 2 px below the toolbar; on Linux at its bottom), its
+    /// rows greyed by what has the focus and what there is.
     pub(super) fn show_main_menu(
         &mut self,
         _: &ShowMainMenu,
@@ -2861,14 +2958,26 @@ impl Workspace {
             };
             point(cell.cols(lead), crate::toolbar::tui_height(window, cx))
         } else {
+            // On Linux Fleet's menu hangs from the toolbar's bottom edge
+            // (the menu look probe, 2026-12-18), elsewhere 2 px below it.
+            let below = if cfg!(target_os = "linux") {
+                0.
+            } else {
+                m.popup_offset_y
+            };
             point(
                 px(m.toolbar_pad_x + m.toolbar_button + m.toolbar_gap),
-                px(m.toolbar_height + m.popup_offset_y),
+                px(m.toolbar_height + below),
             )
         };
         let focus = window.focused(cx);
-        let entries = self.main_menu(cx);
-        self.open_menu(entries, position, focus, cx);
+        let mut state = self.main_menu_state(Some(window), cx);
+        state.recents = self.main_menu_recents();
+        let (labels, handles) = self.window_menu_rows(window, cx);
+        state.windows = labels;
+        let entries = self.main_menu(&state, &handles, cx);
+        let menu = cx.new(|cx| ContextMenu::new(entries, position, focus, cx).with_chord_room());
+        self.show_menu(menu, cx);
         self.menu_button = Some(crate::toolbar::Button::MainMenu);
     }
     /// `open-settings`: the Settings tool as a tab in the active split (one

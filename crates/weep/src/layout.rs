@@ -595,21 +595,49 @@ impl Layout {
             .collect()
     }
 
-    /// Every workspace root the file knows, most recently opened first,
-    /// those still on disk.
+    /// Every workspace root the file knows as opened, most recently opened
+    /// first, those still on disk.
     pub fn recent_workspaces() -> Vec<PathBuf> {
-        let all = Self::read_all();
-        let mut roots: Vec<(u64, PathBuf)> = all
-            .iter()
-            .map(|(root, v)| {
-                let opened = v.get("opened").and_then(Value::as_u64).unwrap_or(0);
-                (opened, PathBuf::from(root))
-            })
-            .filter(|(_, p)| p.is_dir())
-            .collect();
-        roots.sort_by_key(|a| std::cmp::Reverse(a.0));
-        roots.into_iter().map(|(_, p)| p).collect()
+        recent_roots(&Self::read_all())
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect()
     }
+
+    /// `clear-recents` (Open Recent's "Clear Menu"): no workspace is a
+    /// recent one any more; each keeps the rest of its entry (panels,
+    /// breakpoints, name) and is recent again once it is opened.
+    pub fn clear_recent_workspaces() {
+        let Some(path) = Self::file() else { return };
+        let mut all = Self::read_all();
+        if forget_opened(&mut all) {
+            Self::write_all(&path, all);
+        }
+    }
+}
+
+/// The roots of `all` with an `opened` stamp, the latest first.
+fn recent_roots(all: &Map<String, Value>) -> Vec<PathBuf> {
+    let mut roots: Vec<(u64, PathBuf)> = all
+        .iter()
+        .filter_map(|(root, v)| {
+            let opened = v.get("opened").and_then(Value::as_u64)?;
+            Some((opened, PathBuf::from(root)))
+        })
+        .collect();
+    roots.sort_by_key(|a| std::cmp::Reverse(a.0));
+    roots.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Takes every entry's `opened` stamp away; whether one was there.
+fn forget_opened(all: &mut Map<String, Value>) -> bool {
+    let mut changed = false;
+    for entry in all.values_mut() {
+        if let Some(entry) = entry.as_object_mut() {
+            changed |= entry.remove("opened").is_some();
+        }
+    }
+    changed
 }
 
 fn workspace_name_of(entry: Option<&Value>) -> Option<String> {
@@ -624,6 +652,21 @@ fn workspace_name_of(entry: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_the_recents_keeps_the_entries() {
+        let mut all = Map::new();
+        all.insert("/a".into(), json!({"opened": 5, "smartMode": true}));
+        all.insert("/b".into(), json!({"opened": 9}));
+        assert_eq!(
+            recent_roots(&all),
+            [PathBuf::from("/b"), PathBuf::from("/a")]
+        );
+        assert!(forget_opened(&mut all));
+        assert!(recent_roots(&all).is_empty());
+        assert_eq!(all["/a"], json!({"smartMode": true}));
+        assert!(!forget_opened(&mut all));
+    }
 
     #[test]
     fn a_workspace_name_is_read_only_when_given() {

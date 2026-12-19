@@ -105,13 +105,56 @@ pub fn popup_list(
     theme: &Theme,
     m: &Metrics,
 ) -> Div {
+    scrolling_list(list, handle).child(popup_scrollbar(id, handle, theme, m))
+}
+
+/// `popup_list` without its bar: a menu places its own in the frame
+/// (`menu_scrollbar`).
+pub fn scrolling_list(list: Stateful<Div>, handle: &ScrollHandle) -> Div {
     div()
         .relative()
         .min_h_0()
         .flex()
         .flex_col()
         .child(list.min_h_0().overflow_y_scroll().track_scroll(handle))
-        .child(popup_scrollbar(id, handle, theme, m))
+}
+
+/// A menu's scrollbar, an absolutely placed child of the menu's frame: its
+/// thumb `MENU_SCROLLBAR_THUMB` wide, shown whenever the rows can scroll
+/// (Fleet's from the moment the menu opens), `MENU_SCROLLBAR_INSET` from
+/// the frame's border on the right, from under the top border to
+/// `MENU_SCROLLBAR_END` over the bottom one. The tui skin's menu cuts its
+/// rows to the window instead.
+pub fn menu_scrollbar(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+) -> impl IntoElement {
+    let id: ElementId = id.into();
+    let handle = handle.clone();
+    let theme = theme.clone();
+    let m = *m;
+    crate::skin::with_window(move |window, cx| {
+        let thin = m.menu_scrollbar_thumb;
+        bar(
+            id,
+            Source::Handle(handle),
+            Axis::Vertical,
+            thin,
+            true,
+            &theme,
+            &m,
+            window,
+            cx,
+        )
+        .absolute()
+        .top_0()
+        .bottom(px(m.menu_scrollbar_end))
+        .right(px(m.menu_scrollbar_inset))
+        .w(px(zone(thin, &m)))
+        .into_any_element()
+    })
 }
 
 /// A popup's height at most: Goto's cap, less in a window too low for it
@@ -232,7 +275,10 @@ pub struct Thumb {
 /// a track `track` long: the view's share of the track, at least `min`.
 /// None when everything shows.
 pub fn thumb(scroll: f32, content: f32, extent: f32, track: f32, min: f32) -> Option<Thumb> {
-    if content <= extent || extent <= 0. || track <= 0. {
+    // Less than a pixel over is the layout's rounding at a zoom, not
+    // anything to scroll to (the main menu's nine rows a fraction over their
+    // frame showed a thumb as long as the menu, the owner's shot).
+    if content - extent < 1. || extent <= 0. || track <= 0. {
         return None;
     }
     let len = (track * extent / content).max(min).min(track);
@@ -751,6 +797,9 @@ mod tests {
         // Nothing to scroll: no thumb.
         assert_eq!(thumb(0., 100., 100., 100., 24.), None);
         assert_eq!(thumb(0., 50., 100., 100., 24.), None);
+        // A fraction over (the layout's rounding at a zoom) is no scroll.
+        assert_eq!(thumb(0., 100.6, 100., 100., 24.), None);
+        assert!(thumb(0., 101., 100., 100., 24.).is_some());
         assert_eq!(thumb(0., 500., 0., 100., 24.), None);
         // A 700 px view on 1400 of content: half the track, from the top to the bottom.
         let t = thumb(0., 1400., 700., 700., 24.).unwrap();

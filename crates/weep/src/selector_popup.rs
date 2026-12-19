@@ -397,7 +397,7 @@ impl Render for SelectorPopup {
                         &theme,
                         &m,
                     )
-                    .mt(px(m.run_popup_header_gap)),
+                    .mt(px(m.selector_list_gap)),
                 ),
         )
         .into_any_element()

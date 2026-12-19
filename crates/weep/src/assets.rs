@@ -70,6 +70,8 @@ bundle!(
     "icons/weep/sliders-outline.svg",
     "icons/weep/keyboard.svg", // the settings menu and the Keymap tab
     "icons/weep/theme.svg",    // the settings menu
+    "icons/weep/configure-workspace.svg", // the settings menu
+    "icons/weep/menu-chevron.svg", // a submenu row's ›
     "icons/weep/folder-outline.svg",
     "icons/weep/notifications-off.svg",
     "icons/weep/circle.svg",

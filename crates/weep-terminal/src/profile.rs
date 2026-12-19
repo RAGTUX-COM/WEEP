@@ -81,11 +81,48 @@ impl Profile {
     }
 
     /// The profile `terminal.profile.default` names, else the first one.
+    /// Fleet's `system` is the system's shell (`$SHELL`'s profile), unless a
+    /// profile has that name.
     pub fn default_of<'a>(name: Option<&str>, profiles: &'a [Profile]) -> Option<&'a Profile> {
+        let shell = std::env::var("SHELL").ok();
+        Self::default_in(name, profiles, shell.as_deref().filter(|_| !cfg!(windows)))
+    }
+
+    /// [`default_of`](Self::default_of) with the system's shell given
+    /// (`$SHELL`; none on Windows, where `system` is the first shell found).
+    pub fn default_in<'a>(
+        name: Option<&str>,
+        profiles: &'a [Profile],
+        shell: Option<&str>,
+    ) -> Option<&'a Profile> {
+        let named = |n: &str| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(n));
+        let system = || {
+            let shell = shell.filter(|s| !s.is_empty())?;
+            profiles
+                .iter()
+                .find(|p| p.program == shell)
+                .or_else(|| named(&program_name(shell)))
+        };
         name.filter(|n| !n.is_empty())
-            .and_then(|n| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(n)))
+            .and_then(|n| {
+                named(n).or_else(|| n.eq_ignore_ascii_case(SYSTEM).then(system).flatten())
+            })
             .or_else(|| profiles.first())
     }
+}
+
+/// Fleet's `terminal.profile.default` for the system's shell (its default on
+/// Linux and macOS).
+pub const SYSTEM: &str = "system";
+
+/// `PATH` with `dir` in front: `current` (the app's `PATH`) after it, without
+/// a second `dir`. None when either cannot be written as text.
+pub fn path_with(dir: &Path, current: Option<&std::ffi::OsStr>) -> Option<String> {
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(current) = current {
+        dirs.extend(std::env::split_paths(current).filter(|d| d != dir));
+    }
+    std::env::join_paths(dirs).ok()?.into_string().ok()
 }
 
 /// `pwsh` for `C:\Program Files\PowerShell\7\pwsh.exe`, `zsh` for `/bin/zsh`.
@@ -163,6 +200,43 @@ mod tests {
         );
         assert_eq!(Profile::default_of(None, &all).unwrap().name, "pwsh");
         assert!(Profile::default_of(None, &[]).is_none());
+    }
+
+    #[test]
+    fn system_is_the_systems_shell() {
+        let all = vec![
+            Profile::new("bash", "/usr/bin/bash", vec![]),
+            Profile::new("zsh", "/usr/bin/zsh", vec![]),
+        ];
+        let pick = |name, shell| Profile::default_in(Some(name), &all, shell).unwrap();
+        assert_eq!(pick("system", Some("/usr/bin/zsh")).name, "zsh");
+        assert_eq!(pick("System", Some("/bin/zsh")).name, "zsh");
+        // No `$SHELL`, or one not among the profiles: the first.
+        assert_eq!(pick("system", None).name, "bash");
+        assert_eq!(pick("system", Some("/bin/fish")).name, "bash");
+        // A profile named "system" is that profile.
+        let named = vec![
+            Profile::new("bash", "/usr/bin/bash", vec![]),
+            Profile::new("system", "/bin/sh", vec![]),
+        ];
+        assert_eq!(
+            Profile::default_in(Some("system"), &named, Some("/usr/bin/bash"))
+                .unwrap()
+                .program,
+            "/bin/sh"
+        );
+    }
+
+    #[test]
+    fn puts_a_folder_first_on_the_path() {
+        let dir = Path::new("/w/node_modules/.bin");
+        let current = std::env::join_paths(["/usr/bin", "/w/node_modules/.bin", "/bin"]).unwrap();
+        let expected = std::env::join_paths(["/w/node_modules/.bin", "/usr/bin", "/bin"]).unwrap();
+        assert_eq!(path_with(dir, Some(&current)).as_deref(), expected.to_str());
+        assert_eq!(
+            path_with(dir, None).as_deref(),
+            Some("/w/node_modules/.bin")
+        );
     }
 
     #[test]

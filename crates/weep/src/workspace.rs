@@ -769,7 +769,7 @@ impl Tab {
     fn icon(&self, cx: &App) -> Option<&'static str> {
         match &self.view {
             TabView::Editor(e) => Some(file_icon(&e.read(cx).title(cx))),
-            TabView::Settings(_) => Some("expui/general/settings"),
+            TabView::Settings(_) => Some(SETTINGS_TAB_ICON),
             TabView::Keymap(_) => Some("weep/keyboard"),
             // A tool's tab is its name alone, as in its panel.
             TabView::Diff(_) | TabView::Tool(_) => None,
@@ -997,6 +997,9 @@ pub(crate) fn tui_ghost(
     .into_any_element()
 }
 
+/// The Settings tab's icon.
+const SETTINGS_TAB_ICON: &str = "expui/general/settings";
+
 /// A tab's content: icon, title, the modified dot, the close box.
 #[allow(clippy::too_many_arguments)]
 fn tab_body(
@@ -1023,7 +1026,17 @@ fn tab_body(
                 .size(px(m.icon_size))
                 .flex_shrink_0()
                 .mr(px(m.editor_tab_icon_gap))
-                .child(icon(icon_path, m.icon_size, theme.icon_secondary))
+                .child(icon(
+                    icon_path,
+                    m.icon_size,
+                    // Fleet's Settings tab draws its icon in `icon.primary`
+                    // (#E0E1E4, Linux 2026-12-18), a file's in the secondary.
+                    if icon_path == SETTINGS_TAB_ICON {
+                        theme.icon_primary
+                    } else {
+                        theme.icon_secondary
+                    },
+                ))
         }))
         .child(
             div()
@@ -2950,7 +2963,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `unsplit`: the active split's tabs join the one to its left (or right).
+    /// `unsplit`: the active split's tabs join the one to its left (or
+    /// right); a file open there already keeps its one tab (Fleet's Unsplit
+    /// All left one `main.rs` tab after Split Right, the 2026-12-18 pass).
     fn unsplit(&mut self, _: &Unsplit, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.len() < 2 {
             return;
@@ -2960,11 +2975,25 @@ impl Workspace {
         let pane = self.panes.remove(p);
         self.splits.remove(pane.id);
         let target = if target > p { target - 1 } else { target };
+        let open: Vec<Option<PathBuf>> =
+            self.panes[target].tabs.iter().map(|t| t.path(cx)).collect();
         let dest = &mut self.panes[target];
-        let first = dest.tabs.len();
-        dest.tabs.extend(pane.tabs);
-        if let Some(a) = pane.active {
-            dest.active = Some(first + a);
+        let mut active = None;
+        for (i, tab) in pane.tabs.into_iter().enumerate() {
+            let path = tab.path(cx);
+            let ix = match path.and_then(|p| open.iter().position(|o| o.as_ref() == Some(&p))) {
+                Some(ix) => ix,
+                None => {
+                    dest.tabs.push(tab);
+                    dest.tabs.len() - 1
+                }
+            };
+            if pane.active == Some(i) {
+                active = Some(ix);
+            }
+        }
+        if active.is_some() {
+            dest.active = active;
         } else if dest.active.is_none() && !dest.tabs.is_empty() {
             dest.active = Some(0);
         }
@@ -6867,6 +6896,8 @@ impl Render for Workspace {
                 settings_bounds: self.settings_bounds.clone(),
                 settings_menu_open: self.menu.is_some()
                     && self.menu_button == Some(toolbar::Button::Settings),
+                main_menu_open: self.menu.is_some()
+                    && self.menu_button == Some(toolbar::Button::MainMenu),
             },
             &theme,
             &m,
@@ -7089,6 +7120,17 @@ impl Render for Workspace {
             .map(|d| cargo::actions(d, cx))
             .map(|d| toolchains::actions(d, cx))
             .map(|d| settings_menu::actions(d, cx))
+            // The main menu's Save As... and Unsplit All (`main_menu.rs`).
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SaveFileAs, window, cx| {
+                    this.save_file_as(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::UnsplitAll, window, cx| {
+                    this.unsplit_all(window, cx)
+                }),
+            )
             // M10: the history lane.
             .map(|d| snapshots::actions(d, cx))
             // M12: the Symbols in File tool.

@@ -129,11 +129,13 @@ actions!(
         ShowMainMenu,
         OpenSettings,
         // The toolbar gear's menu (WEEP's own id) and what it opens: Fleet's
-        // Keymap selector, Keymap tab and Theme selector.
+        // Keymap selector, Keymap tab and Theme selector, and its "Configure
+        // Workspace..." row (WEEP's own id: Fleet's row has none).
         ShowSettingsMenu,
         SelectKeymap,
         OpenKeymap,
         SelectTheme,
+        ConfigureWorkspace,
         ShowRecentWorkspaces,
         // `rename-workspace`: the workspace menu's "Rename Workspace...".
         RenameWorkspace,
@@ -155,6 +157,18 @@ actions!(
         CloseAllTabs,
         CopyRelativePath,
         About,
+        // The main menu's rows Fleet has ids for (`main_menu.rs`): a window
+        // on the startup page, Save As..., Unsplit All, the soft wrap of the
+        // focused editor, Open Recent's Clear Menu, the window maximised,
+        // Help's Documentation and Report Issue....
+        NewWorkspace,
+        SaveFileAs,
+        UnsplitAll,
+        ToggleSoftWrap,
+        ClearRecents,
+        MaximizeWindow,
+        HelpShowDocumentation,
+        HelpReportIssue,
         // M5: the Terminal tool
         TerminalNewTool,
         TerminalToggle,

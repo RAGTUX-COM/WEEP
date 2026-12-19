@@ -19,7 +19,7 @@
 use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
-use crate::scrollbar::popup_list;
+use crate::scrollbar::{menu_scrollbar, popup_list, scrolling_list};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use std::rc::Rc;
@@ -267,6 +267,37 @@ pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
     out
 }
 
+/// The y offset of entry `ix` among `entries` in a menu of `row` tall rows
+/// whose separators' lines are `separator_line` thick (the pads around them
+/// `MENU_SEPARATOR_PAD`): the same sum the rows' column lays out, so a
+/// submenu meets its opener row under every separator.
+///
+/// Each height is taken as gpui lays it, on whole device pixels at `scale`
+/// (a 28 px row at zoom 1.1 is 30.8, laid 31 at scale 2): summed unrounded,
+/// nine rows came 1.5 px over the frame made for them and the menu showed
+/// a scrollbar (the owner's shot, 2026-12-18).
+fn offset_of(
+    entries: &[MenuEntry],
+    ix: usize,
+    row: f32,
+    separator_line: f32,
+    scale: f32,
+    m: &Metrics,
+) -> f32 {
+    let snap = |h: f32| (h * scale).round() / scale;
+    entries
+        .iter()
+        .take(ix)
+        .map(|e| match e {
+            MenuEntry::Separator => separator_line + 2. * snap(m.menu_separator_pad),
+            MenuEntry::Hint(_) => snap(m.menu_hint_height),
+            MenuEntry::Header(_) => snap(m.menu_header_height),
+            MenuEntry::Section(_) => snap(m.filter_menu_section_height),
+            _ => snap(row),
+        })
+        .sum()
+}
+
 /// What a query adds to a filter menu's rows (the path chip: the tracked
 /// files that match).
 pub type SearchFn = Rc<dyn Fn(&str) -> Vec<MenuEntry>>;
@@ -286,9 +317,11 @@ struct MenuFilter {
 
 #[derive(Clone, Debug)]
 pub enum MenuEvent {
-    /// Escape or a click elsewhere closed this menu (a submenu's parent stays).
+    /// Left, Escape in a root menu or a click elsewhere closed this menu (a
+    /// submenu's parent stays).
     Dismissed,
-    /// A row ran its action: every menu in the chain closes.
+    /// A row ran its action, or Escape came in a submenu: every menu in the
+    /// chain closes.
     Activated,
 }
 
@@ -306,6 +339,11 @@ pub struct ContextMenu {
     /// Where the last frame put the menu, for placing a submenu and for
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
+    /// The frame's border as of the last frame (`theme::popup_border`).
+    border: f32,
+    /// The window's device pixels per pixel as of the last frame: rows are
+    /// laid on whole device pixels (`offset_of`).
+    scale: f32,
     /// The rows, which scroll when the menu is cut to the window's height.
     scroll: ScrollHandle,
     /// A submenu's parent menu and the row it opened from: the Fleet skin
@@ -319,9 +357,15 @@ pub struct ContextMenu {
     /// The most the frame grows to (`with_max_width`); a row's detail is
     /// cut with "..." to fit (the workspace menu's recent paths).
     max_width: Option<f32>,
+    /// The frame's width whatever its rows (`with_width`, unzoomed).
+    width: Option<f32>,
     /// The position is the menu's top-right corner (the toolbar gear's
     /// menu, its right edge on the gear's).
     from_right: bool,
+    /// Every row's width counts the gap before a chord, shown or not: Fleet's
+    /// main menu and its submenus (View 288.5 wide from its soft wrap row's
+    /// label + 40 + 28, the 2026-12-18 Linux pass). Kept by the submenus.
+    chord_room: bool,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -353,12 +397,16 @@ impl ContextMenu {
             return_focus,
             child: None,
             laid: Bounds::default(),
+            border: 1.,
+            scale: 1.,
             scroll: ScrollHandle::new(),
             parent: None,
             filter: None,
             child_is_more: false,
             max_width: None,
+            width: None,
             from_right: false,
+            chord_room: false,
         }
     }
 
@@ -372,6 +420,19 @@ impl ContextMenu {
     /// detail then ending in "..." (the workspace menu).
     pub fn with_max_width(mut self, width: f32) -> Self {
         self.max_width = Some(width);
+        self
+    }
+
+    /// Rows without a chord keep the gap before one (Fleet's main menu).
+    pub fn with_chord_room(mut self) -> Self {
+        self.chord_room = true;
+        self
+    }
+
+    /// The frame `width` wide (unzoomed) whatever its rows need: the
+    /// toolbar gear's menu, as wide as Fleet's.
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -562,44 +623,62 @@ impl ContextMenu {
     fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
         self.step(true, cx);
     }
+    /// Enter on a submenu row opens it as Right does (Fleet, the menu lane:
+    /// the submenu takes the keys with its first row selected); on any
+    /// other row it runs the row.
     fn confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected {
-            self.activate(ix, window, cx);
+            if matches!(self.entries.get(ix), Some(MenuEntry::Submenu { .. })) {
+                self.open_into(ix, window, cx);
+            } else {
+                self.activate(ix, window, cx);
+            }
         }
     }
+    /// Escape closes a root menu; in a submenu it closes every menu in the
+    /// chain (Fleet, the menu lane), where Left goes back one.
     fn cancel(&mut self, _: &PopupCancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss(window, cx);
+        if self.parent.is_some() {
+            self.close_chain(window, cx);
+        } else {
+            self.dismiss(window, cx);
+        }
     }
     /// Right opens the selected submenu and moves the focus into it.
     /// On a row with a "⋮", Right opens its menu (estimate: Fleet's keys
     /// for it were not tried).
     fn right(&mut self, _: &PopupRight, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected {
-            let opened = match self.entries.get(ix) {
-                Some(MenuEntry::Submenu { .. }) => {
-                    self.open_child(ix, cx);
-                    true
-                }
-                Some(MenuEntry::Item(i)) if i.extra.more.is_some() => {
-                    self.open_more(ix, cx);
-                    true
-                }
-                _ => false,
-            };
-            if opened {
-                if let Some((_, child, _)) = &self.child {
-                    child.update(cx, |c, cx| {
-                        if c.filter.is_none() {
-                            c.selected = c.selectable_indices().first().copied();
-                            if let Some(first) = c.selected {
-                                c.scroll.scroll_to_item(first);
-                            }
+            self.open_into(ix, window, cx);
+        }
+    }
+    /// Row `ix`'s submenu or "⋮" menu open at once, holding the keys with
+    /// its first row selected (a filter menu's field takes them instead).
+    fn open_into(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = match self.entries.get(ix) {
+            Some(MenuEntry::Submenu { .. }) => {
+                self.open_child(ix, cx);
+                true
+            }
+            Some(MenuEntry::Item(i)) if i.extra.more.is_some() => {
+                self.open_more(ix, cx);
+                true
+            }
+            _ => false,
+        };
+        if opened {
+            if let Some((_, child, _)) = &self.child {
+                child.update(cx, |c, cx| {
+                    if c.filter.is_none() {
+                        c.selected = c.selectable_indices().first().copied();
+                        if let Some(first) = c.selected {
+                            c.scroll.scroll_to_item(first);
                         }
-                        cx.notify();
-                    });
-                    let handle = child.read(cx).focus_handle(cx);
-                    handle.focus(window, cx);
-                }
+                    }
+                    cx.notify();
+                });
+                let handle = child.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
             }
         }
     }
@@ -608,6 +687,52 @@ impl ContextMenu {
         if self.parent.is_some() {
             self.dismiss(window, cx);
         }
+    }
+
+    /// Every menu of the chain closes and the focus goes back to the view
+    /// the chain came from.
+    fn close_chain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_child(cx);
+        self.restore_focus(window, cx);
+        cx.emit(MenuEvent::Activated);
+    }
+
+    /// The pointer on row `ix`: the row is selected and its submenu opens
+    /// at once, or another row's closes (a row's "more" menu stays while the
+    /// pointer crosses other rows). A submenu that held the keys gives them
+    /// back to this menu.
+    fn hover_row(&mut self, ix: usize, submenu: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected != Some(ix) {
+            self.selected = Some(ix);
+            cx.notify();
+        }
+        let open = self.child.as_ref().map(|(o, _, _)| *o);
+        if open == Some(ix) && !self.child_is_more {
+            return;
+        }
+        let focused = self
+            .child
+            .as_ref()
+            .is_some_and(|(_, c, _)| c.read(cx).chain_focused(window, cx));
+        if submenu {
+            self.open_child(ix, cx);
+        } else if self.child_is_more || open.is_none() {
+            return;
+        } else {
+            self.close_child(cx);
+        }
+        if focused {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    /// Whether the keys are with this menu or one of its open submenus.
+    fn chain_focused(&self, window: &Window, cx: &App) -> bool {
+        self.has_focus(window, cx)
+            || self
+                .child
+                .as_ref()
+                .is_some_and(|(_, c, _)| c.read(cx).chain_focused(window, cx))
     }
 
     /// A menu opened without a view to go back to takes the one that had
@@ -745,6 +870,7 @@ impl ContextMenu {
         };
         let return_focus = self.return_focus.clone();
         let parent = cx.weak_entity();
+        let chord_room = self.chord_room;
         let child = cx.new(|cx| {
             let mut menu = match filter {
                 Some(placeholder) => ContextMenu::filtered(
@@ -759,6 +885,7 @@ impl ContextMenu {
                 None => ContextMenu::new(entries, position, return_focus, cx),
             };
             menu.parent = Some((parent, ix));
+            menu.chord_room = chord_room;
             menu
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
@@ -781,17 +908,14 @@ impl ContextMenu {
         } else {
             m.menu_row_height
         };
-        let mut y = px(0.);
-        for e in self.entries.iter().take(ix) {
-            y += match e {
-                MenuEntry::Separator => px(1. + 2. * m.menu_separator_pad),
-                MenuEntry::Hint(_) => px(m.menu_hint_height),
-                MenuEntry::Header(_) => px(m.menu_header_height),
-                MenuEntry::Section(_) => px(m.filter_menu_section_height),
-                _ => px(row),
-            };
-        }
-        y
+        px(offset_of(
+            &self.entries,
+            ix,
+            row,
+            self.separator_line(),
+            self.scale,
+            m,
+        ))
     }
 
     /// A filter menu's frame above its rows (the field and the gap under
@@ -818,14 +942,49 @@ impl ContextMenu {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
+    /// How far the frame's own edge adds to the pads, from its outer edge
+    /// to the rows: on Linux nothing, Fleet's rows sitting `POPUP_PAD` in
+    /// from the frame's outer edge, its border one device px inside that
+    /// (the gear menu: the first row 6 under the frame's top, the hover
+    /// wash 6 in at each side, 2026-12-14; borders 0.5, 2026-12-18);
+    /// elsewhere the 1 px border outside the pads, as the Windows passes
+    /// left it.
+    fn edge(&self) -> f32 {
+        if cfg!(target_os = "linux") {
+            0.
+        } else {
+            1.
+        }
+    }
+
+    /// A separator's line: one device px on Linux (`theme::popup_border`,
+    /// as of the last frame), 1 px elsewhere (`MENU_SEPARATOR_PAD`).
+    fn separator_line(&self) -> f32 {
+        if cfg!(target_os = "linux") {
+            self.border
+        } else {
+            1.
+        }
+    }
+
+    /// The separator's ends in from the rows' column: on Linux
+    /// `MENU_SEPARATOR_INSET` from the frame's outer edge; elsewhere none.
+    fn separator_inset(&self, m: &Metrics) -> f32 {
+        if cfg!(target_os = "linux") {
+            m.menu_separator_inset - m.popup_pad - self.edge()
+        } else {
+            0.
+        }
+    }
+
     /// The menu's height at the current metrics, its frame included, to
     /// keep it inside the window.
     fn height(&self, m: &Metrics) -> Pixels {
         let bottom = match self.filter_pads(m) {
             // The boxed field's pads are taken from the frame's outer edges.
             Some((_, bottom)) if self.boxed_filter() => bottom,
-            Some((_, bottom)) => bottom + 1.,
-            None => m.popup_pad + 1.,
+            Some((_, bottom)) => bottom + self.edge(),
+            None => m.popup_pad + self.edge(),
         };
         self.row_inset(m) + self.offset_of(self.entries.len(), m) + px(bottom)
     }
@@ -834,8 +993,8 @@ impl ContextMenu {
     fn row_inset(&self, m: &Metrics) -> Pixels {
         match self.filter_pads(m) {
             Some((top, _)) if self.boxed_filter() => px(top),
-            Some((top, _)) => px(top + 1.),
-            None => px(m.popup_pad + 1.),
+            Some((top, _)) => px(top + self.edge()),
+            None => px(m.popup_pad + self.edge()),
         }
     }
 
@@ -865,7 +1024,10 @@ impl ContextMenu {
             position,
             desired,
             viewport,
-            px(m.island_margin),
+            Size {
+                width: px(m.island_margin),
+                height: px(m.menu_window_margin_y),
+            },
             parent,
             px(m.popup_pad),
         )
@@ -941,10 +1103,11 @@ impl ContextMenu {
                             .as_ref()
                             .map(|_| px(m.menu_more_gap + m.menu_more_button))
                             .unwrap_or(px(0.))
-                        + i.shortcut
-                            .as_ref()
-                            .map(|s| px(m.menu_shortcut_gap) + measure(s))
-                            .unwrap_or(px(0.))
+                        + match &i.shortcut {
+                            Some(s) => px(m.menu_shortcut_gap) + measure(s),
+                            None if self.chord_room => px(m.menu_shortcut_gap),
+                            None => px(0.),
+                        }
                 }
                 MenuEntry::Submenu { label, .. } => {
                     measure(label)
@@ -973,7 +1136,11 @@ impl ContextMenu {
         // was 2 px short of its own text and its label ended in "…"
         // ("Toggle Bottom Pa…" in View). An estimate: Fleet's widest row not
         // measured (`docs/fleet-probe.md`).
-        let border = if self.boxed_filter() { 0. } else { 2. };
+        let border = if self.boxed_filter() {
+            0.
+        } else {
+            2. * self.edge()
+        };
         widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent)
     }
 }
@@ -987,6 +1154,11 @@ impl Render for ContextMenu {
         let m = *cx.global::<Metrics>();
         let entity = cx.entity();
         let viewport = window.viewport_size();
+        self.border = f32::from(crate::theme::popup_border(window));
+        self.scale = window.scale_factor();
+        // The pads inside the border, so the rows keep their place from
+        // the frame's outer edge (`edge`).
+        let inner = self.edge() - self.border;
         let min_width = if self.boxed_filter() {
             m.filter_menu_width
         } else if self.filter.is_some() {
@@ -997,6 +1169,9 @@ impl Render for ContextMenu {
         let mut width = self.content_width(&theme, &m, window).max(px(min_width));
         if let Some(max) = self.max_width {
             width = width.min(px(max * m.zoom).max(px(min_width)));
+        }
+        if let Some(fixed) = self.width {
+            width = px(fixed * m.zoom);
         }
         let height = self.height(&m);
         let row_height = if self.boxed_filter() {
@@ -1022,6 +1197,12 @@ impl Render for ContextMenu {
             })
             .collect();
         self.laid = self.placement(Size { width, height }, viewport, &m, cx);
+        let (separator_line, separator_inset) = (self.separator_line(), self.separator_inset(&m));
+        let separator_color = if cfg!(target_os = "linux") {
+            theme.popup_border
+        } else {
+            theme.popup_separator
+        };
         let rows = self
             .entries
             .iter()
@@ -1030,9 +1211,10 @@ impl Render for ContextMenu {
                 MenuEntry::Separator => div()
                     .id(ElementId::NamedInteger("menu-sep".into(), ix as u64))
                     .my(px(m.menu_separator_pad))
-                    .h(px(1.))
+                    .mx(px(separator_inset))
+                    .h(px(separator_line))
                     .flex_shrink_0()
-                    .bg(theme.popup_separator)
+                    .bg(separator_color)
                     .into_any_element(),
                 // The hint sits on a row's 28 px line but its box ends
                 // `menu_hint_height` down, the line running into the
@@ -1110,8 +1292,6 @@ impl Render for ContextMenu {
                         _ => RowExtra::default(),
                     };
                     let selected = self.selected == Some(ix);
-                    let more_open =
-                        self.child_is_more && self.child.as_ref().is_some_and(|(o, _, _)| *o == ix);
                     let entity = entity.clone();
                     // The "⋮" at the row's right end, on the hovered or
                     // selected row (diff-forms branch-12, -13; more-02):
@@ -1160,6 +1340,14 @@ impl Render for ContextMenu {
                         .filter(|_| enabled)
                         .or(extra.title.then_some(theme.text_secondary));
                     let capped = self.max_width.is_some();
+                    // The row's text colour, which the chevron takes too.
+                    let text_color = if !enabled {
+                        theme.text_disabled
+                    } else if selected {
+                        theme.list_text_focused
+                    } else {
+                        theme.list_text
+                    };
                     div()
                         .id(ElementId::NamedInteger("menu-row".into(), ix as u64))
                         .h(px(row_height))
@@ -1171,31 +1359,16 @@ impl Render for ContextMenu {
                         .gap(px(m.menu_shortcut_gap))
                         .rounded(px(m.popup_row_radius))
                         .whitespace_nowrap()
-                        .text_color(if enabled {
-                            theme.list_text
-                        } else {
-                            theme.text_disabled
-                        })
+                        .text_color(text_color)
                         .when(enabled, |d| {
                             d.cursor_pointer()
-                                .when(selected, |d| {
-                                    d.bg(theme.list_bg_focused)
-                                        .text_color(theme.list_text_focused)
-                                })
+                                .when(selected, |d| d.bg(theme.list_bg_focused))
                                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                                 .on_mouse_move({
                                     let entity = entity.clone();
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         entity.update(cx, |this, cx| {
-                                            if this.selected != Some(ix) {
-                                                this.selected = Some(ix);
-                                                cx.notify();
-                                            }
-                                            if submenu {
-                                                this.open_child(ix, cx);
-                                            } else if !more_open {
-                                                this.close_child(cx);
-                                            }
+                                            this.hover_row(ix, submenu, window, cx)
                                         })
                                     }
                                 })
@@ -1250,12 +1423,11 @@ impl Render for ContextMenu {
                                 })
                                 .child(s)
                         }))
+                        // WEEP's own chevron in the label's colour (Fleet's
+                        // `#E0E1E4` ink 4.5 x 9, its right end 19.5 from the
+                        // frame's edge, centred on the row; the menu lane).
                         .when(submenu, |d| {
-                            d.child(icon(
-                                "expui/general/chevronRight",
-                                m.icon_size,
-                                theme.text_secondary,
-                            ))
+                            d.child(icon("weep/menu-chevron", m.icon_size, text_color))
                         })
                         .into_any_element()
                 }
@@ -1367,15 +1539,15 @@ impl Render for ContextMenu {
             .flex()
             .flex_col()
             .map(|d| match pads {
-                Some(_) if !self.boxed_filter() => d.p(px(m.popup_pad)),
+                Some(_) if !self.boxed_filter() => d.p(px(m.popup_pad + inner)),
                 Some((_, bottom)) => d
-                    .pt(px(m.filter_menu_pad - 1.))
-                    .pb(px(bottom - 1.))
-                    .px(px(m.popup_pad - 1.)),
-                None => d.p(px(m.popup_pad)),
+                    .pt(px(m.filter_menu_pad - self.border))
+                    .pb(px(bottom - self.border))
+                    .px(px(m.popup_pad - self.border)),
+                None => d.p(px(m.popup_pad + inner)),
             })
             .rounded(px(m.popup_radius))
-            .border_1()
+            .map(|d| crate::theme::with_border(d, px(self.border)))
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
             .font_family(theme.ui_font.clone())
@@ -1383,31 +1555,36 @@ impl Render for ContextMenu {
             .text_color(theme.popup_text)
             .shadow(vec![BoxShadow {
                 color: theme.shadow_medium,
-                offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                blur_radius: px(m.popup_shadow_blur),
+                offset: point(px(0.), px(m.menu_shadow_y)),
+                blur_radius: px(m.menu_shadow_blur),
                 spread_radius: px(0.),
                 inset: false,
             }])
             .children(field)
-            .child(
-                // Cut to the window's height, the rows scroll.
-                popup_list(
-                    div()
-                        .id("menu-rows")
-                        .flex_1()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .on_scroll(cx.listener(Self::scroll_rows))
-                        .children(rows),
-                    "menu-scrollbar",
-                    &self.scroll,
-                    &theme,
-                    &m,
-                )
-                .flex_1()
-                .w_full(),
-            );
+            .map(|frame| {
+                // Cut to the window's height, the rows scroll: a plain menu's
+                // bar against the frame's border, a filter menu's beside
+                // its rows as the other popups'.
+                let list = div()
+                    .id("menu-rows")
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .on_scroll(cx.listener(Self::scroll_rows))
+                    .children(rows);
+                if self.filter.is_some() {
+                    frame.child(
+                        popup_list(list, "menu-scrollbar", &self.scroll, &theme, &m)
+                            .flex_1()
+                            .w_full(),
+                    )
+                } else {
+                    frame
+                        .child(scrolling_list(list, &self.scroll).flex_1().w_full())
+                        .child(menu_scrollbar("menu-scrollbar", &self.scroll, &theme, &m))
+                }
+            });
         // The box in window coordinates, and an open submenu beside it (a
         // child of the box would be placed against the box's origin).
         deferred(
@@ -1554,8 +1731,6 @@ impl ContextMenu {
                     MenuEntry::Item(i) => i.extra.clone(),
                     _ => RowExtra::default(),
                 };
-                let more_open =
-                    self.child_is_more && self.child.as_ref().is_some_and(|(o, _, _)| *o == ix);
                 let entity = entity.clone();
                 // The "⋮" in a cell at the row's end while the row is
                 // selected; the dot as a glyph in the icon's cell.
@@ -1608,17 +1783,9 @@ impl ContextMenu {
                             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                             .on_mouse_move({
                                 let entity = entity.clone();
-                                move |_, _, cx| {
+                                move |_, window, cx| {
                                     entity.update(cx, |this, cx| {
-                                        if this.selected != Some(ix) {
-                                            this.selected = Some(ix);
-                                            cx.notify();
-                                        }
-                                        if submenu {
-                                            this.open_child(ix, cx);
-                                        } else if !more_open {
-                                            this.close_child(cx);
-                                        }
+                                        this.hover_row(ix, submenu, window, cx)
                                     })
                                 }
                             })
@@ -1764,6 +1931,36 @@ mod tests {
                 MenuEntry::Submenu { label, .. } => format!("{label} >"),
             })
             .collect()
+    }
+
+    #[test]
+    fn rows_under_a_separator_sit_where_the_column_lays_them() {
+        let m = Metrics::at(1.);
+        let row = |label: &str| MenuEntry::custom(label.to_string(), |_, _| {});
+        let entries = [
+            row("Tools..."),
+            MenuEntry::Separator,
+            row("AI Assistant"),
+            MenuEntry::Separator,
+            row("Layout"),
+        ];
+        let at = |ix, line| offset_of(&entries, ix, m.menu_row_height, line, 2., &m);
+        assert_eq!(at(0, 1.), 0.);
+        assert_eq!(at(1, 1.), 28.);
+        // A block is the line and a pad above and below it.
+        let block = 2. * m.menu_separator_pad;
+        assert_eq!(at(2, 1.), 28. + 1. + block);
+        assert_eq!(at(4, 1.), 56. + 2. * (1. + block));
+        // Linux at scale 2: one device px, Fleet's 12.5 block (6 + 0.5 + 6).
+        if cfg!(target_os = "linux") {
+            assert_eq!(at(2, 0.5), 40.5);
+            assert_eq!(at(4, 0.5), 81.);
+        }
+        // Zoom 1.1 at scale 2: nine 30.8 px rows are laid 31 each.
+        let z = Metrics::at(1.1);
+        let rows: Vec<MenuEntry> = (0..9).map(|i| row(&format!("{i}"))).collect();
+        let laid = offset_of(&rows, 9, z.menu_row_height, 0.5, 2., &z);
+        assert!((laid - 279.).abs() < 1e-3, "{laid}");
     }
 
     #[test]

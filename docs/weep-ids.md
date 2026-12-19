@@ -65,7 +65,8 @@ WEEP's config folder is WEEP's.
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 | `weep/show-smart-mode` | action | What a click on the toolbar's lightning does, by keys: Smart Mode on when it was off, and its card opened with the focus, Tab walking its button and its "Try again" links. Fleet's lightning has no action id |
 | `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
-| `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`) and Theme (`select-theme`); Fleet's Plugins, What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
+| `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`), Theme (`select-theme`) and Configure Workspace... (`weep/configure-workspace`); Fleet's Plugins, What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
+| `weep/configure-workspace` | action | The gear menu's "Configure Workspace...": the Settings tab, an open one reused, switched to the workspace scope. Fleet's row has no action id |
 | `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
 | `weep/prev-tool-tab` | action | The tool tab before, likewise |
 | `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |
@@ -73,6 +74,13 @@ WEEP's config folder is WEEP's.
 | `weep/uninstall-desktop-entry` | action | Linux only ("Uninstall Desktop Entry"): removes exactly those six files, no folder, as `install-desktop.sh --uninstall` does |
 | `weep/move-tab-into-new-window` | action, no chord | "Move into New Window": every file tab of the active split opens in a window of its own on the same workspace, in their order with the active one active, each caret and unsaved text with them, and they leave this window (the split's Settings or tool tabs stay; a window whose last tab left closes), as a tab dragged out of the window does; its corner at the pointer. A row of the editor tab row's menu (a right click past the last tab, WEEP's own at the owner's ask, VS Code's rows, which act on the whole editor group). Fleet has a tab torn off by the mouse only, with no action id |
 | `weep/copy-tab-into-new-window` | action, no chord | "Copy into New Window": the same, the tabs staying here too; the new window reads the files from disk and follows this window's saves (unsaved text stays here) |
+
+The main menu (`crates/weep/src/main_menu.rs`) adds no id of WEEP's own: its rows are on
+Fleet's ids, read off Fleet's menu by chord or by a chord added in its Keymap tab (the menu
+lanes' probe, 2026-12-18). Two came from Fleet's keymaps instead: `maximize-window` (Window ›
+Maximize; Fleet's `intellij.json` binds it on macOS) and `new-workspace` (New Window;
+`vscode.json`). `about`, WEEP's id for About before Fleet's `show-about-dialog` was seen, is
+kept as its alias, so a keymap naming it binds.
 
 ## Vim mode
 

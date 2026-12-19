@@ -58,6 +58,7 @@ mod label; // a label cut only when its box is narrower than its text
 mod layout;
 mod list; // every list's keys, built once (Fleet's ids in the `List` context)
 mod list_popup;
+mod main_menu; // the main menu's rows as Fleet's, and their greying (plain)
 mod markdown_preview;
 mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
@@ -579,6 +580,8 @@ fn main() {
             // M12: Goto's run rows debug on Alt+Enter too.
             goto::bind_keys(cx);
             keymap::init(cx);
+            // The main menu's ids the app answers (`main_menu.rs`).
+            main_menu::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", actions::Quit, None),
                 KeyBinding::new("up", actions::PopupUp, Some("Popup")),

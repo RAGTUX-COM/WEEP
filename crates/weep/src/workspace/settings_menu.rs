@@ -1,9 +1,13 @@
 //! The toolbar gear's menu and what it opens (`docs/fleet-probe.md`,
 //! "Settings menu and Keymap"): Fleet's rows Settings (`open-settings`),
-//! Keymap (`select-keymap`) and Theme (`select-theme`), each with its icon,
-//! the menu hanging from the toolbar's bottom with its right edge on the
-//! island's. Fleet's Plugins, What's New, Configure Workspace... and License
-//! Manager rows have nothing behind them in WEEP and are left out.
+//! Keymap (`select-keymap`), Theme (`select-theme`) and Configure
+//! Workspace... (`weep/configure-workspace`, WEEP's own id: Fleet's row has
+//! none), each with its icon, the menu hanging from the toolbar's bottom
+//! with its right edge on the island's. Fleet's Plugins, What's New and
+//! License Manager rows have nothing behind them in WEEP and are left out.
+//! Configure Workspace... opens the Settings tab, an open one reused, on
+//! the workspace scope; Fleet also selects Toolchains in its tree, the page
+//! left at its top, which WEEP does not yet.
 //!
 //! The Keymap and Theme selectors are `selector_popup.rs`. The Keymap
 //! selector lists the current preset first; a choice writes the `keymap`
@@ -14,7 +18,9 @@
 //! as Fleet does.
 
 use super::*;
-use crate::actions::{OpenKeymap, SelectKeymap, SelectTheme, ShowSettingsMenu};
+use crate::actions::{
+    ConfigureWorkspace, OpenKeymap, OpenSettings, SelectKeymap, SelectTheme, ShowSettingsMenu,
+};
 use crate::dialog::DialogButton;
 use crate::keymap_view::{KeymapView, KeymapViewEvent};
 use crate::menu::{MenuEntry, MenuIcon};
@@ -39,10 +45,10 @@ impl Selects {
 }
 
 /// The Theme selector's rows as Fleet lists them: Fleet Dark, Fleet
-/// Light, a rule, "Custom themes" with Dark Purple, then the theme files
-/// in WEEP's and Fleet's `themes` folders by their file names. Fleet's
-/// "Sync with OS" and "Edit Color Theme..." have nothing behind them in
-/// WEEP.
+/// Light, Sync with OS (`settings.rs`: Fleet Dark or Fleet Light by the
+/// system's appearance), a rule, "Custom themes" with Dark Purple, then the
+/// theme files in WEEP's and Fleet's `themes` folders by their file names.
+/// Fleet's "Edit Color Theme..." has nothing behind it in WEEP.
 fn theme_entries() -> Vec<Entry> {
     let choice = |key: &str, name: &str| {
         Entry::Choice(Choice {
@@ -53,6 +59,7 @@ fn theme_entries() -> Vec<Entry> {
     let mut entries = vec![
         choice("dark", "Fleet Dark"),
         choice("light", "Fleet Light"),
+        choice(crate::settings::SYNC_WITH_OS, "Sync with OS"),
         Entry::Separator,
         Entry::Header("Custom themes".into()),
         choice("dark_purple", "Dark Purple"),
@@ -103,10 +110,19 @@ impl Workspace {
             // probe: 990-1272 in a 1280 window, the island ending at 1272).
             point(viewport.width - px(m.island_margin), px(m.toolbar_height))
         };
-        let rows: [(&str, &str, &str, &str); 3] = [
+        // Configure Workspace... shows with a workspace open, as Fleet's:
+        // a window with this menu always has one (the startup page has no
+        // gear).
+        let rows: [(&str, &str, &str, &str); 4] = [
             ("Settings", "open-settings", "expui/general/settings", "≡"),
             ("Keymap", "select-keymap", "weep/keyboard", "⌨"),
             ("Theme", "select-theme", "weep/theme", "●"),
+            (
+                "Configure Workspace...",
+                "weep/configure-workspace",
+                "weep/configure-workspace",
+                "□",
+            ),
         ];
         let entries: Vec<MenuEntry> = rows
             .iter()
@@ -123,7 +139,11 @@ impl Workspace {
             })
             .collect();
         let focus = window.focused(cx);
-        let menu = cx.new(|cx| ContextMenu::new(entries, position, focus, cx).anchored_right());
+        let menu = cx.new(|cx| {
+            ContextMenu::new(entries, position, focus, cx)
+                .anchored_right()
+                .with_width(crate::theme::metrics::GEAR_MENU_WIDTH)
+        });
         self.show_menu(menu, cx);
         self.menu_button = Some(crate::toolbar::Button::Settings);
     }
@@ -173,7 +193,7 @@ impl Workspace {
         self.open_selector(
             Selects::Theme,
             "Theme",
-            "Select theme",
+            "Select color theme",
             theme_entries(),
             current,
             "No themes found",
@@ -252,6 +272,37 @@ pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::select_keymap))
         .on_action(cx.listener(Workspace::select_theme))
         .on_action(cx.listener(Workspace::open_keymap))
+        .on_action(cx.listener(Workspace::configure_workspace))
+}
+
+impl Workspace {
+    /// `weep/configure-workspace`: the Settings tab (an open one reused, as
+    /// `open-settings` does) switched to the workspace scope, Toolchains
+    /// selected and the page left at its top, as Fleet's row does.
+    pub(super) fn configure_workspace(
+        &mut self,
+        _: &ConfigureWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(&OpenSettings, window, cx);
+        let views: Vec<_> = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter().map(|tab| &tab.view))
+            .chain(self.docked.iter().map(|(_, tab)| &tab.view))
+            .filter_map(|view| match view {
+                TabView::Settings(view) => Some(view.clone()),
+                _ => None,
+            })
+            .collect();
+        for view in views {
+            view.update(cx, |view, cx| {
+                view.set_scope(crate::settings_view::Scope::Workspace, cx);
+                view.mark_section("Toolchains", cx);
+            });
+        }
+    }
 }
 
 impl Workspace {

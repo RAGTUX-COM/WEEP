@@ -6891,3 +6891,253 @@ Not seen or not settled: the What's New tool (offline), the gear dropdown's anch
 same UI face as the menus; not measured here), the stroke timeout's exact value, how a chord
 already bound to the same action is treated, the ids written for IntelliJ IDEA, Eclipse,
 Sublime Text and Emacs.
+
+## The Settings tab and the gear menu again, on Linux (`xprobe.py` displays 151 to 219, scale 2, 2026-12-18)
+
+Fleet 1.48.261 offline in Preview (and once with `--trust`), dark theme, 1280 x 800 and 900 x 700,
+zoom 1.0, a fresh fixture and scratch profile per run; WEEP's release build beside it. Each
+control was changed in Fleet and its `settings.json` (the user's, or the workspace's
+`.fleet/settings.json`) read back, so every key and value below is what Fleet wrote. The earlier
+Settings measurements (seventh pass) were taken on Windows at 1.5 device px per px; where these
+differ, these replace them. A second fixture added `package.json`, JavaScript, CSS, Gradle, Java,
+Docker, Python and Go files: neither the Global tree nor its rows changed with them.
+
+### What the pages hold
+
+- **Tree.** Global: General; Editor (Font, Appearance, Code, Tabs, Caret, New File); Tools
+  (Gradle, Files, Run and Debug, Git, Terminal, Docker); Application (Appearance, Collaboration,
+  Status Bar, Window); Account (Login & Region, Data Sharing); then "Edit in settings.json" under
+  the tree. No AI section in this sandbox (the 2026-12-02 pass saw one last: it likely needs a
+  login or the network). Workspace: General, Toolchains, Editor (Appearance, Code), Tools (Gradle,
+  On reformat, Files, Run and Debug), the same link. On reformat is the workspace scope's only,
+  and shows with no web file present.
+- **Keys the first pass did not know**: "Show inlay hints" `editor.showInlayHints` (true),
+  "Always show vertical scrollbar" `editor.alwaysShowVerticalScrollbar` (true), "Always show
+  horizontal scrollbar" `editor.alwaysShowHorizontalScrollbar` (false), "Enable AI code
+  completion" `aiCompletion.enabled` and "Enable syntax highlighting in AI code completion"
+  `completion.inline.highlighting.enabled` (both true, Editor > Code), "Use ⌥ Option as Meta key"
+  `terminal.useMacOptionAsMeta`, "Enable integration with the system shell"
+  `terminal.shellIntegration`, "Add JDK to JAVA_HOME and PATH" `java.terminal.addJavaToolchain`,
+  "Add 'node_modules/.bin' to PATH" `nodejs.terminal.addNodeModules`, "Activate Python virtual
+  environment" `python.terminal.activateVirtualEnv` (the last four true, shown on Linux and in a
+  Rust-only workspace), "Username" `collaboration.displayName` (""), "Send usage statistics"
+  `fus.sendAllowed`, "Reload classes after compilation"
+  `java.debugger.reloadClassesAfterCompilation` (Always, Ask, Never; Ask).
+- **Values as written**: Theme lists Dark Purple, Fleet Dark, Fleet Light, Sync with OS
+  (`"sync-with-os"`); Zoom 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0 (seven rows shown, the
+  list scrolls); Keymap on Linux Fleet, IntelliJ IDEA, VS Code, Emacs, Eclipse, Sublime Text (no
+  `ij-classic` or `visual-studio`; the verification run saw another order, so the order is not
+  settled); Show whitespace `"All"`, `"None"` (default None); Line numbers Off, On, Relative;
+  Caret shape Block, Outline, Underline, Vertical, VerticalThin; the terminal's Block, Outline,
+  Same as in the editor, Underline, Vertical, VerticalThin, each written as its label, default
+  `"Same as in the editor"`; Open file on / Expand folder on `"singleClick"`, `"doubleClick"`;
+  `files.exclude` `[".DS_Store", ".git"]`; Default profile `"system"` (the system's shell; the
+  list a row per shell found, a separator, "Edit Terminal Profiles..."); On reformat's modes
+  "If detected (run if found in the project)" `Auto`, "Never" (ESLint's and StyleLint's "Never
+  (run only fleet formatter)") `Disabled`, "Always" `Enabled`.
+- **Font rows** list every family installed, proportional ones too, in fontconfig's order. The
+  Terminal's Font row writes `editor.fontFamily`, while its mark and reset follow
+  `terminal.fontFamily` (reset writes `"Same as in the editor"`): taken as Fleet's bug, and WEEP's
+  row keeps `terminal.fontFamily` with "Same as in the editor" first.
+- **Labels changed**: "Show startup page when closing the last workspace"; "Warn before quitting"
+  with "When enabled, hold ⌘Q or press it twice to quit" (WEEP asks in a dialog instead, and its
+  row says so). Not on Fleet's page: `editor.showBreakpoints`, `git.enable3WayDiffView`,
+  `smoothScrolling`, `scrollSensitivity` (WEEP keeps them as its own rows, after Fleet's).
+- **Greyed, value kept**: Tooltip delay while the hover tooltip is off; Auto-fetch interval while
+  auto-fetch is off; a formatter's glob while its mode is Never; Prettier's binary unless its mode
+  is Always. Only the control greys, not the label.
+- **On reformat's words**: sub-headings "ESLint" and "StyleLint" (none for Prettier), the mode's
+  modified bar on its sub-heading; under each mode "To run on save, enable Code – Reformat on
+  save", under each glob "Use a glob pattern, for example: {**/*,*}.{js,ts,jsx,tsx}" (the last
+  words of each a link in Fleet, plain text in WEEP).
+- **Fields write while typing** (within about 1.5 s, no Enter): `fontSize` and `lineSpacing` as
+  floats (`14.0`), `tabSize`, `tabLimit` and `hoverTooltipDelayMs` as integers. A value set back
+  to its default stays in the file, unmarked.
+- **Path fields**: Prettier's binary takes an absolute path to a file ("Incorrect path for
+  Workspace" in a red tag, a red ring, nothing written); Docker's executable "Path is invalid"
+  likewise, its default `docker` unmarked on a machine without Docker, with a folder button
+  inside the field (not built in WEEP).
+
+### Search
+
+Fuzzy across words and camel humps, word order kept ("sh wh" finds "Show whitespace", "fontSize"
+finds "Font size"), over row labels, group titles and section titles (a matching title shows its
+whole group or section), never descriptions or keys. Each matched run washed (`#62471A` seen), 18
+tall. Both scope chips show a count, 0 included, as a 16 px round badge in
+`search.counter.background`; titled groups in the tree carry theirs. The first group found is
+selected; the query is kept across a scope switch. Nothing found: the tree goes and the page
+reads "No settings found" (semibold, about 15) over "Adjust your search or discover relevant
+plugins". Counts seen: font 6 (Font 4, Terminal 2), tab 5, git 6, reformat Global 1 and workspace 8.
+
+### The gear menu, settled
+
+Its right edge is the window's width less 8 at 1280 and at 1400 (1109.5–1392): right-aligned to
+the island inset, as WEEP had it. "Configure Workspace..." has no action id (Actions finds no
+row); it switches an open Settings tab to the workspace scope with Toolchains selected and the
+page left at General's top. WEEP's row is its own `weep/configure-workspace`. The Plugins link in
+the scope row opens the Plugins tab (`open-plugins`).
+
+### Geometry and behaviour (Linux values)
+
+| | Fleet | WEEP now |
+|---|---|---|
+| content column | title glyph 37.5 under the separator, 31 from title to card, 65 between cards (55 while searching) | `SETTINGS_CONTENT_TOP` 13, `TITLE_TOP` 16, `TITLE_SIZE` 19 (estimate, from glyph widths), `TITLE_GAP` 7, `CARD_GAP` 10 / `CARD_GAP_SEARCH` 0 |
+| card | 8 above the first control's row, 13 under the last | `CARD_PAD` 8, `CARD_PAD_BOTTOM` 13 |
+| checkbox | 14 x 14, white tick about 1.75 thick | 14, the dialog's tick |
+| description | 21 from label to first line, 16 a line | `SETTINGS_DESCRIPTION_LINE` 16 |
+| dropdown | chevron 10 x 6 in `icon.primary`, up while open; list as wide as the control, its border on the control's bottom, rows 26 apart, 5 padding | the same (`OPTIONS_OVERHANG` 0, `OPTIONS_GAP` 0, `OPTIONS_PAD` 5, `OPTION_GAP` 2, at most 7 rows then a scroll) |
+| dropdown keys | Up and Down move a highlight, Enter or a click writes, Escape closes and keeps the control's ring | the same (WEEP's Down on a closed one opens it: estimate) |
+| focus | dropdown and field: the border in the focus colour with a 2 px halo outside; the page list: no ring, its row in `listItem.background.focused`; checkbox: none; Tab: search, Plugins, list, its link, page | the same |
+| tooltip | 28 tall (the reset's and the toolbar's "Search") | `TOOLTIP_PAD_Y` 4 on Linux |
+| popup borders | 1 device px | `theme::popup_border` on Linux |
+| Page Down | about a whole view | the view less 2 (estimate) |
+| 900 x 700 | the 200 px list kept in a 504 column, controls cut with "…", labels wrapped | `LIST_MIN_COLUMN` 504 |
+
+The verification pass's leftovers, measured on WEEP's shots against the Fleet shots above:
+a described checkbox followed by another row leaves 8.5 under its description
+(`SETTINGS_CHECK_DESCRIPTION_BOTTOM`; label to label 73.5 for Fleet's 74 with two lines), the card
+ending on one takes back 10.5 (`SETTINGS_CHECK_DESCRIPTION_END`), a wrapped label pads 7.5
+(`SETTINGS_CHECK_WRAP_PAD`); indented rows 21 in (`SETTINGS_INDENT`, label 737.5 for 738); the
+dropdown's text 5 in (`SETTINGS_DROPDOWN_PAD_X`), its list's rows 5.33 (`SETTINGS_OPTIONS_PAD_X`),
+the list's shadow about 10 deep (`SETTINGS_OPTIONS_SHADOW_Y` 4, `_BLUR` 3.25, fitted); a dropdown
+opened with the mouse takes no focus ring. Fleet raises a dropdown row's label 3 above its control
+on Zoom, Keymap, Auto save, both Font rows, Open file on, Expand folder on, Default profile and the
+formatters' modes, and centres it on Theme, Show whitespace, Line numbers, Indent using and both
+Caret shapes, nothing on the page telling the two apart (`SETTINGS_LABEL_RAISE` 3, the second kind
+marked `centred` in the schema). Titles' search washes 18 tall; "Edit in settings.json" under the
+list 20.5 below it (`SETTINGS_TREE_LINK_GAP`); a scope chip's click leaves the focus in the search
+field; General scrolls when chosen as the other sections do; the page scrolls under the scope row's
+separator, which reads `#414245` over a card as Fleet's does; the Global chip with no count 57.5
+wide (`SETTINGS_SCOPE_PAD_END` 6.17); the checkbox 1.5 up (`SETTINGS_CHECKBOX_LIFT`) with radius 2;
+the reset button shows on hover or its own focus, as the Reset to default record says. The gear menu
+is 282 wide (`GEAR_MENU_WIDTH`, Fleet's with its seven rows: an estimate for WEEP's four); the Theme
+selector reads "Select color theme" and its list starts 12 under the field (`SELECTOR_LIST_GAP`, as
+the Keymap selector's record). In the workspace Toolchains section Fleet's kinds (those with an
+interpreters list: Node.js) come before WEEP's (Rust). Not fitted: the workspace chip's count badge
+sits about 7 px left of Fleet's while searching (WEEP's text is some 2 % narrower than Fleet's, and
+the rest did not fit one rule).
+
+Estimates of WEEP's own: the tree follows the page a third of the way down
+(`SETTINGS_FOLLOW_AT`), fields written 300 ms after the last key (`SETTINGS_FIELD_APPLY_MS`), the
+sub-heading 30 tall in the regular weight, the badge's digits 11 px, the error tag 24 tall.
+
+### Left as it is
+
+The wheel moves 30 px a notch in Fleet's page and 63 in WEEP (three lines through `wheel.rs`,
+the whole app's step). Fleet's own Settings icon is a hexagon with a round hole; WEEP keeps
+expui's cog. The workspace Toolchains section's Node.js row opens the one "Toolchains" selector
+(as before this pass), where Fleet lists Node.js interpreters inline; Fleet's TypeScript group
+there ("Node options" `nodejs.typescript.node.options`, "Recompile on changes"
+`nodejs.typescript.rebuildOnChanges`) is not built. Rows WEEP shows and nothing reads yet:
+`terminal.shellIntegration`, `java.terminal.addJavaToolchain`,
+`python.terminal.activateVirtualEnv`, besides the earlier `editor.showAutoImportWidget`,
+`editor.showFileTemplatesSuggestion`, `editor.tabLimit`, `gradle.autoImportOnSave` and
+`rename.autoRenameOnTyping`.
+
+## The main menu (Linux, `xprobe.py` displays 221 to 259, scale 2, 2026-12-18)
+
+Fleet 1.48.261 offline, 1280 x 800 (and 1280 x 500), a fresh fixture per run, in two states:
+(a) `src/main.rs` focused in the editor, (b) the Files tree focused with no editor tab. Ids were
+tied down by the chords the menu shows and, for the rest, by adding a chord to an action in
+Fleet's Keymap tab and seeing it appear on the row ("menu-verified"). The rows as plain data are
+`main_menu.rs`; the earlier record (seventh pass) had only the nine titles, and Git's rows
+(M10, above).
+
+### The rows
+
+- **File**: Settings › (Settings... `open-settings`, Select Keymap... `select-keymap`, Edit
+  Keymap... `open-keymap`, Keyboard Shortcuts PDF `help/show-keymap`, Plugins... `open-plugins`) /
+  New File... `new-file`, New Folder... `files/new-folder` (grey in a), New Window
+  `new-workspace` / Open... `open`, Open Recent › (Clear Menu `clear-recents`), Add Folder to
+  Workspace... `add-folder-to-workspace` / Connect To › (SSH..., Docker...), Collaboration ›
+  (Start Session..., Join Session...) / Save File, Save As... `save-file-as` (both grey in b) /
+  Close Tab (live with no tab), Close Window. No Save All, no Quit.
+- **Edit**: Undo, Redo / Cut, Copy, Paste, Paste from History... / Find, Replace (grey in b) /
+  Find in Files..., Replace in Files... / Line › (Indent `tab`, Unindent `remove-tab`, both
+  inferred from the chords; Move Line Up, Move Line Down; Duplicate Line, Join Lines, Delete
+  Line), Comment › (Toggle Line Comment alone), Selection › (Expand, Shrink; Select All
+  Occurrences, Add Next Occurrence to Selection, Add Previous Occurrence to Selection, Unselect
+  Occurrences: the last two's ids not found), Multiple Carets › (Add Caret Above, Below, Add
+  Carets to Ends of Selected Lines); the four submenus' rows grey in b. No Select All.
+- **View**: Tools... `goto/tool` / a row per tool (AI Assistant, Breakpoints, Debug, Debugger
+  Console, Docker, Files, Git, History, Search, Solution, Symbols, Terminal, their
+  `…/jump-to-tool` ids) / Side Panels › (Left Panel, Bottom Panel, Right Panel; Hide Active
+  Panel, grey in a; Hide All Panels) / Layout › (Unsplit, Unsplit All `unsplit-all`, both grey
+  with one split; Split Right, grey in b; Split Down) / Color Theme... `select-theme`,
+  Distraction Free Mode `toggle-distraction-free-mode`, Full Screen, Zoom › (Reset Zoom, Zoom
+  In, Zoom Out) / the soft wrap row `toggle-soft-wrap`, its label "Enable Soft Wraps in Current
+  Editor" or "Disable Soft Wraps in Current Editor" by the editor's state, "Toggle Soft Wraps
+  in Current Editor" greyed in b.
+- **Goto**: Back, Forward (no chord shown, though Actions shows Alt+Right) / Previous Tab
+  `prev-tab`, Next Tab `next-tab` ("Ctrl+Page Up", "Ctrl+Page Down") / Action... / All...,
+  File..., Symbol..., Symbol in File..., Line... / Usages, Definition, Type Definition,
+  Implementations `go-to-sub`, Super Symbols `go-to-super` / Next Problem, Previous Problem
+  (the last two groups grey in b).
+- **Code**: Quick Fixes..., AI Actions › / Refactor › (Rename..., Extract Variable
+  `extract-variable`, Extract Method `extract-function`, Inline `inline`), Completion › (Basic,
+  Type-Matching `smart-completion`; Complete Statement) / Reformat Code, Optimize Imports /
+  Documentation, Expression Type `show-expression-type`, Parameter Info; all but AI grey in b.
+- **Run**: Rerun, Stop (grey with nothing running; Stop's id `run/stop` or
+  `stop-run-configurations`, not settled) / Run & Debug..., Edit Run Configurations..., Attach
+  to Process... / Run Current File `run/run-current-file`, Run in Context, Debug in Context (grey
+  in b) / Debugging Actions › (Resume, Pause, Stop; Step Over, Step Into, Step Out; grey with
+  no session), Toggle Breakpoint, View Breakpoints....
+- **Git**: as recorded, but Sync, Pull and Fetch (and Push) grey in a repository with no
+  remote, Toggle Git Blame grey in b.
+- **Window**: New Window, Maximize (`maximize-window`, the id Fleet's IntelliJ preset binds),
+  Minimize / a row per open window, "‹focused tab or tool› — ‹workspace›" with the workspace's
+  name cut in the middle ("probe-fixture-wit...ly-long-workspace-name"; WEEP keeps 36 chars,
+  two fifths before the "...": an estimate from that one row), the startup page's "Untitled
+  workspace"; no check mark.
+- **Help**: Check for Updates, Search Action..., Documentation, Ask AI..., Keyboard Shortcuts PDF
+  / Diagnostic Tools › / Contact Support..., Send Feedback..., Report Issue... / About Fleet
+  `show-about-dialog`.
+
+Grey follows the focus (an editor focused or not), not Smart Mode: Smart Mode on with its server
+failed offline greyed the same rows as Preview. No check marks, toggles, mnemonics or
+type-ahead anywhere.
+
+WEEP's menu takes Fleet's rows, order, labels and greying, and builds New Window, Open..., Open
+Recent ›, Clear Menu (the recents' "opened" stamps dropped, so the startup page's list empties
+too), Save As..., Unsplit All, the soft wrap row (this editor view only), Maximize and the window
+rows. Shown greyed, not built: Add Folder to Workspace..., Extract Variable, Extract Method,
+Inline, Expression Type, Run Current File, Distraction Free Mode, Add Previous Occurrence to
+Selection, Unselect Occurrences. Left out: the AI rows, Collaboration ›, Connect To ›, Keyboard
+Shortcuts PDF, Plugins..., the AI Assistant, Docker and Solution tool rows, and Help's update,
+support, feedback and diagnostic rows; Help has WEEP's Documentation (weep.cc), Report Issue...
+and About WEEP on Fleet's ids. WEEP's rows that Fleet's menu lacks (Save All, Quit, Select All,
+Change Line Endings, Toggle Hidden Files, Go to Tool, the terminal's rows, Notifications) left the
+menu and keep their chords and their Actions rows. Forward keeps its chord.
+
+### The look and the behaviour
+
+| | Fleet | WEEP now |
+|---|---|---|
+| place | the frame's top on the toolbar's bottom (36), left on the button's box | the same on Linux (`popup_offset_y` dropped there) |
+| box | 140 wide (the main menu), 0.5 border `#414245`, radius about 6, `#252629`, padding 6, rows 28 | unchanged, already the same |
+| shadow | fades about 10.5 below, 6.5 at the sides | `MENU_SHADOW_Y` 4, `MENU_SHADOW_BLUR` 3.25 (fitted) |
+| separator | 1 device px in the border's colour, 8 in from the frame's outer edges, 6 + line + 6 | the same on Linux (`MENU_SEPARATOR_PAD` 6, `MENU_SEPARATOR_INSET` 8, `popup_border`) |
+| › | about 4.5 x 9 ink, 1 px stroke, in the label's colour | WEEP's own `menu-chevron.svg` in the label's colour |
+| ☰ open | the button keeps its wash `#1E1E1E` | the same (`main_menu_open`) |
+| submenu | opens about 350 ms after the hover (300–400 after the wash); another parent row closes it at once; a glide across rows opens nothing | opens at once on the hover (the owner's choice, 2026-12-18: the delay was built and taken out again) |
+| keys | Escape in a submenu closes them all; Enter on a submenu row opens it with its first row selected, as Right; Left closes one | the same |
+| too short | the frame reaches the window's top and bottom edges; its thumb 5.5 wide against the right border, shown while it can scroll | `MENU_WINDOW_MARGIN_Y` 0, `MENU_SCROLLBAR_THUMB` 5.5 on Linux (estimate), shown while the rows overflow by a pixel or more (less is the layout's rounding at a zoom, which had shown a thumb on the nine-row main menu) |
+
+The verification pass (Fleet and WEEP side by side, displays 261 to 273) added: a row of the main
+menu's without a chord still counts the 40 before one in the menu's width (View 288.5 from its
+soft wrap row's label + 40 + 28; `ContextMenu::with_chord_room`, the main menu and its submenus
+only); Unsplit All greys with two splits and goes live from three (Unsplit live with two); Unsplit
+All leaves one tab per file (WEEP's Unsplit now keeps a file's tab where it is open already);
+Open Recent › leaves out this window's workspace; a window row keeps to about 49 characters, the
+workspace name's last 22 kept (`WINDOW_ROW_KEEP`, `WINDOW_NAME_TAIL`: Fleet cuts by width, so
+"Files — probe-fixture-wit..." comes out a character short); a greyed row WEEP has not built
+shows Fleet's chord (Extract Variable Alt+Shift+V, Extract Method Alt+Shift+M, Inline Alt+Shift+N,
+Unselect Occurrences Escape). Compare with Branch... and Compare with Commit... stay grey (not
+built) where Fleet's are live. With the focus on nothing (Escape in a Files tree with no tab)
+Fleet also greys Cut, Copy, Paste, New Folder..., Close Tab, Split Down, Hide Active Panel and
+File History: not compared.
+
+The same before this pass: the rows' wash, labels and chords, greyed text, the submenu's place
+(6 over its parent's edge, its first row level with the parent row) and its width rule, the
+keys' wrap and skipping of greyed rows. Not matched: text is drawn with sub-pixel anti-aliasing
+where Fleet's is greyscale (gpui's), and WEEP's File submenu is 3 px narrower.

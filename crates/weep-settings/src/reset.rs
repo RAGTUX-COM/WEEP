@@ -12,10 +12,15 @@ use serde_json::{Map, Value};
 use std::path::Path;
 
 /// The keys whose default depends on the machine, so no one value can be
-/// written for it: `terminal.profile.default` (the first shell found when
-/// unset; the Settings page's `pwsh` is Windows'). WEEP's own rule, as
-/// Fleet's form for these was not seen.
+/// written for it. On Windows `terminal.profile.default` (the first shell
+/// found when unset; the Settings page showed `pwsh` there), WEEP's own
+/// rule, as Fleet's reset there was not seen. Elsewhere Fleet's default is
+/// `system`, the system's shell, which a reset writes ("Reset to default:
+/// system", the 1.48.261 probe on Linux).
+#[cfg(windows)]
 pub const PLATFORM_DEFAULTS: &[&str] = &["terminal.profile.default"];
+#[cfg(not(windows))]
+pub const PLATFORM_DEFAULTS: &[&str] = &[];
 
 /// What a reset does to the scope's file.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,10 +199,21 @@ mod tests {
             Reset::Write(json!("OnFocus"))
         );
         assert_eq!(reset("editor.guides", &json!([])), Reset::Write(json!([])));
-        assert_eq!(reset("terminal.caretShape", &Value::Null), Reset::Remove);
+        assert_eq!(reset("weep.todo.patterns", &Value::Null), Reset::Remove);
+        // "Same as in the editor" is a value Fleet writes like any other.
+        assert_eq!(
+            reset("terminal.caretShape", &json!(crate::SAME_AS_IN_THE_EDITOR)),
+            Reset::Write(json!("Same as in the editor"))
+        );
+        #[cfg(windows)]
         assert_eq!(
             reset("terminal.profile.default", &json!("pwsh")),
             Reset::Remove
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            reset("terminal.profile.default", &json!("system")),
+            Reset::Write(json!("system"))
         );
     }
 
@@ -287,50 +303,51 @@ mod tests {
 
     #[test]
     fn a_key_taken_out_of_weeps_file_falls_back_to_fleets() {
+        // Two keys whose default is unknown (`null`), so a reset takes them out.
         let (dir, paths) = files(
             "remove",
-            r#"{"terminal.caretShape": "Block"}"#,
-            r#"{"terminal.caretShape": "Underline", "terminal.profile.default": "zsh", "theme": "light"}"#,
+            r#"{"weep.todo.patterns": ["FIXME"]}"#,
+            r#"{"weep.todo.patterns": ["TODO"], "toolchains": [{"x": 1}], "theme": "light"}"#,
         );
-        let caret = Value::Null;
-        let profile = json!("pwsh");
+        let patterns = Value::Null;
+        let toolchains = Value::Null;
         let mut s = Settings::load(&paths);
-        assert!(global(&s, "terminal.caretShape", &caret));
-        assert!(global(&s, "terminal.profile.default", &profile));
-        apply_global(&mut s, "terminal.caretShape", &caret);
-        apply_global(&mut s, "terminal.profile.default", &profile);
+        assert!(global(&s, "weep.todo.patterns", &patterns));
+        assert!(global(&s, "toolchains", &toolchains));
+        apply_global(&mut s, "weep.todo.patterns", &patterns);
+        apply_global(&mut s, "toolchains", &toolchains);
         // At once in the merged view, Fleet's value where its file has one;
         // the marks go, Fleet's value being no value of WEEP's file.
-        assert_eq!(s.str("terminal.caretShape"), Some("Block"));
-        assert_eq!(s.get("terminal.profile.default"), None);
-        assert!(!s.is_own("terminal.caretShape"));
-        assert!(!global(&s, "terminal.caretShape", &caret));
-        assert!(!global(&s, "terminal.profile.default", &profile));
+        assert_eq!(s.get("weep.todo.patterns"), Some(&json!(["FIXME"])));
+        assert_eq!(s.get("toolchains"), None);
+        assert!(!s.is_own("weep.todo.patterns"));
+        assert!(!global(&s, "weep.todo.patterns", &patterns));
+        assert!(!global(&s, "toolchains", &toolchains));
         // A reload before the save keeps the removal and the marks off.
         s.reload(&paths);
-        assert_eq!(s.str("terminal.caretShape"), Some("Block"));
-        assert!(!global(&s, "terminal.caretShape", &caret));
-        assert!(!global(&s, "terminal.profile.default", &profile));
+        assert_eq!(s.get("weep.todo.patterns"), Some(&json!(["FIXME"])));
+        assert!(!global(&s, "weep.todo.patterns", &patterns));
+        assert!(!global(&s, "toolchains", &toolchains));
         s.save(&paths.weep).unwrap();
         let file: Value =
             serde_json::from_str(&std::fs::read_to_string(&paths.weep).unwrap()).unwrap();
         assert_eq!(file, json!({"theme": "light"}));
         let again = Settings::load(&paths);
-        assert!(!global(&again, "terminal.caretShape", &caret));
-        assert!(!global(&again, "terminal.profile.default", &profile));
+        assert!(!global(&again, "weep.todo.patterns", &patterns));
+        assert!(!global(&again, "toolchains", &toolchains));
         // Set again after a removal, the key is written and marked.
-        s.set("terminal.profile.default", json!("bash"));
-        assert!(global(&s, "terminal.profile.default", &profile));
+        s.set("toolchains", json!([{"y": 2}]));
+        assert!(global(&s, "toolchains", &toolchains));
         s.save(&paths.weep).unwrap();
         let again = Settings::load(&paths);
-        assert_eq!(again.str("terminal.profile.default"), Some("bash"));
-        assert!(global(&again, "terminal.profile.default", &profile));
+        assert_eq!(again.get("toolchains"), Some(&json!([{"y": 2}])));
+        assert!(global(&again, "toolchains", &toolchains));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_global_reset_of_an_unknown_default_leaves_the_row_unmarked_over_fleets_file() {
-        // The review's case: `files.exclude` (default `null`) set in both
+        // The review's case: `files.exclude` (its default `null` then) set in both
         // files. Taken out of WEEP's file, Fleet's value applies again; the
         // row is unmarked, and its button says whose value comes back.
         let (dir, paths) = files(

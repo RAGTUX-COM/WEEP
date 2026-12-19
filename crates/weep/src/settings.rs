@@ -2,7 +2,8 @@
 //! the [`Metrics`] and [`Theme`] globals derived from it, a once-a-second
 //! poll of both files for live reload, and the `zoom-*` actions, which Fleet
 //! persists as `zoomLevel` in the settings file. The [`Skin`] global follows
-//! `weep.skin`, WEEP's own key.
+//! `weep.skin`, WEEP's own key. Fleet's theme "Sync with OS" is Fleet Dark
+//! or Fleet Light by the system's appearance, looked at with the files.
 
 use crate::skin::Skin;
 use crate::theme::{Metrics, Theme, ThemeSource};
@@ -26,6 +27,8 @@ pub struct AppSettings {
     pub overrides: Overrides,
     watcher: Option<Watcher>,
     theme_name: String,
+    /// The system's appearance is dark, for "Sync with OS".
+    dark: bool,
     /// The last save's error, until a save works: the same one is shown once.
     save_error: Option<String>,
     /// M10: each open workspace's own settings file (`.weep/settings.json`,
@@ -73,10 +76,13 @@ impl AppSettings {
     }
 
     fn theme_source(&self) -> ThemeSource {
-        self.overrides
-            .theme
-            .clone()
-            .unwrap_or_else(|| ThemeSource::parse(self.settings.theme()))
+        match &self.overrides.theme {
+            Some(ThemeSource::Bundled(name)) if name == SYNC_WITH_OS => {
+                ThemeSource::parse(synced(name, self.dark))
+            }
+            Some(source) => source.clone(),
+            None => ThemeSource::parse(synced(self.settings.theme(), self.dark)),
+        }
     }
 
     /// A key set from the Settings tool wins over its command-line override.
@@ -90,6 +96,27 @@ impl AppSettings {
     }
 }
 
+/// Fleet's `theme` value that follows the system's light or dark appearance.
+pub const SYNC_WITH_OS: &str = "sync-with-os";
+
+/// The theme `name` stands for: "Sync with OS" is Fleet Dark while the
+/// system is `dark`, else Fleet Light; any other name itself.
+fn synced(name: &str, dark: bool) -> &str {
+    match name {
+        SYNC_WITH_OS if dark => "dark",
+        SYNC_WITH_OS => "light",
+        name => name,
+    }
+}
+
+/// Whether the system's appearance is dark.
+fn system_dark(cx: &App) -> bool {
+    matches!(
+        cx.window_appearance(),
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    )
+}
+
 /// Loads the files, sets the `AppSettings`, `Metrics` and `Theme` globals.
 pub fn init(overrides: Overrides, cx: &mut App) {
     let paths = Paths::for_machine();
@@ -101,6 +128,7 @@ pub fn init(overrides: Overrides, cx: &mut App) {
         overrides,
         watcher,
         theme_name: String::new(),
+        dark: system_dark(cx),
         save_error: None,
         workspaces: HashMap::new(),
     };
@@ -225,6 +253,8 @@ pub fn set_workspace_value(root: &Path, key: &str, value: Option<serde_json::Val
 pub fn apply(cx: &mut App) {
     // M10: the workspaces' settings follow the user's.
     relayer(cx.global_mut::<AppSettings>(), false);
+    let dark = system_dark(cx);
+    cx.global_mut::<AppSettings>().dark = dark;
     let (source, name, zoom, font) = {
         let app = cx.global::<AppSettings>();
         (
@@ -289,8 +319,24 @@ pub fn watch(cx: &mut App) {
         // Vim mode's vimrc and state (`vim_rc.rs`): the mode turned on, the
         // file changed, the minute's write.
         cx.update(crate::vim_rc::tick);
+        // "Sync with OS": the system's appearance changed.
+        cx.update(|cx| {
+            let app = cx.global::<AppSettings>();
+            if app_syncs(app) && app.dark != system_dark(cx) {
+                apply(cx);
+            }
+        });
     })
     .detach();
+}
+
+/// Whether the theme follows the system's appearance.
+fn app_syncs(app: &AppSettings) -> bool {
+    match &app.overrides.theme {
+        Some(ThemeSource::Bundled(name)) => name == SYNC_WITH_OS,
+        Some(_) => false,
+        None => app.settings.theme() == SYNC_WITH_OS,
+    }
 }
 
 /// Whether a workspace's own settings file was written since it was read.
@@ -418,4 +464,17 @@ pub fn settings_file(cx: &App) -> Option<std::path::PathBuf> {
 /// The path of WEEP's own keymap file, for `edit-keymap-file`.
 pub fn keymap_file() -> Option<std::path::PathBuf> {
     weep_settings::weep_config_dir().map(|d| d.join("keymap.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_with_os_follows_the_appearance() {
+        assert_eq!(synced(SYNC_WITH_OS, true), "dark");
+        assert_eq!(synced(SYNC_WITH_OS, false), "light");
+        assert_eq!(synced("dark_purple", false), "dark_purple");
+        assert_eq!(synced("light", true), "light");
+    }
 }

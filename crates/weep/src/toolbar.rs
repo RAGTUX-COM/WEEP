@@ -231,6 +231,11 @@ pub struct ToolbarState {
     /// and whether that menu is open (no tooltip then).
     pub settings_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     pub settings_menu_open: bool,
+    /// The main menu is open: Fleet keeps the ☰ button's hover wash on its
+    /// 28 px box while it is (`#1E1E1E`, 36-64 x 4-32; the menu lane on
+    /// Linux). The gear's record has its wash under the pointer only, and
+    /// its open state was not looked at.
+    pub main_menu_open: bool,
 }
 
 /// The workspace name's button and its menu (`workspace/workspace_menu.rs`).
@@ -1045,6 +1050,7 @@ fn render_fleet(
         left.push((
             LeftItem::Button,
             icon_button("menu", "weep/menu", theme, m)
+                .when(state.main_menu_open, |b| b.bg(theme.ghost_hovered))
                 .tooltip(Tooltip::text("Main Menu"))
                 .on_click(|_, window, cx| {
                     if may_open(Button::MainMenu, cx) {

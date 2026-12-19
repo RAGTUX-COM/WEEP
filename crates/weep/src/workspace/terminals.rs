@@ -153,7 +153,8 @@ impl Workspace {
             return;
         };
         let root = self.root.clone();
-        let view = cx.new(|cx| TerminalView::new(profile, root, cx));
+        let env = node_modules_path(&root, Self::settings(cx));
+        let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
         cx.subscribe_in(&view, window, Self::on_terminal_event)
             .detach();
         let id = self.next_terminal;
@@ -557,9 +558,8 @@ impl Workspace {
             );
             return;
         }
-        let default = Self::settings(cx)
-            .terminal_profile_default()
-            .map(str::to_string);
+        // Fleet's `system` named by the shell it stands for.
+        let default = Self::default_terminal_profile(cx).map(|p| p.name);
         let entity = cx.entity();
         let entries: Vec<MenuEntry> = profiles
             .into_iter()
@@ -619,4 +619,17 @@ impl Workspace {
     ) {
         self.edit_settings_file(&EditSettingsFile, window, cx);
     }
+}
+
+/// `nodejs.terminal.addNodeModules`: a new terminal's `PATH` starts with the
+/// workspace's `node_modules/.bin`, where it has one.
+fn node_modules_path(root: &Path, settings: &weep_settings::Settings) -> Vec<(String, String)> {
+    let bin = root.join("node_modules").join(".bin");
+    if !settings.nodejs_terminal_add_node_modules() || !bin.is_dir() {
+        return Vec::new();
+    }
+    let path = std::env::var_os("PATH");
+    weep_terminal::profile::path_with(&bin, path.as_deref())
+        .map(|path| vec![("PATH".to_string(), path)])
+        .unwrap_or_default()
 }

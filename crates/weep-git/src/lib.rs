@@ -560,6 +560,12 @@ impl Repo {
         parse_ahead_behind(&String::from_utf8_lossy(&out))
     }
 
+    /// Whether the repository has a remote (Fleet greys Sync, Pull and
+    /// Fetch without one).
+    pub fn has_remote(&self) -> bool {
+        git(&self.root, &["remote"]).is_ok_and(|out| !out.trim_ascii().is_empty())
+    }
+
     /// The upstream branch's short name (`origin/main`), if HEAD has one.
     pub fn upstream(&self) -> Option<String> {
         let out = git(

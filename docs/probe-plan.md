@@ -166,6 +166,11 @@ nix-shell -p python3Packages.pillow --run "python3 tools/fleet-probe/compare.py 
   which started the user's Chrome on the real profile (it aborted at once on its profile lock:
   "Failed to create a ProcessSingleton for your profile directory"); so never hide `xdg-open`
   by hand with `--hide`, use `XPROBE_NO_OPENER`.
+  One known hole (2026-12-18): Fleet's Help › Diagnostic Tools › Collect Logs... writes its zip
+  under the host's `/tmp` (Fleet's sandbox shares it) and starts a file manager from `PATH`
+  itself (`dolphin --select`), past the stand-ins; it opened on the run's own Xvfb display.
+  Don't click it, or add `/tmp` to the sandbox's own mounts and a stand-in for the file
+  managers first.
 - **A click is a press, 100 ms and a release** (`XPROBE_CLICK_HOLD_MS`): gpui's
   `InteractiveText` (the Markdown preview's links) drops a click whose press and release land in
   one frame, as xdotool's own `click` does. A double click is still xdotool's. The `editor`,
