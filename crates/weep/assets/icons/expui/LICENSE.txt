@@ -8,3 +8,7 @@ fetched on 2026-11-01. Each file carries its own header:
 They are the open-source icons that share Fleet's visual language (16 px grid,
 1 px strokes). Nothing here is taken from the Fleet distribution itself; WEEP's
 own drawings are in ../weep.
+
+`nodes/plugin.svg` and `nodes/pluginLogo.svg` (the Plugins tab, 2026-12-19) are the same set's
+files as the IntelliJ Platform's icon jar ships them (`expui/nodes`), Apache 2.0; plugin.svg's
+inner fill is left out, since gpui paints an SVG as a one-colour mask.

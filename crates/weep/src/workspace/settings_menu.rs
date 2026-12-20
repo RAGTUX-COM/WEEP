@@ -3,8 +3,10 @@
 //! Keymap (`select-keymap`), Theme (`select-theme`) and Configure
 //! Workspace... (`weep/configure-workspace`, WEEP's own id: Fleet's row has
 //! none), each with its icon, the menu hanging from the toolbar's bottom
-//! with its right edge on the island's. Fleet's Plugins, What's New and
-//! License Manager rows have nothing behind them in WEEP and are left out.
+//! with its right edge on the island's. Plugins (`open-plugins`) opens the
+//! Plugins tab with the installed packs (`plugins_view.rs`). Fleet's What's
+//! New and License Manager rows have nothing behind them in WEEP and are
+//! left out.
 //! Configure Workspace... opens the Settings tab, an open one reused, on
 //! the workspace scope; Fleet also selects Toolchains in its tree, the page
 //! left at its top, which WEEP does not yet.
@@ -113,10 +115,11 @@ impl Workspace {
         // Configure Workspace... shows with a workspace open, as Fleet's:
         // a window with this menu always has one (the startup page has no
         // gear).
-        let rows: [(&str, &str, &str, &str); 4] = [
+        let rows: [(&str, &str, &str, &str); 5] = [
             ("Settings", "open-settings", "expui/general/settings", "≡"),
             ("Keymap", "select-keymap", "weep/keyboard", "⌨"),
             ("Theme", "select-theme", "weep/theme", "●"),
+            ("Plugins", "open-plugins", "expui/nodes/plugin", "◆"),
             (
                 "Configure Workspace...",
                 "weep/configure-workspace",
@@ -273,6 +276,8 @@ pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::select_theme))
         .on_action(cx.listener(Workspace::open_keymap))
         .on_action(cx.listener(Workspace::configure_workspace))
+        .on_action(cx.listener(Workspace::open_plugins))
+        .on_action(cx.listener(Workspace::install_pack_prompt))
 }
 
 impl Workspace {

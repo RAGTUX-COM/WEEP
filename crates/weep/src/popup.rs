@@ -49,6 +49,10 @@ pub enum PromptKind {
     /// (`open_path.rs`); a relative path starts at `base`. Fleet opens its
     /// own file dialog, WEEP has none.
     OpenPath { base: PathBuf },
+    /// `weep/install-pack`: a pack's folder or `.zip`, as `open`'s path
+    /// (`workspace/plugins.rs`). The prompt stays open over one that
+    /// cannot be installed, with the reason.
+    InstallPack { base: PathBuf },
     /// `weep/grid/export-csv`: the file a data grid's CSV text is written
     /// to (`workspace/tables.rs`, which holds the text); a relative path
     /// starts at `base`. The prompt stays open over a file that exists.
@@ -81,6 +85,7 @@ impl PromptKind {
             PromptKind::NewBranch { .. } => "Create branch and checkout",
             PromptKind::ToolchainFolder { .. } => "Add Toolchain",
             PromptKind::OpenPath { .. } => "Open",
+            PromptKind::InstallPack { .. } => "Install Plugin from Disk",
             PromptKind::ExportPath { .. } => "Export to CSV",
         }
     }
@@ -93,8 +98,17 @@ impl PromptKind {
             PromptKind::NewBranch { .. } => "Enter branch name",
             PromptKind::ToolchainFolder { .. } => "The toolchain's folder",
             PromptKind::OpenPath { .. } => "Path to a folder or a file",
+            PromptKind::InstallPack { .. } => "A pack's folder or .zip",
             PromptKind::ExportPath { .. } => "File name or path",
             _ => "",
+        }
+    }
+
+    /// A path typed with completions, as `open`'s: its base folder.
+    fn path_base(&self) -> Option<&PathBuf> {
+        match self {
+            PromptKind::OpenPath { base } | PromptKind::InstallPack { base } => Some(base),
+            _ => None,
         }
     }
 
@@ -107,6 +121,7 @@ impl PromptKind {
                 | PromptKind::NewBranch { .. }
                 | PromptKind::ToolchainFolder { .. }
                 | PromptKind::OpenPath { .. }
+                | PromptKind::InstallPack { .. }
                 | PromptKind::ExportPath { .. }
         )
     }
@@ -162,7 +177,7 @@ impl Prompt {
                 input.tui_prompt = false;
                 input
             });
-            if matches!(kind, PromptKind::OpenPath { .. }) {
+            if kind.path_base().is_some() {
                 // The caret after the folder, its entries as the rows.
                 input.update(cx, |i, cx| i.set_text_at_end(initial, cx));
             } else if !initial.is_empty() {
@@ -188,7 +203,7 @@ impl Prompt {
     /// `open`'s rows: the typed folder's entries that the name typed starts
     /// (`open_path::completions`).
     fn refresh_completions(&mut self, cx: &App) {
-        let PromptKind::OpenPath { base } = &self.kind else {
+        let Some(base) = self.kind.path_base() else {
             return;
         };
         let home = crate::open_path::home();
@@ -236,12 +251,12 @@ impl Prompt {
         match event {
             InputEvent::Submit { .. } => self.confirm(cx),
             InputEvent::Cancel => cx.emit(PromptEvent::Cancel),
-            InputEvent::Changed if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+            InputEvent::Changed if self.kind.path_base().is_some() => {
                 self.error = None;
                 self.refresh_completions(cx);
                 cx.notify();
             }
-            InputEvent::Tab { .. } if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+            InputEvent::Tab { .. } if self.kind.path_base().is_some() => {
                 self.take_row(self.selected, false, cx)
             }
             InputEvent::Changed | InputEvent::Tab { .. } => {}
@@ -266,7 +281,7 @@ impl Prompt {
 
     fn click_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected = ix;
-        if matches!(self.kind, PromptKind::OpenPath { .. }) {
+        if self.kind.path_base().is_some() {
             self.take_row(ix, true, cx);
         } else {
             self.confirm(cx);
@@ -597,7 +612,7 @@ impl Prompt {
                     .children(items),
             )
             .into_any_element();
-        let hints: &[(&str, &str)] = if matches!(self.kind, PromptKind::OpenPath { .. }) {
+        let hints: &[(&str, &str)] = if self.kind.path_base().is_some() {
             &[("⏎", "open"), ("⇥", "complete"), ("esc", "cancel")]
         } else if self.kind.has_field() {
             &[("⏎", "ok"), ("esc", "cancel")]
