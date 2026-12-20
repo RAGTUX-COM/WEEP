@@ -1908,6 +1908,18 @@ Rust, databases and the web first, then C#, Python, Go and Java.
 4. **C# and F#** (Rider; XL). Where the open servers are furthest behind
    JetBrains' engine, with Java: it starts with a written list of what will
    be missing. Fleet's 26 `dotnet/*` actions and 8 keys are the forms.
+   - **Probed** 2026-12-20 (`../jetbrains-probe/rider/reports/00-synthesis.md`; a static
+     lane and a live one): Rider runs no server and no adapter for C# or F#, ReSharper's
+     engine does it all; of 187 feature rows 83 are Tier 1, 44 Tier 2, 60 Tier 3. F# is near
+     parity on FsAutoComplete and Fantomas; C# has roslyn-ls's compiler and analyzers against
+     ReSharper's inspections and actions.
+   - **The list of what will be missing** is written (`docs/csharp.md`, 2026-12-20, on
+     `lane/csharp`): 78 lines, 25 for ReSharper's engine, 23 for JetBrains' own tools, 18 out
+     by scope, 12 waiting on a decision or a check; with eleven decisions put to the owner
+     (roslyn-ls with csharp-ls as the fallback, FsAutoComplete, netcoredbg, the test
+     protocol, the formatters, the solution as a fourth build tool, the .NET SDK kind, NuGet
+     help, installs through `dotnet tool`, Razor's route, one pack), the rungs planned, what
+     makes the tools show and the network (restore only on the user's click). Nothing built.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),
