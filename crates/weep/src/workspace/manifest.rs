@@ -229,6 +229,14 @@ fn moved(edits: &[weep_text::Edit], offset: usize) -> usize {
 }
 
 impl Workspace {
+    /// Whether this lane helps in the file at `path` here: a manifest with
+    /// help ([`is_manifest`]) that is read in this workspace (rule 4 of
+    /// admission: Python's `pyproject.toml` waits for a Python file,
+    /// `pack::Present::reads_manifest`).
+    fn helps_in(&self, path: &Path) -> bool {
+        is_manifest(path) && self.present.reads_manifest(path)
+    }
+
     /// The help of the manifest at `path` and its helper, opened on first
     /// use.
     fn manifest_helper(&mut self, path: &Path) -> Option<(Arc<Help>, Arc<dyn Helper>)> {
@@ -254,7 +262,12 @@ impl Workspace {
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) {
-        if !doc.read(cx).path.as_deref().is_some_and(is_manifest) {
+        if !doc
+            .read(cx)
+            .path
+            .as_deref()
+            .is_some_and(|p| self.helps_in(p))
+        {
             return;
         }
         if self.manifest.settings_watch.is_none() {
@@ -448,7 +461,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let path = editor.read(cx).document.read(cx).path.clone();
-        if !path.as_deref().is_some_and(is_manifest) {
+        if !path.as_deref().is_some_and(|p| self.helps_in(p)) {
             return false;
         }
         let triggers = path

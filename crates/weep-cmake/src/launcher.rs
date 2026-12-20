@@ -240,12 +240,27 @@ fn say(program: &str, args: &[String]) {
     let _ = out.flush();
 }
 
+/// On Windows, a step without a console window of its own. The release
+/// WEEP is a GUI program, so the launcher (WEEP's own program) has no
+/// console to hand on: without this every `cmake`, `ctest` and the target
+/// would open one. Its output still goes to the launcher's pipes.
+fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// Runs a step, its output passed through; its exit code.
 fn step(program: &str, args: &[String], dir: &Path) -> Result<i32, String> {
     say(program, args);
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(dir)
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir);
+    no_window(&mut command);
+    let status = command
         .status()
         .map_err(|e| format!("{program} could not start: {e}"))?;
     Ok(status.code().unwrap_or(1))
@@ -349,6 +364,7 @@ fn hand_over(program: &Path, args: &[String]) -> Result<i32, String> {
     }
     #[cfg(not(unix))]
     {
+        no_window(&mut command);
         let status = command
             .status()
             .map_err(|e| format!("{}: {e}", program.display()))?;

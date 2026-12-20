@@ -1,4 +1,5 @@
-//! A tolerant reader for the TOML of a Cargo manifest.
+//! A tolerant reader for the TOML of a manifest (Cargo's, and `pyproject.toml` for
+//! `weep-pyproject`). Its ranges are byte offsets; [`Chars`] turns them into char offsets.
 //!
 //! It keeps what [`crate::manifest`] and [`crate::context`] need: table headers, key paths and
 //! values with byte ranges. It never fails. TOML is line-shaped (a header or a `key = value`
@@ -18,7 +19,7 @@ use std::ops::Range;
 
 /// One segment of a key: `serde`, `"serde"`, `'cfg(unix)'`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Seg {
+pub struct Seg {
     /// The key as TOML reads it (quotes removed, escapes resolved).
     pub name: String,
     /// The name's text, inside the quotes when there are any.
@@ -27,7 +28,7 @@ pub(crate) struct Seg {
 
 /// A dotted key: `dependencies.serde`, `target.'cfg(unix)'.dependencies`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Key {
+pub struct Key {
     pub segs: Vec<Seg>,
 }
 
@@ -39,7 +40,7 @@ impl Key {
 
 /// A string value.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Str {
+pub struct Str {
     pub value: String,
     /// The literal with its quotes.
     pub range: Range<usize>,
@@ -49,7 +50,7 @@ pub(crate) struct Str {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Value {
+pub enum Value {
     Str(Str),
     Array {
         items: Vec<Value>,
@@ -99,14 +100,14 @@ impl Value {
 
 /// `key = value`, or a key typed without its `=` yet (`value` is `None`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Pair {
+pub struct Pair {
     pub key: Key,
     pub value: Option<Value>,
     pub range: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Item {
+pub enum Item {
     /// `[key]` or `[[key]]`. `range` runs to the closing bracket, or the line's end.
     Header {
         key: Key,
@@ -126,7 +127,7 @@ impl Item {
 }
 
 /// The statements of a document, in order.
-pub(crate) fn parse(text: &str) -> Vec<Item> {
+pub fn parse(text: &str) -> Vec<Item> {
     Reader {
         s: text,
         b: text.as_bytes(),
@@ -475,10 +476,29 @@ impl Reader<'_> {
                 && !inner.starts_with('"')
                 && !inner.starts_with('\'');
         }
+        // A quoted key ends at its closing quote: `"old==1.2.3",` in an
+        // array of PEP 508 strings (`pyproject.toml`) is a value, not
+        // `"old` = ... .
+        if let Some(q) = line.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            let Some(close) = line[1..].find(q) else {
+                return false;
+            };
+            let rest = line[close + 2..].trim_start();
+            return (rest.starts_with('=') && !rest.starts_with("=="))
+                || (rest.starts_with('.') && self.dotted_key_line(rest));
+        }
         let key_end = line
             .find(|c: char| !(c.is_alphanumeric() || "-_.'\" ".contains(c)))
             .unwrap_or(line.len());
-        key_end > 0 && line[key_end..].starts_with('=')
+        key_end > 0 && line[key_end..].starts_with('=') && !line[key_end..].starts_with("==")
+    }
+
+    /// The rest of a dotted key after a quoted segment (`."b" = 1`).
+    fn dotted_key_line(&self, rest: &str) -> bool {
+        let key_end = rest
+            .find(|c: char| !(c.is_alphanumeric() || "-_.'\" ".contains(c)))
+            .unwrap_or(rest.len());
+        rest[key_end..].starts_with('=') && !rest[key_end..].starts_with("==")
     }
 
     fn single_line_string(&mut self, q: u8) -> Str {
@@ -630,7 +650,7 @@ impl Reader<'_> {
 }
 
 /// Byte offsets to char offsets and back, for one text.
-pub(crate) struct Chars {
+pub struct Chars {
     /// The byte offset of each char, when the text is not all ASCII.
     starts: Option<Vec<usize>>,
     len: usize,
@@ -734,6 +754,23 @@ mod tests {
                 k(&["z"], Some("\"3\"")),
             ]
         );
+    }
+
+    #[test]
+    fn an_array_of_pep_508_strings_is_no_statement() {
+        let text = "deps = [\n  \"a>=1\",\n  \"old==1.2.3\",\n  \"b ; c == 'd'\",\n  \"open\n]\n\"quoted\" = 1\n";
+        let items = parse(text);
+        let Item::Pair(p) = &items[0] else { panic!() };
+        let Some(Value::Array { items: values, .. }) = &p.value else {
+            panic!()
+        };
+        let strings: Vec<&str> = values
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.value.as_str()))
+            .collect();
+        assert_eq!(strings, ["a>=1", "old==1.2.3", "b ; c == 'd'", "open"]);
+        // A quoted key is still a statement.
+        assert!(matches!(&items[1], Item::Pair(p) if p.key.names() == ["quoted"]));
     }
 
     #[test]

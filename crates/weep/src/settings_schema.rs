@@ -740,6 +740,13 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "On: the package names you type or list in package.json are sent to registry.npmjs.org to complete them and to show their versions. Off: WEEP sends nothing",
                     ),
+                    // The Python pack, WEEP's own row (`docs/python.md`, rung 5).
+                    described(
+                        "Look up packages on PyPI",
+                        "weep.pypi.registryLookups",
+                        "false",
+                        "On: the project names you list in pyproject.toml or a requirements file are sent to pypi.org to show their versions, unless the project names another index. Off: WEEP sends nothing",
+                    ),
                 ],
             },
             Group {

@@ -392,6 +392,19 @@ pub fn command<S: AsRef<OsStr>>(
 
 // ---- shared by the kinds ---------------------------------------------------------
 
+/// On Windows, starts the process without a console window: WEEP's release
+/// build has none to share, so a console program started from it (a probe)
+/// would flash one up. Nothing elsewhere.
+pub fn no_window(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 /// The first `name` (with the platform's executable suffixes) on `path`.
 pub fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;

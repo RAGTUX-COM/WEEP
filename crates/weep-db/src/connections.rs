@@ -1620,7 +1620,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".weep")).unwrap();
         std::fs::write(&files.shared.write, "{\"connections\": [").unwrap();
         let error = Connections::load(&files).unwrap_err();
-        assert!(error.contains(".weep/connections.json"), "{error}");
+        let name = Path::new(".weep").join("connections.json");
+        assert!(error.contains(&*name.to_string_lossy()), "{error}");
         assert_eq!(
             std::fs::read_to_string(&files.shared.write).unwrap(),
             "{\"connections\": ["

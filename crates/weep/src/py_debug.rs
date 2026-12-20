@@ -90,7 +90,9 @@ mod tests {
                 "arguments": ["-v", "x"], "environment": {"A": "1"}}"#);
         let a = arguments(start(&file, &cx).unwrap());
         assert_eq!(a["request"], "launch");
-        assert_eq!(a["program"], "/w/app/main.py");
+        // Joined as the platform joins (`/w\app/main.py` on Windows).
+        let program = root.join("app/main.py");
+        assert_eq!(a["program"], program.to_str().unwrap());
         assert_eq!(a["args"], serde_json::json!(["-v", "x"]));
         assert_eq!(a["cwd"], "/w");
         // `weep.debugger.skipDependenciesInStepping` given as on.
@@ -104,7 +106,7 @@ mod tests {
             row(r#"{"type": "python", "name": "m", "module": "pkg.cli", "workingDir": "sub"}"#);
         let a = arguments(start(&module, &cx).unwrap());
         assert_eq!(a["module"], "pkg.cli");
-        assert_eq!(a["cwd"], "/w/sub");
+        assert_eq!(a["cwd"], root.join("sub").to_str().unwrap());
         assert!(a.get("program").is_none());
         let neither = row(r#"{"type": "python", "name": "n"}"#);
         assert!(start(&neither, &cx).is_err());

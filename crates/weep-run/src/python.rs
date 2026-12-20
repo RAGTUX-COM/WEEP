@@ -223,7 +223,9 @@ pub fn path_to_module(target: &str) -> Option<String> {
     let mut pieces = target.split("::");
     let file = pieces.next()?.replace('\\', "/");
     let file = file.strip_prefix("./").unwrap_or(&file);
-    if Path::new(file).is_absolute() || file.starts_with("..") {
+    // A rooted `/abs/t.py` is no module either: on Windows it is not
+    // absolute (no drive) but names no file under the run's folder.
+    if Path::new(file).is_absolute() || file.starts_with('/') || file.starts_with("..") {
         return None;
     }
     let module = file.strip_suffix(".py")?;

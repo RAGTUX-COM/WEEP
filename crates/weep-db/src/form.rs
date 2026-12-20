@@ -863,7 +863,10 @@ mod tests {
         draft.file = "data/lake.duckdb".into();
         let config = Path::new("/home/ann/.config/weep");
         let (row, _) = draft.apply(&none, &Local::default(), root, config).unwrap();
-        assert_eq!(row.file.as_deref(), Some("/work/shop/data/lake.duckdb"));
+        // Joined as the platform joins (`/work/shop\data/lake.duckdb` on
+        // Windows).
+        let joined = root.join("data/lake.duckdb");
+        assert_eq!(row.file.as_deref(), joined.to_str());
         draft.file = "~/lake.duckdb".into();
         let (row, _) = draft.apply(&none, &Local::default(), root, root).unwrap();
         assert_eq!(row.file.as_deref(), Some("~/lake.duckdb"));

@@ -85,7 +85,6 @@ impl Roots {
         if path.as_os_str().is_empty() {
             return Vec::new();
         }
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let path = real(path);
         let all = self.all();
         all.iter()
@@ -734,9 +733,50 @@ pub fn register_in(
     }
 }
 
+/// `path` with its links resolved, as far as it exists: a file not yet
+/// written (a manifest being typed) is its nearest existing folder's real
+/// path with the rest put back, so it is still under its root where the
+/// real path is spelled otherwise (Windows' `\\?\C:\`, macOS'
+/// `/private/var`).
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let mut rest = Vec::new();
+    let mut folder = path;
+    while let Some(parent) = folder.parent() {
+        rest.push(folder.file_name());
+        if let Ok(mut real) = parent.canonicalize() {
+            for name in rest.iter().rev() {
+                match name {
+                    Some(name) => real.push(name),
+                    // A `..` or the like: the path as it was given.
+                    None => return path.to_path_buf(),
+                }
+            }
+            return real;
+        }
+        folder = parent;
+    }
+    path.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_not_yet_written_is_under_its_folders_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().canonicalize().unwrap();
+        let roots = Roots::default();
+        roots.set(1, vec![outer.clone()]);
+        // Named through the folder as given, which may not be its real
+        // spelling (a link on macOS, `\\?\` on Windows).
+        let missing = dir.path().join("new").join("tasks.txt");
+        assert_eq!(real(&missing), outer.join("new").join("tasks.txt"));
+        assert_eq!(roots.for_path(&missing), [outer]);
+    }
 
     #[test]
     fn a_place_gets_the_roots_of_the_deepest_workspace_that_holds_it() {

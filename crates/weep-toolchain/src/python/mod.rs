@@ -1340,14 +1340,15 @@ pub fn probe_program(python: &Path, dir: &Path) -> Option<Probed> {
     if is_shim(python) {
         return None;
     }
-    let mut child = std::process::Command::new(python)
+    let mut command = std::process::Command::new(python);
+    command
         .args(["-I", "-c", PROBE])
         .current_dir(if dir.is_dir() { dir } else { Path::new(".") })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    crate::no_window(&mut command);
+    let mut child = command.spawn().ok()?;
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().ok()? {
@@ -1497,6 +1498,77 @@ fn first_on_path(path: Option<&OsStr>) -> Option<PathBuf> {
 pub fn interpreter(dir: &Path) -> Option<PathBuf> {
     let python = runtime(dir).python;
     python.is_absolute().then_some(python)
+}
+
+/// The folders an interpreter imports installed packages from, as far as
+/// its files say (no process run; the debugger looks for debugpy there,
+/// the manifest help for the installed versions): `site-packages` (and Debian's
+/// `dist-packages`) under its prefix (the folder above `bin` or
+/// `Scripts`, or the one holding `python.exe`), and, for an interpreter
+/// that is a link to another (a virtual environment's) the base's own when
+/// the environment includes them (`pyvenv.cfg`'s
+/// `include-system-site-packages`, or no `pyvenv.cfg`).
+pub fn site_packages(interpreter: &Path) -> Vec<PathBuf> {
+    let mut prefixes = Vec::new();
+    let prefix = prefix_of(interpreter);
+    let isolated = prefix
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p.join("pyvenv.cfg")).ok())
+        .is_some_and(|cfg| !includes_system_packages(&cfg));
+    prefixes.extend(prefix);
+    if !isolated {
+        if let Ok(real) = interpreter.canonicalize() {
+            if let Some(base) = prefix_of(&real) {
+                if !prefixes.contains(&base) {
+                    prefixes.push(base);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for prefix in prefixes {
+        // Windows' layout.
+        out.push(prefix.join("Lib").join("site-packages"));
+        let lib = prefix.join("lib");
+        let Ok(entries) = std::fs::read_dir(&lib) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("python"))
+            .map(|e| e.path())
+            .collect();
+        versions.sort();
+        for dir in versions {
+            out.push(dir.join("site-packages"));
+            out.push(dir.join("dist-packages"));
+        }
+    }
+    out.retain(|p| p.is_dir());
+    out
+}
+
+/// The folder above the interpreter's own (`<prefix>/bin/python`,
+/// `<prefix>\Scripts\python.exe`), or the one holding it where that is
+/// the prefix (Windows' `<prefix>\python.exe`).
+fn prefix_of(interpreter: &Path) -> Option<PathBuf> {
+    let folder = interpreter.parent()?;
+    let name = folder.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if name == "bin" || name == "scripts" {
+        folder.parent().map(Path::to_path_buf)
+    } else {
+        Some(folder.to_path_buf())
+    }
+}
+
+/// `include-system-site-packages = true` in a `pyvenv.cfg`.
+fn includes_system_packages(cfg: &str) -> bool {
+    cfg.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim() == "include-system-site-packages" && value.trim().eq_ignore_ascii_case("true")
+    })
 }
 
 #[cfg(test)]

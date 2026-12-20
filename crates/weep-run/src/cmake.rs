@@ -109,7 +109,8 @@ mod tests {
         assert_eq!(call.action, Action::Run);
         assert_eq!(call.target.as_deref(), Some("hello"));
         assert_eq!(call.build, root.join("build"));
-        assert_eq!(call.args, [root.join("data.txt").display().to_string()]);
+        // `$PROJECT_DIR$` is replaced in the text, the `/` after it kept.
+        assert_eq!(call.args, [format!("{}/data.txt", root.display())]);
         assert!(
             command.display.starts_with("cmake --build"),
             "{}",

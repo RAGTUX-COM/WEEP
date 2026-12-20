@@ -16,6 +16,7 @@ meanwhile recorded, and each shot compared with Fleet's through `compare.py`.
     --scenes       only these (default: every scene file with WEEP steps).
     --compare-only play nothing: compare the shots and procs.json an earlier run left in
                    the out dir.
+    --self-test    (alone) check the reading of an execve trace on a made-up one.
 
 Run it inside the repo's nix-shell (gpui's libraries). With Pillow importable (inside that,
 `nix-shell -p python3Packages.pillow strace`) the shots are compared in this process' Python;
@@ -150,9 +151,23 @@ def execs(log, exe):
         lines = open(log, errors="replace").read().splitlines()
     except OSError:
         return seen
+    # With -f, a call another thread interrupts is split in two lines: `<pid> execve(...
+    # <unfinished ...>` and later `<pid> <... execve resumed>) = <result>`. The call counts
+    # only when its result is not -1 (a PATH lookup that missed is ENOENT).
+    pending = {}
     for line in lines:
+        pid = line.split(" ", 1)[0]
+        if "<... execve resumed>" in line:
+            if pid not in pending:
+                continue
+            line = pending.pop(pid) + line.split("<... execve resumed>", 1)[1]
         m = re.search(r'execve\("([^"]*)", \[(.*?)\]', line)
-        if not m or line.rstrip().endswith("= -1 ENOENT (No such file or directory)") or " = -1 " in line:
+        if not m:
+            continue
+        if line.rstrip().endswith("<unfinished ...>"):
+            pending[pid] = line.rstrip()[:-len("<unfinished ...>")]
+            continue
+        if " = -1 " in line:
             continue
         if os.path.realpath(m.group(1)) == real:
             continue
@@ -160,6 +175,32 @@ def execs(log, exe):
         name = os.path.basename(m.group(1))
         seen.add(f"{name}: {' '.join([os.path.basename(argv[0]) if argv else name] + argv[1:3])[:160]}")
     return seen
+
+
+def self_test():
+    """`quiet.py --self-test`: execs() on a made-up trace. A lookup that missed counts for
+    nothing, also when strace split it round another thread's call; one that ran counts."""
+    import tempfile
+    log = "\n".join([
+        '10 execve("/a/bin/cargo", ["cargo", "metadata"], 0x1 /* 3 vars */ <unfinished ...>',
+        '11 execve("/b/bin/git", ["git", "status"], 0x1 /* 3 vars */) = 0',
+        '10 <... execve resumed>)           = -1 ENOENT (No such file or directory)',
+        '10 execve("/c/bin/cargo", ["cargo", "metadata"], 0x1 /* 3 vars */) = -1 ENOENT (No such file or directory)',
+        '12 execve("/d/bin/rustc", ["rustc", "-vV"], 0x1 /* 3 vars */ <unfinished ...>',
+        '11 +++ exited with 0 +++',
+        '12 <... execve resumed>)           = 0',
+        '13 execve("/e/bin/weep", ["weep"], 0x1 /* 3 vars */) = 0',
+    ]) + "\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".execve", delete=False) as fh:
+        fh.write(log)
+    try:
+        got = execs(fh.name, "/e/bin/weep")
+    finally:
+        os.unlink(fh.name)
+    want = {"git: git status", "rustc: rustc -vV"}
+    assert got == want, got
+    print("self-test passed")
+    return 0
 
 
 def play(scene, exe, display, out, tag):
@@ -256,6 +297,8 @@ def compare_all(scenes, out, tags, fleet):
 def main(argv):
     opts = {"--weep": os.path.join(REPO, "target", "release", "weep"), "--fleet-shots": "",
             "--displays": "171", "--jobs": "6", "--scenes": ""}
+    if argv == ["--self-test"]:
+        return self_test()
     args, it, compare_only = [], iter(argv), False
     for a in it:
         if a == "--compare-only":

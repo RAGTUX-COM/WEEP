@@ -33,7 +33,12 @@ mod tests {
 
     #[test]
     fn the_answer_is_a_file_or_none() {
-        let answer = serde_json::json!("file:///w/src/a.h");
+        let uri = if cfg!(windows) {
+            "file:///C:/w/src/a.h"
+        } else {
+            "file:///w/src/a.h"
+        };
+        let answer = serde_json::json!(uri);
         let path = counterpart(&answer).unwrap();
         assert!(path.ends_with("a.h"), "{}", path.display());
         assert_eq!(counterpart(&serde_json::Value::Null), None);

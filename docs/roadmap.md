@@ -1925,10 +1925,25 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      reporters of WEEP's own on the web pack's protocol, the gutter's icons
      from the tree. Rung 4: debugpy on its pipes, its child processes as
      child sessions, attach by pid. Tested against the real tools.
-   - Left: rung 5 (`pyproject.toml` and `requirements.txt` help) and
-     Coverage, both waiting for a build tool row; the REPL; Poetry's and
-     pipenv's environments; macOS and Windows; the quiet test as scenes
-     (rule 4 held by `pack.rs`' tests instead).
+   - Rung 5 built on 2026-12-20 (`lane/py-help`, `lane/py-build`): the
+     build tool `pyproject` (the project, its installs, extras and groups),
+     Coverage, and `pyproject.toml` and requirements files' help over PyPI
+     while `weep.pypi.registryLookups` is on.
+   - The quiet test as scenes (2026-12-20, `docs/python.md`, "What makes the
+     tools show"): 51 scenes against `a66dd73` with basedpyright, Pyright,
+     Ruff, uv, gdb and a Python with pytest, pytest-cov, coverage and debugpy
+     on `PATH`, 368 shots a build, 334 the same to the pixel, the 34 others
+     the Plugins tab's new bundled row and the harness' noise; both builds
+     start the same programs in every scene, none of the pack's. The Fleet
+     fixture with a `pyproject.toml` and a `requirements.txt` and no Python
+     file shows and starts nothing of it, the same to the pixel as
+     `a66dd73`, and asks no registry. `quiet.py` no longer counts a missed
+     `PATH` lookup that strace split in two as a program (the earlier
+     passes' random `rustup`).
+   - Left: what `docs/python.md` lists under "Left" (the REPL; Poetry's
+     and pipenv's environments; the leftovers of rung 5's project, Coverage
+     and help); macOS and Windows (for Windows compiled, its gpui-free tests
+     passing under Wine, 2026-12-20).
 6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
    the plainest full climb.
 7. **Java and Kotlin** (IntelliJ IDEA; XL). As C#: a list of what will be
@@ -2088,8 +2103,9 @@ only where a seam had no place for it.
   Switch Header/Source from `geometry.c` to `geometry.h`, the `#if 0`
   lines in the comment's colour. Not seen: the tui skin, presets in the
   app, Catch2 and CTest in the app (tested against the real tools only),
-  macOS and Windows (nothing of this compiled or
-  ran there; MSVC's lines and `.exe` artifacts are unit tests).
+  macOS and Windows (nothing of this ran there; MSVC's lines and `.exe`
+  artifacts are unit tests; for Windows it compiles and its unit tests
+  pass under Wine, 2026-12-20, `docs/platform-checks.md`).
 - **The quiet test** (2026-12-14, `tools/fleet-probe/quiet.py`, the
   branch's release build against the commit it started from, `a847f75`,
   both release; no Fleet shots, so the two builds compared with each
@@ -2116,9 +2132,11 @@ only where a seam had no place for it.
   binary's; a CTest test's debug row asks `ctest --show-only` on the
   main thread; an install of clangd. On macOS CI's tests ran for rungs 0,
   1 and 4 (the clangd test failed there and was mended, not run again);
-  on Windows rungs 0, 1 and 4 compile (from Linux, `tools/windows/cross.sh`)
-  and nothing has run, and rungs 2, 3 and 5 have not been compiled for it;
-  `docs/platform-checks.md` lists what to look at.
+  on Windows every rung compiles (from Linux, `tools/windows/cross.sh`) and
+  the gpui-free crates' tests pass under Wine (2026-12-20; the real tools'
+  skip), nothing has run on Windows itself; with Visual Studio's generator
+  CMake writes no `compile_commands.json`, so clangd likely has no flags
+  there (to be seen); `docs/platform-checks.md` lists what to look at.
 
 **jig, rungs 0 and 1** (2026-12-13). jig is a command runner of the
 owner's (its own repository, beside this one); its files are `jigfile`,

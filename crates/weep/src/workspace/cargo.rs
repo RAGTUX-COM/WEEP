@@ -306,10 +306,12 @@ impl Workspace {
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) {
-        let names_places = doc
-            .read(cx)
-            .path
+        let path = doc.read(cx).path.clone();
+        // A manifest read here (rule 4: one that waits for its language's
+        // file waits for it here too).
+        let names_places = path
             .as_deref()
+            .filter(|p| self.present.reads_manifest(p))
             .and_then(crate::pack::build_tool_of_manifest)
             .is_some_and(|tool| tool.places.is_some());
         if !names_places {
