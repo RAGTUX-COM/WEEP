@@ -94,18 +94,35 @@ pub struct Piece {
     pub range: Range<usize>,
 }
 
-/// What a run sends, in order: the whole file's statements (`whole`), the
+/// How a run picks its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunScope {
+    /// `weep/database/run-file`: every statement.
+    File,
+    /// `weep/database/run`: the selection's, else the one at the caret;
+    /// with the caret in no statement, every statement where
+    /// `weep.database.runFileOutsideStatement` is on (`outside_whole`).
+    Caret { outside_whole: bool },
+}
+
+/// What a run sends, in order: the whole file's statements, the
 /// selection's when something is selected, else the one at the caret.
-pub fn pieces(text: &str, driver: &Driver, selection: Range<usize>, whole: bool) -> Vec<Piece> {
-    let statements = if whole {
-        script::split(text, driver)
-    } else if selection.start < selection.end {
-        script::in_selection(text, selection, driver)
-    } else {
-        let all = script::split(text, driver);
-        match script::at_caret(text, &all, selection.start) {
-            Some(index) => vec![all[index].clone()],
-            None => Vec::new(),
+pub fn pieces(text: &str, driver: &Driver, selection: Range<usize>, scope: RunScope) -> Vec<Piece> {
+    let statements = match scope {
+        RunScope::File => script::split(text, driver),
+        RunScope::Caret { .. } if selection.start < selection.end => {
+            script::in_selection(text, selection, driver)
+        }
+        RunScope::Caret { outside_whole } => {
+            let all = script::split(text, driver);
+            if outside_whole && script::outside_statements(text, &all, selection.start) {
+                all
+            } else {
+                match script::at_caret(text, &all, selection.start) {
+                    Some(index) => vec![all[index].clone()],
+                    None => Vec::new(),
+                }
+            }
         }
     };
     statements
@@ -668,7 +685,16 @@ impl Workspace {
         };
         let text = editor.read(cx).document.read(cx).buffer.text();
         let selection = editor.update(cx, |e, cx| e.selection_range(cx));
-        let pieces = pieces(&text, &info.driver, selection, whole);
+        // `weep.database.runFileOutsideStatement` is read here, as the run
+        // is decided.
+        let scope = if whole {
+            RunScope::File
+        } else {
+            RunScope::Caret {
+                outside_whole: Self::settings(cx).weep_database_run_file_outside_statement(),
+            }
+        };
+        let pieces = pieces(&text, &info.driver, selection, scope);
         if pieces.is_empty() {
             self.notify(Level::Info, "No statement to run here", None, cx);
             return;
@@ -1660,7 +1686,14 @@ mod tests {
     fn a_run_sends_the_caret_s_statement_the_selection_or_the_file() {
         let text = "select 1;\n\nselect 2;\nselect 3";
         let sqls = |selection: Range<usize>, whole: bool| -> Vec<String> {
-            pieces(text, &Driver::Sqlite, selection, whole)
+            let scope = if whole {
+                RunScope::File
+            } else {
+                RunScope::Caret {
+                    outside_whole: false,
+                }
+            };
+            pieces(text, &Driver::Sqlite, selection, scope)
                 .into_iter()
                 .map(|p| p.sql)
                 .collect()
@@ -1671,9 +1704,37 @@ mod tests {
         assert_eq!(sqls(11..29, false), ["select 2", "select 3"]);
         assert_eq!(sqls(0..0, true), ["select 1", "select 2", "select 3"]);
         // Where each is in the file, for the mark and an error's place.
-        let all = pieces(text, &Driver::Sqlite, 0..0, true);
+        let all = pieces(text, &Driver::Sqlite, 0..0, RunScope::File);
         assert_eq!(all[1].range, 11..19);
-        assert!(pieces("  \n-- nothing\n", &Driver::Sqlite, 0..0, true).is_empty());
+        assert!(pieces("  \n-- nothing\n", &Driver::Sqlite, 0..0, RunScope::File).is_empty());
+    }
+
+    #[test]
+    fn with_the_setting_a_caret_in_no_statement_runs_the_file() {
+        // Lines: 0 `select 1;`, 1 blank, 2 blank, 3 `select 2;`, 4 `select 3`.
+        let text = "select 1;\n\n\nselect 2;\nselect 3";
+        let sqls = |caret: usize, outside_whole: bool| -> Vec<String> {
+            let scope = RunScope::Caret { outside_whole };
+            pieces(text, &Driver::Sqlite, caret..caret, scope)
+                .into_iter()
+                .map(|p| p.sql)
+                .collect()
+        };
+        // The second blank line is in no statement: off, the next one.
+        assert_eq!(sqls(11, false), ["select 2"]);
+        assert_eq!(sqls(11, true), ["select 1", "select 2", "select 3"]);
+        // In a statement, or right under one, the setting changes nothing.
+        assert_eq!(sqls(14, true), ["select 2"]);
+        assert_eq!(sqls(10, true), ["select 1"]);
+        // A selection is still run alone.
+        let scope = RunScope::Caret {
+            outside_whole: true,
+        };
+        let selected: Vec<String> = pieces(text, &Driver::Sqlite, 12..21, scope)
+            .into_iter()
+            .map(|p| p.sql)
+            .collect();
+        assert_eq!(selected, ["select 2"]);
     }
 
     #[test]

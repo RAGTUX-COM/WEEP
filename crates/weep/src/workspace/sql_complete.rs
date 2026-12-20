@@ -24,6 +24,13 @@
 //! file's document and, after each edit has rested and whenever a
 //! connection's catalog changes, sets its problems under their own source
 //! (`Document::set_diagnostics_from`), beside the console's error marks.
+//!
+//! Revisit step 10: the inlay hints with column names (`weep-db::hints`)
+//! are worked out in the same turn, only for a file with a connection and
+//! from its catalog as the store holds it (nothing connects), and set as
+//! the document's inlay hints, which the editor draws as a server's
+//! (`editor.showInlayHints` above them all, a `weep.database.hints.*` key
+//! per kind). A change of the settings works every SQL file out again.
 
 use super::*;
 use crate::database_store::StoreEvent;
@@ -32,6 +39,7 @@ use crate::editor::smart::Candidate;
 use gpui::{Subscription, WeakEntity};
 use std::sync::atomic::{AtomicU64, Ordering};
 use weep_db::complete::{self, ItemKind};
+use weep_db::hints::{self, Kinds};
 use weep_db::inspect;
 use weep_db::Driver;
 use weep_lsp::lsp_types::{
@@ -55,6 +63,38 @@ const INSPECT_DELAY: Duration = Duration::from_millis(500);
 pub(super) struct SqlState {
     docs: Vec<(WeakEntity<Document>, Subscription)>,
     store: Option<Subscription>,
+    /// The settings, for the hints' switches.
+    settings: Option<Subscription>,
+    /// The hint kinds last read from them, and `editor.showInlayHints`
+    /// (whose going off takes every document's hints away).
+    kinds: Option<(Kinds, bool)>,
+}
+
+/// The hint kinds the `weep.database.hints.*` keys turn on.
+fn hint_kinds(settings: &weep_settings::Settings) -> Kinds {
+    Kinds {
+        insert_values: settings.weep_database_hints_insert_values(),
+        insert_select: settings.weep_database_hints_insert_select(),
+        star: settings.weep_database_hints_star(),
+        set_operations: settings.weep_database_hints_set_operations(),
+    }
+}
+
+/// A column-name hint as the editor's inlay hint: a name before a value
+/// goes with the value, the columns after a `*` with the `*`.
+fn inlay_hint(h: hints::Hint) -> weep_lsp::inlay::Hint {
+    use weep_lsp::inlay::Side;
+    let side = match h.side {
+        hints::Side::Previous => Side::Previous,
+        hints::Side::Next => Side::Next,
+    };
+    weep_lsp::inlay::Hint {
+        offset: h.offset,
+        label: h.label,
+        side,
+        padding_left: side == Side::Previous,
+        padding_right: side == Side::Next,
+    }
 }
 
 fn problem(f: &inspect::Finding) -> Problem {
@@ -142,6 +182,31 @@ impl Workspace {
             });
             self.sql.store = Some(sub);
         }
+        if self.sql.settings.is_none() {
+            let read = |cx: &App| {
+                let settings = Self::settings(cx);
+                (hint_kinds(settings), settings.editor_show_inlay_hints())
+            };
+            self.sql.kinds = Some(read(cx));
+            // A hint's switch changed: every file again.
+            let sub = cx.observe_global::<AppSettings>(move |this, cx| {
+                let kinds = read(cx);
+                if this.sql.kinds == Some(kinds) {
+                    return;
+                }
+                this.sql.kinds = Some(kinds);
+                let docs: Vec<Entity<Document>> = this
+                    .sql
+                    .docs
+                    .iter()
+                    .filter_map(|(d, _)| d.upgrade())
+                    .collect();
+                for doc in docs {
+                    this.sql_inspect(&doc, Duration::ZERO, cx);
+                }
+            });
+            self.sql.settings = Some(sub);
+        }
         let events = cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
             if matches!(event, DocumentEvent::Changed) {
                 this.sql_inspect(&doc, INSPECT_DELAY, cx);
@@ -180,29 +245,45 @@ impl Workspace {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let Ok(Some((text, driver, catalog))) = this.update(cx, |this, cx| {
+            let Ok(Some((text, driver, catalog, kinds))) = this.update(cx, |this, cx| {
                 let d = doc.read(cx);
                 if d.buffer.version() != version {
                     return None;
                 }
-                let (driver, catalog) = match this.console_connection(&path, cx) {
-                    Some(info) => (info.driver, info.catalog),
-                    None => (Driver::Other(String::new()), None),
+                // Hints only where the file has a connection.
+                let (driver, catalog, kinds) = match this.console_connection(&path, cx) {
+                    Some(info) => (info.driver, info.catalog, hint_kinds(Self::settings(cx))),
+                    None => (
+                        Driver::Other(String::new()),
+                        None,
+                        Kinds {
+                            insert_values: false,
+                            insert_select: false,
+                            star: false,
+                            set_operations: false,
+                        },
+                    ),
                 };
-                Some((d.buffer.text(), driver, catalog))
+                Some((d.buffer.text(), driver, catalog, kinds))
             }) else {
                 return;
             };
-            let findings = cx
-                .background_spawn(
-                    async move { inspect::inspect(&text, &driver, catalog.as_deref()) },
-                )
+            let (findings, found) = cx
+                .background_spawn(async move {
+                    let catalog = catalog.as_deref();
+                    (
+                        inspect::inspect(&text, &driver, catalog),
+                        hints::hints(&text, &driver, catalog, kinds),
+                    )
+                })
                 .await;
             let _ = this.update(cx, |_, cx| {
                 doc.update(cx, |d, cx| {
                     if d.buffer.version() == version {
                         let problems = findings.iter().map(problem).collect();
                         d.set_diagnostics_from(INSPECTIONS, version, problems, cx);
+                        let hints = found.into_iter().map(inlay_hint).collect();
+                        d.set_inlay_hints(version, hints, cx);
                     }
                 })
             });

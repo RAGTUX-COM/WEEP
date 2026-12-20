@@ -20,6 +20,7 @@ mod editorconfig;
 mod git;
 pub mod reset; // the Settings tool's "Reset to default"
 mod snippets;
+mod sql; // the databases pack: WEEP's `weep.database.*`
 pub mod toolchains; // M10: Fleet's `toolchains` key
 mod vim; // vim mode: Fleet's `vimEmulationEnabled` and WEEP's `weep.vim.*`
 mod workbench;

@@ -102,7 +102,7 @@ What it adds over what WEEP had, each a step below:
 | # | Step | State |
 |---|---|---|
 | 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Planned |
-| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Planned |
+| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20, but the joins' hints (left) |
 | 11 | Query history (what each connection ran, searchable, run again) | Planned |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
@@ -271,8 +271,9 @@ In `docs/weep-ids.md`, "Databases (the pack so far)": the three file locations, 
 name, `db-cache/`, 16 actions under `weep/database/`, 19 under `weep/grid/`, 2 under `weep/csv/`
 and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
 counts them). The keys inside the connection files are listed where they are read,
-`crates/weep-db/src/connections.rs`. No settings key of the pack exists yet: nothing is on a
-Settings page.
+`crates/weep-db/src/connections.rs`. The pack's settings keys are `weep.database.*`, on the
+Settings page under Tools, "Databases" (revisit step 10: the run outside a statement and the
+four hint switches).
 
 ## Status
 
@@ -646,6 +647,80 @@ have errors).
 - The probe's points on the console not taken yet: parameters (`?`, `:name`; DataGrip pastes
   them as text, WEEP could bind them), history (DataGrip: one SQL file per data source), the
   query plan (`EXPLAIN QUERY PLAN`, `EXPLAIN (FORMAT JSON)`).
+
+### Step 10: the run outside a statement, and column-name hints
+
+**Built** (2026-12-20; library `script::outside_statements`, `hints`; app
+`workspace/console.rs`, `workspace/sql_complete.rs`; settings `weep-settings/src/sql.rs`).
+
+- **The run outside a statement** (`weep.database.runFileOutsideStatement`, off by default as the
+  extension's `datagrip.editor.runWholeDocument`). Read where `weep/database/run` decides what it
+  sends (`console::pieces`, `RunScope`). On, with no selection and the caret in no statement,
+  the run sends every statement up to the first error, as `run-file` does. "In no statement" is
+  `script::outside_statements`: neither of `at_caret`'s first two rules holds (in a statement's
+  text, on its last line, or on the blank line right under it) and the caret's line is blank. So
+  a caret in a statement's leading comment, or in the indent before it on its line, still runs
+  that statement, and a blank line right under a `;` still runs the statement above, as before;
+  the second blank line between two statements, a blank line before the first and the end of the
+  file run the file. Off, nothing changes (the next statement, or "No statement to run here").
+- **Inlay hints with column names** (`hints`, gpui-free, on `script`'s lexer and `complete`'s
+  scope: aliases, CTEs with or without their column lists, subqueries in `FROM`, a query in
+  brackets). Four kinds, a `weep.database.hints.*` key each, on by default:
+  - `insertValues`: in `INSERT ... VALUES`, `name:` before each value of each row, from the column
+    list, or where it is left out from the table's columns in the catalog. SQLite's
+    `INSERT OR ... INTO` and `REPLACE INTO`, PostgreSQL's `INSERT INTO t AS x` and `OVERRIDING ...
+    VALUE`, `ON CONFLICT` after the rows.
+  - `insertSelect`: in `INSERT ... SELECT`, the same before each select item that is not already
+    called so (`o.id` into `id` gets none). This is WEEP's reading of the extension's
+    "column names in select" switch.
+  - `star`: after `*`, `t.*` and `s.t.*` in any select list (subqueries, CTE bodies, `CREATE
+    VIEW ... AS`), the columns it stands for, comma-separated; a long list is cut by the editor's
+    hint limit.
+  - `setOperations`: in `UNION`, `INTERSECT` and `EXCEPT` (with `ALL` or `DISTINCT`), the first
+    query's column names (its aliases, its columns, its `*` expanded) before the later queries'
+    items, at every query level, a first query in brackets included; an item already called so
+    gets none, nor does one whose first-query column is an expression without an alias.
+- **Silent unless sure**, as the inspections: no hint for an unknown table or one whose columns
+  were not read, a view read without its columns, a table function, a virtual table (hidden
+  columns), a table with a generated column when the list is left out (each engine counts those
+  its own way), PostgreSQL's `(a.b, c)` field lists, more values or items than columns (fewer, as
+  while typing, get theirs), a `*` beside `USING` or `NATURAL` (those merge a column; `t.*` still
+  gets its hint), DuckDB's `* EXCLUDE`/`REPLACE`, `BY NAME` and `CORRESPONDING`, a later query
+  holding a `*`, `INSERT ... (SELECT ...)` and `INSERT ... WITH`. Names follow the dialect: a
+  PostgreSQL unquoted name folds to lower case, a quoted one is exact.
+- **In the app**: worked out with the inspections, off the main thread, 500 ms after an edit rests,
+  when a catalog changes or the file gets another connection, and when a hint switch or
+  `editor.showInlayHints` changes; only for a file with a connection, from the store's catalog
+  (the cache's before a connect), never connecting. They are set as the document's inlay hints
+  and drawn by the editor's own inlay hint rendering, so they take the server hints' metrics and
+  colours in the Fleet skin and their whole cells in the tui skin (`docs/tui-skin.md`), and
+  `editor.showInlayHints` off hides them. No new size or colour. The five keys are on the Settings
+  page under Tools, "Databases" (the four hint rows greyed while `editor.showInlayHints` is off).
+- **Tests**: `hints`' own (each kind, CTEs and subqueries, every quoting of the three dialects'
+  lexers, the switches, the silent cases, a test at every char of a broken script in all three
+  dialects); `tests/hints.rs` against the real SQLite, and DuckDB with its feature: a `*`'s hint is
+  the engine's own result columns, an insert's values land in the columns hinted, a union's
+  columns are the first query's; `script`'s and `console`'s for the run; `weep-settings`' for the
+  keys' defaults.
+
+**Left.**
+- The joins' hints. The extension has four switches, "full join", "left join", "right join" and
+  "inner join", each described only as showing inlay hints "for ... JOIN operations"; its
+  manifest, readme and skills say nothing of what such a hint says, and WEEP takes behaviour only
+  from what it can read or see. What DataGrip itself shows there (a join's cardinality from the
+  foreign keys, as remembered, not checked) is a guess until the extension is run and looked at,
+  so none is built. Once known it fits `hints` as a fifth kind beside `complete`'s foreign-key
+  pairs.
+- A subquery's or CTE's columns come from `complete::Stmt::select_columns`, which takes no
+  account of `USING`/`NATURAL` inside it nor of an `INSERT`'s target beside it: a `*` over such a
+  subquery can name a merged column twice (no test covers it).
+- A hint is not clickable and has no tooltip (the column's type could go there); the hints are
+  not seen in a running app yet (only the library, the settings rows' data and the conversion are
+  tested).
+- With the run setting on, a run from a blank line runs the file without asking, as the
+  extension does; DataGrip itself asks. No confirmation was added.
+- DuckDB's `INSERT INTO t BY POSITION`, `SELECT * EXCLUDE` (whose remaining columns could be
+  given), PostgreSQL's `RETURNING *` and `TABLE t`, SQLite's `VALUES` as a query: no hints.
 
 ## The closing pass (2026-12-06)
 

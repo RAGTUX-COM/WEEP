@@ -412,6 +412,28 @@ pub fn at_caret(text: &str, statements: &[Statement], caret: usize) -> Option<us
     statements.iter().position(|s| s.range.start >= caret)
 }
 
+/// Whether the caret is in no statement, for a run that then takes the
+/// whole file (`weep.database.runFileOutsideStatement`): [`at_caret`]'s
+/// rules 1 and 2 do not hold (not in a statement's text, nor on its last
+/// line or the blank line under it), and the caret's line is blank. A
+/// caret in a statement's leading comment, or on its line before it, is
+/// still that statement's (rule 3); past the last one (rule 4) it is in
+/// none.
+pub fn outside_statements(text: &str, statements: &[Statement], caret: usize) -> bool {
+    let Some(index) = at_caret(text, statements, caret) else {
+        return true;
+    };
+    let statement = &statements[index];
+    if statement.range.start <= caret {
+        return false;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let caret = caret.min(chars.len());
+    let before = chars[..caret].iter().rev().take_while(|c| **c != '\n');
+    let after = chars[caret..].iter().take_while(|c| **c != '\n');
+    before.chain(after).all(|c| c.is_whitespace())
+}
+
 /// The statements of a selection, which is run exactly as it is: its text
 /// split alone, with every range and line still in the whole text's terms.
 pub fn in_selection(text: &str, selection: Range<usize>, driver: &Driver) -> Vec<Statement> {
@@ -855,6 +877,34 @@ mod tests {
         let statements = split(text, &Driver::Sqlite);
         assert_eq!(at_caret(text, &statements, 0), Some(0));
         assert_eq!(at_caret("", &[], 0), None);
+    }
+
+    #[test]
+    fn the_caret_in_no_statement() {
+        // Lines: 0 `select 1;`, 1 blank, 2 blank, 3 `-- next`, 4 `  select 2;`,
+        // 5 blank, 6 blank.
+        let text = "select 1;\n\n\n-- next\n  select 2;\n\n";
+        let statements = split(text, &Driver::Sqlite);
+        let outside = |caret| outside_statements(text, &statements, caret);
+        let offset = |needle: &str| text.find(needle).unwrap();
+        // In a statement, after its `;`, on the blank line right under it.
+        assert!(!outside(3));
+        assert!(!outside(9));
+        assert!(!outside(10));
+        // The second blank line: none.
+        assert!(outside(11));
+        // The next one's leading comment and the indent on its line: its.
+        assert!(!outside(offset("-- next") + 1));
+        assert!(!outside(offset("  select 2") + 1));
+        // Past the last one and its blank line.
+        assert!(!outside(text.len() - 1));
+        assert!(outside(text.len()));
+        // Blank lines before the first; an empty text.
+        let text = "\n\nselect 1";
+        let statements = split(text, &Driver::Sqlite);
+        assert!(outside_statements(text, &statements, 0));
+        assert!(!outside_statements(text, &statements, 2));
+        assert!(outside_statements("", &[], 0));
     }
 
     #[test]

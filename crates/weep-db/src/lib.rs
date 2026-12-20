@@ -21,6 +21,8 @@
 //!   is in, the tables in scope with their aliases, the items.
 //! - [`inspect`]: the first inspections, only what the scope and the
 //!   catalog are sure of.
+//! - [`hints`]: inlay hints with the names of the columns a value, a select
+//!   item or a `*` stands for, as silent as the inspections.
 
 pub mod cache;
 pub mod catalog;
@@ -34,6 +36,7 @@ mod duck;
 mod duck;
 pub mod edit;
 pub mod grid;
+pub mod hints;
 pub mod inspect;
 pub mod log;
 mod pg;

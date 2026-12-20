@@ -325,6 +325,22 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
 | `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
 
+### A SQL file's run and its column-name hints (revisit step 10)
+
+Settings keys, on the Settings page under Tools, "Databases". The DataGrip extension for VS Code
+has the same switches under its own names (`datagrip.editor.runWholeDocument`,
+`jetbrains.database.sql.hints.*`); WEEP's defaults are its. The hints are drawn only under
+`editor.showInlayHints` and only in a SQL file with a connection, from its catalog as WEEP holds
+it (nothing connects for them).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.database.runFileOutsideStatement` | setting, bool, default `false` | `weep/database/run` with the caret in no statement (a blank line that is not right under a statement's end, before the first, or past the last) runs every statement of the file up to the first error, as `weep/database/run-file` does |
+| `weep.database.hints.insertValues` | setting, bool, default `true` | In `INSERT ... VALUES`, the target column's name before each value: from the column list, or from the table's columns in the catalog where the list is left out |
+| `weep.database.hints.insertSelect` | setting, bool, default `true` | In `INSERT ... SELECT`, the target column's name before each select item that is not already called so |
+| `weep.database.hints.star` | setting, bool, default `true` | After `*` and `t.*` in a select list, the columns it stands for |
+| `weep.database.hints.setOperations` | setting, bool, default `true` | In a `UNION`, `INTERSECT` or `EXCEPT`, the first query's column names before the later queries' items |
+
 
 ## The common tools (M12)
 

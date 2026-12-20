@@ -822,6 +822,43 @@ pub const SECTIONS: &[Section] = &[
                 title: Some("TODO"),
                 items: &[link("Patterns", "weep.todo.patterns")],
             },
+            // The databases pack, WEEP's own (`docs/databases.md`, revisit
+            // step 10): a SQL file's run and its column-name hints.
+            Group {
+                title: Some("Databases"),
+                items: &[
+                    described(
+                        "Run the whole file when the caret is in no statement",
+                        "weep.database.runFileOutsideStatement",
+                        "false",
+                        "Run (Ctrl+Enter) with the caret on a blank line between statements runs every statement of the file, up to the first error",
+                    ),
+                    check(
+                        "Show column names before INSERT values",
+                        "weep.database.hints.insertValues",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show column names before INSERT ... SELECT items",
+                        "weep.database.hints.insertSelect",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show the columns a * stands for",
+                        "weep.database.hints.star",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show the first query's column names in UNION, INTERSECT and EXCEPT",
+                        "weep.database.hints.setOperations",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                ],
+            },
         ],
     },
     Section {
@@ -1190,7 +1227,8 @@ mod tests {
                 "Git",
                 "Terminal",
                 "Docker",
-                "TODO"
+                "TODO",
+                "Databases"
             ]
         );
     }
