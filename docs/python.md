@@ -175,7 +175,8 @@ project's and the table listed hundreds of its files.)
 Without a row, every test of the project: pytest where the project configures it or the
 interpreter has it, else unittest's discovery. Both run under the workspace's interpreter with
 coverage.py's data file in the scratch folder (`COVERAGE_FILE`), so nothing is left in the
-project, and the project's own `[tool.coverage]` or `.coveragerc` applies (its omissions). The report goes through the lcov reader that exists (paths against the folder
+project, and the project's own `[tool.coverage]` or `.coveragerc` applies (its omissions).
+The report goes through the lcov reader that exists (paths against the folder
 it ran in), as the web runners' coverage does; branches give the gutter's partial lines; failed
 tests still cover, said under the table. A missing pytest-cov or coverage.py is found first
 (`importlib.util.find_spec` by the interpreter, `-I`) and said with its install line
