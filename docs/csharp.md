@@ -1,0 +1,609 @@
+# C# and F#: the pack, at its start
+
+Written on 2026-12-20 on the branch `lane/csharp`, before any code. This is the start of the
+C# and F# pack (`docs/roadmap.md`, "The packs", entry 4), which the roadmap says begins with a
+written list of what will be missing. It holds the decisions to take, that list, the rungs
+planned, what makes the tools show, the network and what the probe saw that matters to WEEP.
+Keep it current: as rungs are built it becomes the pack's record, in the form of
+`docs/python.md`.
+
+**Nothing in it is decided yet** except what the roadmap's rules already decide. Each point is
+marked: **Decided (rule N)** where a rule of admission settles it, **Recommended** where it is
+this document's proposal for the owner, **Not determined** where a check must come first.
+
+## Sources
+
+- **The Rider probe**, outside this repo at `../jetbrains-probe/rider/reports/` (start with
+  `00-synthesis.md`). Rider 2026.3.1 (build RD-263.8311.205), 2026-12-20, two lanes: static
+  (`01-static.md`: descriptors, bundles and data files of the install, 76 help pages, the open
+  tools run on a C# and an F# fixture) and live (`02-live.md`: Rider run under `strace` on a
+  hidden display on a five-project solution). Read for behaviour only (rule 6): no word, size,
+  colour or picture of Rider is in this repo, and no class, `.dll` or `.exe` of it was opened.
+  Where the live lane saw something, it wins.
+- **Fleet 1.48's own data** (`tools/fleet-probe/out/`): 26 `dotnet/*` actions
+  (`actions.txt`), 8 `dotnet.*` keys (`settings.txt`), 4 run.json types
+  (`documentation.yaml.md`). Fleet ran .NET on ReSharper's backend, so its forms are WEEP's
+  (rule 1) and its engine is not.
+- **The open tools**, run by the probe's static lane from nixpkgs with a scratch home:
+  roslyn-ls 5.7.0, csharp-ls 0.24.0, FsAutoComplete 0.83.0, netcoredbg 3.1.3, the .NET SDK
+  10.0.404, CSharpier 1.2.6, Fantomas 7.0.3, `ilspycmd` 9.1. Some flags were checked again
+  for this document (2026-12-20, `--help` of roslyn-ls, csharp-ls, netcoredbg, FsAutoComplete
+  and of `dotnet build`, `run`, `test`, `watch`, `publish`, `pack`, `new`, `list package`,
+  `package add`, with a scratch `DOTNET_CLI_HOME`). What is **recalled** (general knowledge,
+  unchecked) says so.
+
+## The fact that sorts everything
+
+Rider is two programs: the IntelliJ window, and ReSharper's engine in a backend process that
+computes every C# and F# feature over JetBrains' own protocol. **Rider runs no language server
+and no debug adapter for C# or F#**; its debugger, test runner, restore engine and MSBuild
+task are its own. So, as for Rust, nothing is ported, and the gap is the engine's:
+
+- **F# is the nearest to parity of any language WEEP takes.** Rider's F# analysis is the F#
+  Compiler Service and its formatter Fantomas; FsAutoComplete stands on the same two.
+- **C# is the furthest.** ReSharper's 1,075 configurable inspections, ~356 context actions,
+  ~48 refactorings and ~385 formatter options against what Roslyn gives an editor through
+  roslyn-ls: the compiler, the SDK's 309 `CA` and 120 `IDE` analyzer rules, the analyzer
+  packages a project references, Roslyn's fixes and refactorings, both hierarchies, inlay
+  hints, code lens, `.editorconfig` formatting. A good IDE in Visual Studio's shape.
+- **Around the code nearly everything has an open tool**: netcoredbg over DAP, the `dotnet`
+  CLI for build, run, test, watch, F# Interactive and NuGet, MSBuild's JSON queries for the
+  project facts, CSharpier and Fantomas, ILSpy. What has none: Hot Reload and Edit and
+  Continue while debugging, the predictive debugger, the profilers and dotCover as integrated
+  tools, the designers, the game engines.
+
+The probe's tiers after reconciling its two lanes (`00-synthesis.md`): of 187 feature rows,
+**83 Tier 1, 44 Tier 2, 60 Tier 3**.
+
+## What the roadmap's rules already decide
+
+- **Decided (rule 1).** Fleet's ids and keys where Fleet has them: the `dotnet/*` actions, the
+  `dotnet.*` keys, the run.json types `dotnet`, `dotnet-launch-settings`,
+  `dotnet-test-experimental`. Only what Fleet lacks is WEEP's own, under `weep/` and `weep.`.
+- **Decided (rule 2).** Build, the build tool's tool, Tests, Coverage, manifest help and the
+  toolchain item are the common tools; the pack fills their slots and names no new tool.
+- **Decided (rule 3).** What needs ReSharper's engine or JetBrains' own tools is out, and this
+  document lists it ("The list of what will be missing").
+- **Decided (rule 4).** Nothing of C# or F# shows before a file of theirs is in the workspace;
+  no server before Smart Mode; no other process before the user asks; nothing to the network
+  unless a `weep.` key in the user's own settings turns it on; WEEP downloads no server, adapter
+  or SDK by itself (an install into WEEP's folder on the user's click, once, never updated).
+  That covers restore: Rider restores on open, WEEP never does.
+- **Decided (rule 5).** No project model, no wizard, no dialog tree: a folder is opened; no
+  New Project or New Solution dialog; no virtual project tree beside Files.
+- **Decided (rule 8).** The pack is a bundled pack in `packs/<id>/` (rows as data), with code
+  only where a seam needs it, by a native name as `weep-cmake` is.
+
+## Decisions to take
+
+### 1. The C# server: roslyn-ls, csharp-ls as the fallback
+
+Evidence (checked by the probe on the same fixture):
+
+| | roslyn-ls 5.7 (MIT) | csharp-ls 0.24 (MIT) |
+|---|---|---|
+| Diagnostics on the fixture | `IDE0059`, `IDE0060`, `CA1859`, `CS0219`: the SDK's analyzers run with no setup | `CS0219` only: compiler diagnostics, no analyzers |
+| Code actions | Roslyn's set with kinds (`refactor.extract`, `refactor.inline`), a "Fix All" twin for each fix, "Suppress or configure issues" | Nearly the same list without kinds; also "Generate overrides...", "Move static members..." |
+| Hierarchies, inlay hints, code lens, semantic tokens, formatting | All, as static capabilities | All, by dynamic registration |
+| Diagnostics model | Pull, registered dynamically | Pull |
+| Projects | `--autoLoadProjects` (finds them from the workspace folders) or its own `solution/open`/`project/open` notifications; answers `workspace/projectInitializationComplete`; loads through its own MSBuild build host | `--solution <file>`, else looks around the root |
+| Extras | `--telemetryLevel` (off by default), `--razorSourceGenerator`/`--razorDesignTimePath`/`--extension` for Razor | `--features metadata-uris,razor-support` |
+| Who keeps it | Microsoft, the server inside its own VS Code extensions | One maintainer, on Roslyn's workspace |
+
+**Recommended:** one row, C#'s server as a rule like Python's: **roslyn-ls first, csharp-ls
+when roslyn-ls is not found** (programs `roslyn-language-server`, then
+`Microsoft.CodeAnalysis.LanguageServer` as nixpkgs names it, then `csharp-ls`). roslyn-ls
+starts with `--stdio --autoLoadProjects --clientProcessId <WEEP's pid>`, so no notification of
+its own is needed to load a folder; the chosen solution (decision 6) is sent as `solution/open`
+only where a workspace holds more than one. **The owner decides**: whether csharp-ls is in the
+rule at all (it gives far fewer diagnostics), and whether its single-maintainer state matters.
+
+To check at rung 1: roslyn-ls's settings sections (recalled: pipe-separated names such as
+`csharp|inlay_hints`, which WEEP's `workspace/configuration` answer must map from
+`weep.roslyn.*`); its request when a project is not restored (recalled:
+`workspace/_roslyn_projectNeedsRestore`, which WEEP must answer with the Restore offer, never a
+restore); decompiled and metadata documents (a URI scheme WEEP opens read-only); how
+`--autoLoadProjects` chooses among several solutions.
+
+### 2. F#: FsAutoComplete
+
+FsAutoComplete 0.83 (Apache-2.0, checked): completion, hover, signature help, navigation,
+references, rename, code actions (~60 fixes, recalled), code lens, formatting through Fantomas,
+folding, selection ranges, semantic tokens, inlay hints (pipeline hints too, recalled), call
+hierarchy, **inline values**; diagnostics by push (`publishDiagnostics`; a pull answers "Method
+not found"); its own notifications (`fsharp/notifyWorkspace`, `fsharp/fileParsed`,
+`fsharp/documentAnalyzed`, `fsharp/testDetected`). No type hierarchy. No alternative of
+standing exists.
+
+**Recommended:** FsAutoComplete as F#'s only server, started with `--state-directory` set to a
+folder in WEEP's cache (its default is the working folder, so it would write into the project;
+the flag checked, the writes not). Its `fsharp/testDetected` feeds the Tests tool's gutter
+beside tree-sitter (decision 4). **The owner decides** nothing here unless he wants FSharpLint
+on by default (FsAutoComplete's linter setting; recalled).
+
+### 3. The debugger: netcoredbg, and what it lacks
+
+netcoredbg 3.1.3 (MIT, Samsung's) is the only open .NET debug adapter. `vsdbg` is Microsoft's
+and its licence limits it to Microsoft's own tools (recalled; the owner should read Microsoft's
+page once); Rider's debugger is its own. Checked: `--interpreter=vscode` on standard input and
+output, `initialize` advertising configuration done, conditional and function breakpoints, set
+variable and expression, exception info, exception filter options (`all`, `user-unhandled`),
+cancel and terminate; a launch of the fixture stopped at a verified breakpoint with its stack.
+It also has `--attach <pid>` and `--server[=port]`.
+
+**It lacks** (not advertised, checked): hit conditions, log points, data breakpoints, step-in
+targets (smart step into), goto targets (set next statement), restart frame, loaded sources,
+modules, disassembly, read memory; and, recalled: child-process sessions, Source Link and
+symbol servers, F# expressions (it evaluates C# syntax), Hot Reload but for a Tizen mode, a
+macOS arm64 release.
+
+**Recommended:** netcoredbg on its pipes (no port), as debugpy is; installed on a click from
+its pinned GitHub release archive with size and SHA-256 checked (rule 4's second kind of
+install, as js-debug's), never updated; else found on `PATH`. Hit counts and log points
+emulated by WEEP where the adapter has none (count the stops, evaluate the message, continue),
+if the debugger's common layer does not already. A .NET-only folder hides Memory, Disassembly
+and data breakpoints (`Rung::NativeDebug`, as for Python). No startup hook and no
+`DOTNET_MODIFIABLE_ASSEMBLIES` on a debuggee: nothing armed unasked (Rider arms Hot Reload on
+every debug start). **The owner decides**: whether macOS on Apple silicon without a .NET
+debugger is acceptable for now (the alternative is building netcoredbg from source).
+
+### 4. Tests: `dotnet test`, and which protocol
+
+Rider uses its own runner (`ReSharperTestRunner.dll` under each test project's runtime, over a
+port; live). WEEP has `dotnet test`, which drives xUnit, NUnit and MSTest through VSTest, or
+through Microsoft.Testing.Platform where the project opts in by `global.json` (its help says
+so). Checked flags: `--logger`, `--test-adapter-path`, `--list-tests`, `--filter`,
+`--results-directory`, `--settings`, `--no-build`, `--no-restore`. The options for the Tests
+tool's feed:
+
+1. **TRX at the end and the console logger's lines live** (`--logger trx;LogFileName=<f>`
+   beside `--logger console;verbosity=normal`): no artefact of WEEP's, no port, offline, every
+   adapter. TRX holds outcome, duration, message, stack and output per test; the live lines
+   give pass and fail as they come. The shape C and C++ already use (gtest's text live, its
+   JSON report for places; CTest's lines and `--output-junit`).
+2. **A VSTest logger of WEEP's own** (a .NET assembly passed by `--test-adapter-path` and
+   `--logger`) speaking the `##weep-test:` protocol, as the web and Python reporters do: live
+   starts and ends, test places. But it is a compiled .NET artefact: WEEP would ship a `.dll`
+   built outside cargo, or compile it on the user's machine against the SDK's own
+   `Microsoft.TestPlatform.ObjectModel` (offline, not checked).
+3. **vstest.console's design-mode protocol** (JSON over a socket, the way IDEs drove VSTest
+   before; recalled): discovery, runs and a custom test-host launch for debugging. A TCP port
+   on 127.0.0.1, which WEEP avoids where it can (web decision 25).
+
+**Recommended:** option 1 first, the `##weep-test:` reader fed by a Rust adapter over the
+console lines and the TRX, with option 2 kept for when rows or progress fall short. Gutter
+icons from the syntax tree (`[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestMethod]`,
+`[DataTestMethod]`, and F#'s `[<...>]` forms), F# also from `fsharp/testDetected`; reruns by
+`--filter "FullyQualifiedName=..."`; a test debugged by `VSTEST_HOST_DEBUG=1` (the host prints
+its pid and waits; recalled) and netcoredbg's attach. Microsoft.Testing.Platform projects:
+their own console output first, TRX only where the project has the extension (recalled), to
+check. **The owner decides**: the protocol (1, 2 or 3).
+
+### 5. The formatters
+
+**Recommended**, on the web pack's decision 5 (the project's tool where it has one, else the
+server's): C# is formatted by roslyn-ls (`.editorconfig`'s `csharp_*` and `dotnet_*` options),
+or by **CSharpier** (MIT) where the project has it (a `.csharpierrc*` or `csharpier` in
+`.config/dotnet-tools.json`), run on unsaved text as Prettier is in `weep-format`, never
+installed by WEEP; F# by FsAutoComplete, which calls Fantomas (Apache-2.0; the project's
+`fantomas` tool, else a global one; recalled), a missing Fantomas said with its install line.
+`dotnet format` is no formatter here: it is the "cleanup" that rewrites files on disk, a run row
+or an action, never on save. Both on Fleet's "On reformat" model, off on save by default.
+**The owner decides**: whether CSharpier's `Auto` follows Prettier's (on where the project has
+it, the departure the owner confirmed for Prettier on 2026-12-09).
+
+### 6. The solution without a project model
+
+**Decided (rule 5):** no wizard, no per-language project tree. **Recommended:** the solution
+and project files are a fourth build tool behind the seam cargo, npm and CMake already fill
+(`weep_cargo::BuildTool`), in a crate of its own (`weep-dotnet`, as `weep-cmake`), with:
+
+- **A row of its own for the project files** (as CMake's): `.sln`, `.slnx`, `.slnf`,
+  `.csproj`, `.fsproj`, `Directory.Build.props`, `Directory.Packages.props`. Its files make
+  the build tool present, not C#'s or F#'s rows (as a `CMakeLists.txt` makes CMake present and
+  no clangd).
+- **Read from files first**: the solutions' project lists (the `.sln` text format and the
+  `.slnx` XML), each project's own file for `TargetFramework(s)`, `OutputType`,
+  `PackageReference` and `ProjectReference` as written. **MSBuild's evaluation**
+  (`dotnet msbuild <proj> -getProperty:... -getItem:...`, JSON, checked form) only on the
+  user's act (opening or refreshing the tool), since it is a process and may reach the network
+  (below).
+- **The tree**: the solution, its projects (an executable, a library, a test project told
+  apart by `OutputType` and `IsTestProject`), each with its target frameworks, package and
+  project references; Build, Rebuild, Clean, Pack, Run, Debug and Test on them. **Not** a
+  virtual file tree: Files stays the tree of the disk; no Dependencies > Imports, Assemblies,
+  Analyzers nodes, no file nesting.
+- **Which solution**: one found, it is used; several, Fleet's `dotnet/open-solution` and
+  `dotnet/set-solution` (on a file chosen in Files) choose, kept in the workspace's `.weep/`
+  state, as CMake's presets are; a lone project with no solution above it is its own root (Rider
+  makes no `.sln` either).
+- **Fleet's ids**: `dotnet/solution/jump-to-tool`, `new-tool`, `show-in-solution`, the build
+  actions and their `solution-tree/*` twins answer in a .NET workspace as the common tool's
+  (`weep/build/*`) do; `add-package-dependency` and the three others run `dotnet add|remove`.
+- **Build output**: MSBuild's canonical lines (`file(line,col): error CODE: message
+  [project]`, the form CMake's reader already takes for MSVC) into Problems.
+
+**The owner decides**: the build tool as described; and whether Fleet's `dotnet/solution/*`
+ids are aliases of `weep/build/*` (recommended) or the .NET row's own.
+
+### 7. The .NET SDK as a toolchain kind
+
+The `dotnet` host picks the SDK itself from `global.json` (`sdk.version`, `rollForward`), so a
+kind must not restate that (CMake's reason for having none). But which `dotnet` install runs
+is a choice: Fleet's `dotnet.dotnetCli` lists them, and `DOTNET_ROOT`, `PATH`,
+`~/.dotnet`, `/usr/share/dotnet`, `/usr/lib/dotnet` hold them. Rider used the system's for
+everything the user's code touches (live). **Recommended:** a fourth `weep-toolchain` kind
+whose choice is the install root, whose item shows the SDK version the host resolves for the
+workspace (`dotnet --version` in the root, on Smart Mode or the selector, with the
+environment of "The network"), a `global.json` that no install satisfies said with its line
+(`dotnet-install.sh --version <v>`, recalled form), never downloaded (Rider offers an automatic
+SDK download; WEEP does not, rule 4). **The owner decides**: kind or no kind.
+
+### 8. NuGet help in project files
+
+**Recommended**, on the `weep_crates::Helper` seam as crates.io's and npm's: versions, outdated
+hints and completion of package ids in `PackageReference` and `PackageVersion` (central
+package management in `Directory.Packages.props`), from what is local first (the restore's
+`obj/project.assets.json`, the global packages folder `~/.nuget/packages` or `NUGET_PACKAGES`),
+and from nuget.org's public V3 API only under **`weep.nuget.registryLookups`** (default off,
+from the user's own settings), with the web pack's rules: only the public feed, nothing when
+the `NuGet.Config` chain names another source or clears the defaults, nothing for a package a
+`packageSourceMapping` sends elsewhere, no credential sent. Vulnerable and deprecated packages
+from `dotnet list package --vulnerable --deprecated --format json` on the user's act (it
+reaches the feeds). **The owner decides**: the key and the rules (they copy npm's).
+
+### 9. Installs on a click
+
+**Recommended**: csharp-ls, FsAutoComplete, CSharpier and Fantomas are .NET tools on nuget.org
+(recalled), so `dotnet` becomes the third manager of `weep_lang::Package` (after npm and uv):
+`dotnet tool install --tool-path <WEEP's folder> <id>`, on the click, under the environment
+of "The network". roslyn-ls: its usage line names it `roslyn-language-server`, consistent with
+a .NET tool of that name (recalled, to check before offering it); until checked, its install
+line only. netcoredbg: the pinned archive (decision 3). **The owner decides**: the third
+manager.
+
+### 10. Razor: the route left open
+
+Rung 0 is cheap (tree-sitter `razor`, MIT). Rung 1 has three routes, none checked:
+`rzls` (MIT, nixpkgs 10.0.0-preview; recalled that Microsoft has moved to the next route and
+may stop publishing it); roslyn-ls's Razor "cohosting" through `--razorSourceGenerator`,
+`--razorDesignTimePath` and `--extension` (flags checked), whose assemblies Microsoft ships
+inside its unfree VS Code extension though they are built from MIT sources; csharp-ls's
+`--features razor-support` (flag checked, behaviour not). **Recommended:** Razor and Blazor at
+rung 0 only, the route chosen after each is run on a `.razor` fixture. **The owner decides**:
+whether Razor is in the pack at all.
+
+### 11. One pack or two
+
+**Recommended:** one bundled pack (`packs/dotnet/`, "C# and F#"): C#, F# and the project files
+share the toolchain, the build tool, the debugger and the test runner. **The owner decides**
+the id and name.
+
+## The list of what will be missing
+
+What Rider has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
+has instead, if anything. From the probe's sections 5 to 12 and the live lane's section 12;
+re-read when a rung is built.
+
+### A. Needs ReSharper's engine (rule 3)
+
+1. Several hundred of the 1,075 C# inspections (ReSharper's redundancy and code-smell
+   families): the compiler's warnings (the 208 ReSharper mirrors), the SDK's 309 `CA` and 120
+   `IDE` rules and the project's analyzer packages, through roslyn-ls; the overlap is not
+   counted.
+2. Value and nullability analysis beyond the compiler's (pessimistic mode, integer ranges,
+   dispose analysis): the compiler's nullable warnings and the `CA2000` family.
+3. JetBrains' code annotations as analysis input (`[NotNull]`, `[Pure]`,
+   `[StringFormatMethod]`, contract and external annotations): none.
+4. Solution-wide analysis's "never used" family and its Errors in Solution: roslyn-ls's
+   full-solution diagnostics (compiler and analyzers, unused private members) in the Problems
+   tool, and the build's warnings.
+5. About 356 C# context actions and "apply in wider scope": Roslyn's refactorings (on the order
+   of 150, recalled) in the Alt+Enter list, wider scope only through "Fix All".
+6. Refactorings with no Roslyn twin: Change Signature, Safe Delete, Inline Field, Parameter
+   and Class, Extract Class, Extract Members to Partial, Copy Type, Invert Boolean, Make
+   Non-Static, Replace Constructor with Factory Method, Transform Parameters, Use Base Type
+   Where Possible, the conversions (abstract class and interface, indexer and method,
+   extension and static, global and local `using`), Introduce Variable for Substring, Move
+   Instance Method, Move to Outer Scope or Another Type, Push Members Down, Remove Unused
+   References, the localisation refactorings: Roslyn's set instead (extract method, introduce
+   local, constant and parameter, inline temporary and method, encapsulate field, move type to
+   file, generate members, property and method conversions, auto-property).
+7. Rename's related symbols, occurrences in strings and comments, and every refactoring's
+   conflict step: LSP rename of the symbol, and roslyn-ls's file rename to match a type.
+8. Value tracking (where a value comes from and goes): none.
+9. Navigate To's exposing and consuming APIs, extension methods of a type, generic
+   substitutions, conflicting declarations: none (overloads, function exits and flow targets
+   come later from the syntax tree and symbols).
+10. Find Usages grouped by read and write across the solution, and usages of related entities:
+    a plain references list, read and write told apart in the open file only.
+11. Code Vision's inheritor and exposing-API counts and the "IL code" lens: reference counts
+    from roslyn-ls's code lens, and the author from blame.
+12. Smart (type-matching) completion and ReSharper's ranking: Roslyn's completion with
+    unimported types.
+13. Postfix completion as ReSharper does it: WEEP's own postfix templates, later (Tier 2).
+14. Inlay hints for type conversions and interceptors: parameter-name and type hints.
+15. Generating relational comparers, formatting members, delegating members and the dispose
+    pattern: Roslyn's generate constructor, equality, overrides, implement interface.
+16. Language injections in strings beyond regex and JSON (SQL, HTML): regex and JSON colours
+    for `[StringSyntax]` strings through semantic tokens (recalled).
+17. The formatter's ~340 ReSharper-only options, the Strict, Spacious and Compact presets,
+    alignment in columns: Roslyn's ~40 `.editorconfig` options, or CSharpier.
+18. File layout and member rearrangement: none.
+19. ReSharper-only syntax styles (trailing commas, empty-string style, named arguments by
+    type): `.editorconfig`'s `csharp_style_*` and `dotnet_style_*` with the `IDE` rules.
+20. The `.DotSettings` layers and the two Fleet keys that name the engine
+    (`dotnet.useDotSettings`, `dotnet.modernQuickFixes`): `.editorconfig` only; the keys absent.
+21. Entity Framework analysis, CQRS validation, the Problems view's "SafeCode" tab: none.
+22. F#: resolving C# from F# without a build: FsAutoComplete reads C# projects as built
+    references (recalled).
+23. F#: base and derived types (no type hierarchy in FsAutoComplete): implementations and
+    references.
+24. F#: about half of ReSharper's ~21 F# redundancy inspections: the F# compiler's
+    diagnostics, FsAutoComplete's unused-open and simplify-name analyzers, FSharpLint.
+25. Analysis of `.resx`, `Web.config`, XAML (76 inspections) and ASP.NET Web Forms: the files
+    edited as text.
+
+### B. Needs JetBrains' own tools: nothing open does it
+
+1. Hot Reload while debugging (apply on step, resume or save) and Edit and Continue: `dotnet
+   watch` rows reload while running, without the debugger (but see D.3).
+2. XAML Hot Reload (WPF, MAUI) and Blazor WebAssembly Hot Reload: none.
+3. The predictive debugger: none.
+4. The LINQ debugger, collection visualisers, the debugger's data grid, "Pin to top", object
+   marking: the Variables tree and evaluation.
+5. The heap Memory view (instances of a type): none.
+6. Data breakpoints: none (hidden in a .NET-only folder).
+7. Set next statement: none.
+8. Smart step into: plain step into.
+9. Freezing threads, async logical stacks, the Tasks view: threads, stacks and WEEP's Parallel
+   Stacks from them.
+10. The Modules view: none.
+11. F# expressions in the debugger: C#-syntax evaluation; stepping and variables in F# code
+    work.
+12. Debugging child processes in one session: a netcoredbg session per process, attach by pid.
+13. Crash-dump debugging: none (`dotnet-dump` in the user's terminal).
+14. Stepping into decompiled code, Source Link and symbol servers in the debugger: the user's
+    own portable PDBs.
+15. Mono remote and Unity debugging, the Windows JIT debugger: none.
+16. dotTrace, dotMemory, Dynamic Program Analysis and the Monitoring window: the user's
+    `dotnet-trace`, `dotnet-counters`, `dotnet-gcdump` in the terminal; a flame graph is the
+    roadmap's "Later or never".
+17. dotCover's per-test coverage, highlighting by test, continuous testing by affected tests,
+    dotMemory Unit: coverlet's whole-run coverage in the Coverage tool (D.11).
+18. ReSharper Build (skipping projects whose public API did not change): MSBuild's own
+    incremental build with `-m`.
+19. The XAML previewer, the WPF previewer, the WinForms designer: none.
+20. JIT disassembly and Crossgen on demand: IL and decompiled C# through `ilspycmd` (rung 6).
+21. ReSharper's test runner (lazy discovery from metadata, live rows from its own process):
+    `dotnet test` (decision 4); rows as each adapter names them.
+22. The embedded restore engine and the MSBuild task of Rider's own (projects load with no
+    visible process): roslyn-ls's own build host loads them; restore is a visible `dotnet
+    restore` on the user's click.
+23. ReSharper's Command Line Tools (`InspectCode`, `CleanupCode`): `dotnet format`.
+
+### C. Out by scope or by WEEP's rules
+
+1. Unity, Unreal, Godot, RenderDoc, Noesis, Live++, with their run types, inspections and
+   windows, and Fleet's `dotnet-unity-attach` (the roadmap's "Out").
+2. Windows- and Apple-only targets: IIS and IIS Express, UWP, WinUI, MAUI and Xamarin devices,
+   the iOS, Mac and Android run types, the Mac agent.
+3. Cloud: Azure Functions and Azurite, Azure DevOps, publishing to IIS, FTP and Azure,
+   Aspire's resource graph and dashboard (its host runs as a `dotnet` row).
+4. The Package Manager Console (PowerShell and Visual Studio's automation model).
+5. `packages.config` migration, binding redirects, web references (WCF), XDT transforms, T4,
+   `.sqlproj` projects: the files edited as text.
+6. New Project, New Solution and Add Item dialogs (rule 5): `dotnet new` from a Goto list of
+   templates (Fleet's `dotnet/solution/new-project`), later.
+7. The Solution view as a virtual tree (Dependencies > Imports, Assemblies, Analyzers,
+   Frameworks; file nesting; Show All Files; load and unload): Files, and the build tool's
+   tool listing projects and references (decision 6).
+8. Solution filters made or edited in the IDE (`.slnf`), "Save as `.slnx`": a `.slnf` read
+   as a solution; `dotnet sln migrate` as a command (recalled).
+9. Unit test sessions (several, named, locked, appended, persisted with their results): one
+   Tests tool.
+10. A static method run type: a `dotnet` row or an F# script.
+11. Command-line argument presets: run.json's `args`.
+12. ASP.NET Core's views of its own (Endpoints, controller-to-view navigation): roslyn-ls's
+    route-string colours and completion (recalled); `dotnet user-secrets` and `dotnet dev-certs`
+    in the terminal. The roadmap leaves frameworks out of a pack, as Django from Python's.
+13. EF6 and EF Core dialogs: `dotnet ef` commands as actions or run rows, later (rung 6).
+14. Docker for .NET and remote debugging over SSH, WSL or Docker: the roadmap's Services and
+    "Later or never".
+15. NuGet credentials stored by WEEP and the private feeds' sign-in: NuGet's own credential
+    providers, untouched.
+16. Restore on open, nuget.org asked when the NuGet window opens, the SDK downloaded by itself
+    (rule 4): restore on the click, lookups behind a key, a missing SDK said with its line.
+17. Rider's `.idea/.idea.<Solution>/` and `*.sln.DotSettings.user`: WEEP writes only its
+    `.weep/`.
+18. The AI features (the agent plugin, full-line completion, the IDE's MCP servers): never.
+
+### D. Waiting on a decision or a check
+
+1. Razor and Blazor beyond rung 0 (decision 10).
+2. The "..." refactorings with options (Extract Interface's members, Extract Base Class, Pull
+   Members Up, Move to Namespace): whether roslyn-ls lets a client answer the options;
+   meanwhile what it does with its defaults, or nothing.
+3. Hot Reload while debugging through `dotnet watch` with netcoredbg attached: whether the
+   runtime applies the deltas with a debugger attached is not determined.
+4. C# Interactive: no REPL in the SDK; `dotnet-script` (MIT) or `csharprepl` (MPL-2.0) where
+   the user has one, if the owner wants the row.
+5. Blazor WebAssembly debugging through Microsoft's debug proxy under js-debug: unverified.
+6. Completion and checks in project files (MSBuild properties, items, targets): a community
+   MSBuild server exists (recalled, unchecked); package versions come from decision 8.
+7. Roslyn's syntax tree view: roslyn-ls's syntax-tree request (recalled) to check.
+8. The debugger on macOS Apple silicon: no netcoredbg release for it (recalled; decision 3).
+9. Debugging a test from its icon: rides on decision 4's protocol.
+10. Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
+    and TRX to check before rung 3.
+11. Coverage: coverlet's collector writes Cobertura (a reader to write; whether the SDK 10 test
+    templates reference it is not determined), `coverlet.msbuild` writes lcov (a package the
+    project must have); `dotnet-coverage` is closed and not used.
+12. Project SDKs fetched by MSBuild's NuGet resolver while a project is evaluated: whether
+    WEEP's evaluations and roslyn-ls's loads can be kept off the network ("The network").
+
+### The counts
+
+| Group | Lines |
+|---|---|
+| A. Needs ReSharper's engine | 25 |
+| B. Needs JetBrains' own tools | 23 |
+| C. Out by scope or rules | 18 |
+| D. Waiting on a decision or a check | 12 |
+| **All** | **78** |
+
+### What WEEP keeps, for balance
+
+Compiler and analyzer diagnostics with fixes and Fix All; completion with import completion,
+hover, signature help, navigation, rename, both hierarchies (call hierarchy in F# too), inlay
+hints, code lens, semantic tokens, Roslyn's refactorings; `.editorconfig` code style and
+naming; formatting by Roslyn, CSharpier or Fantomas; organise imports; decompiled navigation;
+the solution in the build tool's tool; build, clean, pack, publish to a folder; NuGet add,
+remove, outdated and vulnerable, lookups behind a key; Fleet's three .NET run types, `dotnet
+watch`, F# scripts and .NET 10's file-based programs; NUnit, xUnit and MSTest in the Tests
+tool; netcoredbg's breakpoints with conditions, functions and exceptions, stepping, variables,
+evaluation and setting; coverage through coverlet; F# at near parity.
+
+## Rungs (the plan)
+
+Sizes as the roadmap's (S to XL); the pack as a whole is XL. C# and F# climb together; F#'s
+rung 1 is the cheapest of the pack.
+
+| Rung | What | Open tool (licence, version the probe ran) | Size |
+|---|---|---|---|
+| 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M |
+| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L |
+| 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M |
+| 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L |
+| 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M |
+| 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L |
+| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item |
+
+Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
+tested against the real tool, each id in `docs/weep-ids.md`, each constant an estimate in
+`docs/fleet-probe.md`, the surfaces seen in both skins, the quiet test.
+
+## What makes the tools show
+
+**Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
+workspace. **Recommended**, by the precedents: a manifest alone brings its build tool's tool
+and nothing else (a `Cargo.toml` the Cargo tool, a `package.json` npm's, a `CMakeLists.txt`
+CMake's and no clangd), while a configuration file with no build tool brings nothing (a
+`pyproject.toml` alone brings nothing of Python). So:
+
+| Thing | Shows or runs when (recommended) |
+|---|---|
+| The .NET build tool's tool, `weep/build/*` and Fleet's `dotnet/solution/*` in Goto and the keymap; reading the solution and project files | A `.sln`, `.slnx`, `.slnf`, `.csproj` or `.fsproj` in the index or root folder, never under what git ignores |
+| The C# or F# row: the toolchain item, the "Toolchains" rows, the Settings page; reading the `dotnet` installs; `global.json` read | A C# or F# file in the index |
+| `dotnet --version` (the toolchain's probe) | Smart Mode on with a C# or F# file present, or the selector opened |
+| roslyn-ls (or csharp-ls), FsAutoComplete | A file of theirs opened in an editor with Smart Mode on |
+| Tests, `weep/tests/*`, Coverage | A C# or F# file present (their runner is the language's, as Python's) |
+| Run icons on entry points, tests, launch profiles | A file of theirs opened; nothing started |
+| `dotnet msbuild -getProperty/-getItem` | The build tool's tool opened or refreshed |
+| `dotnet build`, `run`, `test`, `watch`, `fsi`, `restore`, netcoredbg | The user runs, builds, tests, debugs or restores |
+| Memory, Disassembly, data breakpoints | Not in a folder whose every language with an adapter is .NET's |
+
+A `global.json`, `Directory.Build.props`, `Directory.Packages.props`, `NuGet.Config`,
+`.editorconfig`, `launchSettings.json`, `dotnet-tools.json`, `bin/` or `obj/` alone brings
+nothing. **The owner decides**: whether a project or solution file alone brings the build
+tool's tool (recommended, as `package.json` and `CMakeLists.txt` do), since a repository of
+another language often holds a small .NET project.
+
+## The network
+
+**Decided (rule 4)**: nothing of the pack reaches the network by itself, NuGet restore
+included: it is the user's click only.
+
+What of `dotnet` reaches the network by itself, and how WEEP keeps it from happening unasked
+(**recommended**; the flags checked against SDK 10.0.404's help, the variables recalled):
+
+| What goes out | When | WEEP's guard |
+|---|---|---|
+| NuGet restore, implicit | `dotnet build`, `run`, `test`, `watch`, `publish`, `pack` and `list package` restore first (each has `--no-restore`; `run`, `test`, `publish`, `pack` with `--no-build` imply it) | Every command line WEEP composes carries `--no-restore`. A build that fails for want of a restore (`NETSDK1004`, the assets file missing) is said with a **Restore** offer: `dotnet restore <sln or proj>` on the click. Fleet's `dotnet.build.restoreBeforeBuild`, read from the user's own settings only (never a workspace's), lets builds restore |
+| Telemetry | Every `dotnet` command unless opted out | `DOTNET_CLI_TELEMETRY_OPTOUT=1` on every .NET process WEEP starts; roslyn-ls's `--telemetryLevel` stays at its default, off (checked) |
+| Workload update checks | The CLI's background check for workload manifests | `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` |
+| Template update checks | `dotnet new` from a template package | `--no-update-check` (checked) |
+| Project SDKs from NuGet | MSBuild's NuGet SDK resolver, when a project names an SDK the install lacks (or `global.json`'s `msbuild-sdks`), at evaluation: so possibly in `dotnet msbuild -getProperty` and in a server's load (recalled) | **Not determined**: how to switch the resolver off for WEEP's evaluations; to check before rung 5 (D.12). Until then the evaluation runs only on the user's act |
+| Source Link sources | A server's "go to definition" into a library may fetch the library's sources (recalled: the C# extension's `dotnet.navigation.navigateToSourceLinkAndEmbeddedSources`) | Off unless a `weep.` key; decompiled source instead (local) |
+| A restore roslyn-ls would run | When it finds an unrestored project it asks the client (recalled) | Answered with the Restore offer; never restored by itself |
+| `#r "nuget: ..."` in an F# script; `#:package` in a file-based program | When the user runs it | The user's run reaches what it reaches; WEEP adds nothing |
+| nuget.org lookups for the manifest help | Typing in a project file | `weep.nuget.registryLookups`, default off (decision 8) |
+| Installs | The user's click | `dotnet tool install --tool-path` into WEEP's folder (decision 9), netcoredbg's pinned archive (decision 3) |
+
+Also set on .NET processes WEEP starts: `DOTNET_NOLOGO=1`; `DOTNET_GENERATE_ASPNET_CERTIFICATE=false`
+(recalled; the first run otherwise makes a development certificate). A row of WEEP's types or
+Fleet's gets them; a `command` row and the terminal are the user's own. No test of WEEP's
+reaches the network: test packages come from a variable naming a local folder, as
+`WEEP_TEST_NPM_INSTALL` and `WEEP_NPM_ONLINE` gate the web pack's.
+
+## Environment notes from the live lane
+
+- **The 108-byte Unix socket path.** .NET's named pipes are Unix sockets at
+  `$TMPDIR/CoreFxPipe_<name>`; Linux allows 108 bytes in a socket's path (macOS 104). Under the
+  probe's deep scratch `TMPDIR`, every .NET process Rider launched for debugging died in Hot
+  Reload's startup hook (`02-live.md`, preamble and 1.4). The web pack met the same with
+  js-debug (`docs/web/closing.md`). WEEP: start roslyn-ls on `--stdio` (not `--pipe`) and
+  netcoredbg on its pipes; hand .NET processes a short `TMPDIR` of WEEP's own (under
+  `/tmp`) when the inherited one would pass the limit, or at least say so; run the pack's tests
+  under a short `TMPDIR`. MSBuild's worker nodes talk over such pipes too (recalled).
+- **Hot Reload's startup hook.** Rider arms Hot Reload on every debug start: a delta applier as
+  `DOTNET_STARTUP_HOOKS`, `DOTNET_MODIFIABLE_ASSEMBLIES=debug` and the pipe's name in
+  `DOTNET_WATCH_HOTRELOAD_NAMEDPIPE_NAME`, the same mechanism as `dotnet watch`. WEEP sets none
+  of them on a debuggee: Hot Reload is the `dotnet watch` row's, asked for.
+- **The system SDK.** Rider ran everything the user's code touches (MSBuild, test hosts, F#
+  Interactive, the debuggee's `DOTNET_ROOT`) on the machine's SDK, its bundled runtime only
+  for its own workers: the toolchain kind (decision 7) does the same with one install.
+- **First use writes into the home folder.** `dotnet`'s first run writes sentinels under
+  `DOTNET_CLI_HOME` (or the home), `.templateengine/` and the tools' path marker (seen with a
+  scratch home on 2026-12-20). The pack's tests run with a scratch `DOTNET_CLI_HOME` and
+  `NUGET_PACKAGES`, as the probe's harness did.
+- **FsAutoComplete's state folder** defaults to the working folder (decision 2).
+- **What Rider writes into a solution** (`.idea/.idea.<Solution>/`, `*.sln.DotSettings.user`,
+  `obj/rider.project.restore.info`): WEEP writes none of it; restore's own `obj/` files are
+  the user's restore's.
+- **The decompiler's licence notice** Rider shows while debugging: roslyn-ls and csharp-ls ship
+  ICSharpCode.Decompiler (MIT) inside them; no notice is needed for WEEP's decompiled view.
+
+## Ids
+
+**Fleet's, to take** (rule 1): the 26 `dotnet/*` actions (mapped in the probe's synthesis;
+`dotnet/invalidate-resharper-caches` and `dotnet/open-backend-log-configuration` name the
+engine and have no open meaning), the 6 keys `dotnet.dotnetCli`, `dotnet.msbuild`,
+`dotnet.build.parallelProcessCount`, `dotnet.build.restoreBeforeBuild`,
+`dotnet.autoFocusSolutionView`, `dotnet.autoSpawnSolutionView`, and the run.json types
+`dotnet`, `dotnet-launch-settings`, `dotnet-test-experimental`. Absent: `dotnet.useDotSettings`,
+`dotnet.modernQuickFixes`, `dotnet-unity-attach`.
+
+**WEEP's own, likely** (to be fixed in the lanes and listed in `docs/weep-ids.md`): settings
+prefixes for the servers' sections (`weep.roslyn.*`, `weep.csharp-ls.*`,
+`weep.fsautocomplete.*`), `weep.nuget.registryLookups`, run types for F# scripts, file-based
+programs and `dotnet watch`, the folders `servers/<row>` and `adapters/netcoredbg`.
+
+## Not determined
+
+To settle before the rung that needs it:
+
+- How many of the ~620 C# inspections outside the compiler's warnings and Unity's have a `CA`,
+  `IDE` or analyzer-package twin, and how many of the ~356 context actions a Roslyn one (an
+  id-by-id mapping of the probe's `raw/static/inspections-csharp.tsv`; a fixture per action).
+- Whether roslyn-ls lets a client answer its "..." refactorings' options (D.2).
+- roslyn-ls's settings sections, its restore request, its metadata URIs, its choice among
+  several solutions under `--autoLoadProjects`, its workspace diagnostics (rung 1).
+- netcoredbg's `justMyCode` and step filtering, return values, `DebuggerDisplay`, per-type
+  exception breakpoints (rung 4).
+- `dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
+  (rung 3; needs test packages from a local feed).
+- MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
+  reference coverlet's collector.
+- Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
+  (decision 9).
+- Razor's three routes (decision 10).
+- `vsdbg`'s licence text, read by the owner once.
+
+## Out, and why
+
+Groups A to C of the list above: what needs ReSharper's engine (rule 3), what only
+JetBrains' own tools do, and what the roadmap and its rules leave out (the game engines, the
+designers, Windows- and Apple-only targets, the cloud, wizards and a project tree, restore and
+downloads unasked). The roadmap's entry already named Unity, Unreal, Godot, the XAML preview,
+dotTrace, dotMemory and dotCover.
