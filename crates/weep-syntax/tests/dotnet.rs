@@ -3,6 +3,7 @@
 //! comments, and `complete-statement`'s form for C#.
 
 use std::path::Path;
+use weep_syntax::indent::{after_line, Step};
 use weep_syntax::symbols::{crumb_at, declared, outline, searched};
 use weep_syntax::{complete_statement, Highlighter, Language, Shows, SymbolKind, SyntaxTree};
 
@@ -1133,4 +1134,44 @@ fn razor_is_csharp_with_html_elements() {
         .comments(source)
         .iter()
         .any(|r| &source[r.clone()] == "@* A comment *@"));
+}
+
+/// Enter in F#: one level in after a line that opens an offside block.
+#[test]
+fn enter_after_an_fsharp_head_goes_in() {
+    let fs = |line: &str| after_line(Language::FSharp, line);
+    for line in [
+        "let f x =",
+        "type Shape =",
+        "    member this.Area() =",
+        "    | Some x ->",
+        "match x with",
+        "if a then",
+        "else",
+        "for i in 1 .. 10 do",
+        "try",
+        "x <- ",
+        "let f = function",
+        "let g x = // a note",
+        "let h x = (* a note *)",
+        "    interface IDisposable with",
+    ] {
+        assert_eq!(fs(line), Step::Deeper, "{line:?}");
+    }
+    for line in [
+        "let x = 1",
+        "printfn \"a =\"",
+        "if a <= b && c >=",
+        "let s = \"open",
+        "(* open",
+        "x",
+        "",
+    ] {
+        assert_eq!(fs(line), Step::Same, "{line:?}");
+    }
+    assert_eq!(
+        after_line(Language::FSharpSignature, "type Shape ="),
+        Step::Deeper
+    );
+    assert_eq!(after_line(Language::CSharp, "if (x)"), Step::Same);
 }

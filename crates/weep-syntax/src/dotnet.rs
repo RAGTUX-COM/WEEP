@@ -19,6 +19,7 @@
 //! signature file. Every kind is an estimate: Fleet's Symbols tool was not
 //! seen on .NET files.
 
+use crate::indent::Step;
 use crate::symbols::{Crumb, Shows, Symbol, SymbolKind};
 use std::ops::Range;
 use tree_sitter::Node;
@@ -1307,4 +1308,75 @@ fn top_level(text: &str) -> impl Iterator<Item = &str> {
         }
     }
     items.into_iter()
+}
+
+/// The indenter's step after an F# line ([`crate::indent::after_line`]):
+/// one level deeper after a line whose code ends in `=`, `->` or `<-`
+/// (a binding's or a type's head, a match arm, an assignment going on
+/// below) or in a word that opens a block; the line's own indentation
+/// otherwise, and inside a string or a comment left open.
+pub(crate) fn fsharp_step_after(line: &str) -> Step {
+    let mut code = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_string = false,
+                _ => {}
+            }
+            code.push(' ');
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                code.push(' ');
+            }
+            '/' if chars.peek() == Some(&'/') => break,
+            '(' if chars.peek() == Some(&'*') => {
+                // A comment closed on the line is left out; one left open
+                // leaves the line as it is.
+                chars.next();
+                let mut closed = false;
+                while let Some(c) = chars.next() {
+                    if c == '*' && chars.peek() == Some(&')') {
+                        chars.next();
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Step::Same;
+                }
+            }
+            c => code.push(c),
+        }
+    }
+    if in_string {
+        return Step::Same;
+    }
+    let code = code.trim_end();
+    if code.ends_with("->") || code.ends_with("<-") {
+        return Step::Deeper;
+    }
+    if code.ends_with('=') && !code.ends_with("<=") && !code.ends_with(">=") {
+        return Step::Deeper;
+    }
+    let last = code
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '!'))
+        .next()
+        .unwrap_or("");
+    let opens = matches!(
+        last,
+        "then" | "else" | "do" | "do!" | "with" | "try" | "finally" | "function" | "begin" | "lazy"
+    );
+    if opens {
+        Step::Deeper
+    } else {
+        Step::Same
+    }
 }

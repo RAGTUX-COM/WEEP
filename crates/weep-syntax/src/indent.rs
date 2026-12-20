@@ -8,7 +8,9 @@
 //! (`return`, `pass`, `raise`, `break`, `continue` leave nothing after them
 //! in it). Enter after such a line puts the caret where the next line of
 //! code goes, as IntelliJ's Python editor does (Fleet's own is unprobed:
-//! an estimate, `docs/fleet-probe.md`).
+//! an estimate, `docs/fleet-probe.md`). F#'s blocks go by indentation as
+//! Python's do: a binding's head ends in `=`, a match arm's in `->`, and
+//! `then`, `do`, `with` open what follows (an estimate too).
 
 use crate::Language;
 
@@ -27,9 +29,13 @@ pub enum Step {
 /// the caret, its indentation included) when Enter breaks it there. `Same`
 /// for every language but Python, and for a Python line that leaves a
 /// bracket or a string open: the brackets' rule is the indenter's own.
+/// F#'s offside blocks open one level deeper after a line ending in `=`,
+/// `->` or `<-` or in a word that starts a block (`then`, `else`, `do`,
+/// `with`, `try`, `finally`, `function`; `crate::dotnet`).
 pub fn after_line(language: Language, line: &str) -> Step {
     match language {
         Language::Python => crate::python::step_after(line),
+        Language::FSharp | Language::FSharpSignature => crate::dotnet::fsharp_step_after(line),
         _ => Step::Same,
     }
 }
