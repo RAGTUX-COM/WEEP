@@ -1,10 +1,12 @@
 //! The URL forms a connection's `url` may take, read by hand (no `url`
-//! crate: three schemes, and a password has to be cut out of the text as it
+//! crate: a few schemes, and a password has to be cut out of the text as it
 //! stands). Each driver's own form, and the same with DataGrip's `jdbc:` in
 //! front so a URL copied from there works:
 //!
 //! - `postgresql://[user[:password]@][host][:port][/database][?key=value&...]`,
 //!   also `postgres://` (libpq's URI);
+//! - `mysql://` and `mariadb://` of the same form (Connector/J's and
+//!   MariaDB Connector/J's, a Unix socket as `?socket=/path`);
 //! - `sqlite:<path>` and `duckdb:<path>`, with `:memory:` or nothing for a
 //!   database in memory.
 
@@ -42,7 +44,7 @@ fn scheme(url: &str) -> Option<(String, &str)> {
 
 /// Whether the scheme has an authority (`//user@host:port/...`).
 fn has_authority(scheme: &str) -> bool {
-    matches!(scheme, "postgresql" | "postgres")
+    matches!(scheme, "postgresql" | "postgres" | "mysql" | "mariadb")
 }
 
 /// Takes `url` apart, or says what is wrong with it.
@@ -217,6 +219,29 @@ mod tests {
         assert_eq!(parts.database.as_deref(), Some("shop"));
         assert_eq!(parts.params["sslmode"], "require");
         assert_eq!(parts.params["application_name"], "WEEP");
+    }
+
+    #[test]
+    fn mysql_and_mariadb_urls_are_read_as_postgres_ones() {
+        let parts =
+            parse("jdbc:mysql://ann:pw@db.example:3307/shop?socket=%2Ftmp%2Fmy.sock").unwrap();
+        assert_eq!(parts.scheme, "mysql");
+        assert_eq!(parts.user.as_deref(), Some("ann"));
+        assert_eq!(parts.password.as_deref(), Some("pw"));
+        assert_eq!(parts.host.as_deref(), Some("db.example"));
+        assert_eq!(parts.port, Some(3307));
+        assert_eq!(parts.database.as_deref(), Some("shop"));
+        assert_eq!(parts.params["socket"], "/tmp/my.sock");
+        let parts = parse("mariadb://localhost/shop").unwrap();
+        assert_eq!(parts.scheme, "mariadb");
+        assert_eq!(parts.database.as_deref(), Some("shop"));
+        assert_eq!(
+            strip_password("jdbc:mariadb://ann:pw@db/shop?password=x&a=1"),
+            (
+                "jdbc:mariadb://ann@db/shop?a=1".to_string(),
+                Some("x".to_string())
+            )
+        );
     }
 
     #[test]

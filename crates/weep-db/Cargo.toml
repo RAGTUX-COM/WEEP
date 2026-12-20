@@ -28,6 +28,9 @@ duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"], optio
 # reading after a page; tokio (MIT; gpui brings it already) is run on the session's own thread.
 tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time"] }
+# MySQL's and MariaDB's protocol (MIT or Apache-2.0), on the same tokio runtime as PostgreSQL's:
+# no TLS, zlib in Rust (`minimal-rust`), so no C library comes with it.
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
 futures.workspace = true
 
 [dev-dependencies]

@@ -83,6 +83,9 @@ impl Ident {
 
 /// The text's tokens, comments included.
 pub(crate) fn tokens(chars: &[char], driver: &Driver) -> Vec<Token> {
+    // MySQL's `"` is a string (unless `ANSI_QUOTES`), its names are in
+    // backticks.
+    let strings = driver.is_mysql();
     script::lex(chars, driver)
         .into_iter()
         .filter(|(range, _)| !range.is_empty())
@@ -115,6 +118,12 @@ pub(crate) fn tokens(chars: &[char], driver: &Driver) -> Vec<Token> {
                 }
                 Tok::Other => match first {
                     '\'' => token(Lex::Str, String::new(), None, n >= 2 && last == '\''),
+                    '"' if strings => token(Lex::Str, String::new(), None, n >= 2 && last == '"'),
+                    // MySQL's versioned code (`/*!40101 ... */`).
+                    '/' if text.get(1) == Some(&'*') => {
+                        let closed = n >= 4 && text.ends_with(&['*', '/']);
+                        token(Lex::Comment, String::new(), None, closed)
+                    }
                     'E' | 'e' => token(Lex::Str, String::new(), None, n >= 3 && last == '\''),
                     '"' | '`' | '[' => {
                         let close = if first == '[' { ']' } else { first };
@@ -357,6 +366,24 @@ fn start_keywords(driver: &Driver) -> Vec<&'static str> {
             "CREATE SCHEMA",
             "CREATE MACRO",
         ][..],
+        Driver::Mysql | Driver::Mariadb => &[
+            "SHOW TABLES",
+            "SHOW DATABASES",
+            "SHOW CREATE TABLE",
+            "DESCRIBE",
+            "USE",
+            "REPLACE INTO",
+            "TRUNCATE TABLE",
+            "CALL",
+            "SET",
+            "START TRANSACTION",
+            "CREATE DATABASE",
+            "CREATE PROCEDURE",
+            "CREATE FUNCTION",
+            "CREATE TRIGGER",
+            "LOAD DATA",
+            "DELIMITER",
+        ][..],
         Driver::Other(_) => &[][..],
     });
     words
@@ -396,6 +423,15 @@ fn after_table_keywords(driver: &Driver) -> Vec<&'static str> {
         Driver::Duckdb => &["QUALIFY", "ASOF JOIN", "POSITIONAL JOIN", "USING SAMPLE"][..],
         Driver::Postgresql => &["FOR UPDATE", "TABLESAMPLE", "ON CONFLICT"][..],
         Driver::Sqlite => &["ON CONFLICT", "INDEXED BY", "NOT INDEXED"][..],
+        Driver::Mysql | Driver::Mariadb => &[
+            "FOR UPDATE",
+            "LOCK IN SHARE MODE",
+            "STRAIGHT_JOIN",
+            "USE INDEX",
+            "FORCE INDEX",
+            "IGNORE INDEX",
+            "ON DUPLICATE KEY UPDATE",
+        ][..],
         Driver::Other(_) => &[][..],
     });
     words
@@ -438,6 +474,7 @@ fn after_expression_keywords(driver: &Driver, clause: &str) -> Vec<&'static str>
         Driver::Sqlite => &["GLOB", "IS NOT"][..],
         Driver::Postgresql => &["ILIKE", "SIMILAR TO", "IS DISTINCT FROM"][..],
         Driver::Duckdb => &["ILIKE", "GLOB", "QUALIFY", "IS DISTINCT FROM"][..],
+        Driver::Mysql | Driver::Mariadb => &["REGEXP", "RLIKE", "SOUNDS LIKE", "DIV", "XOR"][..],
         Driver::Other(_) => &[][..],
     });
     let first: &[&str] = match clause {
@@ -456,7 +493,10 @@ fn expression_keywords(driver: &Driver) -> Vec<&'static str> {
     let mut words = vec![
         "CASE", "NOT", "EXISTS", "NULL", "TRUE", "FALSE", "CAST", "DISTINCT", "SELECT",
     ];
-    if *driver == Driver::Postgresql || *driver == Driver::Duckdb {
+    if matches!(
+        driver,
+        Driver::Postgresql | Driver::Duckdb | Driver::Mysql | Driver::Mariadb
+    ) {
         words.push("INTERVAL");
     }
     words
@@ -514,13 +554,36 @@ fn builtin_functions(driver: &Driver) -> Vec<&'static str> {
             "concat",
             "regexp_matches",
         ][..],
+        Driver::Mysql | Driver::Mariadb => &[
+            "substring",
+            "concat",
+            "concat_ws",
+            "ifnull",
+            "if",
+            "now",
+            "curdate",
+            "date_format",
+            "str_to_date",
+            "date_add",
+            "datediff",
+            "group_concat",
+            "json_extract",
+            "json_object",
+            "instr",
+            "locate",
+            "greatest",
+            "least",
+            "last_insert_id",
+            "uuid",
+        ][..],
         Driver::Other(_) => &[][..],
     });
     words
 }
 
 /// A name as it is written into a statement: quoted only where it needs it
-/// (not a plain word, a reserved word, or in PostgreSQL, upper case).
+/// (not a plain word, a reserved word, or in PostgreSQL, upper case), in
+/// the dialect's quotes.
 pub fn identifier(name: &str, driver: &Driver) -> String {
     let mut chars = name.chars();
     let plain = chars
@@ -532,7 +595,7 @@ pub fn identifier(name: &str, driver: &Driver) -> String {
     if plain {
         name.to_string()
     } else {
-        crate::catalog::quote(name)
+        driver.quote(name)
     }
 }
 
@@ -1174,7 +1237,8 @@ pub(crate) fn lookup<'c>(catalog: &'c Catalog, parts: &[Ident], driver: &Driver)
             let lower = name.name.to_lowercase();
             let own = ["sqlite_", "pg_", "duckdb_", "information_schema"]
                 .iter()
-                .any(|p| lower.starts_with(p));
+                .any(|p| lower.starts_with(p))
+                || (driver.is_mysql() && lower == "dual");
             let all_read = order.first().is_some_and(|s| s.current)
                 && order
                     .iter()
@@ -1674,8 +1738,8 @@ impl<'d> Items<'d> {
             if item.kind == ItemKind::Keyword {
                 return;
             }
-            if !item.insert.starts_with('"') && !item.snippet {
-                item.insert = crate::catalog::quote(&item.label);
+            if !item.insert.starts_with(['"', '`']) && !item.snippet {
+                item.insert = self.driver.quote(&item.label);
             }
             item.filter = item.insert.clone();
         }
@@ -2204,6 +2268,29 @@ mod tests {
     }
 
     const SQLITE: Driver = Driver::Sqlite;
+
+    #[test]
+    fn mysql_has_its_words_backticks_and_strings() {
+        let my = Driver::Mysql;
+        let c = at("|", &my, None);
+        assert!(labels(&c).contains(&"SHOW TABLES"));
+        assert!(!labels(&c).contains(&"PRAGMA"));
+        assert_eq!(identifier("Big Table", &my), "`Big Table`");
+        assert_eq!(identifier("order", &my), "`order`");
+        assert_eq!(identifier("Orders", &my), "Orders");
+        let cat = shop();
+        // `"` is a string: nothing in it.
+        assert!(at("select \"cu|", &my, Some(&cat)).items.is_empty());
+        // A backtick typed so far: the names in backticks.
+        let c = at("select * from `B|", &my, Some(&cat));
+        assert!(inserts(&c).contains(&"`Big Table`"), "{:?}", inserts(&c));
+        // A `#` comment hides what follows it.
+        assert!(at("select 1 # from |", &my, Some(&cat)).items.is_empty());
+        let c = at("select * from orders o where o.|", &my, Some(&cat));
+        assert!(labels(&c).contains(&"total"));
+        let c = at("SELECT * FROM orders WHERE total |", &my, Some(&cat));
+        assert!(labels(&c).contains(&"REGEXP"), "{:?}", labels(&c));
+    }
 
     #[test]
     fn a_statement_starts_with_its_dialect_s_keywords() {

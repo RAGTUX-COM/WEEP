@@ -4,7 +4,8 @@
 //!
 //! A hand-written lexer per dialect, not a parser: it knows only what can
 //! hide a `;` (strings, quoted names, comments, PostgreSQL's dollar quotes,
-//! the bodies of SQLite's triggers and of PostgreSQL's `BEGIN ATOMIC`), so a
+//! the bodies of SQLite's triggers and of PostgreSQL's `BEGIN ATOMIC`,
+//! MySQL's `BEGIN ... END` bodies and its client's `DELIMITER` lines), so a
 //! half-typed text splits as well as a finished one. Positions are char
 //! offsets, as everywhere in WEEP's text.
 
@@ -31,6 +32,23 @@ struct Dialect {
     trigger_bodies: bool,
     /// `CREATE FUNCTION ... BEGIN ATOMIC ...; END`
     atomic_bodies: bool,
+    /// `# comment`
+    hash_comments: bool,
+    /// `--` opens a comment only when white space follows it (`1--1` is
+    /// arithmetic).
+    dash_space: bool,
+    /// A backslash escapes the next char in `'...'` and `"..."` (MySQL's
+    /// default `sql_mode`).
+    backslash_strings: bool,
+    /// `/*! ... */` and `/*+ ... */` are part of the statement (MySQL's
+    /// versioned code and optimizer hints), not comments.
+    executable_comments: bool,
+    /// `DELIMITER //` on a line of its own changes what ends a statement,
+    /// as MySQL's client has it; the line itself is no statement.
+    delimiter_lines: bool,
+    /// `CREATE PROCEDURE ... BEGIN ...; END` with MySQL's compound
+    /// statements (`IF ... END IF`, `LOOP`, `WHILE`, `REPEAT`, `CASE`) in it.
+    compound_bodies: bool,
 }
 
 fn dialect(driver: &Driver) -> Dialect {
@@ -55,6 +73,16 @@ fn dialect(driver: &Driver) -> Dialect {
             escape_strings: true,
             ..Dialect::default()
         },
+        Driver::Mysql | Driver::Mariadb => Dialect {
+            backticks: true,
+            hash_comments: true,
+            dash_space: true,
+            backslash_strings: true,
+            executable_comments: true,
+            delimiter_lines: true,
+            compound_bodies: true,
+            ..Dialect::default()
+        },
         // Standard SQL's quoting only.
         Driver::Other(_) => Dialect::default(),
     }
@@ -71,6 +99,12 @@ const ANY: Dialect = Dialect {
     dollar_in_names: false,
     trigger_bodies: true,
     atomic_bodies: true,
+    hash_comments: false,
+    dash_space: false,
+    backslash_strings: false,
+    executable_comments: false,
+    delimiter_lines: false,
+    compound_bodies: false,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,10 +189,47 @@ fn dollar_tag(chars: &[char], from: usize) -> Option<usize> {
     (chars.get(at) == Some(&'$')).then_some(at)
 }
 
+/// Whether only white space is between the last line break before `at`
+/// and `at`.
+fn starts_line(chars: &[char], at: usize) -> bool {
+    chars[..at]
+        .iter()
+        .rev()
+        .take_while(|c| **c != '\n')
+        .all(|c| c.is_whitespace())
+}
+
+/// A `DELIMITER` line at `at`: where the line ends and the delimiter it
+/// sets (`None` for `;`, the default).
+fn delimiter_line(chars: &[char], at: usize) -> Option<(usize, Option<Vec<char>>)> {
+    const WORD: &str = "DELIMITER";
+    let word: String = chars.get(at..at + WORD.len())?.iter().collect();
+    if !word.eq_ignore_ascii_case(WORD)
+        || !chars
+            .get(at + WORD.len())
+            .is_some_and(|c| *c == ' ' || *c == '\t')
+        || !starts_line(chars, at)
+    {
+        return None;
+    }
+    let end = chars[at..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(chars.len(), |offset| at + offset);
+    let set: String = chars[at + WORD.len()..end].iter().collect();
+    let set: Vec<char> = set.trim().chars().collect();
+    if set.is_empty() {
+        return None;
+    }
+    Some((end, (set != [';']).then_some(set)))
+}
+
 fn tokens(chars: &[char], dialect: Dialect) -> Vec<Token> {
     let mut out = Vec::new();
     let n = chars.len();
     let mut at = 0;
+    // A delimiter of the user's in place of `;` (`DELIMITER //`).
+    let mut delimiter: Option<Vec<char>> = None;
     while at < n {
         let c = chars[at];
         let next = chars.get(at + 1).copied();
@@ -166,22 +237,46 @@ fn tokens(chars: &[char], dialect: Dialect) -> Vec<Token> {
         let tok = if c.is_whitespace() {
             at += 1;
             continue;
-        } else if c == '-' && next == Some('-') {
+        } else if let Some(end) = delimiter
+            .as_ref()
+            .filter(|d| chars[at..].starts_with(d))
+            .map(|d| at + d.len())
+        {
+            at = end;
+            Tok::Semicolon
+        } else if let Some((end, set)) = (dialect.delimiter_lines && (c == 'd' || c == 'D'))
+            .then(|| delimiter_line(chars, at))
+            .flatten()
+        {
+            at = end;
+            delimiter = set;
+            Tok::Comment
+        } else if c == '-'
+            && next == Some('-')
+            && (!dialect.dash_space || chars.get(at + 2).is_none_or(|c| c.is_whitespace()))
+            || dialect.hash_comments && c == '#'
+        {
             while at < n && chars[at] != '\n' {
                 at += 1;
             }
             Tok::Comment
         } else if c == '/' && next == Some('*') {
+            let executable =
+                dialect.executable_comments && matches!(chars.get(at + 2), Some('!' | '+'));
             at = block_comment(chars, at, dialect.nested_comments);
-            Tok::Comment
+            if executable {
+                Tok::Other
+            } else {
+                Tok::Comment
+            }
         } else if c == '\'' {
-            at = quoted(chars, at + 1, '\'', false);
+            at = quoted(chars, at + 1, '\'', dialect.backslash_strings);
             Tok::Other
         } else if dialect.escape_strings && (c == 'E' || c == 'e') && next == Some('\'') {
             at = quoted(chars, at + 2, '\'', true);
             Tok::Other
         } else if c == '"' {
-            at = quoted(chars, at + 1, '"', false);
+            at = quoted(chars, at + 1, '"', dialect.backslash_strings);
             Tok::Other
         } else if dialect.backticks && c == '`' {
             at = quoted(chars, at + 1, '`', false);
@@ -211,7 +306,7 @@ fn tokens(chars: &[char], dialect: Dialect) -> Vec<Token> {
                 at += 1;
             }
             Tok::Other
-        } else if c == ';' {
+        } else if c == ';' && delimiter.is_none() {
             at += 1;
             Tok::Semicolon
         } else {
@@ -280,6 +375,13 @@ struct Current {
     /// Inside a trigger's or an atomic body: `;` ends no statement.
     depth: usize,
     body_seen: bool,
+    /// MySQL: the statement makes a routine, trigger or event, whose first
+    /// `BEGIN` opens its body.
+    routine: bool,
+    /// MySQL: the words seen, to find `routine` past a `DEFINER`.
+    seen: usize,
+    /// MySQL, inside a body: the next word starts one of its statements.
+    body_start: bool,
 }
 
 impl Current {
@@ -288,7 +390,61 @@ impl Current {
         self.last = token.end;
     }
 
+    /// A word of a MySQL statement: a routine's body opens at its first
+    /// `BEGIN`, and inside it `BEGIN`, `CASE` and (where a statement of the
+    /// body starts) `IF`, `LOOP`, `WHILE` and `REPEAT` open a block that
+    /// `END` closes (`END IF` is one close).
+    fn compound(&mut self, word: String) {
+        self.seen += 1;
+        if self.seen == 1 {
+            self.routine = false;
+        } else if self.seen <= 8
+            && self.words.first().is_some_and(|first| first == "CREATE")
+            && matches!(
+                word.as_str(),
+                "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT"
+            )
+        {
+            self.routine = true;
+        }
+        if self.depth > 0 {
+            let after_end = self.previous == "END";
+            match word.as_str() {
+                "BEGIN" => self.depth += 1,
+                "CASE" if !after_end => self.depth += 1,
+                "IF" | "LOOP" | "WHILE" | "REPEAT" if self.body_start && !after_end => {
+                    self.depth += 1
+                }
+                "END" => self.depth -= 1,
+                _ => {}
+            }
+            self.body_start = matches!(
+                word.as_str(),
+                "BEGIN" | "THEN" | "ELSE" | "DO" | "LOOP" | "REPEAT"
+            );
+        } else if self.routine && !self.body_seen && word == "BEGIN" {
+            self.depth = 1;
+            self.body_seen = true;
+            self.body_start = true;
+        }
+        if self.words.len() < 4 {
+            self.words.push(word.clone());
+        }
+        self.previous = word;
+    }
+
+    /// A mark inside a MySQL body: after `;` or a label's `:` a statement
+    /// of the body starts.
+    fn mark(&mut self, c: char) {
+        if self.depth > 0 {
+            self.body_start = matches!(c, ';' | ':');
+        }
+    }
+
     fn word(&mut self, word: String, dialect: Dialect) {
+        if dialect.compound_bodies {
+            return self.compound(word);
+        }
         let is = |index: usize, wanted: &[&str]| {
             self.words
                 .get(index)
@@ -348,7 +504,13 @@ fn split_in(text: &str, dialect: Dialect) -> Vec<Statement> {
     for token in tokens(&chars, dialect) {
         match token.tok {
             Tok::Comment => {}
-            Tok::Semicolon if current.depth == 0 => {
+            // A delimiter of the user's (`DELIMITER //`) ends a statement
+            // whatever the body's depth, as MySQL's client has it.
+            Tok::Semicolon
+                if current.depth == 0
+                    || chars[token.start] != ';'
+                    || token.end - token.start > 1 =>
+            {
                 finish(&current, Some(token.start));
                 current = Current::default();
             }
@@ -356,11 +518,20 @@ fn split_in(text: &str, dialect: Dialect) -> Vec<Statement> {
                 current.see(token);
                 // Only a statement's first words and the few that open or
                 // close a body are looked at.
-                if current.words.len() < 4 || current.depth > 0 || token.end - token.start <= 6 {
+                if current.words.len() < 4
+                    || current.depth > 0
+                    || token.end - token.start <= 6
+                    || dialect.compound_bodies
+                {
                     current.word(upper(&chars, token), dialect);
                 }
             }
-            Tok::Semicolon | Tok::Other => current.see(token),
+            Tok::Semicolon | Tok::Other => {
+                current.see(token);
+                if dialect.compound_bodies {
+                    current.mark(chars[token.start]);
+                }
+            }
         }
     }
     finish(&current, None);
@@ -546,7 +717,8 @@ pub fn control(sql: &str) -> Option<Control> {
 /// Whether manual transaction mode opens a transaction before the
 /// statement: not for a transaction statement, nor for one the database
 /// refuses inside a transaction (`VACUUM`; SQLite's `ATTACH` and `DETACH`;
-/// PostgreSQL's `CREATE DATABASE`, `ALTER SYSTEM`, anything `CONCURRENTLY`).
+/// PostgreSQL's `CREATE DATABASE`, `ALTER SYSTEM`, anything `CONCURRENTLY`)
+/// or ends one by itself (MySQL's definitions and the like).
 pub fn needs_transaction(sql: &str, driver: &Driver) -> bool {
     let (words, _) = words(sql);
     let first = words.first().map_or("", String::as_str);
@@ -564,6 +736,31 @@ pub fn needs_transaction(sql: &str, driver: &Driver) -> bool {
                     | ("REINDEX", "DATABASE" | "SYSTEM")
             );
             !outside && !words.iter().any(|word| word == "CONCURRENTLY")
+        }
+        // What MySQL commits before it runs (a definition, `TRUNCATE`,
+        // `LOCK TABLES`, ...): a transaction opened for it would end at once,
+        // so none is.
+        Driver::Mysql | Driver::Mariadb => {
+            let commits = kind(sql) == Kind::Definition
+                || matches!(
+                    first,
+                    "TRUNCATE"
+                        | "GRANT"
+                        | "REVOKE"
+                        | "LOCK"
+                        | "UNLOCK"
+                        | "FLUSH"
+                        | "ANALYZE"
+                        | "OPTIMIZE"
+                        | "REPAIR"
+                        | "INSTALL"
+                        | "UNINSTALL"
+                        | "XA"
+                        | "USE"
+                )
+                || (first, second) == ("SET", "TRANSACTION")
+                || (first, second) == ("SET", "AUTOCOMMIT");
+            !commits
         }
         _ => true,
     }
@@ -667,7 +864,12 @@ mod tests {
             .collect()
     }
 
-    const ALL: [Driver; 3] = [Driver::Sqlite, Driver::Postgresql, Driver::Duckdb];
+    const ALL: [Driver; 4] = [
+        Driver::Sqlite,
+        Driver::Postgresql,
+        Driver::Duckdb,
+        Driver::Mysql,
+    ];
 
     #[test]
     fn a_semicolon_ends_a_statement() {
@@ -964,6 +1166,114 @@ mod tests {
     /// classifies without a panic, and its statements stay in order inside
     /// the text.
     #[test]
+    fn mysql_quotes_comments_and_escapes_hide_semicolons() {
+        let my = Driver::Mysql;
+        assert_eq!(
+            texts("select `a;b`, \"c;d\" # e; f\n; select 2", &my),
+            ["select `a;b`, \"c;d\"", "select 2"]
+        );
+        assert_eq!(
+            texts(r"select 'it\'s;', 'x''y;'; select 'a\\'; select 3", &my),
+            [r"select 'it\'s;', 'x''y;'", r"select 'a\\'", "select 3"]
+        );
+        // `--` is a comment only with white space after it.
+        assert_eq!(
+            texts("select 1--1; select 2 -- c; d\n;", &my),
+            ["select 1--1", "select 2"]
+        );
+        // Versioned code and hints are sent; a plain comment is not.
+        assert_eq!(
+            texts(
+                "/*!40101 SET NAMES utf8mb4 */; /* note; */ select /*+ BKA(t) */ 1",
+                &my
+            ),
+            ["/*!40101 SET NAMES utf8mb4 */", "select /*+ BKA(t) */ 1"]
+        );
+        // PostgreSQL's `#` is an operator.
+        assert_eq!(
+            texts("select 1 # 2; select 3", &Driver::Postgresql).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_mysql_delimiter_line_changes_what_ends_a_statement() {
+        let text = "DELIMITER //\n\
+                    CREATE PROCEDURE p()\n\
+                    BEGIN\n  SELECT 1; SELECT 2;\nEND //\n\
+                    delimiter ;\n\
+                    CALL p(); SELECT 'DELIMITER x'";
+        assert_eq!(
+            texts(text, &Driver::Mariadb),
+            [
+                "CREATE PROCEDURE p()\nBEGIN\n  SELECT 1; SELECT 2;\nEND",
+                "CALL p()",
+                "SELECT 'DELIMITER x'"
+            ]
+        );
+        // Two chars, the statement's line reported where it starts.
+        let text = "delimiter $$\nselect 1$$ select 2 $$";
+        let statements = split(text, &Driver::Mysql);
+        assert_eq!(texts(text, &Driver::Mysql), ["select 1", "select 2"]);
+        assert_eq!(statements[0].line, 1);
+        // Not at a line's start, it is a word like any other.
+        assert_eq!(
+            texts("select 1 delimiter //\n; select 2", &Driver::Mysql),
+            ["select 1 delimiter //", "select 2"]
+        );
+    }
+
+    #[test]
+    fn a_mysql_routine_keeps_its_body_without_a_delimiter() {
+        let text = "CREATE DEFINER=`root`@`%` PROCEDURE p(IN n INT)\n\
+                    BEGIN\n\
+                    \u{20} DECLARE i INT DEFAULT 0;\n\
+                    \u{20} lbl: LOOP\n\
+                    \u{20}   IF i > n THEN LEAVE lbl; END IF;\n\
+                    \u{20}   SET i = IF(i > 2, i + 2, i + 1);\n\
+                    \u{20}   CASE WHEN i = 3 THEN SET i = 4; ELSE BEGIN END; END CASE;\n\
+                    \u{20} END LOOP lbl;\n\
+                    \u{20} WHILE i > 0 DO SET i = i - 1; END WHILE;\n\
+                    \u{20} REPEAT SET i = i + 1; UNTIL i > 3 END REPEAT;\n\
+                    \u{20} SELECT REPEAT('a', i);\n\
+                    END;\n\
+                    SELECT 2;";
+        let statements = texts(text, &Driver::Mysql);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert!(statements[0].ends_with("END"));
+        assert_eq!(statements[1], "SELECT 2");
+        let text = "create trigger t before insert on a for each row begin set new.x = 1; end; \
+                    create function f() returns int return 1; \
+                    create table b (c int); begin; select 1; commit";
+        assert_eq!(
+            texts(text, &Driver::Mysql),
+            [
+                "create trigger t before insert on a for each row begin set new.x = 1; end",
+                "create function f() returns int return 1",
+                "create table b (c int)",
+                "begin",
+                "select 1",
+                "commit"
+            ]
+        );
+    }
+
+    #[test]
+    fn mysql_runs_what_commits_by_itself_outside_a_transaction() {
+        let my = Driver::Mysql;
+        assert!(needs_transaction("insert into t values (1)", &my));
+        assert!(needs_transaction("select 1", &my));
+        assert!(!needs_transaction("create table t (a int)", &my));
+        assert!(!needs_transaction("truncate table t", &my));
+        assert!(!needs_transaction("lock tables t write", &my));
+        assert!(!needs_transaction(
+            "set transaction isolation level serializable",
+            &my
+        ));
+        assert!(needs_transaction("set @a = 1", &my));
+    }
+
+    #[test]
     fn half_typed_text_never_panics() {
         let texts = [
             "select 'it''s; é', \"q;\" from t where a = $1; -- end\n",
@@ -972,6 +1282,8 @@ mod tests {
             "begin atomic; create function g() begin atomic select 1; end; $$ $ $a $a$ ",
             "with x as (delete from t returning *) select * from x; pragma a = 1",
             "€'\"`[$/*--;\n",
+            "delimiter //\ncreate procedure p() begin if a then select 1; end if; end //\ndelimiter ;\n# x;\nselect 'a\\'; b' /*! c; */;",
+            "create definer=`r`@`%` procedure p() l: begin while x do repeat set y = if(a, 1, 2); until z end repeat; end while; end",
         ];
         for text in texts {
             let chars: Vec<char> = text.chars().collect();
