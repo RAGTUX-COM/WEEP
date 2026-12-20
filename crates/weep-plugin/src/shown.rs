@@ -73,8 +73,7 @@ impl Checks<'_> {
     fn action(&self, id: Option<String>) -> Option<String> {
         let id = id?;
         self.actions
-            .iter()
-            .any(|a| *a == id)
+            .contains(&id)
             .then(|| format!("{}:{id}", self.pack))
     }
 

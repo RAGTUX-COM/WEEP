@@ -345,16 +345,15 @@ pub fn parse_schema(text: &str) -> Result<Vec<Setting>, String> {
     Ok(out)
 }
 
+/// One settings file's value for a full key.
+pub type Layer<'a> = dyn Fn(&str) -> Option<Value> + 'a;
+
 /// The values a pack reads through `settings.get`: for each key of its
 /// page, the first of `layers` (the workspace's, then the user's) that
 /// sets `<pack-id>.<key>` to a value the setting accepts, else its
 /// default. A value of the wrong type is passed over, as weep-settings
 /// passes over one.
-pub fn values(
-    id: &str,
-    page: &[Setting],
-    layers: &[&dyn Fn(&str) -> Option<Value>],
-) -> Vec<(String, Value)> {
+pub fn values(id: &str, page: &[Setting], layers: &[&Layer]) -> Vec<(String, Value)> {
     page.iter()
         .map(|s| {
             let full = format!("{id}.{}", s.key);
