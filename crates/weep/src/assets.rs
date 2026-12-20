@@ -138,6 +138,12 @@ bundle!(
     "icons/weep/file-cpp.svg",
     // The Python pack: a P with a small y, WEEP's own outline.
     "icons/weep/file-python.svg",
+    // The C# and F# pack: a C and an F, each with a sharp, WEEP's own
+    // outlines (no Fleet or Rider drawing; the expui set has none).
+    "icons/weep/file-csharp.svg",
+    "icons/weep/file-fsharp.svg",
+    // Razor and Blazor: an @, WEEP's own outline.
+    "icons/weep/file-razor.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -354,6 +360,10 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("cpp") => "weep/file-cpp",
         // The Python pack: WEEP's own monogram, as for C and Rust.
         Some("python") => "weep/file-python",
+        // The C# and F# pack: WEEP's own monograms with a sharp.
+        Some("csharp") => "weep/file-csharp",
+        Some("fsharp") => "weep/file-fsharp",
+        Some("razor") => "weep/file-razor",
         _ if extension(name) == "json5" => "weep/file-json",
         // A plain text file, the scratch files New File makes among them:
         // Fleet's text icon is the expui set's four lines, which as lines
@@ -412,6 +422,14 @@ mod tests {
             ("main.py", "weep/file-python"),
             ("stubs.PYI", "weep/file-python"),
             ("gui.pyw", "weep/file-python"),
+            ("Program.cs", "weep/file-csharp"),
+            ("build.CSX", "weep/file-csharp"),
+            ("Shapes.fs", "weep/file-fsharp"),
+            ("Shapes.fsi", "weep/file-fsharp"),
+            ("script.fsx", "weep/file-fsharp"),
+            ("App.csproj", "weep/file-text"),
+            ("Index.razor", "weep/file-razor"),
+            ("Home.cshtml", "weep/file-razor"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
@@ -431,6 +449,9 @@ mod tests {
             "weep/file-c",
             "weep/file-cpp",
             "weep/file-python",
+            "weep/file-csharp",
+            "weep/file-fsharp",
+            "weep/file-razor",
             TEXT_FILE_ICON,
         ] {
             let path = format!("icons/{icon}.svg");

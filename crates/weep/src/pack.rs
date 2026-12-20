@@ -756,6 +756,59 @@ mod tests {
         weep_lang::language("rust").unwrap()
     }
 
+    /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
+    /// F# or Razor file makes nothing of the pack present, and with one the
+    /// pack brings no tool on any rung, no toolchain and no adapter (its
+    /// rows are text until rung 1).
+    #[test]
+    fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
+        let project = [
+            "App.sln",
+            "src/App/App.csproj",
+            "src/Lib/Lib.fsproj",
+            "Directory.Build.props",
+            "global.json",
+            "NuGet.Config",
+            "src/App/Properties/launchSettings.json",
+            "src/App/obj/project.assets.json",
+        ];
+        let quiet = present(&project);
+        for id in ["csharp", "fsharp", "razor"] {
+            assert!(!quiet.has_language(id), "{id}");
+        }
+        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
+        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
+        assert!(quiet.build_tools().is_empty() && build_tools_among(&project).is_empty());
+        for file in [
+            "src/App/Program.cs",
+            "src/Lib/Lib.fs",
+            "src/App/Pages/Index.razor",
+        ] {
+            let with: Vec<&str> = project.iter().copied().chain([file]).collect();
+            let here = present(&with);
+            assert!(
+                !here.has(Rung::TestRunner) && !here.has(Rung::BuildTool),
+                "{file}"
+            );
+            assert!(
+                !here.has(Rung::Coverage) && !here.has(Rung::Checker),
+                "{file}"
+            );
+            assert!(here.build_tools().is_empty() && here.build_tool_title().is_none());
+        }
+        let here = present(&["src/App/Program.cs", "src/Lib/Lib.fs", "Pages/A.razor"]);
+        assert!(here.has_language("csharp") && here.has_language("fsharp"));
+        assert!(here.has_language("razor"));
+        for id in ["csharp", "fsharp", "razor"] {
+            let row = weep_lang::language(id).unwrap();
+            assert!(row.toolchain.is_none() && row.adapter.is_none(), "{id}");
+        }
+        // No adapter among them: the native debugger's tools (Memory,
+        // Disassembly) are a folder's whose languages have none, as plain
+        // text's are; rung 4 brings netcoredbg.
+        assert!(here.has(Rung::NativeDebug));
+    }
+
     #[test]
     fn rusts_row_reaches_todays_tools() {
         let runners: Vec<String> = test_runners(rust()).map(|r| r.id.to_string()).collect();
