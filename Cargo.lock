@@ -7314,6 +7314,7 @@ dependencies = [
  "weep-markdown",
  "weep-npm",
  "weep-pack",
+ "weep-pack-index",
  "weep-plugin",
  "weep-run",
  "weep-search",
@@ -7491,6 +7492,20 @@ dependencies = [
  "weep-lang",
  "weep-settings",
  "weep-syntax",
+ "zip",
+]
+
+[[package]]
+name = "weep-pack-index"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "ureq",
+ "weep-pack",
+ "weep-settings",
  "zip",
 ]
 

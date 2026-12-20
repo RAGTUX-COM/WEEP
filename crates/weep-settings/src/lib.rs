@@ -390,6 +390,23 @@ impl Settings {
         self.strings("weep.packs.disabled")
     }
 
+    /// `weep.packs.index.enable`: whether WEEP may fetch the pack index
+    /// (`docs/plugins.md`, step 6; `weep-pack-index`). Off by default:
+    /// nothing is fetched. Read from the user's own settings alone.
+    pub fn weep_packs_index_enable(&self) -> bool {
+        self.bool("weep.packs.index.enable").unwrap_or(false)
+    }
+
+    /// `weep.packs.index.url`: another address for the pack index (a
+    /// mirror, a test's server); `None` when unset or blank, which means
+    /// weep.cc's. Read from the user's own settings alone.
+    pub fn weep_packs_index_url(&self) -> Option<String> {
+        self.str("weep.packs.index.url")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
     /// A key's list of strings; items that are not strings are left out,
     /// and a value that is not a list is an empty one.
     fn strings(&self, key: &str) -> Vec<String> {

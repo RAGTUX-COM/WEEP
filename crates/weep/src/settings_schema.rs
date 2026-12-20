@@ -863,6 +863,23 @@ pub const SECTIONS: &[Section] = &[
                     ),
                 ],
             },
+            // WEEP's own (`docs/plugins.md`, step 6): the user's scope
+            // alone, as every key that lets WEEP reach the network.
+            Group {
+                title: Some("Pack Index"),
+                items: &[
+                    described(
+                        "Show packs from weep.cc's index",
+                        "weep.packs.index.enable",
+                        "false",
+                        "On: the Plugins tab reads the list of packs at weep.cc/packs/index.json and offers to install them, each checked against its SHA-256. Off: WEEP sends nothing",
+                    ),
+                    item("Index address", "weep.packs.index.url", Kind::Text, "\"\"")
+                        .describe("Empty: https://weep.cc/packs/index.json. Another must be HTTPS, or HTTP on this machine")
+                        .indented()
+                        .enabled_if("weep.packs.index.enable", "true"),
+                ],
+            },
             Group {
                 title: Some("Status Bar"),
                 items: &[
