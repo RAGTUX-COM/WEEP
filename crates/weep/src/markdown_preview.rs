@@ -26,14 +26,16 @@
 //! a raster file inside the workspace (read from disk by gpui); a remote
 //! one, one outside the workspace, an SVG (which could pull in files of its
 //! own) and a file that fails to load show a box with their alt text.
-//! Raw HTML shows as its source, never interpreted. Text is not
-//! selectable: gpui's text elements have no selection of their own.
+//! Raw HTML shows as its source, never interpreted. Its text is selected
+//! with the mouse and copied as plain text ([`select`]).
 //!
 //! The tui skin sets the same blocks on the character grid: everything in
 //! the mono font at the cell's size on rows of `cell.h`, blocks a row apart,
 //! headings bold (h1 and h2 underlined), rules and the table's head rule as
 //! lines through the cells' centres, quotes behind a line through their
 //! first column, task boxes as `[x]`, images as `⊡ alt`.
+
+mod select;
 
 use crate::document::Document;
 use crate::editor::EditorView;
@@ -53,9 +55,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use weep_markdown::select::{expand_tabs, only_images, table_columns};
 use weep_markdown::{Align, Block, Image, Inline, Item, Kind, Markdown, Text};
 use weep_settings::Settings;
 use weep_syntax::{Highlighter, Language, Span};
+
+/// The preview's key context, beside `List`'s: its `copy` and `select-all`.
+pub const CONTEXT: &str = "MarkdownPreview";
 
 /// What the preview asks of the workspace.
 pub enum PreviewEvent {
@@ -101,6 +107,8 @@ pub struct MarkdownPreview {
     /// there while the editor settles round that line, until the caret
     /// leaves it.
     anchored: Option<usize>,
+    /// The text selected with the mouse, and the texts it is found in.
+    selecting: select::Selecting,
     _watch: Vec<Subscription>,
 }
 
@@ -273,33 +281,6 @@ pub fn openable_url(url: &str) -> bool {
         .any(|s| s.eq_ignore_ascii_case(scheme))
 }
 
-/// Tabs as spaces to the next multiple of four, for a code block's rows.
-fn expand_tabs(s: &str) -> String {
-    if !s.contains('\t') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut col = 0;
-    for c in s.chars() {
-        match c {
-            '\t' => {
-                let n = 4 - col % 4;
-                out.extend(std::iter::repeat_n(' ', n));
-                col += n;
-            }
-            '\n' => {
-                out.push(c);
-                col = 0;
-            }
-            _ => {
-                out.push(c);
-                col += 1;
-            }
-        }
-    }
-    out
-}
-
 impl MarkdownPreview {
     pub fn new(editor: &Entity<EditorView>, root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let document = editor.read(cx).document.clone();
@@ -325,6 +306,7 @@ impl MarkdownPreview {
             start: Some(followed.1),
             image_sizes: Rc::default(),
             anchored: None,
+            selecting: Default::default(),
             _watch: watch,
         };
         preview.parse(cx);
@@ -374,6 +356,7 @@ impl MarkdownPreview {
         if range.is_empty() && count == 0 {
             return;
         }
+        self.selecting.blocks_changed(range.start);
         if count == range.len() {
             // Blocks changed in place: measured again where they are.
             self.list.remeasure_items(range);
@@ -514,6 +497,14 @@ impl MarkdownPreview {
         true
     }
 
+    /// A click on a link: followed unless the press selected text (a drag,
+    /// Shift, a double press).
+    fn follow_link(&mut self, dest: &str, cx: &mut Context<Self>) {
+        if self.selecting.follows_link() {
+            self.open_link(dest, cx);
+        }
+    }
+
     fn open_link(&mut self, dest: &str, cx: &mut Context<Self>) {
         match link_target(dest, self.base_dir(cx).as_deref()) {
             Some(LinkTarget::Anchor(anchor)) => {
@@ -610,6 +601,10 @@ impl Render for MarkdownPreview {
                 window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             }
         }
+        // A drag past the top or bottom scrolls, on the last frame's texts;
+        // this frame's are tracked anew.
+        self.autoscroll(window);
+        self.selecting.hits.clear();
         // The tui skin scrolls by whole rows (its rule 6).
         if let Some(cell) = tui {
             let top = self.list.logical_scroll_top();
@@ -622,7 +617,17 @@ impl Render for MarkdownPreview {
                 });
             }
         }
+        let selection_color = if self.focus_handle.is_focused(window) {
+            theme.selection_focused
+        } else {
+            theme.selection
+        };
         let frame = Rc::new(Frame {
+            select: select::Paint {
+                hits: self.selecting.hits.clone(),
+                selection: self.selecting.selection,
+                color: selection_color,
+            },
             stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
             hair: crate::theme::device_line(window, m.zoom),
             theme,
@@ -659,6 +664,8 @@ impl Render for MarkdownPreview {
                 entity: entity.clone(),
                 block: ix as u64,
                 ids: StdCell::new(0),
+                select: &frame.select,
+                pieces: StdCell::new(0),
             };
             // The page's padding and the gaps between blocks are the items'.
             div()
@@ -675,13 +682,23 @@ impl Render for MarkdownPreview {
         let state = self.list.clone();
         let step = f32::from(line);
         let focus = self.focus_handle.clone();
+        let drag = self.drag_listener(cx);
         div()
             .id("markdown-preview")
-            .key_context(crate::list::CONTEXT)
+            .key_context(format!("{} {CONTEXT}", crate::list::CONTEXT).as_str())
             .track_focus(&self.focus_handle)
+            .cursor(gpui::CursorStyle::IBeam)
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 focus.focus(window, cx);
             })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, e, _, cx| this.select_down(e, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectAll, _, cx| this.select_all(cx)),
+            )
             .map(|d| {
                 crate::list::scroll_keys(d, None, move |mv, window, _| {
                     use crate::list::Move;
@@ -703,11 +720,13 @@ impl Render for MarkdownPreview {
             .line_height(line)
             .text_color(text_color)
             .child(blocks)
+            .children(drag)
     }
 }
 
 /// What a frame's blocks are painted with, shared by the list's items.
 struct Frame {
+    select: select::Paint,
     theme: Theme,
     m: Metrics,
     tui: Option<Cell>,
@@ -740,6 +759,10 @@ struct Painter<'a> {
     /// element's id is unique in the page.
     block: u64,
     ids: StdCell<u64>,
+    /// The selection, and a count of the texts painted in the block: the
+    /// `n`th is piece `n` of `weep_markdown::select::pieces`.
+    select: &'a select::Paint,
+    pieces: StdCell<usize>,
 }
 
 /// How a text is set before its runs' own styles.
@@ -769,6 +792,13 @@ impl Painter<'_> {
         let n = self.ids.get();
         self.ids.set(n + 1);
         ElementId::NamedInteger(name.into(), self.block << 24 | n)
+    }
+
+    /// The next text's piece in the block.
+    fn piece(&self) -> usize {
+        let n = self.pieces.get();
+        self.pieces.set(n + 1);
+        n
     }
 
     fn font(&self, mono: bool, weight: FontWeight, italic: bool) -> Font {
@@ -834,18 +864,26 @@ impl Painter<'_> {
                 }
             }
         }
+        let block = self.block as usize;
+        let piece = self.piece();
+        let runs = self.select.runs(block, piece, t.text.len(), runs);
         let styled = StyledText::new(SharedString::from(t.text.clone())).with_runs(runs);
-        if links.is_empty() {
-            return styled.into_any_element();
-        }
-        let (ranges, dests): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-        let entity = self.entity.clone();
-        InteractiveText::new(self.id("md-text"), styled)
-            .on_click(ranges, move |ix, _, cx| {
-                let dest = dests[ix].clone();
-                entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
-            })
-            .into_any_element()
+        let layout = styled.layout().clone();
+        let element = if links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let (ranges, dests): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+            let entity = self.entity.clone();
+            InteractiveText::new(self.id("md-text"), styled)
+                .on_click(ranges, move |ix, _, cx| {
+                    let dest = dests[ix].clone();
+                    entity
+                        .update(cx, |this, cx| this.follow_link(&dest, cx))
+                        .ok();
+                })
+                .into_any_element()
+        };
+        self.select.track(block, piece, layout, element)
     }
 
     fn block(&self, b: &Block, depth: usize, color: Hsla) -> AnyElement {
@@ -976,10 +1014,7 @@ impl Painter<'_> {
     }
 
     fn paragraph(&self, inlines: &[Inline], color: Hsla) -> AnyElement {
-        let only_images = inlines.iter().all(|i| match i {
-            Inline::Image(_) => true,
-            Inline::Text(t) => t.text.trim().is_empty(),
-        });
+        let only_images = only_images(inlines);
         let m_item_gap = self.m.md_item_gap;
         if only_images {
             // A row of images (badges), wrapping.
@@ -1063,7 +1098,9 @@ impl Painter<'_> {
                     .cursor_pointer()
                     .child(element)
                     .on_click(move |_: &ClickEvent, _, cx| {
-                        entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
+                        entity
+                            .update(cx, |this, cx| this.follow_link(&dest, cx))
+                            .ok();
                     })
                     .into_any_element()
             }
@@ -1127,16 +1164,23 @@ impl Painter<'_> {
         if at < text.len() {
             runs.push(plain(text.len() - at));
         }
+        let block = self.block as usize;
+        let piece = self.piece();
         let styled = if text.is_empty() {
             StyledText::new(" ")
         } else {
+            let runs = self.select.runs(block, piece, text.len(), runs);
             StyledText::new(SharedString::from(text)).with_runs(runs)
         };
+        let layout = styled.layout().clone();
         let scroller = div()
             .id(self.id("md-code"))
             .overflow_x_scroll()
             .whitespace_nowrap()
-            .child(styled);
+            .child(styled)
+            .into_any_element();
+        // Tracked outside its scroller, whose content width is its child's.
+        let scroller = self.select.track(block, piece, layout, scroller);
         match self.tui {
             Some(cell) => div()
                 .bg(theme.background_primary)
@@ -1241,7 +1285,7 @@ impl Painter<'_> {
     fn table(&self, align: &[Align], head: &[Text], rows: &[Vec<Text>], color: Hsla) -> AnyElement {
         let theme = self.theme;
         let m = &self.m;
-        let cols = align.len().max(head.len());
+        let cols = table_columns(align.len(), head.len());
         // Column widths from the longest cell, in chars: exact on the grid,
         // an average advance for the UI font.
         let chars: Vec<usize> = (0..cols)

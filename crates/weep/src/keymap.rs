@@ -48,6 +48,9 @@ const LIST: Option<&str> = Some(crate::list::CONTEXT);
 const STOP: Option<&str> = Some(crate::focus_cycle::STOP);
 /// Fleet's confirm dialog (`dialog.rs`).
 const DIALOG: Option<&str> = Some(crate::dialog::CONTEXT);
+/// The Markdown preview (`markdown_preview.rs`): its own copy and select-all
+/// of the text selected with the mouse.
+const MARKDOWN_PREVIEW: Option<&str> = Some(crate::markdown_preview::CONTEXT);
 
 /// What a chord of the keymap is bound to: an action and the context it is
 /// heard in. The chord itself is a string read at run time, which gpui
@@ -137,6 +140,9 @@ fn component_bindings(action: &str) -> Vec<Bound> {
             Bound::new(focus::FocusPrev, START_PAGE),
         ],
         "confirm-dialog" => vec![Bound::new(crate::dialog::ConfirmDialogAction, DIALOG)],
+        // The editor's own, on the preview's selected text.
+        "copy" => vec![Bound::new(Copy, MARKDOWN_PREVIEW)],
+        "select-all" => vec![Bound::new(SelectAll, MARKDOWN_PREVIEW)],
         _ => Vec::new(),
     }
 }
