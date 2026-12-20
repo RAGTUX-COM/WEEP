@@ -7879,6 +7879,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-pyproject"
+version = "0.7.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "toml 1.1.8+spec-1.1.0",
+ "weep-cargo",
+ "weep-run",
+ "weep-toolchain",
+]
+
+[[package]]
 name = "weep-run"
 version = "0.7.0"
 dependencies = [

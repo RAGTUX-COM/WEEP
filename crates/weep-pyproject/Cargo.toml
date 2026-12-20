@@ -8,5 +8,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The neutral shapes the build tool's tool reads (`build`), the lcov reader, the row a build
+# tool is found by.
+weep-cargo.workspace = true
+# Fleet's `python` and `python-tests` rows a node or a coverage run starts, and which test
+# framework a command runs.
+weep-run.workspace = true
+# The workspace's interpreter and its environment's console scripts.
+weep-toolchain.workspace = true
+serde_json.workspace = true
+# `pyproject.toml` read whole (the project's tree), its tables in the file's order; the help's
+# line-tolerant reading is its own.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
 
 [dev-dependencies]
+tempfile.workspace = true
