@@ -21,18 +21,23 @@
 //!   is in, the tables in scope with their aliases, the items.
 //! - [`inspect`]: the first inspections, only what the scope and the
 //!   catalog are sure of.
+//! - [`form`]: the connection form's values and the edits of the files it
+//!   makes; [`transfer`], a connection through the clipboard; [`datagrip`],
+//!   DataGrip's data sources read as connections.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod datagrip;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]
 #[path = "duck_absent.rs"]
 mod duck;
 pub mod edit;
+pub mod form;
 pub mod grid;
 pub mod inspect;
 pub mod log;
@@ -41,6 +46,7 @@ pub mod script;
 pub mod secrets;
 pub mod session;
 mod sqlite;
+pub mod transfer;
 pub mod url;
 pub mod value;
 

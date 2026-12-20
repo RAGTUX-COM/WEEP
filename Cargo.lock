@@ -6708,6 +6708,7 @@ version = "0.7.0"
 dependencies = [
  "duckdb",
  "futures",
+ "roxmltree 0.21.2",
  "rusqlite",
  "serde",
  "serde_json",
