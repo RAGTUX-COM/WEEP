@@ -617,6 +617,19 @@ impl EditorView {
             .then(|| state.view.carets(&self.cursor))
     }
 
+    /// Vim's visual block (or select block) mode: its selections, one a
+    /// row, are drawn as one block.
+    pub(super) fn vim_block(&self, cx: &App) -> bool {
+        self.vim_active(cx)
+            && self.vim.as_ref().is_some_and(|state| {
+                matches!(
+                    state.view.mode(),
+                    Mode::Visual(weep_vim::VisualKind::Block)
+                        | Mode::Select(weep_vim::VisualKind::Block)
+                )
+            })
+    }
+
     /// The search highlight's matches in the rows in view (`hlsearch`) and
     /// the one incsearch or `:s///c` is on, as the find bar's boxes.
     pub(super) fn vim_boxes(&mut self, cx: &App) -> Vec<Range<usize>> {

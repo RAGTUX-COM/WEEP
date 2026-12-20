@@ -6153,6 +6153,8 @@ pub struct Prepaint {
     scroll_x: Pixels,
     /// Every selection, its head's point first.
     selections: Vec<(Selection, TextPoint)>,
+    /// Vim's visual block: the selections (one a row) drawn as one shape.
+    block_selection: bool,
     cursor: TextPoint,
     focused: bool,
     caret_visible: bool,
@@ -6484,6 +6486,7 @@ impl Element for EditorElement {
         let vim_boxes = self.editor.update(cx, |e, cx| e.vim_boxes(cx));
         // VS Code's selection highlight (`weep.editor.highlightStyle`).
         let selection_matches = self.editor.update(cx, |e, cx| e.selection_matches(cx));
+        let block_selection = self.editor.read(cx).vim_block(cx);
         // VS Code draws no current-line wash while any selection is not
         // empty, a vim visual selection included.
         if options.vscode_highlight && selections.iter().any(|(s, _)| !s.is_empty()) {
@@ -7187,6 +7190,7 @@ impl Element for EditorElement {
             scroll_y,
             scroll_x,
             selections,
+            block_selection,
             cursor,
             focused,
             line_wash,
@@ -8921,6 +8925,9 @@ fn selection_pieces(
     let joins: Vec<bool> = (0..rows.len())
         .map(|i| i > 0 && rows[i].display == rows[i - 1].display + 1)
         .collect();
+    // Vim's visual block: its selections, one a row, as one shape, so the
+    // block's rows meet without rounded corners between them.
+    let mut block: Option<(Vec<Option<selection_shape::Span>>, (bool, bool))> = None;
     for (sel, _) in &prepaint.selections {
         let range = sel.range();
         if range.is_empty() {
@@ -8956,6 +8963,23 @@ fn selection_pieces(
             .collect();
         // The selection goes on past the rows laid out.
         let open = (range.start < first.0, range.end > last.1);
+        if prepaint.block_selection {
+            let (all, all_open) =
+                block.get_or_insert_with(|| (vec![None; rows.len()], (false, false)));
+            for (slot, span) in all.iter_mut().zip(spans) {
+                *slot = slot.or(span);
+            }
+            all_open.0 |= open.0;
+            all_open.1 |= open.1;
+            continue;
+        }
+        let pieces =
+            selection_shape::pieces(&spans, &joins, open, tm.selection_radius, tm.line_height);
+        for (ix, piece) in pieces.into_iter().enumerate() {
+            out[ix].extend(piece);
+        }
+    }
+    if let Some((spans, open)) = block {
         let pieces =
             selection_shape::pieces(&spans, &joins, open, tm.selection_radius, tm.line_height);
         for (ix, piece) in pieces.into_iter().enumerate() {
