@@ -341,6 +341,14 @@ it (nothing connects for them).
 | `weep.database.hints.star` | setting, bool, default `true` | After `*` and `t.*` in a select list, the columns it stands for |
 | `weep.database.hints.setOperations` | setting, bool, default `true` | In a `UNION`, `INTERSECT` or `EXCEPT`, the first query's column names before the later queries' items |
 
+### Open DDL and Reveal (the revisit's step 9)
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/database/open-ddl` | action | Reads the Database tool's selected table, view, index, trigger, routine or sequence's definition from the database (connecting first where the connection is closed) and opens it as a read-only SQL file on that connection. Menu row "Show SQL Definition" |
+| `weep/database/reveal` | action | Selects in the Database tool the table, view, column, routine or schema named at the active SQL file's caret, unfolding the rows above it; reads only the catalog already known, never connects; says in a notification where the name is unknown. Row "Select in Database Tool" in a SQL file's editor menu while the file has a connection |
+| `db-cache/<the workspace's path, flattened>/<the connection's id or name>.ddl/` in WEEP's config folder | file location | Where Open DDL writes a definition, one read-only file per object (`<schema>.<name>.sql`, with DuckDB's database and an index's or trigger's table in the name), written again at each Open DDL |
+
 
 ## The common tools (M12)
 

@@ -23,12 +23,15 @@
 //!   catalog are sure of.
 //! - [`hints`]: inlay hints with the names of the columns a value, a select
 //!   item or a `*` stands for, as silent as the inspections.
+//! - [`ddl`]: an object's definition as SQL, read when asked; [`reveal`],
+//!   the catalog object a name in a statement stands for.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod ddl;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]
@@ -40,6 +43,7 @@ pub mod hints;
 pub mod inspect;
 pub mod log;
 mod pg;
+pub mod reveal;
 pub mod script;
 pub mod secrets;
 pub mod session;

@@ -844,6 +844,30 @@ impl Session {
         }
     }
 
+    /// An object's definition as SQL (`crate::ddl`), read from the
+    /// catalog now. Inside a PostgreSQL transaction the read is guarded by
+    /// a savepoint, so a failing one leaves the transaction as it was.
+    pub fn ddl(&mut self, object: &crate::ddl::Object) -> Result<String, Error> {
+        if matches!(self.inner, Inner::DuckDb(_)) {
+            self.settle(false);
+        }
+        let driver = self.driver();
+        let in_transaction = self.in_any_transaction();
+        let result = match &mut self.inner {
+            Inner::Sqlite(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
+            Inner::DuckDb(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
+            Inner::Postgres(session) => guarded(session, in_transaction, |session| {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }),
+        };
+        self.refresh();
+        result
+    }
+
     pub fn canceller(&self) -> Canceller {
         match &self.inner {
             Inner::Sqlite(session) => session.canceller(),
@@ -905,6 +929,10 @@ enum Request {
         id: u64,
         schemas: Vec<String>,
     },
+    Ddl {
+        id: u64,
+        object: crate::ddl::Object,
+    },
     End {
         id: u64,
         commit: bool,
@@ -941,6 +969,12 @@ pub enum Event {
     Introspected {
         id: u64,
         result: Result<Catalog, Error>,
+        took: Duration,
+    },
+    /// A [`Worker::ddl`]'s definition, by the id it returned.
+    Ddl {
+        id: u64,
+        result: Result<String, Error>,
         took: Duration,
     },
     /// A [`Worker::ping`]'s result.
@@ -1101,6 +1135,18 @@ impl Worker {
         let _ = self.requests.send(Request::Introspect {
             id: self.next_id,
             schemas: schemas.to_vec(),
+        });
+        self.next_id
+    }
+
+    /// Queues the read of an object's definition ([`Session::ddl`]), in
+    /// order with the statements; its [`Event::Ddl`] carries the id
+    /// returned.
+    pub fn ddl(&mut self, object: crate::ddl::Object) -> u64 {
+        self.next_id += 1;
+        let _ = self.requests.send(Request::Ddl {
+            id: self.next_id,
+            object,
         });
         self.next_id
     }
@@ -1366,6 +1412,19 @@ fn serve(
                 last_alive = last_request;
                 if !notices(&mut session, id, &send)
                     || !send(Event::Introspected { id, result, took })
+                    || !changed(&session, &mut transaction, &send)
+                {
+                    break Closed::Asked;
+                }
+            }
+            Ok(Request::Ddl { id, object }) => {
+                let started = Instant::now();
+                let result = session.ddl(&object);
+                let took = started.elapsed();
+                last_request = Instant::now();
+                last_alive = last_request;
+                if !notices(&mut session, id, &send)
+                    || !send(Event::Ddl { id, result, took })
                     || !changed(&session, &mut transaction, &send)
                 {
                     break Closed::Asked;

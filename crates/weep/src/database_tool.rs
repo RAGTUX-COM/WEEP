@@ -52,6 +52,8 @@ use weep_db::catalog::{
     quote, Catalog, Check, Column, ForeignKey, Index, Key, Routine, RoutineKind, Schema, Table,
     TableKind,
 };
+use weep_db::ddl::{Kind as DdlKind, Object};
+use weep_db::reveal::Named;
 use weep_db::Driver;
 
 /// A schema's groups, in the order shown.
@@ -242,6 +244,8 @@ pub enum Verb {
     CopyName,
     CopyQualifiedName,
     OpenConnections,
+    /// The object's definition as SQL (the revisit's step 9).
+    OpenDdl,
 }
 
 impl Verb {
@@ -256,6 +260,7 @@ impl Verb {
             Verb::CopyName => "weep/database/copy-name",
             Verb::CopyQualifiedName => "weep/database/copy-qualified-name",
             Verb::OpenConnections => "weep/database/open-connections",
+            Verb::OpenDdl => "weep/database/open-ddl",
         }
     }
 
@@ -271,6 +276,7 @@ impl Verb {
             Verb::CopyName => "Copy Name",
             Verb::CopyQualifiedName => "Copy Qualified Name",
             Verb::OpenConnections => "Open Connections File",
+            Verb::OpenDdl => "Show SQL Definition",
         }
     }
 }
@@ -880,6 +886,89 @@ pub fn qualified_name(driver: &Driver, catalog: &Catalog, node: &Node) -> Option
     Some(parts.join("."))
 }
 
+/// The object whose definition a row's Open DDL asks for: a table, a view,
+/// an index, a trigger, a routine or a sequence. `None` for any other row.
+pub fn ddl_object(catalog: &Catalog, node: &Node) -> Option<Object> {
+    let schema = catalog.schema(node.schema()?)?;
+    let path = &node.path;
+    let at = path
+        .iter()
+        .position(|step| matches!(step, Step::Schema(_)))?;
+    let object = |kind, name: &str, table: Option<&str>| Object {
+        kind,
+        database: schema.database.clone(),
+        schema: schema.name.clone(),
+        name: name.to_string(),
+        table: table.map(str::to_string),
+        arguments: None,
+    };
+    Some(match &path[at + 1..] {
+        [Step::Group(_), Step::Table(name)] => {
+            let kind = match schema.table(name)?.kind {
+                TableKind::View | TableKind::MaterializedView => DdlKind::View,
+                _ => DdlKind::Table,
+            };
+            object(kind, name, None)
+        }
+        [Step::Group(_), Step::Table(table), Step::Part(Part::Indexes), Step::Item(ix)] => {
+            let index = schema.table(table)?.indexes.get(*ix)?;
+            object(DdlKind::Index, &index.name, Some(table))
+        }
+        [Step::Group(_), Step::Table(table), Step::Part(Part::Triggers), Step::Item(ix)] => {
+            let trigger = schema.table(table)?.triggers.get(*ix)?;
+            object(DdlKind::Trigger, &trigger.name, Some(table))
+        }
+        [Step::Group(Group::Routines), Step::Item(ix)] => {
+            let routine = schema.routines.get(*ix)?;
+            Object {
+                arguments: Some(routine.arguments.clone()),
+                ..object(DdlKind::Routine, &routine.name, None)
+            }
+        }
+        [Step::Group(Group::Sequences), Step::Item(ix)] => {
+            object(DdlKind::Sequence, schema.sequences.get(*ix)?, None)
+        }
+        _ => return None,
+    })
+}
+
+/// The row of what [`weep_db::reveal`] found, in the connection `id`'s
+/// tree over `catalog`. `None` where the catalog no longer has it.
+pub fn node_of(id: &ConnectionId, catalog: &Catalog, named: &Named) -> Option<Node> {
+    let key = match named {
+        Named::Schema { schema }
+        | Named::Table { schema, .. }
+        | Named::Column { schema, .. }
+        | Named::Routine { schema, .. } => schema,
+    };
+    let schema = catalog.schema(key)?;
+    let mut node = Node::connection(id);
+    if shows_databases(catalog) {
+        node = node.child(Step::Database(schema.database.clone().unwrap_or_default()));
+    }
+    node = node.child(Step::Schema(schema.key()));
+    match named {
+        Named::Schema { .. } => {}
+        Named::Table { table, .. } | Named::Column { table, .. } => {
+            let found = schema.table(table)?;
+            node = node
+                .child(Step::Group(group_of(found.kind)))
+                .child(Step::Table(found.name.clone()));
+            if let Named::Column { column, .. } = named {
+                let ix = found.columns.iter().position(|c| &c.name == column)?;
+                node = node.child(Step::Part(Part::Columns)).child(Step::Item(ix));
+            }
+        }
+        Named::Routine { index, .. } => {
+            schema.routines.get(*index)?;
+            node = node
+                .child(Step::Group(Group::Routines))
+                .child(Step::Item(*index));
+        }
+    }
+    Some(node)
+}
+
 /// What a row's menu offers, in order (a separator before `CopyName`).
 pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     let mut out = Vec::new();
@@ -897,6 +986,14 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     } else if connected && row.node.path.last() != Some(&Step::Note) {
         // A row in a schema reads that schema again.
         out.push(Verb::Refresh);
+    }
+    if info
+        .catalog
+        .as_deref()
+        .and_then(|catalog| ddl_object(catalog, &row.node))
+        .is_some()
+    {
+        out.push(Verb::OpenDdl);
     }
     if row.name.is_some() {
         out.push(Verb::CopyName);
@@ -938,6 +1035,12 @@ pub enum DatabaseToolEvent {
     /// Disconnect was asked for a connection: the workspace's to do, since
     /// it asks first where a transaction is open.
     Disconnect(ConnectionId),
+    /// Open DDL on a row: read the object's definition and show it (the
+    /// workspace's, which has the editor).
+    OpenDdl {
+        connection: ConnectionId,
+        object: Object,
+    },
     /// A double click or Enter on a table or a view: show its rows (the
     /// console's to answer, in a result tab).
     OpenTable {
@@ -1023,6 +1126,18 @@ impl DatabaseTool {
     /// The focus, the tui grid and the tui scroll bars (`rust_tools.rs`).
     pub fn shell(&self) -> &ToolShell {
         &self.shell
+    }
+
+    /// Selects `node` and scrolls to it, unfolding every row above it
+    /// (Reveal in the Database tool).
+    pub fn reveal(&mut self, node: Node, cx: &mut Context<Self>) {
+        let mut at = Node::connection(&node.connection);
+        self.open.insert(at.clone());
+        for step in &node.path[..node.path.len().saturating_sub(1)] {
+            at = at.child(step.clone());
+            self.open.insert(at.clone());
+        }
+        self.select(node, cx);
     }
 
     /// The selected row's connection.
@@ -1237,6 +1352,19 @@ impl DatabaseTool {
                 });
                 match name {
                     Some(name) => cx.write_to_clipboard(ClipboardItem::new_string(name)),
+                    None => return false,
+                }
+            }
+            Verb::OpenDdl => {
+                let info = self.store.read(cx).info(&id);
+                let object = info
+                    .as_ref()
+                    .and_then(|info| ddl_object(info.catalog.as_deref()?, &row.node));
+                match object {
+                    Some(object) => cx.emit(DatabaseToolEvent::OpenDdl {
+                        connection: id,
+                        object,
+                    }),
                     None => return false,
                 }
             }
@@ -2345,6 +2473,7 @@ mod tests {
             Verb::Test,
             Verb::CopyName,
             Verb::OpenConnections,
+            Verb::OpenDdl,
         ] {
             assert!(
                 crate::keymap::action_for(verb.id()).is_some(),
@@ -2352,5 +2481,105 @@ mod tests {
                 verb.id()
             );
         }
+    }
+
+    #[test]
+    fn open_ddl_is_offered_on_what_has_a_definition() {
+        let catalog = shop();
+        let at = Node::connection(&id("shop")).child(Step::Schema("main".into()));
+        let tables = at.child(Step::Group(Group::Tables));
+        let orders = tables.child(Step::Table("orders".into()));
+        let object = ddl_object(&catalog, &orders).unwrap();
+        assert_eq!(
+            (object.kind, object.schema.as_str(), object.name.as_str()),
+            (DdlKind::Table, "main", "orders")
+        );
+        let view = at
+            .child(Step::Group(Group::Views))
+            .child(Step::Table("customer_totals".into()));
+        assert_eq!(ddl_object(&catalog, &view).unwrap().kind, DdlKind::View);
+        let trigger = orders
+            .child(Step::Part(Part::Triggers))
+            .child(Step::Item(0));
+        let object = ddl_object(&catalog, &trigger).unwrap();
+        assert_eq!(object.kind, DdlKind::Trigger);
+        assert_eq!(object.table.as_deref(), Some("orders"));
+        // A column, a key, a group, a schema have none of their own.
+        let column = orders.child(Step::Part(Part::Columns)).child(Step::Item(0));
+        assert_eq!(ddl_object(&catalog, &column), None);
+        assert_eq!(ddl_object(&catalog, &tables), None);
+        assert_eq!(ddl_object(&catalog, &at), None);
+
+        let closed = info("shop", ConnectionState::Disconnected, Some(shop()));
+        let open = BTreeSet::from([Node::connection(&id("shop")), at.clone(), tables.clone()]);
+        let rows = tree_rows(std::slice::from_ref(&closed), &open);
+        let row = rows.iter().find(|row| row.node == orders).unwrap();
+        assert_eq!(
+            verbs(row, &closed),
+            [Verb::OpenDdl, Verb::CopyName, Verb::CopyQualifiedName]
+        );
+    }
+
+    #[test]
+    fn a_name_found_is_a_row_of_the_tree() {
+        let catalog = shop();
+        let shop_id = id("shop");
+        let column = Named::Column {
+            schema: "main".into(),
+            table: "customers".into(),
+            column: "name".into(),
+        };
+        let node = node_of(&shop_id, &catalog, &column).unwrap();
+        let at = Node::connection(&shop_id).child(Step::Schema("main".into()));
+        assert_eq!(
+            node,
+            at.child(Step::Group(Group::Tables))
+                .child(Step::Table("customers".into()))
+                .child(Step::Part(Part::Columns))
+                .child(Step::Item(1))
+        );
+        let view = Named::Table {
+            schema: "main".into(),
+            table: "customer_totals".into(),
+        };
+        assert_eq!(
+            node_of(&shop_id, &catalog, &view).unwrap(),
+            at.child(Step::Group(Group::Views))
+                .child(Step::Table("customer_totals".into()))
+        );
+        let gone = Named::Table {
+            schema: "main".into(),
+            table: "nothing".into(),
+        };
+        assert_eq!(node_of(&shop_id, &catalog, &gone), None);
+        // With its database where the tree shows that level.
+        let lake = node_of(
+            &id("lake"),
+            &duck(),
+            &Named::Schema {
+                schema: "lake:raw".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            lake.path,
+            [
+                Step::Database("lake".into()),
+                Step::Schema("lake:raw".into())
+            ]
+        );
+        // Every row above it unfolded, it is in the tree's rows.
+        let connections = [info("shop", ConnectionState::Disconnected, Some(shop()))];
+        let mut open = BTreeSet::new();
+        let mut step = Node::connection(&shop_id);
+        open.insert(step.clone());
+        for s in &node.path[..node.path.len() - 1] {
+            step = step.child(s.clone());
+            open.insert(step.clone());
+        }
+        let rows = tree_rows(&connections, &open);
+        assert!(rows
+            .iter()
+            .any(|row| row.node == node && row.label == "name"));
     }
 }

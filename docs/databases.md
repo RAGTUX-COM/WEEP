@@ -101,7 +101,7 @@ What it adds over what WEEP had, each a step below:
 
 | # | Step | State |
 |---|---|---|
-| 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Planned |
+| 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Built 2026-12-20 |
 | 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20, but the joins' hints (left) |
 | 11 | Query history (what each connection ran, searchable, run again) | Planned |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
@@ -617,6 +617,64 @@ unqualified column is not inspected. The other 40 or so of the 44 inspections a 
 the schema can carry are not built (of DataGrip's 68: 30 need only a tree, 14 the tree and the
 schema, 13 a type system, 6 are MongoDB's, 5 could come from an open lint tool), nor quick fixes
 for these.
+
+### Step 9: Open DDL and Reveal (the revisit, 2026-12-20)
+
+**Built** (2026-12-20; library `ddl`, `reveal`, `Session::ddl` and `Worker::ddl`; app
+`database_tool.rs`, `database_store.rs`, `workspace/databases.rs`, the editor menu in
+`workspace/workbench.rs`).
+
+- **Open DDL** (`weep/database/open-ddl`, "Show SQL Definition" in the tool's menu on a table,
+  view, index, trigger, routine or sequence row) reads the object's definition through the
+  connection's `Worker`, in order with its statements, only on the action. A closed connection is
+  opened first, as for a statement: the user asked for something of the database. SQLite gives
+  `sqlite_master`'s `sql`; DuckDB the `sql` column of `duckdb_tables()`, `duckdb_views()`,
+  `duckdb_indexes()` and `duckdb_sequences()`, and a macro is put together from
+  `duckdb_functions()`; PostgreSQL prints views, routines, indexes, triggers and constraints
+  (`pg_get_viewdef`, `pg_get_functiondef`, `pg_get_indexdef`, `pg_get_triggerdef`,
+  `pg_get_constraintdef`), and a table and a sequence are put together from `pg_catalog`: the
+  columns with type, collation, default, identity, generation and `NOT NULL`, then the
+  constraints; a partitioned table's `PARTITION BY`, a partition as `PARTITION OF` its parent,
+  a foreign table's server; a sequence's options and its `OWNED BY`. A table's or view's
+  statement is followed by its indexes and triggers, and on PostgreSQL its comments. Inside a
+  PostgreSQL transaction the read runs under a savepoint, so a failure leaves the transaction
+  as it was. Each engine's test runs every definition again in a fresh database (PostgreSQL:
+  the schema dropped and made again) and finds the same catalog.
+- **Where it shows**: a read-only editor tab of a `.sql` file written beside the connection's
+  catalog cache (`db-cache/.../<key>.ddl/<schema>.<name>.sql`, `docs/weep-ids.md`), replaced at
+  each Open DDL and attached to the connection, so it has the SQL colours, completion,
+  inspections and Reveal, and a selection of it can be copied into a console. Read-only, since
+  editing it would change nothing in the database, and it is no console of the workspace's
+  (decision 3): an edit brings up the read-only card. An error (an aggregate PostgreSQL
+  prints no definition of, an index SQLite made for a constraint, an object gone since the
+  catalog was read) is a notification with the database's or WEEP's words.
+- **Reveal** (`weep/database/reveal`, "Select in Database Tool" at the top of a SQL file's
+  editor menu while the file has a connection) reads the name at the caret through
+  `complete`'s scope (`reveal::named_at`, tested): a table's name in `FROM`, `JOIN`, `INTO`,
+  `UPDATE` as the scope resolved it, its schema when the caret is on the qualifier, an alias
+  as its table, `alias.column`, `table.column`, `schema.table.column`, an unqualified column of
+  a table in scope (the caret's own query level first), a routine by its call, a schema. A CTE
+  or a subquery is said to be the statement's own. It reads the store's catalog alone (the last
+  read or the cache's) and never connects; the tool opens, the rows above the object unfold and
+  it is selected and scrolled to. A name the catalog does not know, a caret on no name, or no
+  catalog yet is said in a notification.
+- Both skins: the rows are the tool's and the editor's existing menus, the file an editor tab;
+  no new size or colour.
+
+**Left.** Reveal of an index, a trigger, a key or a sequence from a name (`complete`'s scope
+names no such thing). A DDL file is not refreshed when the catalog is; Open DDL again replaces
+it. PostgreSQL: a table that inherits from another prints all its columns and no `INHERITS`; a
+partition's own constraints beyond its parent's, storage parameters, tablespaces, owners,
+grants, row security and an aggregate's definition are left out; a type, domain or extension
+has no row to ask from. DuckDB: a macro's parameter defaults are not kept by
+`duckdb_functions()` and are lost; macro overloads are told apart by their parameter names
+only. The tab's run icons stay (running a definition again fails as the object exists).
+
+Seen on screen 2026-12-20 (`xprobe.py`, a debug build, a SQLite fixture, both skins): the
+editor menu's top row on `q.sql`, `orders` selected in the tool from the caret on `FROM orders
+o` with every row above it unfolded, `main.orders.sql` opened with the table, its index and
+its trigger, and the read-only card on a typed key; with the caret on `SELECT` the notification
+says there is no name at the caret.
 
 ### SQL as a language (for the console)
 
