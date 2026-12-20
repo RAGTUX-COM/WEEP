@@ -313,6 +313,10 @@ the fixture does not need.
      the grammar's function, broken highlight and fold queries and a missing file are refused
      with the file and place; a taken name is refused; the bundled grammars are unchanged.
 
+   - Size: `weep`'s stripped release binary (Linux x64) went from 83,209,600 to 94,581,464
+     bytes, 11.4 MB, which is wasmtime with Cranelift alone until the host shares it (then
+     about 0.4 MB, the spike's measurement).
+
    **Left:** a progress callback to stop a runaway grammar; symbols from a `tags.scm`, which
    would give a pack's grammar an outline; injections; reading a grammar from a bundled pack
    (all bundled grammars are native).
