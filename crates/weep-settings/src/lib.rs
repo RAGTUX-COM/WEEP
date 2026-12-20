@@ -374,6 +374,15 @@ impl Settings {
         self.bool("weep.npm.registryLookups").unwrap_or(false)
     }
 
+    /// `weep.pypi.registryLookups` (the Python pack): whether WEEP may ask
+    /// PyPI for the releases of the projects a `pyproject.toml` or a
+    /// requirements file lists. Off by default: WEEP sends nothing by
+    /// itself. Read from the user's own settings alone, as the other
+    /// lookups keys.
+    pub fn weep_pypi_registry_lookups(&self) -> bool {
+        self.bool("weep.pypi.registryLookups").unwrap_or(false)
+    }
+
     // Packs (`docs/plugins.md`, step 1). Read from the user's own settings
     // alone: `weep_pack::Selection::from_user` is handed `Settings::load`'s,
     // never one with a workspace's keys over it.
@@ -1588,6 +1597,11 @@ mod tests {
         )
         .unwrap();
         assert!(web.weep_npm_registry_lookups());
+        // The Python pack's: off by default.
+        assert!(!s.weep_pypi_registry_lookups());
+        assert!(Settings::parse(r#"{"weep.pypi.registryLookups": true}"#)
+            .unwrap()
+            .weep_pypi_registry_lookups());
         assert_eq!(
             web.nodejs_interpreters()
                 .and_then(|v| v.as_array())

@@ -12,6 +12,8 @@
 //! - [`lockfile`]: the versions `Cargo.lock` resolved.
 //! - [`survey`]: the hints and findings an editor shows on a manifest.
 //! - [`complete`]: the completion items for a [`Context`].
+//! - [`toml`]: the line-tolerant TOML reader under [`manifest`] and [`context`], public for
+//!   another TOML manifest's help (`weep-pyproject`'s `pyproject.toml`).
 //! - [`help`]: all of it behind one seam (M12): a [`Helper`] per build tool, found by the
 //!   build tool's name, cargo's over crates.io the first.
 //!
@@ -26,7 +28,7 @@ pub mod manifest;
 pub mod names;
 pub mod registry;
 pub mod survey;
-mod toml;
+pub mod toml;
 pub mod versions;
 
 pub use context::{context, Context};

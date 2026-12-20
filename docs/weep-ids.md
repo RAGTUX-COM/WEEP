@@ -315,6 +315,8 @@ tool's, the debugger's and `reformat-code` carry the pack.
 | `adapters/debugpy` | folder in WEEP's config folder | A debugpy put there by hand (`pip install --target`) is found when the interpreter has none; WEEP installs none |
 | `test-reporters/weep_pytest.py`, `weep_unittest.py`, `weep_protocol.py` | files in WEEP's cache folder | WEEP's pytest plugin (`-p weep_pytest`) and unittest runner (`python -m weep_unittest`), the folder first on the run's `PYTHONPATH`; the records' `runner` is `"pytest"` or `"unittest"` |
 | `uv:<name>`, `pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>` | `toolchains` keys | An interpreter a manager installed, by the manager's name for it; any other by its folder or file |
+| `weep.pypi.registryLookups` | setting, bool, default `false` | Lets WEEP ask PyPI (`https://pypi.org/simple/<name>/`, the simple API's JSON form) for the releases of the projects a `pyproject.toml` or requirements file lists (rung 5, as `weep.npm.registryLookups`). Read from the user's own settings. Never for a project that names another index, a name `[tool.uv.sources]` gives a source, the project's own name, a URL or a path. Its Settings row ("Look up packages on PyPI", beside npm's) shows only where the `pyproject` build tool is present |
+| `pypi/` in WEEP's cache folder | file location | Earlier PyPI answers, `pypi/simple/<name>.json` (PEP 503's name), keeping only the versions and which are yanked |
 
 ## Databases (the pack so far)
 

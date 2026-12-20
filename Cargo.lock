@@ -7638,6 +7638,7 @@ dependencies = [
  "weep-pack",
  "weep-pack-index",
  "weep-plugin",
+ "weep-pyproject",
  "weep-run",
  "weep-search",
  "weep-settings",
@@ -7876,6 +7877,18 @@ dependencies = [
  "weep-crates",
  "weep-pack",
  "weep-run",
+]
+
+[[package]]
+name = "weep-pyproject"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-crates",
+ "weep-toolchain",
 ]
 
 [[package]]
