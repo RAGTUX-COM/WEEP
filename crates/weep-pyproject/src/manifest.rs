@@ -203,16 +203,11 @@ pub(crate) fn toml_indexes(text: &str, items: &[Item], uv: &[&str]) -> TomlIndex
             Item::Header { key, array, range } => {
                 table = key.names();
                 open = None;
-                let what = |name: &str| format!("[[{name}]]");
-                let named = if under(&table, uv).as_deref() == Some(&["index".to_string()][..]) {
-                    Some(what(&table.join(".")))
-                } else if *array
-                    && (table == ["tool", "poetry", "source"] || table == ["tool", "pdm", "source"])
-                {
-                    Some(what(&table.join(".")))
-                } else {
-                    None
-                };
+                let uv_index = under(&table, uv).as_deref() == Some(&["index".to_string()][..]);
+                let source = *array
+                    && (table == ["tool", "poetry", "source"]
+                        || table == ["tool", "pdm", "source"]);
+                let named = (uv_index || source).then(|| format!("[[{}]]", table.join(".")));
                 if let Some(what) = named {
                     open = Some(out.places.len());
                     out.places.push(Place {

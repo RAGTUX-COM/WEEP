@@ -808,6 +808,8 @@ pub(crate) mod tests {
     use std::net::TcpListener;
 
     type Route = (u16, Vec<(String, String)>, String);
+    /// Each request's path and headers.
+    type Requests = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
 
     /// An index on 127.0.0.1 that answers the routes it is given (404
     /// otherwise), `304` to a matching `If-None-Match`, and keeps every
@@ -815,8 +817,7 @@ pub(crate) mod tests {
     pub(crate) struct Server {
         pub url: String,
         routes: Arc<Mutex<HashMap<String, Route>>>,
-        #[allow(clippy::type_complexity)]
-        pub requests: Arc<Mutex<Vec<(String, HashMap<String, String>)>>>,
+        pub requests: Requests,
     }
 
     impl Server {
@@ -824,7 +825,7 @@ pub(crate) mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/simple/", listener.local_addr().unwrap());
             let routes: Arc<Mutex<HashMap<String, Route>>> = Arc::default();
-            let requests: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> = Arc::default();
+            let requests: Requests = Arc::default();
             let (r, q) = (routes.clone(), requests.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
