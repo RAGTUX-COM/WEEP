@@ -16,8 +16,15 @@ pub struct Owned {
 
 /// The reasons `rows`, of the pack `id`, cannot join `table`. `bundled`:
 /// the pack is WEEP's own, whose keys stay as they were (Fleet's where
-/// Fleet has one, `weep.` for WEEP's).
-pub fn problems(id: &str, rows: &Rows, table: &[Owned], bundled: bool) -> Vec<String> {
+/// Fleet has one, `weep.` for WEEP's). `grammars`: the names of the
+/// pack's own grammars (`grammars/<name>/`), which its rows may name.
+pub fn problems(
+    id: &str,
+    rows: &Rows,
+    table: &[Owned],
+    bundled: bool,
+    grammars: &[String],
+) -> Vec<String> {
     let mut out = Vec::new();
     let taken = |what: &str, name: &str, of: &dyn Fn(&Rows) -> bool| -> Option<String> {
         table
@@ -84,9 +91,9 @@ pub fn problems(id: &str, rows: &Rows, table: &[Owned], bundled: bool) -> Vec<St
             }
         }
         if let Some(g) = l.grammar {
-            if !bundled_grammar(g) {
+            if !bundled_grammar(g) && !grammars.iter().any(|own| own == g) {
                 out.push(format!(
-                    "the language `{}` names the grammar `{g}`, which WEEP does not have (a pack's own grammars come with step 2)",
+                    "the language `{}` names the grammar `{g}`, which neither WEEP nor the pack has (a pack's is a folder `grammars/{g}/`)",
                     l.id
                 ));
             }

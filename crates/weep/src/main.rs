@@ -540,13 +540,14 @@ fn check_pack(folder: &std::path::Path) -> i32 {
         Some(pack) if checked.problems.is_empty() => {
             let m = &pack.manifest;
             println!(
-                "ok: {} {} ({}): {} languages, {} servers, {} formatters",
+                "ok: {} {} ({}): {} languages, {} servers, {} formatters, {} grammars",
                 m.id,
                 m.version,
                 m.name,
                 pack.rows.languages.len(),
                 pack.rows.servers.len(),
-                pack.rows.formatters.len()
+                pack.rows.formatters.len(),
+                pack.grammars.len()
             );
             0
         }

@@ -243,6 +243,10 @@ struct Embeds {
 }
 
 fn compiled(host: Language) -> Option<&'static Embeds> {
+    if embeds(host).is_empty() {
+        // Not a host (a pack's grammar never is): no slot to keep.
+        return None;
+    }
     static SLOTS: [OnceLock<Option<Embeds>>; crate::LANGUAGES] =
         [const { OnceLock::new() }; crate::LANGUAGES];
     SLOTS[host.slot()]
