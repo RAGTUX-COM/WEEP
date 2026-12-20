@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): jig's command files and jig's own
+# server, in the format a third party writes.
+id = "jig"
+name = "jig"
+version = "0.1.0"
+description = "jigfiles: the grammar, comments and jig's own checks (`jig --lsp`)"

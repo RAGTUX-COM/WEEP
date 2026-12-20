@@ -50,7 +50,7 @@ impl Mode {
 }
 
 /// How a tool is run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Runs {
     /// Its command line, the file's unsaved text on standard input and the
     /// result on standard output.
@@ -66,7 +66,7 @@ pub enum Runs {
 }
 
 /// A program of an npm package that takes the text on standard input.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cli {
     /// The package, its folder under `node_modules`.
     pub package: &'static str,
@@ -93,7 +93,7 @@ pub struct Cli {
 }
 
 /// One tool.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Formatter {
     /// The row's key, for notices and the document's own tables.
     pub id: &'static str,

@@ -1,0 +1,759 @@
+//! A pack's `languages.toml` (`docs/plugins.md`, "The pack format"): the
+//! rows of this crate in TOML, with the same fields under the same names.
+//! A row leaves out what it does not set, and the field then has the value
+//! `Language`'s rung 0 or [`Server::BLANK`] gives it. A key the format does
+//! not know refuses the whole file.
+//!
+//! The rows are read into owned values, then leaked to `'static`: the
+//! table is put together once a run (`weep_pack` at start, or the bundled
+//! table on its first read), and every lookup hands out `&'static` rows,
+//! as it did when the rows were Rust's own statics. A test or
+//! `weep --check-pack` that reads a pack again leaks it again, a few
+//! kilobytes.
+
+use serde::{Deserialize, Serialize};
+
+use crate::formatters::{Cli, Formatter, Mode, Runs};
+use crate::{
+    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Rows, Section, Server,
+    Text, Then, ToldOf, TsPlugin, Tsdk,
+};
+
+/// The rows of a `languages.toml`, or what is wrong with it (the TOML
+/// reader's message, with its line and column).
+pub fn parse_rows(text: &str) -> Result<Rows, String> {
+    let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    Ok(Rows {
+        languages: file.languages.into_iter().map(LanguageDoc::leak).collect(),
+        servers: file.servers.into_iter().map(ServerDoc::leak).collect(),
+        formatters: file
+            .formatters
+            .into_iter()
+            .map(FormatterDoc::leak)
+            .collect(),
+    })
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default, rename = "language", skip_serializing_if = "Vec::is_empty")]
+    languages: Vec<LanguageDoc>,
+    #[serde(default, rename = "server", skip_serializing_if = "Vec::is_empty")]
+    servers: Vec<ServerDoc>,
+    #[serde(default, rename = "formatter", skip_serializing_if = "Vec::is_empty")]
+    formatters: Vec<FormatterDoc>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LanguageDoc {
+    id: String,
+    name: String,
+    #[serde(default)]
+    extensions: Vec<String>,
+    #[serde(default)]
+    file_names: Vec<String>,
+    grammar: Option<String>,
+    line_comment: Option<String>,
+    block_comment: Option<[String; 2]>,
+    #[serde(default = "yes")]
+    auto_pairs: bool,
+    #[serde(default)]
+    servers: Vec<String>,
+    toolchain: Option<String>,
+    checker: Option<String>,
+    adapter: Option<String>,
+    #[serde(default)]
+    test_runners: Vec<TestRunnerDoc>,
+    build_tool: Option<String>,
+    #[serde(default)]
+    manifests: Vec<String>,
+    #[serde(default)]
+    run_types: Vec<String>,
+}
+
+/// One of [`Language::test_runners`]: the run.json type and its runner.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TestRunnerDoc {
+    run_type: String,
+    runner: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProgramDoc {
+    name: String,
+    #[serde(default)]
+    args: Vec<String>,
+    plugins_at: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RootsDoc {
+    #[default]
+    Workspace,
+    Marker,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MarkerDoc {
+    #[default]
+    Always,
+    RootMarker,
+    Dependency {
+        manifest: String,
+        names: Vec<String>,
+    },
+    Files(Vec<String>),
+    Text(TextDoc),
+    Any(Vec<MarkerDoc>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TextDoc {
+    files: Vec<String>,
+    #[serde(default)]
+    at_rules: Vec<AtRuleDoc>,
+    #[serde(default)]
+    imports: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AtRuleDoc {
+    name: String,
+    then: ThenDoc,
+    #[serde(default)]
+    not_in: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ThenDoc {
+    Block,
+    BlockOrParens,
+    Quoted,
+    Word,
+    Names,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SectionDoc {
+    settings: String,
+    section: String,
+    #[serde(default)]
+    defaults: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct InstallDoc {
+    line: String,
+    into_folder: Option<PackageDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PackageDoc {
+    manager: String,
+    packages: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TsPluginDoc {
+    name: String,
+    #[serde(default)]
+    languages: Vec<String>,
+    config_namespace: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TsdkDoc {
+    #[default]
+    None,
+    Arg(String),
+    InitOption(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ToldOfDoc {
+    languages: Vec<String>,
+    method: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RewordedDoc {
+    starts: String,
+    says: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ServerDoc {
+    id: String,
+    name: String,
+    #[serde(default)]
+    programs: Vec<ProgramDoc>,
+    #[serde(default)]
+    root_markers: Vec<String>,
+    #[serde(default)]
+    roots: RootsDoc,
+    #[serde(default)]
+    marker: MarkerDoc,
+    #[serde(default)]
+    settings: String,
+    #[serde(default)]
+    section: String,
+    #[serde(default)]
+    more_sections: Vec<SectionDoc>,
+    #[serde(default)]
+    defaults: String,
+    #[serde(default)]
+    init_from_settings: bool,
+    #[serde(default)]
+    init_options: String,
+    init_settings_at: Option<String>,
+    toolchain: Option<String>,
+    #[serde(default)]
+    rust_analyzer: bool,
+    install: Option<InstallDoc>,
+    #[serde(default)]
+    push_settings: bool,
+    #[serde(default)]
+    optional: bool,
+    ts_plugin: Option<TsPluginDoc>,
+    #[serde(default)]
+    type_server_relay: bool,
+    #[serde(default)]
+    tsdk: TsdkDoc,
+    told_of: Option<ToldOfDoc>,
+    #[serde(default)]
+    watched_files: bool,
+    #[serde(default)]
+    settings_in_change: bool,
+    program_key: Option<String>,
+    arguments_key: Option<String>,
+    #[serde(default)]
+    colours_again: Vec<String>,
+    #[serde(default)]
+    messages: Vec<RewordedDoc>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ModeDoc {
+    Auto,
+    Disabled,
+    Enabled,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RunsDoc {
+    Cli(CliDoc),
+    Server { server: String, kind: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CliDoc {
+    package: String,
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    range: Option<[String; 2]>,
+    #[serde(default)]
+    text_exits: Vec<i32>,
+    unconfigured_exit: Option<i32>,
+    #[serde(default)]
+    empty_is_unchanged: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FormatterDoc {
+    id: String,
+    name: String,
+    mode_key: String,
+    mode_default: ModeDoc,
+    glob_key: String,
+    glob_default: String,
+    binary_key: Option<String>,
+    runs: RunsDoc,
+    #[serde(default)]
+    reformats: bool,
+    install: Option<InstallDoc>,
+}
+
+// From the owned rows to `'static` ones (the module's comment says why).
+
+fn text(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn opt(s: Option<String>) -> Option<&'static str> {
+    s.map(text)
+}
+
+fn texts(v: Vec<String>) -> &'static [&'static str] {
+    Vec::leak(v.into_iter().map(text).collect())
+}
+
+fn all<T, U>(v: Vec<T>, f: impl Fn(T) -> U) -> &'static [U] {
+    Vec::leak(v.into_iter().map(f).collect())
+}
+
+fn pair([a, b]: [String; 2]) -> (&'static str, &'static str) {
+    (text(a), text(b))
+}
+
+impl LanguageDoc {
+    fn leak(self) -> Language {
+        Language {
+            id: text(self.id),
+            name: text(self.name),
+            extensions: texts(self.extensions),
+            file_names: texts(self.file_names),
+            grammar: opt(self.grammar),
+            line_comment: opt(self.line_comment),
+            block_comment: self.block_comment.map(pair),
+            auto_pairs: self.auto_pairs,
+            servers: texts(self.servers),
+            toolchain: opt(self.toolchain),
+            checker: opt(self.checker),
+            adapter: opt(self.adapter),
+            test_runners: all(self.test_runners, |t| (text(t.run_type), text(t.runner))),
+            build_tool: opt(self.build_tool),
+            manifests: texts(self.manifests),
+            run_types: texts(self.run_types),
+        }
+    }
+}
+
+impl MarkerDoc {
+    fn leak(self) -> Marker {
+        match self {
+            MarkerDoc::Always => Marker::Always,
+            MarkerDoc::RootMarker => Marker::RootMarker,
+            MarkerDoc::Dependency { manifest, names } => Marker::Dependency {
+                manifest: text(manifest),
+                names: texts(names),
+            },
+            MarkerDoc::Files(patterns) => Marker::Files(texts(patterns)),
+            MarkerDoc::Text(t) => Marker::Text(Text {
+                files: texts(t.files),
+                at_rules: all(t.at_rules, |r| AtRule {
+                    name: text(r.name),
+                    then: match r.then {
+                        ThenDoc::Block => Then::Block,
+                        ThenDoc::BlockOrParens => Then::BlockOrParens,
+                        ThenDoc::Quoted => Then::Quoted,
+                        ThenDoc::Word => Then::Word,
+                        ThenDoc::Names => Then::Names,
+                    },
+                    not_in: texts(r.not_in),
+                }),
+                imports: texts(t.imports),
+            }),
+            MarkerDoc::Any(markers) => Marker::Any(all(markers, MarkerDoc::leak)),
+        }
+    }
+}
+
+impl InstallDoc {
+    fn leak(self) -> Install {
+        Install {
+            line: text(self.line),
+            into_folder: self.into_folder.map(|p| Package {
+                manager: text(p.manager),
+                packages: texts(p.packages),
+            }),
+        }
+    }
+}
+
+impl ServerDoc {
+    fn leak(self) -> Server {
+        Server {
+            id: text(self.id),
+            name: text(self.name),
+            programs: all(self.programs, |p| Program {
+                name: text(p.name),
+                args: texts(p.args),
+                plugins_at: opt(p.plugins_at),
+            }),
+            root_markers: texts(self.root_markers),
+            roots: match self.roots {
+                RootsDoc::Workspace => Roots::Workspace,
+                RootsDoc::Marker => Roots::Marker,
+            },
+            marker: self.marker.leak(),
+            settings: text(self.settings),
+            section: text(self.section),
+            more_sections: all(self.more_sections, |s| Section {
+                settings: text(s.settings),
+                section: text(s.section),
+                defaults: text(s.defaults),
+            }),
+            defaults: text(self.defaults),
+            init_from_settings: self.init_from_settings,
+            init_options: text(self.init_options),
+            init_settings_at: opt(self.init_settings_at),
+            toolchain: opt(self.toolchain),
+            rust_analyzer: self.rust_analyzer,
+            install: self.install.map(InstallDoc::leak),
+            push_settings: self.push_settings,
+            optional: self.optional,
+            ts_plugin: self.ts_plugin.map(|p| TsPlugin {
+                name: text(p.name),
+                languages: texts(p.languages),
+                config_namespace: opt(p.config_namespace),
+            }),
+            type_server_relay: self.type_server_relay,
+            tsdk: match self.tsdk {
+                TsdkDoc::None => Tsdk::None,
+                TsdkDoc::Arg(a) => Tsdk::Arg(text(a)),
+                TsdkDoc::InitOption(path) => Tsdk::InitOption(text(path)),
+            },
+            told_of: self.told_of.map(|t| ToldOf {
+                languages: texts(t.languages),
+                method: text(t.method),
+            }),
+            watched_files: self.watched_files,
+            settings_in_change: self.settings_in_change,
+            program_key: opt(self.program_key),
+            arguments_key: opt(self.arguments_key),
+            colours_again: texts(self.colours_again),
+            messages: all(self.messages, |m| Reworded {
+                starts: text(m.starts),
+                says: opt(m.says),
+            }),
+        }
+    }
+}
+
+impl FormatterDoc {
+    fn leak(self) -> Formatter {
+        Formatter {
+            id: text(self.id),
+            name: text(self.name),
+            mode_key: text(self.mode_key),
+            mode_default: match self.mode_default {
+                ModeDoc::Auto => Mode::Auto,
+                ModeDoc::Disabled => Mode::Disabled,
+                ModeDoc::Enabled => Mode::Enabled,
+            },
+            glob_key: text(self.glob_key),
+            glob_default: text(self.glob_default),
+            binary_key: opt(self.binary_key),
+            runs: match self.runs {
+                RunsDoc::Cli(c) => Runs::Cli(Cli {
+                    package: text(c.package),
+                    program: text(c.program),
+                    args: texts(c.args),
+                    range: c.range.map(pair),
+                    text_exits: Vec::leak(c.text_exits),
+                    unconfigured_exit: c.unconfigured_exit,
+                    empty_is_unchanged: c.empty_is_unchanged,
+                }),
+                RunsDoc::Server { server, kind } => Runs::Server {
+                    server: text(server),
+                    kind: text(kind),
+                },
+            },
+            reformats: self.reformats,
+            install: self.install.map(InstallDoc::leak),
+        }
+    }
+}
+
+/// The way back, from a row to its TOML: what proves that every row WEEP
+/// has can be written in the format (decision 3: a row only Rust can
+/// write is a hole in the format).
+#[cfg(test)]
+pub(crate) fn to_toml(rows: &Rows) -> String {
+    let s = |s: &str| s.to_string();
+    let v = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let o = |o: Option<&str>| o.map(str::to_string);
+    let install = |i: &Install| InstallDoc {
+        line: s(i.line),
+        into_folder: i.into_folder.as_ref().map(|p| PackageDoc {
+            manager: s(p.manager),
+            packages: v(p.packages),
+        }),
+    };
+    fn marker(m: &Marker) -> MarkerDoc {
+        let v = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        match m {
+            Marker::Always => MarkerDoc::Always,
+            Marker::RootMarker => MarkerDoc::RootMarker,
+            Marker::Dependency { manifest, names } => MarkerDoc::Dependency {
+                manifest: manifest.to_string(),
+                names: v(names),
+            },
+            Marker::Files(p) => MarkerDoc::Files(v(p)),
+            Marker::Text(t) => MarkerDoc::Text(TextDoc {
+                files: v(t.files),
+                at_rules: t
+                    .at_rules
+                    .iter()
+                    .map(|r| AtRuleDoc {
+                        name: r.name.to_string(),
+                        then: match r.then {
+                            Then::Block => ThenDoc::Block,
+                            Then::BlockOrParens => ThenDoc::BlockOrParens,
+                            Then::Quoted => ThenDoc::Quoted,
+                            Then::Word => ThenDoc::Word,
+                            Then::Names => ThenDoc::Names,
+                        },
+                        not_in: v(r.not_in),
+                    })
+                    .collect(),
+                imports: v(t.imports),
+            }),
+            Marker::Any(ms) => MarkerDoc::Any(ms.iter().map(marker).collect()),
+        }
+    }
+    let file = File {
+        languages: rows
+            .languages
+            .iter()
+            .map(|l| LanguageDoc {
+                id: s(l.id),
+                name: s(l.name),
+                extensions: v(l.extensions),
+                file_names: v(l.file_names),
+                grammar: o(l.grammar),
+                line_comment: o(l.line_comment),
+                block_comment: l.block_comment.map(|(a, b)| [s(a), s(b)]),
+                auto_pairs: l.auto_pairs,
+                servers: v(l.servers),
+                toolchain: o(l.toolchain),
+                checker: o(l.checker),
+                adapter: o(l.adapter),
+                test_runners: l
+                    .test_runners
+                    .iter()
+                    .map(|(t, r)| TestRunnerDoc {
+                        run_type: s(t),
+                        runner: s(r),
+                    })
+                    .collect(),
+                build_tool: o(l.build_tool),
+                manifests: v(l.manifests),
+                run_types: v(l.run_types),
+            })
+            .collect(),
+        servers: rows
+            .servers
+            .iter()
+            .map(|r| ServerDoc {
+                id: s(r.id),
+                name: s(r.name),
+                programs: r
+                    .programs
+                    .iter()
+                    .map(|p| ProgramDoc {
+                        name: s(p.name),
+                        args: v(p.args),
+                        plugins_at: o(p.plugins_at),
+                    })
+                    .collect(),
+                root_markers: v(r.root_markers),
+                roots: match r.roots {
+                    Roots::Workspace => RootsDoc::Workspace,
+                    Roots::Marker => RootsDoc::Marker,
+                },
+                marker: marker(&r.marker),
+                settings: s(r.settings),
+                section: s(r.section),
+                more_sections: r
+                    .more_sections
+                    .iter()
+                    .map(|x| SectionDoc {
+                        settings: s(x.settings),
+                        section: s(x.section),
+                        defaults: s(x.defaults),
+                    })
+                    .collect(),
+                defaults: s(r.defaults),
+                init_from_settings: r.init_from_settings,
+                init_options: s(r.init_options),
+                init_settings_at: o(r.init_settings_at),
+                toolchain: o(r.toolchain),
+                rust_analyzer: r.rust_analyzer,
+                install: r.install.as_ref().map(install),
+                push_settings: r.push_settings,
+                optional: r.optional,
+                ts_plugin: r.ts_plugin.as_ref().map(|p| TsPluginDoc {
+                    name: s(p.name),
+                    languages: v(p.languages),
+                    config_namespace: o(p.config_namespace),
+                }),
+                type_server_relay: r.type_server_relay,
+                tsdk: match r.tsdk {
+                    Tsdk::None => TsdkDoc::None,
+                    Tsdk::Arg(a) => TsdkDoc::Arg(s(a)),
+                    Tsdk::InitOption(p) => TsdkDoc::InitOption(s(p)),
+                },
+                told_of: r.told_of.as_ref().map(|t| ToldOfDoc {
+                    languages: v(t.languages),
+                    method: s(t.method),
+                }),
+                watched_files: r.watched_files,
+                settings_in_change: r.settings_in_change,
+                program_key: o(r.program_key),
+                arguments_key: o(r.arguments_key),
+                colours_again: v(r.colours_again),
+                messages: r
+                    .messages
+                    .iter()
+                    .map(|m| RewordedDoc {
+                        starts: s(m.starts),
+                        says: o(m.says),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        formatters: rows
+            .formatters
+            .iter()
+            .map(|f| FormatterDoc {
+                id: s(f.id),
+                name: s(f.name),
+                mode_key: s(f.mode_key),
+                mode_default: match f.mode_default {
+                    Mode::Auto => ModeDoc::Auto,
+                    Mode::Disabled => ModeDoc::Disabled,
+                    Mode::Enabled => ModeDoc::Enabled,
+                },
+                glob_key: s(f.glob_key),
+                glob_default: s(f.glob_default),
+                binary_key: o(f.binary_key),
+                runs: match &f.runs {
+                    Runs::Cli(c) => RunsDoc::Cli(CliDoc {
+                        package: s(c.package),
+                        program: s(c.program),
+                        args: v(c.args),
+                        range: c.range.map(|(a, b)| [s(a), s(b)]),
+                        text_exits: c.text_exits.to_vec(),
+                        unconfigured_exit: c.unconfigured_exit,
+                        empty_is_unchanged: c.empty_is_unchanged,
+                    }),
+                    Runs::Server { server, kind } => RunsDoc::Server {
+                        server: s(server),
+                        kind: s(kind),
+                    },
+                },
+                reformats: f.reformats,
+                install: f.install.as_ref().map(install),
+            })
+            .collect(),
+    };
+    toml::to_string(&file).expect("every row can be written")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JIG: &str = include_str!("../../../packs/jig/languages.toml");
+    const C_CPP: &str = include_str!("../../../packs/c-cpp/languages.toml");
+
+    fn rust_rows(languages: &[&str], servers: &[&str]) -> Rows {
+        Rows {
+            languages: languages
+                .iter()
+                .map(|id| crate::language(id).unwrap().clone())
+                .collect(),
+            servers: servers
+                .iter()
+                .map(|id| crate::server(id).unwrap().clone())
+                .collect(),
+            formatters: Vec::new(),
+        }
+    }
+
+    /// Step 1's proof: the pack's files give the rows Rust gave, row by
+    /// row and field by field (`Language` and `Server` compare every
+    /// field).
+    #[test]
+    fn the_packs_files_give_the_rust_rows() {
+        for (text, languages, servers) in [
+            (JIG, &["jig"][..], &["jig"][..]),
+            (C_CPP, &["c", "cpp"], &["clangd"]),
+        ] {
+            let read = parse_rows(text).unwrap();
+            let rust = rust_rows(languages, servers);
+            assert_eq!(read.languages.len(), rust.languages.len());
+            for (a, b) in read.languages.iter().zip(&rust.languages) {
+                assert_eq!(a, b, "{}", b.id);
+            }
+            assert_eq!(read.servers.len(), rust.servers.len());
+            for (a, b) in read.servers.iter().zip(&rust.servers) {
+                assert_eq!(a, b, "{}", b.id);
+            }
+            assert!(read.formatters.is_empty());
+        }
+    }
+
+    /// Decision 3: every row of the table, Rust's included, can be written
+    /// in the format and read back the same.
+    #[test]
+    fn every_row_can_be_written_and_read_back() {
+        let all = Rows {
+            languages: crate::LANGUAGES.iter().cloned().collect(),
+            servers: crate::SERVERS.iter().cloned().collect(),
+            formatters: crate::formatters::FORMATTERS.iter().cloned().collect(),
+        };
+        let text = to_toml(&all);
+        let back = parse_rows(&text).unwrap();
+        assert_eq!(back, all);
+    }
+
+    #[test]
+    fn an_unknown_key_refuses_the_file() {
+        let err =
+            parse_rows("[[language]]\nid = \"x\"\nname = \"X\"\nicon = \"x.svg\"\n").unwrap_err();
+        assert!(err.contains("icon"), "{err}");
+        let err = parse_rows("[[langauge]]\nid = \"x\"\n").unwrap_err();
+        assert!(err.contains("langauge"), "{err}");
+        let err =
+            parse_rows("[[server]]\nid = \"x\"\nname = \"X\"\nroots = \"folder\"\n").unwrap_err();
+        assert!(err.contains("folder"), "{err}");
+    }
+
+    #[test]
+    fn a_row_leaves_out_what_it_does_not_set() {
+        let rows = parse_rows("[[language]]\nid = \"x\"\nname = \"X\"\n").unwrap();
+        let x = &rows.languages[0];
+        assert!(x.auto_pairs, "rung 0 pairs brackets");
+        assert_eq!(
+            (x.grammar, x.line_comment, x.block_comment),
+            (None, None, None)
+        );
+        let rows = parse_rows("[[server]]\nid = \"s\"\nname = \"S\"\n").unwrap();
+        assert_eq!(
+            rows.servers[0],
+            Server {
+                id: "s",
+                name: "S",
+                ..Server::BLANK
+            }
+        );
+    }
+}

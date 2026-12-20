@@ -1,0 +1,20 @@
+# jig's command files: the root `jigfile` by its names, a module by its
+# extension. Its own server says what jig finds wrong.
+[[language]]
+id = "jig"
+name = "jig"
+extensions = ["jig"]
+file_names = ["jigfile", "Jigfile", ".jigfile"]
+grammar = "jig"
+line_comment = "# "
+servers = ["jig"]
+
+# jig's own checks on the jigfiles open, unsaved text included; it finds
+# each file's root jigfile itself. Diagnostics only. On `PATH`, with no
+# install line: jig comes with the projects that use it.
+[[server]]
+id = "jig"
+name = "jig"
+programs = [{ name = "jig", args = ["--lsp"] }]
+roots = "workspace"
+optional = true

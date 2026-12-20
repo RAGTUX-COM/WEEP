@@ -1,0 +1,43 @@
+# No `C` or `H`: extensions are matched without regard to case, so a
+# `MAIN.C` or `FOO.H` (a Windows or FAT volume's spelling) is C, as
+# `main.c` is.
+[[language]]
+id = "c"
+name = "C"
+extensions = ["c", "h"]
+grammar = "c"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["clangd"]
+adapter = "lldb-dap"
+
+[[language]]
+id = "cpp"
+name = "C++"
+extensions = [
+    "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc", "tpp",
+    "cppm", "ccm", "cxxm", "c++m", "ixx",
+]
+grammar = "cpp"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["clangd"]
+adapter = "lldb-dap"
+
+# One clangd a project root, found by its markers; optional, and with no
+# install line. `lsp.clangd.arguments` is Fleet's key, read from the
+# user's own settings alone.
+[[server]]
+id = "clangd"
+name = "clangd"
+programs = [{ name = "clangd" }]
+root_markers = [
+    "compile_commands.json",
+    "compile_flags.txt",
+    ".clangd",
+    "CMakeLists.txt",
+]
+roots = "marker"
+section = "clangd"
+optional = true
+arguments_key = "lsp.clangd.arguments"

@@ -25,10 +25,22 @@ pub mod formatters;
 
 use std::path::{Path, PathBuf};
 
+// A pack's `languages.toml` read into these rows (`docs/plugins.md`).
+mod toml_rows;
+
 pub use table::{LANGUAGES, SERVERS};
+pub use toml_rows::parse_rows;
+
+/// Rows to put into the table: a pack's, or the whole table's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rows {
+    pub languages: Vec<Language>,
+    pub servers: Vec<Server>,
+    pub formatters: Vec<formatters::Formatter>,
+}
 
 /// One language, by the id LSP gives it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Language {
     /// LSP's language id (`rust`, `typescriptreact`), VS Code's spelling,
     /// which snippet files are named by too.
@@ -86,7 +98,7 @@ pub enum Roots {
 }
 
 /// A program that may be a server, with the arguments it is started with.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub name: &'static str,
     pub args: &'static [&'static str],
@@ -115,7 +127,7 @@ impl Program {
 /// `@astrojs/ts-plugin`). It is handed to a program with
 /// [`Program::plugins_at`] once a file of the row's languages is in the
 /// workspace (`weep_lsp::servers::global_plugins`).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TsPlugin {
     /// The npm package, which is the plugin's name.
     pub name: &'static str,
@@ -140,7 +152,7 @@ pub enum Tsdk {
 /// The web pack's step 7: a notification a server wants when a file of
 /// other languages is saved (Svelte's server hears of `.ts` and `.js`
 /// files through `$/onDidChangeTsOrJsFile`, `{uri}`).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToldOf {
     /// The language ids of the files it is told of.
     pub languages: &'static [&'static str],
@@ -151,7 +163,7 @@ pub struct ToldOf {
 /// says in its own words, once a session, or not at all: a message that
 /// repeats at every start or asks for what WEEP does not do ("restart the
 /// language server").
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reworded {
     /// How the server's message starts.
     pub starts: &'static str,
@@ -162,7 +174,7 @@ pub struct Reworded {
 /// What a project must hold for a server to run in it at all (rule 4 of
 /// admission: a linter or a framework's server is neither started nor
 /// missed where the project has not set it up).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marker {
     /// Nothing: the server runs for every file of its languages.
     Always,
@@ -194,7 +206,7 @@ pub enum Marker {
 /// and `//` in the style sheet languages that take it) are no text, and
 /// an at-rule counts only in the form its tool writes it: a Less or SCSS
 /// variable (`@theme: dark;`) or Less's own `@plugin` is not Tailwind's.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Text {
     pub files: &'static [&'static str],
     pub at_rules: &'static [AtRule],
@@ -205,7 +217,7 @@ pub struct Text {
 
 /// An at-rule [`Text`] looks for: `@name`, then what its tool writes after
 /// it ([`Then`]).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AtRule {
     pub name: &'static str,
     pub then: Then,
@@ -258,7 +270,7 @@ pub trait Project {
 
 /// A section of `workspace/configuration` and the prefix of the flat
 /// `settings.json` keys that answer it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     pub settings: &'static str,
     pub section: &'static str,
@@ -268,7 +280,7 @@ pub struct Section {
 }
 
 /// How a missing server is installed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
     /// The line a user would type, shown as it is.
     pub line: &'static str,
@@ -282,7 +294,7 @@ pub struct Install {
 }
 
 /// What a package manager installs into WEEP's own folder.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     /// The program that installs (`npm`).
     pub manager: &'static str,
@@ -291,7 +303,7 @@ pub struct Package {
 }
 
 /// One language server.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Server {
     /// The row's key, in [`Language::servers`] and wherever a running
     /// server is told from another.

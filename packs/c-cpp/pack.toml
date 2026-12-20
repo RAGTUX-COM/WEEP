@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): C and C++ (`docs/c-cpp.md`), in the
+# format a third party writes.
+id = "c-cpp"
+name = "C and C++"
+version = "0.1.0"
+description = "C and C++: the grammars, comments, clangd and the lldb-dap debugger"

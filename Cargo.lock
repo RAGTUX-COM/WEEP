@@ -6775,7 +6775,9 @@ dependencies = [
 name = "weep-lang"
 version = "0.7.0"
 dependencies = [
+ "serde",
  "tempfile",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]

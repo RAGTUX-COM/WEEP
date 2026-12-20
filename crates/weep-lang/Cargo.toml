@@ -1,6 +1,6 @@
 [package]
 name = "weep-lang"
-description = "WEEP's language table, free of gpui: what each language and each of its servers is, as data"
+description = "WEEP's language table, free of gpui: what each language and each of its servers is, as data, read from Rust rows and packs' languages.toml"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# A pack's `languages.toml` (`toml_rows`): the bundled packs' rows are read here, so every
+# crate that reads the table has them without a call at start.
+serde.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
+# Writing rows back to TOML, in the test that every row can be written.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde", "display"] }
 tempfile.workspace = true
