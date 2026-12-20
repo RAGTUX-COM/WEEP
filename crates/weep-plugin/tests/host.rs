@@ -341,8 +341,22 @@ fn pump_until(pack: &mut Pack, mut done: impl FnMut(&[String]) -> bool) -> Vec<S
     notices
 }
 
+/// Whether `program` is on `PATH`: the guest starts Unix's `echo` and
+/// `sleep`, which a Windows machine has only with Git's or MSYS2's tools
+/// there (`echo` is cmd's own word).
+fn on_path(program: &str) -> bool {
+    let names = [program.to_string(), format!("{program}.exe")];
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
+    })
+}
+
 #[test]
 fn a_process_runs_outside_the_call_and_its_output_comes_back() {
+    if !on_path("echo") {
+        eprintln!("skipped: no echo program on PATH");
+        return;
+    }
     let f = Fixture::new();
     let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let w = woken.clone();
@@ -377,6 +391,10 @@ fn an_undeclared_program_is_refused() {
 
 #[test]
 fn a_process_past_its_time_limit_is_killed() {
+    if !on_path("sleep") {
+        eprintln!("skipped: no sleep program on PATH");
+        return;
+    }
     let f = Fixture::new();
     let mut setup = f.setup(all());
     setup.process_timeout = Duration::from_millis(200);
