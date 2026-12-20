@@ -34,6 +34,8 @@ mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
 mod packs; // packs with code: their instances, actions, outcomes and processes
+mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
+pub(crate) use packs::packs_gone_globally;
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)

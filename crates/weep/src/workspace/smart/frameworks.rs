@@ -459,12 +459,30 @@ impl Workspace {
         weep_lang::LANGUAGES
             .iter()
             .filter(|l| {
-                let is = |found: &Vec<&'static weep_lang::Language>| {
-                    found.iter().any(|f| std::ptr::eq(*f, *l))
-                };
+                let is =
+                    |found: &Vec<&'static weep_lang::Language>| found.iter().any(|f| f.id == l.id);
                 is(indexed) || is(&open)
             })
             .collect()
+    }
+
+    /// The language table was made again (`pack_live.rs`): every running
+    /// server whose row went or changed is stopped, and what was said of
+    /// a row that went is forgotten. The documents are then offered to the
+    /// servers of the new rows (`Workspace::languages_changed`).
+    pub(in crate::workspace) fn servers_of_rows_gone(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.smart.servers.len() {
+            let server = &self.smart.servers[ix];
+            if server.exited {
+                continue;
+            }
+            if weep_lang::server(server.row.id) != Some(server.row) {
+                self.stop_server_because(ix, "its pack is off or changed", cx);
+            }
+        }
+        let current = |id: &str| weep_lang::server(id).is_some();
+        self.smart.failed.retain(|(id, _), _| current(id));
+        self.smart.absent.retain(|(id, _)| current(id));
     }
 
     /// Every running server that has no reason left ([`has_reason`])
@@ -498,6 +516,17 @@ impl Workspace {
     /// goes. Its start is not refused: a reason that comes back starts
     /// another.
     fn stop_server(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.stop_server_because(ix, "no file of the workspace wants it now", cx);
+    }
+
+    /// [`Self::stop_server`], saying `why` on standard error (its row went
+    /// or changed: a pack was disabled while WEEP runs, `pack_live.rs`).
+    pub(in crate::workspace) fn stop_server_because(
+        &mut self,
+        ix: usize,
+        why: &str,
+        cx: &mut Context<Self>,
+    ) {
         let server = &mut self.smart.servers[ix];
         if server.exited {
             return;
@@ -509,10 +538,7 @@ impl Workspace {
         let open: Vec<PathBuf> = std::mem::take(&mut server.open).into_keys().collect();
         let pending = std::mem::take(&mut server.pending);
         let (row, root) = (server.row, server.root.clone());
-        eprintln!(
-            "weep: Smart Mode: {} stopped: no file of the workspace wants it now",
-            row.name
-        );
+        eprintln!("weep: Smart Mode: {} stopped: {why}", row.name);
         for path in &open {
             self.smart.versions.close(path);
         }

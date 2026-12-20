@@ -293,6 +293,13 @@ pub fn keep_page(id: &str, name: &str, page: Vec<Setting>) -> bool {
     true
 }
 
+/// `id`'s page forgotten: its pack went while WEEP runs (`pack_live.rs`);
+/// a new version's page is asked for when it starts.
+pub fn forget_page(id: &str) {
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    pages.retain(|(p, _, _)| p != id);
+}
+
 /// `id`'s page, if it was kept.
 pub fn page(id: &str) -> Option<Vec<Setting>> {
     let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());

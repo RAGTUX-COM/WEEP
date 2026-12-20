@@ -1,10 +1,13 @@
 //! The Plugins tab's side of the workspace (`plugins_view.rs`,
 //! `docs/plugins.md`, step 4): `open-plugins` (one tab a workspace, as the
 //! Keymap tab), its menus, Remove with Fleet's confirm dialog,
-//! `weep/install-pack` as a path prompt like `open`'s, and the
-//! notifications: a pack refused at start (once a run, in the first
-//! window) and a workspace's `weep.packs.recommended` naming packs that are
-//! not on (once a workspace and list), each with a link to the tab.
+//! `weep/install-pack` as a path prompt like `open`'s (a pack installed
+//! over one of its id updates it in place), Mark as Required for
+//! Workspace, and the notifications: a pack refused at start (once a run,
+//! in the first window) and a workspace's `weep.packs.recommended` naming
+//! packs that are not on (once a workspace and list), each with a link to
+//! the tab. A switch, an install and a removal take effect at once
+//! (`pack_live.rs`).
 
 use super::*;
 use crate::actions::{InstallPack, OpenPlugins};
@@ -66,6 +69,8 @@ impl Workspace {
             }
         }
         let view = cx.new(PluginsView::new);
+        let root = self.root.clone();
+        view.update(cx, |v, cx| v.set_root(root, cx));
         cx.subscribe(
             &view,
             |this, view, event: &PluginsViewEvent, cx| match event {
@@ -75,13 +80,15 @@ impl Workspace {
                 PluginsViewEvent::More { at } => this.plugins_more(view, *at, cx),
                 PluginsViewEvent::Remove { id } => this.remove_pack(id.clone(), cx),
                 PluginsViewEvent::Switched { name, on } => {
-                    let words = if *on { "on" } else { "off" };
                     this.notify(
                         Level::Info,
-                        format!("{name} is {words} at the next start of WEEP"),
-                        Some("The packs are read once, when WEEP starts.".into()),
+                        crate::pack_live::switched_words(name, *on),
+                        None,
                         cx,
                     );
+                }
+                PluginsViewEvent::Required { id, required } => {
+                    this.mark_required(id, *required, cx)
                 }
             },
         )
@@ -100,7 +107,7 @@ impl Workspace {
     }
 
     /// Every open Plugins tab, read again.
-    fn refresh_plugins(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_plugins(&mut self, cx: &mut Context<Self>) {
         let views: Vec<Entity<PluginsView>> = self
             .panes
             .iter()
@@ -140,15 +147,26 @@ impl Workspace {
             switched.update(cx, |v, cx| v.refresh(cx));
             let name = name.clone();
             let _ = this.update(cx, |w, cx| {
-                let words = if on { "on" } else { "off" };
-                w.notify(
-                    Level::Info,
-                    format!("{name} is {words} at the next start of WEEP"),
-                    Some("The packs are read once, when WEEP starts.".into()),
-                    cx,
-                );
+                let words = crate::pack_live::switched_words(&name, on);
+                w.notify(Level::Info, words, None, cx);
             });
         }));
+        // Fleet's first entry: the workspace's own list, enabling nothing.
+        let required = view.read(cx).is_required(&id);
+        let mark = if required {
+            "Unmark as Required for Workspace"
+        } else {
+            "Mark as Required for Workspace"
+        };
+        let this = cx.weak_entity();
+        let mark_id = id.clone();
+        entries.insert(
+            0,
+            MenuEntry::custom(mark, move |_, cx| {
+                let id = mark_id.clone();
+                let _ = this.update(cx, |w, cx| w.mark_required(&id, !required, cx));
+            }),
+        );
         if !row.bundled {
             let this = cx.weak_entity();
             entries.push(MenuEntry::custom("Remove", move |_, cx| {
@@ -158,6 +176,19 @@ impl Workspace {
         }
         let focus = Some(view.read(cx).focus_handle(cx));
         self.open_menu(entries, at, focus, cx);
+    }
+
+    /// Mark as Required for Workspace (`required`) or Unmark: pack `id`
+    /// written into, or taken out of, the workspace's own
+    /// `weep.packs.recommended` (`.weep/settings.json`, through
+    /// `weep-folder`'s write rules: read over `.fleet`'s, written to
+    /// `.weep`'s alone). It enables nothing.
+    fn mark_required(&mut self, id: &str, required: bool, cx: &mut Context<Self>) {
+        let list = crate::plugins_view::required_in(&self.root, cx);
+        let value = crate::plugins_view::required_after(&list, id, required);
+        let root = self.root.clone();
+        crate::settings::set_workspace_value(&root, "weep.packs.recommended", value, cx);
+        self.refresh_plugins(cx);
     }
 
     /// The gear beside the field: Install from Disk...
@@ -196,11 +227,22 @@ impl Workspace {
                 let Some(dir) = weep_pack::user_packs_dir() else {
                     return;
                 };
-                crate::plugins_view::switch(&id, false, false, cx);
                 match weep_pack::install::remove(&dir, &id) {
                     Ok(()) => this.notify(Level::Success, format!("Removed {name}"), None, cx),
                     Err(e) => this.notify_error(&format!("Cannot remove {name}"), e, cx),
                 }
+                if let Some(file) = weep_pack::Granted::file() {
+                    let mut granted = weep_pack::Granted::read(&file);
+                    if granted.of(&id).is_some() {
+                        granted.forget(&id);
+                        let _ = granted.write(&file);
+                    }
+                }
+                // Off, and gone from the run at once (a settings write
+                // follows the packs; with nothing to write, they follow
+                // the folder now).
+                crate::plugins_view::switch(&id, false, false, cx);
+                crate::pack_live::reload_now(cx);
                 this.refresh_plugins(cx);
             },
         );
@@ -255,14 +297,19 @@ impl Workspace {
                     if this.prompt.as_ref() == Some(&prompt) {
                         this.prompt = None;
                     }
-                    // Left off, even if an old entry enables the id.
-                    crate::plugins_view::switch(&done.id, false, false, cx);
-                    this.notify(
-                        Level::Success,
-                        format!("Installed the pack {}", done.id),
-                        Some("It is off: turn it on in Plugins, then start WEEP again.".into()),
-                        cx,
-                    );
+                    let (title, text) = crate::pack_live::installed_words(&done, cx);
+                    if done.updated && !done.widens() {
+                        // Its on or off kept; the new version takes effect
+                        // now if it is on.
+                        crate::pack_live::reload_now(cx);
+                    } else {
+                        // A new pack is left off, even if an old entry
+                        // enables the id; an update that asks for more
+                        // stays off until it is enabled again.
+                        crate::plugins_view::switch(&done.id, false, false, cx);
+                        crate::pack_live::reload_now(cx);
+                    }
+                    this.notify(Level::Success, title, Some(text), cx);
                     let window = this.window;
                     let id = done.id.clone();
                     let weak = cx.weak_entity();

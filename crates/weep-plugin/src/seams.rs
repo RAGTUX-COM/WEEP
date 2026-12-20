@@ -51,10 +51,13 @@ fn lock_with(pack: &Shared, roots: Vec<PathBuf>) -> MutexGuard<'_, Pack> {
 /// workspace's under a key of the app's (see the module's "Roots per
 /// call").
 #[derive(Clone, Debug, Default)]
-pub struct Roots(Arc<Mutex<Vec<(u64, Vec<PathBuf>)>>>);
+pub struct Roots(Arc<Mutex<Vec<KeyedRoots>>>);
+
+/// A workspace's key and its roots.
+type KeyedRoots = (u64, Vec<PathBuf>);
 
 impl Roots {
-    fn all(&self) -> MutexGuard<'_, Vec<(u64, Vec<PathBuf>)>> {
+    fn all(&self) -> MutexGuard<'_, Vec<KeyedRoots>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -748,7 +751,10 @@ mod tests {
         // A workspace of two roots, and one opened inside it.
         roots.set(1, vec![outer.clone(), other.clone()]);
         roots.set(2, vec![inner.clone()]);
-        assert_eq!(roots.for_path(&inner.join("src")), [inner.clone()]);
+        assert_eq!(
+            roots.for_path(&inner.join("src")),
+            std::slice::from_ref(&inner)
+        );
         assert_eq!(roots.for_path(&other), [outer.clone(), other.clone()]);
         assert_eq!(
             roots.for_path(&outer.join("x.txt")),

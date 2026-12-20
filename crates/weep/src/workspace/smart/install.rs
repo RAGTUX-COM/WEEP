@@ -35,10 +35,14 @@ pub(super) fn missing_text(missing: &Missing) -> String {
 }
 
 /// The link's words, when WEEP can run the install into its own folder.
-pub(super) const INSTALL_LINK: &str = "Install into WEEP's folder";
+pub(in crate::workspace) const INSTALL_LINK: &str = "Install into WEEP's folder";
 
 /// What an install that failed says: the command's last lines.
-pub(super) fn failure_text(program: &str, status: Option<i32>, output: &str) -> String {
+pub(in crate::workspace) fn failure_text(
+    program: &str,
+    status: Option<i32>,
+    output: &str,
+) -> String {
     let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
     let last = lines[lines.len().saturating_sub(4)..].join("\n");
     let how = match status {

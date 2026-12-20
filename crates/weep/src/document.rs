@@ -532,6 +532,22 @@ impl Document {
         cx.notify();
     }
 
+    /// The language table was made again while WEEP runs (a pack enabled,
+    /// disabled, installed or removed, `pack_live.rs`): the file's grammar
+    /// detected again, and what was computed with the old one dropped as a
+    /// rename drops it. True when it changed.
+    pub fn detect_language_again(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = self.path.as_deref().and_then(Language::from_path);
+        if now == self.language {
+            return false;
+        }
+        let path = self.path.clone();
+        self.retarget(path);
+        cx.emit(DocumentEvent::Changed);
+        cx.notify();
+        true
+    }
+
     /// `set_path` without the app: the new path's language and
     /// `.editorconfig`, and nothing computed for the old one kept.
     fn retarget(&mut self, path: Option<PathBuf>) {

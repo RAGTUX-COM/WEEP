@@ -9,11 +9,14 @@
 //! asks for and why it failed. Fleet's marketplace half is not built.
 //!
 //! A switch writes `weep.packs.enabled` or `weep.packs.disabled` into the
-//! user's own settings file (`settings::set_value`), never a workspace's.
-//! The language table is made once a run (`weep_pack::start`), so the
-//! page says the change waits for the next start. The rows are `rows.rs`'s
-//! plain data; the workspace hosts the menus, the Remove dialog and the
-//! install prompt (`workspace/plugins.rs`).
+//! user's own settings file (`settings::set_value`), never a workspace's,
+//! and takes effect at once (`pack_live.rs`); turning a user's pack on
+//! records what it asks for as granted (`weep_pack::granted`). Fleet's Mark
+//! as Required for Workspace writes the pack's id into the workspace's
+//! `.weep/settings.json` `weep.packs.recommended` (Unmark takes it out),
+//! which enables nothing. The rows are `rows.rs`'s plain data; the
+//! workspace hosts the menus, the Remove dialog and the install prompt
+//! (`workspace/plugins.rs`).
 
 mod rows;
 
@@ -30,7 +33,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window,
 };
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use weep_pack::Selection;
 
 /// The key context of the tab: its arrows, pages and Enter.
@@ -39,19 +42,25 @@ pub const CONTEXT: &str = "PluginsTool";
 /// The tui skin's list column, in cells (estimate).
 const TUI_LIST_COLS: usize = 30;
 
-static AT_START: OnceLock<AtStart> = OnceLock::new();
+static AT_START: RwLock<Option<AtStart>> = RwLock::new(None);
 
-/// Kept by `main` once the table is made.
+/// Kept by `main` once the table is made, and again each time the packs
+/// are loaded while WEEP runs (`pack_live.rs`).
 pub fn set_at_start(at: AtStart) {
-    let _ = AT_START.set(at);
+    *AT_START.write().unwrap_or_else(|e| e.into_inner()) = Some(at);
 }
 
-/// What the packs were at start (nothing refused when `main` set none).
-pub fn at_start() -> &'static AtStart {
-    AT_START.get_or_init(AtStart::default)
+/// What the packs are as the table was last made (nothing refused when
+/// `main` set none).
+pub fn at_start() -> AtStart {
+    AT_START
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
 }
 
-pub use rows::{mark_said, recommended_words, refusal_words, said_key};
+pub use rows::{mark_said, recommended_words, refusal_words, required_after, said_key};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginsViewEvent {
@@ -61,8 +70,10 @@ pub enum PluginsViewEvent {
     More { at: Point<Pixels> },
     /// Remove pack `id` (asks first).
     Remove { id: String },
-    /// A pack was switched: the change waits for the next start.
+    /// A pack was switched; the change is made at once.
     Switched { name: String, on: bool },
+    /// Mark as Required for Workspace (`required`), or Unmark.
+    Required { id: String, required: bool },
 }
 
 pub struct PluginsView {
@@ -75,6 +86,9 @@ pub struct PluginsView {
     search: Entity<TextInput>,
     scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
+    /// The workspace the tab is in: its `weep.packs.recommended`.
+    root: Option<std::path::PathBuf>,
+    required: Vec<String>,
     _settings: Subscription,
 }
 
@@ -96,11 +110,17 @@ pub fn selection_now(cx: &App) -> Selection {
 /// The page's rows now.
 pub fn current_rows(cx: &App) -> Vec<PackRow> {
     let dir = weep_pack::user_packs_dir();
-    rows::rows(&selection_now(cx), at_start(), dir.as_deref())
+    rows::rows(&selection_now(cx), &at_start(), dir.as_deref())
 }
 
-/// Pack `id` switched `on` or off in the user's own settings file.
+/// Pack `id` switched `on` or off in the user's own settings file. A
+/// user's pack turned on is granted what its manifest asks for now (the
+/// page showed it): a later version that asks for more stays off until
+/// turned on again.
 pub fn switch(id: &str, bundled: bool, on: bool, cx: &mut App) {
+    if on && !bundled {
+        grant(id);
+    }
     let now = selection_now(cx);
     let next = now.switched(id, bundled, on);
     if next == now {
@@ -110,6 +130,37 @@ pub fn switch(id: &str, bundled: bool, on: bool, cx: &mut App) {
         crate::settings::set_value("weep.packs.disabled", serde_json::json!(next.disabled), cx);
     } else {
         crate::settings::set_value("weep.packs.enabled", serde_json::json!(next.enabled), cx);
+    }
+}
+
+/// Records what user pack `id` asks for now as granted.
+fn grant(id: &str) {
+    let (Some(dir), Some(file)) = (weep_pack::user_packs_dir(), weep_pack::Granted::file()) else {
+        return;
+    };
+    if !weep_pack::valid_id(id) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(id).join(weep_pack::layout::MANIFEST)) else {
+        return;
+    };
+    let Ok(manifest) = weep_pack::Manifest::parse(&text) else {
+        return;
+    };
+    if let Err(e) = weep_pack::granted::grant_now(&file, id, &manifest.capabilities) {
+        eprintln!("weep: {}: {e}", file.display());
+    }
+}
+
+/// The packs the workspace on `root` marks as required
+/// (`weep.packs.recommended` in its own settings file).
+pub fn required_in(root: &std::path::Path, cx: &App) -> Vec<String> {
+    match crate::settings::workspace_value(cx, root, "weep.packs.recommended") {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -126,10 +177,24 @@ impl PluginsView {
             search,
             scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
+            root: None,
+            required: Vec::new(),
             _settings: settings,
         };
         view.refilter(cx);
         view
+    }
+
+    /// The workspace the tab is in, whose required packs it shows.
+    pub fn set_root(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.required = required_in(&root, cx);
+        self.root = Some(root);
+        cx.notify();
+    }
+
+    /// Whether the workspace marks pack `id` as required.
+    pub fn is_required(&self, id: &str) -> bool {
+        self.required.iter().any(|r| r == id)
     }
 
     /// The rows read again (a switch, an install, a removal), the selected
@@ -137,6 +202,9 @@ impl PluginsView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let id = self.selected_row().map(|r| r.id.clone());
         self.rows = current_rows(cx);
+        if let Some(root) = &self.root {
+            self.required = required_in(root, cx);
+        }
         self.refilter(cx);
         if let Some(id) = id {
             self.select_id(&id, cx);
@@ -678,6 +746,41 @@ impl PluginsView {
             .on_click(toggle)
             .into_any_element()
         });
+        if self.root.is_some() {
+            let required = self.is_required(&id);
+            let label = if required {
+                "Unmark as Required for Workspace"
+            } else {
+                "Mark as Required for Workspace"
+            };
+            let mark_entity = cx.entity();
+            let mark_id = id.clone();
+            let mark = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                let id = mark_id.clone();
+                mark_entity.update(cx, |_, cx| {
+                    cx.emit(PluginsViewEvent::Required {
+                        id,
+                        required: !required,
+                    })
+                })
+            };
+            buttons = buttons.child(if tui {
+                crate::skin::button("plugins-required", label, false, theme, cell)
+                    .on_click(mark)
+                    .into_any_element()
+            } else {
+                crate::dialog::button(
+                    "plugins-required",
+                    label.into(),
+                    crate::dialog::ButtonKind::Secondary,
+                    false,
+                    theme,
+                    m,
+                )
+                .on_click(mark)
+                .into_any_element()
+            });
+        }
         let sub = match (row.version.is_empty(), row.bundled) {
             (true, _) => row.id.clone(),
             (false, true) => format!("{} · {} · bundled", row.version, row.id),
@@ -763,13 +866,13 @@ impl PluginsView {
             .when(tui, |d| d.px(px(cell.w)))
             .child(head)
             .child(div().mt(gap(m.plugins_buttons_top)).child(buttons));
-        if let Some(note) = rows::pending(row) {
+        if self.is_required(&row.id) {
             body = body.child(
                 div()
                     .mt(gap(m.plugins_text_top))
                     .min_h(px(line_h))
                     .text_color(theme.text_secondary)
-                    .child(note),
+                    .child("Required for this workspace"),
             );
         }
         if let Some(text) = &row.description {
