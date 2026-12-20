@@ -255,9 +255,8 @@ the fixture does not need.
      component asks for no row that is not there. SQL's grammar stays behind the `sql`
      feature: the row is the same with or without it, and without it a `.sql` file is plain
      text with its name and comment marks, as before.
-   - **Left in `table.rs`:** the web rows (JSON and JSONC; TypeScript, TSX, JavaScript, JSX;
-     HTML, CSS, SCSS, Less; Vue, Svelte, Astro), their servers and the formatters, which
-     `lane/pack-rows-web` moves, with `TEXT` and the shared constants they use.
+   - **Left in `table.rs`:** nothing but `PACKS` and `PARTS`: the web rows moved too ("The
+     web rows" below), and with them `TEXT` and the shared constants.
 
    **How the table is loaded.** The lookups (`weep_lang::language`, `of_path`, `server`,
    `of_run_type`, `of_manifest`, `present`) read a process-wide table in a `OnceLock`.
@@ -287,9 +286,82 @@ the fixture does not need.
    are reserved; Fleet's list is in `tools/fleet-probe/out/`, which is not in the
    repository); whether a pack's toolchain, adapter, test runner, build tool or checker
    names something WEEP has code for (those crates are not `weep-pack`'s dependencies; an
-   unknown name does nothing); the web rows (the web pack's, JSON's) moving onto the format. `c-cpp` keeps Fleet's
+   unknown name does nothing). No bundled row is Rust's any more (the web rows and JSON's:
+   "The web rows" below). `c-cpp` keeps Fleet's
    `lsp.clangd.arguments`, which a pack from outside could not use, so `--check-pack
    packs/c-cpp` reports it; that is the namespace rule, not a gap in the format.
+   **The web rows** (2026-12-19, branch `lane/pack-rows-web`): JavaScript, JSX, TypeScript,
+   TSX, HTML, CSS, SCSS, Less, JSON, JSONC, Vue, Svelte and Astro, their nine servers and the
+   three formatters left `table.rs` and `formatters.rs` for three bundled packs:
+
+   | Pack | Languages | Servers | Formatters |
+   | --- | --- | --- | --- |
+   | `web` ("Web") | TypeScript, TypeScript React, JavaScript, JavaScript React, HTML, CSS, SCSS, Less | `typescript`, `eslint`, `html`, `css`, `tailwind` | `stylelint`, `eslint`, `prettier` |
+   | `json` ("JSON") | JSON, JSONC (`tsconfig.json` and its kin) | `json` | |
+   | `web-frameworks` ("Vue, Svelte and Astro") | Vue, Svelte, Astro | `vue`, `svelte`, `astro` | |
+
+   - **Why these three.** A user switches a pack off in the Plugins tab for what it is to
+     them. `web` is "I write for the browser or Node": the script and markup languages share
+     the TypeScript server, ESLint, Node.js, js-debug, the test runners and the reformat's
+     tools, and HTML's `<script>` and `<style>` are JavaScript and CSS. `json` stands alone
+     because JSON files sit in projects of every language (a Rust or C project wants the JSON
+     server without the web's tools). `web-frameworks` is the components, which a plain
+     TypeScript project never needs. Tailwind's server is `web`'s, not the frameworks': it
+     joins HTML, CSS and the scripts as it joins the components, so turning the frameworks
+     off keeps it on a plain HTML and CSS project; and a pack's server must be named by one
+     of its own languages ("no language of the pack names the server"), so a Tailwind pack
+     of its own, with no language, would be refused. The formatters are `web`'s: their globs
+     take the components too, but they run on their own (ESLint's fix through `web`'s ESLint
+     server).
+   - **Cross-pack rules.** A bundled pack names only its own rows and those of packs before
+     it in the table: `web-frameworks` names `web`'s TypeScript server, ESLint and Tailwind
+     (and Svelte's `told_of` the four script languages; Vue's relay and the three
+     `ts_plugin`s ride `web`'s TypeScript server). `json` and `web` name nothing of another
+     pack (`tsconfig.json` is a file name in `json`'s JSONC row; the TypeScript server's root
+     markers are file names, not rows). `weep_pack::load` now checks a bundled pack's rows as
+     any pack's (`claims::problems` with `bundled = true`: its keys and native names allowed)
+     against the table so far, so with `web` in `weep.packs.disabled` the frameworks' pack is
+     refused, its reasons "the language `vue` names no server `typescript`" (and the others)
+     and "it needs the bundled pack web, which is disabled (weep.packs.disabled)", and it
+     leaves no row; the notification and the Plugins tab say so. Disabling `json` or
+     `web-frameworks` leaves every other pack loading. `Server::install_folder` looks for the
+     rows of one package in the bundled table with every bundled pack on before the run's,
+     so the JSON server's folder stays `eslint` (the folder an install made before) with
+     `web` off, and whatever the order.
+   - **A claim relaxed.** A test runner named on several of a pack's languages was "claimed
+     twice in the pack"; the web pack's four script rows share theirs, so a pack claims a
+     test runner once however many of its rows name it. Another pack's claim still refuses.
+   - **The order.** Three packs cannot keep the old table's order, whose web rows were
+     interleaved with JSON's, Markdown's and the databases' (and the JSON server sat between
+     the CSS server and the frameworks'). So a commit first moved the Rust rows into the
+     packs' order, with the rows themselves unchanged (a dump of every language, server and
+     formatter compared as a set of rows: the same 37), and then the move replaced them
+     with the packs: the dump of the whole table in order was byte-identical before and
+     after. Merged with `lane/pack-rows-rest` (Rust, TOML, Markdown and SQL as packs), the
+     table dumped the same, byte for byte, as this branch's before the merge, and as a set
+     of rows the same as `packs`' before it. The table is now the packs `rust`, `c-cpp`,
+     `toml`, `jig`, `web`, `json`, `markdown`, `sql`, `web-frameworks`, and `table.rs` holds
+     only `PACKS` and `PARTS`; the servers rust-analyzer, clangd, jig, typescript, eslint,
+     html, css, tailwind, json, vue, svelte, astro. Nothing reads the order between these
+     rows but `present`'s list (`package.json` gives JavaScript, then JSON) and
+     `install_folder`, fixed above; the lookups by path, id, run type and manifest give the
+     same answers.
+   - **The proof.** `toml_rows`' test compared the three packs' rows with the Rust rows field
+     by field (`ceacbab`) before the Rust was deleted; now `the_web_packs_are_read` holds
+     their key fields and their place, `a_disabled_bundled_pack_leaves_no_row` takes each
+     bundled pack out in turn, and `weep-pack`'s
+     `disabling_each_bundled_pack_leaves_the_others_or_refuses_with_the_reason` loads the
+     table with each one disabled. `weep-syntax`, `weep-lsp` and the app's tests find the rows
+     without any setup, as before: the bundled table is read on first use.
+   - `weep --check-pack packs/<id>` on each says what a third party's copy would be refused
+     for: the keys outside `<id>.` (`weep.vtsls`, `editor`, `tailwindcss.languageServerPath`,
+     `nodejs.editor.formatOnSave.*`, `prettier.*`, ...) and, for `web`, the native runner and
+     build tool names (`vitest`, `npm`, ...). That is the namespace rule a bundled pack is
+     exempt from, not a gap in the format. Each ends "not a pack WEEP would load" and exits
+     1, with no other error: `web` 25 (four runners and `npm`, twenty keys), `json` one
+     (`weep.json`), `web-frameworks` 18 (its servers' `weep.` sections); each also notes that
+     the bundled pack of its id must be disabled first.
+
 2. **Grammars as Wasm.** tree-sitter loads a grammar compiled to `.wasm` through its `wasm`
    feature. **Settled 2026-12-19 by a spike** (scratch only, no repository changed):
    - tree-sitter 0.25.10 (WEEP's) builds that feature on `wasmtime-c-api-impl` 29, a second

@@ -1,0 +1,66 @@
+# The web pack's markup (`docs/web/markup.md`): the JSON server on a JSON
+# file that is opened. `jsonc` is JSON with comments, which the server
+# takes by the id; the configuration files TypeScript reads with comments
+# are in it by name, under the names they usually have (a file is in a
+# language by its whole name or its extension, so one named otherwise is
+# plain JSON and its comments are errors).
+[[language]]
+id = "json"
+name = "JSON"
+extensions = ["json"]
+grammar = "json"
+servers = ["json"]
+
+[[language]]
+id = "jsonc"
+name = "JSON"
+extensions = ["jsonc"]
+file_names = [
+    "tsconfig.json",
+    "jsconfig.json",
+    "tsconfig.base.json",
+    "tsconfig.app.json",
+    "tsconfig.node.json",
+    "tsconfig.build.json",
+    "tsconfig.lib.json",
+    "tsconfig.spec.json",
+]
+grammar = "json"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["json"]
+
+# The JSON server, one of the three VS Code ships for HTML, CSS and JSON
+# (`vscode-langservers-extracted`, the package ESLint's server comes in, so
+# they share its folder under WEEP's own): one a workspace, no marker,
+# optional (a JSON file is read well without it), no toolchain.
+#
+# It never asks for its settings: they are pushed. It offers formatting
+# only when `provideFormatter` says so, and left to itself it fetches a
+# schema's `http:` and `https:` address: with `handledSchemaProtocols` it
+# reads `file:` alone and asks the client for the rest (`vscode/content`),
+# which WEEP answers from its cache, downloads when
+# `weep.json.schemaDownload.enable` is on, or refuses (rule 4 of
+# admission; `weep_lsp::schemas`). The schemas named here are the
+# associations VS Code's extensions make by file name; a file's own
+# `$schema` is read as well. `weep.json.schemas` replaces the list.
+[[server]]
+id = "json"
+name = "JSON"
+programs = [{ name = "vscode-json-language-server", args = ["--stdio"] }]
+settings = "weep.json"
+section = "json"
+defaults = '''{
+        "validate": {"enable": true},
+        "format": {"enable": true},
+        "schemaDownload": {"enable": false},
+        "schemas": [
+            {"fileMatch": ["package.json"], "url": "https://json.schemastore.org/package.json"},
+            {"fileMatch": ["tsconfig.json", "tsconfig.*.json"], "url": "https://json.schemastore.org/tsconfig.json"},
+            {"fileMatch": ["jsconfig.json", "jsconfig.*.json"], "url": "https://json.schemastore.org/jsconfig.json"}
+        ]
+    }'''
+init_options = '{"provideFormatter": true, "handledSchemaProtocols": ["file"]}'
+push_settings = true
+optional = true
+install = { line = "npm install -g vscode-langservers-extracted", into_folder = { manager = "npm", packages = ["vscode-langservers-extracted"] } }

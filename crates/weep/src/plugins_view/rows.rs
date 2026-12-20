@@ -324,7 +324,19 @@ mod tests {
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["rust", "c-cpp", "toml", "jig", "markdown", "sql", "zig", "gone"]
+            [
+                "rust",
+                "c-cpp",
+                "toml",
+                "jig",
+                "web",
+                "json",
+                "markdown",
+                "sql",
+                "web-frameworks",
+                "zig",
+                "gone"
+            ]
         );
         let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
         let cpp = &all[at("c-cpp")];

@@ -1,0 +1,8 @@
+# A bundled pack (`docs/plugins.md`): JSON and JSON with comments, with
+# VS Code's JSON server (the web pack's markup, `docs/web/markup.md`), in
+# the format a third party writes. A pack of its own, not the web pack's:
+# JSON files sit in projects of every language.
+id = "json"
+name = "JSON"
+version = "0.1.0"
+description = "JSON and JSONC: the grammar, comments and VS Code's JSON server, its schemas fetched only when allowed"

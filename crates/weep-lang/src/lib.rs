@@ -560,8 +560,14 @@ impl Server {
     /// The folder under WEEP's servers folder this server is installed
     /// into and looked for in: the id of the first row that installs the
     /// same packages (the HTML, CSS and JSON servers come in ESLint's
-    /// package, so one install serves the four), else its own.
+    /// package, so one install serves the four), else its own. The rows
+    /// are looked for in the bundled table with every bundled pack on
+    /// before the run's, so a folder stays where it was whichever packs
+    /// the user disabled (the JSON server's is ESLint's, `eslint`, with
+    /// the web pack off too).
     pub fn install_folder(&self) -> &'static str {
+        use std::sync::OnceLock;
+        static BUNDLED: OnceLock<Vec<Server>> = OnceLock::new();
         let packages = |s: &Server| {
             s.install
                 .as_ref()
@@ -571,8 +577,10 @@ impl Server {
         let Some(own) = packages(self) else {
             return self.id;
         };
-        SERVERS
+        BUNDLED
+            .get_or_init(|| Rows::bundled(|_| false).servers)
             .iter()
+            .chain(SERVERS.iter())
             .find(|s| packages(s) == Some(own))
             .map_or(self.id, |s| s.id)
     }
@@ -1200,7 +1208,7 @@ mod tests {
         );
         // A manifest alone makes its build tool's language present.
         assert_eq!(ids(&["Cargo.toml"]), ["rust", "toml"]);
-        assert_eq!(ids(&["package.json"]), ["json", "javascript"]);
+        assert_eq!(ids(&["package.json"]), ["javascript", "json"]);
         // Its lock alone does not, nor another JSON file.
         // (`tsconfig.json` is JSON with comments, by its name.)
         assert_eq!(

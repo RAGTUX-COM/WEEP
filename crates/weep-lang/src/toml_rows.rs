@@ -678,7 +678,20 @@ mod tests {
     #[test]
     fn the_bundled_packs_are_read() {
         let ids: Vec<&str> = crate::bundled_packs().iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["rust", "c-cpp", "toml", "jig", "markdown", "sql"]);
+        assert_eq!(
+            ids,
+            [
+                "rust",
+                "c-cpp",
+                "toml",
+                "jig",
+                "web",
+                "json",
+                "markdown",
+                "sql",
+                "web-frameworks"
+            ]
+        );
         for pack in crate::bundled_packs() {
             let rows = parse_rows(pack.languages).unwrap();
             assert!(!rows.languages.is_empty(), "{}", pack.id);
@@ -752,15 +765,125 @@ mod tests {
         // The order the table had: the packs' rows where theirs stood.
         let order: Vec<&str> = crate::LANGUAGES.iter().map(|l| l.id).collect();
         assert_eq!(
-            order[..7],
-            ["rust", "c", "cpp", "json", "jsonc", "toml", "jig"]
+            order[..6],
+            ["rust", "c", "cpp", "toml", "jig", "typescript"]
         );
         assert_eq!(
-            order[10..16],
-            ["javascriptreact", "markdown", "sql", "csv", "tsv", "html"]
+            order[13..19],
+            ["json", "jsonc", "markdown", "sql", "csv", "tsv"]
         );
         let order: Vec<&str> = crate::SERVERS.iter().take(4).map(|s| s.id).collect();
         assert_eq!(order, ["rust-analyzer", "clangd", "jig", "typescript"]);
+    }
+
+    /// The web rows' packs (`docs/plugins.md`, "The web rows"): compared
+    /// field by field with the Rust rows in the commit that moved them,
+    /// then the Rust rows were deleted; the key fields of each, and where
+    /// each pack's rows stand in the table.
+    #[test]
+    fn the_web_packs_are_read() {
+        let ids = |p: &str| -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+            let pack = crate::bundled_packs().iter().find(|b| b.id == p).unwrap();
+            let rows = parse_rows(pack.languages).unwrap();
+            (
+                rows.languages.iter().map(|l| l.id).collect(),
+                rows.servers.iter().map(|s| s.id).collect(),
+                rows.formatters.iter().map(|f| f.id).collect(),
+            )
+        };
+        let scripts = [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ];
+        let (languages, servers, formatters) = ids("web");
+        assert_eq!(languages[..4], scripts);
+        assert_eq!(languages[4..], ["html", "css", "scss", "less"]);
+        assert_eq!(servers, ["typescript", "eslint", "html", "css", "tailwind"]);
+        assert_eq!(formatters, ["stylelint", "eslint", "prettier"]);
+        assert_eq!(ids("json"), (vec!["json", "jsonc"], vec!["json"], vec![]));
+        assert_eq!(
+            ids("web-frameworks"),
+            (
+                vec!["vue", "svelte", "astro"],
+                vec!["vue", "svelte", "astro"],
+                vec![]
+            )
+        );
+        for id in scripts {
+            let row = crate::language(id).unwrap();
+            assert_eq!(row.servers, ["typescript", "eslint", "tailwind"], "{id}");
+            assert_eq!(
+                (row.toolchain, row.adapter),
+                (Some("node"), Some("js-debug"))
+            );
+            assert_eq!(row.test_runners.len(), 4, "{id}");
+        }
+        let js = crate::language("javascript").unwrap();
+        assert_eq!(
+            (js.build_tool, js.manifests),
+            (Some("npm"), &["package.json"][..])
+        );
+        assert_eq!(js.run_types.len(), 7);
+        assert_eq!(crate::language("jsonc").unwrap().file_names.len(), 8);
+        let tailwind = crate::server("tailwind").unwrap();
+        let Marker::Any(markers) = &tailwind.marker else {
+            panic!("{:?}", tailwind.marker);
+        };
+        assert_eq!(markers.len(), 3);
+        assert_eq!(crate::server("eslint").unwrap().marker, Marker::RootMarker);
+        let vue = crate::server("vue").unwrap();
+        assert!(vue.type_server_relay && vue.tsdk == Tsdk::Arg("--tsdk="));
+        assert_eq!(vue.more_sections.len(), 6);
+        assert_eq!(crate::server("astro").unwrap().messages.len(), 2);
+        assert!(crate::server("json").unwrap().push_settings);
+        // The JSON server's install folder is ESLint's, with the web pack
+        // off too: the bundled table is asked first.
+        let without_web = Rows::bundled(|id| id == "web");
+        let json = without_web.servers.iter().find(|s| s.id == "json").unwrap();
+        assert_eq!(json.install_folder(), "eslint");
+        assert!(crate::formatters::formatter("prettier").unwrap().reformats);
+        // Their place: the web pack after jig, then JSON, Markdown and the
+        // databases', then the components.
+        let order: Vec<&str> = crate::LANGUAGES.iter().map(|l| l.id).collect();
+        assert_eq!(
+            order[5..],
+            [
+                "typescript",
+                "typescriptreact",
+                "javascript",
+                "javascriptreact",
+                "html",
+                "css",
+                "scss",
+                "less",
+                "json",
+                "jsonc",
+                "markdown",
+                "sql",
+                "csv",
+                "tsv",
+                "vue",
+                "svelte",
+                "astro",
+            ]
+        );
+        let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
+        assert_eq!(
+            order[3..],
+            [
+                "typescript",
+                "eslint",
+                "html",
+                "css",
+                "tailwind",
+                "json",
+                "vue",
+                "svelte",
+                "astro",
+            ]
+        );
     }
 
     /// Without the packs a user disabled, their rows are gone and the
@@ -770,7 +893,7 @@ mod tests {
         let rows = Rows::bundled(|id| id == "c-cpp");
         assert!(!rows.languages.iter().any(|l| l.id == "c" || l.id == "cpp"));
         assert!(!rows.servers.iter().any(|s| s.id == "clangd"));
-        assert_eq!(rows.languages[1].id, "json");
+        assert_eq!(rows.languages[1].id, "toml");
         assert_eq!(Rows::bundled(|_| false).languages, crate::LANGUAGES[..]);
     }
 
@@ -799,8 +922,20 @@ mod tests {
                 .cloned()
                 .collect();
             assert_eq!(without.servers, servers, "{}", pack.id);
-            assert_eq!(without.formatters, all.formatters, "{}", pack.id);
-            // What is left names only rows that are left.
+            let formatters: Vec<Formatter> = all
+                .formatters
+                .iter()
+                .filter(|f| !own.formatters.iter().any(|o| o.id == f.id))
+                .cloned()
+                .collect();
+            assert_eq!(without.formatters, formatters, "{}", pack.id);
+            // What is left names only rows that are left; but for the
+            // frameworks' rows without the web pack's servers, which
+            // `weep_pack::load` refuses then (`docs/plugins.md`, "The web
+            // rows"): this crate only leaves the rows out.
+            if pack.id == "web" {
+                continue;
+            }
             for l in &without.languages {
                 for s in l.servers {
                     assert!(without.servers.iter().any(|x| x.id == *s), "{}", pack.id);

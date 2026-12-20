@@ -85,7 +85,14 @@ fn the_bundled_packs_pass_their_own_checks() {
         );
         let read = read_folder(&folder, &[]).unwrap();
         let (owned, refused) = bundled_owned(|b| b != pack.id);
-        assert!(refused.is_empty());
+        // Without the web pack the frameworks' is refused (it names its
+        // servers); every other pack stands alone.
+        let refused: Vec<&str> = refused.iter().map(|r| r.id.as_str()).collect();
+        if pack.id == "web" {
+            assert_eq!(refused, ["web-frameworks"]);
+        } else {
+            assert!(refused.is_empty(), "{}: {refused:?}", pack.id);
+        }
         let problems = claims::problems(pack.id, &read.rows, &owned, true, &[]);
         assert!(problems.is_empty(), "{}: {problems:?}", pack.id);
         // `weep --check-pack packs/jig` says it would load (beside a note
@@ -107,6 +114,62 @@ fn a_disabled_bundled_pack_leaves_the_table() {
     assert!(!ids(&loaded.rows).contains(&"c"));
     assert!(!loaded.rows.servers.iter().any(|s| s.id == "clangd"));
     assert!(ids(&loaded.rows).contains(&"jig"));
+}
+
+/// Each bundled pack disabled alone: its rows leave, every other pack
+/// loads, but the frameworks' without the web pack, which is refused with
+/// the reason (its rows name the web pack's servers) and leaves no row.
+#[test]
+fn disabling_each_bundled_pack_leaves_the_others_or_refuses_with_the_reason() {
+    let all = Rows::bundled(|_| false);
+    for pack in weep_lang::bundled_packs() {
+        let loaded = load(&on(&[], &[pack.id]), None, &[]);
+        let gone: Vec<&str> = if pack.id == "web" {
+            vec!["web", "web-frameworks"]
+        } else {
+            vec![pack.id]
+        };
+        let refused: Vec<&str> = loaded.refused.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(refused, gone[1..], "{}", pack.id);
+        let expected = Rows::bundled(|id| gone.contains(&id));
+        assert_eq!(loaded.rows, expected, "{}", pack.id);
+        assert!(loaded.rows.languages.len() < all.languages.len());
+        // What is left names only rows that are there.
+        for l in &loaded.rows.languages {
+            for s in l.servers {
+                assert!(
+                    loaded.rows.servers.iter().any(|x| x.id == *s),
+                    "{}: {} names {s}",
+                    pack.id,
+                    l.id
+                );
+            }
+        }
+    }
+    let loaded = load(&on(&[], &["web"]), None, &[]);
+    let reasons = &loaded.refused[0].reasons;
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r == "the language `vue` names no server `typescript`"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r == "it needs the bundled pack web, which is disabled (weep.packs.disabled)"),
+        "{reasons:?}"
+    );
+    // JSON without the web pack: its server, its install folder ESLint's.
+    assert!(ids(&loaded.rows).contains(&"jsonc"));
+    let json = loaded.rows.servers.iter().find(|s| s.id == "json").unwrap();
+    assert_eq!(json.install_folder(), "eslint");
+    // The web pack without the frameworks' or JSON keeps its rows and its
+    // tools: ESLint's fix runs on its own server.
+    let loaded = load(&on(&[], &["web-frameworks", "json"]), None, &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert_eq!(loaded.rows.formatters.len(), 3);
+    assert!(!ids(&loaded.rows).contains(&"vue") && !ids(&loaded.rows).contains(&"json"));
 }
 
 /// `weep.packs.disabled` takes out the rows of each pack it lists and of
@@ -135,11 +198,11 @@ fn each_bundled_pack_can_be_disabled() {
     }
     let loaded = load(&on(&[], &["rust"]), None, &[]);
     assert!(!loaded.rows.servers.iter().any(|s| s.id == "rust-analyzer"));
-    // Every bundled pack off at once leaves WEEP's own rows, in order.
+    // Every bundled pack off at once leaves no row: none is Rust's now.
     let every: Vec<&str> = weep_lang::bundled_packs().iter().map(|p| p.id).collect();
     let loaded = load(&on(&[], &every), None, &[]);
-    assert_eq!(ids(&loaded.rows)[0], "json");
-    assert!(!ids(&loaded.rows).contains(&"markdown"));
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert_eq!(loaded.rows, Rows::default());
 }
 
 #[test]

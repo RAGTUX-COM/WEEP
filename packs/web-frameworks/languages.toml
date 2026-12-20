@@ -1,0 +1,140 @@
+# The web pack's step 7 (`docs/web/frameworks.md`): a single-file
+# component is a host grammar holding HTML, script and style layers, with
+# its framework's server, the TypeScript server (Vue's relays through it),
+# ESLint and Tailwind where the project has them, the last three the `web`
+# pack's. What the three share: HTML's comment marks (a layer's own where
+# the caret is in one); their tools run under Node.js and debug through
+# js-debug, as a script's. The rows are each lane's: Vue's, Svelte's,
+# Astro's.
+[[language]]
+id = "vue"
+name = "Vue"
+extensions = ["vue"]
+grammar = "vue"
+block_comment = ["<!--", "-->"]
+servers = ["typescript", "vue", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+
+[[language]]
+id = "svelte"
+name = "Svelte"
+extensions = ["svelte"]
+grammar = "svelte"
+block_comment = ["<!--", "-->"]
+servers = ["svelte", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+
+[[language]]
+id = "astro"
+name = "Astro"
+extensions = ["astro"]
+grammar = "astro"
+block_comment = ["<!--", "-->"]
+servers = ["astro", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+
+# A server for each framework, each lane's own row.
+#
+# Vue's server (`@vue/language-server`, Volar). It reads the template and
+# the styles itself and asks the TypeScript server for the script through
+# WEEP (`tsserver/request`), which loads `@vue/typescript-plugin` for it.
+# The Vue lane's row (`docs/web/vue.md`).
+#
+# Decision 3: Volar's servers (Vue's, Astro's) read a file a component
+# names by an `http:` or `https:` address themselves, through the `http`
+# settings section's proxy. It is a proxy no one listens on unless the
+# user's own settings turn schema downloads on
+# (`weep.json.schemaDownload.enable`, `weep_lsp::servers::trusted`):
+# nothing goes to the network unasked (rule 4 of admission).
+[[server]]
+id = "vue"
+name = "Vue"
+programs = [{ name = "vue-language-server", args = ["--stdio"] }]
+root_markers = ["package.json"]
+settings = "weep.vue"
+section = "vue"
+more_sections = [
+    { settings = "weep.html", section = "html", defaults = "{}" },
+    { settings = "weep.css", section = "css", defaults = "{}" },
+    { settings = "weep.typescript", section = "typescript", defaults = '{"disableAutomaticTypeAcquisition": true}' },
+    { settings = "weep.javascript", section = "javascript", defaults = "{}" },
+    { settings = "weep.emmet", section = "emmet", defaults = "{}" },
+    { settings = "weep.http", section = "http", defaults = '{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}' },
+]
+defaults = "{}"
+install = { line = "npm install -g @vue/language-server typescript@6", into_folder = { manager = "npm", packages = ["@vue/language-server", "typescript@6"] } }
+ts_plugin = { name = "@vue/typescript-plugin", languages = ["vue"], config_namespace = "typescript" }
+type_server_relay = true
+tsdk = { arg = "--tsdk=" }
+
+# Svelte's server (`svelte-language-server`), with a TypeScript of its own
+# inside, no relay. `typescript-svelte-plugin` in the TypeScript server
+# teaches `.ts` files the `.svelte` ones they import; the server is told of
+# `.ts` and `.js` files saved and edited. The Svelte lane's row
+# (`docs/web/svelte.md`).
+#
+# It never asks for its settings: they are pushed, each section under its
+# name, and sent at the start as `initializationOptions.configuration`.
+# `isTrusted` (decision 5): it runs the project's `svelte.config.js`,
+# preprocessors and Prettier, as ESLint runs the project's configuration,
+# and it runs only with Smart Mode on. It watches the workspace's script and
+# component files itself (WEEP registers no file watchers).
+[[server]]
+id = "svelte"
+name = "Svelte"
+programs = [{ name = "svelteserver", args = ["--stdio"] }]
+root_markers = ["package.json"]
+settings = "weep.svelte"
+section = "svelte"
+more_sections = [
+    { settings = "weep.typescript", section = "typescript", defaults = '{"disableAutomaticTypeAcquisition": true}' },
+    { settings = "weep.javascript", section = "javascript", defaults = "{}" },
+    { settings = "weep.css", section = "css", defaults = "{}" },
+    { settings = "weep.scss", section = "scss", defaults = "{}" },
+    { settings = "weep.less", section = "less", defaults = "{}" },
+    { settings = "weep.html", section = "html", defaults = "{}" },
+    { settings = "weep.emmet", section = "emmet", defaults = "{}" },
+    { settings = "weep.prettier", section = "prettier", defaults = "{}" },
+]
+defaults = "{}"
+init_options = '{"isTrusted": true}'
+init_settings_at = "configuration"
+push_settings = true
+install = { line = "npm install -g svelte-language-server typescript-svelte-plugin typescript@6", into_folder = { manager = "npm", packages = ["svelte-language-server", "typescript-svelte-plugin", "typescript@6"] } }
+ts_plugin = { name = "typescript-svelte-plugin" }
+told_of = { languages = ["typescript", "typescriptreact", "javascript", "javascriptreact"], method = "$/onDidChangeTsOrJsFile" }
+
+# Astro's server (`@astrojs/language-server`, Volar). It cannot start
+# without a TypeScript (`typescript.tsdk` in `initializationOptions`);
+# `@astrojs/ts-plugin` in the TypeScript server teaches `.ts` files the
+# `.astro` ones. The Astro lane's row (`docs/web/astro.md`).
+#
+# Its two warnings, each said once a session in WEEP's words: its own come
+# at every start of the server (one per root) and ask to restart it, which
+# WEEP does by itself once the project changes. A missing Astro
+# (`package.json` names it, it is not installed) leaves the components
+# without Astro's types; a missing Prettier or `prettier-plugin-astro` comes
+# only when the server is asked to format (Reformat Code with no Prettier
+# in the project).
+[[server]]
+id = "astro"
+name = "Astro"
+programs = [{ name = "astro-ls", args = ["--stdio"] }]
+root_markers = ["package.json"]
+settings = "weep.astro"
+section = "astro"
+more_sections = [
+    { settings = "weep.http", section = "http", defaults = '{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}' },
+]
+defaults = "{}"
+init_options = '{"typescript": {}, "contentIntellisense": false}'
+install = { line = "npm install -g @astrojs/language-server @astrojs/ts-plugin typescript@6", into_folder = { manager = "npm", packages = ["@astrojs/language-server", "@astrojs/ts-plugin", "typescript@6"] } }
+ts_plugin = { name = "@astrojs/ts-plugin" }
+tsdk = { init_option = "typescript.tsdk" }
+messages = [
+    { starts = "Couldn't find Astro in workspace", says = "Astro is in package.json but not installed: its types are missing until the project's packages are installed (npm install)" },
+    { starts = "Couldn't load `prettier` or `prettier-plugin-astro`", says = "Astro's formatter needs Prettier and its Astro plugin in the project: npm install --save-dev prettier prettier-plugin-astro" },
+]
