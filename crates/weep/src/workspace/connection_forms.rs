@@ -168,12 +168,7 @@ impl Workspace {
         };
         self.confirm(
             format!("Delete the connection {name}?"),
-            Some(
-                format!(
-                    "It leaves {file}, with your part of it and its saved password. A hand edit of the file brings it back."
-                )
-                .into(),
-            ),
+            Some(format!("It leaves {file}, with your part of it and its saved password.").into()),
             vec![
                 DialogButton::dangerous("Delete"),
                 DialogButton::secondary("Cancel"),

@@ -735,7 +735,7 @@ impl ConnectionForm {
         let cell = Cell::current(cx);
         let mut row = div().flex().flex_wrap().items_center();
         row = if tui {
-            row.gap(px(cell.w))
+            row.gap_x(px(cell.w))
         } else {
             row.gap(px(m.settings_scope_chip_gap))
         };
@@ -1326,6 +1326,8 @@ impl Render for ConnectionForm {
         };
         div()
             .id("connection-form")
+            // A pane narrower than the column keeps a margin each side.
+            .when(!tui, |d| d.px(px(m.dialog_pad)))
             .key_context("ConnectionForm")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
@@ -1333,8 +1335,13 @@ impl Render for ConnectionForm {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .font_family(if tui {
+                theme.mono_font.clone()
+            } else {
+                theme.ui_font.clone()
+            })
+            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .when(tui, |d| d.line_height(px(cell.h)))
             .text_color(theme.text_primary)
             .child(focus_cycle::scrolls(&self.scroll))
             .child(column)

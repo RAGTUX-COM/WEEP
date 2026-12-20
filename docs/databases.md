@@ -689,6 +689,13 @@ have errors).
   source's uuid is the connection's id, so a second import adds nothing. No password is read
   from anywhere; one found in a URL is cut out and counted. Tested on WEEP's own fixtures in
   DataGrip's shape (no real `dataSources.xml` was on the machine).
+- Seen on screen 2026-12-20 (`xprobe.py`, a debug build, both skins): the empty tool's quick
+  adds open the form with their driver; a SQLite connection saved by Enter in the file field
+  (the file written as `data/shop.sqlite`, no per-user file) and tested ("Connected: SQLite");
+  a hand edit of the name and a new `color` key reached the open form and its tab; the import
+  added two data sources and said a password was not taken; Ctrl+C then Ctrl+V in the tool
+  added "reports@pg 2"; the connection's menu; Delete's question and its tab closed; in the tui
+  skin the form on cells, its chips pressed by Tab and Space.
 
 **Left.** No speed search or drag of connections in the tree, and no cut. The schema choice of
 DataGrip's `dataSources.local.xml` (`introspection-scope`) is not imported, nor its SSH and SSL
