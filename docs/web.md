@@ -422,9 +422,9 @@ server on a Unix socket; its install from the pinned release; Fleet's `node`, `n
 `browser` rows with WEEP's own `weep.port`, `weep.host`, `weep.webRoot`; source maps through
 js-debug's `__workspaceFolder`; attach by process id with the check that the inspector port
 answers for that process; the step filter; the adapter started off the main thread. 17 tests
-against the real js-debug, a headless Chromium among them. Left: on Windows the server is a
-TCP port any local user can reach and nothing reaps what it starts (B5, B6: both need code
-that cannot be built here; `debug.md` says what would close them); set variable; js-debug's
+against the real js-debug, a headless Chromium among them. On Windows (2026-12-13) the
+server is a named pipe and runs in a Job Object (B5, B6; compiled for Windows from Linux,
+their own tests run under Wine, nothing run on Windows yet). Left: set variable; js-debug's
 rich output as text; `skipFiles` in a live session; breakpoints in `.html` and `.vue`; Node's
 "Debugger attached." in the run tab; the attach-by-id test's flake with four threads.
 
@@ -509,7 +509,9 @@ checked against the code before it was fixed.
   are too long, instead of TCP (B5 on Unix); two install clicks at once both ending installed
   (B7); a child's ids that do not fit routed through aliases (B8); a launch shown with the
   launch icon (B9); a stop between a file's new breakpoints and their answer still named, and
-  an old answer never taken for the new list's (B10). Left: B5 on Windows and B6 (above).
+  an old answer never taken for the new list's (B10). B5 on Windows and B6 followed on
+  2026-12-13: a named pipe and a Job Object (`docs/web/debug.md`, "A server adapter"), built
+  and compiled from Linux, their tests run under Wine and left to Windows CI.
 
 ## The closing pass
 
@@ -624,9 +626,10 @@ the pack:
   configuration it runs, js-debug's thread rows show no `tid=`, a browser is taken from
   `PATH` in its order after the row's own choice, test calls are named in the Symbols tool,
   settings search finds a group by its title, and the `+` chooser sorts "npm" by its name.
-- macOS and Windows: nothing of the pack run there. On Windows the debug server's port and its
-  reaping (B5, B6), a formatter's leftovers once the tool has exited, `npm.cmd` in the server
-  install.
+- macOS and Windows: nothing of the pack run there. The Windows code points (the debug
+  server's port and its reaping, B5 and B6; a formatter's leftovers once the tool has exited;
+  the console window `npm.cmd`'s install showed) were closed in code on 2026-12-13, not run on
+  Windows; what to look at there is in `docs/platform-checks.md`.
 - The ids that named cargo for something common: renamed on 2026-12-09, the old ones kept as
   aliases (`weep/cargo/*` is `weep/build/*`, `layout.json`'s `cargoFeatures` is
   `buildChoices`); `weep.cargo.registryLookups` stays, crates.io's alone beside npm's key

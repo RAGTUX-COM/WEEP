@@ -23,11 +23,15 @@
 //!   toolchain's program, and the toolchain's variables and `PATH` go with
 //!   it. With nothing chosen the resolver changes nothing, so a workspace
 //!   whose user never chose runs what it ran before.
+//! - On Windows, [`job`]: a process and all it starts as one Job Object,
+//!   killed together (a debug server's tree, a formatter's leftovers).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(windows)]
+pub mod job;
 pub mod node;
 pub mod rust;
 

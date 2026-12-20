@@ -287,5 +287,9 @@ failures Fleet's notifications.
 - **A5.** A CLI tool is started in a process group of its own (Unix); a timeout or a cancel
   kills the group (`taskkill /T` on Windows), and the run waits on no pipe a process the tool
   started holds open: the readers answer on channels until the deadline. Tested on Linux with a
-  shell that leaves a child behind. On Windows, once the tool itself has exited, what it left
-  is out of `taskkill /T`'s reach; not built or run on Windows.
+  shell that leaves a child behind. On Windows the tool runs in a Job Object
+  (`weep_toolchain::job`, 2026-12-13), killed on a timeout or a cancel, so what it left after
+  it exited is reached too (`taskkill /T`, which finds a tree only through running parents, is
+  the fallback where no job could be made); a run that ends well lets the job go without a
+  kill, as Unix leaves the group. Tested by `run::tests::a_timeout_kills_what_an_exited_tool_left`
+  (Windows only), run under Wine; not run on Windows.

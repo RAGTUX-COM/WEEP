@@ -444,7 +444,8 @@ against `compare.py`) were **not run**; only the Rust-only look and trace above.
 - **Several projects of one build tool**: as M12 left it, only the first keeps choices; npm's
   kind has none.
 - macOS and Windows unseen. On Windows `npm` is `npm.cmd`: the toolchain's row lists it, and
-  `find_on` finds it on `PATH`; not run.
+  `find_on` finds it on `PATH`; the server install starts it with no console window
+  (2026-12-13); not run.
 
 ## Out
 

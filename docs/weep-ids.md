@@ -269,7 +269,7 @@ is present.
 | `npm-registry/` in WEEP's cache folder | file location | Earlier registry answers, `npm-registry/packages/<name>.json`, keeping only tags, versions and deprecations (crates.io's is M9's `crates-io/`) |
 | `##weep-test:` | a line's mark on a test run's standard output | Then a JSON object: a record of WEEP's test protocol (`crates/weep-run/src/testing/web/protocol.rs`). A line without it is the console's |
 | `weep-manifest-help` | a problems source | The manifest help's findings in `package.json` and `Cargo.toml`, kept apart from a server's problems on the same file (the Problems tool names who reports a problem) |
-| `WEEP_DAP_TCP` | environment variable | Makes a server adapter (js-debug) listen on a TCP port on 127.0.0.1 instead of a Unix socket: a way out, not a setting |
+| `WEEP_DAP_TCP` | environment variable | Makes a server adapter (js-debug) listen on a TCP port on 127.0.0.1 instead of a Unix socket (a named pipe on Windows), which any local user can reach: a way out, not a setting |
 | `WEEP_TEST_NODE_MODULES` | environment variable, for tests | A `node_modules` holding `vitest`, `jest`, `mocha`, `@vitest/coverage-v8` and `c8`, linked into the fixtures of `weep-run`'s, `weep-npm`'s and `weep-dap`'s tests against the real runners; without it (or the next) they skip with a message |
 | `WEEP_TEST_NPM_INSTALL` | environment variable, for tests | `1`: those tests `npm install` the runners into a temporary folder themselves. The only way a test fetches the runners (the review's A16), so `cargo test --workspace` and CI download nothing |
 | `WEEP_NPM_ONLINE` | environment variable, for tests | Set: `weep-npm`'s tests against the real registry and each package manager's real lock file run |

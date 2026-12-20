@@ -1572,6 +1572,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn at(line: usize) -> SourceBreakpoint {
         SourceBreakpoint {
             line,

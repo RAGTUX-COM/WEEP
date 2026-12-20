@@ -7599,13 +7599,13 @@ version = "0.7.0"
 dependencies = [
  "flate2",
  "libc",
- "serde",
  "serde_json",
  "sha2 0.11.1",
  "tar",
  "tempfile",
  "ureq",
  "weep-toolchain",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7890,6 +7890,7 @@ version = "0.7.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

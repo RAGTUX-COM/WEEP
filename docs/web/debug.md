@@ -13,7 +13,7 @@ below); where that differs from the probe's reports, the adapter wins.
 
 | File | What it owns |
 |---|---|
-| `crates/weep-dap/src/server.rs` | An adapter that is a server: started with the address to listen on, a connection per session. A Unix socket in a folder only the user can enter (under `/tmp` when the usual folders' paths are too long; TCP on 127.0.0.1 only on Windows or with `WEEP_DAP_TCP`); its process group, killed whole on drop; the watchdog that kills the group when WEEP is gone |
+| `crates/weep-dap/src/server.rs` | An adapter that is a server: started with the address to listen on, a connection per session. A Unix socket in a folder only the user can enter (under `/tmp` when the usual folders' paths are too long), a named pipe on Windows (`server/pipe.rs`), TCP on 127.0.0.1 only with `WEEP_DAP_TCP`; its process group (a Job Object on Windows, `weep_toolchain::job`), killed whole on drop; the watchdog that kills the group when WEEP is gone |
 | `crates/weep-dap/src/tree.rs` | `Client`: one debug session as its owner sees it, over every session the adapter asks for with `startDebugging`. Ids (with aliases for a child's ids that do not fit), joins, breakpoints for every session, stops one at a time, the end. `Client::prepare` (what waits, off the owner's thread) and `Client::open` |
 | `crates/weep-dap/src/client.rs` | `Connection` (the former `Client`): one session on one link, the adapter's own process or a server's connection. `startDebugging` is handed to the tree; `Start::Configured` sends an adapter's own arguments |
 | `crates/weep-dap/src/js.rs` | js-debug's `launch` and `attach` for Node and Chrome/Edge as `Start`s, "debug this command line under Node", where a browser is, the `node` stand-in |
@@ -83,33 +83,45 @@ listening at <address>`. WEEP gives it a **Unix socket** in a fresh folder with 
 `XDG_RUNTIME_DIR` (else the temporary folder): a TCP port on localhost can be connected to by
 any local user, and a debug adapter runs code. Where that path would not fit a socket's name
 (a long `XDG_RUNTIME_DIR` or `TMPDIR`), the folder is made under `/tmp` instead, the same way
-(mode 0700, a `create` that fails on a folder already there, as `mkdtemp`). Only where there
-are no Unix sockets (Windows) does it ask for port 0 on 127.0.0.1 and read the port from the
-announcement. `WEEP_DAP_TCP` in the environment forces TCP (a way out, not a setting).
+(mode 0700, a `create` that fails on a folder already there, as `mkdtemp`). Only where no
+such folder could be made does it ask for port 0 on 127.0.0.1 and read the port from the
+announcement. `WEEP_DAP_TCP` in the environment forces TCP (a way out, not a setting), on
+Windows too.
 
-**On Windows the server is a TCP port any local user can connect to** while a session runs:
-left, not closed. What would close it: js-debug's `dapDebugServer.js` takes any non-numeric
-first argument as a path for Node's `net.Server.listen({path})` (read in 1.117.0's
-`dapDebugServer.js`), which on Windows is a named pipe (`\\.\pipe\<name>`), and it announces
-the pipe's name. The client would then need a named-pipe connection with overlapped I/O (a
-synchronous pipe handle serialises the reader thread's `ReadFile` and the writer's
-`WriteFile`, so a blocked read stops every write) through `windows-sys`, and a pipe name no
-other user can guess or claim first. None of it can be built or checked on this Linux
-machine (no Windows target installed), so none was written.
+**On Windows the server is a named pipe** (2026-12-13, closing the review's B5; before, it
+was a TCP port any local user could connect to). js-debug's `dapDebugServer.js` takes any
+non-numeric first argument as a path for Node's `net.Server.listen({path})` (read in
+1.117.0's `dapDebugServer.js`), which on Windows is a named pipe. WEEP names it
+`\\.\pipe\weep-dap-<pid>-<n>-<64 random bits>` (`server/pipe.rs`), so no one can guess the
+name and claim it first; Node (libuv) makes the first instance exclusively and with Windows'
+default rights for a pipe, under which other users may only read, so none of them can send
+the adapter a request. Before a word is sent WEEP checks the process at the pipe's other end
+(`GetNamedPipeServerProcessId`) is in the server's job, else that it is the server itself.
+The client end is opened for overlapped I/O (a handle for synchronous I/O serialises the
+reader thread's `ReadFile` and the writer's `WriteFile`, so a blocked read would stop every
+write), each half waiting on its own event and on the connection's closed event, which is
+how a session's link is shut from another thread. It connects to the name WEEP chose, never
+to one the announcement names. What decides (where to listen, the pipe's name, a busy pipe
+waited for, which errors end a stream, whose pipe it is) is plain functions tested on every
+platform; the client end is tested against a pipe server of the test's own
+(`server::pipe::windows::tests`), which runs on Windows CI (`cargo test -p weep-dap --lib`)
+and was run here only under Wine. js-debug itself has not run on a named pipe: on Linux the
+same argument is a Unix socket.
 
 **Leftovers.** The server and all it starts run in a process group of their own
 (`process_group(0)`), killed with SIGKILL when the `Client` is dropped. For WEEP itself being
 killed there is a watchdog: a `/bin/sh` in a group of its own that reads a pipe only WEEP
 holds and kills the server's group when the pipe ends. Tested: stop, drop, and SIGKILL of the
-owning process each leave no node and no server (`tests/js.rs`). **Windows has neither** (no
-process groups in the standard library): there the server is terminated on drop and its
-debuggees are left to js-debug. Left, not built: what would close it is a Job Object with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, the server assigned to it right after its spawn
-(`windows-sys` 0.52, 0.59 and 0.61 are already in `Cargo.lock`, so no new crate), the job's
-handle held by the `Server` and closed on drop; the kernel then ends the job when WEEP ends
-however it ends, which also stands for the watchdog. It cannot be compiled here (`cargo check
---target x86_64-pc-windows-gnu` needs the Windows standard library, which this machine does
-not have and which would have to be downloaded), so it was not written.
+owning process each leave no node and no server (`tests/js.rs`). **On Windows a Job Object
+stands for both** (2026-12-13, closing the review's B6; before, the server was terminated on
+drop and its debuggees left to js-debug): `weep_toolchain::job` starts the server suspended,
+puts it in a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then lets it run, so everything
+it starts is in the job; the `Server` holds the job's handle (not inheritable) and kills the
+job on drop, and the kernel closes the handle when WEEP ends however it ends, which kills
+the job. Tested on Windows terms by `job::tests` (a kill reaching a process whose parent had
+exited, a dropped job, the job's owner killed outright), run here under Wine and on Windows
+CI with `weep-toolchain`'s tests; not yet run with js-debug, a debuggee or a browser on
+Windows.
 
 ### Installing the adapter
 
@@ -398,9 +410,10 @@ read `tid=<owner's id>`; that was changed afterwards and is covered by a unit te
 
 ## Left, and out
 
-- **Windows**: no process group and no watchdog for the server (the Job Object above), and the
-  server on a TCP port any local user can reach (the named pipe above); both left because
-  they cannot be compiled here. Nothing of this lane was run on Windows or macOS.
+- **Windows**: the named pipe and the Job Object above are built, compiled for Windows
+  (`tools/windows/cross.sh`) and their own tests run under Wine; js-debug, a debuggee and a
+  browser on Windows are `docs/platform-checks.md`'s to look at. Nothing of this lane was run
+  on Windows or macOS.
 - `a_running_process_is_attached_to_by_its_id` timed out twice in three runs of the whole file
   with four test threads (once before any change of the review's fixes, with only the test
   guards in), waiting for an answer from js-debug after the pause; alone it passed every time

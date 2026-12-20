@@ -128,7 +128,15 @@ pub fn parse_tasklist(output: &str) -> Vec<Process> {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(u32, String), String> {
-    let child = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    // `tasklist` is a console program and a release WEEP is not: without
+    // CREATE_NO_WINDOW each listing would flash a console window.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let child = command
         .args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

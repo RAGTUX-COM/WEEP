@@ -144,6 +144,14 @@ impl Workspace {
                     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
                     let mut command = std::process::Command::new(&program);
                     command.args(&args).stdin(std::process::Stdio::null());
+                    // `npm.cmd` runs in cmd.exe, a console program, and a
+                    // release WEEP has no console: without CREATE_NO_WINDOW
+                    // the install would show a console window of its own.
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        command.creation_flags(0x0800_0000);
+                    }
                     command.output().map_err(|e| e.to_string())
                 })
                 .await;

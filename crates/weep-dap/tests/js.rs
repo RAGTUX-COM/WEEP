@@ -798,6 +798,13 @@ fn a_runners_test_stops(package: &str, entry: &str, manifest: &str, test: &str, 
     let (_dir, root) = fixture(&[("package.json", manifest), ("sum.test.js", test)]);
     #[cfg(unix)]
     std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
+    // Windows makes a symbolic link only with Developer Mode on (or as an
+    // administrator).
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(&modules, root.join("node_modules")) {
+        eprintln!("skipped: no link to the runner's node_modules: {e}");
+        return;
+    }
     let source = root.join("sum.test.js");
     let mut line = vec![root.join("node_modules").join(entry).display().to_string()];
     line.extend(args.iter().map(|a| a.to_string()));
@@ -1163,8 +1170,10 @@ fn a_running_process_is_attached_to_by_its_id() {
 }
 
 /// The tests that use Node's one default inspector port, one at a time.
+#[cfg(unix)]
 static INSPECTOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(unix)]
 fn inspector_port() -> std::sync::MutexGuard<'static, ()> {
     INSPECTOR.lock().unwrap_or_else(|e| e.into_inner())
 }

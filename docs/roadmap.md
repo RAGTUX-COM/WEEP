@@ -1782,7 +1782,8 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      databases, and a lost PostgreSQL connection never noticed;
      `docs/databases.md`, "The closing pass", has all of it.
    - What stays is that document's "Left" lists and its "What was seen"
-     table (macOS and Windows unseen, their keyrings too), four points left
+     table (macOS and Windows unseen, their keyrings too: what to look at
+     is in `docs/platform-checks.md`), four points left
      for the owner in its quiet test (a database git ignores below the
      root, the status item for a `.sql` file from outside, the two-second
      look for the connection files, actions answering from a keymap), and,
@@ -1865,8 +1866,11 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      to the public registry, schema downloads a cloned repository could
      turn on, a Vitest group's icon running a sibling's tests, test runs
      installing from the network, and the debugger blocking the window
-     while js-debug started. All fixed but two on Windows (the debug
-     server's TCP port, its children unreaped).
+     while js-debug started. All fixed; the two on Windows (the debug
+     server's TCP port, its children unreaped) on 2026-12-13 as a named
+     pipe and a Job Object, compiled from Linux and not run on Windows.
+     What remains to be looked at on Windows and macOS, per pack:
+     `docs/platform-checks.md`.
    - Closed on Linux on 2026-12-09 (`docs/web.md`, "The closing pass"):
      the quiet test as scenes against the commit before the pack, the same
      verdict on all 335 shots and no process of the pack started; one leak
@@ -1964,7 +1968,8 @@ that IDE was taken.
   header, the AST, inactive regions); a `.h` of a C++ project read as
   C++; an install of clangd. Seen on Linux alone: on macOS CI's tests ran
   (the clangd test failed there and was mended, not run again), on
-  Windows nothing of this has compiled or run yet.
+  Windows it compiles (from Linux, `tools/windows/cross.sh`) and nothing
+  has run; `docs/platform-checks.md` lists what to look at.
 
 **jig, rungs 0 and 1** (2026-12-13). jig is a command runner of the
 owner's (its own repository, beside this one); its files are `jigfile`,
