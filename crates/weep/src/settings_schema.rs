@@ -186,6 +186,8 @@ const fn guides() -> Item {
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
 // WEEP's own (`weep.editor.highlightStyle`).
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
+// WEEP's own (`weep.keymap.style`).
+const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
 // M9, WEEP's own (`weep.tests.runner`).
 const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
@@ -396,6 +398,13 @@ pub const SECTIONS: &[Section] = &[
                 ),
                 // WEEP's own row: Fleet has no skin (`weep.skin`).
                 item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
+                // WEEP's own row: the Keymap tab as VS Code's table or Fleet's list.
+                item(
+                    "Keymap tab style",
+                    "weep.keymap.style",
+                    Kind::Dropdown(KEYMAP_STYLES),
+                    "\"table\"",
+                ),
                 // WEEP's own row: Fleet has no frame rate overlay (`frame_meter.rs`).
                 described(
                     "Show the frame rate",

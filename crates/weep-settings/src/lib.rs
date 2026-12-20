@@ -420,6 +420,18 @@ impl Settings {
         }
     }
 
+    /// `weep.keymap.style`: how the Keymap tab lists the keymap, `table`
+    /// (the default) or `fleet`. `table` is VS Code's Keyboard Shortcuts
+    /// editor: a row per binding with its command, keybinding, `weep.when`
+    /// and source, sortable by precedence. `fleet` is Fleet's tab: a row per
+    /// action with its chords joined by "or". An unknown value is `table`.
+    pub fn weep_keymap_style(&self) -> &str {
+        match self.str("weep.keymap.style") {
+            Some(s @ ("table" | "fleet")) => s,
+            _ => "table",
+        }
+    }
+
     /// `animationEnabled` (Fleet's "Enable UI animations", on by default):
     /// a panel opened or closed slides to its size like a drawer.
     pub fn animation_enabled(&self) -> bool {
@@ -1571,6 +1583,19 @@ mod tests {
         assert!(Settings::parse("{}").unwrap().weep_show_frame_rate());
         let s = Settings::parse(r#"{"weep.showFrameRate": false}"#).unwrap();
         assert!(!s.weep_show_frame_rate());
+    }
+
+    #[test]
+    fn keymap_style_defaults_to_table() {
+        let style = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_keymap_style()
+                .to_string()
+        };
+        assert_eq!(style("{}"), "table");
+        assert_eq!(style(r#"{"weep.keymap.style": "fleet"}"#), "fleet");
+        assert_eq!(style(r#"{"weep.keymap.style": "vscode"}"#), "table");
     }
 
     #[test]

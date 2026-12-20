@@ -6892,6 +6892,39 @@ same UI face as the menus; not measured here), the stroke timeout's exact value,
 already bound to the same action is treated, the ids written for IntelliJ IDEA, Eclipse,
 Sublime Text and Emacs.
 
+### WEEP's table style (`weep.keymap.style`, not Fleet's)
+
+The Keymap tab's default style is a table whose **behaviour** was read from VS Code's Keyboard
+Shortcuts editor (columns Command, Keybinding, When, Source; a row per binding, removal entries
+listed; the search field's `@source:`, `@command:` and a quoted keybinding; Sort by
+Precedence; Edit When..., Show Same Shortcuts, Copy Action ID in the row menu). No
+colour, size or picture of VS Code's was taken: the colours are WEEP's theme tokens, the
+Sort by Precedence icon is WEEP's own drawing (`weep/sort-precedence`), and the sizes below are
+**estimates** (`theme.rs`, `KEYMAP_TABLE_PAD_X` and after). `"fleet"` keeps Fleet's tab above
+unchanged; the row pitch, wash, chord box, ⋮ button, field and gear are Fleet's measured ones in
+both styles.
+
+| constant | value | what |
+| --- | --- | --- |
+| `KEYMAP_TABLE_PAD_X` | 16 | the table's inset from the island's sides |
+| `KEYMAP_HEADER_HEIGHT` | 28 | the header row naming the columns, a 1 px `separator` line under it, then 6 (`KEYMAP_CHORD_GAP`) to the first row |
+| `KEYMAP_KEYS_WIDTH` | 200 | the Keybinding column |
+| `KEYMAP_WHEN_WIDTH` | 260 | the When column |
+| `KEYMAP_SOURCE_WIDTH` | 96 | the Source column; Command takes the rest |
+| `COLUMN_SHARES` (`keymap_view.rs`) | 0.24, 0.26, 0.12 | in a narrow island Keybinding, When and Source take at most these shares of the table past its padding, gaps and "⋮" (each still at most its width above; whole cells in the tui skin), so Command keeps at least 0.38 of it |
+| `SOURCE_MIN` (`keymap_view.rs`) | 56; 7 cells in the tui skin | the narrowest Source column, "Default" whole |
+| `KEYS_MIN` (`keymap_view.rs`) | 72; 8 cells in the tui skin | the narrowest Keybinding column while the shares leave room, a short chord ("Ctrl+W") whole; When gives way first |
+| `KEYMAP_CELL_GAP` | 12 | between two columns' cells |
+| `KEYMAP_ID_GAP` | 8 | from a command's title to its muted action id |
+| `KEYMAP_WHEN_FIELD_HEIGHT` | 20 | the inline When field inside the 24 px wash |
+| `TITLE_SHARE` (`keymap_view.rs`) | 0.35 | the least share of a Fleet-style row its title keeps beside many chords; the chords end in an ellipsis (boxed ones are clipped) |
+
+A chord's strokes are each in Fleet's chord box (18 tall, 4.5 padding, radius 2) with a 1 px
+`border` line round it so it shows on an unlit row, filled with the island's background on a lit
+row, 3 apart (half `KEYMAP_CHORD_GAP`). A removal entry is muted (`text.secondary`) with its
+strokes struck through. In the tui skin the columns are whole cells (Keybinding 22, When 30,
+Source 10, two cells apart: estimates as well).
+
 ## The Settings tab and the gear menu again, on Linux (`xprobe.py` displays 151 to 219, scale 2, 2026-12-18)
 
 Fleet 1.48.261 offline in Preview (and once with `--trust`), dark theme, 1280 x 800 and 900 x 700,

@@ -1773,6 +1773,23 @@ pub mod metrics {
     pub const KEYMAP_CHORD_RADIUS: f32 = 2.;
     pub const KEYMAP_BUTTON: f32 = 20.;
     pub const KEYMAP_SIDE_WIDTH: f32 = 32.;
+    /// The Keymap tab's table style (`weep.keymap.style` "table", VS Code's
+    /// Keyboard Shortcuts editor read for behaviour only): all estimates,
+    /// none of VS Code's sizes taken. The table is inset from the island's
+    /// sides; a header row names the columns over a rule; Command takes
+    /// what Keybinding, When and Source leave, each at most these widths
+    /// and in a narrow island at most its share (`keymap_view.rs`,
+    /// `COLUMN_SHARES`), the cells
+    /// apart by a gap; the action's id sits after its title; the inline
+    /// When field is a little shorter than the row's wash.
+    pub const KEYMAP_TABLE_PAD_X: f32 = 16.;
+    pub const KEYMAP_HEADER_HEIGHT: f32 = 28.;
+    pub const KEYMAP_KEYS_WIDTH: f32 = 200.;
+    pub const KEYMAP_WHEN_WIDTH: f32 = 260.;
+    pub const KEYMAP_SOURCE_WIDTH: f32 = 96.;
+    pub const KEYMAP_CELL_GAP: f32 = 12.;
+    pub const KEYMAP_ID_GAP: f32 = 8.;
+    pub const KEYMAP_WHEN_FIELD_HEIGHT: f32 = 20.;
     /// The Keymap tab's shortcut dialog: 416 wide (the probe).
     pub const SHORTCUT_DIALOG_WIDTH: f32 = 416.;
     /// The page's rhythm on Linux (Fleet 1.48.261 at scale 2, 2026-12-18,
@@ -2868,6 +2885,14 @@ scaled_metrics!(
     keymap_chord_radius = KEYMAP_CHORD_RADIUS,
     keymap_button = KEYMAP_BUTTON,
     keymap_side_width = KEYMAP_SIDE_WIDTH,
+    keymap_table_pad_x = KEYMAP_TABLE_PAD_X,
+    keymap_header_height = KEYMAP_HEADER_HEIGHT,
+    keymap_keys_width = KEYMAP_KEYS_WIDTH,
+    keymap_when_width = KEYMAP_WHEN_WIDTH,
+    keymap_source_width = KEYMAP_SOURCE_WIDTH,
+    keymap_cell_gap = KEYMAP_CELL_GAP,
+    keymap_id_gap = KEYMAP_ID_GAP,
+    keymap_when_field_height = KEYMAP_WHEN_FIELD_HEIGHT,
     shortcut_dialog_width = SHORTCUT_DIALOG_WIDTH,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,

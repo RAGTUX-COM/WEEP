@@ -6,6 +6,12 @@
 //!
 //! The same table serves `goto/action`: every Fleet action id WEEP answers
 //! to, with the gpui action it dispatches and the chord to show beside it.
+//!
+//! Each layer is marked with its `weep_keymap::Source` as it is read, and
+//! bound in that order, so a later layer's chord wins over an earlier
+//! one's in the same context. The table says which gpui contexts an id is
+//! heard in (`contexts_of`, the Keymap tab's When column); an entry's
+//! `weep.when` (WEEP's own key) binds it under that predicate instead.
 
 use crate::actions::*;
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate};
@@ -892,8 +898,9 @@ pub fn merge_preset(keymap: &mut Keymap, preset: &str, file: Keymap, platform: P
         Keymap::parse(text)
             .map_err(|e| eprintln!("weep: WEEP's chords for {preset}: {e:#}"))
             .ok()
+            .map(|k| k.with_source(weep_keymap::Source::Weep))
     });
-    keymap.merge_preset(file, own, platform);
+    keymap.merge_preset(file.with_source(weep_keymap::Source::Preset), own, platform);
 }
 
 /// The keymap in effect: the preset the `keymap` setting names (a file in
@@ -940,7 +947,7 @@ fn load_reporting(preset: &str) -> (Keymap, Option<std::path::PathBuf>) {
     if let Some(path) = crate::settings::keymap_file() {
         if let Ok(text) = std::fs::read_to_string(&path) {
             match Keymap::parse(&text) {
-                Ok(user) => keymap.merge(user),
+                Ok(user) => keymap.merge(user.with_source(weep_keymap::Source::User)),
                 Err(e) => eprintln!("weep: {} does not parse: {e:#}", path.display()),
             }
         }
@@ -1297,18 +1304,79 @@ pub fn bind(keymap: &Keymap, cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+/// The contexts the app's table binds a Fleet id in, its components' after
+/// its own, each once: what a binding with no `weep.when` is heard in
+/// (the Keymap tab's When column). Empty for an id WEEP lacks.
+pub fn contexts_of(action: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for b in self::bindings(action)
+        .into_iter()
+        .chain(component_bindings(action))
+    {
+        if let Some(c) = b.context {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The text a When cell shows for the contexts of [`contexts_of`], joined
+/// by commas: a list, not a `weep.when`. An id heard in several of them
+/// may do something different in each (`confirm`: the editor's new line,
+/// a list's confirm, a button's press), which no one `weep.when` says.
+pub fn contexts_text(contexts: &[&str]) -> String {
+    contexts.join(", ")
+}
+
+/// Whether `when` is a gpui key context predicate (`Editor && !Popup`):
+/// what the Keymap tab checks before writing a `weep.when`.
+pub fn when_is_valid(when: &str) -> bool {
+    KeyBindingContextPredicate::parse(when).is_ok()
+}
+
+/// What a binding binds: the table's (each of its contexts) and its
+/// components', or, under a `weep.when`, the id's first action once in that
+/// condition alone (an id the table lacks: its first component's action).
+fn bound_for(action: &str, when: Option<&str>) -> Vec<(Box<dyn Action>, Option<String>)> {
+    let own = self::bindings(action);
+    match when {
+        None => own
+            .into_iter()
+            .chain(component_bindings(action))
+            .map(|b| (b.action, b.context.map(str::to_string)))
+            .collect(),
+        Some(w) => {
+            let first = own
+                .into_iter()
+                .next()
+                .or_else(|| component_bindings(action).into_iter().next());
+            first
+                .map(|b| vec![(b.action, Some(w.to_string()))])
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// The keymap's chords as gpui bindings, each marked as the keymap's.
 fn bindings_of(keymap: &Keymap, cx: &App) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     for r in keymap.resolved(Platform::current()) {
-        let mut bound = self::bindings(&r.action);
-        bound.extend(component_bindings(&r.action));
-        for b in bound {
+        for (action, context) in bound_for(&r.action, r.when.as_deref()) {
             // gpui's parser refuses a few spellings; a bad chord must not take the app down.
-            match key_binding(&r.keystroke, b.action, b.context, cx) {
+            match key_binding(&r.keystroke, action, context.as_deref(), cx) {
                 Some(binding) => bindings.push(binding.with_meta(KEYMAP_META)),
                 None => {
-                    eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action);
+                    eprintln!(
+                        "weep: cannot bind {:?} ({}{})",
+                        r.chord,
+                        r.action,
+                        r.when
+                            .as_deref()
+                            .map(|w| format!(", weep.when {w:?}"))
+                            .unwrap_or_default()
+                    );
                     break;
                 }
             }
@@ -1791,5 +1859,30 @@ mod tests {
             chord(Platform::Linux, "weep/bookmarks/jump-to-tool").as_deref(),
             Some("shift-f11")
         );
+    }
+
+    #[test]
+    fn a_when_binds_the_first_action_once_in_its_condition_alone() {
+        // `confirm` is the editor's Enter, then a list's and a button's.
+        assert_eq!(
+            contexts_of("confirm"),
+            ["Editor", crate::list::CONTEXT, crate::focus_cycle::STOP]
+        );
+        assert_eq!(contexts_of("save-file"), ["Workspace"]);
+        assert!(contexts_of("no-such-id").is_empty());
+        assert_eq!(
+            contexts_text(&["Editor", "BreakpointsTool"]),
+            "Editor, BreakpointsTool"
+        );
+        let plain = bound_for("confirm", None);
+        assert_eq!(plain.len(), 3);
+        let when = bound_for("confirm", Some("FileTree && !Popup"));
+        assert_eq!(when.len(), 1);
+        assert_eq!(when[0].1.as_deref(), Some("FileTree && !Popup"));
+        assert_eq!(when[0].0.name(), plain[0].0.name());
+        assert!(bound_for("no-such-id", Some("Editor")).is_empty());
+        assert!(when_is_valid("Editor && !(Popup || Terminal)"));
+        assert!(when_is_valid("Workspace > FileTree"));
+        assert!(!when_is_valid("Editor &&"));
     }
 }

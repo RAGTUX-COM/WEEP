@@ -13,9 +13,14 @@
 //! selector lists the current preset first; a choice writes the `keymap`
 //! setting into WEEP's file, which binds the keymap again
 //! (`keymap::refresh`); its last row, "Edit Keymap...", opens the Keymap
-//! tab (`open-keymap`). The Theme selector previews: each row the selection
-//! moves onto is written as `theme`, and Escape writes the first one back,
-//! as Fleet does.
+//! tab (`open-keymap`), whose row menus are here: the Fleet style's "⋮"
+//! per action, and the table style's per entry (Replace,
+//! Add, Edit When..., Show Same Shortcuts, Copy Action ID,
+//! Reset, Remove or Restore), each edit of the user's `keymap.json` made
+//! through `weep_keymap::user` with the entry's own spelling and
+//! `weep.when`, as is the shortcut dialog's Save. The Theme selector
+//! previews: each row the selection moves onto is written as `theme`, and
+//! Escape writes the first one back, as Fleet does.
 
 use super::*;
 use crate::actions::{
@@ -338,9 +343,39 @@ impl Workspace {
             &view,
             |this, view, event: &KeymapViewEvent, cx| match event {
                 KeymapViewEvent::RowMenu { id, at } => this.keymap_row_menu(view, id, *at, cx),
+                KeymapViewEvent::EntryMenu { entry, at } => {
+                    this.keymap_entry_menu(view, entry.clone(), *at, cx)
+                }
                 KeymapViewEvent::MoreActions { at } => this.keymap_more_actions(view, *at, cx),
-                KeymapViewEvent::Edit { id, replace } => {
-                    this.open_shortcut_dialog(view, id, replace.clone(), cx)
+                KeymapViewEvent::Edit {
+                    id,
+                    action,
+                    replace,
+                    when,
+                } => this.open_shortcut_dialog(
+                    view,
+                    id,
+                    action.clone(),
+                    replace.clone(),
+                    when.clone(),
+                    cx,
+                ),
+                KeymapViewEvent::SetWhen { entry, when } => {
+                    let action = entry.spelt.trim_start_matches('-').to_string();
+                    if let Some(chord) = entry.chord.clone() {
+                        let old = entry.when.clone();
+                        let new = when.clone();
+                        edit_keymap_file(cx, |text| {
+                            weep_keymap::user::set_when(
+                                text,
+                                &action,
+                                &chord,
+                                old.as_deref(),
+                                new.as_deref(),
+                                weep_keymap::Platform::current(),
+                            )
+                        });
+                    }
                 }
             },
         )
@@ -383,7 +418,14 @@ impl Workspace {
             move |_: &mut Window, cx: &mut App| {
                 let replace = replace.clone();
                 let view = view.clone();
-                let _ = this.update(cx, |w, cx| w.open_shortcut_dialog(view, id, replace, cx));
+                // The chord's own entry: its spelling and condition.
+                let (action, when) = match &replace {
+                    Some(chord) => view.read(cx).binding_of(id, chord),
+                    None => (id.to_string(), None),
+                };
+                let _ = this.update(cx, |w, cx| {
+                    w.open_shortcut_dialog(view, id, action, replace, when, cx)
+                });
             }
         };
         let mut entries = Vec::new();
@@ -407,15 +449,124 @@ impl Workspace {
         }
         for chord in chords {
             let label = format!("Remove {}", crate::keymap::presentable(&chord));
+            let (action, when) = view.read(cx).binding_of(id, &chord);
             let mut remove = MenuEntry::custom(label, move |_, cx| {
                 edit_keymap_file(cx, |text| {
-                    weep_keymap::user::remove(text, id, &chord, weep_keymap::Platform::current())
+                    weep_keymap::user::remove(
+                        text,
+                        &action,
+                        &chord,
+                        when.as_deref(),
+                        weep_keymap::Platform::current(),
+                    )
                 });
             });
             if let Some(extra) = remove.extra_mut() {
                 extra.color = Some(dangerous);
             }
             entries.push(remove);
+        }
+        let focus = Some(view.read(cx).focus_handle(cx));
+        self.open_menu(entries, at, focus, cx);
+    }
+
+    /// The table's "⋮" (or right click) on `entry`, its rows read from VS
+    /// Code's and kept to Fleet's words where Fleet has the row: "Replace
+    /// <chord> Shortcut...", "Add Shortcut..." (under the entry's
+    /// `weep.when`), "Edit When..." (the When cell edited in
+    /// place), "Show Same Shortcuts", "Copy Action ID", "Reset
+    /// Shortcuts" (enabled while the user's file has entries for the
+    /// action), then a red "Remove <chord>"; a removal entry's last row is
+    /// "Restore <chord>", which gives the chord back. Every edit names the
+    /// entry's own `weep.when`, so a conditioned binding is the one changed.
+    fn keymap_entry_menu(
+        &mut self,
+        view: Entity<KeymapView>,
+        entry: crate::keymap_view::Entry,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = entry.id;
+        let action = entry.spelt.trim_start_matches('-').to_string();
+        let text = crate::settings::keymap_file().and_then(|p| std::fs::read_to_string(p).ok());
+        let dangerous = cx.global::<Theme>().text_dangerous;
+        let platform = weep_keymap::Platform::current();
+        let this = cx.weak_entity();
+        let dialog = |replace: Option<String>| {
+            let (this, view) = (this.clone(), view.clone());
+            let (action, when) = (action.clone(), entry.when.clone());
+            move |_: &mut Window, cx: &mut App| {
+                let (replace, view) = (replace.clone(), view.clone());
+                let (action, when) = (action.clone(), when.clone());
+                let _ = this.update(cx, |w, cx| {
+                    w.open_shortcut_dialog(view, id, action, replace, when, cx)
+                });
+            }
+        };
+        let bound = entry.chord.clone().filter(|_| !entry.removed);
+        let mut entries = Vec::new();
+        if let Some(chord) = &bound {
+            let label = format!("Replace {} Shortcut...", crate::keymap::presentable(chord));
+            entries.push(MenuEntry::custom(label, dialog(Some(chord.clone()))));
+        }
+        entries.push(MenuEntry::custom("Add Shortcut...", dialog(None)));
+        if bound.is_some() {
+            let (view, entry) = (view.clone(), entry.clone());
+            entries.push(MenuEntry::custom("Edit When...", move |window, cx| {
+                view.update(cx, |v, cx| v.edit_when(&entry, window, cx))
+            }));
+        }
+        entries.push(MenuEntry::Separator);
+        if let Some(chord) = entry.chord.clone() {
+            let view = view.clone();
+            entries.push(MenuEntry::custom(
+                "Show Same Shortcuts",
+                move |window, cx| view.update(cx, |v, cx| v.show_same(&chord, window, cx)),
+            ));
+        }
+        {
+            let action = action.clone();
+            entries.push(MenuEntry::custom("Copy Action ID", move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(action.clone()))
+            }));
+        }
+        entries.push(MenuEntry::Separator);
+        let mut reset = {
+            let action = action.clone();
+            MenuEntry::custom("Reset Shortcuts", move |_, cx| {
+                edit_keymap_file(cx, |text| weep_keymap::user::reset(text, &action));
+            })
+        };
+        if !weep_keymap::user::touches(text.as_deref(), &action) {
+            if let MenuEntry::Item(item) = &mut reset {
+                item.enabled = false;
+            }
+        }
+        entries.push(reset);
+        if let Some(chord) = entry.chord.clone() {
+            entries.push(MenuEntry::Separator);
+            let label = crate::keymap::presentable(&chord);
+            let when = entry.when.clone();
+            if entry.removed {
+                entries.push(MenuEntry::custom(
+                    format!("Restore {label}"),
+                    move |_, cx| {
+                        edit_keymap_file(cx, |text| {
+                            weep_keymap::user::add(text, &action, &chord, when.as_deref(), platform)
+                        });
+                    },
+                ));
+            } else {
+                let mut remove = MenuEntry::custom(format!("Remove {label}"), move |_, cx| {
+                    edit_keymap_file(cx, |text| {
+                        weep_keymap::user::remove(text, &action, &chord, when.as_deref(), platform)
+                    });
+                });
+                if let Some(extra) = remove.extra_mut() {
+                    extra.color = Some(dangerous);
+                }
+                entries.push(remove);
+            }
         }
         let focus = Some(view.read(cx).focus_handle(cx));
         self.open_menu(entries, at, focus, cx);
@@ -458,12 +609,15 @@ impl Workspace {
     }
 
     /// "Add Shortcut" or, with `replace`, "Replace Shortcut" for `id`: the
-    /// dialog records a shortcut, Save writes it.
+    /// dialog records a shortcut, Save writes it for `action` (the spelling
+    /// the row's entry used) under `when` (the entry's `weep.when`).
     fn open_shortcut_dialog(
         &mut self,
         view: Entity<KeymapView>,
         id: &'static str,
+        action: String,
         replace: Option<String>,
+        when: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let rows = view.read(cx).rows().to_vec();
@@ -478,9 +632,12 @@ impl Workspace {
                 let platform = weep_keymap::Platform::current();
                 let chord = chord.clone();
                 let replace = replace.clone();
+                let when = when.as_deref();
                 edit_keymap_file(cx, |text| match &replace {
-                    Some(old) => weep_keymap::user::replace(text, id, old, &chord, platform),
-                    None => weep_keymap::user::add(text, id, &chord, platform),
+                    Some(old) => {
+                        weep_keymap::user::replace(text, &action, old, &chord, when, platform)
+                    }
+                    None => weep_keymap::user::add(text, &action, &chord, when, platform),
                 });
             }
             let handle = view.read(cx).focus_handle(cx);

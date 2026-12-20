@@ -150,6 +150,9 @@ pub struct TextInput {
     /// Vim mode's normal mode in the field (`weep.vim.fields`), after an
     /// Escape; None while it types (`crate::vim::FieldVim`).
     vim: Option<crate::vim::FieldVim>,
+    /// The text's colour in place of the theme's (the Keymap table's When
+    /// field paints an expression that does not parse in the danger colour).
+    color: Option<gpui::Hsla>,
 }
 
 /// What a masked field paints for each char.
@@ -200,6 +203,7 @@ impl TextInput {
             masked: false,
             pass_tab: false,
             vim: None,
+            color: None,
         }
     }
 
@@ -276,6 +280,14 @@ impl TextInput {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
         cx.notify();
+    }
+
+    /// The text painted in `color`, or the theme's input text for none.
+    pub fn set_color(&mut self, color: Option<gpui::Hsla>, cx: &mut Context<Self>) {
+        if self.color != color {
+            self.color = color;
+            cx.notify();
+        }
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -910,7 +922,7 @@ impl Element for InputElement {
         let color = if placeholder {
             theme.input_hint
         } else {
-            theme.input_text
+            input.color.unwrap_or(theme.input_text)
         };
         let run = TextRun {
             len: text.len(),
