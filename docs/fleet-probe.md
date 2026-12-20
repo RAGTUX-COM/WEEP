@@ -5208,6 +5208,8 @@ estimate, and every size and colour that could be is an existing metric or token
 | SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
 | SQL inspections (step 8) | `INSPECT_DELAY` 500 ms after the last edit; unknown table, unknown column and ambiguous column as Error problems, UPDATE or DELETE without WHERE as Weak | estimate |
 | Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |
+| Query history's list (revisit step 11, `history_popup.rs`) | the Keymap and Theme selectors' frame, title, field and rows (`goto_width`, `goto_row_pitch`, `goto_row_height`, `run_popup_title_height`, `selector_list_gap`); the row's right side `popup_row_pad_x` from its statement, in `text_secondary`, a failure in `text_dangerous`; under the rows a rule (`popup_separator`, `menu_separator_pad` above the text) and `PREVIEW_LINES` 6 lines of the selected statement in the mono font at `goto_row_pitch`; no preview in the tui skin | existing metrics and tokens; `PREVIEW_LINES` an estimate |
+| Query history's limits (`weep_db::history`) | 1,000 runs and 90 days a connection, cut back once 10 % over the count; `MAX_CHARS` 100,000 chars, past which a statement is not kept | estimate |
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
 

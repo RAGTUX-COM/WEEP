@@ -481,6 +481,14 @@ impl Settings {
         self.bool("weep.showFrameRate").unwrap_or(true)
     }
 
+    /// `weep.database.queryHistory`: each connection's statements run from a
+    /// SQL file are kept in WEEP's config folder (`weep_db::history`), for
+    /// `weep/database/history`. On by default; off, nothing more is kept and
+    /// what was kept stays.
+    pub fn weep_database_query_history(&self) -> bool {
+        self.bool("weep.database.queryHistory").unwrap_or(true)
+    }
+
     /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
     /// gutter. On by default (there are none until a run is asked for).
     pub fn weep_coverage_show_in_gutter(&self) -> bool {

@@ -527,6 +527,8 @@ actions!(
         QueryOutputJumpToTool,
         // The Query Output tool's own: the selected log entry.
         QueryOutputCopy,
+        // The revisit's step 11, query history (`workspace/query_history.rs`).
+        DatabaseHistory,
     ]
 );
 

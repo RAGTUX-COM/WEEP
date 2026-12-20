@@ -631,8 +631,9 @@ mod tests {
         assert!(!db.iter().any(|id| id.starts_with(TABLE_ACTIONS)));
         // Every id of the pack is under one of the three starts.
         let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
-        assert_eq!(listed(true, true).len(), 37);
-        assert!(own.count() >= 37);
+        // 37, and step 11's `weep/database/history`.
+        assert_eq!(listed(true, true).len(), 38);
+        assert!(own.count() >= 38);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));
