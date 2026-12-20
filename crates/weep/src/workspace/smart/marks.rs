@@ -72,7 +72,7 @@ pub(super) struct Kept {
 /// in its severity.
 pub(super) fn split_diagnostics(
     diagnostics: Vec<lsp::Diagnostic>,
-    uri: &lsp::Url,
+    uri: &lsp::Uri,
     index: &LineIndex,
     enc: Encoding,
 ) -> (Vec<Kept>, Vec<SpanLabel>) {
@@ -231,7 +231,7 @@ fn plan(
 }
 
 /// The recursion jobs of an outline: one per function, asked of `server`.
-fn recursion_jobs(server: usize, uri: &lsp::Url, symbols: &[lsp::DocumentSymbol]) -> Vec<Job> {
+fn recursion_jobs(server: usize, uri: &lsp::Uri, symbols: &[lsp::DocumentSymbol]) -> Vec<Job> {
     let mut functions = Vec::new();
     collect_functions(uri, symbols, &mut functions);
     let jobs = functions.into_iter();
@@ -239,7 +239,7 @@ fn recursion_jobs(server: usize, uri: &lsp::Url, symbols: &[lsp::DocumentSymbol]
 }
 
 fn collect_functions(
-    uri: &lsp::Url,
+    uri: &lsp::Uri,
     symbols: &[lsp::DocumentSymbol],
     out: &mut Vec<hierarchy::Item>,
 ) {
@@ -260,7 +260,7 @@ struct Round {
     asked: Asked,
     /// The server asked for the outline and each function's calls.
     recursion: Option<usize>,
-    uri: lsp::Url,
+    uri: lsp::Uri,
     /// The buffer version the servers have, and its text.
     version: u64,
     text: String,
@@ -269,7 +269,7 @@ struct Round {
 /// One file's marks in the making.
 struct Batch {
     epoch: u64,
-    uri: lsp::Url,
+    uri: lsp::Uri,
     /// The buffer version the round was planned at, and the text then.
     version: u64,
     text: String,
@@ -338,7 +338,7 @@ pub(super) fn implementing_tooltip(
     overrides: bool,
     target: &lsp::Location,
     line: Option<&str>,
-    uri: &lsp::Url,
+    uri: &lsp::Uri,
     index: &LineIndex,
 ) -> String {
     let verb = if overrides { "Overrides" } else { "Implements" };
@@ -363,7 +363,7 @@ fn gutter_mark(
     target: &impls::Target,
     mark: &impls::Mark,
     line: Option<&str>,
-    uri: &lsp::Url,
+    uri: &lsp::Uri,
     index: &LineIndex,
     enc: Encoding,
 ) -> GutterMark {
@@ -396,7 +396,7 @@ fn gutter_mark(
 /// The mark a target's answer makes, its offset in `index`'s text.
 fn target_mark(
     target: &impls::Target,
-    uri: &lsp::Url,
+    uri: &lsp::Uri,
     answer: &Value,
     index: &LineIndex,
     enc: Encoding,
@@ -1045,7 +1045,7 @@ impl Workspace {
     fn ancestors_of(
         &mut self,
         server: usize,
-        uri: lsp::Url,
+        uri: lsp::Uri,
         position: lsp::Position,
         done: AncestorsReply,
     ) {
@@ -1239,7 +1239,7 @@ impl Workspace {
                     server,
                     goto_params(located.uri, located.position),
                     move |this, result, cx| {
-                        let targets: Vec<(lsp::Url, lsp::Range)> = result
+                        let targets: Vec<(lsp::Uri, lsp::Range)> = result
                             .map(|v| impls::locations(&v))
                             .unwrap_or_default()
                             .into_iter()
@@ -1311,7 +1311,7 @@ impl Workspace {
                             server,
                             hierarchy::supertypes_params(&item),
                             move |this, result, cx| {
-                                let targets: Vec<(lsp::Url, lsp::Range)> = result
+                                let targets: Vec<(lsp::Uri, lsp::Range)> = result
                                     .map(|v| hierarchy::types(&v))
                                     .unwrap_or_default()
                                     .into_iter()
@@ -1400,7 +1400,7 @@ impl Workspace {
     }
 }
 
-fn goto_params(uri: lsp::Url, position: lsp::Position) -> lsp::GotoDefinitionParams {
+fn goto_params(uri: lsp::Uri, position: lsp::Position) -> lsp::GotoDefinitionParams {
     lsp::GotoDefinitionParams {
         text_document_position_params: lsp::TextDocumentPositionParams {
             text_document: lsp::TextDocumentIdentifier { uri },
@@ -1424,7 +1424,7 @@ mod tests {
     #[test]
     fn hints_are_left_out_and_related_spans_become_labels() {
         let text = "fn main() {\n    let s = String::new();\n    let t = s;\n    println!(\"{s}{t}\");\n}\n";
-        let uri: lsp::Url = "file:///w/src/main.rs".parse().unwrap();
+        let uri: lsp::Uri = "file:///w/src/main.rs".parse().unwrap();
         let at = |l1, c1, l2, c2| json!({"uri": uri, "range": r(l1, c1, l2, c2)});
         let diagnostics: Vec<lsp::Diagnostic> = serde_json::from_value(json!([
             {"range": r(3, 4, 3, 22), "severity": 4, "code": "E0382", "source": "rustc",
@@ -1510,7 +1510,7 @@ mod tests {
     #[test]
     fn marks_come_from_answers() {
         let text = RUST;
-        let uri: lsp::Url = "file:///w/src/lib.rs".parse().unwrap();
+        let uri: lsp::Uri = "file:///w/src/lib.rs".parse().unwrap();
         let index = LineIndex::new(text);
         let asked = Asked {
             implementation: Some((0, Encoding::Utf32)),
@@ -1750,7 +1750,7 @@ mod tests {
     fn tooltips_name_the_other_file() {
         // A file URI has no path on Windows without a drive.
         let root = if cfg!(windows) { "C:/w" } else { "w" };
-        let uri: lsp::Url = format!("file:///{root}/src/lib.rs").parse().unwrap();
+        let uri: lsp::Uri = format!("file:///{root}/src/lib.rs").parse().unwrap();
         let other = lsp::Location {
             uri: format!("file:///{root}/src/shapes.rs").parse().unwrap(),
             range: Default::default(),

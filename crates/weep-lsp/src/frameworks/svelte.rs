@@ -87,7 +87,7 @@ fn link_svelte(root: &Path, svelte: &Path) {
 /// within `secs` (the server publishes several times while it loads).
 fn diagnostics(
     h: &mut Harness,
-    uri: &Url,
+    uri: &Uri,
     secs: u64,
     done: impl Fn(&[lsp_types::Diagnostic]) -> bool,
 ) -> Vec<lsp_types::Diagnostic> {
@@ -107,7 +107,7 @@ fn diagnostics(
 /// `got` when none came since.
 fn settled(
     h: &mut Harness,
-    uri: &Url,
+    uri: &Uri,
     got: Vec<lsp_types::Diagnostic>,
 ) -> Vec<lsp_types::Diagnostic> {
     h.settle(3);
@@ -140,7 +140,7 @@ fn ask(h: &mut Harness, method: &str, params: Value) -> Value {
     h.response(id, 60).unwrap_or(Value::Null)
 }
 
-fn at(uri: &Url, (line, character): (u32, u32)) -> Value {
+fn at(uri: &Uri, (line, character): (u32, u32)) -> Value {
     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
 }
 

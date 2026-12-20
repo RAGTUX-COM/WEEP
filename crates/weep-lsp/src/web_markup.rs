@@ -21,7 +21,7 @@ use lsp_types::request::{
 use lsp_types::{
     CompletionParams, Diagnostic, DidOpenTextDocumentParams, DocumentFormattingParams,
     FormattingOptions, HoverParams, LinkedEditingRangeParams, RenameParams, TextDocumentIdentifier,
-    TextDocumentItem, Url,
+    TextDocumentItem, Uri,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ fn folder() -> (tempfile::TempDir, PathBuf) {
 
 /// Writes `text` to `name` under `root` and opens it in the server, by
 /// the language id the table gives the file.
-fn open(h: &mut Harness, root: &Path, name: &str, text: &str) -> Url {
+fn open(h: &mut Harness, root: &Path, name: &str, text: &str) -> Uri {
     let path = root.join(name);
     std::fs::write(&path, text).unwrap();
     let uri = crate::uri(&path).unwrap();
@@ -79,7 +79,7 @@ fn open(h: &mut Harness, root: &Path, name: &str, text: &str) -> Url {
 /// the JSON server holds its problems back until then.
 fn problems(
     h: &mut Harness,
-    uri: &Url,
+    uri: &Uri,
     asked: &mut Vec<String>,
     content: &dyn Fn(&str) -> Answer,
 ) -> Vec<Diagnostic> {
@@ -102,7 +102,11 @@ fn problems(
                 _ => {}
             }
         }
-        assert!(Instant::now() < deadline, "no diagnostics for {uri}");
+        assert!(
+            Instant::now() < deadline,
+            "no diagnostics for {}",
+            uri.as_str()
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -122,7 +126,7 @@ fn messages(found: &[Diagnostic]) -> Vec<String> {
     found.iter().map(line).collect()
 }
 
-fn format(h: &mut Harness, uri: &Url) -> Vec<lsp_types::TextEdit> {
+fn format(h: &mut Harness, uri: &Uri) -> Vec<lsp_types::TextEdit> {
     let answer = h.ask::<Formatting>(
         60,
         || DocumentFormattingParams {
@@ -139,7 +143,7 @@ fn format(h: &mut Harness, uri: &Url) -> Vec<lsp_types::TextEdit> {
     serde_json::from_value(answer).unwrap()
 }
 
-fn colours(h: &mut Harness, uri: &Url) -> Vec<String> {
+fn colours(h: &mut Harness, uri: &Uri) -> Vec<String> {
     let answer = h.ask::<crate::color::DocumentColor>(
         60,
         || crate::color::params(uri.clone()),
@@ -151,7 +155,7 @@ fn colours(h: &mut Harness, uri: &Url) -> Vec<String> {
         .collect()
 }
 
-fn links(h: &mut Harness, uri: &Url) -> Vec<crate::links::Link> {
+fn links(h: &mut Harness, uri: &Uri) -> Vec<crate::links::Link> {
     let answer = h.ask::<crate::links::DocumentLinkRequest>(
         60,
         || crate::links::params(uri.clone()),

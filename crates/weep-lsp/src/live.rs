@@ -10,7 +10,7 @@ use lsp_types::request::{DocumentHighlightRequest, Request};
 use lsp_types::{
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentHighlightParams,
     DocumentSymbolParams, PartialResultParams, Position, PublishDiagnosticsParams,
-    TextDocumentIdentifier, TextDocumentItem, Url,
+    TextDocumentIdentifier, TextDocumentItem, Uri,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -183,7 +183,7 @@ impl Harness {
         }
     }
 
-    fn open(&mut self, uri: &Url, text: &str) {
+    fn open(&mut self, uri: &Uri, text: &str) {
         self.client
             .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
@@ -225,7 +225,7 @@ impl Harness {
     /// The next diagnostics published for `uri` that `good` accepts.
     fn diagnostics(
         &mut self,
-        uri: &Url,
+        uri: &Uri,
         secs: u64,
         good: impl Fn(&PublishDiagnosticsParams) -> bool,
     ) -> Option<PublishDiagnosticsParams> {
@@ -312,7 +312,7 @@ fn clangd_serves_c_and_cpp_in_one_project() {
             // with the real path, and on Windows the temporary folder may
             // be given by a short name (`RUNNER~1`) or another drive case.
             |v| {
-                let answered = v[0]["uri"].as_str().and_then(|uri| Url::parse(uri).ok());
+                let answered = v[0]["uri"].as_str().and_then(|uri| uri.parse::<Uri>().ok());
                 let answered = answered.and_then(|uri| crate::path(&uri));
                 answered.and_then(|path| std::fs::canonicalize(path).ok())
                     == std::fs::canonicalize(&header).ok()
@@ -899,4 +899,62 @@ fn flycheck_against_rust_analyzer() {
 
     h.client.shutdown();
     h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
+}
+
+/// A project in a folder whose name lsp-types' `Uri` takes only encoded:
+/// rust-analyzer answers with its `[` and `]` raw (the `url` crate writes
+/// them so), which `file_uri::repair_json` mends on the way in, so its
+/// diagnostics and a definition in another file arrive, under the URIs
+/// WEEP names the files by.
+#[test]
+fn a_folder_named_with_brackets_against_rust_analyzer() {
+    use lsp_types::request::GotoDefinition;
+    use lsp_types::{GotoDefinitionParams, GotoDefinitionResponse};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("my [crate] naïve");
+    std::fs::create_dir_all(&root).unwrap();
+    let main = "mod other;\n\nfn main() {\n    other::helper();\n    let x = ;\n}\n";
+    write_crate(&root, "brackets", main, None);
+    std::fs::write(root.join("src/other.rs"), "pub fn helper() {}\n").unwrap();
+    let config = json!({"checkOnSave": false, "cachePriming": {"enable": false}});
+    let Some(mut h) = Harness::start(&root, config) else {
+        eprintln!("rust-analyzer is not installed; skipping");
+        return;
+    };
+    let enc = h.client.encoding();
+    let uri = crate::uri(&root.join("src/main.rs")).unwrap();
+    assert!(
+        uri.as_str().contains("%5Bcrate%5D%20na%C3%AFve"),
+        "{}",
+        uri.as_str()
+    );
+    h.open(&uri, main);
+    // The syntax error, published for the URI WEEP sent.
+    assert!(
+        h.diagnostics(&uri, 120, |p| !p.diagnostics.is_empty())
+            .is_some(),
+        "no diagnostics for {}",
+        uri.as_str()
+    );
+    let answer = h.ask::<GotoDefinition>(
+        120,
+        || GotoDefinitionParams {
+            text_document_position_params: text_position(
+                uri.clone(),
+                at(main, "helper", 0, 1, enc).line,
+                at(main, "helper", 0, 1, enc).character,
+            ),
+            work_done_progress_params: no_progress(),
+            partial_result_params: PartialResultParams::default(),
+        },
+        |v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()),
+    );
+    let target = match serde_json::from_value::<GotoDefinitionResponse>(answer).unwrap() {
+        GotoDefinitionResponse::Scalar(l) => l.uri,
+        GotoDefinitionResponse::Array(l) => l[0].uri.clone(),
+        GotoDefinitionResponse::Link(l) => l[0].target_uri.clone(),
+    };
+    let other = root.join("src/other.rs");
+    assert_eq!(Some(&target), crate::uri(&other).as_ref());
+    assert_eq!(crate::path(&target).as_deref(), Some(other.as_path()));
 }

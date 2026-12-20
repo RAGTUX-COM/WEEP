@@ -23,7 +23,7 @@ use lsp_types::notification::DidOpenTextDocument;
 use lsp_types::request::{Completion, HoverRequest};
 use lsp_types::{
     CompletionParams, DidOpenTextDocumentParams, HoverParams, TextDocumentItem,
-    TextDocumentPositionParams, Url,
+    TextDocumentPositionParams, Uri,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -173,7 +173,7 @@ pub(super) fn start_proxied(
 }
 
 /// Opens `path` with `text`, by its language's id.
-pub(super) fn open(h: &mut Harness, path: &Path, text: &str) -> Url {
+pub(super) fn open(h: &mut Harness, path: &Path, text: &str) -> Uri {
     let uri = crate::uri(path).unwrap();
     h.client
         .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
@@ -196,13 +196,13 @@ pub(super) fn after(text: &str, marker: &str) -> (u32, u32) {
     (line, text[start..at].encode_utf16().count() as u32)
 }
 
-pub(super) fn position(uri: &Url, (line, character): (u32, u32)) -> TextDocumentPositionParams {
+pub(super) fn position(uri: &Uri, (line, character): (u32, u32)) -> TextDocumentPositionParams {
     crate::client::text_position(uri.clone(), line, character)
 }
 
 /// The labels of a completion at `at`, asked until some come (a server
 /// answers empty while it loads its project).
-pub(super) fn labels(h: &mut Harness, uri: &Url, at: (u32, u32), secs: u64) -> Vec<String> {
+pub(super) fn labels(h: &mut Harness, uri: &Uri, at: (u32, u32), secs: u64) -> Vec<String> {
     let params = || CompletionParams {
         text_document_position: position(uri, at),
         work_done_progress_params: no_progress(),
@@ -231,7 +231,7 @@ pub(super) fn labels(h: &mut Harness, uri: &Url, at: (u32, u32), secs: u64) -> V
 }
 
 /// A hover's text at `at`, `None` when the server has none.
-pub(super) fn hover(h: &mut Harness, uri: &Url, at: (u32, u32)) -> Option<String> {
+pub(super) fn hover(h: &mut Harness, uri: &Uri, at: (u32, u32)) -> Option<String> {
     let id = h.client.request::<HoverRequest>(HoverParams {
         text_document_position_params: position(uri, at),
         work_done_progress_params: no_progress(),

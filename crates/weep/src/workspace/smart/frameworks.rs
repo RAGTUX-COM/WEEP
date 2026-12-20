@@ -280,7 +280,7 @@ impl Watchers {
                             lsp::OneOf::Left(folder) => &folder.uri,
                             lsp::OneOf::Right(uri) => uri,
                         };
-                        (Some(base.to_file_path().ok()?), r.pattern.as_str())
+                        (Some(weep_lsp::path(base)?), r.pattern.as_str())
                     }
                 };
                 // Create, change and delete when it names none.

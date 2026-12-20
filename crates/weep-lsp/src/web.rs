@@ -15,7 +15,7 @@ use lsp_types::notification::DidOpenTextDocument;
 use lsp_types::request::{CodeActionRequest, HoverRequest, Request};
 use lsp_types::{
     CodeActionContext, CodeActionParams, Diagnostic, DidOpenTextDocumentParams, HoverParams, Range,
-    TextDocumentIdentifier, TextDocumentItem, Url,
+    TextDocumentIdentifier, TextDocumentItem, Uri,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ fn eslint_node_path() -> Option<PathBuf> {
     above.or_else(|| beside.join("eslint").is_dir().then_some(beside))
 }
 
-fn fixture() -> (tempfile::TempDir, PathBuf, Url) {
+fn fixture() -> (tempfile::TempDir, PathBuf, Uri) {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("eslint.config.mjs"), ESLINT_CONFIG).unwrap();
@@ -74,7 +74,7 @@ fn start(id: &str, root: &Path, user: &[(&str, Value)]) -> Option<Harness> {
     Some(Harness::start_command(&command, root, config, sections))
 }
 
-fn open(h: &mut Harness, uri: &Url) {
+fn open(h: &mut Harness, uri: &Uri) {
     let path = crate::path(uri).unwrap();
     h.client
         .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
@@ -88,7 +88,7 @@ fn open(h: &mut Harness, uri: &Url) {
 }
 
 /// The first diagnostics for `uri` that are not empty.
-fn diagnostics(h: &mut Harness, uri: &Url, secs: u64) -> Vec<Diagnostic> {
+fn diagnostics(h: &mut Harness, uri: &Uri, secs: u64) -> Vec<Diagnostic> {
     h.wait(secs, |e| match e {
         Event::Diagnostics(p) if &p.uri == uri && !p.diagnostics.is_empty() => {
             Some(p.diagnostics.clone())
@@ -98,7 +98,7 @@ fn diagnostics(h: &mut Harness, uri: &Url, secs: u64) -> Vec<Diagnostic> {
     .unwrap_or_default()
 }
 
-fn code_actions(h: &mut Harness, uri: &Url, range: Range, own: Vec<Diagnostic>) -> Vec<String> {
+fn code_actions(h: &mut Harness, uri: &Uri, range: Range, own: Vec<Diagnostic>) -> Vec<String> {
     let params = || CodeActionParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         range,
@@ -417,7 +417,7 @@ export class Square extends Base {
 }
 ";
 
-fn open_text(h: &mut Harness, path: &Path, text: &str) -> Url {
+fn open_text(h: &mut Harness, path: &Path, text: &str) -> Uri {
     std::fs::write(path, text).unwrap();
     let uri = crate::uri(path).unwrap();
     h.client
@@ -466,7 +466,7 @@ fn type_hierarchy_and_marks_of_a_typescript_server() {
     let enc = types.client.encoding();
     let shapes = open_text(&mut types, &root.join("shapes.ts"), SHAPES_TS);
     let square = open_text(&mut types, &root.join("square.ts"), SQUARE_TS);
-    let line_of = |uri: &Url, range: Range| (uri == &square, range.start.line);
+    let line_of = |uri: &Uri, range: Range| (uri == &square, range.start.line);
 
     // The marks: every server of a file is asked what it says it answers.
     assert!(types.client.provides(impls::GotoImplementation::METHOD));

@@ -226,7 +226,7 @@ impl Synced {
     /// version of the buffer or there is no `uri` to send it for.
     fn change(
         &mut self,
-        uri: Option<lsp::Url>,
+        uri: Option<lsp::Uri>,
         text: String,
         buffer_version: u64,
         incremental: Option<Encoding>,
@@ -299,7 +299,7 @@ fn keep_published(
 /// Where the caret or a char is, as the server wants it.
 struct Located {
     server: usize,
-    uri: lsp::Url,
+    uri: lsp::Uri,
     position: lsp::Position,
     version: u64,
     path: PathBuf,
@@ -2863,7 +2863,7 @@ impl Workspace {
                 .ok()
                 .and_then(|v| serde_json::from_value::<Option<lsp::GotoDefinitionResponse>>(v).ok())
                 .flatten();
-            let targets: Vec<(lsp::Url, lsp::Range)> = match answer {
+            let targets: Vec<(lsp::Uri, lsp::Range)> = match answer {
                 Some(lsp::GotoDefinitionResponse::Scalar(l)) => vec![(l.uri, l.range)],
                 Some(lsp::GotoDefinitionResponse::Array(ls)) => {
                     ls.into_iter().map(|l| (l.uri, l.range)).collect()
@@ -2993,7 +2993,7 @@ impl Workspace {
     fn open_targets(
         &mut self,
         title: &str,
-        targets: Vec<(lsp::Url, lsp::Range)>,
+        targets: Vec<(lsp::Uri, lsp::Range)>,
         enc: Encoding,
         cx: &mut Context<Self>,
     ) {
@@ -3176,7 +3176,7 @@ impl Workspace {
         let mut closed = Vec::new();
         for file in weep_lsp::workspace_edit_files(edit) {
             let Some(path) = weep_lsp::path(&file.uri) else {
-                return Err(format!("{} is not a file", file.uri));
+                return Err(format!("{} is not a file", file.uri.as_str()));
             };
             let document = self.document_at(&path, cx);
             match &document {

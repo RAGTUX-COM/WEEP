@@ -252,7 +252,7 @@ fn renamed(answer: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn rename(h: &mut Harness, uri: &Url, at: (u32, u32), name: &str) -> Value {
+fn rename(h: &mut Harness, uri: &Uri, at: (u32, u32), name: &str) -> Value {
     let params = || lsp_types::RenameParams {
         text_document_position: position(uri, at),
         new_name: name.into(),
@@ -278,7 +278,7 @@ fn the_ts_plugin_lets_script_files_see_components() {
         ("tsconfig.json", TSCONFIG),
         ("package.json", "{\"name\": \"p\", \"private\": true}"),
     ]);
-    let codes_of = |types: &mut Harness, util: &Url| {
+    let codes_of = |types: &mut Harness, util: &Uri| {
         types
             .wait(90, |e| match e {
                 Event::Diagnostics(p) if p.uri == *util => Some(

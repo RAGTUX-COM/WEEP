@@ -112,7 +112,7 @@ fn hold(typed: &mut String, enter: &mut bool, key: HeldKey) -> bool {
 struct Target {
     editor: Entity<EditorView>,
     path: PathBuf,
-    uri: lsp::Url,
+    uri: lsp::Uri,
     /// The server asked (M11: of the file's servers, the one that renames).
     server: usize,
     position: lsp::Position,

@@ -26,7 +26,7 @@
 
 use crate::edits::LineIndex;
 use crate::position::Encoding;
-use lsp_types::{Diagnostic, DiagnosticSeverity, Location, NumberOrString, Url};
+use lsp_types::{Diagnostic, DiagnosticSeverity, Location, NumberOrString, Uri};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -140,7 +140,7 @@ const MACRO_NOTES: [&str; 2] = [
 
 /// The details of `diagnostic`, published for `uri` whose text `index`
 /// holds (spans elsewhere keep only their location).
-pub fn detail(diagnostic: &Diagnostic, uri: &Url, index: &LineIndex, encoding: Encoding) -> Detail {
+pub fn detail(diagnostic: &Diagnostic, uri: &Uri, index: &LineIndex, encoding: Encoding) -> Detail {
     let mut lines = diagnostic.message.splitn(2, '\n');
     let headline = lines.next().unwrap_or_default().to_string();
     let more = lines
@@ -274,7 +274,7 @@ mod tests {
         let text =
             "    let s = String::from(\"x\");\n    let t = s;\n    println!(\"{s} {t}\");\n    x\n";
         let main = if cfg!(windows) { "C:/w" } else { "w" };
-        let uri: Url = format!("file:///{main}/src/main.rs").parse().unwrap();
+        let uri: Uri = format!("file:///{main}/src/main.rs").parse().unwrap();
         let index = LineIndex::new(text);
         let all = moved(uri.as_str());
         let details: Vec<Detail> = all

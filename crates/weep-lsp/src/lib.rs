@@ -43,6 +43,8 @@
 //!   leads.
 //! - `relay`: Vue's server's requests to the TypeScript server, passed on
 //!   by the client (the web pack's step 7).
+//! - `file_uri`: `file:` URIs and paths both ways, Unix's and Windows',
+//!   and a server's URIs that lsp-types' `Uri` would refuse mended.
 //! - `schemas`: a JSON schema the JSON server asks the client for:
 //!   answered from WEEP's cache, fetched when a `weep.` key allows it, or
 //!   refused.
@@ -53,6 +55,7 @@ pub mod color;
 pub mod editing;
 pub mod edits;
 pub mod expand;
+pub mod file_uri;
 pub mod flycheck;
 pub mod hierarchy;
 pub mod impls;
@@ -86,37 +89,24 @@ pub use servers::{language_id, ServerCommand};
 use std::path::{Path, PathBuf};
 
 /// The `file:` URI of an absolute path (a relative one is made absolute
-/// against the current directory, as a server would not know it).
-pub fn uri(path: &Path) -> Option<lsp_types::Url> {
+/// against the current directory, as a server would not know it), written
+/// as `file_uri` writes it: a Windows drive's letter in lower case, as VS
+/// Code writes it and rust-analyzer answers. `None` for a path that is no
+/// UTF-8 or has no URI form.
+pub fn uri(path: &Path) -> Option<lsp_types::Uri> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    let mut url = lsp_types::Url::from_file_path(absolute).ok()?;
-    if let Some(lowered) = lower_drive(url.path()) {
-        url.set_path(&lowered);
-    }
-    Some(url)
+    let text = file_uri::from_path(absolute.to_str()?, file_uri::Platform::HOST)?;
+    text.parse().ok()
 }
 
-/// A URI path that starts with an upper case Windows drive (`/C:/…`) with
-/// the letter in lower case, `None` for any other. That is how VS Code
-/// writes a drive and how rust-analyzer answers whatever it was sent, so
-/// only a URI made this way equals the one a server names the same file by.
-fn lower_drive(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_uppercase()
-        && bytes[2] == b':'
-        && matches!(bytes.get(3), None | Some(b'/'));
-    drive.then(|| format!("/{}{}", bytes[1].to_ascii_lowercase() as char, &path[2..]))
-}
-
-/// The path of a `file:` URI, or `None` for any other scheme.
-pub fn path(url: &lsp_types::Url) -> Option<PathBuf> {
-    url.to_file_path().ok()
+/// The path of a `file:` URI, in any spelling a server sends it; `None`
+/// for any other scheme.
+pub fn path(uri: &lsp_types::Uri) -> Option<PathBuf> {
+    file_uri::to_path(uri.as_str(), file_uri::Platform::HOST).map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -148,23 +138,12 @@ mod tests {
 
     #[test]
     fn a_drive_letter_is_written_in_lower_case() {
-        assert_eq!(
-            lower_drive("/C:/Users/me/a.rs").as_deref(),
-            Some("/c:/Users/me/a.rs")
-        );
-        assert_eq!(lower_drive("/Z:").as_deref(), Some("/z:"));
-        assert_eq!(lower_drive("/c:/Users/me/a.rs"), None);
-        // Not a drive: a folder named so, a longer name, a path without one.
-        assert_eq!(lower_drive("/C:x/a.rs"), None);
-        assert_eq!(lower_drive("/CD:/a.rs"), None);
-        assert_eq!(lower_drive("/home/me/a.rs"), None);
-        assert_eq!(lower_drive(""), None);
-        // The same file still, whichever way its drive is written.
         #[cfg(windows)]
         {
             let url = uri(Path::new(r"C:\Users\me\a.rs")).unwrap();
             assert_eq!(url.as_str(), "file:///c:/Users/me/a.rs");
             assert_eq!(path(&url).as_deref(), Some(Path::new(r"C:\Users\me\a.rs")));
         }
+        // The rest is `file_uri`'s, tested there for both platforms.
     }
 }

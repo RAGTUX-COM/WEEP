@@ -30,7 +30,7 @@ use lsp_types::{
     SemanticTokensServerCapabilities, SemanticTokensWorkspaceClientCapabilities,
     ServerCapabilities, ShowMessageParams, SignatureHelpClientCapabilities,
     SignatureInformationSettings, TextDocumentClientCapabilities,
-    TextDocumentSyncClientCapabilities, TokenFormat, Url, WindowClientCapabilities,
+    TextDocumentSyncClientCapabilities, TokenFormat, Uri, WindowClientCapabilities,
     WorkDoneProgress, WorkDoneProgressParams, WorkspaceClientCapabilities, WorkspaceEdit,
     WorkspaceEditClientCapabilities, WorkspaceFolder,
 };
@@ -1225,11 +1225,13 @@ pub fn client_capabilities(rust_analyzer: bool) -> ClientCapabilities {
                 "localDocs": true
             })
         }),
+        // No notebooks (lsp-types 0.96 added the field).
+        notebook_document: None,
     }
 }
 
 /// Positions a request needs, built from WEEP's row and LSP column.
-pub fn text_position(uri: Url, line: u32, character: u32) -> lsp_types::TextDocumentPositionParams {
+pub fn text_position(uri: Uri, line: u32, character: u32) -> lsp_types::TextDocumentPositionParams {
     lsp_types::TextDocumentPositionParams {
         text_document: lsp_types::TextDocumentIdentifier { uri },
         position: lsp_types::Position { line, character },
@@ -2014,7 +2016,7 @@ exec sleep 30
         assert!(harness.client.provides(h::TypeHierarchyPrepare::METHOD));
         assert!(!harness.client.provides(h::CallHierarchyPrepare::METHOD));
         assert!(!harness.client.provides("textDocument/implementation"));
-        let uri: Url = "file:///w/shapes.ts".parse().unwrap();
+        let uri: Uri = "file:///w/shapes.ts".parse().unwrap();
         let id = harness
             .client
             .request::<h::TypeHierarchyPrepare>(h::type_prepare_params(
