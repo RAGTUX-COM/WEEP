@@ -7388,3 +7388,25 @@ and a lambda's parameters `identifier.parameter`; `nonlocal` a keyword; `!r` and
 after `return` (`weep_syntax::indent`), the tui glyph `P` in `icon_blue`, the interpreter's
 words "Select Python Interpreter..." and "Add Python Interpreter..." (Node's, with Python's
 name), the interpreter probe's 5 s and the debugpy import probe's 10 s timeouts.
+
+## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
+
+No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project
+tool (its data has only `python.*`, `poetry.executable` and `pipenv.executable`), and PyCharm
+was not run. The build tool's tool and Coverage are the common forms already measured, filled
+by `pyproject.toml`'s data. Every constant below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The tool's words | "Python", "Projects", "Dependencies" (the "⋯" button's tooltip), "Open a folder with a pyproject.toml to see its project", "pyproject.toml was not read", "Reading pyproject.toml…", "Not changed" | `weep-pyproject/src/project.rs`, `WORDS` |
+| The tool's icon | `weep/file-python` (the Python file's own outline "Py"); `▽` in the tui skin (in the bundled JetBrains Mono, `skin.rs`' glyph test), beside CMake's `△` | No drawing of its own: the file icon says the language |
+| A package's row | `[project] name`, else the folder's; the note its version, `dynamic` where the build sets it | `project.rs` |
+| Its children, in order | the entry points (`[project.scripts]`, then `gui-scripts` noted "(GUI)"), "Install" (noted with its line), each requirements file ("N packages"), "Optional dependencies" and "Dependency groups" (noted "N of M") with a check box per extra or group, then a uv workspace's members | `project.rs` |
+| A script's actions | "Run '<name>'", "Debug '<name>'"; a member's run named "<package>: <name>" | `project.rs` |
+| The install's row | "Install", its action "Run '<line>'" (`uv sync ...`, `pip install -e .[...] --group ...`); a requirements file's "Install '<file>'" | `project.rs` |
+| The presets | "All Extras and Groups", "Default Dependencies" | `project.rs` |
+| The note under the tree | "Installs run through uv (uv.lock)" or "(… [tool.uv])"; "N more workspace members not read (the first 200 are)" | `project.rs` |
+| A uv workspace's members read | 200 at most, a `**` looking 6 folders deep (npm's) | `project.rs` |
+| A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
+| Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
+| Coverage's options | `--cov --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch`; coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |

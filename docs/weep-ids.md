@@ -315,6 +315,8 @@ tool's, the debugger's and `reformat-code` carry the pack.
 | `adapters/debugpy` | folder in WEEP's config folder | A debugpy put there by hand (`pip install --target`) is found when the interpreter has none; WEEP installs none |
 | `test-reporters/weep_pytest.py`, `weep_unittest.py`, `weep_protocol.py` | files in WEEP's cache folder | WEEP's pytest plugin (`-p weep_pytest`) and unittest runner (`python -m weep_unittest`), the folder first on the run's `PYTHONPATH`; the records' `runner` is `"pytest"` or `"unittest"` |
 | `uv:<name>`, `pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>` | `toolchains` keys | An interpreter a manager installed, by the manager's name for it; any other by its folder or file |
+| `pyproject` | build tool name | The Python row's `build_tool` (`weep-pyproject`): the build tool's tool ("Python") and Coverage. A manifest help registered under the same name is found by it |
+| `buildChoices.pyproject` | key in `layout.json`'s `buildChoices` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Under its own key because `buildChoices` is one value a workspace: a value without it (cargo's features) is not taken |
 
 ## Databases (the pack so far)
 
