@@ -267,6 +267,8 @@ const NO_TOOL: Words = Words {
 /// A build tool's word for a view that keeps `&'static str` (the empty
 /// tool's, an icon's): a native one's as it is, one supplied at run time
 /// kept once per distinct text.
+// The `Cow` itself, not a `&str`: a borrowed word is `'static` as it is.
+#[allow(clippy::ptr_arg)]
 pub fn fixed(text: &Cow<'static, str>) -> &'static str {
     use std::collections::HashSet;
     use std::sync::Mutex;
