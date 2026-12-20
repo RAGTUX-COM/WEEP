@@ -16,7 +16,8 @@
 //! libtest's ([`super::command`], [`super::event`]) was the first; the
 //! tests' line protocol (`lines.rs`) keeps the seam honest; the web
 //! pack's four ([`super::web`]: Vitest, Jest, Mocha and Node's own) hang
-//! on the `vitest`, `jest`, `mocha` and `node` rows.
+//! on the `vitest`, `jest`, `mocha` and `node` rows; the Python pack's
+//! ([`super::python`]: pytest and unittest) on `python-tests` rows.
 //!
 //! A runner may also be supplied at run time ([`register`]): an
 //! [`External`] (a pack's component, through `weep-plugin`) reads the
@@ -452,6 +453,7 @@ impl Reader for Refused {
 /// The native runners, in the table's order.
 fn natives() -> &'static [Arc<Runner>] {
     use super::cc::{CTEST, TEST_BINARY};
+    use super::python::PYTHON_TESTS;
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     static NATIVES: LazyLock<Vec<Arc<Runner>>> = LazyLock::new(|| {
         #[cfg(not(test))]
@@ -463,6 +465,7 @@ fn natives() -> &'static [Arc<Runner>] {
             NODE_TEST,
             TEST_BINARY,
             CTEST,
+            PYTHON_TESTS,
         ];
         #[cfg(test)]
         let natives = [
@@ -474,6 +477,7 @@ fn natives() -> &'static [Arc<Runner>] {
             NODE_TEST,
             TEST_BINARY,
             CTEST,
+            PYTHON_TESTS,
         ];
         natives.into_iter().map(Arc::new).collect()
     });

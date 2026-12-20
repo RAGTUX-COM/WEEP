@@ -1466,7 +1466,7 @@ mod tests {
         for s in SERVERS {
             assert_eq!(
                 s.optional,
-                ["clangd", "jig", "html", "css", "json", "tailwind"].contains(&s.id),
+                ["clangd", "jig", "html", "css", "json", "tailwind", "ruff"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1486,6 +1486,63 @@ mod tests {
             .defaults
             .contains("\"schemaDownload\": {\"enable\": false}"));
         assert!(json.init_options.contains("handledSchemaProtocols"));
+    }
+
+    /// The Python pack (`docs/python.md`): a type checker and Ruff on a
+    /// Python file, the interpreter's kind, debugpy and Fleet's two types;
+    /// nothing of it present without a Python file.
+    #[test]
+    fn python_has_a_checker_and_ruff_and_fleets_types() {
+        let py = language("python").unwrap();
+        for path in ["main.py", "pkg/stubs.pyi", "GUI.PYW", "tests/test_a.py"] {
+            assert_eq!(of_path(Path::new(path)), Some(py), "{path}");
+            assert_eq!(present([path]), [py], "{path}");
+        }
+        assert_eq!(py.grammar, Some("python"));
+        assert_eq!((py.line_comment, py.block_comment), (Some("# "), None));
+        let servers: Vec<_> = py.servers().map(|s| s.id).collect();
+        assert_eq!(servers, ["pyright", "ruff"]);
+        assert_eq!(
+            (py.toolchain, py.adapter, py.build_tool),
+            (Some("python"), Some("debugpy"), None)
+        );
+        assert_eq!(of_run_type("python"), Some(py));
+        assert_eq!(of_run_type("python-tests"), Some(py));
+        assert_eq!(
+            test_runner_of_run_type("python-tests"),
+            Some("python-tests")
+        );
+        assert_eq!(test_runner_of_run_type("python"), None);
+        // A project's files alone make nothing of Python present.
+        let none: Vec<&str> = present([
+            "pyproject.toml",
+            "requirements.txt",
+            "setup.cfg",
+            ".python-version",
+            "uv.lock",
+        ])
+        .iter()
+        .map(|l| l.id)
+        .collect();
+        assert_eq!(none, ["toml"]);
+        let pyright = server("pyright").unwrap();
+        assert_eq!(pyright.programs[0].name, "basedpyright-langserver");
+        assert_eq!(pyright.programs[1].name, "pyright-langserver");
+        assert_eq!(pyright.toolchain, Some("python"));
+        assert!(!pyright.optional && pyright.marker == Marker::Always);
+        let ruff = server("ruff").unwrap();
+        assert_eq!(ruff.programs[0].args, ["server"]);
+        assert!(ruff.optional && ruff.marker == Marker::Always);
+        let manager = |s: &Server| {
+            s.install
+                .as_ref()
+                .unwrap()
+                .into_folder
+                .as_ref()
+                .unwrap()
+                .manager
+        };
+        assert_eq!((manager(pyright), manager(ruff)), ("npm", "uv"));
     }
 
     const MARKED: Server = Server {

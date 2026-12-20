@@ -7345,3 +7345,46 @@ CMake's and the test frameworks' data. Every constant below is an estimate.
 | The sides of a failed equality | `expected` (the second value written) and `actual` (the first), GoogleTest's own `Value of`/`Expected` where it says them | `weep-run/src/testing/cc/failures.rs`; both frameworks' documentation writes the computed value first |
 | The reports' folder | `test-reports` in WEEP's cache folder (gtest's JSON, CTest's JUnit), each removed after it is read | `cc.rs` |
 
+
+## Python: the colours of a file (Linux, `xprobe.py` display 243, scale 2, 2026-12-13)
+
+The Python pack's rung 0 (`docs/python.md`). Fleet 1.48 on a Python file of some sixty lines
+(`SHAPES` in `crates/weep-syntax/tests/python.rs`, which asserts each row below per token), Smart
+Mode off (Escape on the Trust dialog), the dark theme, the file opened through Goto. Fleet's
+status bar read "Python 3.13.18 (system)"; its tree and tab showed Python's own icon (WEEP's is
+its own outline "Py", `weep/file-python`, an estimate of nothing of Fleet's). Colours read off
+the shots (kept with the measuring script in the lane's scratch folder, not in the repo); where
+several keys share a colour the key was chosen by meaning.
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| a module's or class's docstring | `#FFFFFF85` | `comment.doc` (the colour of `comment`) |
+| `# TODO: more` | `#` `#FFFFFF85`, the TODO `#81DE8A` | `comment`; the TODO `comment.todo` (the editor's) |
+| `import from class def async return global await while if elif else for in try except as raise finally del with yield assert lambda pass break continue match case` | `#82D2CE` | `keyword` |
+| `and or not is in` | `#82D2CE` | `keyword` (the stock query's operators) |
+| `True False None`, in an annotation too | `#82D2CE` | `keyword` |
+| a function's name where it is defined | `#FFFFFF`, semi-bold | `identifier.function.declaration` |
+| a class's name where it is defined; a name in an annotation | `#87C3FF` | `identifier.type` |
+| a call: `super len range print open isinstance`, `cls(…)`, `Shape(1)`, `RuntimeError(…)`, `.__init__()` | `#EBC88D` | `identifier.function.call` |
+| a decorator's name (`dataclass`, `property`, `classmethod`) | `#A8CC7C` | `metadata`; its `@` unpainted |
+| numbers (`10`, `2.5`, `0x1F`) | `#EBC88D` | `number` |
+| strings, a raw string whole | `#E394DC` | `string` |
+| an f-string's `f"`, text, `!r` and `\n` | `#E394DC` | `string` |
+| an f-string's `{` and `}` | `#EBC88D` | `string.formatItem` (a new row of the capture table) |
+| an f-string's expression | the text's, a number's | code |
+| a bytes literal `b'…'` | `#A8CC7C` | `metadata` |
+| a bytes literal's escape `\x00` | `#82D2CE` | `string.escape` |
+| `self`, `cls`, parameters | the text's | `identifier.parameter` |
+| attributes, upper-case names, imported names, `ValueError` after `except`, `__name__`, `type Alias = list[int]`'s names | the text's | `identifier.variable` |
+| `_` in `case _`, operators and punctuation | the text's | unpainted, `punctuation.operator`, `punctuation` |
+
+**Estimates** (Fleet's file did not show them; `the_rest_is_painted_by_analogy` there): a
+generic's names in an annotation (`Optional[list[int]]`) `identifier.type`; a dotted decorator
+whole `metadata`, its arguments code; a function's docstring `comment.doc`, an escape in a
+docstring too; an escape in a plain string `string.escape`; `*rest`, `**opts`, a default's name
+and a lambda's parameters `identifier.parameter`; `nonlocal` a keyword; `!r` and `:fmt`
+`string`. Also estimates, of the pack's other surfaces: the symbol kinds of the Symbols tool
+(Fleet's tool not seen on Python; `docs/python.md`, rung 0), Enter's indent after `:` and
+after `return` (`weep_syntax::indent`), the tui glyph `P` in `icon_blue`, the interpreter's
+words "Select Python Interpreter..." and "Add Python Interpreter..." (Node's, with Python's
+name), the interpreter probe's 5 s and the debugpy import probe's 10 s timeouts.

@@ -59,7 +59,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 | `paint_scrollbar` | a one-cell column: rail and a thumb half a cell wide, in whole rows |
 | `button` | `[ Label ]`, a filled block when primary |
 | `checkbox`, `radio` | `[x]` `[ ]`, `(•)` `( )` |
-| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow), else by extension (`■` a lock file, `·` the rest) |
+| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow; the Python pack's `P` in blue), else by extension (`■` a lock file, `·` the rest) |
 | `redraw` | another frame, for grids read back while painting |
 | `RowScroll` | a list's first row in whole rows: wheel, reveal, reset (rule 6) |
 | `FrameBars` | the scroll bars a view's lists set on its island's right frame line, dragged and paged by rows |

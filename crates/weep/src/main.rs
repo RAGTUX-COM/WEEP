@@ -78,6 +78,7 @@ mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, st
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
 mod problems_tool; // M12: the Problems tool
+mod py_debug; // the Python pack: run.json's python and python-tests rows for debugpy
 mod query_output; // the databases pack: the Query Output tool (the console's log and results)
 mod recent_locations; // M12: the places the caret has been (the locations lane)
 mod resize_line; // Fleet's resize highlight in a hovered or dragged gap

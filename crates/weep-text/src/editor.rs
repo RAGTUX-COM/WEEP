@@ -1629,6 +1629,20 @@ impl Cursor {
     /// an opening bracket the new line goes one level deeper, and a closer
     /// right after the caret moves to a line of its own at the old indent.
     pub fn newline_with(&mut self, buffer: &mut Buffer, indenter: bool) {
+        self.newline_stepped(buffer, indenter, &|_| LineStep::Same);
+    }
+
+    /// [`Cursor::newline_with`], with a language's own rule beyond the
+    /// brackets (the Python pack: a line ending in `:` opens a body, one
+    /// ending in `return` closes it): `step` is given the line's text
+    /// before the caret and says where the new line stands to it, when
+    /// `indenter` is on and the caret is not after an opener.
+    pub fn newline_stepped(
+        &mut self,
+        buffer: &mut Buffer,
+        indenter: bool,
+        step: &dyn Fn(&str) -> LineStep,
+    ) {
         self.run_edit(buffer, false, |buffer, tx, _, sel| {
             let range = sel.range();
             let point = buffer.offset_to_point(range.start);
@@ -1652,6 +1666,13 @@ impl Cursor {
                 };
                 (text, caret)
             } else {
+                let before: String = line.chars().take(point.column).collect();
+                let unit = buffer.indent.unit();
+                let indent = match indenter.then(|| step(&before)) {
+                    Some(LineStep::Deeper) => format!("{indent}{unit}"),
+                    Some(LineStep::Shallower) => outdented(&indent, &unit).to_string(),
+                    _ => indent,
+                };
                 let text = format!("\n{indent}");
                 let caret = range.start + text.chars().count();
                 (text, caret)
@@ -2177,6 +2198,32 @@ impl TextEditor {
     }
 }
 
+/// Where the line after a line stands to it by its language's own rule
+/// ([`Cursor::newline_stepped`]), beyond the brackets every language
+/// shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineStep {
+    /// At the line's own indentation.
+    Same,
+    /// One level deeper: the line opens a body.
+    Deeper,
+    /// One level out: the line ends its body.
+    Shallower,
+}
+
+/// `indent` one level out: a `unit` or a tab off its end, else as many
+/// spaces as a unit has.
+fn outdented<'a>(indent: &'a str, unit: &str) -> &'a str {
+    if let Some(out) = indent.strip_suffix(unit) {
+        return out;
+    }
+    if let Some(out) = indent.strip_suffix('\t') {
+        return out;
+    }
+    let spaces = indent.len() - indent.trim_end_matches(' ').len();
+    &indent[..indent.len() - spaces.min(unit.len().max(1))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2255,6 +2302,43 @@ mod tests {
         e.newline();
         assert_eq!(e.text(), "    foo\n    ");
         assert_eq!(e.cursor_point(), Point::new(1, 4));
+    }
+
+    /// The Python pack: a language's step beyond the brackets, taken only
+    /// with the indenter on and given the line before the caret.
+    #[test]
+    fn a_languages_step_sets_the_new_lines_indent() {
+        let step = |line: &str| {
+            if line.ends_with(':') {
+                LineStep::Deeper
+            } else if line.trim() == "return" {
+                LineStep::Shallower
+            } else {
+                LineStep::Same
+            }
+        };
+        for (text, at, indenter, after) in [
+            ("if x:", 5, true, "if x:\n    "),
+            ("    def f():", 12, true, "    def f():\n        "),
+            ("        return", 14, true, "        return\n    "),
+            ("\treturn", 7, true, "\treturn\n"),
+            ("  return", 8, true, "  return\n"),
+            ("    x = 1", 9, true, "    x = 1\n    "),
+            // Off, the line's own indentation, as before.
+            ("if x:", 5, false, "if x:\n"),
+            // The brackets' rule first.
+            ("f(", 2, true, "f(\n    "),
+        ] {
+            let mut e = ed(text, at);
+            let TextEditor { buffer, cursor } = &mut e;
+            cursor.newline_stepped(buffer, indenter, &step);
+            assert_eq!(e.text(), after, "{text:?}");
+        }
+        // Only the text before the caret is the line's.
+        let mut e = ed("if x: y", 5);
+        let TextEditor { buffer, cursor } = &mut e;
+        cursor.newline_stepped(buffer, true, &step);
+        assert_eq!(e.text(), "if x:\n     y");
     }
 
     #[test]

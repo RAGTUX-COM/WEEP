@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(fence_language("js"), Some(Language::JavaScript));
         assert_eq!(fence_language("javascript"), Some(Language::JavaScript));
         assert_eq!(fence_language("toml"), Some(Language::Toml));
-        assert_eq!(fence_language("python"), None);
+        assert_eq!(fence_language("python"), Some(Language::Python));
         assert_eq!(expand_tabs("\ta\tb\n\tc"), "    a   b\n    c");
     }
 }

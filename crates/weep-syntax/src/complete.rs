@@ -21,7 +21,13 @@
 //! could not close) only opens the line below. SQL closes strings and
 //! brackets (a `(` at the line's end opens an indented line inside it, with
 //! the `)` below) and adds no terminator: where a statement ends is the
-//! script's to say.
+//! script's to say. Python closes strings and brackets as Rust does and
+//! ends no statement: a block head (`if`, `elif`, `else`, `for`, `while`,
+//! `with`, `try`, `except`, `finally`, `def`, `class`, `match`, `case`,
+//! each after `async` too) without its `:` gets it and an indented line for
+//! the caret; a line already ending in a head's `:` opens that line; any
+//! other line opens the line below, one level out after `return`, `pass`,
+//! `raise`, `break` and `continue` (`crate::indent`).
 //!
 //! A statement over several lines is read from where the tree says it
 //! starts (the item of the nearest block, or of the nearest list that closes
@@ -138,6 +144,7 @@ fn inside_string_or_comment(
             }
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Jig => matches!(kind, "string" | "raw_string" | "backtick"),
+            Language::Python => matches!(kind, "string" | "concatenated_string"),
             Language::Markdown
             | Language::Html
             | Language::Css
@@ -258,6 +265,29 @@ const WEB_BLOCKS: &[&str] = &[
 ];
 const WEB_ROOTS: &[&str] = &["program", "switch_case", "switch_default"];
 
+/// Python's lists: the bracketed ones, whose items run over lines as they
+/// please (a statement left open in one goes on below).
+const PYTHON_LISTS: &[&str] = &[
+    "argument_list",
+    "parameters",
+    "list",
+    "tuple",
+    "dictionary",
+    "set",
+    "parenthesized_expression",
+    "subscript",
+    "list_comprehension",
+    "dictionary_comprehension",
+    "set_comprehension",
+    "generator_expression",
+    "import_from_statement",
+    "type_parameter",
+];
+
+/// Python's blocks have no closer: a statement in one, as in the file, is
+/// an item of its own.
+const PYTHON_ROOTS: &[&str] = &["module", "block"];
+
 /// The nearest list or block around the line that starts at byte `first`
 /// (only one around it counts, not one it starts), by its kind.
 fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Option<&'static str> {
@@ -266,6 +296,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
         }
+        Language::Python => [PYTHON_LISTS, &[], PYTHON_ROOTS],
         Language::C
         | Language::Cpp
         | Language::Json
@@ -329,6 +360,7 @@ fn statement_start(
                 WEB_ROOTS.contains(&kind),
                 WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
             ),
+            Language::Python => (PYTHON_ROOTS.contains(&kind), PYTHON_LISTS.contains(&kind)),
             Language::C
             | Language::Cpp
             | Language::Markdown
@@ -424,6 +456,22 @@ fn several_lines(
     let code = &line[..last.code_end];
     let tail = line[last.code_end..].trim_end();
     let range = start + last.code_end..line_end;
+    if outer.is_empty() && language == Language::Python {
+        // Nothing left open above: a head over several lines takes its `:`
+        // after what the caret's line leaves open; anything else is the
+        // line's.
+        let whole = &text[item..start + last.code_end];
+        if !crate::python::takes_body(whole) {
+            return None;
+        }
+        let mut insert = String::from(last.quote.unwrap_or_default());
+        for &&(open, _) in inner.iter().rev() {
+            insert.push_str(closer(open));
+        }
+        let text = format!("{insert}:{tail}\n{item_indent}{unit}");
+        let caret = text.len();
+        return Some(StatementEdit { range, text, caret });
+    }
     if outer.is_empty() {
         // Nothing left open above: a block head over several lines takes its
         // body; anything else is the line's.
@@ -486,7 +534,8 @@ fn several_lines(
         }
         insert.push_str(closer(open));
     }
-    let trailing_comma = matches!(language, Language::Rust | Language::Toml) || is_web(language);
+    let trailing_comma =
+        matches!(language, Language::Rust | Language::Toml | Language::Python) || is_web(language);
     let mut tail_at = None;
     for &&(open, at) in outer.iter().rev() {
         let (opener_start, opener_end, _) = line_bounds(text, at);
@@ -536,7 +585,15 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::C
+        // A head's brackets closed take its `:` and the body's line.
+        Language::Python if crate::python::takes_body(&text[item..start + last.code_end]) => {
+            insert.push_str(&format!(":\n{item_indent}{unit}"));
+            let caret = insert.len() + tail_len;
+            let text = with_tail(insert, tail, tail_at);
+            return Some(StatementEdit { range, text, caret });
+        }
+        Language::Python
+        | Language::C
         | Language::Cpp
         | Language::Toml
         | Language::Markdown
@@ -702,6 +759,28 @@ fn complete_line(
                 insert.push(',');
             }
         }
+        Language::Python => {
+            // A head without its `:` takes it and the body's line.
+            if crate::python::takes_body(&finished) {
+                let text = format!("{insert}:{tail}\n{indent}{unit}");
+                return StatementEdit {
+                    range: start + scan.code_end..line_end,
+                    caret: text.len(),
+                    text,
+                };
+            }
+            // A complete line opens the next where Enter would put it: in
+            // the body after a head's `:`, a level out after `return`.
+            if insert.is_empty() {
+                let indent = crate::indent::next_indent(language, code, indent, unit);
+                let text = format!("{tail}\n{indent}");
+                return StatementEdit {
+                    range: start + scan.code_end..line_end,
+                    caret: text.len(),
+                    text,
+                };
+            }
+        }
         Language::C
         | Language::Cpp
         | Language::Toml
@@ -762,6 +841,8 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
+        // A bracket at a Python line's end is closed on it, as Rust's `(`.
+        Language::Python => false,
         Language::Markdown
         | Language::Html
         | Language::Css
@@ -834,6 +915,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
                 tree.and_then(|t| container_around(language, t, first)) == Some("class_body");
             is_web_head(code, in_class)
         }
+        Language::Python => crate::python::takes_body(code),
         Language::C
         | Language::Cpp
         | Language::Json
@@ -986,7 +1068,7 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Tsx
             | Language::C
             | Language::Cpp => rest.starts_with("//"),
-            Language::Toml | Language::Jig => b == b'#',
+            Language::Toml | Language::Jig | Language::Python => b == b'#',
             Language::Sql => rest.starts_with("--"),
             // A pack's grammar: its row's line comment.
             Language::Pack(_) => language
@@ -1065,7 +1147,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 let literal = chars.get(1) == Some(&'\\') || chars.get(2) == Some(&'\'');
                 literal.then_some((1, "'", true))
             }
-            (Language::Toml, _) if rest.starts_with("\"\"\"") || rest.starts_with("'''") => {
+            (Language::Toml | Language::Python, _)
+                if rest.starts_with("\"\"\"") || rest.starts_with("'''") =>
+            {
                 let quote = &rest[..3];
                 match rest[3..].find(quote) {
                     Some(e) => {
@@ -1088,7 +1172,8 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 | Language::Cpp
                 | Language::JavaScript
                 | Language::TypeScript
-                | Language::Tsx,
+                | Language::Tsx
+                | Language::Python,
                 b'\'',
             ) => Some((1, "'", true)),
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {

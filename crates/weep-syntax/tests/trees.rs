@@ -263,6 +263,42 @@ const { items = [1, 2] } = Astro.props;
 </style>
 "#;
 
+/// The Python pack's: indentation that opens and closes blocks, every
+/// kind of string (f-strings' expressions inside), decorators, `match`.
+const PYTHON: &str = r#""""Docstring é."""
+import os
+from . import x
+
+
+@decorator(1)
+class Shape(Base):
+    width: int = 0
+
+    def area(self, *args, **kw) -> float:
+        if self.width > 2:
+            return self.width * 2.5
+        elif not args:
+            pass
+        else:
+            raise ValueError(f"bad {self.width!r:>10} {{x}}\n")
+        return [n for n in kw if n in (1, 2)]
+
+
+async def main():
+    async with lock:
+        data = await fetch(b'\x00', r"raw\d", """multi
+line""")
+    match data:
+        case [a, *rest] if a > 0:
+            type Alias = list[int]
+        case _:
+            lambda y: y ** 2
+
+
+if __name__ == "__main__":
+    main()  # run
+"#;
+
 const PIECES: &[&str] = &[
     "",
     "a",
@@ -389,6 +425,22 @@ const JIG_PIECES: &[&str] = &[
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
+/// Python's own: the indentation its blocks are, their heads, its quotes.
+const PYTHON_PIECES: &[&str] = &[
+    "    ",
+    "\n    ",
+    ":\n    pass\n",
+    "def f(",
+    "class A:",
+    "if x:",
+    "\"\"\"",
+    "\'\'\'",
+    "f\"{",
+    "@",
+    "lambda: ",
+    "\\\n",
+];
+
 /// What is typed into a text of `language`.
 fn pieces(language: Language) -> Vec<&'static str> {
     let mut pieces = PIECES.to_vec();
@@ -400,6 +452,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
         Language::Jig => pieces.extend_from_slice(JIG_PIECES),
         Language::Vue => pieces.extend_from_slice(VUE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
+        Language::Python => pieces.extend_from_slice(PYTHON_PIECES),
         _ => {}
     }
     pieces
@@ -561,6 +614,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Svelte, SVELTE),
         (Language::Vue, VUE),
         (Language::Jig, JIG),
+        (Language::Python, PYTHON),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -631,6 +685,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Less, LESS),
         (Language::Svelte, SVELTE),
         (Language::Jig, JIG),
+        (Language::Python, PYTHON),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

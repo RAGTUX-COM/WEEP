@@ -1,4 +1,6 @@
-//! The protocol WEEP's reporters speak, and its reader.
+//! The protocol WEEP's reporters speak, and its reader: the web pack's four
+//! and the Python pack's pytest plugin and unittest runner
+//! (`testing::python`), which share the reader and `Files`.
 //!
 //! A reporter writes records to the run's standard output, each one line:
 //! [`MARK`], then a JSON object. Standard output, and not a socket, a
@@ -137,26 +139,26 @@ pub(super) fn suite_name(file: &str, root: &Path) -> String {
 
 /// The suites of a run: its files, in the order they were first heard of.
 #[derive(Debug, Default)]
-pub(super) struct Files {
+pub(crate) struct Files {
     root: PathBuf,
     files: Vec<String>,
 }
 
 impl Files {
-    pub(super) fn new(root: PathBuf) -> Files {
+    pub(crate) fn new(root: PathBuf) -> Files {
         Files {
             root,
             files: Vec::new(),
         }
     }
 
-    pub(super) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     /// The suite of `file`, with the events that introduce it when it is
     /// new (`count`: the tests it runs, when the runner says).
-    pub(super) fn suite(
+    pub(crate) fn suite(
         &mut self,
         file: &str,
         count: Option<usize>,
@@ -186,7 +188,7 @@ impl Files {
 /// The events of a test that is done: its place, the errors as its
 /// output, the result, why it failed.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn finished(
+pub(crate) fn finished(
     suite: usize,
     name: String,
     outcome: Outcome,

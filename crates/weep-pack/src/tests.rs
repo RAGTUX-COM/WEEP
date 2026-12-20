@@ -769,7 +769,8 @@ fn the_bundled_grammars_are_unchanged() {
             "vue",
             "svelte",
             "astro",
-            "jig"
+            "jig",
+            "python"
         ]
     );
     let _ = jsonw();

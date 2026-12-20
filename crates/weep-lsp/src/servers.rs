@@ -253,12 +253,11 @@ pub fn find(
             env: Vec::new(),
         };
         let Some(kind) = server.toolchain else {
-            if package.is_some() {
+            if let Some(package) = package {
                 let own = own.map(|own| (own_folder(own, server), IN_OWN_FOLDER));
                 let places = [Some((root.to_path_buf(), IN_PROJECT)), own];
                 for (folder, place) in places.into_iter().flatten() {
-                    let bin = folder.join("node_modules").join(".bin");
-                    match find_in(&bin, program.name) {
+                    match package_bin(package.manager, &folder, program.name) {
                         Some(path) => return Ok(found(path)),
                         None => missing.looked(program.name, place),
                     }
@@ -270,12 +269,19 @@ pub fn find(
             }
             continue;
         };
-        let own = toolchain
+        let in_toolchain = toolchain
             .as_ref()
             .and_then(|t| t.tool(program.name).map(Path::to_path_buf));
         if toolchain.is_some() {
             missing.looked(program.name, IN_TOOLCHAIN);
         }
+        // The Python pack: a row a package manager installs into WEEP's
+        // folder is looked for there after the toolchain (a project's own
+        // server in its environment comes first) and before `PATH`.
+        let in_own_folder = package.zip(own).and_then(|(package, own)| {
+            missing.looked(program.name, IN_OWN_FOLDER);
+            package_bin(package.manager, &own_folder(own, server), program.name)
+        });
         let chosen = toolchain.is_some();
         let on_path = find_on_path(program.name).filter(|p| {
             !chosen
@@ -290,8 +296,16 @@ pub fn find(
                 rustup_which(program.name)
             })
             .flatten();
-        let candidates = own.into_iter().chain(on_path).chain(through_rustup);
-        if let Some(path) = candidates.into_iter().find(|p| runs(p)) {
+        let candidates = in_toolchain
+            .into_iter()
+            .chain(in_own_folder)
+            .chain(on_path)
+            .chain(through_rustup);
+        // rustup's proxy is a file also where its component is missing, so
+        // a Rust program counts only when it runs; a language server of
+        // another kind is a file found (a Python server given `--version`
+        // complains of its missing pipes and exits with an error).
+        if let Some(path) = candidates.into_iter().find(|p| kind != "rust" || runs(p)) {
             return Ok(found(path));
         }
     }
@@ -373,17 +387,46 @@ pub fn own_folder(own: &Path, server: &weep_lang::Server) -> PathBuf {
 pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<(PathBuf, Vec<String>)> {
     let package = server.install.as_ref()?.into_folder.as_ref()?;
     let manager = find_on_path(package.manager)?;
-    let folder = own_folder(own, server);
-    let mut args = vec![
-        "install".to_string(),
-        "--prefix".to_string(),
-        folder.display().to_string(),
+    let folder = own_folder(own, server).display().to_string();
+    let mut args: Vec<String> = match package.manager {
         // Nothing of the install touches a project or asks a question.
-        "--no-audit".to_string(),
-        "--no-fund".to_string(),
-    ];
+        "npm" => vec!["install", "--prefix", &folder, "--no-audit", "--no-fund"],
+        // The Python pack: the packages into the folder alone (their
+        // programs in its `bin`), no environment made and none touched,
+        // and no Python downloaded where uv finds none (rule 4 of
+        // admission: one install, the one clicked).
+        "uv" => vec![
+            "pip",
+            "install",
+            "--no-python-downloads",
+            "--target",
+            &folder,
+        ],
+        _ => return None,
+    }
+    .into_iter()
+    .map(str::to_string)
+    .collect();
     args.extend(package.packages.iter().map(|p| p.to_string()));
     Some((manager, args))
+}
+
+/// The program `name` a package manager put into `folder` when it
+/// installed there: npm's `node_modules/.bin`, uv's `bin` (`pip install
+/// --target` puts a package's programs there, `Scripts` on Windows).
+fn package_bin(manager: &str, folder: &Path, name: &str) -> Option<PathBuf> {
+    let bins: &[&str] = match manager {
+        "npm" => &["node_modules/.bin"],
+        "uv" if cfg!(windows) => &["Scripts", "bin"],
+        "uv" => &["bin"],
+        _ => &[],
+    };
+    bins.iter().find_map(|bin| {
+        let dir = bin
+            .split('/')
+            .fold(folder.to_path_buf(), |dir, part| dir.join(part));
+        find_in(&dir, name)
+    })
 }
 
 /// The server's settings out of Fleet's flat keys (`settings.json`): its
@@ -1446,6 +1489,81 @@ mod tests {
         }
         let ra = weep_lang::server("rust-analyzer").unwrap();
         assert_eq!(install_command(ra, Path::new("/own")), None);
+        // The Python pack: Ruff through uv, into its folder's `bin`, with
+        // no Python downloaded; basedpyright through npm.
+        let ruff = weep_lang::server("ruff").unwrap();
+        if let Some((_, args)) = install_command(ruff, Path::new("/own")) {
+            assert_eq!(
+                args,
+                [
+                    "pip",
+                    "install",
+                    "--no-python-downloads",
+                    "--target",
+                    Path::new("/own").join("ruff").to_str().unwrap(),
+                    "ruff"
+                ]
+            );
+        }
+        let pyright = weep_lang::server("pyright").unwrap();
+        if let Some((_, args)) = install_command(pyright, Path::new("/own")) {
+            assert_eq!(args[..2], ["install", "--prefix"]);
+            assert_eq!(args.last().map(String::as_str), Some("basedpyright"));
+        }
+    }
+
+    /// The Python pack: a server of the interpreter's kind is the chosen
+    /// environment's own first (a project that pins its Ruff or Pyright
+    /// has it in its `.venv`), then WEEP's folder, where the click
+    /// installed it, then `PATH`; a file found counts, the language
+    /// servers refusing `--version`.
+    #[test]
+    fn a_python_server_is_the_environments_then_weeps_then_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, own) = (dir.path().join("ws"), dir.path().join("servers"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let ruff = weep_lang::server("ruff").unwrap();
+        let pyright = weep_lang::server("pyright").unwrap();
+        let put = |bin: &Path, name: &str| {
+            std::fs::create_dir_all(bin).unwrap();
+            let file = bin.join(if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            });
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        let uv_bin = own_folder(&own, ruff).join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let in_own = put(&uv_bin, "ruff");
+        let npm_bin = own_folder(&own, pyright).join("node_modules").join(".bin");
+        let pyright_own = put(&npm_bin, "basedpyright-langserver");
+        assert_eq!(find(ruff, &workspace, Some(&own)).unwrap().program, in_own);
+        let found = find(pyright, &workspace, Some(&own)).unwrap();
+        assert_eq!(
+            (found.program, found.args),
+            (pyright_own, vec!["--stdio".to_string()])
+        );
+        // The chosen environment's own copy wins.
+        let venv_bin = workspace.join(".venv").join("bin");
+        let in_venv = put(&venv_bin, "ruff");
+        let environment = weep_toolchain::Toolchain {
+            kind: "python",
+            key: ".venv".into(),
+            tools: vec![("ruff".into(), in_venv.clone())],
+            ..Default::default()
+        };
+        weep_toolchain::activate(&workspace, "python", Some(environment));
+        let found = find(ruff, &workspace, Some(&own)).map(|c| c.program);
+        weep_toolchain::deactivate(&workspace);
+        assert_eq!(found, Ok(in_venv));
+        // Where neither has it, the places looked in, in order.
+        let empty = dir.path().join("empty");
+        if find_on_path("ruff").is_none() {
+            let missing = find(ruff, &workspace, Some(&empty)).unwrap_err();
+            assert_eq!(missing.places, [IN_OWN_FOLDER, ON_PATH]);
+            assert_eq!(missing.programs, ["ruff"]);
+        }
     }
 
     /// A row of one server per project (`Roots::Marker`, M11), as the app

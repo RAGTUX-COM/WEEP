@@ -324,15 +324,22 @@ pub fn adapter_name(kind: &str) -> Option<&'static str> {
 /// missing and what brings it. The refusal of a type names the types
 /// that are debugged among the languages `present` alone (rule 4 of
 /// admission).
-pub fn adapter(kind: &str, name: &str, present: &Present) -> Result<AdapterCommand, Refusal> {
+pub fn adapter(
+    kind: &str,
+    name: &str,
+    present: &Present,
+    root: &Path,
+) -> Result<AdapterCommand, Refusal> {
     let Some(adapter) = adapter_name(kind) else {
         return Err(Refusal::Type(format!(
             "WEEP debugs {} configurations, not '{kind}' ('{name}')",
             present.debug_types()
         )));
     };
-    weep_dap::find_adapter_in(adapter, adapters_dir().as_deref())
-        .ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter(adapter)))
+    // The Python pack: an adapter run by the workspace's interpreter
+    // (debugpy) is looked for, and missed, under the root's choice.
+    weep_dap::find_adapter_at(adapter, adapters_dir().as_deref(), root)
+        .ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter_at(adapter, root)))
 }
 
 /// Whether a `command` row's program is launched, or a running process
@@ -383,6 +390,8 @@ pub fn adapter_to_install(kind: &str) -> Option<&'static weep_dap::install::Rele
 pub fn debug_start(kind: &str) -> Option<DebugStart> {
     match weep_lang::of_run_type(kind)?.adapter? {
         weep_dap::JS_DEBUG => Some(crate::js_debug::start),
+        // The Python pack: Fleet's `python` and `python-tests` rows.
+        weep_dap::DEBUGPY => Some(crate::py_debug::start),
         _ => None,
     }
 }
@@ -414,7 +423,7 @@ pub fn attach_start(
     names.dedup();
     names.into_iter().find_map(|name| {
         let start = weep_dap::attach_to(name, process, pid, root)?;
-        let adapter = weep_dap::find_adapter_in(name, adapters_dir().as_deref())?;
+        let adapter = weep_dap::find_adapter_at(name, adapters_dir().as_deref(), root)?;
         Some((adapter, start))
     })
 }
@@ -733,7 +742,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
-        assert_eq!(kinds, ["rust", "node"]);
+        assert_eq!(kinds, ["rust", "node", "python"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {
@@ -1071,7 +1080,7 @@ mod tests {
         ] {
             assert_eq!(present(files).debug_types(), types);
             assert_eq!(
-                adapter("gradle", "build all", &present(files)),
+                adapter("gradle", "build all", &present(files), Path::new("/w")),
                 Err(Refusal::Type(format!(
                     "WEEP debugs {types} configurations, not 'gradle' ('build all')"
                 )))
@@ -1275,6 +1284,79 @@ mod tests {
             assert_eq!(adapter.name, weep_dap::JS_DEBUG);
             assert!(start.is_attach());
         }
+    }
+
+    /// The Python pack, rule 4 measured as plain functions: a workspace
+    /// without a Python file has nothing of Python (no toolchain item, no
+    /// Tests tool from it, no Python type named, no debugpy attach), however
+    /// many of a Python project's other files it holds; one `.py` file
+    /// brings the rungs the row names.
+    #[test]
+    fn nothing_of_python_waits_without_a_python_file() {
+        let py = weep_lang::language("python").unwrap();
+        let kind = weep_toolchain::kind("python").unwrap();
+        let root = Path::new("/w");
+        let project = [
+            "pyproject.toml",
+            "requirements.txt",
+            "setup.cfg",
+            "setup.py.txt",
+            ".python-version",
+            "uv.lock",
+            "Pipfile",
+            "pytest.ini",
+            "tox.ini",
+            ".venv/pyvenv.cfg",
+            "README.md",
+        ];
+        for files in [
+            &project[..],
+            &["src/main.rs", "pyproject.toml"][..],
+            &[][..],
+        ] {
+            let here = present(files);
+            assert!(!here.0.contains(&py), "{files:?}");
+            assert!(!here.debug_types().contains("python"), "{files:?}");
+            assert!(attach_start(&here, "python3", 7, root).is_none());
+            for path in files {
+                assert!(!kind_owns(kind, path) && !kind.owns(path), "{path}");
+            }
+        }
+        // Without a Rust file, a Python project's files bring no tool on a
+        // rung but the native debugger's (no language with an adapter).
+        let quiet = present(&project);
+        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
+        assert!(!quiet.offers(Tool::Tests));
+        // One Python file: its runner, its kind, its types, debugpy; no
+        // build tool, coverage or checker, and no native tools of its own.
+        let here = present(&["app/main.py"]);
+        assert!(here.has(Rung::TestRunner) && here.offers(Tool::Tests));
+        assert!(!here.has(Rung::BuildTool) && !here.has(Rung::Coverage));
+        assert!(!here.has(Rung::Checker) && !here.has(Rung::NativeDebug));
+        assert_eq!(here.debug_types(), "'python', 'python-tests' and 'command'");
+        for path in ["app/main.py", "stubs/x.pyi", "gui.pyw"] {
+            assert!(kind_owns(kind, path), "{path}");
+        }
+        assert_eq!(adapter_name("python"), Some(weep_dap::DEBUGPY));
+        assert_eq!(adapter_name("python-tests"), Some(weep_dap::DEBUGPY));
+        for kind in ["python", "python-tests"] {
+            assert!(debug_start(kind).is_some() && debug_build(kind).is_none());
+            assert_eq!(file_of_run_type(kind).as_deref(), Some("a.py"));
+        }
+        assert_eq!(
+            test_runner_of_run_type("python-tests").map(|r| r.id.clone()),
+            Some("python-tests".into())
+        );
+        let pytest = command("python", &["-m", "pytest", "tests"]);
+        assert_eq!(
+            test_runner_for("python-tests", &pytest).map(|r| r.id.clone()),
+            Some("python-tests".into())
+        );
+        assert_eq!(
+            test_runner_for(COMMAND, &pytest).map(|r| r.id.clone()),
+            Some("python-tests".into())
+        );
+        assert!(test_runner_for("python", &command("python", &["main.py"])).is_none());
     }
 
     #[test]

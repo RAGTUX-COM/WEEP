@@ -336,6 +336,7 @@ mod tests {
                 "markdown",
                 "sql",
                 "web-frameworks",
+                "python",
                 "zig",
                 "gone"
             ]

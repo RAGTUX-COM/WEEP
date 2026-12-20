@@ -3,7 +3,8 @@
 //! ([`RunConfig`], [`RunFile`]), the command a configuration resolves to
 //! ([`Command`]: `command` rows run their program, `cargo` rows run `cargo`
 //! with their `cargoArgs`, `npm` and `node` rows their package manager and
-//! Node.js, [`node`]), and a running process whose output
+//! Node.js, [`node`], `python` and `python-tests` rows the
+//! workspace's Python, [`python`]), and a running process whose output
 //! arrives line by line ([`Run`]); debugging a `cargo` row builds it with
 //! cargo's JSON messages and picks the executable from its artifacts
 //! ([`cargo`], M8); `dependsOn`'s order ([`chain`]). Fleet's field names
@@ -17,6 +18,7 @@ pub mod cmake;
 pub mod config;
 pub mod node;
 pub mod process;
+pub mod python;
 pub mod testing;
 
 pub use chain::{halt_note, next_step, run_order, unrunnable, OrderError, StepEnd};

@@ -181,6 +181,7 @@ impl Language {
             "c" => Language::C,
             "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
+            "python" | "py" => Language::Python,
             "sql" => Language::Sql,
             _ => return None,
         })

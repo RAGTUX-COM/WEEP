@@ -366,7 +366,8 @@ the fixture does not need.
      after. Merged with `lane/pack-rows-rest` (Rust, TOML, Markdown and SQL as packs), the
      table dumped the same, byte for byte, as this branch's before the merge, and as a set
      of rows the same as `packs`' before it. The table is now the packs `rust`, `c-cpp`,
-     `toml`, `jig`, `web`, `json`, `markdown`, `sql`, `web-frameworks`, and `table.rs` holds
+     `toml`, `jig`, `web`, `json`, `markdown`, `sql`, `web-frameworks` (since the merges of
+     2026-12-20 also `python` after them, and CMake's row in `c-cpp`), and `table.rs` holds
      only `PACKS` and `PARTS`; the servers rust-analyzer, clangd, jig, typescript, eslint,
      html, css, tailwind, json, vue, svelte, astro. Nothing reads the order between these
      rows but `present`'s list (`package.json` gives JavaScript, then JSON) and

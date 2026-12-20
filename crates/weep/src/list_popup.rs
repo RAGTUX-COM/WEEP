@@ -604,6 +604,7 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
         "file-astro" => skin::file_glyph("a.astro", theme),
         "file-c" => skin::file_glyph("a.c", theme),
         "file-cpp" => skin::file_glyph("a.cpp", theme),
+        "file-python" => skin::file_glyph("a.py", theme),
         // A connection, as the Database tool's tree marks one.
         "database" => ("◆", theme.text_secondary),
         _ => ("·", theme.text_tertiary),

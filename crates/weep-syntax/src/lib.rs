@@ -16,9 +16,11 @@ mod cctests;
 pub mod complete;
 pub mod grammars;
 mod highlight;
+pub mod indent;
 pub mod layers;
 mod markup;
 pub mod outline;
+mod python;
 pub mod relations;
 mod script;
 pub mod source;
@@ -70,6 +72,8 @@ pub enum Language {
     Astro,
     /// jig's command files (`jigfile`, `*.jig`).
     Jig,
+    /// The Python pack (`docs/roadmap.md`, "A language pack").
+    Python,
     /// A grammar a pack brought (`docs/plugins.md`, step 2): colours and
     /// folds from its queries, the rest of what is written per grammar
     /// (symbols, completion's rules, relations) left out.
@@ -77,7 +81,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 18;
+pub(crate) const LANGUAGES: usize = 19;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -135,6 +139,7 @@ impl Language {
             Language::Svelte => "svelte",
             Language::Astro => "astro",
             Language::Jig => "jig",
+            Language::Python => "python",
             Language::Pack(grammar) => grammar.name(),
         }
     }
@@ -218,6 +223,12 @@ impl Language {
     /// jig's grammar is for colours and folds, looser than jig's parser
     /// and not checked against each release of the language; `jig --lsp`
     /// says what is wrong, in jig's own words.
+    ///
+    /// Python's are problems: its grammar follows the language closely
+    /// (`tests/python.rs` parses real-looking code of every construct,
+    /// `match`, `type` and the f-strings of 3.12 among them, without one),
+    /// and a file is the program, with no preprocessor or build settings
+    /// that a tree could not see.
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
@@ -255,6 +266,7 @@ impl Language {
             Language::Svelte,
             Language::Astro,
             Language::Jig,
+            Language::Python,
         ]
     }
 }
@@ -329,6 +341,10 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("css.mixin", "mixin.css"),
     ("css.variable", "identifier.variable.css"),
     ("css.punctuation", "punctuation.css"),
+    // The Python pack: a format string's `{` and `}` (an f-string's), the
+    // colour Fleet paints them (`docs/fleet-probe.md`, "Python: the colours
+    // of a file").
+    ("string.format", "string.formatItem"),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.
@@ -556,6 +572,17 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Python => HighlightConfiguration::new(
+            tree_sitter_python::LANGUAGE.into(),
+            "python",
+            &format!(
+                "{}\n{}",
+                tree_sitter_python::HIGHLIGHTS_QUERY,
+                python::HIGHLIGHTS
+            ),
+            "",
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -702,6 +729,7 @@ fn injections(language: Language) -> &'static str {
         | Language::Scss
         | Language::Less
         | Language::Jig
+        | Language::Python
         | Language::Pack(_) => "",
     }
 }

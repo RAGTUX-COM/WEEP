@@ -9,8 +9,9 @@
 //! items, structs, enums and unions, the items of a trait impl) and of the
 //! JavaScript and TypeScript grammars (interfaces and their members,
 //! classes and their members, a class with an `extends` or `implements`
-//! clause). A grammar without a row here ([`super_via`] is `None`) has no
-//! such declarations.
+//! clause), and Python's (every class, its methods and class attributes,
+//! a class with a base; `crate::python`). A grammar without a row here
+//! ([`super_via`] is `None`) has no such declarations.
 
 use crate::structure::SyntaxTree;
 use crate::Language;
@@ -50,7 +51,9 @@ pub enum SuperVia {
 pub fn super_via(language: Language) -> Option<SuperVia> {
     match language {
         Language::Rust => Some(SuperVia::Declaration),
-        Language::JavaScript | Language::TypeScript | Language::Tsx => Some(SuperVia::Supertypes),
+        Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Python => {
+            Some(SuperVia::Supertypes)
+        }
         Language::C
         | Language::Cpp
         | Language::Json
@@ -98,6 +101,7 @@ impl SyntaxTree {
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 walk_script(root, text, &mut out)
             }
+            Language::Python => crate::python::declarations(root, text, &mut out),
             Language::C
             | Language::Cpp
             | Language::Json
@@ -179,7 +183,11 @@ fn is_type_kind(language: Language, kind: &str) -> bool {
         ),
         _ => matches!(
             kind,
-            "interface_declaration" | "class_declaration" | "abstract_class_declaration" | "class"
+            "interface_declaration"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "class"
+                | "class_definition"
         ),
     }
 }

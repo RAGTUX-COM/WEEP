@@ -689,7 +689,8 @@ mod tests {
                 "json",
                 "markdown",
                 "sql",
-                "web-frameworks"
+                "web-frameworks",
+                "python"
             ]
         );
         for pack in crate::bundled_packs() {
@@ -867,6 +868,7 @@ mod tests {
                 "vue",
                 "svelte",
                 "astro",
+                "python",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
@@ -882,6 +884,8 @@ mod tests {
                 "vue",
                 "svelte",
                 "astro",
+                "pyright",
+                "ruff",
             ]
         );
     }

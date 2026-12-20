@@ -995,7 +995,7 @@ means built; "Rust" means built for Rust alone and to be made common.
 | The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
 | Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, each behind its own `weep.` key |
 | Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
-| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector) and Node.js (the web pack, with `nodejs.interpreters`) |
+| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector), Node.js (the web pack, with `nodejs.interpreters`) and Python (the Python pack, with `python.interpreters`) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
 | Structure | Fleet's Symbols tool (`show-file-symbols` is the popup) | Have (M12) |
 | Bookmarks | A Bookmarks tool, gutter marks | Have (M12); mnemonics and lists left |
@@ -1033,7 +1033,8 @@ forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
 the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
 SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
 on rung 1 through their servers, with Tailwind's beside the host languages
-(step 7); TOML and Markdown on rung 0. C and C++ on rung 5: clangd, then
+(step 7); TOML and Markdown on rung 0. Python on rung 4 (the Python pack,
+`docs/python.md`, 2026-12-13). C and C++ on rung 5: clangd, then
 CMake as the build tool, its targets run and debugged, GoogleTest, Catch2
 and CTest in the Tests tool (rungs 0, 1 and 4 a contribution, 2026-12-10;
 2, 3 and 5 the `cc` lane, 2026-12-14; not a pack: see "The packs" below
@@ -1909,6 +1910,25 @@ Rust, databases and the web first, then C#, Python, Go and Java.
    be missing. Fleet's 26 `dotnet/*` actions and 8 keys are the forms.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
+   - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),
+     in four lanes and the wiring; no probe of PyCharm, so nothing of it is
+     taken, the forms Fleet's (`python`, `python-tests`,
+     `python.interpreters`, `python.extraPaths`). Rung 0: tree-sitter-python
+     on Fleet's keys, measured against Fleet; symbols, folds, inheritance
+     marks, `complete-statement`, Enter's indent after `:`. Rung 1:
+     basedpyright else Pyright, and Ruff's server beside it (lint, fixes,
+     the formatter), installed on a click through npm and, a second manager,
+     uv. Rung 2: the interpreter as the third `weep-toolchain` kind (the
+     workspace's venv, uv, pyenv, conda, `PATH`; `.python-version` and
+     `requires-python`), every Python process under it; Fleet's two types
+     run; the main guard's icon. Rung 3: pytest and unittest through
+     reporters of WEEP's own on the web pack's protocol, the gutter's icons
+     from the tree. Rung 4: debugpy on its pipes, its child processes as
+     child sessions, attach by pid. Tested against the real tools.
+   - Left: rung 5 (`pyproject.toml` and `requirements.txt` help) and
+     Coverage, both waiting for a build tool row; the REPL; Poetry's and
+     pipenv's environments; macOS and Windows; the quiet test as scenes
+     (rule 4 held by `pack.rs`' tests instead).
 6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
    the plainest full climb.
 7. **Java and Kotlin** (IntelliJ IDEA; XL). As C#: a list of what will be

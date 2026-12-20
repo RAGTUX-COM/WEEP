@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): Python (`docs/python.md`), in the
+# format a third party writes.
+id = "python"
+name = "Python"
+version = "0.1.0"
+description = "Python: the grammar, basedpyright or Pyright, Ruff, the interpreter as the toolchain, debugpy, pytest and unittest"

@@ -244,7 +244,14 @@ impl Workspace {
         let env_file = Self::settings(cx)
             .run_environment_file()
             .map(|f| self.root.join(f));
-        config.command(&self.root, env_file.as_deref())
+        let mut command = config.command(&self.root, env_file.as_deref())?;
+        // The Python pack: Fleet's `python.extraPaths` on `PYTHONPATH` for
+        // a Python row's run (the test runner puts its reporters before).
+        if weep_run::python::is_row(&config.kind) {
+            let extra = extra_python_paths(&self.root, &Self::settings(cx).python_extra_paths());
+            weep_run::python::add_python_path(&mut command, &extra);
+        }
+        Ok(command)
     }
 
     /// What a start of `config` runs, in order: its dependencies from
@@ -1019,6 +1026,20 @@ impl Workspace {
         }
         self.runs.retain(|(rid, _)| *rid != id);
     }
+}
+
+/// Fleet's `python.extraPaths` as folders: a relative one is the
+/// workspace's, `$PROJECT_DIR$` and the like expanded as a row's are.
+pub(crate) fn extra_python_paths(
+    root: &std::path::Path,
+    paths: &[String],
+) -> Vec<std::path::PathBuf> {
+    let home = weep_toolchain::home();
+    paths
+        .iter()
+        .map(|p| weep_run::config::expand_variables(p, root, home.as_deref()))
+        .map(|p| root.join(p))
+        .collect()
 }
 
 #[cfg(test)]

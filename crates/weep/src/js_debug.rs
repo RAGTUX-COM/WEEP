@@ -44,6 +44,9 @@ pub struct Context<'a> {
     pub config_dir: Option<&'a Path>,
     /// `weep.debugger.skipDependenciesInStepping`.
     pub skip_dependencies: bool,
+    /// The Python pack: Fleet's `python.extraPaths` as folders, put on a
+    /// Python row's `PYTHONPATH` as for its run (`py_debug.rs`).
+    pub python_paths: &'a [std::path::PathBuf],
 }
 
 /// js-debug's `skipFiles`: Node's own code always (the adapter's default,
@@ -257,6 +260,7 @@ mod tests {
 
     fn cx(root: &Path) -> Context<'_> {
         Context {
+            python_paths: &[],
             root,
             env_file: None,
             config_dir: Some(Path::new("/c/weep")),

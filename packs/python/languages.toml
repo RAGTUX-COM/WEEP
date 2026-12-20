@@ -1,0 +1,67 @@
+# The Python pack (`docs/python.md`): a type checker and Ruff on every
+# file, the interpreter as the toolchain (a choice per workspace),
+# debugpy, Fleet's two run.json types, the second of which runs pytest or
+# unittest. No build tool: `pyproject.toml` alone makes nothing of Python
+# present (rule 4 of admission), as a `CMakeLists.txt` does not make C.
+[[language]]
+id = "python"
+name = "Python"
+extensions = ["py", "pyi", "pyw"]
+grammar = "python"
+line_comment = "# "
+servers = ["pyright", "ruff"]
+toolchain = "python"
+adapter = "debugpy"
+test_runners = [{ run_type = "python-tests", runner = "python-tests" }]
+run_types = ["python", "python-tests"]
+
+# The type checker (`docs/python.md`, "The server"): basedpyright, else
+# Pyright, both MIT, the second the engine PyCharm offers and the first the
+# same engine with the editor's requests Pyright leaves to Pylance
+# (semantic tokens, inlay hints, the import fixes). Both run under the
+# workspace's interpreter (`weep_toolchain::python`): its environment's
+# folder first on `PATH`, so the server's own `python` is the chosen one
+# and its packages are the project's. A project that has either in its
+# environment runs its own (the toolchain's programs come first). It asks
+# for `python`, `python.analysis`, `basedpyright` and
+# `basedpyright.analysis`, each an object; WEEP's prefixes answer them
+# (Fleet's `python.*` keys are the interpreter's and the runs', not the
+# checker's).
+[[server]]
+id = "pyright"
+name = "Pyright"
+programs = [
+    { name = "basedpyright-langserver", args = ["--stdio"] },
+    { name = "pyright-langserver", args = ["--stdio"] },
+]
+root_markers = ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg"]
+roots = "workspace"
+settings = "weep.basedpyright"
+section = "basedpyright"
+more_sections = [
+    { settings = "weep.python", section = "python", defaults = "{}" },
+    { settings = "weep.pyright", section = "pyright", defaults = "{}" },
+]
+defaults = "{}"
+toolchain = "python"
+install = { line = "npm install -g basedpyright (or: uv tool install basedpyright, pipx install basedpyright)", into_folder = { manager = "npm", packages = ["basedpyright"] } }
+
+# Ruff's own server (`ruff server`, MIT): lint and the formatter beside the
+# type checker, as ESLint is beside a TypeScript server. It reads the
+# project's `pyproject.toml` or `ruff.toml` itself, and lints with Ruff's
+# defaults where there is none (the import and syntax rules), so it runs on
+# every Python file; optional, a file being read well without it, so a
+# missing Ruff is said once on the machine. Reformat Code goes to it
+# (Pyright has no formatter). It is on PyPI alone: uv installs it into
+# WEEP's folder on the user's click.
+[[server]]
+id = "ruff"
+name = "Ruff"
+programs = [{ name = "ruff", args = ["server"] }]
+root_markers = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
+roots = "workspace"
+settings = "weep.ruff"
+section = "ruff"
+toolchain = "python"
+optional = true
+install = { line = "uv tool install ruff (or: pipx install ruff)", into_folder = { manager = "uv", packages = ["ruff"] } }

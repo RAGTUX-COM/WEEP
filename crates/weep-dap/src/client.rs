@@ -1064,7 +1064,15 @@ impl Connection {
                 // that event never comes.
                 self.disconnect();
             }
-            Pending::Disconnect => {}
+            Pending::Disconnect => {
+                // Nothing more goes to an adapter on its pipes: its input
+                // closes. debugpy's reads it to its end before it exits
+                // (VS Code closes it too); lldb-dap exits either way.
+                if matches!(self.link, Link::Process(_)) {
+                    let (closed, _) = channel();
+                    self.out = closed;
+                }
+            }
             Pending::DropFrame { returned } => {
                 if let Some(id) = id {
                     self.frame_dropped(id, returned, error, body, events);

@@ -879,7 +879,13 @@ fn configuration(
             None => rest.is_empty().then_some((tree, "")),
         }
     });
-    let (mut at, path) = further.unwrap_or((config, section));
+    // The Python pack: a dotted path into the server's own section
+    // (`basedpyright.analysis` of basedpyright's) is a path into `config`,
+    // as one into a further section is into its tree.
+    let own_path = (!own.is_empty())
+        .then(|| section.strip_prefix(own)?.strip_prefix('.'))
+        .flatten();
+    let (mut at, path) = further.unwrap_or((config, own_path.unwrap_or(section)));
     for part in path.split('.').filter(|p| !p.is_empty()) {
         match at.get(part) {
             Some(v) => at = v,
@@ -1333,6 +1339,21 @@ mod tests {
         let eslint = json!({"validate": "on"});
         assert_eq!(configuration(&eslint, "", &[], Some("")), eslint);
         assert_eq!(configuration(&eslint, "", &[], None), eslint);
+        // The Python pack: a dotted path into the own section by its name
+        // (basedpyright asks for `basedpyright.analysis`), beside a
+        // further section and a path into it (`python.analysis`).
+        let based = json!({"analysis": {"typeCheckingMode": "strict"}});
+        let sections = [("python".to_string(), json!({"pythonPath": "/v/bin/python"}))];
+        let ask = |section| configuration(&based, "basedpyright", &sections, section);
+        assert_eq!(
+            ask(Some("basedpyright.analysis")),
+            json!({"typeCheckingMode": "strict"})
+        );
+        assert_eq!(ask(Some("basedpyright")), based);
+        assert_eq!(ask(Some("python.pythonPath")), json!("/v/bin/python"));
+        assert_eq!(ask(Some("python.analysis")), Value::Null);
+        // A name that only starts like the own section's is no path into it.
+        assert_eq!(ask(Some("basedpyrightx.analysis")), Value::Null);
     }
 
     #[test]
