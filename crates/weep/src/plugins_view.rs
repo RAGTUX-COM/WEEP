@@ -6,7 +6,12 @@
 //! picture, its name over its version and id, a check box that turns it on
 //! or off and the "..." menu; the selected pack's detail beside it, with
 //! Remove for a user's pack, the switch as a button, what it gives, what it
-//! asks for and why it failed. Fleet's marketplace half is not built.
+//! asks for and why it failed. Fleet's marketplace half is the
+//! "Available" section after them (`docs/plugins.md`, step 6): the pack
+//! index's entries, read only while `weep.packs.index.enable` is on in the
+//! user's own settings, each with what it asks for and Install; with the
+//! key off, one line and a link to the setting, and nothing fetched
+//! (`available.rs`' plain rows; `weep-pack-index` fetches and installs).
 //!
 //! A switch writes `weep.packs.enabled` or `weep.packs.disabled` into the
 //! user's own settings file (`settings::set_value`), never a workspace's,
@@ -18,8 +23,12 @@
 //! workspace hosts the menus, the Remove dialog and the install prompt
 //! (`workspace/plugins.rs`).
 
+mod available;
 mod rows;
 
+pub use available::AvailableRow;
+/// The Settings group the index's link shows.
+pub const INDEX_SETTINGS_GROUP: &str = available::SETTINGS_GROUP;
 pub use rows::{AtStart, PackRow};
 
 use crate::actions::{PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
@@ -35,6 +44,9 @@ use gpui::{
 };
 use std::sync::RwLock;
 use weep_pack::Selection;
+use weep_pack_index::{Gate, Index};
+
+use available::{IndexState, Offer};
 
 /// The key context of the tab: its arrows, pages and Enter.
 pub const CONTEXT: &str = "PluginsTool";
@@ -74,6 +86,10 @@ pub enum PluginsViewEvent {
     Switched { name: String, on: bool },
     /// Mark as Required for Workspace (`required`), or Unmark.
     Required { id: String, required: bool },
+    /// Install pack `id` from the index (the workspace downloads it).
+    Install { id: String },
+    /// The index's link to its setting: Settings at "Pack Index".
+    IndexSettings,
 }
 
 pub struct PluginsView {
@@ -90,6 +106,16 @@ pub struct PluginsView {
     root: Option<std::path::PathBuf>,
     required: Vec<String>,
     _settings: Subscription,
+    /// The pack index (step 6): the gate it was asked with, where it is,
+    /// what it holds, its rows and the ones the query leaves (by index into
+    /// `available`; selected after `shown`'s, as `shown.len() + j`).
+    gate: Gate,
+    index_state: IndexState,
+    index: Option<Index>,
+    available: Vec<AvailableRow>,
+    shown_available: Vec<usize>,
+    installing: Vec<String>,
+    index_task: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<PluginsViewEvent> for PluginsView {}
@@ -105,6 +131,20 @@ pub fn selection_now(cx: &App) -> Selection {
     cx.try_global::<AppSettings>()
         .map(|a| Selection::from_user(&a.settings))
         .unwrap_or_default()
+}
+
+/// The gate as the user's own settings say now (never a workspace's).
+pub fn gate_now(cx: &App) -> Gate {
+    cx.try_global::<AppSettings>()
+        .map(|a| Gate::from_user(&a.settings))
+        .unwrap_or(Gate::Off)
+}
+
+/// Where the index is kept: `weep/pack-index` in WEEP's cache folder,
+/// beside the compiled packs' `weep/packs`.
+pub fn index_cache_dir() -> Option<std::path::PathBuf> {
+    crate::pack_host::cache_dir(|k| std::env::var_os(k))
+        .and_then(|d| d.parent().map(|p| p.join("pack-index")))
 }
 
 /// The page's rows now.
@@ -180,7 +220,15 @@ impl PluginsView {
             root: None,
             required: Vec::new(),
             _settings: settings,
+            gate: Gate::Off,
+            index_state: IndexState::Off,
+            index: None,
+            available: Vec::new(),
+            shown_available: Vec::new(),
+            installing: Vec::new(),
+            index_task: None,
         };
+        view.follow_gate(cx);
         view.refilter(cx);
         view
     }
@@ -197,6 +245,115 @@ impl PluginsView {
         self.required.iter().any(|r| r == id)
     }
 
+    /// The index asked for when the user's gate turned on or moved, put
+    /// away when it turned off. Nothing is asked while it is off.
+    fn follow_gate(&mut self, cx: &mut Context<Self>) {
+        let gate = gate_now(cx);
+        if gate == self.gate && !(gate.is_on() && self.index_state == IndexState::Off) {
+            return;
+        }
+        self.gate = gate;
+        if self.gate.is_on() {
+            self.fetch_index(false, cx);
+        } else {
+            self.index_task = None;
+            self.index = None;
+            self.index_state = IndexState::Off;
+            self.rebuild_available();
+        }
+    }
+
+    /// Whether the index is on (the gear's Refresh Index).
+    pub fn index_on(&self) -> bool {
+        self.gate.is_on()
+    }
+
+    /// Reads the index off the main thread: the kept copy within its time,
+    /// else asked (`again`: asked whatever the copy's age, the user's
+    /// Refresh Index).
+    pub fn fetch_index(&mut self, again: bool, cx: &mut Context<Self>) {
+        let gate = self.gate.clone();
+        if !gate.is_on() {
+            return;
+        }
+        let Some(dir) = index_cache_dir() else {
+            self.index_state = IndexState::Failed("WEEP has no cache folder here".into());
+            cx.notify();
+            return;
+        };
+        if self.index.is_none() {
+            self.index_state = IndexState::Loading;
+        }
+        let job = cx.background_spawn(async move {
+            weep_pack_index::listing(&gate, &dir, again, weep_pack_index::INDEX_TIMEOUT)
+        });
+        self.index_task = Some(cx.spawn(async move |this, cx| {
+            let got = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match got {
+                    Ok(listing) => {
+                        let note = available::stale_note(
+                            &listing.origin,
+                            listing.fetched,
+                            std::time::SystemTime::now(),
+                        );
+                        this.index = Some(listing.index);
+                        this.index_state = IndexState::Ready { note };
+                    }
+                    Err(e) => {
+                        this.index = None;
+                        this.index_state = IndexState::Failed(e.to_string());
+                    }
+                }
+                this.rebuild_available();
+                this.refilter(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn rebuild_available(&mut self) {
+        self.available = match &self.index {
+            Some(index) => available::available_rows(
+                index,
+                &self.rows,
+                crate::pack_host::worlds(),
+                &self.installing,
+            ),
+            None => Vec::new(),
+        };
+    }
+
+    /// The index's entry `id`, for its Install.
+    pub fn entry(&self, id: &str) -> Option<weep_pack_index::Entry> {
+        self.index.as_ref()?.get(id).cloned()
+    }
+
+    /// Pack `id` is being installed from the index, or no longer is.
+    pub fn set_installing(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.installing.retain(|i| i != id);
+        if on {
+            self.installing.push(id.to_string());
+        }
+        self.rebuild_available();
+        cx.notify();
+    }
+
+    pub fn selected_available(&self) -> Option<&AvailableRow> {
+        let j = self.selected.checked_sub(self.shown.len())?;
+        self.shown_available.get(j).map(|&k| &self.available[k])
+    }
+
+    /// Asks for the install of available row `k` (into `available`).
+    fn install(&mut self, k: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.available.get(k) {
+            if matches!(row.offer, Offer::Install | Offer::Update(_)) {
+                let id = row.entry.id.clone();
+                cx.emit(PluginsViewEvent::Install { id });
+            }
+        }
+    }
+
     /// The rows read again (a switch, an install, a removal), the selected
     /// pack kept.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -205,6 +362,8 @@ impl PluginsView {
         if let Some(root) = &self.root {
             self.required = required_in(root, cx);
         }
+        self.follow_gate(cx);
+        self.rebuild_available();
         self.refilter(cx);
         if let Some(id) = id {
             self.select_id(&id, cx);
@@ -247,7 +406,9 @@ impl PluginsView {
             found.into_iter().partition(|&i| self.rows[i].bundled);
         bundled.extend(user);
         self.shown = bundled;
-        self.selected = self.selected.min(self.shown.len().saturating_sub(1));
+        self.shown_available = available::filter(&self.available, &query);
+        let total = self.shown.len() + self.shown_available.len();
+        self.selected = self.selected.min(total.saturating_sub(1));
         self.hovered = None;
         cx.notify();
     }
@@ -257,7 +418,7 @@ impl PluginsView {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.shown.len() as isize;
+        let len = (self.shown.len() + self.shown_available.len()) as isize;
         if len > 0 {
             self.selected = (self.selected as isize + delta).clamp(0, len - 1) as usize;
             self.scroll.scroll_to_item(self.item_of(self.selected, cx));
@@ -265,8 +426,24 @@ impl PluginsView {
         }
     }
 
-    /// The list's child of shown row `ix`: headers come before rows.
+    /// The list's child of shown row `ix`: headers (and the lines under an
+    /// empty part) come before rows; the available rows after the
+    /// installed ones and their own header.
     fn item_of(&self, ix: usize, cx: &App) -> usize {
+        let n = self.shown.len();
+        let installed_items = if self.searching(cx) {
+            1 + n + usize::from(n == 0)
+        } else {
+            let user = self
+                .shown
+                .iter()
+                .filter(|&&i| !self.rows[i].bundled)
+                .count();
+            2 + n + usize::from(user == 0)
+        };
+        if ix >= n {
+            return installed_items + 1 + (ix - n);
+        }
         if self.searching(cx) {
             return ix + 1;
         }
@@ -301,6 +478,10 @@ impl PluginsView {
     fn toggle_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(&i) = self.shown.get(self.selected) {
             self.toggle(i, cx);
+        } else if let Some(j) = self.selected.checked_sub(self.shown.len()) {
+            if let Some(&k) = self.shown_available.get(j) {
+                self.install(k, cx);
+            }
         }
     }
 
@@ -629,6 +810,7 @@ impl PluginsView {
                 );
             }
         }
+        list = self.render_available(list, focused, theme, m, cx);
         let hover_out = cx.entity();
         div()
             .id("plugins-list-area")
@@ -643,6 +825,386 @@ impl PluginsView {
             })
             .child(list)
             .into_any_element()
+    }
+
+    /// The "Available" section: its header, then the index's rows, or the
+    /// line saying why there are none (off, being read, failed).
+    fn render_available(
+        &self,
+        mut list: gpui::Stateful<gpui::Div>,
+        focused: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let tui = Skin::current(cx) == Skin::Tui;
+        let cell = Cell::current(cx);
+        let line = |text: String, color: gpui::Hsla| {
+            div()
+                .when(!tui, |d| d.px(px(m.plugins_header_pad_x)))
+                .min_h(px(if tui { cell.h } else { m.plugins_text_line }))
+                .text_color(color)
+                .child(SharedString::from(text))
+        };
+        list = list.child(Self::header(
+            "Available",
+            self.shown_available.len(),
+            tui,
+            theme,
+            m,
+            cell,
+        ));
+        match &self.index_state {
+            IndexState::Off => {
+                list = list
+                    .child(line(available::OFF_WORDS.into(), theme.text_secondary))
+                    .child(
+                        div()
+                            .id("plugins-index-settings")
+                            .when(!tui, |d| d.px(px(m.plugins_header_pad_x)))
+                            .text_color(theme.link)
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(PluginsViewEvent::IndexSettings)),
+                            )
+                            .child(available::OFF_LINK),
+                    );
+            }
+            IndexState::Loading => {
+                list = list.child(line("Reading the index...".into(), theme.text_secondary));
+            }
+            IndexState::Failed(why) => {
+                list = list.child(line(
+                    format!("The index could not be read: {why}"),
+                    theme.text_dangerous,
+                ));
+            }
+            IndexState::Ready { note } => {
+                if let Some(note) = note {
+                    list = list.child(line(note.clone(), theme.text_secondary));
+                }
+                let n = self.shown.len();
+                for j in 0..self.shown_available.len() {
+                    list = list.child(self.render_available_row(n + j, focused, theme, m, cx));
+                }
+                if self.shown_available.is_empty() {
+                    let words = if self.available.is_empty() {
+                        "The index lists no packs"
+                    } else {
+                        "Nothing found"
+                    };
+                    list = list.child(line(words.into(), theme.text_secondary));
+                }
+            }
+        }
+        list
+    }
+
+    /// An available row: the picture, the name over its version, id and
+    /// size, and Install (or what stands in its place) at the end.
+    fn render_available_row(
+        &self,
+        ix: usize,
+        focused: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let k = self.shown_available[ix - self.shown.len()];
+        let row = &self.available[k];
+        let tui = Skin::current(cx) == Skin::Tui;
+        let cell = Cell::current(cx);
+        let selected = ix == self.selected;
+        let lit = self.hovered == Some(ix);
+        let (press, hover, install) = (cx.entity(), cx.entity(), cx.entity());
+        let wash_bg = if selected && focused {
+            Some(theme.list_bg_focused)
+        } else if selected {
+            Some(theme.list_bg_selected)
+        } else if lit {
+            Some(theme.list_bg_hovered)
+        } else {
+            None
+        };
+        let name_color = if selected && focused {
+            theme.list_text_focused
+        } else {
+            theme.text_primary
+        };
+        let sub = SharedString::from(available::subtitle(row));
+        let name = SharedString::from(row.entry.name.clone());
+        let (label, button) = available::offer_words(&row.offer);
+        let end: AnyElement = if button {
+            let click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                install.update(cx, |this, cx| {
+                    this.select(ix, cx);
+                    this.install(k, cx);
+                })
+            };
+            let id = ElementId::NamedInteger("plugins-install".into(), ix as u64);
+            if tui {
+                crate::skin::button(id, label, false, theme, cell)
+                    .on_click(click)
+                    .into_any_element()
+            } else {
+                crate::dialog::button(
+                    id,
+                    label.into(),
+                    crate::dialog::ButtonKind::Secondary,
+                    false,
+                    theme,
+                    m,
+                )
+                .flex_shrink_0()
+                .on_click(click)
+                .into_any_element()
+            }
+        } else {
+            div()
+                .flex_shrink_0()
+                .text_color(theme.text_secondary)
+                .child(label)
+                .into_any_element()
+        };
+        let wash = div()
+            .id(ElementId::NamedInteger(
+                "plugins-available".into(),
+                ix as u64,
+            ))
+            .w_full()
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .when_some(wash_bg, |d, bg| d.bg(bg))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                press.update(cx, |this, cx| this.select(ix, cx))
+            });
+        let wash = if tui {
+            wash.h(px(cell.h))
+                .gap(px(cell.w))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .gap(px(cell.w))
+                        .child(div().flex_shrink_0().text_color(name_color).child(name))
+                        .child(div().text_color(theme.text_secondary).child(sub)),
+                )
+                .child(end)
+        } else {
+            wash.h(px(m.plugins_row_wash))
+                .rounded(px(m.plugins_row_radius))
+                .pl(px(m.plugins_icon_x))
+                .pr(px(m.plugins_more_right))
+                .child(
+                    div()
+                        .size(px(m.plugins_icon))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            "expui/nodes/pluginLogo",
+                            m.plugins_icon,
+                            theme.icon_primary,
+                        )),
+                )
+                .child(
+                    div()
+                        .ml(px(m.plugins_text_gap))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(m.plugins_name_line))
+                                .flex()
+                                .items_center()
+                                .text_color(name_color)
+                                .child(crate::label::fitted(name)),
+                        )
+                        .child(
+                            div()
+                                .h(px(m.plugins_sub_line))
+                                .flex()
+                                .items_center()
+                                .text_size(px(m.plugins_sub_size))
+                                .text_color(if selected && focused {
+                                    theme.list_text_focused
+                                } else {
+                                    theme.text_secondary
+                                })
+                                .child(crate::label::fitted(sub)),
+                        ),
+                )
+                .child(div().w(px(m.plugins_check_gap)).flex_shrink_0())
+                .child(end)
+        };
+        div()
+            .id(ElementId::NamedInteger(
+                "plugins-available-line".into(),
+                ix as u64,
+            ))
+            .flex_shrink_0()
+            .w_full()
+            .h(px(if tui { cell.h } else { m.plugins_row_height }))
+            .when(!tui, |d| d.px(px(m.plugins_row_inset)))
+            .flex()
+            .items_center()
+            .on_hover(move |on, _, cx| {
+                let on = *on;
+                hover.update(cx, |this, cx| {
+                    if on {
+                        this.hover(Some(ix), cx)
+                    } else if this.hovered == Some(ix) {
+                        this.hover(None, cx)
+                    }
+                })
+            })
+            .child(wash)
+            .into_any_element()
+    }
+
+    /// The selected available pack's detail: its head, Install, what the
+    /// offer means, its description, what it asks for, its code, archive,
+    /// licence and source.
+    fn render_available_detail(
+        &self,
+        row: &AvailableRow,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let tui = Skin::current(cx) == Skin::Tui;
+        let cell = Cell::current(cx);
+        let e = &row.entry;
+        let sub = SharedString::from(format!("{} · {} · from the index", e.version, e.id));
+        let name = SharedString::from(e.name.clone());
+        let head = if tui {
+            div()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::BOLD).child(name))
+                .child(div().text_color(theme.text_secondary).child(sub))
+                .into_any_element()
+        } else {
+            div()
+                .h(px(m.plugins_detail_head))
+                .flex_shrink_0()
+                .flex()
+                .child(
+                    div()
+                        .size(px(m.plugins_detail_head))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(icon(
+                            "expui/nodes/pluginLogo",
+                            m.plugins_detail_icon,
+                            theme.icon_primary,
+                        )),
+                )
+                .child(
+                    div()
+                        .ml(px(m.plugins_detail_icon_gap
+                            - (m.plugins_detail_head - m.plugins_detail_icon)))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(m.plugins_title_line))
+                                .flex()
+                                .items_center()
+                                .text_size(px(m.plugins_title_size))
+                                .child(crate::label::fitted(name)),
+                        )
+                        .child(
+                            div()
+                                .mt(px(m.plugins_sub_top))
+                                .text_color(theme.text_secondary)
+                                .child(crate::label::fitted(sub)),
+                        ),
+                )
+                .into_any_element()
+        };
+        let line_h = if tui { cell.h } else { m.plugins_text_line };
+        let gap = |fleet: f32| px(if tui { cell.h } else { fleet });
+        let mut body = div()
+            .id("plugins-detail")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
+            .flex()
+            .flex_col()
+            .when(!tui, |d| {
+                d.pt(px(m.plugins_field_top))
+                    .px(px(m.plugins_detail_pad_x))
+                    .pb(px(m.plugins_detail_pad_x))
+            })
+            .when(tui, |d| d.px(px(cell.w)))
+            .child(head);
+        if matches!(row.offer, Offer::Install | Offer::Update(_)) {
+            let k = self.available.iter().position(|r| r.id() == row.id());
+            let install = cx.entity();
+            let click = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(k) = k {
+                    install.update(cx, |this, cx| this.install(k, cx))
+                }
+            };
+            let button = if tui {
+                crate::skin::button("plugins-detail-install", "Install", true, theme, cell)
+                    .on_click(click)
+                    .into_any_element()
+            } else {
+                crate::dialog::button(
+                    "plugins-detail-install",
+                    "Install".into(),
+                    crate::dialog::ButtonKind::Primary,
+                    false,
+                    theme,
+                    m,
+                )
+                .on_click(click)
+                .into_any_element()
+            };
+            body = body.child(
+                div()
+                    .mt(gap(m.plugins_buttons_top))
+                    .flex()
+                    .flex_shrink_0()
+                    .child(button),
+            );
+        }
+        if let Some(note) = available::offer_note(row) {
+            body = body.child(
+                div()
+                    .mt(gap(m.plugins_text_top))
+                    .min_h(px(line_h))
+                    .text_color(theme.text_secondary)
+                    .child(SharedString::from(note)),
+            );
+        }
+        body = body.child(
+            div()
+                .mt(gap(m.plugins_text_top))
+                .min_h(px(line_h))
+                .child(SharedString::from(e.description.clone())),
+        );
+        let asks = row.asks.iter().map(|a| (a.words.clone(), a.warn)).collect();
+        body = body.child(Self::section("Asks for", asks, tui, theme, m, cell));
+        for (title, lines) in available::facts(e) {
+            let lines = lines.into_iter().map(|l| (l, false)).collect();
+            body = body.child(Self::section(title, lines, tui, theme, m, cell));
+        }
+        body.into_any_element()
     }
 
     /// A titled block of lines in the detail.
@@ -682,6 +1244,9 @@ impl PluginsView {
     }
 
     fn render_detail(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> AnyElement {
+        if let Some(row) = self.selected_available() {
+            return self.render_available_detail(row, theme, m, cx);
+        }
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
         let Some(row) = self.selected_row() else {
@@ -1005,9 +1570,10 @@ impl Render for PluginsView {
             .h(px(m.keymap_field_height))
             .pl(px(m.settings_control_pad_x))
             .gap(px(m.popup_row_icon_gap))
-            .when(focused && self.shown.is_empty(), |d| {
-                d.border_color(theme.text_dangerous)
-            })
+            .when(
+                focused && self.shown.is_empty() && self.shown_available.is_empty(),
+                |d| d.border_color(theme.text_dangerous),
+            )
             .child(icon(
                 "expui/general/search",
                 m.icon_size,

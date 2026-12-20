@@ -7,7 +7,9 @@
 //! in the first window) and a workspace's `weep.packs.recommended` naming
 //! packs that are not on (once a workspace and list), each with a link to
 //! the tab. A switch, an install and a removal take effect at once
-//! (`pack_live.rs`).
+//! (`pack_live.rs`). Step 6: Install from the pack index
+//! (`weep-pack-index`, off the main thread), the gear's Refresh Index,
+//! and the index's link to its setting.
 
 use super::*;
 use crate::actions::{InstallPack, OpenPlugins};
@@ -79,6 +81,16 @@ impl Workspace {
                 }
                 PluginsViewEvent::More { at } => this.plugins_more(view, *at, cx),
                 PluginsViewEvent::Remove { id } => this.remove_pack(id.clone(), cx),
+                PluginsViewEvent::Install { id } => this.install_from_index(view, id.clone(), cx),
+                PluginsViewEvent::IndexSettings => {
+                    let window = this.window;
+                    let weak = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.show_index_setting(window, cx));
+                        });
+                    });
+                }
                 PluginsViewEvent::Switched { name, on } => {
                     this.notify(
                         Level::Info,
@@ -198,9 +210,17 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let entries = vec![MenuEntry::custom("Install from Disk...", |window, cx| {
+        let mut entries = vec![MenuEntry::custom("Install from Disk...", |window, cx| {
             window.dispatch_action(Box::new(InstallPack), cx);
         })];
+        // The index asked again, whatever its kept copy's age: only while
+        // the user's own settings have it on.
+        if view.read(cx).index_on() {
+            let again = view.clone();
+            entries.push(MenuEntry::custom("Refresh Index", move |_, cx| {
+                again.update(cx, |v, cx| v.fetch_index(true, cx));
+            }));
+        }
         let focus = Some(view.read(cx).focus_handle(cx));
         self.open_menu(entries, at, focus, cx);
     }
@@ -246,6 +266,84 @@ impl Workspace {
                 this.refresh_plugins(cx);
             },
         );
+    }
+
+    /// The index's link: the Settings tab at its "Pack Index" group.
+    fn show_index_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(&crate::actions::OpenSettings, window, cx);
+        let group = crate::plugins_view::INDEX_SETTINGS_GROUP;
+        for pane in &self.panes {
+            for tab in &pane.tabs {
+                if let TabView::Settings(view) = &tab.view {
+                    view.update(cx, |view, cx| view.show_group(group, cx));
+                }
+            }
+        }
+    }
+
+    /// Install from the index, on the user's click: downloaded and checked
+    /// against the entry's size and SHA-256 off the main thread, then
+    /// installed as Install from Disk installs, and left off. The gate is
+    /// the user's own settings' now; off, nothing is asked.
+    fn install_from_index(
+        &mut self,
+        view: Entity<PluginsView>,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = view.read(cx).entry(&id) else {
+            return;
+        };
+        let gate = crate::plugins_view::gate_now(cx);
+        let Some(dir) = weep_pack::user_packs_dir() else {
+            self.notify_error(
+                &format!("Cannot install {}", entry.name),
+                "WEEP has no config folder here".to_string(),
+                cx,
+            );
+            return;
+        };
+        view.update(cx, |v, cx| v.set_installing(&id, true, cx));
+        let name = entry.name.clone();
+        let job = cx.background_spawn(async move {
+            weep_pack_index::install(
+                &gate,
+                &entry,
+                &dir,
+                &crate::pack_host::check_full,
+                weep_pack_index::ARCHIVE_TIMEOUT,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                view.update(cx, |v, cx| v.set_installing(&id, false, cx));
+                match result {
+                    Ok(done) => {
+                        this.pack_installed(&done, cx);
+                        this.refresh_plugins(cx);
+                        view.update(cx, |v, cx| v.select_id(&done.id, cx));
+                    }
+                    Err(reasons) => {
+                        this.notify_error(&format!("Cannot install {name}"), reasons.join("\n"), cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A pack installed, from disk or the index: a new one left off (even
+    /// if an old entry enables the id), an update kept on or off unless it
+    /// asks for more (then off until enabled again), and the run follows
+    /// at once.
+    fn pack_installed(&mut self, done: &weep_pack::install::Installed, cx: &mut Context<Self>) {
+        let (title, text) = crate::pack_live::installed_words(done, cx);
+        if !done.updated || done.widens() {
+            crate::plugins_view::switch(&done.id, false, false, cx);
+        }
+        crate::pack_live::reload_now(cx);
+        self.notify(Level::Success, title, Some(text), cx);
     }
 
     /// `weep/install-pack`: the path prompt, on the home folder.
@@ -297,19 +395,7 @@ impl Workspace {
                     if this.prompt.as_ref() == Some(&prompt) {
                         this.prompt = None;
                     }
-                    let (title, text) = crate::pack_live::installed_words(&done, cx);
-                    if done.updated && !done.widens() {
-                        // Its on or off kept; the new version takes effect
-                        // now if it is on.
-                        crate::pack_live::reload_now(cx);
-                    } else {
-                        // A new pack is left off, even if an old entry
-                        // enables the id; an update that asks for more
-                        // stays off until it is enabled again.
-                        crate::plugins_view::switch(&done.id, false, false, cx);
-                        crate::pack_live::reload_now(cx);
-                    }
-                    this.notify(Level::Success, title, Some(text), cx);
+                    this.pack_installed(&done, cx);
                     let window = this.window;
                     let id = done.id.clone();
                     let weak = cx.weak_entity();
