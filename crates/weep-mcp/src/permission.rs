@@ -188,8 +188,10 @@ const READS: &[&str] = &[
     "FROM",
 ];
 
-/// What one statement is, by its words ([`script::keywords`]).
-fn by_words(words: &[String]) -> Category {
+/// What one statement is, by its words ([`script::keywords`]); `text` is
+/// its text, for what the words do not show (MySQL's `@` of a user
+/// variable).
+fn by_words(words: &[String], text: &str) -> Category {
     let Some(first) = words.first().map(String::as_str) else {
         // Nothing but comments: nothing runs.
         return Category::ReadData;
@@ -219,12 +221,28 @@ fn by_words(words: &[String]) -> Category {
                         || WRITES_DATA.contains(&w)
                         || WRITES_SCHEMA.contains(&w)
                 })
-                .map(|at| by_words(&words[at + 1..]));
+                .map(|at| by_words(&words[at + 1..], ""));
             inner
                 .unwrap_or(Category::WriteSchema)
                 .max(Category::ReadData)
         }
         "EXPLAIN" => Category::ReadData,
+        // MySQL's `HANDLER t OPEN | READ | CLOSE` reads a table's rows.
+        "HANDLER" => Category::ReadData,
+        // MySQL's `LOAD DATA` and `LOAD XML` add rows; DuckDB's `LOAD` an
+        // extension (below, unknown).
+        "LOAD" if matches!(words.get(1).map(String::as_str), Some("DATA" | "XML")) => {
+            Category::WriteData
+        }
+        // MySQL's `LOCK TABLES` and `UNLOCK TABLES` hold others' writes,
+        // as a transaction does.
+        "LOCK" | "UNLOCK" if has("TABLES") || has("TABLE") || has("INSTANCE") => {
+            Category::WriteData
+        }
+        // MySQL's user variables (`SET @a = ...`) are the session's own;
+        // any other `SET` (a system variable, a password, `NAMES`) is
+        // unknown.
+        "SET" if user_variables(text, words) => Category::ReadData,
         // `PRAGMA user_version = 3` sets; `PRAGMA table_info(t)` reads.
         "PRAGMA" => Category::WriteSchema,
         w if READS.contains(&w) => Category::ReadData,
@@ -235,9 +253,33 @@ fn by_words(words: &[String]) -> Category {
     }
 }
 
-/// What one statement's text is.
+/// Whether a `SET` sets MySQL's user variables alone: `@name`, never
+/// `@@name` nor a word that reaches past the session.
+fn user_variables(text: &str, words: &[String]) -> bool {
+    let rest = text.trim_start();
+    let rest = rest.get(3..).unwrap_or_default().trim_start();
+    rest.starts_with('@')
+        && !text.contains("@@")
+        && !words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD"
+            )
+        })
+}
+
+/// What one statement's text is, its words read by every dialect's lexer
+/// at once.
 pub fn classify(statement: &str) -> Category {
-    let words = script::keywords(statement);
+    classify_words(statement, script::keywords(statement))
+}
+
+/// What one statement's text is, read by `driver`'s lexer.
+pub fn classify_in(statement: &str, driver: &Driver) -> Category {
+    classify_words(statement, script::keywords_in(statement, driver))
+}
+
+fn classify_words(statement: &str, words: Vec<String>) -> Category {
     if words.first().is_some_and(|w| w == "PRAGMA") {
         // An `=` (or a call's brackets with a value) sets; read through
         // `script::kind`, which knows the `=`.
@@ -246,7 +288,7 @@ pub fn classify(statement: &str) -> Category {
             _ => Category::WriteSchema,
         };
     }
-    by_words(&words)
+    by_words(&words, statement)
 }
 
 /// A text's statements in order, each with its kind, split by the
@@ -256,7 +298,7 @@ pub fn classify_text(text: &str, driver: &Driver) -> Vec<(String, Category)> {
         .iter()
         .map(|statement| {
             let sql = statement.text(text).to_string();
-            let category = classify(&sql);
+            let category = classify_in(&sql, driver);
             (sql, category)
         })
         .collect()
@@ -351,6 +393,55 @@ mod tests {
             classify("EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1"),
             WriteSchema
         );
+    }
+
+    #[test]
+    fn mysql_s_own_statements_have_their_kinds() {
+        let cases = [
+            ("SHOW TABLES", ReadData),
+            ("SHOW CREATE TABLE t", ReadData),
+            ("DESCRIBE t", ReadData),
+            ("DESC t", ReadData),
+            ("HANDLER t OPEN", ReadData),
+            ("HANDLER t READ FIRST", ReadData),
+            (
+                "LOAD DATA LOCAL INFILE '/tmp/x.csv' INTO TABLE t",
+                WriteData,
+            ),
+            ("LOAD XML INFILE 'x.xml' INTO TABLE t", WriteData),
+            ("REPLACE INTO t VALUES (1)", WriteData),
+            ("LOCK TABLES t WRITE", WriteData),
+            ("UNLOCK TABLES", WriteData),
+            ("SET @a = 1", ReadData),
+            ("SET @a := (SELECT max(id) FROM t), @b = 2", ReadData),
+            ("SET @@global.max_connections = 10", WriteSchema),
+            ("SET GLOBAL max_connections = 10", WriteSchema),
+            ("SET sql_mode = ''", WriteSchema),
+            ("SET NAMES utf8mb4", WriteSchema),
+            ("SET PASSWORD = 'x'", WriteSchema),
+            ("SELECT * FROM t INTO OUTFILE '/tmp/x'", WriteSchema),
+            ("LOAD httpfs", WriteSchema),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(classify_in(sql, &Driver::Mysql), expected, "{sql}");
+        }
+        // MySQL's lexer: a backslash escape and a `#` comment hide words.
+        let my = Driver::Mariadb;
+        assert_eq!(
+            classify_in(r"WITH a AS (SELECT 'it\'s DELETE') SELECT * FROM a", &my),
+            ReadData
+        );
+        assert_eq!(
+            classify_in("WITH a AS (SELECT 1) SELECT * FROM a # DELETE", &my),
+            ReadData
+        );
+        let text = "DELIMITER //\nCREATE PROCEDURE p() BEGIN DELETE FROM t; END //\n\
+                    DELIMITER ;\nSELECT `delete` FROM t; SELECT \"x;y\"";
+        let kinds: Vec<Category> = classify_text(text, &Driver::Mysql)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(kinds, [WriteSchema, ReadData, ReadData]);
     }
 
     #[test]

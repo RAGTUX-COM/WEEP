@@ -37,8 +37,8 @@ pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
-pub mod ddl;
 pub mod datagrip;
+pub mod ddl;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]

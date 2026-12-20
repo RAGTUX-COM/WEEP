@@ -440,6 +440,28 @@ mod tests {
     }
 
     #[test]
+    fn mysql_names_are_in_backticks_and_its_strings_name_nothing() {
+        let catalog = shop();
+        let my = |text: &str| {
+            let caret = text.find('|').expect("a caret");
+            let text = text.replace('|', "");
+            let cx = Context {
+                driver: &Driver::Mysql,
+                catalog: Some(&catalog),
+            };
+            named_at(&text, caret, cx)
+        };
+        assert_eq!(my("SELECT * FROM `us|ers`"), t("public", "users"));
+        assert_eq!(my("SELECT * FROM `audit`.`l|og`"), t("audit", "log"));
+        assert_eq!(
+            my("SELECT `u`.`na|me` FROM users u"),
+            c("public", "users", "name")
+        );
+        assert_eq!(my("SELECT \"us|ers\""), None);
+        assert_eq!(my("SELECT 1 # us|ers"), None);
+    }
+
+    #[test]
     fn nothing_or_an_unknown_name_says_so() {
         assert_eq!(at("SELECT 1 |"), None);
         assert_eq!(at("SELECT 'us|ers'"), None);

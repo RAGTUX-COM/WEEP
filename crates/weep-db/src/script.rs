@@ -665,6 +665,17 @@ pub fn keywords(sql: &str) -> Vec<String> {
     words(sql).0
 }
 
+/// [`keywords`] read by one dialect's lexer: MySQL's `#` comments and
+/// backslash escapes, which every dialect's at once does not know.
+pub fn keywords_in(sql: &str, driver: &Driver) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    tokens(&chars, dialect(driver))
+        .into_iter()
+        .filter(|token| token.tok == Tok::Word)
+        .map(|token| upper(&chars, token))
+        .collect()
+}
+
 /// What the statement does, by its first keyword (a `WITH` by whether a
 /// write is in it). Leading comments are passed over.
 pub fn kind(sql: &str) -> Kind {

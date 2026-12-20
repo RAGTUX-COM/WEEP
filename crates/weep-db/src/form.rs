@@ -86,6 +86,24 @@ pub const DRIVERS: &[DriverRow] = &[
         pgpass: true,
         extensions: &[],
     },
+    DriverRow {
+        id: "mysql.8",
+        name: "MySQL",
+        shape: Shape::Server,
+        scheme: "mysql",
+        port: Some(3306),
+        pgpass: false,
+        extensions: &[],
+    },
+    DriverRow {
+        id: "mariadb",
+        name: "MariaDB",
+        shape: Shape::Server,
+        scheme: "mariadb",
+        port: Some(3306),
+        pgpass: false,
+        extensions: &[],
+    },
 ];
 
 /// A driver's row, `None` for a driver the form does not offer.
@@ -363,7 +381,7 @@ impl Draft {
             match url::parse(&self.url) {
                 Err(e) => out.push(problem(Field::Url, e)),
                 Ok(parts) => {
-                    if Driver::of_scheme(&parts.scheme).as_ref() != Some(&self.driver) {
+                    if !self.driver.takes_scheme(&parts.scheme) {
                         out.push(problem(
                             Field::Url,
                             format!(

@@ -886,7 +886,7 @@ impl Session {
     /// catalog now. Inside a PostgreSQL transaction the read is guarded by
     /// a savepoint, so a failing one leaves the transaction as it was.
     pub fn ddl(&mut self, object: &crate::ddl::Object) -> Result<String, Error> {
-        if matches!(self.inner, Inner::DuckDb(_)) {
+        if matches!(self.inner, Inner::DuckDb(_) | Inner::Mysql(_)) {
             self.settle(false);
         }
         let driver = self.driver();
@@ -901,6 +901,11 @@ impl Session {
             Inner::Postgres(session) => guarded(session, in_transaction, |session| {
                 crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
             }),
+            // `SHOW` commits nothing, and a failed one leaves MySQL's
+            // transaction as it was: no guard is needed.
+            Inner::Mysql(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
         };
         self.refresh();
         result

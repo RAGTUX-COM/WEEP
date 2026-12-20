@@ -201,7 +201,7 @@ fn source(
     if !driver.is_supported() {
         return Err(format!("WEEP has no driver for `{}`", driver.id()));
     }
-    if Driver::of_scheme(&parts.scheme).as_ref() != Some(&driver) {
+    if !driver.takes_scheme(&parts.scheme) {
         return Err(format!("its URL is not one of {}", driver.name()));
     }
     let mut connection = Connection {
@@ -372,6 +372,63 @@ mod tests {
     }
 
     #[test]
+    fn mysql_and_mariadb_data_sources_come_by_their_ids() {
+        let clip = "#DataSourceSettings#\n\
+            <data-source name=\"shop\"><driver-ref>mysql.8</driver-ref>\
+            <jdbc-url>jdbc:mysql://db.example:3307/shop</jdbc-url><user-name>ann</user-name></data-source>\n\
+            <data-source name=\"old\"><driver-ref>mysql</driver-ref>\
+            <jdbc-url>jdbc:mysql://localhost/legacy</jdbc-url></data-source>\n\
+            <data-source name=\"maria\"><driver-ref>mariadb</driver-ref>\
+            <jdbc-url>jdbc:mariadb://maria:3306/stock</jdbc-url></data-source>\n\
+            <data-source name=\"mixed\"><driver-ref>mysql.8</driver-ref>\
+            <jdbc-url>jdbc:mariadb://maria/stock</jdbc-url></data-source>";
+        let imported = parse(clip, None, Path::new("/w"), Path::new("/w")).unwrap();
+        assert_eq!(imported.skipped, []);
+        let rows: Vec<(String, Option<String>, Option<u16>, Option<String>)> = imported
+            .rows
+            .iter()
+            .map(|(c, _)| {
+                (
+                    c.driver.id().to_string(),
+                    c.host.clone(),
+                    c.port,
+                    c.database.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "mysql.8".into(),
+                    Some("db.example".into()),
+                    Some(3307),
+                    Some("shop".into())
+                ),
+                (
+                    "mysql.8".into(),
+                    Some("localhost".into()),
+                    None,
+                    Some("legacy".into())
+                ),
+                (
+                    "mariadb".into(),
+                    Some("maria".into()),
+                    Some(3306),
+                    Some("stock".into())
+                ),
+                (
+                    "mysql.8".into(),
+                    Some("maria".into()),
+                    None,
+                    Some("stock".into())
+                ),
+            ]
+        );
+        assert_eq!(imported.rows[0].1.user.as_deref(), Some("ann"));
+    }
+
+    #[test]
     fn what_is_not_datagrips_says_so() {
         assert!(parse("<project/>", None, Path::new("/"), Path::new("/")).is_err());
         assert!(parse("<data-source", None, Path::new("/"), Path::new("/"))
@@ -387,6 +444,11 @@ mod tests {
         assert_eq!(driver_of("sqlite.xerial"), Driver::Sqlite);
         assert_eq!(driver_of("postgresql.aws_wrapper"), Driver::Postgresql);
         assert_eq!(driver_of("duckdb"), Driver::Duckdb);
+        assert_eq!(driver_of("mysql.8"), Driver::Mysql);
+        assert_eq!(driver_of("mysql"), Driver::Mysql);
+        assert_eq!(driver_of("mysql.cloud_sql.8"), Driver::Mysql);
+        assert_eq!(driver_of("mariadb"), Driver::Mariadb);
+        assert_eq!(driver_of("mariadb.aws_wrapper"), Driver::Mariadb);
         assert_eq!(driver_of("h2.unified"), Driver::Other("h2.unified".into()));
     }
 

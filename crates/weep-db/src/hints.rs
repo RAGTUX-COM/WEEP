@@ -663,6 +663,28 @@ mod tests {
     }
 
     #[test]
+    fn mysql_s_backticks_and_replace_get_hints() {
+        let cat = shop();
+        let my = Driver::Mysql;
+        assert_eq!(
+            shown(
+                "insert into `orders` (`total`, id) values (9.5, 1)",
+                &my,
+                None
+            ),
+            ["total:9.5", "id:1"]
+        );
+        assert_eq!(
+            shown(
+                "REPLACE INTO customers VALUES (1, 'it\\'s', NULL)",
+                &my,
+                Some(&cat)
+            ),
+            ["id:1", "name:'it\\'s'", "email:NULL"]
+        );
+    }
+
+    #[test]
     fn insert_values_from_the_catalog_when_the_list_is_left_out() {
         let cat = shop();
         assert_eq!(
@@ -1025,7 +1047,12 @@ mod tests {
                     insert into orders (id, total) values (1, 2), ((select 1), $$q$$) returning *; \
                     insert or replace into customers select * from customers union select 1, 2, 3; \
                     insert into archive.old_orders as t overriding system value values (";
-        for driver in [Driver::Sqlite, Driver::Postgresql, Driver::Duckdb] {
+        for driver in [
+            Driver::Sqlite,
+            Driver::Postgresql,
+            Driver::Duckdb,
+            Driver::Mysql,
+        ] {
             for end in 0..=text.chars().count() {
                 let cut: String = text.chars().take(end).collect();
                 for h in hints(&cut, &driver, Some(&cat), Kinds::ALL) {

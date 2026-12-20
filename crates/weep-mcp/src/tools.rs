@@ -697,20 +697,16 @@ fn describe_object(cx: &Context, args: &Map<String, Value>) -> Answered {
     }
 }
 
-/// A name as a statement writes it, in double quotes (all three dialects).
-pub fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 /// The statement a preview runs: every column of the table, qualified by
-/// its schema (and DuckDB's database).
+/// its schema (and DuckDB's database), each name in the dialect's quotes
+/// (MySQL's backticks).
 pub fn preview_sql(driver: &Driver, schema: &Schema, table: &str) -> String {
     let mut parts = Vec::new();
     if let (Driver::Duckdb, Some(database)) = (driver, &schema.database) {
-        parts.push(quoted(database));
+        parts.push(driver.quote(database));
     }
-    parts.push(quoted(&schema.name));
-    parts.push(quoted(table));
+    parts.push(driver.quote(&schema.name));
+    parts.push(driver.quote(table));
     format!("SELECT * FROM {}", parts.join("."))
 }
 
@@ -1081,6 +1077,14 @@ mod tests {
                 "t"
             ),
             "SELECT * FROM \"public\".\"t\""
+        );
+        let shop = Schema {
+            name: "shop".into(),
+            ..Schema::default()
+        };
+        assert_eq!(
+            preview_sql(&Driver::Mariadb, &shop, "my`t"),
+            "SELECT * FROM `shop`.`my``t`"
         );
     }
 

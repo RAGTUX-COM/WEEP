@@ -222,6 +222,7 @@ fn mysql_sessions() {
     notices(&server);
     kept_results(&server);
     edits(&server);
+    ddl(&server);
 }
 
 fn connecting(server: &Server) {
@@ -1019,4 +1020,160 @@ fn edits(server: &Server) {
         one(&mut session, "select name from items where id = 1"),
         "pen's \\ nib"
     );
+}
+
+fn ddl_object(kind: weep_db::ddl::Kind, name: &str, table: Option<&str>) -> weep_db::ddl::Object {
+    weep_db::ddl::Object {
+        kind,
+        database: None,
+        schema: "shapes".to_string(),
+        name: name.to_string(),
+        table: table.map(str::to_string),
+        arguments: None,
+    }
+}
+
+/// Open DDL (the revisit's step 9): every object's definition, run again
+/// in the database made anew, makes the same catalog.
+fn ddl(server: &Server) {
+    use weep_db::ddl::Kind;
+    let mut session = open(server, &Options::default());
+    let mut definitions = vec![
+        "create database shapes",
+        "create table shapes.owners (id int auto_increment primary key, \
+         name varchar(40) not null unique comment 'who')",
+        "create table shapes.items (id int primary key, \
+         owner int, price decimal(10,2) not null default 0 check (price >= 0), \
+         doubled decimal(12,2) as (price * 2) stored, code varchar(10) unique, \
+         `select` text, \
+         constraint items_owner foreign key (owner) references shapes.owners (id) \
+         on delete cascade, \
+         index by_owner (owner, price desc), index by_note (`select`(8))) comment 'sold'",
+        "create view shapes.dear as select id, price from shapes.items where price > 100",
+        "create trigger shapes.items_stamp before insert on shapes.items \
+         for each row set new.code = upper(new.code)",
+        "create procedure shapes.clear(in below decimal(10,2)) \
+         begin delete from shapes.items where price < below; select row_count(); end",
+        "create function shapes.twice(x int) returns int deterministic return x * 2",
+    ];
+    if server.mariadb {
+        definitions.push("create sequence shapes.serials start with 20 increment by 5");
+    }
+    for sql in definitions {
+        exec(&mut session, sql);
+    }
+    let read = |session: &mut Session, kind, name: &str, table: Option<&str>| {
+        session
+            .ddl(&ddl_object(kind, name, table))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let items = read(&mut session, Kind::Table, "items", None);
+    for part in [
+        "CREATE TABLE `items` (",
+        "`price` decimal(10,2) NOT NULL DEFAULT",
+        "KEY `by_owner` (`owner`,`price` DESC)",
+        "CONSTRAINT `items_owner` FOREIGN KEY (`owner`) REFERENCES `owners` (`id`) ON DELETE CASCADE",
+        "COMMENT='sold';",
+    ] {
+        assert!(items.contains(part), "{part}\n---\n{items}");
+    }
+    // A trigger's statement after the table's: MySQL writes it again,
+    // MariaDB keeps it as written.
+    let lower = items.to_lowercase();
+    assert!(
+        lower.contains("trigger shapes.items_stamp before insert")
+            || lower.contains("trigger `items_stamp` before insert on `items`"),
+        "{items}"
+    );
+    let owners = read(&mut session, Kind::Table, "owners", None);
+    let dear = read(&mut session, Kind::View, "dear", None);
+    assert!(
+        dear.contains("VIEW `dear` AS") || dear.contains("VIEW `shapes`.`dear` AS"),
+        "{dear}"
+    );
+    let trigger = read(&mut session, Kind::Trigger, "items_stamp", Some("items"));
+    assert!(trigger.contains("CREATE DEFINER="), "{trigger}");
+    assert!(items.contains(trigger.trim()), "{trigger}");
+    let clear = read(&mut session, Kind::Routine, "clear", None);
+    assert!(
+        clear.contains("PROCEDURE `clear`(in below decimal(10,2))"),
+        "{clear}"
+    );
+    let twice = read(&mut session, Kind::Routine, "twice", None);
+    assert!(
+        twice.contains("FUNCTION `twice`(x int) RETURNS int"),
+        "{twice}"
+    );
+    assert_eq!(
+        read(&mut session, Kind::Index, "by_owner", Some("items")),
+        "CREATE INDEX by_owner ON shapes.items (owner, price DESC);\n"
+    );
+    assert_eq!(
+        read(&mut session, Kind::Index, "by_note", None),
+        "CREATE INDEX by_note ON shapes.items (`select`(8));\n"
+    );
+    assert_eq!(
+        read(&mut session, Kind::Index, "code", Some("items")),
+        "CREATE UNIQUE INDEX code ON shapes.items (code);\n"
+    );
+    let primary = session
+        .ddl(&ddl_object(Kind::Index, "PRIMARY", Some("items")))
+        .unwrap_err();
+    assert!(primary.message.contains("table"), "{primary}");
+    let gone = session
+        .ddl(&ddl_object(Kind::Table, "nothing", None))
+        .unwrap_err();
+    assert!(gone.message.contains("any more"), "{gone}");
+    let gone = session
+        .ddl(&ddl_object(Kind::Routine, "nothing", None))
+        .unwrap_err();
+    assert!(gone.message.contains("any more"), "{gone}");
+    let mut all = vec![owners, items, dear, clear, twice];
+    if server.mariadb {
+        let serials = read(&mut session, Kind::Sequence, "serials", None);
+        assert!(
+            serials.starts_with("CREATE SEQUENCE `serials`"),
+            "{serials}"
+        );
+        all.push(serials);
+    } else {
+        assert!(session
+            .ddl(&ddl_object(Kind::Sequence, "serials", None))
+            .is_err());
+    }
+
+    // Inside a transaction of the user's a read, failed or not, leaves it
+    // open: `SHOW` commits nothing.
+    session.set_transactions(Transactions::Manual).unwrap();
+    exec(
+        &mut session,
+        "insert into shapes.owners (name) values ('x')",
+    );
+    assert!(session
+        .ddl(&ddl_object(Kind::Table, "nothing", None))
+        .is_err());
+    read(&mut session, Kind::Table, "owners", None);
+    assert_eq!(session.transaction(), TransactionState::Open);
+    session.rollback().unwrap();
+    session.set_transactions(Transactions::Auto).unwrap();
+
+    // Everything again from its definitions alone, in the database made
+    // anew (the server writes a table's name without its database).
+    let key = ["shapes".to_string()];
+    let before = session.introspect(&key).unwrap();
+    exec(&mut session, "drop database shapes");
+    exec(&mut session, "create database shapes");
+    exec(&mut session, "use shapes");
+    for sql in &all {
+        for statement in weep_db::script::split(sql, &driver(server)) {
+            let text = statement.text(sql);
+            session
+                .run(text, 0)
+                .unwrap_or_else(|e| panic!("{text}: {e}"));
+        }
+    }
+    exec(&mut session, "use shop");
+    let after = session.introspect(&key).unwrap();
+    let shapes = |c: &weep_db::Catalog| c.schema("shapes").cloned().unwrap();
+    assert_eq!(shapes(&before), shapes(&after));
 }

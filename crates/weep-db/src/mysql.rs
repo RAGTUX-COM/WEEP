@@ -712,7 +712,8 @@ impl Mysql {
         self.lock().batch(sql)
     }
 
-    fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
+    /// A catalog query's rows, every value as text.
+    pub(crate) fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
         self.lock().rows(sql)
     }
 

@@ -14,6 +14,12 @@
 //!   with their types, defaults, identity, generation and `NOT NULL`, then
 //!   the constraints; a partition as `PARTITION OF` its parent).
 //!
+//! - **MySQL and MariaDB** print each with `SHOW CREATE TABLE`, `VIEW`,
+//!   `PROCEDURE`, `FUNCTION`, `TRIGGER` and MariaDB's `SEQUENCE`; a table's
+//!   has its indexes and keys. An index has no `SHOW CREATE`: its
+//!   `CREATE INDEX` is put together from `information_schema.STATISTICS`.
+//!   The server writes a table's and a trigger's name without its database.
+//!
 //! A table's or a view's statement is followed by those of its indexes and
 //! triggers, and in PostgreSQL by its comments, so the text makes the whole
 //! object again. Every statement ends with `;`. Names are written as
@@ -153,6 +159,7 @@ pub(crate) fn read(driver: &Driver, object: &Object, rows: Rows) -> Result<Strin
         Driver::Sqlite => sqlite(object, rows)?,
         Driver::Duckdb => duckdb(object, rows)?,
         Driver::Postgresql => postgres(object, rows)?,
+        Driver::Mysql | Driver::Mariadb => mysql(driver, object, rows)?,
         Driver::Other(id) => return Err(Error::new(format!("WEEP has no driver for `{id}`"))),
     };
     Ok(format!("{}\n", text.trim_end()))
@@ -283,6 +290,129 @@ fn duckdb(object: &Object, rows: Rows) -> Result<String, Error> {
             )))
         }
     }
+}
+
+// ---- MySQL and MariaDB ------------------------------------------------------------
+
+fn mysql(driver: &Driver, object: &Object, rows: Rows) -> Result<String, Error> {
+    let quote = |name: &str| driver.quote(name);
+    let place = |name: &str| format!("{}.{}", quote(&object.schema), quote(name));
+    let schema = crate::mysql::literal(&object.schema);
+    // `SHOW CREATE`'s statement, in column `at` of its one row.
+    let show = |rows: Rows, what: &str, name: &str, at: usize| -> Result<String, Error> {
+        let found = rows(&format!("SHOW CREATE {what} {}", place(name))).map_err(|e| {
+            // No such table, routine, trigger: it was dropped meanwhile.
+            match e.code.as_deref() {
+                Some("1146" | "1305" | "1360" | "1347") => not_there(object),
+                _ => e,
+            }
+        })?;
+        let row = found.first().ok_or_else(|| not_there(object))?;
+        text(row, at).map(|sql| statement(&sql)).ok_or_else(|| {
+            Error::new(format!(
+                "the server shows {} only to its owner or a user with the right to see it",
+                object.name
+            ))
+        })
+    };
+    match object.kind {
+        Kind::Table => {
+            let mut out = vec![show(rows, "TABLE", &object.name, 1)?];
+            for row in rows(&format!(
+                "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS                  WHERE EVENT_OBJECT_SCHEMA = {schema} AND EVENT_OBJECT_TABLE = {}                  ORDER BY ACTION_ORDER, TRIGGER_NAME",
+                crate::mysql::literal(&object.name)
+            ))? {
+                out.push(show(rows, "TRIGGER", &name(&row, 0), 2)?);
+            }
+            Ok(out.join("\n\n"))
+        }
+        Kind::View => show(rows, "VIEW", &object.name, 1),
+        Kind::Trigger => show(rows, "TRIGGER", &object.name, 2),
+        Kind::Sequence => show(rows, "SEQUENCE", &object.name, 1),
+        Kind::Routine => {
+            let found = rows(&format!(
+                "SELECT ROUTINE_TYPE FROM information_schema.ROUTINES                  WHERE ROUTINE_SCHEMA = {schema} AND ROUTINE_NAME = {}                  AND ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION')",
+                crate::mysql::literal(&object.name)
+            ))?;
+            let row = found.first().ok_or_else(|| not_there(object))?;
+            show(rows, &name(row, 0), &object.name, 2)
+        }
+        Kind::Index => mysql_index(driver, object, rows),
+    }
+}
+
+/// An index's `CREATE INDEX`, from `information_schema.STATISTICS` (the
+/// server has no `SHOW CREATE INDEX`). A key's index is its table's.
+fn mysql_index(driver: &Driver, object: &Object, rows: Rows) -> Result<String, Error> {
+    let quote = |name: &str| identifier(name, driver);
+    let mut wanted = format!(
+        "TABLE_SCHEMA = {} AND INDEX_NAME = {}",
+        crate::mysql::literal(&object.schema),
+        crate::mysql::literal(&object.name)
+    );
+    if let Some(table) = &object.table {
+        wanted.push_str(&format!(
+            " AND TABLE_NAME = {}",
+            crate::mysql::literal(table)
+        ));
+    }
+    let query = |expression: &str| {
+        format!(
+            "SELECT TABLE_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, SUB_PART, COLLATION, \
+             {expression} FROM information_schema.STATISTICS WHERE {wanted} \
+             ORDER BY TABLE_NAME, SEQ_IN_INDEX"
+        )
+    };
+    // MySQL 8's functional parts have their expression; MariaDB has no
+    // such column.
+    let found = match rows(&query("EXPRESSION")) {
+        Err(e) if e.code.as_deref() == Some("1054") => rows(&query("NULL"))?,
+        found => found?,
+    };
+    let Some(first) = found.first() else {
+        return Err(not_there(object));
+    };
+    if object.name == "PRIMARY" {
+        return Err(Error::new(
+            "the primary key is the table's: Open DDL of the table shows it",
+        ));
+    }
+    let table = name(first, 0);
+    let kind = match (name(first, 2).as_str(), flag(first, 1)) {
+        ("FULLTEXT", _) => "FULLTEXT ",
+        ("SPATIAL", _) => "SPATIAL ",
+        (_, false) => "UNIQUE ",
+        _ => "",
+    };
+    let parts: Vec<String> = found
+        .iter()
+        .filter(|row| name(row, 0) == table)
+        .map(|row| {
+            let mut part = match (text(row, 3), text(row, 6)) {
+                (Some(column), _) => quote(&column),
+                (None, Some(expression)) => format!("({expression})"),
+                (None, None) => crate::catalog::EXPRESSION.to_string(),
+            };
+            if let Some(length) = text(row, 4) {
+                part.push_str(&format!("({length})"));
+            }
+            if name(row, 5) == "D" {
+                part.push_str(" DESC");
+            }
+            part
+        })
+        .collect();
+    let using = match name(first, 2).as_str() {
+        "HASH" => " USING HASH",
+        _ => "",
+    };
+    Ok(statement(&format!(
+        "CREATE {kind}INDEX {} ON {}.{} ({}){using}",
+        quote(&object.name),
+        quote(&object.schema),
+        quote(&table),
+        parts.join(", ")
+    )))
 }
 
 // ---- PostgreSQL -------------------------------------------------------------------

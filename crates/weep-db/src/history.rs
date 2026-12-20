@@ -506,14 +506,14 @@ fn duckdb(read: &Read) -> bool {
     create_secret || setting || named || token
 }
 
-/// MySQL and MariaDB, for the lane that adds them (the revisit's step 15):
+/// MySQL and MariaDB (`Driver::Mysql`, `Driver::Mariadb`; the revisit's step 15):
 /// `CREATE USER`, `ALTER USER` and `GRANT` with `IDENTIFIED BY` or
 /// `IDENTIFIED WITH ... BY` or `AS`, and the calls that take a key
 /// (`AES_ENCRYPT`, `AES_DECRYPT`, `DES_ENCRYPT`, `DES_DECRYPT`, `ENCODE`,
 /// `DECODE`); `SET PASSWORD`, `MASTER_PASSWORD` and `SOURCE_PASSWORD` are
 /// [`SAID`]'s.
 pub fn mysql(sql: &str) -> bool {
-    let read = read_statement(sql, &Driver::Other("mysql".to_string()));
+    let read = read_statement(sql, &Driver::Mysql);
     mysql_read(&read)
 }
 
@@ -548,12 +548,12 @@ pub fn secret(sql: &str, driver: &Driver) -> bool {
         return true;
     }
     let read = read_statement(sql, driver);
-    // No `_` arm: a driver added here (MySQL's, step 15) must say which
-    // forms are its own. MySQL's are `mysql_read`.
+    // No `_` arm: a driver added here must say which forms are its own.
     match driver {
         Driver::Sqlite => sqlite(&read),
         Driver::Postgresql => postgresql(&read),
         Driver::Duckdb => duckdb(&read),
+        Driver::Mysql | Driver::Mariadb => mysql_read(&read),
         Driver::Other(_) => {
             sqlite(&read) || postgresql(&read) || duckdb(&read) || mysql_read(&read)
         }
@@ -996,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn mysql_s_forms_wait_for_its_driver() {
+    fn mysql_s_forms_are_its_drivers() {
         for sql in [
             "CREATE USER 'ann'@'%' IDENTIFIED BY 'hunter2'",
             "ALTER USER ann IDENTIFIED WITH caching_sha2_password BY 'x'",
@@ -1006,8 +1006,22 @@ mod tests {
             "CHANGE MASTER TO MASTER_HOST = 'db', MASTER_PASSWORD = 'x'",
             "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = 'x'",
         ] {
-            assert!(secret(sql, &Driver::Other("mysql".into())), "{sql}");
+            for driver in [Driver::Mysql, Driver::Mariadb, Driver::Other("x".into())] {
+                assert!(secret(sql, &driver), "{driver:?}: {sql}");
+            }
         }
+        // Its own lexer: a backslash escape does not end the string early,
+        // a `#` comment hides nothing, a backtick name is no string.
+        assert!(secret(
+            r"CREATE USER 'a\'b'@'%' IDENTIFIED BY 'x' # note",
+            &Driver::Mysql
+        ));
+        assert!(!secret("select `identified`, `by` from t", &Driver::Mysql));
+        assert!(!secret(
+            "select aes from t # aes_encrypt(",
+            &Driver::Mariadb
+        ));
+        assert!(!secret("select 1", &Driver::Mysql));
         assert!(mysql("CREATE USER 'ann'@'%' IDENTIFIED BY 'hunter2'"));
         assert!(mysql("select aes_decrypt(d, 'key') from t"));
         assert!(!mysql("CREATE USER ann"));
