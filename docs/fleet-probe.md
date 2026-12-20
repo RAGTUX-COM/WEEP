@@ -5814,6 +5814,25 @@ The tui skin's form of it is in `docs/tui-skin.md`, "Tabs". Not measured: the sa
 bottom and right panels and in a half (taken to be the same row), a tab cut on the left
 clicked (taken as the mirror image), and whether Fleet's row follows a tab dragged along it.
 
+## A side pane's list scrolled under its top edge (Linux, `xprobe.py` display 143, scale 2, 2026-12-20)
+
+Fleet 1.48 on the probe fixture with 80 more files at its root (`zz-file-01.txt` ...), the
+left panel at its 360 px on Files; wheel notches down over the tree (one, three, forty) and
+back. Shots (scratch, not kept): `pane-fade-fleet-{rest,notch1,notch3,bottom,top}.png`. The
+fade was read by comparing each row's glyph pixels with the same row at rest: their distance
+from the island's `#18191B` over that at rest is the fade's clear share at that height.
+
+| What | Fleet | WEEP |
+|---|---|---|
+| A list scrolled away from its top | its top 12 px fade into the island's colour: nothing of a row shows at the list's top edge (device row 152, the tab strip's bottom) and the share shown climbs in a straight line, 0.016 at 152, 0.228 at 157, 0.521 at 164, 0.811 at 171, 1 from 176 (24 device px); the tab strip's own pixels are untouched | `LIST_TOP_FADE` 12, measured: `scrollbar::top_fade`, a gradient from `island_background` to clear over the list's top 12 px, painted over the rows |
+| At rest (offset 0) | no fade: the root row's box reads `#363739` from its first device row | the same: none at offset 0 (`scrollbar::faded`) |
+| The bottom edge | no fade: the last rows are cut at the island's edge at the same brightness as when whole | the same: none |
+| Which lists | Files probed; taken to be every side pane's list | Files, Search, Git (changed files, unsynced commits), History, Snapshots, Problems, TODO, Bookmarks, Database, Symbols, Breakpoints, Debug (frames, variables), Tests' tree, the build tool's tool, Coverage, Stacks, Hierarchy and a pack's tool; not the outputs (Run, Terminal, consoles, Query Output, Memory, Disassembly) |
+
+Estimates: that the fade is all or nothing (a scroll of less than 12 px was not tried: a wheel
+notch is 30), and that the other tools' lists, and the lists under a tool's own header (Search
+under its fields, Git under its commit field), fade as Files does. Not in the tui skin.
+
 **Keys dead after a restart (WEEP's own defect, fixed 2026-12-07).** With no tab open the focus
 went to the file tree's handle at startup and after a popup closed, whether or not a panel
 showed the tree. A restored layout with the left panel closed, empty or on another tool leaves

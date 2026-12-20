@@ -1744,6 +1744,7 @@ impl DatabaseTool {
                     .min_h_0()
                     .relative()
                     .child(div().size_full().px(px(m.panel_pad_x)).child(list))
+                    .child(crate::scrollbar::top_fade(&base, &theme, &m))
                     .child(scrollbar(
                         "database-scrollbar",
                         &base,

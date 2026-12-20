@@ -694,6 +694,7 @@ impl BookmarksTool {
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .children(children)
+            .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()
     }
 

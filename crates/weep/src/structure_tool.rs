@@ -556,6 +556,7 @@ impl StructureTool {
             .flex()
             .flex_col()
             .children(children)
+            .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()
     }
 

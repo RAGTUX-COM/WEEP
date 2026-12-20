@@ -1484,7 +1484,8 @@ impl Render for GitTool {
                 .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
-                .children(rows),
+                .children(rows)
+                .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             cx,
         );
         let commit_press = entity.clone();
@@ -2008,6 +2009,7 @@ impl GitTool {
                 .flex()
                 .flex_col()
                 .children(body)
+                .child(crate::scrollbar::top_fade(&self.sync_scroll, theme, m))
                 .into_any_element(),
             focus_cycle::scrolls_end().into_any_element(),
         ]
@@ -2586,7 +2588,8 @@ impl Render for HistoryTool {
                 .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
-                .children(commits),
+                .children(commits)
+                .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             cx,
         );
         div()

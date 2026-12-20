@@ -12,10 +12,10 @@
 
 use crate::theme::{metrics, Metrics, Theme};
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, Along, App, Axis, Bounds, Context, Corners,
-    DispatchPhase, Div, DragMoveEvent, ElementId, Entity, Hitbox, HitboxBehavior, Hsla,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba,
-    ScrollHandle, Stateful, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size, Along, App,
+    Axis, Bounds, Context, Corners, DispatchPhase, Div, DragMoveEvent, ElementId, Entity, Hitbox,
+    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Render, Rgba, ScrollHandle, Stateful, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -79,6 +79,62 @@ pub fn scrollbar(
             .into_any_element()
         }
     })
+}
+
+/// The fade at the top of a side pane's list (Fleet's, `docs/fleet-probe.md`,
+/// "A side pane's list scrolled under its top edge"): while `handle`'s list
+/// is scrolled away from its top, its top `LIST_TOP_FADE` px go from the
+/// island's colour, opaque at the list's top edge, to clear in a straight
+/// ramp, so the rows passing under the tab strip or the tool's own header
+/// fade out instead of being cut. None at rest and none at the bottom, as
+/// in Fleet; none in the tui skin, whose rows are whole cells.
+///
+/// One element for every side pane: place it after the list, as its last
+/// child or a later sibling, so it paints over the rows. It takes no room
+/// and no pointer: it reads the list's bounds and offset off the handle
+/// while painting, so it follows a scroll made in that frame (a keyboard
+/// move, a reveal, the thumb dragged) as well as the wheel.
+pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    let handle = handle.clone();
+    let color = theme.island_background;
+    let height = m.list_top_fade;
+    crate::skin::with_window(move |_, cx| {
+        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+            return div().into_any_element();
+        }
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                if !faded(f32::from(handle.offset().y)) {
+                    return;
+                }
+                let list = handle.bounds();
+                let band = Bounds::new(
+                    list.origin,
+                    size(list.size.width, px(height).min(list.size.height)),
+                );
+                window.paint_quad(fill(
+                    band,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(color, 0.),
+                        linear_color_stop(color.opacity(0.), 1.),
+                    ),
+                ));
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
+        .into_any_element()
+    })
+}
+
+/// Whether a list scrolled to `offset` (gpui's: negative once scrolled
+/// down) shows its top fade: from the first pixel away from the top.
+pub fn faded(offset: f32) -> bool {
+    offset < 0.
 }
 
 /// A popup's scrollbar: [`scrollbar`] with the popup's narrower thumb
@@ -790,6 +846,13 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_list_fades_at_its_top_only_once_scrolled() {
+        assert!(!faded(0.));
+        assert!(faded(-0.5));
+        assert!(faded(-300.));
     }
 
     #[test]

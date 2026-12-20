@@ -1472,6 +1472,7 @@ impl TestTool {
             .flex_col()
             .text_size(px(m.ui_font_size))
             .children(tree_rows)
+            .child(crate::scrollbar::top_fade(&self.tree_scroll, &theme, &m))
             .map(|d| {
                 if stacked {
                     d.h(relative(0.5)).flex_shrink_0()
