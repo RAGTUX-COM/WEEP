@@ -7881,6 +7881,14 @@ dependencies = [
 [[package]]
 name = "weep-pyproject"
 version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-crates",
+ "weep-toolchain",
+]
 
 [[package]]
 name = "weep-run"
