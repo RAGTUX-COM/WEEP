@@ -1482,7 +1482,7 @@ mod tests {
                 "weep/cargo",
                 "expui/nodes/module",
                 "weep/console",
-                "weep/file-rust",
+                "expui/language/rust",
                 "weep/tests",
                 "weep/cargo",
                 "expui/nodes/module",
