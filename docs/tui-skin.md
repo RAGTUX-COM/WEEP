@@ -519,6 +519,29 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Status items: segments after a `│`, as the toolchain's; Goto groups and settings pages are
   Goto's and the Settings tab's own tui rows.
 
+### Keymap (`keymap_view.rs`)
+- The field sits on the island's first row with the frame's `├──┤` rule under it (the
+  table's header has a second one under it); text is the grid's mono font throughout.
+- Fleet's style (`"weep.keymap.style": "fleet"`): the field as `› Search actions` with `⌨`
+  (filled while it records a shortcut) and the gear's `≡` beside it, then a row per action, its
+  title on the left and its chords as words joined by "or" on the right; the selected row filled,
+  `⋮` in a three-cell column on a lit row.
+- The table (the default): the same field with a `↓` cell before `⌨`, filled while Sort by
+  Precedence is on; a header row `Command  Keybinding  When  Source` in `text_secondary` over a
+  `─` rule across the width; each row's cells in whole-cell columns (Keybinding 22, When 30,
+  Source 10, two cells apart, Command the rest): the title, then the action id in
+  `text_tertiary`; the chord as words (`Ctrl+K Ctrl+S`), no boxes; the When text, in
+  `text_tertiary` while it is the table's contexts rather than a `weep.when`; the source. A
+  removal entry is in `text_tertiary`, its chord struck through. Edit When... turns
+  the When cell into a field (`›` and the text); an expression that does not parse is in
+  `text_dangerous`.
+- With vim mode on, vim's rows on the same cells: a mapping's keys as words joined by spaces
+  (`Space f f`, `Ctrl+L`), its modes as the When text (`vim normal, visual`), Source `Vim` or
+  `Vim RC`. A keymap row vim takes in every mode is in `text_tertiary` like a removal, its When
+  ending ` · Vim takes it`; one vim takes in some modes ends ` · Vim in normal, visual mode`,
+  one it hears first ` · Vim first`, the note and its dot in `text_tertiary`, a cell either side
+  of the dot; the When comes first, the note giving way to `…`.
+
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
 - `open` (Ctrl+O): ` Open ` in the top edge, the path as the `›` row (a long one shifted to show

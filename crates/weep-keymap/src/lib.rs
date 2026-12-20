@@ -10,6 +10,15 @@
 //! spelling (`period`, `leftbracket`, `digit7`, `numpadenter`, `return`).
 //! Fleet allows `//` comments and trailing commas, so the parser strips
 //! them first.
+//!
+//! WEEP adds one key of its own to an entry, `weep.when`: the condition the
+//! chord is heard under, a gpui key context predicate (`Editor`,
+//! `Editor && !Terminal`, `Workspace > FileTree`). Fleet's entries have
+//! none (its classes read `key`, the platform keys, `action` and
+//! `trigger`); without it the app binds the action where its own table
+//! says. Every binding also carries the [`Source`] it came from, which the
+//! Keymap tab shows and the precedence follows: a later binding wins
+//! over an earlier one in the same context.
 
 pub mod user;
 
@@ -35,6 +44,22 @@ impl Platform {
     }
 }
 
+/// Where a binding comes from, in the order the app lays them over each
+/// other: a later layer's binding wins over an earlier one's in the same
+/// context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Source {
+    /// Fleet's defaults, bundled with WEEP.
+    #[default]
+    Default,
+    /// The preset the `keymap` setting names (one of Fleet's files).
+    Preset,
+    /// WEEP's own chords for that preset, where it leaves them free.
+    Weep,
+    /// The user's `keymap.json`.
+    User,
+}
+
 /// One entry of the `keymap` array.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Binding {
@@ -43,9 +68,26 @@ pub struct Binding {
     pub win: Option<String>,
     pub linux: Option<String>,
     pub action: String,
-    /// Fleet's optional `when` context; kept verbatim, unused for now.
-    #[serde(default)]
+    /// WEEP's `weep.when`: the gpui key context predicate the chord is
+    /// heard under, in place of the one the app's table gives the action
+    /// (normalised: [`normalize_when`]; empty is none).
+    #[serde(default, rename = "weep.when", deserialize_with = "when_field")]
     pub when: Option<String>,
+    /// The layer the entry was read from; not in the file.
+    #[serde(skip)]
+    pub source: Source,
+}
+
+fn when_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw: Option<String> = Option::deserialize(d)?;
+    Ok(raw.as_deref().and_then(normalize_when))
+}
+
+/// A `weep.when` as WEEP compares and writes it: its runs of white space
+/// made one space, trimmed; `None` when nothing is left.
+pub fn normalize_when(when: &str) -> Option<String> {
+    let s = when.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!s.is_empty()).then_some(s)
 }
 
 impl Binding {
@@ -68,6 +110,26 @@ pub struct Resolved {
     /// gpui's spelling (`ctrl-shift-[`), for `KeyBinding::new`.
     pub keystroke: String,
     pub action: String,
+    /// The entry's `weep.when`, if any.
+    pub when: Option<String>,
+    pub source: Source,
+    /// The entry's place in [`Keymap::bindings`]: the order the app binds
+    /// in, a higher one winning over a lower in the same context.
+    pub index: usize,
+}
+
+/// An entry that takes a chord away (`"action": "-debug/step-into"`), as
+/// the Keymap tab lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub chord: String,
+    /// The action it takes the chord from, without the `-`.
+    pub action: String,
+    /// Only the bindings with this same `weep.when` lose the chord (none:
+    /// those with none).
+    pub when: Option<String>,
+    pub source: Source,
+    pub index: usize,
 }
 
 #[derive(Deserialize)]
@@ -143,21 +205,54 @@ impl Keymap {
         })
     }
 
+    /// The same keymap with every entry marked as read from `source`.
+    pub fn with_source(mut self, source: Source) -> Keymap {
+        for b in &mut self.bindings {
+            b.source = source;
+        }
+        self
+    }
+
+    /// The entries that take a chord away on `platform`, in file order.
+    pub fn removals(&self, platform: Platform) -> Vec<Removal> {
+        self.bindings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, b)| {
+                let action = b.action.strip_prefix('-')?;
+                Some(Removal {
+                    chord: b.chord_for(platform)?.to_string(),
+                    action: action.to_string(),
+                    when: b.when.clone(),
+                    source: b.source,
+                    index,
+                })
+            })
+            .collect()
+    }
+
     /// Every binding that applies on `platform`, in file order. Chords that
     /// gpui cannot express (mouse buttons) are left out.
     ///
     /// An entry whose action starts with `-` (`{"key": "f11", "action":
     /// "-debug/step-into"}`, what Fleet's Keymap tab writes to remove a
     /// chord the preset gives) takes that chord away from that action as
-    /// bound by the entries before it, and binds nothing.
+    /// bound by the entries before it, and binds nothing. It takes the chord
+    /// only from the bindings with the same `weep.when` (none from none, as
+    /// in Fleet's files, which have none), so a removal written for one
+    /// binding leaves a conditioned one on the same chord alone.
     pub fn resolved(&self, platform: Platform) -> Vec<Resolved> {
         let mut out: Vec<Resolved> = Vec::new();
-        for b in &self.bindings {
+        for (index, b) in self.bindings.iter().enumerate() {
             let Some(chord) = b.chord_for(platform) else {
                 continue;
             };
             if let Some(action) = b.action.strip_prefix('-') {
-                out.retain(|r| !(r.action == action && same_chord(&r.chord, chord, platform)));
+                out.retain(|r| {
+                    !(r.action == action
+                        && same_chord(&r.chord, chord, platform)
+                        && r.when == b.when)
+                });
                 continue;
             }
             let Some(keystroke) = chord_to_gpui_on(chord, platform) else {
@@ -167,6 +262,9 @@ impl Keymap {
                 chord: chord.to_string(),
                 keystroke,
                 action: b.action.clone(),
+                when: b.when.clone(),
+                source: b.source,
+                index,
             });
         }
         out
@@ -546,6 +644,83 @@ mod tests {
         assert_eq!(of("debug/step-into"), ["ctrl-semicolon"]);
         assert_eq!(of("debug/other"), ["f11"]);
         assert!(of("-debug/step-into").is_empty());
+    }
+
+    #[test]
+    fn when_is_weeps_key_and_a_removal_with_one_takes_only_its_own() {
+        let k = Keymap::parse(
+            r#"{"keymap": [
+                {"key": "f11", "action": "step"},
+                {"key": "f11", "action": "step", "weep.when": "  Editor   &&  !Terminal "},
+                {"key": "f12", "action": "step", "weep.when": "Editor"},
+                {"key": "f12", "action": "step"},
+                {"key": "f11", "action": "-step", "weep.when": "Editor && !Terminal"},
+                {"key": "f12", "action": "-step"},
+                {"key": "f9", "action": "other", "weep.when": "   "},
+                {"key": "f8", "action": "other", "when": "Editor"}
+            ]}"#,
+        )
+        .unwrap()
+        .with_source(Source::User);
+        assert_eq!(k.bindings[1].when.as_deref(), Some("Editor && !Terminal"));
+        assert_eq!(k.bindings[6].when, None, "a blank weep.when is none");
+        assert_eq!(
+            k.bindings[7].when, None,
+            "VS Code's `when` is not WEEP's key"
+        );
+        let r = k.resolved(Platform::Linux);
+        let got: Vec<(&str, Option<&str>, usize)> = r
+            .iter()
+            .map(|x| (x.chord.as_str(), x.when.as_deref(), x.index))
+            .collect();
+        // The f12 removal has no condition: the conditioned f12 stays.
+        assert_eq!(
+            got,
+            [
+                ("f11", None, 0),
+                ("f12", Some("Editor"), 2),
+                ("f9", None, 6),
+                ("f8", None, 7)
+            ],
+            "{r:?}"
+        );
+        assert!(r.iter().all(|x| x.source == Source::User));
+        let removals = k.removals(Platform::Linux);
+        assert_eq!(removals.len(), 2);
+        assert_eq!(removals[0].action, "step");
+        assert_eq!(removals[0].when.as_deref(), Some("Editor && !Terminal"));
+        assert_eq!(removals[1].index, 5);
+    }
+
+    #[test]
+    fn sources_follow_the_layers_through_a_preset() {
+        let base = Keymap::parse(r#"{"keymap": [{"key": "f1", "action": "a"}]}"#).unwrap();
+        let preset = Keymap::parse(r#"{"keymap": [{"key": "f2", "action": "b"}]}"#)
+            .unwrap()
+            .with_source(Source::Preset);
+        let own = Keymap::parse(r#"{"keymap": [{"key": "f3", "action": "weep/c"}]}"#)
+            .unwrap()
+            .with_source(Source::Weep);
+        let user = Keymap::parse(r#"{"keymap": [{"key": "f4", "action": "a"}]}"#)
+            .unwrap()
+            .with_source(Source::User);
+        let mut k = base;
+        k.merge_preset(preset, Some(own), Platform::Linux);
+        k.merge(user);
+        let got: Vec<(String, Source, usize)> = k
+            .resolved(Platform::Linux)
+            .into_iter()
+            .map(|r| (r.chord, r.source, r.index))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("f1".into(), Source::Default, 0),
+                ("f2".into(), Source::Preset, 1),
+                ("f3".into(), Source::Weep, 2),
+                ("f4".into(), Source::User, 3),
+            ]
+        );
     }
 
     #[test]

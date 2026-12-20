@@ -121,7 +121,85 @@ fn shown_rhs(rhs: &[MapItem]) -> String {
         .collect()
 }
 
+/// A mapping as an app lists it (WEEP's Keymap tab): the same left and
+/// right side in several modes is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappingInfo {
+    /// The modes it is for, in Vim's order: `"normal"`, `"visual"`,
+    /// `"select"`, `"operator"`, `"insert"`, `"command"`.
+    pub modes: Vec<&'static str>,
+    /// The left side as typed (the leader already put in).
+    pub lhs: Vec<Key>,
+    /// The left side in Vim's notation (`\ff`, `<C-h>`, `<Space>w`).
+    pub lhs_text: String,
+    /// The right side in Vim's notation (`<Action>(goto/file)`, `gj`,
+    /// `<Nop>`).
+    pub rhs_text: String,
+    /// The action ids its right side runs (`<Action>(id)`), in order.
+    pub actions: Vec<String>,
+    pub noremap: bool,
+}
+
+impl MapMode {
+    const ALL: [MapMode; 6] = [
+        MapMode::Normal,
+        MapMode::Visual,
+        MapMode::Select,
+        MapMode::OpPending,
+        MapMode::Insert,
+        MapMode::CmdLine,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            MapMode::Normal => "normal",
+            MapMode::Visual => "visual",
+            MapMode::Select => "select",
+            MapMode::OpPending => "operator",
+            MapMode::Insert => "insert",
+            MapMode::CmdLine => "command",
+        }
+    }
+}
+
 impl Mappings {
+    /// Every mapping, a left and right side defined in several modes once,
+    /// in the order first met (by mode, then as defined).
+    pub fn list(&self) -> Vec<MappingInfo> {
+        let mut out: Vec<(MappingInfo, Vec<MapItem>)> = Vec::new();
+        for mode in MapMode::ALL {
+            for m in self.of(mode) {
+                if let Some((info, _)) = out
+                    .iter_mut()
+                    .find(|(i, rhs)| i.lhs == m.lhs && *rhs == m.rhs && i.noremap == m.noremap)
+                {
+                    info.modes.push(mode.name());
+                    continue;
+                }
+                let actions = m
+                    .rhs
+                    .iter()
+                    .filter_map(|i| match i {
+                        MapItem::Action(id) => Some(id.clone()),
+                        MapItem::Key(_) => None,
+                    })
+                    .collect();
+                out.push((
+                    MappingInfo {
+                        modes: vec![mode.name()],
+                        lhs: m.lhs.clone(),
+                        lhs_text: shown_keys(&m.lhs),
+                        rhs_text: shown_rhs(&m.rhs),
+                        actions,
+                        noremap: m.noremap,
+                    },
+                    m.rhs.clone(),
+                ));
+            }
+        }
+        out.into_iter().map(|(i, _)| i).collect()
+    }
+
     fn of(&self, mode: MapMode) -> &[Mapping] {
         &self.modes[mode as usize]
     }

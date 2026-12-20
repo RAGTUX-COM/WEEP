@@ -348,6 +348,35 @@ fn ctrl_chords_and_clearing() {
 }
 
 #[test]
+fn mappings_are_listed_once_with_their_modes() {
+    let mut vim = Vim::new();
+    assert!(vim.mappings().is_empty());
+    let errors = vim.source(
+        "let mapleader = \" \"\n\
+         nnoremap <leader>ff <Action>(goto/file)\n\
+         xnoremap <leader>ff <Action>(goto/file)\n\
+         nmap j gj\n\
+         inoremap <C-l> <Nop>\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let m = vim.mappings();
+    assert_eq!(m.len(), 3, "{m:?}");
+    assert_eq!(m[0].lhs_text, "<Space>ff");
+    assert_eq!(m[0].modes, ["normal", "visual"]);
+    assert_eq!(m[0].actions, ["goto/file"]);
+    assert_eq!(m[0].rhs_text, "<Action>(goto/file)");
+    assert!(m[0].noremap);
+    assert_eq!(
+        (m[1].lhs_text.as_str(), m[1].rhs_text.as_str()),
+        ("j", "gj")
+    );
+    assert!(!m[1].noremap && m[1].actions.is_empty());
+    assert_eq!(m[2].modes, ["insert"]);
+    assert_eq!(m[2].rhs_text, "<Nop>");
+    assert_eq!(m[2].lhs, parse_keys("<C-l>"));
+}
+
+#[test]
 fn normal_command_and_macros() {
     check_mapped(&[
         // `:normal` maps, `:normal!` does not.
@@ -466,4 +495,29 @@ fn function_keys() {
     run.keys("<F5>");
     assert!(run.consumed);
     assert_eq!(run.shown(), "|b");
+}
+
+#[test]
+fn ctrl_chords_by_the_modes_that_take_them() {
+    let modes = |c: char| Vim::ctrl_chord_modes(c).names();
+    let all = ["normal", "visual", "insert"];
+    for c in ['a', 'd', 'e', 'u', 'w', 'y', 'h', 'j', 'm', 'n', 'p'] {
+        assert_eq!(modes(c), all, "Ctrl+{c}");
+    }
+    // Insert mode leaves Ctrl+B, F, X, V, Q to the app (cut, paste...).
+    for c in ['b', 'f', 'g', 'q', 'v', 'x'] {
+        assert_eq!(modes(c), ["normal", "visual"], "Ctrl+{c}");
+    }
+    assert_eq!(modes('o'), ["normal", "insert"]);
+    assert_eq!(modes('r'), ["normal", "insert"]);
+    assert_eq!(modes('i'), ["normal"]);
+    assert_eq!(modes('t'), ["insert"]);
+    // Escape's chords: normal mode with nothing to end leaves them.
+    assert_eq!(modes('['), ["visual", "insert"]);
+    assert_eq!(modes('c'), ["visual", "insert"]);
+    // No meaning in any mode: the app's.
+    for c in ['s', 'l', 'k'] {
+        assert!(!Vim::ctrl_chord_modes(c).any(), "Ctrl+{c}");
+    }
+    assert!(Vim::ctrl_chord_modes('d').all());
 }

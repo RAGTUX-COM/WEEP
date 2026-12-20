@@ -4185,9 +4185,13 @@ impl Workspace {
                         Some(TabView::Tool(tool)) => {
                             self.tool_tui_edges(Some(tool.tab), cell, theme, m, cx)
                         }
-                        // The field's row, then a rule over the rows.
+                        // The field's row, then a rule over the rows; the
+                        // table's header row has a rule under it too.
                         Some(TabView::Keymap(_)) => crate::skin::Edges {
-                            rules_from_top: vec![2],
+                            rules_from_top: match crate::keymap_view::Style::current(cx) {
+                                crate::keymap_view::Style::Fleet => vec![2],
+                                crate::keymap_view::Style::Table => vec![2, 4],
+                            },
                             ..Default::default()
                         },
                         Some(TabView::Plugins(_)) => crate::plugins_view::PluginsView::tui_edges(),

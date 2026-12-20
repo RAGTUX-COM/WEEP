@@ -69,6 +69,7 @@ bundle!(
     // the Notifications popup's crossed bell (WEEP's own drawings).
     "icons/weep/sliders-outline.svg",
     "icons/weep/keyboard.svg", // the settings menu and the Keymap tab
+    "icons/weep/sort-precedence.svg", // the Keymap table's Sort by Precedence
     "icons/weep/theme.svg",    // the settings menu
     "icons/weep/configure-workspace.svg", // the settings menu
     "icons/weep/menu-chevron.svg", // a submenu row's ›

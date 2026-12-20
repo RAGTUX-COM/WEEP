@@ -63,6 +63,8 @@ WEEP's config folder is WEEP's.
 |---|---|---|
 | `weep.skin` | setting, `"fleet"` or `"tui"`, default `"fleet"` | How WEEP draws itself: Fleet's look, or a terminal's on a grid of character cells (`docs/tui-skin.md`). Fleet has one look |
 | `weep.editor.highlightStyle` | setting, `"vscode"` or `"fleet"`, default `"vscode"` | How the editor highlights what the caret is on, the user's choice of VS Code's over Fleet's (2026-12-19). `vscode`: the word at the caret boxed (`identifier.underCaret`) with its other whole-word, case-sensitive occurrences in any file, keywords and plain text included; a one-line selection's other matches (case-insensitive, anywhere, not past 200 chars, not only spaces and tabs, every caret's selection the same text; a vim visual selection too) boxed in `editor.selection.focused` made fainter (`SELECTION_MATCH_ALPHA`); no current-line wash while a selection is not empty. `fleet`: identifiers in code only, not on a keyword, nothing for a selection, the wash under a selection. Behaviour read from VS Code 1.149's source and bundle (`wordHighlighter`, `SelectionHighlighter`, `currentLineHighlight`); no colour or size of VS Code's taken |
+| `weep.keymap.style` | setting, `"table"` or `"fleet"`, default `"table"` | How the Keymap tab (`open-keymap`) lists the keymap, the user's choice of VS Code's Keyboard Shortcuts table over Fleet's list (2026-12-19). `table`: a row per binding (a chord with its `weep.when`), per removal entry and per action with no chord, in four columns, Command, Keybinding, When (the binding's `weep.when`, else the contexts the app's table hears the action in, a list joined by commas, not a condition: an id may do something different in each) and Source (Default, the preset's name, WEEP, User); a Sort by Precedence toggle (the latest bound first: the order that decides among bindings heard in the same context, gpui preferring the deepest context under the focus before it), the search's `@source:`, `@command:` and a quoted chord, and Edit When..., Show Same Shortcuts and Copy Action ID in the row's menu (Fleet's words). `fleet`: Fleet's tab, a row per action with its chords joined by "or". Behaviour read from VS Code's Keyboard Shortcuts editor; no colour, size or picture of VS Code's taken |
+| `weep.when` in a keymap entry | key, a gpui key context predicate | The condition a binding is heard under, in place of the contexts WEEP's action table gives its action (`keymap::contexts_of`): `{"key": "ctrl-k", "action": "copy", "weep.when": "Editor && !Popup"}`. gpui's predicates: an identifier names a context of the focused element or one of its ancestors' (`Editor`, `Workspace`, `FileTree`, `Terminal`, `Popup`, `SearchTool`, `DataGrid`, ...; the When column shows each action's), with `!`, `&&`, `\|\|`, parentheses and `>` (a context inside another: `Workspace > FileTree`); `&&` asks both of one element's context. Under it the action's first gpui action binds once in that condition alone (its components' other keys too, `confirm`'s Space in a list, are not bound then). A removal entry (`"-copy"`) takes the chord only from the bindings with the same `weep.when`: one with none (all of Fleet's) from those with none, so a conditioned binding of the user's survives a removal of the preset's on the same chord. Fleet's keymap entries have no condition (its keymap classes read `key`, the platform keys, `action` and `trigger`), hence WEEP's own key; VS Code's `when` and its context names (`editorTextFocus`) are not read. An expression gpui does not parse binds nothing and is said on standard error; the Keymap tab refuses to write one |
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 | `weep/show-smart-mode` | action | What a click on the toolbar's lightning does, by keys: Smart Mode on when it was off, and its card opened with the focus, Tab walking its button and its "Try again" links. Fleet's lightning has no action id |
 | `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
@@ -100,6 +102,30 @@ only for the vimrc (`crates/weep/src/vim_rc.rs`).
 | `weep.vim.persistState` | setting, bool, default `true` | Keeps the engine's registers, file marks, command and search histories and last search and substitute between runs (Vim's viminfo) in `vim-state` in WEEP's config folder, one file for every window: read after the vimrc the first time vim mode is on, written whole (a temporary file renamed) at the quit and every minute while it changed; only a run that read it writes it. Fleet's plugin keeps nothing |
 | `weep/vim/edit-rc` | action, no chord | "Edit Vim RC File": the vimrc `weep.vim.rcFile` names or the one found, in a tab; with none, an empty `vimrc` made in WEEP's config folder. A save sources it again |
 | `weep/vim/reload-rc` | action, no chord | "Reload Vim RC File": sources the vimrc again now, its mappings cleared first; a notification says what came of it |
+
+While vim mode is on, the Keymap tab's table (`weep.keymap.style` "table") lists what vim hears
+before the keymap (`crates/weep/src/keymap_view/vim_rows.rs`): a row per vimrc mapping (Source
+"Vim RC"; its keys a box each as the table writes keys, "Space", "f", "Ctrl+L"; the title of the
+action an `<Action>(id)` runs with the id muted, else "Vim | " and its right side, `<Nop>` as
+"Vim | Disabled", with the left side in Vim's notation as the id; When its modes, "vim normal,
+visual"), a row per Ctrl chord vim takes in the editor (Source "Vim", "Vim | Half Page Down", id
+`<C-d>`; its modes after `Editor` when not all of normal, visual and insert; a chord vim has no
+meaning for has none, a chord a mapping of it alone has is that mapping's row), and the keys
+`weep.vim.lists` and `weep.vim.fields` give (j, k, gg, G, Ctrl+D, Ctrl+U, a panel's Ctrl+W and
+`/` in `List, FileTree`; Escape in `Input`). They come first, and first in Sort by Precedence;
+`@source:vim` finds them all, `@source:vimrc` the mappings, a quoted `"<Space>ff"` a mapping by
+its keys (the `<...>` names in any case). A keymap binding heard while an editor has the focus
+(its `weep.when` or contexts evaluated as gpui does against the stack `Workspace`, `Editor`, so
+the workspace's Ctrl+F, Ctrl+R, Ctrl+O too) is marked by what the engine takes
+(`weep_vim::Vim::ctrl_chord_modes`, with the mappings' modes): a chord taken in normal, visual
+and insert mode muted with "· Vim takes it" after its When (the When kept whole, the note giving
+way to an ellipsis), one taken in some "· Vim in normal, visual mode" (Ctrl+X still cuts while
+typing), a key vim's normal mode uses (a char, Shift with one, Space, Escape, Enter, Backspace,
+Tab, Delete, Insert, the arrows, Home, End, Page Up and Down) "· Vim first"; F-keys, Alt, Ctrl+Shift, the platform's key and chords vim leaves are not
+marked. A vim row's menu has Edit Vim RC File, Show Same Shortcuts and Copy Action ID (a mapping
+that runs an action), no edit; Enter on a mapping opens the vimrc. The shortcut dialog names a
+chord vim takes "(taken by vim in the editor)", with the modes when not all, among its
+conflicts. The rows follow vim mode, `weep.vim.ctrlKeys`, the two settings and the vimrc live.
 
 ## Rust (M9), and what M10 added
 
