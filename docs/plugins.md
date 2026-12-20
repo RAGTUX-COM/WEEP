@@ -212,8 +212,12 @@ the fixture does not need.
    in the next, and every language, server and formatter of the table, dumped in order with
    `Debug` before and after, came out byte-identical. They keep Fleet's keys
    (`rust-analyzer.*`) and the native names (`cargo`, `libtest`, `flycheck`, `lldb-dap`, the
-   toolchain kind `rust`), which a pack from outside could not use; `--check-pack` on each
-   folder reports only the note that the bundled pack of that id must be disabled first.
+   toolchain kind `rust`), which a pack from outside could not use. So `weep --check-pack` passes `packs/toml`,
+   `packs/markdown` and `packs/sql` (with the note that the bundled pack of that id must be
+   disabled first) and refuses `packs/rust` as a pack from outside, as it reports
+   `packs/c-cpp`'s `lsp.clangd.arguments`: `libtest` and `cargo` not named `rust:<name>`,
+   `rust-analyzer` not under `rust.`. That is the namespace rule, not a gap in the format;
+   the bundled pack passes the bundled claims (`the_bundled_packs_pass_their_own_checks`).
 
    - **The boundaries** are what a user would look for in the Plugins tab, within the one
      constraint that a pack's rows are together in the table's order (a part of `PARTS`), so
