@@ -7207,3 +7207,17 @@ beside it whose menu is "Install from Disk..." (WEEP's own, as the Keymap tab's 
 | buttons, text | 16 under the head, 12 apart, 24 high; the text 16 under them on 18 px lines | `PLUGINS_BUTTONS_TOP` 16, `PLUGINS_BUTTON_GAP` 12, `PLUGINS_TEXT_TOP` 16, `PLUGINS_TEXT_LINE` 18 |
 | the detail's sections | none in Fleet | `PLUGINS_SECTION_GAP` 16 (estimate) |
 
+
+## What a pack shows (`docs/plugins.md`, step 5, 2026-12-19)
+
+Fleet has no packs: nothing here is measured, and every size a pack's surfaces draw is one
+measured already (the Symbols tool's rows, Fleet's empty tool, the status bar's items, the
+Settings rows, Goto's groups). What is new is where things go, each an estimate:
+
+- **A pack tool's panel**: the bottom panel, with the lists the run-time tools fill, as the
+  TODO and Problems tools (`tool_side`).
+- **A row's secondary text**: after the text in `list.text.secondary`, `tree_icon_gap` (the
+  tree's icon gap) on, as the Search tool's file row has its folder after the name.
+- **Status items**: after WEEP's own at the bar's right end, `status_gap` apart as theirs.
+- **A pack's settings page**: a section titled with the pack's name after Fleet's pages, one
+  untitled group; a Goto group after WEEP's own groups under the pack's title.

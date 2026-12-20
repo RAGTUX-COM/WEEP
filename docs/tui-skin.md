@@ -510,6 +510,15 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   filled (a user's pack) and `[ Disable ]`, then the text, each section's title in bold over its
   lines with a blank row before it. The list and the detail scroll by the pixel for now.
 
+### What a pack shows (`docs/plugins.md`, step 5)
+- A pack's tool (`pack_tool.rs`): the Symbols tool's tui rows, a cell of margin and two cells a
+  level, `▾`/`▸` on a row with children, the kind's glyph (the Problems tool's `✗ ▲ ●`, the
+  Tests tool's `✓ × ○ ●`, a file's the file tree's; a folder its chevron alone), the text,
+  then two cells and the secondary text in `text_secondary`. No rows: the empty state's tui
+  block with the pack's words and `[ Button ]`.
+- Status items: segments after a `│`, as the toolchain's; Goto groups and settings pages are
+  Goto's and the Settings tab's own tui rows.
+
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
 - `open` (Ctrl+O): ` Open ` in the top edge, the path as the `›` row (a long one shifted to show
