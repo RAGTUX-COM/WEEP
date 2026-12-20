@@ -108,6 +108,7 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_open_connections))
         .on_action(cx.listener(Workspace::database_open_ddl))
         .on_action(cx.listener(Workspace::database_reveal))
+        .on_action(cx.listener(Workspace::database_import_data))
 }
 
 /// The starts of the pack's action ids, for Goto to leave them out of a
@@ -139,7 +140,7 @@ pub fn hidden(databases: bool, tables: bool) -> Vec<&'static str> {
 pub fn has_table_file<'a>(files: impl IntoIterator<Item = &'a str>) -> bool {
     files
         .into_iter()
-        .any(|name| weep_db::csv::is_table_file(Path::new(name)))
+        .any(|name| weep_db::datafile::Format::of(Path::new(name)).is_some())
 }
 
 /// The driver of a database file, by its name: `.sqlite`, `.sqlite3` and
@@ -390,6 +391,12 @@ impl Workspace {
             DatabaseToolEvent::Delete(id) => self.ask_delete_connection(id.clone(), cx),
             DatabaseToolEvent::Paste(scope) => self.paste_connections(*scope, cx),
             DatabaseToolEvent::Import => self.import_datagrip(cx),
+            // Revisit step 13: the file is asked for (`workspace/tables.rs`).
+            DatabaseToolEvent::ImportData {
+                connection,
+                schema,
+                table,
+            } => self.ask_import_file(connection.clone(), schema.clone(), table.clone(), cx),
         }
     }
 
@@ -667,6 +674,17 @@ impl Workspace {
         }
     }
 
+    /// `weep/database/import-data`: a file imported into the selected table,
+    /// or a new table of the selected schema (revisit step 13).
+    fn database_import_data(
+        &mut self,
+        _: &DatabaseImportData,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.database_verb(Verb::ImportData, window, cx);
+    }
+
     /// `weep/database/open-connections`: the connections file in the
     /// editor, written first where the workspace has none.
     fn database_open_connections(
@@ -784,9 +802,13 @@ mod tests {
         // Step 14's `weep/database/mcp/write-config` is one of them.
         // Step 11's `weep/database/history` too.
         // Step 12's seven connection actions.
-        assert_eq!(listed(true, true).len(), 48);
-        assert!(own.count() >= 48);
+        // 37, and the revisit's step 13's 7 (the export menu and its four
+        // new formats, the two imports).
+        assert_eq!(listed(true, true).len(), 55);
+        assert!(own.count() >= 55);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
+        assert!(has_table_file(["data/rows.parquet"]));
+        assert!(has_table_file(["book.xlsx"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));
     }

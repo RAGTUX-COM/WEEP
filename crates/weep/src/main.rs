@@ -51,6 +51,7 @@ mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod history_popup; // the databases pack: the query history's list (`weep/database/history`)
+mod import_form; // the databases revisit, step 13: a file into a table
 mod input;
 mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;

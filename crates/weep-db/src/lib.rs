@@ -31,12 +31,16 @@
 //! - [`form`]: the connection form's values and the edits of the files it
 //!   makes; [`transfer`], a connection through the clipboard; [`datagrip`],
 //!   DataGrip's data sources read as connections.
+//! - [`datafile`]: a CSV, Parquet or spreadsheet file as a table's pages;
+//!   [`import`], such a file into a table of a connection; [`export`], rows
+//!   written out as CSV, TSV, JSON, Markdown or SQL `INSERT`s.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod datafile;
 pub mod datagrip;
 pub mod ddl;
 #[cfg(feature = "duckdb")]
@@ -45,10 +49,12 @@ mod duck;
 #[path = "duck_absent.rs"]
 mod duck;
 pub mod edit;
+pub mod export;
 pub mod form;
 pub mod grid;
 pub mod hints;
 pub mod history;
+pub mod import;
 pub mod inspect;
 pub mod log;
 mod mysql;
