@@ -3498,6 +3498,8 @@ impl Workspace {
         if let Some(dialog) = &self.dialog {
             out.push(dialog.clone().into_any_element());
         }
+        // Step 14: the calls an agent waits on the user's answer for.
+        out.extend(self.mcp_overlay(theme, m, self_entity.clone(), cx));
         let notifications = self.notifications.clone();
         if let Some(toasts) =
             self.notifications

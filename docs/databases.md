@@ -106,7 +106,7 @@ What it adds over what WEEP had, each a step below:
 | 11 | Query history (what each connection ran, searchable, run again) | Planned |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
-| 14 | The MCP server and its permissions (decision 13) | Planned |
+| 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`) |
 | 15 | MySQL and SQL Server | Planned |
 
 ## Steps and files
@@ -694,6 +694,111 @@ the grammar does not know are only partly right. No SQL inside dollar quotes or 
 strings. An index without a name has no outline row. In 1 of 1,750 rounds a broken SQL text
 parsed again from its old tree differed from a fresh parse (accepted in the test only when both
 have errors).
+
+### Step 14: the MCP server for agents
+
+**Built** (2026-12-20; `crates/weep-mcp`, `workspace/mcp.rs`; decision 13). Taken from the
+DataGrip extension's behaviour (its manifest's four permission settings, its skills' tool list,
+the MCP entry it writes for Claude Code), never its words: the tools' names and descriptions
+are WEEP's own.
+
+- **Transport.** MCP's Streamable HTTP, written by hand on `std::net` (`http`, `rpc`, `server`):
+  POST of JSON-RPC answered with `application/json`, a notification with 202, GET and DELETE
+  with 405 (the server sends nothing unasked and keeps no session). It listens on 127.0.0.1
+  alone, at a port the system picks, with a 256-bit bearer token made at its start from the
+  system's generator; every request is checked for the token (compared in constant time), a
+  `Host` naming loopback and, where a browser sends one, a loopback `Origin`, so no web page can
+  reach it or rebind a name to it. Protocol versions 2024-11-05 to 2025-11-25.
+- **The dependency choice.** The official `rmcp` crate (Apache-2.0, 3.16) serves Streamable
+  HTTP only as a `tower` service, so it needs `hyper` and `hyper-util` (or `axum`) besides
+  `http`, `http-body`, `sse-stream`, `tokio-stream`, `schemars`, `rmcp-macros` and more; none of
+  `hyper`, `axum` or `tower` is in WEEP's tree. The server needs one request at a time per
+  connection from a client on the same machine, so it is some 250 lines of HTTP/1.1 and
+  JSON-RPC on `serde_json`, and its one dependency besides `weep-db` and serde, `getrandom`
+  0.3 for the token, was in the tree already (through `tempfile`): no crate added, no GPL.
+- **One server a WEEP process, a path a workspace.** `weep.database.mcp.enabled` (off by
+  default) starts it and its turning off stops it. Each workspace registers with it and gets a
+  random key; every terminal the workspace opens while it runs has `WEEP_MCP_URL`
+  (`http://127.0.0.1:<port>/mcp/<key>`) and `WEEP_MCP_TOKEN`. An agent started there reaches
+  that workspace's connections (its own file's and WEEP's config folder's, the latter as
+  `user:<key>`) and no other's; the agent picks nothing. `/mcp` alone answers while one
+  workspace is open. A closed workspace's path answers 404.
+- **The client's configuration.** `weep/database/mcp/write-config` writes the workspace's
+  `.mcp.json` (every other entry kept) with `weep-database`: `"url": "${WEEP_MCP_URL}"` and
+  `"Authorization": "Bearer ${WEEP_MCP_TOKEN}"`, which Claude Code expands from the
+  environment when it starts. Neither the port nor the token is in a file, and the file can be
+  committed. Chosen over a copied `claude mcp add` line: the file is the project's, read by an
+  agent started in the workspace without a step of the user's, and a pasted line would put the
+  token in `~/.claude.json` unless written with the variables. (`claude mcp add --transport http
+  weep-database '${WEEP_MCP_URL}' --header 'Authorization: Bearer ${WEEP_MCP_TOKEN}'` does the
+  same by hand.)
+- **The tools** (`tools`): `list_connections` (id, name, driver, where it goes without a
+  password, read-only, state, server), `test_connection`, `create_connection` and
+  `edit_connection` (a row of `.weep/connections.json`, the user name in the `.local` twin; a
+  password in the arguments, the URL or the properties is refused), `list_schemas`,
+  `list_objects`, `describe_object` (columns, keys, foreign keys, indexes, checks, triggers, the
+  DDL where the catalog keeps it), `preview_table`, `run_sql` (several statements in order,
+  stopped at the first error), `fetch_rows` (any offset of a kept result), `cancel`,
+  `export_result` (every row as CSV to a new file inside the workspace). Rows come as CSV with
+  NULL an empty field and an empty text `""`, a page of 100 (at most 1,000); the last 32
+  results are kept, their keys above the console's. Left out, with a seam (a `TOOLS` row and an
+  arm of `call`): the recent queries (step 11) and import (step 13); export's `Format` takes
+  the files step's formats.
+- **Permissions** (`permission`): `weep.database.mcp.permissions.readSchema`, `writeSchema`,
+  `readData`, `writeData`, each `ask` (the default), `allow` or `deny`, read from the user's
+  settings alone (a workspace's file cannot loosen them; the Settings page's "Database Tools for
+  Agents" group, Tools section, user scope only). Listing connections and `cancel` need none,
+  a test and the schema tools read schema, a preview reads data. A SQL text is split by the
+  connection's dialect and each statement classified by `script`'s lexer (past comments,
+  strings and quoted names): `SELECT`, `TABLE`, `VALUES`, `SHOW`, `EXPLAIN`, `DESCRIBE`, a
+  reading `WITH` or `PRAGMA` read data; `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY`, `CALL`,
+  `REPLACE`, a writing `WITH` and the transaction statements (a `COMMIT` keeps writes, on the
+  user's session) change data; `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, `REVOKE`,
+  `COMMENT`, `RENAME`, `SELECT ... INTO`, a setting `PRAGMA` and everything else (`SET`,
+  `ATTACH`, `VACUUM`, `DO`, ...) change the schema, the most dangerous kind; `EXPLAIN ANALYZE`
+  is the statement it runs. A text needs each category of its statements: one denied denies
+  the call unrun, and one prompt asks for all that are asked. A denial answers the agent with
+  the setting's key or "the user said no"; no answer in 120 s denies.
+- **The prompt.** A card over the window's bottom right (the tui skin: a box under the
+  toolbar's right) with "An agent asks: ...", the tool, the connection's name and the
+  categories, the exact SQL in the editor's font (scrolling past 12 lines; cut with `…` in the
+  tui skin), and Deny and Allow. Not modal: the window goes on, several cards stack, and the
+  call waits on its own thread. A connection the agent creates or edits is said in a
+  notification.
+- **Quiet.** Off until the user turns it on; nothing listens, no thread runs and the terminals'
+  environment is unchanged before. A tool may open a connection (and the store then asks for a
+  password in its own dialog): the agent asked for it and the user allowed the call, or the
+  user's setting allows it, which counts as "asked" under decision 4. A password never passes
+  through the server, in either direction.
+- **Tests.** `weep-mcp`'s 22 unit tests (the classification table, the unknown as a schema
+  change, words in strings and comments, `EXPLAIN ANALYZE`, a text split per dialect, the modes
+  and decisions, HTTP's reading, the loopback checks, the token, the `.mcp.json` merge, the
+  tools' schemas, CSV, export paths) and `tests/handshake.rs`'s 5 over real HTTP on a SQLite
+  file through `weep_db::Worker`: `initialize`, `notifications/initialized`, `tools/list`,
+  `ping`, an unknown method; the door without the token, with a web page's `Origin`, at another
+  path and after the workspace is gone; schemas, objects, a description with its DDL, a preview,
+  pages, a whole export and its refusals, several statements stopped at an error; one prompt for
+  a text with the whole SQL, a no, no answer, a setting's deny unasked; connections created and
+  edited, a password refused. In the app, `workspace/mcp.rs`'s and `settings_schema.rs`' tests
+  (the prompt's words, the tui box's cut, the ids, the rows in the user scope alone).
+
+Tried with Claude Code (2026-12-20, a scratch `HOME`, the server serving a SQLite workspace
+from a harness over `weep_db::Worker`, not the app): an entry added with `claude mcp add
+--transport http` and the two variables in single quotes was kept with `${...}` (the token not
+in `~/.claude.json`) and `claude mcp list` connected through it; the `.mcp.json` entry this
+action writes is listed, pending the user's approval in `claude` as every project server is.
+
+**Left.** The app was not started with an agent in its terminal: the store's side
+(`workspace/mcp.rs`), the cards and the terminals' variables are checked by building and by
+their plain tests only, not on screen. An agent's statements are not in the Query Output
+log, nor will they be in the history step's until it hears them. They run on the connection's
+one session: in manual transaction mode they join the user's open transaction, and a
+`BEGIN` or `COMMIT` of the agent's is the user's too (asked as changing data). A `SELECT` that
+calls a function with side effects is read data. Terminals opened before the server started
+have no variables. Answers are JSON text alone (no `structuredContent`, no output schemas); no
+progress notifications or cancellation from the client (`cancel` stops the running statement
+instead). A symbolic link inside the workspace can lead an export out of it. "Allow for this
+session" is not offered. The prompt takes no keyboard focus (Tab does not reach its buttons).
 
 ### Across the steps
 

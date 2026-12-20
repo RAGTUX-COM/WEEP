@@ -33,6 +33,7 @@ mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, 
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod mcp; // the databases pack, step 14: the MCP server for agents, its asked calls
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod problems; // M12: the Problems tool's side (the common tools)
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
@@ -1268,6 +1269,9 @@ pub struct Workspace {
     /// The databases pack: the SQL console's runs and the Query Output
     /// tool (`workspace/console.rs`).
     console: console::ConsoleState,
+    /// The databases pack, step 14: this workspace's part of the MCP
+    /// server for agents (`workspace/mcp.rs`).
+    mcp: mcp::McpState,
     /// M12: the TODO tool (`workspace/todo.rs`).
     todo: todo::TodoState,
     /// This workspace's window, for deferred focus changes.
@@ -1542,6 +1546,7 @@ impl Workspace {
             bookmarks_seen: false,
             databases,
             console,
+            mcp: mcp::McpState::new(),
             todo,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
@@ -1565,6 +1570,7 @@ impl Workspace {
         this.init_history(window, cx);
         // The databases pack: the store's events, whether the tool shows.
         this.init_databases(window, cx);
+        this.init_mcp(cx);
         this.init_console(window, cx);
         this.init_grid_edits(cx);
         // M12: the TODO tool.
@@ -7157,6 +7163,7 @@ impl Render for Workspace {
             // The databases pack.
             .map(|d| databases::actions(d, cx))
             .map(|d| console::actions(d, cx))
+            .map(|d| mcp::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {
                     let side = e.drag(cx).side;

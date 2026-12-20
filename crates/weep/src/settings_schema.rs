@@ -188,6 +188,13 @@ const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
 // WEEP's own (`weep.keymap.style`).
 const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
+// The databases pack's step 14, WEEP's own (`weep.database.mcp.permissions.*`):
+// what an agent's call through the MCP server may do.
+const AGENT_PERMISSIONS: &[(&str, &str)] = &[
+    ("\"ask\"", "Ask every time"),
+    ("\"allow\"", "Allow"),
+    ("\"deny\"", "Deny"),
+];
 // M9, WEEP's own (`weep.tests.runner`).
 const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
@@ -859,6 +866,48 @@ pub const SECTIONS: &[Section] = &[
                     .enabled_if("editor.showInlayHints", "true"),
                 ],
             },
+            // The databases pack's step 14, WEEP's own: the MCP server for
+            // agents (`workspace/mcp.rs`). User settings only: a workspace's
+            // file cannot turn it on or loosen a permission.
+            Group {
+                title: Some("Database Tools for Agents"),
+                items: &[
+                    described(
+                        "Serve the database tools to agents",
+                        "weep.database.mcp.enabled",
+                        "false",
+                        "An MCP server on 127.0.0.1 for agents started in WEEP's terminals",
+                    ),
+                    item(
+                        "Read the schema",
+                        "weep.database.mcp.permissions.readSchema",
+                        Kind::Dropdown(AGENT_PERMISSIONS),
+                        "\"ask\"",
+                    )
+                    .centred(),
+                    item(
+                        "Change the schema",
+                        "weep.database.mcp.permissions.writeSchema",
+                        Kind::Dropdown(AGENT_PERMISSIONS),
+                        "\"ask\"",
+                    )
+                    .centred(),
+                    item(
+                        "Read data",
+                        "weep.database.mcp.permissions.readData",
+                        Kind::Dropdown(AGENT_PERMISSIONS),
+                        "\"ask\"",
+                    )
+                    .centred(),
+                    item(
+                        "Change data",
+                        "weep.database.mcp.permissions.writeData",
+                        Kind::Dropdown(AGENT_PERMISSIONS),
+                        "\"ask\"",
+                    )
+                    .centred(),
+                ],
+            },
         ],
     },
     Section {
@@ -1062,6 +1111,26 @@ pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
 
+    /// Step 14: the agents' rows are the server's own keys, in the user's
+    /// sections alone (a workspace's file cannot loosen them).
+    #[test]
+    fn the_agents_rows_are_the_servers_keys() {
+        let user: Vec<&str> = items(SECTIONS).map(|i| i.key).collect();
+        let workspace: Vec<&str> = items(workspace_sections()).map(|i| i.key).collect();
+        for key in weep_mcp::permission::SETTINGS
+            .iter()
+            .chain([&weep_mcp::ENABLED])
+        {
+            assert!(user.contains(key), "{key}");
+            assert!(!workspace.contains(key), "{key}");
+        }
+        for value in ["ask", "allow", "deny"] {
+            assert!(AGENT_PERMISSIONS
+                .iter()
+                .any(|(v, _)| v.trim_matches('"') == value));
+        }
+    }
+
     fn items(sections: &[Section]) -> impl Iterator<Item = &Item> {
         sections
             .iter()
@@ -1228,7 +1297,8 @@ mod tests {
                 "Terminal",
                 "Docker",
                 "TODO",
-                "Databases"
+                "Databases",
+                "Database Tools for Agents"
             ]
         );
     }

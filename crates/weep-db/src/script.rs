@@ -488,6 +488,12 @@ fn words(sql: &str) -> (Vec<String>, bool) {
     (words, equals)
 }
 
+/// Every word of a statement in upper case, in order, past comments,
+/// strings and quoted names (the MCP server's permissions read them).
+pub fn keywords(sql: &str) -> Vec<String> {
+    words(sql).0
+}
+
 /// What the statement does, by its first keyword (a `WITH` by whether a
 /// write is in it). Leading comments are passed over.
 pub fn kind(sql: &str) -> Kind {

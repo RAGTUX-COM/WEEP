@@ -531,6 +531,8 @@ actions!(
         // name at a SQL file's caret selected in the tool.
         DatabaseOpenDdl,
         DatabaseReveal,
+        // Step 14, the MCP server for agents (`workspace/mcp.rs`).
+        DatabaseMcpWriteConfig,
     ]
 );
 
