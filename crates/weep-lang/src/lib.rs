@@ -15,6 +15,11 @@
 //!   once a workspace or once a root ([`Server::root`]), the settings keys
 //!   it is handed, and the line that installs it.
 //!
+//! The rows come from the bundled packs' `languages.toml` (`packs/` at
+//! the repository's root, read by [`parse_rows`]), from the rows still
+//! written in Rust (`table.rs`), and from the user's packs, put together
+//! once a run ([`install`]; `docs/plugins.md`, step 1).
+//!
 //! Rule 4 of admission ("quiet until needed") is asked here:
 //! [`Language::owns`] says whether a workspace file makes the language
 //! present.
@@ -28,8 +33,19 @@ use std::path::{Path, PathBuf};
 // A pack's `languages.toml` read into these rows (`docs/plugins.md`).
 mod toml_rows;
 
-pub use table::{LANGUAGES, SERVERS};
+// The table a run holds: the bundled rows and the user's packs.
+mod registry;
+
+pub use registry::{
+    bundled_packs, bundled_parts, install, languages, servers, AlreadyInUse, Bundled, Every, Part,
+};
 pub use toml_rows::parse_rows;
+
+/// Every language WEEP knows, in the table's order ([`languages`]).
+pub const LANGUAGES: Every<Language> = Every(languages);
+
+/// Every language server WEEP knows ([`servers`]).
+pub const SERVERS: Every<Server> = Every(servers);
 
 /// Rows to put into the table: a pack's, or the whole table's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

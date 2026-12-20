@@ -1,9 +1,48 @@
-//! The rows. Rust first: the pack every common tool is tried on first.
+//! The rows still written in Rust, and the bundled table's order: Rust
+//! first (the pack every common tool is tried on first), each bundled
+//! pack where its rows stood before they moved into `packs/`
+//! (`docs/plugins.md`, step 1).
 
 use super::{
-    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Section, Server, Text,
-    Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Bundled, Install, Language, Marker, Package, Part, Program, Reworded, Roots, Section,
+    Server, Text, Then, ToldOf, TsPlugin, Tsdk,
 };
+
+/// The bundled packs, their files compiled in.
+pub static PACKS: &[Bundled] = &[
+    Bundled {
+        id: "c-cpp",
+        manifest: include_str!("../../../packs/c-cpp/pack.toml"),
+        languages: include_str!("../../../packs/c-cpp/languages.toml"),
+    },
+    Bundled {
+        id: "jig",
+        manifest: include_str!("../../../packs/jig/pack.toml"),
+        languages: include_str!("../../../packs/jig/languages.toml"),
+    },
+];
+
+/// The bundled table, in its order: the table WEEP had before its rows
+/// moved into packs, row for row.
+pub static PARTS: &[Part] = &[
+    Part::Rust {
+        languages: FIRST,
+        servers: &[RUST_ANALYZER],
+        formatters: &[],
+    },
+    Part::Pack(&PACKS[0]),
+    Part::Rust {
+        languages: DATA,
+        servers: &[],
+        formatters: &[],
+    },
+    Part::Pack(&PACKS[1]),
+    Part::Rust {
+        languages: REST,
+        servers: REST_SERVERS,
+        formatters: crate::formatters::ROWS,
+    },
+];
 
 /// What a row has when it has nothing above rung 0.
 const TEXT: Language = Language {
@@ -25,53 +64,27 @@ const TEXT: Language = Language {
     run_types: &[],
 };
 
-const C_FAMILY: Language = Language {
+/// Rust's row.
+static FIRST: &[Language] = &[Language {
+    id: "rust",
+    name: "Rust",
+    extensions: &["rs"],
+    grammar: Some("rust"),
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
-    servers: &["clangd"],
+    servers: &["rust-analyzer"],
+    toolchain: Some("rust"),
+    checker: Some("flycheck"),
     adapter: Some("lldb-dap"),
+    test_runners: &[("cargo", "libtest")],
+    build_tool: Some("cargo"),
+    manifests: &["Cargo.toml"],
+    run_types: &["cargo"],
     ..TEXT
-};
+}];
 
-/// Every language WEEP knows.
-pub static LANGUAGES: &[Language] = &[
-    Language {
-        id: "rust",
-        name: "Rust",
-        extensions: &["rs"],
-        grammar: Some("rust"),
-        line_comment: Some("// "),
-        block_comment: Some(("/*", "*/")),
-        servers: &["rust-analyzer"],
-        toolchain: Some("rust"),
-        checker: Some("flycheck"),
-        adapter: Some("lldb-dap"),
-        test_runners: &[("cargo", "libtest")],
-        build_tool: Some("cargo"),
-        manifests: &["Cargo.toml"],
-        run_types: &["cargo"],
-        ..TEXT
-    },
-    Language {
-        id: "c",
-        name: "C",
-        extensions: &["c", "h"],
-        grammar: Some("c"),
-        ..C_FAMILY
-    },
-    // No `C` or `H`: extensions are matched without regard to case, so a
-    // `MAIN.C` or `FOO.H` (a Windows or FAT volume's spelling) is C, as
-    // `main.c` is.
-    Language {
-        id: "cpp",
-        name: "C++",
-        extensions: &[
-            "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc", "tpp",
-            "cppm", "ccm", "cxxm", "c++m", "ixx",
-        ],
-        grammar: Some("cpp"),
-        ..C_FAMILY
-    },
+/// JSON, JSONC and TOML.
+static DATA: &[Language] = &[
     // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
     // that is opened. `jsonc` is JSON with comments, which the server
     // takes by the id; the configuration files TypeScript reads with
@@ -114,18 +127,10 @@ pub static LANGUAGES: &[Language] = &[
         line_comment: Some("# "),
         ..TEXT
     },
-    // jig's command files: the root `jigfile` by its names, a module by
-    // its extension. Its own server says what jig finds wrong.
-    Language {
-        id: "jig",
-        name: "jig",
-        extensions: &["jig"],
-        file_names: &["jigfile", "Jigfile", ".jigfile"],
-        grammar: Some("jig"),
-        line_comment: Some("# "),
-        servers: &["jig"],
-        ..TEXT
-    },
+];
+
+/// The web pack's, the databases pack's and Markdown's.
+static REST: &[Language] = &[
     Language {
         id: "typescript",
         name: "TypeScript",
@@ -325,36 +330,8 @@ const WEB: Language = Language {
     ..TEXT
 };
 
-/// Every language server WEEP knows.
-pub static SERVERS: &[Server] = &[
-    RUST_ANALYZER,
-    Server {
-        id: "clangd",
-        name: "clangd",
-        programs: &[Program::new("clangd", &[])],
-        root_markers: &[
-            "compile_commands.json",
-            "compile_flags.txt",
-            ".clangd",
-            "CMakeLists.txt",
-        ],
-        roots: Roots::Marker,
-        section: "clangd",
-        optional: true,
-        arguments_key: Some("lsp.clangd.arguments"),
-        ..Server::BLANK
-    },
-    // jig's own checks on the jigfiles open, unsaved text included; it
-    // finds each file's root jigfile itself. Diagnostics only. On `PATH`,
-    // with no install line: jig comes with the projects that use it.
-    Server {
-        id: "jig",
-        name: "jig",
-        programs: &[Program::new("jig", &["--lsp"])],
-        roots: Roots::Workspace,
-        optional: true,
-        ..Server::BLANK
-    },
+/// The servers after rust-analyzer and the packs'.
+static REST_SERVERS: &[Server] = &[
     // A TypeScript server, for JavaScript too. vtsls first (it wraps the
     // TypeScript extension's own server and reads its settings), else
     // typescript-language-server; both run the project's own TypeScript

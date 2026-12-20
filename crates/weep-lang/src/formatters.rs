@@ -128,8 +128,13 @@ impl Formatter {
     }
 }
 
-/// Every tool, in the order a reformat runs them.
-pub static FORMATTERS: &[Formatter] = &[
+/// Every tool, in the order a reformat runs them ([`formatters`]).
+pub const FORMATTERS: crate::Every<Formatter> = crate::Every(formatters);
+
+pub use crate::registry::formatters;
+
+/// The rows written in Rust, the bundled table's last part.
+pub(crate) static ROWS: &[Formatter] = &[
     Formatter {
         id: "stylelint",
         name: "Stylelint",

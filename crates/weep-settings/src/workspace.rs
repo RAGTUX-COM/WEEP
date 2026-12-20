@@ -36,6 +36,20 @@ pub fn read(root: &Path) -> Result<Map<String, Value>> {
     }
 }
 
+/// `weep.packs.recommended` in a workspace's own settings (`read`'s
+/// keys): the ids of packs the workspace suggests. Said to the user, never
+/// enabled by it (`docs/plugins.md`: only the user's own settings enable a
+/// pack). Items that are not strings are left out.
+pub fn weep_packs_recommended(layer: &Map<String, Value>) -> Vec<String> {
+    match layer.get("weep.packs.recommended") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// When the workspace file last changed, in both places: a write to
 /// either, or `.weep`'s appearing over Fleet's, changes it.
 pub fn stamp(root: &Path) -> Stamp {

@@ -373,6 +373,35 @@ impl Settings {
         self.bool("weep.npm.registryLookups").unwrap_or(false)
     }
 
+    // Packs (`docs/plugins.md`, step 1). Read from the user's own settings
+    // alone: `weep_pack::Selection::from_user` is handed `Settings::load`'s,
+    // never one with a workspace's keys over it.
+
+    /// `weep.packs.enabled`: the ids of the user's packs (`packs/<id>/` in
+    /// WEEP's folder) that are loaded, in the order they claim rows. None
+    /// by default.
+    pub fn weep_packs_enabled(&self) -> Vec<String> {
+        self.strings("weep.packs.enabled")
+    }
+
+    /// `weep.packs.disabled`: the ids of bundled packs left out of the
+    /// table. None by default: every bundled pack is enabled.
+    pub fn weep_packs_disabled(&self) -> Vec<String> {
+        self.strings("weep.packs.disabled")
+    }
+
+    /// A key's list of strings; items that are not strings are left out,
+    /// and a value that is not a list is an empty one.
+    fn strings(&self, key: &str) -> Vec<String> {
+        match self.get(key) {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// `nodejs.interpreters` (Fleet's key, "Node.js interpreters"): the
     /// list as it is written; what an entry is, is the Node.js toolchain
     /// kind's to read.

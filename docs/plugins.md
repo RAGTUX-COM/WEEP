@@ -1,6 +1,7 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Nothing here is built yet. Rule 8 of admission
+Decided 2026-12-19 with the owner. Step 1 (the format, data only) is built; the rest is not
+yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -80,6 +81,20 @@ A pack is a folder:
 <id>/data/               the pack's own data (the `data` capability)
 ```
 
+- **The manifest.** `pack.toml` holds `id`, `name`, `version` (`major.minor.patch`), an
+  optional `description`, `world` for a pack with code, and a `[capabilities]` table with the
+  keys below (`processes` a list of program names). A key the format does not know refuses the
+  pack, at the top level as in `[capabilities]`. `network = true` refuses it. So do a `world`
+  and a `pack.wasm` while no pack code runs (step 3).
+- **The rows.** `languages.toml` holds `[[language]]`, `[[server]]` and `[[formatter]]`
+  tables with `weep-lang`'s field names (`file_names`, `line_comment`, `root_markers`). A row
+  leaves out what it does not set: rung 0's value for a language (`auto_pairs` on), and
+  `Server::BLANK`'s for a server. A pair is a two-item array (`block_comment = ["/*", "*/"]`),
+  a test runner is `{ run_type = "cargo", runner = "libtest" }`, and an enum is its variant's
+  snake_case name (`roots = "marker"`) or a one-key table (`marker = { files = ["*.x"] }`,
+  `tsdk = { arg = "--tsdk=" }`). A server's `defaults` and `init_options` stay JSON text in a
+  string. A key the format does not know refuses the file. A test writes every row of the
+  table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust.
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's
@@ -159,6 +174,65 @@ the fixture does not need.
    `--check-pack` command. Move jig's rows first (one language, one optional server, no
    toolchain), then C and C++, as the proof that a pack needs no app code. Test: the table
    built from the files equals the table built from Rust, row by row, then delete the Rust.
+
+   **Built** (2026-12-19, branch `lane/pack-format`):
+   - `packs/jig/` and `packs/c-cpp/` at the repository's root, each a `pack.toml` and a
+     `languages.toml`, compiled in with `include_str!`. Their rows were compared field by
+     field with the Rust rows (`Language` and `Server` compare every field), then the Rust
+     rows were deleted. The whole table, every row and field in order, came out the same
+     before and after (checked once against the commit before the move). A test now reads
+     the bundled packs and checks their key fields and their place in the table.
+   - `weep-lang` reads `languages.toml` (`toml_rows.rs`, `parse_rows`) and holds the table a
+     run uses (`registry.rs`). See "How the table is loaded" below.
+   - `weep-pack` (no gpui): the manifest and its capabilities (`manifest.rs`), the folder
+     (`layout`), a pack's rows checked against the table so far (`claims.rs`: a language id,
+     extension, file name, server, formatter, run.json type, test runner or build tool
+     already taken refuses the pack, and the reason names who has it; a language's servers
+     and a formatter's server must exist; a grammar must be one WEEP has; a pack from
+     outside keeps its settings keys under `<id>.`, and its id may not be `weep`, `fleet` or
+     the first part of a key the bundled rows use). `Selection` reads `weep.packs.enabled`
+     and `weep.packs.disabled` from the user's own settings; `recommended` reports a
+     workspace's `weep.packs.recommended` and enables nothing. `load` puts the table
+     together: the bundled packs not disabled, then each enabled pack from `packs/<id>/` in
+     WEEP's config folder, in the list's order. `start` installs it.
+   - `weep` calls `weep_pack::start` in `main` before anything reads the table, and prints a
+     refused pack's reasons on standard error. `weep --check-pack <folder>` checks a folder
+     as a user's pack against the bundled table (without the bundled pack of the same id),
+     prints notes and errors, and exits 1 when it would not load.
+
+   **How the table is loaded.** The lookups (`weep_lang::language`, `of_path`, `server`,
+   `of_run_type`, `of_manifest`, `present`) read a process-wide table in a `OnceLock`.
+   `weep_lang::install` sets it once at start. Without that call, the first read builds the
+   bundled table with every bundled pack on, which is the table WEEP had before packs. So a
+   library's tests, and any tool that never calls `install`, see the same rows as before. The
+   rows are leaked to `'static` (`Vec::leak`, `Box::leak` for strings): the table is made
+   once a run, and every lookup still hands out `&'static` rows. `LANGUAGES`, `SERVERS` and
+   `FORMATTERS` became `Copy` handles (`Every<T>`) with `iter`, `Deref` to a slice and
+   `IntoIterator`, so `for row in LANGUAGES` and `LANGUAGES.iter()` compile unchanged and no
+   consumer was edited. The table keeps its order: the bundled table is a list of parts
+   (`table.rs`, `PARTS`), Rust rows and packs, each pack where its rows stood.
+
+   The brief was to keep `toml` and `serde` out of `weep-lang` if possible. It was not:
+   the bundled rows must be there for every crate that reads the table without a call at
+   start (`weep-syntax`'s `Language::row` expects a row for every grammar, `weep-lsp`'s
+   tests ask for `clangd` and `jig`), and Rust has no code before `main`. The other ways
+   were an `install` call in every test that reads a moved row (fragile, and silent when
+   missed), or a build script that turns the TOML into Rust (a second reader to keep in
+   step with the first). So `weep-lang` reads rows, with `toml` (no default features) and
+   `serde`, and `weep-pack` does the rest: the manifest, ids, namespaces, enabling, the
+   user's packs and the check.
+
+   **Left:** the notification for a refused pack and for a workspace's recommendation
+   (refusals go to standard error for now; the Plugins page, step 4); reading a pack's
+   `snippets/`, `themes/` and `keymaps/` (`--check-pack` notes them as not read); a check
+   of Fleet's own key prefixes against a pack's id (only the prefixes the bundled rows use
+   are reserved; Fleet's list is in `tools/fleet-probe/out/`, which is not in the
+   repository); whether a pack's toolchain, adapter, test runner, build tool or checker
+   names something WEEP has code for (those crates are not `weep-pack`'s dependencies; an
+   unknown name does nothing); the other bundled rows (Rust, the web pack, the databases',
+   JSON, TOML, Markdown) moving onto the format. `c-cpp` keeps Fleet's
+   `lsp.clangd.arguments`, which a pack from outside could not use, so `--check-pack
+   packs/c-cpp` reports it; that is the namespace rule, not a gap in the format.
 2. **Grammars as Wasm.** tree-sitter loads a grammar compiled to `.wasm` through its `wasm`
    feature. **To settle first:** tree-sitter 0.25 (WEEP's) builds that feature on
    `wasmtime-c-api` 29, a second wasmtime beside the host's. Either a tree-sitter release whose

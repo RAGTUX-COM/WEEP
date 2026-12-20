@@ -6654,6 +6654,7 @@ dependencies = [
  "weep-lsp",
  "weep-markdown",
  "weep-npm",
+ "weep-pack",
  "weep-run",
  "weep-search",
  "weep-settings",
@@ -6816,6 +6817,18 @@ dependencies = [
  "weep-crates",
  "weep-run",
  "weep-toolchain",
+]
+
+[[package]]
+name = "weep-pack"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.8+spec-1.1.0",
+ "weep-lang",
+ "weep-settings",
 ]
 
 [[package]]

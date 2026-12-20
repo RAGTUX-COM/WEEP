@@ -4,6 +4,7 @@ members = [
     "crates/weep",
     "crates/weep-text",
     "crates/weep-lang",
+    "crates/weep-pack",
     "crates/weep-syntax",
     "crates/weep-theme",
     "crates/weep-keymap",
@@ -38,6 +39,7 @@ publish = false
 [workspace.dependencies]
 weep-text = { path = "crates/weep-text" }
 weep-lang = { path = "crates/weep-lang" }
+weep-pack = { path = "crates/weep-pack" }
 weep-syntax = { path = "crates/weep-syntax" }
 weep-theme = { path = "crates/weep-theme" }
 weep-keymap = { path = "crates/weep-keymap" }

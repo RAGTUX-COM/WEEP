@@ -1,6 +1,7 @@
 //! WEEP: a native Rust/GPUI code editor in the shape of JetBrains Fleet.
 //!
 //! `weep [path ...] [--theme <name|file>] [--zoom <level>] [--skin fleet|tui] [--size WxH]`
+//! (`weep --check-pack <folder>` checks a pack and opens no window)
 //! opens a folder (or a file's folder, with the file in a tab) in the
 //! Fleet-style shell: the toolbar, the tool panels, the editor splits with
 //! their tabs, the status bar. Settings come from `~/.config/weep/settings.json`
@@ -149,11 +150,22 @@ fn parse_args() -> Args {
                     Some((w.parse().ok()?, h.parse().ok()?))
                 })
             }
+            // `docs/plugins.md`, step 1: a pack's folder checked as WEEP
+            // would load it, said on the terminal; no window.
+            "--check-pack" => {
+                #[cfg(all(windows, not(debug_assertions)))]
+                let _console = ParentConsole::attach();
+                let Some(folder) = it.next() else {
+                    eprintln!("usage: weep --check-pack <folder>");
+                    std::process::exit(2);
+                };
+                std::process::exit(check_pack(std::path::Path::new(&folder)));
+            }
             "-h" | "--help" => {
                 #[cfg(all(windows, not(debug_assertions)))]
                 let _console = ParentConsole::attach();
                 println!(
-                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..3.0] [--skin fleet|tui] [--size WxH] [--scratch]"
+                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..3.0] [--skin fleet|tui] [--size WxH] [--scratch]\n       weep --check-pack <folder>"
                 );
                 std::process::exit(0);
             }
@@ -507,6 +519,37 @@ impl Drop for ParentConsole {
     }
 }
 
+/// `weep --check-pack <folder>`: what is wrong with the pack, or that it
+/// would load; the exit code is 1 when something is wrong.
+fn check_pack(folder: &std::path::Path) -> i32 {
+    let checked = weep_pack::check_folder(folder);
+    for note in &checked.notes {
+        println!("note: {note}");
+    }
+    for problem in &checked.problems {
+        println!("error: {problem}");
+    }
+    match &checked.pack {
+        Some(pack) if checked.problems.is_empty() => {
+            let m = &pack.manifest;
+            println!(
+                "ok: {} {} ({}): {} languages, {} servers, {} formatters",
+                m.id,
+                m.version,
+                m.name,
+                pack.rows.languages.len(),
+                pack.rows.servers.len(),
+                pack.rows.formatters.len()
+            );
+            0
+        }
+        _ => {
+            println!("{}: not a pack WEEP would load", folder.display());
+            1
+        }
+    }
+}
+
 fn main() {
     // M9: WEEP as its own test helper (`weep_run::testing`: cargo runs it
     // around a test binary, or as `RUSTDOC`, where there is no shell script).
@@ -523,6 +566,22 @@ fn main() {
     // Before anything starts a child process.
     weep_run::restore_sigchld();
     let args = parse_args();
+    // The language table for the run, before anything reads it: the
+    // bundled packs the user did not disable and the user's packs they
+    // enabled, from the user's own settings (`docs/plugins.md`).
+    let user = weep_settings::Paths::for_machine()
+        .map(|paths| weep_settings::Settings::load(&paths))
+        .unwrap_or_default();
+    match weep_pack::start(&user) {
+        Ok(loaded) => {
+            for refused in &loaded.refused {
+                eprintln!("weep: {refused}");
+            }
+        }
+        Err(weep_lang::AlreadyInUse) => {
+            eprintln!("weep: the language table was read before the packs were loaded")
+        }
+    }
     let overrides = settings::Overrides {
         theme: args
             .theme

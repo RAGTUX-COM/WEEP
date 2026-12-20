@@ -33,6 +33,8 @@ weep-terminal.workspace = true
 weep-run.workspace = true
 weep-lsp.workspace = true
 weep-lang.workspace = true
+# The packs: the language table put together at start, `--check-pack`.
+weep-pack.workspace = true
 weep-dap.workspace = true
 weep-cargo.workspace = true
 weep-toolchain.workspace = true

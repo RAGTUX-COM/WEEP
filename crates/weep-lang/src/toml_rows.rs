@@ -671,44 +671,57 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
 mod tests {
     use super::*;
 
-    const JIG: &str = include_str!("../../../packs/jig/languages.toml");
-    const C_CPP: &str = include_str!("../../../packs/c-cpp/languages.toml");
-
-    fn rust_rows(languages: &[&str], servers: &[&str]) -> Rows {
-        Rows {
-            languages: languages
-                .iter()
-                .map(|id| crate::language(id).unwrap().clone())
-                .collect(),
-            servers: servers
-                .iter()
-                .map(|id| crate::server(id).unwrap().clone())
-                .collect(),
-            formatters: Vec::new(),
+    /// The bundled packs are read, and their rows are the ones the Rust
+    /// rows were before they moved (compared field by field with them in
+    /// the commit that moved them, then the Rust rows were deleted): the
+    /// key fields of each.
+    #[test]
+    fn the_bundled_packs_are_read() {
+        let ids: Vec<&str> = crate::bundled_packs().iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["c-cpp", "jig"]);
+        for pack in crate::bundled_packs() {
+            let rows = parse_rows(pack.languages).unwrap();
+            assert!(!rows.languages.is_empty(), "{}", pack.id);
         }
+        let jig = crate::language("jig").unwrap();
+        assert_eq!(jig.extensions, ["jig"]);
+        assert_eq!(jig.file_names, ["jigfile", "Jigfile", ".jigfile"]);
+        assert_eq!((jig.grammar, jig.line_comment), (Some("jig"), Some("# ")));
+        assert_eq!(jig.servers, ["jig"]);
+        let server = crate::server("jig").unwrap();
+        assert_eq!(server.programs, [Program::new("jig", &["--lsp"])]);
+        assert_eq!(server.roots, Roots::Workspace);
+        assert!(server.optional && server.install.is_none());
+        for id in ["c", "cpp"] {
+            let row = crate::language(id).unwrap();
+            assert_eq!(row.grammar, Some(id));
+            assert_eq!(row.block_comment, Some(("/*", "*/")));
+            assert_eq!(
+                (row.servers, row.adapter),
+                (&["clangd"][..], Some("lldb-dap"))
+            );
+        }
+        assert_eq!(crate::language("cpp").unwrap().extensions.len(), 18);
+        let clangd = crate::server("clangd").unwrap();
+        assert_eq!(clangd.roots, Roots::Marker);
+        assert_eq!(clangd.root_markers.len(), 4);
+        assert_eq!(clangd.arguments_key, Some("lsp.clangd.arguments"));
+        // The order the table had: the packs' rows where theirs stood.
+        let order: Vec<&str> = crate::LANGUAGES.iter().take(7).map(|l| l.id).collect();
+        assert_eq!(order, ["rust", "c", "cpp", "json", "jsonc", "toml", "jig"]);
+        let order: Vec<&str> = crate::SERVERS.iter().take(4).map(|s| s.id).collect();
+        assert_eq!(order, ["rust-analyzer", "clangd", "jig", "typescript"]);
     }
 
-    /// Step 1's proof: the pack's files give the rows Rust gave, row by
-    /// row and field by field (`Language` and `Server` compare every
-    /// field).
+    /// Without the packs a user disabled, their rows are gone and the
+    /// rest keep their order.
     #[test]
-    fn the_packs_files_give_the_rust_rows() {
-        for (text, languages, servers) in [
-            (JIG, &["jig"][..], &["jig"][..]),
-            (C_CPP, &["c", "cpp"], &["clangd"]),
-        ] {
-            let read = parse_rows(text).unwrap();
-            let rust = rust_rows(languages, servers);
-            assert_eq!(read.languages.len(), rust.languages.len());
-            for (a, b) in read.languages.iter().zip(&rust.languages) {
-                assert_eq!(a, b, "{}", b.id);
-            }
-            assert_eq!(read.servers.len(), rust.servers.len());
-            for (a, b) in read.servers.iter().zip(&rust.servers) {
-                assert_eq!(a, b, "{}", b.id);
-            }
-            assert!(read.formatters.is_empty());
-        }
+    fn a_disabled_bundled_pack_leaves_no_row() {
+        let rows = Rows::bundled(|id| id == "c-cpp");
+        assert!(!rows.languages.iter().any(|l| l.id == "c" || l.id == "cpp"));
+        assert!(!rows.servers.iter().any(|s| s.id == "clangd"));
+        assert_eq!(rows.languages[1].id, "json");
+        assert_eq!(Rows::bundled(|_| false).languages, crate::LANGUAGES[..]);
     }
 
     /// Decision 3: every row of the table, Rust's included, can be written

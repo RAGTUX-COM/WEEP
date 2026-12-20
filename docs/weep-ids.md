@@ -183,6 +183,19 @@ prefix are the server's, passed through as they are.
 | `weep.eslint.*` | settings, a prefix | ESLint's server's settings over WEEP's defaults for them (the VS Code extension's keys without their `eslint.`: `weep.eslint.run`, `weep.eslint.nodePath`, `weep.eslint.workingDirectory`) |
 | `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP. The web pack: rows that install the same packages share the first such row's folder (`Server::install_folder`), so ESLint, HTML, CSS and JSON all live in `servers/eslint/` (`vscode-langservers-extracted`) |
 
+## Packs (`docs/plugins.md`)
+
+Fleet's plugins are its own and have no keys a user sets for them, so these are WEEP's. Each
+is read once, at start: a change takes effect at the next start.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.packs.enabled` | setting, a list of pack ids, default `[]` | The user's packs that are loaded, each a folder `packs/<id>/` in WEEP's config folder, in the order they claim rows (the first has a taken id). Read from the user's own settings only: a workspace's `.weep/settings.json` or `.fleet/settings.json` cannot enable a pack |
+| `weep.packs.disabled` | setting, a list of pack ids, default `[]` | The bundled packs left out of the language table (`c-cpp`, `jig`). Every bundled pack is enabled unless listed. A user's pack with a bundled pack's id loads only once that one is listed here. Read from the user's own settings only |
+| `weep.packs.recommended` | workspace setting, a list of pack ids | The packs a workspace suggests, in its own `.weep/settings.json`. Reported (`weep_pack::recommended`: those not enabled), never enabled by it. Nothing shows it yet (the notification is left for the Plugins page, step 4) |
+| `packs/` in WEEP's config folder | file location | The user's packs, a folder per pack named by its id. Nothing is read as a pack from a workspace's `.weep/` or `.fleet/` |
+| `--check-pack <folder>` | command line | Checks a pack's folder as WEEP would load it (manifest, rows, ids against the bundled table), prints what is wrong, exits 1; no window |
+
 ## The web pack (`docs/web.md`)
 
 Fleet has the run.json types and their fields (`npm`, `node`, `nodeAttach`, `browser`,
