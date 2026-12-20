@@ -166,7 +166,20 @@ fn line_of(text: &str, what: &str) -> u32 {
     text.lines().position(|l| l.contains(what)).unwrap() as u32 + 1
 }
 
+/// A cargo row on the fixture at `root`. It builds into the fixture's own
+/// `target`: the tests run under the checkout's `CARGO_TARGET_DIR` when one
+/// is set, and every fixture has the same packages (`fx-a`, `fx-b`), so in
+/// a shared folder their artifacts have the same names and hashes. Then
+/// one test's cargo found or replaced another's binaries while it ran
+/// them, and a run's output (what was compiled, the suites' packages)
+/// came out otherwise: `a_listing_names_the_tests_and_a_refused_run_falls_back`
+/// failed now and then in a full `cargo test --workspace`.
 fn cargo(root: &Path, args: &[&str]) -> Command {
+    let mut environment = std::collections::BTreeMap::new();
+    environment.insert(
+        "CARGO_TARGET_DIR".to_string(),
+        root.join("target").display().to_string(),
+    );
     let config = RunConfig {
         name: "tests".into(),
         kind: "cargo".into(),
@@ -174,7 +187,7 @@ fn cargo(root: &Path, args: &[&str]) -> Command {
         args: Vec::new(),
         cargo_args: args.iter().map(|a| a.to_string()).collect(),
         working_dir: None,
-        environment: Default::default(),
+        environment,
         environment_file: None,
         depends_on: Vec::new(),
         allow_parallel_run: false,
