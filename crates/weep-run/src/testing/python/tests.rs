@@ -1279,7 +1279,12 @@ fn pytests_own_text_is_read_test_by_test() {
             _ => None,
         })
         .collect();
-    assert_eq!(suites, ["/w/p/tests/test_x.py", "/w/p/tests/test_bad.py"]);
+    let rootdir = Path::new("/w/p");
+    let suite = |file: &str| rootdir.join(file).display().to_string();
+    assert_eq!(
+        suites,
+        [suite("tests/test_x.py"), suite("tests/test_bad.py")]
+    );
     let output = |name: &str| -> String {
         events
             .iter()

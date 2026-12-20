@@ -1927,7 +1927,8 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      child sessions, attach by pid. Tested against the real tools.
    - Left: rung 5 (`pyproject.toml` and `requirements.txt` help) and
      Coverage, both waiting for a build tool row; the REPL; Poetry's and
-     pipenv's environments; macOS and Windows; the quiet test as scenes
+     pipenv's environments; macOS and Windows (for Windows compiled, its
+     gpui-free tests passing under Wine, 2026-12-20); the quiet test as scenes
      (rule 4 held by `pack.rs`' tests instead).
 6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
    the plainest full climb.
@@ -2088,8 +2089,9 @@ only where a seam had no place for it.
   Switch Header/Source from `geometry.c` to `geometry.h`, the `#if 0`
   lines in the comment's colour. Not seen: the tui skin, presets in the
   app, Catch2 and CTest in the app (tested against the real tools only),
-  macOS and Windows (nothing of this compiled or
-  ran there; MSVC's lines and `.exe` artifacts are unit tests).
+  macOS and Windows (nothing of this ran there; MSVC's lines and `.exe`
+  artifacts are unit tests; for Windows it compiles and its unit tests
+  pass under Wine, 2026-12-20, `docs/platform-checks.md`).
 - **The quiet test** (2026-12-14, `tools/fleet-probe/quiet.py`, the
   branch's release build against the commit it started from, `a847f75`,
   both release; no Fleet shots, so the two builds compared with each
@@ -2116,9 +2118,11 @@ only where a seam had no place for it.
   binary's; a CTest test's debug row asks `ctest --show-only` on the
   main thread; an install of clangd. On macOS CI's tests ran for rungs 0,
   1 and 4 (the clangd test failed there and was mended, not run again);
-  on Windows rungs 0, 1 and 4 compile (from Linux, `tools/windows/cross.sh`)
-  and nothing has run, and rungs 2, 3 and 5 have not been compiled for it;
-  `docs/platform-checks.md` lists what to look at.
+  on Windows every rung compiles (from Linux, `tools/windows/cross.sh`) and
+  the gpui-free crates' tests pass under Wine (2026-12-20; the real tools'
+  skip), nothing has run on Windows itself; with Visual Studio's generator
+  CMake writes no `compile_commands.json`, so clangd likely has no flags
+  there (to be seen); `docs/platform-checks.md` lists what to look at.
 
 **jig, rungs 0 and 1** (2026-12-13). jig is a command runner of the
 owner's (its own repository, beside this one); its files are `jigfile`,

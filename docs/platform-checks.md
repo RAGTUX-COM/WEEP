@@ -2,8 +2,9 @@
 
 The packs were built and seen on Linux. On Windows and macOS CI runs the library tests (on
 Windows not weep-dap's tests against a real adapter) and nothing has been looked at. This is
-the list that closes "unseen" for the databases, web, and C and C++ packs: each item an
-action and what should be seen. Where it is not, note what was seen instead, beside the item.
+the list that closes "unseen" for the databases, web, C and C++, Python and packs work: each
+item an action and what should be seen. Where it is not, note what was seen instead, beside
+the item.
 
 What was done from Linux (2026-12-13), so it is not looked for again: the whole workspace,
 the app with gpui included, type-checks for `x86_64-pc-windows-gnu` and clippy finds no error
@@ -13,6 +14,49 @@ Wine, which is not Windows.
 
 Use a release build (`tools/windows/package.ps1`, `tools/macos/package.sh`) and a scratch
 config folder: `WEEP_CONFIG_DIR` set to an empty folder.
+
+## Under Wine (2026-12-20)
+
+From Linux, `main` at `95fd85b` (C and C++'s rungs 2, 3 and 5, the Python pack, the databases'
+revisit and the packs merged) and the lane `win-cross` on it. Wine is not Windows: a test that
+passes there says the code compiles and its logic holds with Windows' paths, `cfg(windows)`
+and Win32 as Wine has them; nothing about Windows' own behaviour.
+
+- `tools/windows/cross.sh check --workspace --all-targets`: compiles, the app included.
+  `tools/windows/cross.sh clippy --workspace --all-targets`: no error; its warnings are those
+  Linux's clippy (1.100) gives too, but for two Windows-only ones, fixed.
+- `tools/windows/cross.sh test -p weep-toolchain -p weep-cmake -p weep-run -p weep-dap
+  -p weep-lsp -p weep-plugin -p weep-pack -p weep-pack-index -p weep-db -p weep-mcp
+  --no-fail-fast` (libraries and integration tests):
+
+| Crate | Passed | Failed, and why |
+|---|---|---|
+| weep-toolchain (lib; Python's 16 tests among them) | 53 | 1, Wine's: `rust::this_machines_toolchains` (no Rust in the Wine prefix) |
+| weep-cmake (lib, `tests/real.rs`) | 28, 3 | none |
+| weep-run (lib) | 171 | 2, Wine's: `testing::tests::a_build_that_fails…` and `…reports_as_text_without_a_helper` start `cargo` |
+| weep-dap (lib, `js`, `lldb`, `python`) | 82, 14, 20, 12 | 1, Wine's: `adapters::the_path_lookup_finds_a_program` looks for `cargo` |
+| weep-lsp (lib) | 164 | 3, Wine's: `servers::cargo_is_on_the_path`, `…launch_arguments…`, `…a_row_without_a_toolchain…` look for `cargo` |
+| weep-plugin (lib, `host`, `seams`) | 8, 23, 5 | none (`host`'s `echo` and `sleep` tests skip without those programs) |
+| weep-pack (lib, `reload`) | 38, 1 | none |
+| weep-pack-index (lib, `server`) | 6, 5 | none |
+| weep-db (lib, `ddl`, `drivers`, `edit`, `files`, `hints`, `mysql`, `postgres`) | 255, 3, 33, 3, 6, 3, 1, 1 | none |
+| weep-mcp (lib, `handshake`) | 23, 5 | none |
+
+  The tests against real tools (CMake and GCC, debugpy, pytest, js-debug, lldb-dap,
+  PostgreSQL, MariaDB, DuckDB's library, a real Python) skipped: none is in the Wine prefix.
+  So did the Unix-only ones (`cfg(unix)`: links, shims as scripts, process groups).
+- Found and fixed on the way: eight tests that expected Unix's joins (`/w/src` where Windows
+  joins `/w\src`, a `file:///w` URI with no drive); a rooted `/abs/t.py` taken as the
+  unittest module `.abs.t` (not absolute on Windows); a pack's seam call for a file not yet
+  on disk matching no workspace (its path left as given while the roots were real, Windows'
+  `\\?\C:\`, macOS' `/private/var` too); the Python and Node.js probes and the CMake
+  launcher's steps started without `CREATE_NO_WINDOW` (a console window flashing up from the
+  release build; not seen, the flag is what every other crate's spawns use).
+- macOS: nothing compiled or ran for it in this pass; the type-check of 2026-12-13 predates
+  C and C++'s rungs 2, 3 and 5, the Python pack, the databases' revisit and the packs, whose
+  macOS items below are all still to do.
+- The app's own tests, `tools/windows/cross.sh test -p weep --bins`: 895 passed (py_debug's
+  two among them, after their expected paths were joined as Windows joins them).
 
 ## First, the tests CI leaves out
 
@@ -100,8 +144,94 @@ Windows (LLVM's installer: clangd and lldb-dap on `PATH`):
 5. If an `lldb-python` folder sits beside `lldb-dap.exe` (LLVM builds that link one Python):
    the debugged program prints its `PATH` without that folder (commit `77d3142`).
 
+CMake (rungs 2, 3 and 5; Visual Studio's Build Tools and Kitware's CMake, first outside a
+developer prompt, then inside one with Ninja on `PATH`):
+
+6. A CMake project with an executable and a GoogleTest target: the build tool's tool lists
+   the targets; Run on the executable builds it and runs it in a run tab. **No console window
+   appears** for `cmake`, the build or the program (the launcher, WEEP's own GUI program,
+   starts them with `CREATE_NO_WINDOW` since 2026-12-20). Note the generator WEEP picked
+   (Visual Studio's outside the prompt, Ninja inside) and the build folder.
+7. **Likely wrong, look first:** outside a developer prompt WEEP's own folder is configured
+   with Visual Studio's generator, and CMake ignores `CMAKE_EXPORT_COMPILE_COMMANDS` for it
+   (only the Makefile and Ninja generators write `compile_commands.json`). Expected from the
+   code: clangd finds no database for the project, so its errors are wrong (no include
+   paths). If so, note it; the fix is a decision (Ninja through a developer environment, or
+   clangd told of nothing).
+8. A compile error in the build: the Problems tool has it at its file and line, from MSVC's
+   `file(line,col): error C…` line (and from clang-cl's if that is the compiler).
+9. Stop a long-running target from its run tab: the program is gone (`Get-Process`), the
+   launcher too.
+10. The GoogleTest target from its `TEST` run icon: the Tests tool's tree, a failed
+    assertion's place and values; Catch2 the same; a `weep.ctest` row runs CTest with its
+    tests in the tree. In a multi-configuration folder the executable is under `Debug\`.
+11. Debug the executable from `main`'s run icon (lldb-dap from LLVM's installer, item 4):
+    it is built, then stops at a breakpoint. MSVC's PDB with lldb is LLVM's to read: note
+    what shows.
+12. Switch Header/Source (`weep/switch-source-header`) on a `.cpp` with its `.h`.
+
 macOS (Xcode's command line tools):
 
 1. Items 1 to 3, with Xcode's `clangd` (`xcrun --find clangd`, put on `PATH`).
 2. Item 4 with `clang -g -o hello hello.c`: lldb-dap is found through `xcrun` without being
    on `PATH`.
+3. Items 6, 8 to 12 with Homebrew's or Kitware's CMake (Unix Makefiles or Ninja; no
+   multi-configuration folder unless Xcode's generator is asked for).
+
+## Python
+
+Windows (python.org's installer, then a project with a `.venv` made by `python -m venv` and
+one by `uv venv`, `pytest` and `debugpy` in them; basedpyright and Ruff):
+
+1. Open the project: the interpreter's status item names the `.venv`, whose interpreter is
+   `.venv\Scripts\python.exe`; "Toolchains" lists it and python.org's install
+   (`%LOCALAPPDATA%\Programs\Python\Python3xx`). **No console window** flashes while the
+   interpreters are probed (`CREATE_NO_WINDOW` since 2026-12-20). The Microsoft Store's
+   `WindowsApps\python.exe` stub, if on `PATH`, is not listed and the Store does not open.
+2. uv's managed interpreters (`uv python install 3.12`) and pyenv-win's
+   (`%USERPROFILE%\.pyenv\pyenv-win\versions`) are listed. The code looks for uv's in
+   `%APPDATA%\uv\data\python` unless `UV_PYTHON_INSTALL_DIR` is set: compare with what
+   `uv python dir` prints.
+3. basedpyright's and Ruff's diagnostics show; with neither installed the notification's
+   install (`uv pip install --target`) puts Ruff where WEEP then finds it (`Scripts` or
+   `bin` under WEEP's `servers\ruff`: note which).
+4. A `python` row and the main guard's icon run the file in a run tab; `python.extraPaths`
+   reaches the program (`PYTHONPATH` joined with `;`).
+5. A test from its icon: the Tests tool's tree, a failure's assertion and place (pytest's
+   node ids keep `/` on Windows); unittest the same.
+6. Debug a test and a `python` row: debugpy stops at the breakpoint, the frames open the
+   files (debugpy may spell a drive or folder in another case than WEEP: if a frame does not
+   open its file, or counts as a library frame, that is it). A `subprocess` child's session
+   connects over 127.0.0.1 (note whether the firewall asks). Stop leaves no `python.exe`
+   (`Get-Process python`).
+7. A conda environment (Miniconda): found, its `Library\bin` on `PATH` for runs.
+
+macOS (Homebrew's Python and python.org's, a `.venv`): items 1 to 6 (`bin/python3`; pyenv's
+shims on `PATH` are passed over and never run). Not looked at either.
+
+## Packs and the pack index
+
+Windows:
+
+1. Install a pack from a folder and from a `.zip` (the Plugins tab, `weep/install-pack`);
+   enable it; then install it again over itself (an update in place renames the old folder
+   aside: if a file in it is held open, Windows refuses the rename; note the words).
+2. The sample pack (`examples/pack`): its action, its tool, status item, code vision, Goto
+   group and settings page show; its `tap` test runner runs. A pack's process starts with no
+   console window and dies with its time limit or a stop (`taskkill /T`).
+3. With `weep.packs.index.enable` on: the "Available" half lists the index; Install
+   downloads, checks and unpacks; the kept copy is `weep\pack-index` under
+   `%LOCALAPPDATA%`.
+4. `weep --check-pack <folder>` from PowerShell prints its words to the console (the release
+   build attaches to its parent's console).
+
+macOS: items 1 to 4 (`--check-pack` from Terminal).
+
+## The databases' revisit and the MCP server
+
+Windows (and macOS): the revisit's surfaces (`docs/databases.md`, "What was seen": the
+connection form, the history popup, DDL and reveal, the hints, DataGrip's `dataSources.xml`)
+as on Linux; with `weep.database.mcp.enabled` the server listens on 127.0.0.1 only
+(`Get-NetTCPConnection -State Listen -OwningProcess <WEEP>`), no firewall prompt, and an agent
+with the written `.mcp.json` lists the connections. DuckDB's library installed on the click
+loads (it may need Microsoft's C++ runtime, `docs/databases.md`).

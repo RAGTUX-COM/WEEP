@@ -456,7 +456,9 @@ told apart only by their paths.
 - The type checker's `python.analysis.extraPaths` from Fleet's `python.extraPaths` (only runs
   get it now).
 - Windows and macOS: nothing of the pack run there (the layouts `Scripts`, `Lib/site-packages`
-  and `.exe` are in the code).
+  and `.exe` are in the code). For Windows it compiles, and its gpui-free tests pass under
+  Wine (2026-12-20, from Linux; the real interpreter's, pytest's and debugpy's skip there);
+  `docs/platform-checks.md`, "Python", lists what to look at.
 - The `uncaught` exception filter id is also js-debug's, where it is off by default: one row in
   the Breakpoints tool for both, so after a JavaScript session Python's is not on by default.
 

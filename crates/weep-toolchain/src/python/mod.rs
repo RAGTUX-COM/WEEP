@@ -1340,14 +1340,15 @@ pub fn probe_program(python: &Path, dir: &Path) -> Option<Probed> {
     if is_shim(python) {
         return None;
     }
-    let mut child = std::process::Command::new(python)
+    let mut command = std::process::Command::new(python);
+    command
         .args(["-I", "-c", PROBE])
         .current_dir(if dir.is_dir() { dir } else { Path::new(".") })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    crate::no_window(&mut command);
+    let mut child = command.spawn().ok()?;
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().ok()? {

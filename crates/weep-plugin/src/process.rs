@@ -52,6 +52,8 @@ pub enum Stream {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Code(i32),
+    /// Unix only: Windows has no signals, so nothing makes it there.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Signal(i32),
     TimedOut,
     Stopped,

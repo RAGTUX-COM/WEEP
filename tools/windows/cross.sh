@@ -26,10 +26,12 @@ shift
 version=$(rustc -V | awk '{print $2}')
 sysroot=$(rustc --print sysroot)
 target_dir=${CARGO_TARGET_DIR:-target}
+# An absolute CARGO_TARGET_DIR is used as it is, a relative one from the checkout's root.
+case $target_dir in /*) ;; *) target_dir="$PWD/$target_dir" ;; esac
 if [ -d "$sysroot/lib/rustlib/src/rust/library" ]; then
     library="$sysroot/lib/rustlib/src/rust/library"
 else
-    library="$PWD/$target_dir/rust-src-$version/library"
+    library="$target_dir/rust-src-$version/library"
     if [ ! -f "$library/Cargo.lock" ]; then
         tarball=$(ls -d /nix/store/*-rustc-"$version"-src.tar.gz 2>/dev/null | head -1)
         if [ -z "$tarball" ]; then
@@ -44,7 +46,8 @@ else
 fi
 
 pthreads=$(nix-build '<nixpkgs>' -A pkgsCross.mingwW64.windows.pthreads --no-out-link)
-packages=(pkgsCross.mingwW64.stdenv.cc)
+# cmake: tree-sitter's `wasm` feature builds wasmtime's C API with it.
+packages=(pkgsCross.mingwW64.stdenv.cc cmake)
 if [ "$command" = test ]; then
     packages+=(wineWow64Packages.stable)
 fi
@@ -55,7 +58,7 @@ export __CARGO_TESTS_ONLY_SRC_ROOT="$library"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$pthreads/lib"
 # nix-shell sets CC and AR for the host; the C of the crates is the target's.
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
-export WINEPREFIX="$PWD/$target_dir/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+export WINEPREFIX="$target_dir/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine
 unset DISPLAY WAYLAND_DISPLAY
 
