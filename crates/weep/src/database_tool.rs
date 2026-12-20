@@ -26,10 +26,10 @@
 //! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
 //! groups with counts, a column's type and default beside its name.
 
-use crate::actions::DatabaseOpenConnections;
+use crate::actions::{DatabaseCopyConnection, DatabaseOpenConnections, DatabasePasteConnections};
 use crate::assets::icon;
 use crate::database_store::{
-    Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, StoreEvent,
+    Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, Scope, StoreEvent,
 };
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
@@ -49,9 +49,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use weep_db::catalog::{
-    quote, Catalog, Check, Column, ForeignKey, Index, Key, Routine, RoutineKind, Schema, Table,
-    TableKind,
+    Catalog, Check, Column, ForeignKey, Index, Key, Routine, RoutineKind, Schema, Table, TableKind,
 };
+use weep_db::ddl::{Kind as DdlKind, Object};
+use weep_db::reveal::Named;
 use weep_db::Driver;
 
 /// A schema's groups, in the order shown.
@@ -242,6 +243,19 @@ pub enum Verb {
     CopyName,
     CopyQualifiedName,
     OpenConnections,
+    /// The object's definition as SQL (the revisit's step 9).
+    OpenDdl,
+    // The revisit's step 12: the connection form, and connections in and
+    // out (`workspace/connection_forms.rs`).
+    New,
+    Edit,
+    Rename,
+    Delete,
+    CopyConnection,
+    Paste,
+    Import,
+    /// Revisit step 13: a file into a table, or a new table of a schema.
+    ImportData,
 }
 
 impl Verb {
@@ -256,6 +270,15 @@ impl Verb {
             Verb::CopyName => "weep/database/copy-name",
             Verb::CopyQualifiedName => "weep/database/copy-qualified-name",
             Verb::OpenConnections => "weep/database/open-connections",
+            Verb::OpenDdl => "weep/database/open-ddl",
+            Verb::New => "weep/database/new-connection",
+            Verb::Edit => "weep/database/edit-connection",
+            Verb::Rename => "weep/database/rename-connection",
+            Verb::Delete => "weep/database/delete-connection",
+            Verb::CopyConnection => "weep/database/copy-connection",
+            Verb::Paste => "weep/database/paste-connections",
+            Verb::Import => "weep/database/import-datagrip",
+            Verb::ImportData => "weep/database/import-data",
         }
     }
 
@@ -271,6 +294,15 @@ impl Verb {
             Verb::CopyName => "Copy Name",
             Verb::CopyQualifiedName => "Copy Qualified Name",
             Verb::OpenConnections => "Open Connections File",
+            Verb::OpenDdl => "Show SQL Definition",
+            Verb::New => "New Connection",
+            Verb::Edit => "Edit Connection",
+            Verb::Rename => "Rename…",
+            Verb::Delete => "Delete…",
+            Verb::CopyConnection => "Copy Connection",
+            Verb::Paste => "Paste Connections",
+            Verb::Import => "Import from DataGrip…",
+            Verb::ImportData => "Import Data from File...",
         }
     }
 }
@@ -842,7 +874,8 @@ pub fn tree_from_json(value: &serde_json::Value) -> (BTreeSet<Node>, Option<Node
     (open, selected)
 }
 
-/// A row's name as a statement would write it: quoted, with its schema
+/// A row's name as a statement would write it: quoted in the dialect's
+/// quotes (MySQL's backticks), with its schema
 /// (and for DuckDB its database) before it, a column with its table too.
 /// PostgreSQL's database is the connection's, so it is left out. `None`
 /// for a row that has no name of its own in a statement (a key, a check,
@@ -851,9 +884,9 @@ pub fn qualified_name(driver: &Driver, catalog: &Catalog, node: &Node) -> Option
     let schema = catalog.schema(node.schema()?)?;
     let mut parts = Vec::new();
     if *driver == Driver::Duckdb {
-        parts.extend(schema.database.as_deref().map(quote));
+        parts.extend(schema.database.as_deref().map(|name| driver.quote(name)));
     }
-    parts.push(quote(&schema.name));
+    parts.push(driver.quote(&schema.name));
     let path = &node.path;
     let at = path
         .iter()
@@ -861,26 +894,110 @@ pub fn qualified_name(driver: &Driver, catalog: &Catalog, node: &Node) -> Option
     match &path[at + 1..] {
         [] => {}
         [Step::Group(Group::Routines), Step::Item(ix)] => {
-            parts.push(quote(&schema.routines.get(*ix)?.name));
+            parts.push(driver.quote(&schema.routines.get(*ix)?.name));
         }
         [Step::Group(Group::Sequences), Step::Item(ix)] => {
-            parts.push(quote(schema.sequences.get(*ix)?));
+            parts.push(driver.quote(schema.sequences.get(*ix)?));
         }
-        [Step::Group(_), Step::Table(table)] => parts.push(quote(table)),
+        [Step::Group(_), Step::Table(table)] => parts.push(driver.quote(table)),
         [Step::Group(_), Step::Table(table), Step::Part(Part::Columns), Step::Item(ix)] => {
             let column = schema.table(table)?.columns.get(*ix)?;
-            parts.push(quote(table));
-            parts.push(quote(&column.name));
+            parts.push(driver.quote(table));
+            parts.push(driver.quote(&column.name));
         }
         [Step::Group(_), Step::Table(table), Step::Part(Part::Indexes), Step::Item(ix)] => {
-            parts.push(quote(&schema.table(table)?.indexes.get(*ix)?.name));
+            parts.push(driver.quote(&schema.table(table)?.indexes.get(*ix)?.name));
         }
         _ => return None,
     }
     Some(parts.join("."))
 }
 
-/// What a row's menu offers, in order (a separator before `CopyName`).
+/// The object whose definition a row's Open DDL asks for: a table, a view,
+/// an index, a trigger, a routine or a sequence. `None` for any other row.
+pub fn ddl_object(catalog: &Catalog, node: &Node) -> Option<Object> {
+    let schema = catalog.schema(node.schema()?)?;
+    let path = &node.path;
+    let at = path
+        .iter()
+        .position(|step| matches!(step, Step::Schema(_)))?;
+    let object = |kind, name: &str, table: Option<&str>| Object {
+        kind,
+        database: schema.database.clone(),
+        schema: schema.name.clone(),
+        name: name.to_string(),
+        table: table.map(str::to_string),
+        arguments: None,
+    };
+    Some(match &path[at + 1..] {
+        [Step::Group(_), Step::Table(name)] => {
+            let kind = match schema.table(name)?.kind {
+                TableKind::View | TableKind::MaterializedView => DdlKind::View,
+                _ => DdlKind::Table,
+            };
+            object(kind, name, None)
+        }
+        [Step::Group(_), Step::Table(table), Step::Part(Part::Indexes), Step::Item(ix)] => {
+            let index = schema.table(table)?.indexes.get(*ix)?;
+            object(DdlKind::Index, &index.name, Some(table))
+        }
+        [Step::Group(_), Step::Table(table), Step::Part(Part::Triggers), Step::Item(ix)] => {
+            let trigger = schema.table(table)?.triggers.get(*ix)?;
+            object(DdlKind::Trigger, &trigger.name, Some(table))
+        }
+        [Step::Group(Group::Routines), Step::Item(ix)] => {
+            let routine = schema.routines.get(*ix)?;
+            Object {
+                arguments: Some(routine.arguments.clone()),
+                ..object(DdlKind::Routine, &routine.name, None)
+            }
+        }
+        [Step::Group(Group::Sequences), Step::Item(ix)] => {
+            object(DdlKind::Sequence, schema.sequences.get(*ix)?, None)
+        }
+        _ => return None,
+    })
+}
+
+/// The row of what [`weep_db::reveal`] found, in the connection `id`'s
+/// tree over `catalog`. `None` where the catalog no longer has it.
+pub fn node_of(id: &ConnectionId, catalog: &Catalog, named: &Named) -> Option<Node> {
+    let key = match named {
+        Named::Schema { schema }
+        | Named::Table { schema, .. }
+        | Named::Column { schema, .. }
+        | Named::Routine { schema, .. } => schema,
+    };
+    let schema = catalog.schema(key)?;
+    let mut node = Node::connection(id);
+    if shows_databases(catalog) {
+        node = node.child(Step::Database(schema.database.clone().unwrap_or_default()));
+    }
+    node = node.child(Step::Schema(schema.key()));
+    match named {
+        Named::Schema { .. } => {}
+        Named::Table { table, .. } | Named::Column { table, .. } => {
+            let found = schema.table(table)?;
+            node = node
+                .child(Step::Group(group_of(found.kind)))
+                .child(Step::Table(found.name.clone()));
+            if let Named::Column { column, .. } = named {
+                let ix = found.columns.iter().position(|c| &c.name == column)?;
+                node = node.child(Step::Part(Part::Columns)).child(Step::Item(ix));
+            }
+        }
+        Named::Routine { index, .. } => {
+            schema.routines.get(*index)?;
+            node = node
+                .child(Step::Group(Group::Routines))
+                .child(Step::Item(*index));
+        }
+    }
+    Some(node)
+}
+
+/// What a row's menu offers, in order (a separator before `Edit` and
+/// before `CopyName`).
 pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     let mut out = Vec::new();
     let connected = info.state == ConnectionState::Connected;
@@ -894,9 +1011,24 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
             out.push(Verb::Cancel);
         }
         out.push(Verb::Test);
+        out.extend([
+            Verb::Edit,
+            Verb::Rename,
+            Verb::CopyConnection,
+            Verb::Paste,
+            Verb::Delete,
+        ]);
     } else if connected && row.node.path.last() != Some(&Step::Note) {
         // A row in a schema reads that schema again.
         out.push(Verb::Refresh);
+    }
+    if info
+        .catalog
+        .as_deref()
+        .and_then(|catalog| ddl_object(catalog, &row.node))
+        .is_some()
+    {
+        out.push(Verb::OpenDdl);
     }
     if row.name.is_some() {
         out.push(Verb::CopyName);
@@ -911,16 +1043,24 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     if row.node.is_connection() {
         out.push(Verb::OpenConnections);
     }
+    // A table's own row, or a schema's: the import's target.
+    let schema_row = matches!(row.node.path.last(), Some(Step::Schema(_)));
+    if (row.node.is_table() && row.mark == Mark::Table) || schema_row {
+        out.push(Verb::ImportData);
+    }
     out
 }
 
-/// The tool with no connection to show.
-fn nothing() -> EmptyState {
-    EmptyState {
+/// The tool with no connection to show: a quick add per driver (the
+/// form's rows, `weep_db::form::DRIVERS`), the import from DataGrip, and
+/// the connections file.
+fn nothing(tool: &Entity<DatabaseTool>) -> (EmptyState, Vec<EmptyButton>) {
+    let state = EmptyState {
         icon: "weep/database",
         glyph: "◆",
         title: "Database",
-        description: "Describe a connection in .weep/connections.json to see its tables here",
+        description:
+            "Add a connection to see its tables here, or describe one in .weep/connections.json",
         button: Some(EmptyButton {
             id: "database-open-connections",
             label: "Open Connections File",
@@ -929,7 +1069,35 @@ fn nothing() -> EmptyState {
                 window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
             }),
         }),
-    }
+    };
+    let mut more: Vec<EmptyButton> = weep_db::form::DRIVERS
+        .iter()
+        .map(|row| {
+            let tool = tool.clone();
+            let driver = Driver::from(row.id.to_string());
+            EmptyButton {
+                id: row.id,
+                label: row.name,
+                chord: None,
+                on_click: Rc::new(move |_, cx| {
+                    let driver = driver.clone();
+                    tool.update(cx, |_, cx| {
+                        cx.emit(DatabaseToolEvent::NewConnection(Some(driver)))
+                    })
+                }),
+            }
+        })
+        .collect();
+    let import = tool.clone();
+    more.push(EmptyButton {
+        id: "database-import-datagrip",
+        label: "Import from DataGrip…",
+        chord: None,
+        on_click: Rc::new(move |_, cx| {
+            import.update(cx, |_, cx| cx.emit(DatabaseToolEvent::Import))
+        }),
+    });
+    (state, more)
 }
 
 /// What the tool asks of the workspace beside a menu.
@@ -938,6 +1106,12 @@ pub enum DatabaseToolEvent {
     /// Disconnect was asked for a connection: the workspace's to do, since
     /// it asks first where a transaction is open.
     Disconnect(ConnectionId),
+    /// Open DDL on a row: read the object's definition and show it (the
+    /// workspace's, which has the editor).
+    OpenDdl {
+        connection: ConnectionId,
+        object: Object,
+    },
     /// A double click or Enter on a table or a view: show its rows (the
     /// console's to answer, in a result tab).
     OpenTable {
@@ -945,6 +1119,27 @@ pub enum DatabaseToolEvent {
         /// `Schema::key`.
         schema: String,
         table: String,
+    },
+    /// The connection form for a new connection, of this driver if named
+    /// (the header's `+`, a quick add of the empty tool).
+    NewConnection(Option<Driver>),
+    /// The connection form for this connection.
+    Edit(ConnectionId),
+    /// Rename's question, with the name in a field.
+    Rename(ConnectionId),
+    /// Delete's question.
+    Delete(ConnectionId),
+    /// Paste: the clipboard's connections into this pair of files.
+    Paste(Scope),
+    /// Import from DataGrip.
+    Import,
+    /// "Import Data from File..." on a table or a schema (revisit step
+    /// 13): the workspace asks for the file and opens the import form.
+    ImportData {
+        connection: ConnectionId,
+        /// `Schema::key`.
+        schema: Option<String>,
+        table: Option<String>,
     },
 }
 
@@ -982,6 +1177,7 @@ impl DatabaseTool {
             }
             cx.notify();
         });
+        bind_keys_once(cx);
         DatabaseTool {
             shell: ToolShell::new(cx),
             store,
@@ -1023,6 +1219,18 @@ impl DatabaseTool {
     /// The focus, the tui grid and the tui scroll bars (`rust_tools.rs`).
     pub fn shell(&self) -> &ToolShell {
         &self.shell
+    }
+
+    /// Selects `node` and scrolls to it, unfolding every row above it
+    /// (Reveal in the Database tool).
+    pub fn reveal(&mut self, node: Node, cx: &mut Context<Self>) {
+        let mut at = Node::connection(&node.connection);
+        self.open.insert(at.clone());
+        for step in &node.path[..node.path.len().saturating_sub(1)] {
+            at = at.child(step.clone());
+            self.open.insert(at.clone());
+        }
+        self.select(node, cx);
     }
 
     /// The selected row's connection.
@@ -1207,6 +1415,23 @@ impl DatabaseTool {
     /// Carries out a `weep/database/*` action on the selected row. Returns
     /// whether there was a row for it.
     pub fn act(&mut self, verb: Verb, cx: &mut Context<Self>) -> bool {
+        // What needs no row.
+        match verb {
+            Verb::New => {
+                cx.emit(DatabaseToolEvent::NewConnection(None));
+                return true;
+            }
+            Verb::Import => {
+                cx.emit(DatabaseToolEvent::Import);
+                return true;
+            }
+            Verb::Paste => {
+                let scope = self.selected_scope().unwrap_or(Scope::Workspace);
+                cx.emit(DatabaseToolEvent::Paste(scope));
+                return true;
+            }
+            _ => {}
+        }
         let Some(row) = self.target(cx) else {
             return false;
         };
@@ -1240,8 +1465,50 @@ impl DatabaseTool {
                     None => return false,
                 }
             }
+            Verb::OpenDdl => {
+                let info = self.store.read(cx).info(&id);
+                let object = info
+                    .as_ref()
+                    .and_then(|info| ddl_object(info.catalog.as_deref()?, &row.node));
+                match object {
+                    Some(object) => cx.emit(DatabaseToolEvent::OpenDdl {
+                        connection: id,
+                        object,
+                    }),
+                    None => return false,
+                }
+            }
             // The workspace's: it has the editor.
             Verb::OpenConnections => return false,
+            Verb::Edit => cx.emit(DatabaseToolEvent::Edit(id)),
+            Verb::Rename => cx.emit(DatabaseToolEvent::Rename(id)),
+            Verb::Delete => cx.emit(DatabaseToolEvent::Delete(id)),
+            Verb::CopyConnection => {
+                let text = self
+                    .store
+                    .read(cx)
+                    .connection(&id)
+                    .map(weep_db::transfer::copy_text);
+                match text {
+                    Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    None => return false,
+                }
+            }
+            Verb::New | Verb::Import | Verb::Paste => {}
+            Verb::ImportData => {
+                let schema = row.node.schema().map(str::to_string);
+                let is_table = row.node.is_table() && row.mark == Mark::Table;
+                if schema.is_none() && !is_table {
+                    return false;
+                }
+                cx.emit(DatabaseToolEvent::ImportData {
+                    connection: id,
+                    schema,
+                    table: is_table
+                        .then(|| row.node.table().map(str::to_string))
+                        .flatten(),
+                });
+            }
         }
         true
     }
@@ -1254,7 +1521,8 @@ impl DatabaseTool {
         };
         let mut entries = Vec::new();
         for verb in verbs(row, &info) {
-            if verb == Verb::CopyName && !entries.is_empty() {
+            if matches!(verb, Verb::CopyName | Verb::Edit | Verb::ImportData) && !entries.is_empty()
+            {
                 entries.push(MenuEntry::Separator);
             }
             entries.extend(MenuEntry::labelled(verb.label(), verb.id(), cx));
@@ -1268,6 +1536,23 @@ impl DatabaseTool {
             self.act(verb, cx);
         }
     }
+}
+
+/// The tool's own chords: Ctrl+C copies the selected row's connection and
+/// Ctrl+V pastes connections (Cmd on macOS), as a list's copy and paste.
+fn bind_keys_once(cx: &mut App) {
+    struct KeysBound;
+    impl gpui::Global for KeysBound {}
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    let c = Some("DatabaseTool");
+    let keys = [
+        crate::keymap::key_binding("secondary-c", Box::new(DatabaseCopyConnection), c, cx),
+        crate::keymap::key_binding("secondary-v", Box::new(DatabasePasteConnections), c, cx),
+    ];
+    cx.bind_keys(keys.into_iter().flatten());
 }
 
 /// A quick button's icon, its tui glyph and its tooltip.
@@ -1322,7 +1607,8 @@ impl Render for DatabaseTool {
         let problems = store.problems();
         let connections = store.connections();
         if connections.is_empty() && problems.is_empty() {
-            let empty = self.shell.empty(nothing(), cx);
+            let (state, more) = nothing(&cx.entity());
+            let empty = self.shell.empty_with(state, more, cx);
             return root.child(empty);
         }
         let rows = tree_rows(&connections, &self.open);
@@ -1386,6 +1672,13 @@ impl DatabaseTool {
                     .child(SharedString::from(count.to_string())),
             )
             .child(div().flex_1())
+            .child(
+                tool_button("database-new", "expui/general/add", "New Connection").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.act(Verb::New, cx);
+                    }),
+                ),
+            )
             .child(
                 tool_button("database-refresh", "expui/general/refresh", "Refresh").on_click(
                     cx.listener(|this, _, _, cx| {
@@ -1497,6 +1790,14 @@ impl DatabaseTool {
                     .child(SharedString::from(count.to_string())),
             )
             .child(div().flex_1())
+            .child(
+                skin::button("database-new", "+", false, &theme, cell).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.act(Verb::New, cx);
+                    },
+                )),
+            )
+            .child(gap())
             .child(
                 skin::button("database-refresh", "Refresh", false, &theme, cell).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -2235,14 +2536,20 @@ mod tests {
                 Verb::Connect,
                 Verb::Refresh,
                 Verb::Test,
+                Verb::Edit,
+                Verb::Rename,
+                Verb::CopyConnection,
+                Verb::Paste,
+                Verb::Delete,
                 Verb::CopyName,
                 Verb::OpenConnections
             ]
         );
-        // A cached schema of a closed connection: its names alone.
+        // A cached schema of a closed connection: its names alone, and an
+        // import into it (the form connects).
         assert_eq!(
             verbs(&rows[1], &closed),
-            [Verb::CopyName, Verb::CopyQualifiedName]
+            [Verb::CopyName, Verb::CopyQualifiedName, Verb::ImportData]
         );
         let mut live = info("shop", ConnectionState::Connected, Some(shop()));
         live.busy = Busy::Reading;
@@ -2254,13 +2561,23 @@ mod tests {
                 Verb::Refresh,
                 Verb::Cancel,
                 Verb::Test,
+                Verb::Edit,
+                Verb::Rename,
+                Verb::CopyConnection,
+                Verb::Paste,
+                Verb::Delete,
                 Verb::CopyName,
                 Verb::OpenConnections
             ]
         );
         assert_eq!(
             verbs(&rows[1], &live),
-            [Verb::Refresh, Verb::CopyName, Verb::CopyQualifiedName]
+            [
+                Verb::Refresh,
+                Verb::CopyName,
+                Verb::CopyQualifiedName,
+                Verb::ImportData
+            ]
         );
         // A group has no name to copy; a line that only says something
         // offers nothing.
@@ -2345,6 +2662,14 @@ mod tests {
             Verb::Test,
             Verb::CopyName,
             Verb::OpenConnections,
+            Verb::OpenDdl,
+            Verb::New,
+            Verb::Edit,
+            Verb::Rename,
+            Verb::Delete,
+            Verb::CopyConnection,
+            Verb::Paste,
+            Verb::Import,
         ] {
             assert!(
                 crate::keymap::action_for(verb.id()).is_some(),
@@ -2352,5 +2677,110 @@ mod tests {
                 verb.id()
             );
         }
+    }
+
+    #[test]
+    fn open_ddl_is_offered_on_what_has_a_definition() {
+        let catalog = shop();
+        let at = Node::connection(&id("shop")).child(Step::Schema("main".into()));
+        let tables = at.child(Step::Group(Group::Tables));
+        let orders = tables.child(Step::Table("orders".into()));
+        let object = ddl_object(&catalog, &orders).unwrap();
+        assert_eq!(
+            (object.kind, object.schema.as_str(), object.name.as_str()),
+            (DdlKind::Table, "main", "orders")
+        );
+        let view = at
+            .child(Step::Group(Group::Views))
+            .child(Step::Table("customer_totals".into()));
+        assert_eq!(ddl_object(&catalog, &view).unwrap().kind, DdlKind::View);
+        let trigger = orders
+            .child(Step::Part(Part::Triggers))
+            .child(Step::Item(0));
+        let object = ddl_object(&catalog, &trigger).unwrap();
+        assert_eq!(object.kind, DdlKind::Trigger);
+        assert_eq!(object.table.as_deref(), Some("orders"));
+        // A column, a key, a group, a schema have none of their own.
+        let column = orders.child(Step::Part(Part::Columns)).child(Step::Item(0));
+        assert_eq!(ddl_object(&catalog, &column), None);
+        assert_eq!(ddl_object(&catalog, &tables), None);
+        assert_eq!(ddl_object(&catalog, &at), None);
+
+        let closed = info("shop", ConnectionState::Disconnected, Some(shop()));
+        let open = BTreeSet::from([Node::connection(&id("shop")), at.clone(), tables.clone()]);
+        let rows = tree_rows(std::slice::from_ref(&closed), &open);
+        let row = rows.iter().find(|row| row.node == orders).unwrap();
+        assert_eq!(
+            verbs(row, &closed),
+            [
+                Verb::OpenDdl,
+                Verb::CopyName,
+                Verb::CopyQualifiedName,
+                Verb::ImportData
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_found_is_a_row_of_the_tree() {
+        let catalog = shop();
+        let shop_id = id("shop");
+        let column = Named::Column {
+            schema: "main".into(),
+            table: "customers".into(),
+            column: "name".into(),
+        };
+        let node = node_of(&shop_id, &catalog, &column).unwrap();
+        let at = Node::connection(&shop_id).child(Step::Schema("main".into()));
+        assert_eq!(
+            node,
+            at.child(Step::Group(Group::Tables))
+                .child(Step::Table("customers".into()))
+                .child(Step::Part(Part::Columns))
+                .child(Step::Item(1))
+        );
+        let view = Named::Table {
+            schema: "main".into(),
+            table: "customer_totals".into(),
+        };
+        assert_eq!(
+            node_of(&shop_id, &catalog, &view).unwrap(),
+            at.child(Step::Group(Group::Views))
+                .child(Step::Table("customer_totals".into()))
+        );
+        let gone = Named::Table {
+            schema: "main".into(),
+            table: "nothing".into(),
+        };
+        assert_eq!(node_of(&shop_id, &catalog, &gone), None);
+        // With its database where the tree shows that level.
+        let lake = node_of(
+            &id("lake"),
+            &duck(),
+            &Named::Schema {
+                schema: "lake:raw".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            lake.path,
+            [
+                Step::Database("lake".into()),
+                Step::Schema("lake:raw".into())
+            ]
+        );
+        // Every row above it unfolded, it is in the tree's rows.
+        let connections = [info("shop", ConnectionState::Disconnected, Some(shop()))];
+        let mut open = BTreeSet::new();
+        let mut step = Node::connection(&shop_id);
+        open.insert(step.clone());
+        for s in &node.path[..node.path.len() - 1] {
+            step = step.child(s.clone());
+            open.insert(step.clone());
+        }
+        let rows = tree_rows(&connections, &open);
+        assert!(rows
+            .iter()
+            .any(|row| row.node == node && row.label == "name"));
     }
 }

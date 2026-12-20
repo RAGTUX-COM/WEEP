@@ -24,6 +24,7 @@ mod breakpoints;
 mod breakpoints_tool;
 mod cargo_tool; // M9: the Cargo tool (the cargo lane)
 mod code_author; // M12: the author as code vision
+mod connection_form; // the databases pack's revisit, step 12: the connection form as an editor tab
 mod coverage; // M9: the Coverage tool (the cargo lane)
 mod data_grid; // the databases pack, step 6: the data grid
 mod database_store; // the databases pack: the workspace's connections, for the tool, the console and the grid
@@ -50,6 +51,8 @@ mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history
 mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
+mod history_popup; // the databases pack: the query history's list (`weep/database/history`)
+mod import_form; // the databases revisit, step 13: a file into a table
 mod input;
 mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;

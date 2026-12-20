@@ -2146,7 +2146,9 @@ impl Workspace {
     pub(super) fn on_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
             FileTreeEvent::ContextMenu { is_dir, position } => {
-                let entries = self.file_menu(*is_dir, cx);
+                let mut entries = self.file_menu(*is_dir, cx);
+                // Revisit step 13: a table file's import (`workspace/tables.rs`).
+                self.add_import_row(&mut entries, cx);
                 let focus = self.file_tree.read(cx).focus_handle(cx);
                 self.open_menu(entries, *position, Some(focus), cx);
             }
@@ -2256,6 +2258,20 @@ impl Workspace {
                         .ok();
                 }));
             }
+            entries.push(MenuEntry::Separator);
+        }
+        // A SQL file with a connection: the name at the caret in the
+        // Database tool (the databases revisit's step 9).
+        let sql = editor
+            .read(cx)
+            .path(cx)
+            .filter(|p| super::console::is_sql(p));
+        if sql.is_some_and(|path| self.console_connection(&path, cx).is_some()) {
+            entries.extend(MenuEntry::labelled(
+                "Select in Database Tool",
+                "weep/database/reveal",
+                cx,
+            ));
             entries.push(MenuEntry::Separator);
         }
         entries.extend(Self::editor_menu(cx));
@@ -3527,6 +3543,8 @@ impl Workspace {
         if let Some(dialog) = &self.dialog {
             out.push(dialog.clone().into_any_element());
         }
+        // Step 14: the calls an agent waits on the user's answer for.
+        out.extend(self.mcp_overlay(theme, m, self_entity.clone(), cx));
         let notifications = self.notifications.clone();
         if let Some(toasts) =
             self.notifications

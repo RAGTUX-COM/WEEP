@@ -300,8 +300,8 @@ id was added.
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
 (`docs/roadmap.md`, the databases pack), so all of it is WEEP's own. The keys inside the
 files are listed where they are read, `crates/weep-db/src/connections.rs`; a driver's name is
-DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`), so its data sources can be imported
-by name.
+DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`, `mysql.8`, `mariadb`; DataGrip's older
+`mysql` and `mysql.base` are read as `mysql.8`), so its data sources can be imported by name.
 
 | Id | Kind | Does |
 |---|---|---|
@@ -309,6 +309,7 @@ by name.
 | `.weep/connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control. Read from `.fleet/weep.connections.local.json` while `.weep/` has none |
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
+| `db-history/` in WEEP's config folder | file location | The statements each connection ran from a SQL file (revisit step 11), as JSON lines: `db-history/<the workspace's path, flattened>/<the connection's id or name>.jsonl`, a header line then a run a line (the text, when it was sent, how long it took, rows fetched or changed, done, or the error's code, the SQL file, the connection's name). The newest 1,000 runs of the last 90 days; never a statement a password, a key or a token could be in; never in the workspace, and deleting it loses only the history |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
 
 ### The Database tool, the console, the grid and a CSV file as a table (steps 4 to 6)
@@ -334,11 +335,15 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/database/commit`, `weep/database/rollback` | actions | End the connection's open transaction |
 | `weep/database/toggle-transaction-mode` | action | Manual transactions on or off for the connection, until WEEP quits (the file's `transactions` is the start) |
 | `weep/database/output/jump-to-tool` | action | Opens the Query Output tool (the bottom panel): the log and the result tabs. Offered from the first run on |
+| `weep/database/history` | action | The active SQL file's connection's query history in the Goto frame, newest first: each run's statement, when, how long and what it gave; the field filters by words. Enter puts the statement into the file at the caret (with a `;`), Ctrl+Enter (Cmd+Return) runs it again on the connection |
+| `weep.database.queryHistory` | setting, bool, default `true` | Keeps each statement a SQL file runs in `db-history/` for `weep/database/history`; off, nothing more is kept and what was kept still lists. Not on a Settings page |
 | `sqlConnections` in `layout.json` | key | The connection each SQL file runs on, by the file's path in the workspace: `{ "scope": "workspace" or "user", "key": ... }` |
 | `weep/grid/copy` | action, `secondary-c` in a grid | Copies the selection: one cell as it is, several as tab-separated rows |
 | `weep/grid/select-all`, `weep/grid/select-row`, `weep/grid/select-column` | actions, `secondary-a`, `shift-space`, `ctrl-space` in a grid | Select all, the current row, the current column |
 | `weep/grid/sort` | action | Sorts the loaded page by the current column: ascending, descending, off |
-| `weep/grid/export-csv` | action | Writes the selection, or the loaded page, as CSV (RFC 4180) to a file named in a prompt; never over an existing file |
+| `weep/grid/export-csv` | action | Writes the selection, or the loaded page, as CSV (RFC 4180) to a file named in a prompt; never over an existing file. A file's table (revisit step 13) writes every row of the file unless cells are selected |
+| `weep/grid/export` | action | The export formats' menu (the footer's Export button): CSV, TSV, JSON, Markdown, SQL `INSERT` statements (revisit step 13) |
+| `weep/grid/export-tsv`, `weep/grid/export-json`, `weep/grid/export-markdown`, `weep/grid/export-sql-inserts` | actions | As `weep/grid/export-csv`, in TSV, JSON (an array of objects by column name), a Markdown table, or one `INSERT` a row into the result's own table (a file's: its name) in the connection's dialect |
 | `weep/grid/next-page`, `weep/grid/previous-page`, `weep/grid/first-page`, `weep/grid/last-page` | actions, `alt-pagedown`, `alt-pageup`, `alt-home`, `alt-end` in a grid | The pages of 500 rows |
 | `weep/grid/edit-cell` | action, `enter`, `f2` in a grid | Edits the current cell in place (a double click and typing on a cell do too); Enter or Tab keep the value, Escape drops it |
 | `weep/grid/set-null`, `weep/grid/set-default` | actions, `secondary-alt-n`, `secondary-alt-d` in a grid | Sets the selection's editable cells to `NULL`, or to their column's default |
@@ -347,7 +352,65 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/grid/submit` | action, `secondary-enter` in a grid | Runs the pending changes as statements in one transaction: committed with `transactions: auto`, left open with `manual`; any failure takes all back and the changes stay pending |
 | `weep/grid/preview` | action | Shows, under the grid, the statements the pending changes become, as they will run |
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
-| `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
+| `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first); a spreadsheet's sheet's too |
+| `weep/csv/import` | action | Imports the file the Files tree has selected, or the active tab's (CSV, TSV, Parquet, a spreadsheet), into a table: the import form opens beside the file's table (revisit step 13; the tree's menu row "Import into Database Table...") |
+| `weep/database/import-data` | action | On the Database tool's selected table or schema: asks for a file in the prompt, then opens the import form aimed at that table, or at a new table of that schema (revisit step 13) |
+
+### A SQL file's run and its column-name hints (revisit step 10)
+
+Settings keys, on the Settings page under Tools, "Databases". The DataGrip extension for VS Code
+has the same switches under its own names (`datagrip.editor.runWholeDocument`,
+`jetbrains.database.sql.hints.*`); WEEP's defaults are its. The hints are drawn only under
+`editor.showInlayHints` and only in a SQL file with a connection, from its catalog as WEEP holds
+it (nothing connects for them).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.database.runFileOutsideStatement` | setting, bool, default `false` | `weep/database/run` with the caret in no statement (a blank line that is not right under a statement's end, before the first, or past the last) runs every statement of the file up to the first error, as `weep/database/run-file` does |
+| `weep.database.hints.insertValues` | setting, bool, default `true` | In `INSERT ... VALUES`, the target column's name before each value: from the column list, or from the table's columns in the catalog where the list is left out |
+| `weep.database.hints.insertSelect` | setting, bool, default `true` | In `INSERT ... SELECT`, the target column's name before each select item that is not already called so |
+| `weep.database.hints.star` | setting, bool, default `true` | After `*` and `t.*` in a select list, the columns it stands for |
+| `weep.database.hints.setOperations` | setting, bool, default `true` | In a `UNION`, `INTERSECT` or `EXCEPT`, the first query's column names before the later queries' items |
+
+### Open DDL and Reveal (the revisit's step 9)
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/database/open-ddl` | action | Reads the Database tool's selected table, view, index, trigger, routine or sequence's definition from the database (connecting first where the connection is closed) and opens it as a read-only SQL file on that connection. Menu row "Show SQL Definition" |
+| `weep/database/reveal` | action | Selects in the Database tool the table, view, column, routine or schema named at the active SQL file's caret, unfolding the rows above it; reads only the catalog already known, never connects; says in a notification where the name is unknown. Row "Select in Database Tool" in a SQL file's editor menu while the file has a connection |
+| `db-cache/<the workspace's path, flattened>/<the connection's id or name>.ddl/` in WEEP's config folder | file location | Where Open DDL writes a definition, one read-only file per object (`<schema>.<name>.sql`, with DuckDB's database and an index's or trigger's table in the name), written again at each Open DDL |
+
+### The MCP server for agents (step 14)
+
+`docs/databases.md`, "Step 14". Off until the user turns it on; read from the user's own
+settings only (a workspace's `.weep/settings.json` cannot turn it on or loosen a permission).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.database.mcp.enabled` | setting, bool, default `false` | Starts WEEP's MCP server for agents: Streamable HTTP on 127.0.0.1, a port the system picks and a bearer token made at the start, one server a WEEP process. Off, it is stopped |
+| `weep.database.mcp.permissions.readSchema` | setting, `"ask"`, `"allow"` or `"deny"`, default `"ask"` | Whether an agent may read what a database holds (schemas, objects, a description, a test of the connection) |
+| `weep.database.mcp.permissions.writeSchema` | setting, as above | Whether an agent's SQL may change the schema: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, and any statement WEEP does not know |
+| `weep.database.mcp.permissions.readData` | setting, as above | Whether an agent may read rows: `SELECT`, `SHOW`, `EXPLAIN`, a table's preview |
+| `weep.database.mcp.permissions.writeData` | setting, as above | Whether an agent's SQL may change rows: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY`, `CALL`, and the transaction statements |
+| `weep/database/mcp/write-config` | action, no chord | Writes the workspace's `.mcp.json` with the server's entry, everything else in the file kept: the entry names the two variables below, never their values |
+| `WEEP_MCP_URL`, `WEEP_MCP_TOKEN` | environment variables of WEEP's own terminals | The server's address for the terminal's workspace (`http://127.0.0.1:<port>/mcp/<key>`, the key random a workspace) and its token, in every terminal a workspace opens while the server runs |
+| `weep-database` in `.mcp.json` | the server's name in a client's file | `{"type": "http", "url": "${WEEP_MCP_URL}", "headers": {"Authorization": "Bearer ${WEEP_MCP_TOKEN}"}}` |
+| `list_connections`, `test_connection`, `create_connection`, `edit_connection`, `list_schemas`, `list_objects`, `describe_object`, `preview_table`, `run_sql`, `fetch_rows`, `cancel`, `export_result` | MCP tools | The server's tools, WEEP's own names and words (`crates/weep-mcp/src/tools.rs`) |
+
+### The connection form, and connections in and out (the revisit's step 12)
+
+The form is an editor tab (`docs/databases.md`, decision 12); its values go to the two connection
+files above and its password to the keyring under the name above. Shown with the tool's actions.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/database/new-connection` | action | Opens the connection form for a new connection (also the tool's `+` and its empty state's quick add per driver) |
+| `weep/database/edit-connection` | action | Opens the form on the tool's selected connection; one tab per connection |
+| `weep/database/rename-connection` | action | Asks for the selected connection's new name and writes it to its file |
+| `weep/database/delete-connection` | action | Asks, then takes the selected connection out of its file with the user's part of it; its saved password goes when the files are read again |
+| `weep/database/copy-connection` | action, `secondary-c` in the Database tool | Copies the selected row's connection as WEEP's JSON row, without its id and without a password |
+| `weep/database/paste-connections` | action, `secondary-v` in the Database tool | Adds the clipboard's connections (WEEP's JSON row, a list of rows, a connections file, or DataGrip's data source XML) to the selected connection's file, the workspace's where none is selected |
+| `weep/database/import-datagrip` | action | Adds the data sources of the workspace's `.idea/dataSources.xml` (with `dataSources.local.xml`), or of a project folder chosen where it has none; never a password, and a data source imported before is not added again |
 
 
 ## The common tools (M12)

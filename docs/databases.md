@@ -43,8 +43,8 @@ built beside them, straight after M10.
 ## Decisions
 
 1. **SQLite, PostgreSQL and DuckDB** (the owner's, 2026-12-02). DuckDB over MySQL: it is
-   embedded, reads CSV and Parquet, and can attach the other two and join across them. MySQL is
-   a later fourth.
+   embedded, reads CSV and Parquet, and can attach the other two and join across them. MySQL
+   (with MariaDB) came fourth, on 2026-12-20 ("Step 15: MySQL").
 2. **No password in a file** (the owner's, 2026-12-02). Neither connection file holds one. A
    password is kept in the system's keyring, and asked for each time where there is none. One
    found in a hand-written file (a URL, `properties`) is reported, kept out of what WEEP writes
@@ -73,6 +73,47 @@ built beside them, straight after M10.
     themes have no table keys. Every new constant is an estimate in `docs/fleet-probe.md`, "The
     database tools (WEEP's own, 2026-12-06)". No DataGrip size, colour, word or picture was
     taken.
+
+## The revisit: DataGrip for VS Code as the reference (2026-12-20)
+
+On 2026-12-20 the owner took JetBrains' DataGrip extension for VS Code (`JetBrains.datagrip-server`,
+0.0.247, a public preview) as the pack's reference in place of the DataGrip IDE. The extension runs
+a DataGrip of its own (a Java runtime and DataGrip's libraries, some 1 GB) as a language server
+behind VS Code's views; WEEP takes its behaviour, never that engine, and keeps its own Rust drivers.
+It was read from its manifest, readme and bundled skills as installed (no code decompiled); the
+same rule as the probe holds: behaviour, never its words, icons or sizes.
+
+What it adds over what WEEP had, each a step below:
+
+11. **The reference** is the extension. Where it and the DataGrip probe differ, the extension wins.
+12. **A connection form** (the owner's, 2026-12-20). Create and edit a connection in a form, not
+    only in the file. The form is an editor tab, never a modal dialog; it writes the same two
+    connection files (the shared one and its `.local` twin), so the file stays the truth and a
+    hand edit shows in the form. A password typed in it goes to the keyring, never to a file
+    (decision 2 holds).
+13. **An MCP server for agents** (the owner's, 2026-12-20). The database tools offered to an agent
+    (connections, schemas, objects, a table's preview, run, fetch and cancel, export, import),
+    each gated by one of four permissions: read schema, write schema, read data, write data, each
+    allowed, asked or denied, asked by default. A password never passes through it. Quiet as ever
+    (decision 4): off until the user turns it on.
+
+14. **The steps' own choices, as built** (the owner's, 2026-12-20). Each step's section below
+    names the choices its lane made (where a result shows, what is kept, what an agent may do);
+    the owner accepted all of them as built, among them an agent's statements running in the
+    connection's one session (so its `COMMIT` is the user's too in manual mode), history leaving
+    out any statement that names `password`, and a typed password kept at Save.
+
+### Revisit steps, in the owner's order (small first)
+
+| # | Step | State |
+|---|---|---|
+| 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Built 2026-12-20 |
+| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20, but the joins' hints (left) |
+| 11 | Query history (what each connection ran, searchable, run again) | Built 2026-12-20 |
+| 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Built 2026-12-20 (below, "Step 12") |
+| 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Built 2026-12-20 |
+| 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`) |
+| 15 | MySQL and SQL Server | MySQL and MariaDB built 2026-12-20 ("Step 15: MySQL"); SQL Server planned: no SQL Server can be run here to test against |
 
 ## Steps and files
 
@@ -236,11 +277,14 @@ own path, the caret's blink phase, the process list and the moment Smart Mode's 
 ## Ids of WEEP's own
 
 In `docs/weep-ids.md`, "Databases (the pack so far)": the three file locations, the keyring's
-name, `db-cache/`, 16 actions under `weep/database/`, 19 under `weep/grid/`, 2 under `weep/csv/`
-and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
+name, `db-cache/`, `db-history/`, 28 actions under `weep/database/`, 24 under `weep/grid/`, 3 under
+`weep/csv/` (as of the revisit, 2026-12-20) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
 counts them). The keys inside the connection files are listed where they are read,
-`crates/weep-db/src/connections.rs`. No settings key of the pack exists yet: nothing is on a
-Settings page.
+`crates/weep-db/src/connections.rs`. The pack's settings keys are `weep.database.*`, on the
+Settings page under Tools, "Databases" (revisit step 10: the run outside a statement and the
+four hint switches; step 11: `weep.database.queryHistory`), and under "Database Tools for
+Agents" the MCP server's switch and its four permissions (step 14, from the user's own settings
+only).
 
 ## Status
 
@@ -287,12 +331,11 @@ WEEP's.
   `forever`; otherwise ask), and after it (a typed password kept where `savePassword` says only
   after the server took it; with no keyring, `forever` asks each time and keeps nothing).
 
-**Left.** No form or completion inside the connections file and no prompt that writes a row
-(SQLTools ships a form; within rule 5 the form is completion and checking in the file, or a
-prompt). `folder` and `color` are read and ignored; so are `switchSchema` (no schema is set on a
+**Left.** No completion inside the connections file (the connection form of step 12 writes
+it, decision 12). `folder` and `color` are read and ignored; so are `switchSchema` (no schema is set on a
 session) and `autoSync` (the catalog is read again after every definition whatever it says,
 `workspace/console.rs`). The local file is not put into `.gitignore` by WEEP. DataGrip's
-`dataSources.xml` is not imported, although the driver names were chosen for it.
+`dataSources.xml` is imported since step 12.
 
 ### Step 2: drivers and connecting
 
@@ -585,6 +628,135 @@ the schema can carry are not built (of DataGrip's 68: 30 need only a tree, 14 th
 schema, 13 a type system, 6 are MongoDB's, 5 could come from an open lint tool), nor quick fixes
 for these.
 
+### Step 9: Open DDL and Reveal (the revisit, 2026-12-20)
+
+**Built** (2026-12-20; library `ddl`, `reveal`, `Session::ddl` and `Worker::ddl`; app
+`database_tool.rs`, `database_store.rs`, `workspace/databases.rs`, the editor menu in
+`workspace/workbench.rs`).
+
+- **Open DDL** (`weep/database/open-ddl`, "Show SQL Definition" in the tool's menu on a table,
+  view, index, trigger, routine or sequence row) reads the object's definition through the
+  connection's `Worker`, in order with its statements, only on the action. A closed connection is
+  opened first, as for a statement: the user asked for something of the database. SQLite gives
+  `sqlite_master`'s `sql`; DuckDB the `sql` column of `duckdb_tables()`, `duckdb_views()`,
+  `duckdb_indexes()` and `duckdb_sequences()`, and a macro is put together from
+  `duckdb_functions()`; PostgreSQL prints views, routines, indexes, triggers and constraints
+  (`pg_get_viewdef`, `pg_get_functiondef`, `pg_get_indexdef`, `pg_get_triggerdef`,
+  `pg_get_constraintdef`), and a table and a sequence are put together from `pg_catalog`: the
+  columns with type, collation, default, identity, generation and `NOT NULL`, then the
+  constraints; a partitioned table's `PARTITION BY`, a partition as `PARTITION OF` its parent,
+  a foreign table's server; a sequence's options and its `OWNED BY`. A table's or view's
+  statement is followed by its indexes and triggers, and on PostgreSQL its comments. Inside a
+  PostgreSQL transaction the read runs under a savepoint, so a failure leaves the transaction
+  as it was. Each engine's test runs every definition again in a fresh database (PostgreSQL:
+  the schema dropped and made again) and finds the same catalog.
+- **Where it shows**: a read-only editor tab of a `.sql` file written beside the connection's
+  catalog cache (`db-cache/.../<key>.ddl/<schema>.<name>.sql`, `docs/weep-ids.md`), replaced at
+  each Open DDL and attached to the connection, so it has the SQL colours, completion,
+  inspections and Reveal, and a selection of it can be copied into a console. Read-only, since
+  editing it would change nothing in the database, and it is no console of the workspace's
+  (decision 3): an edit brings up the read-only card. An error (an aggregate PostgreSQL
+  prints no definition of, an index SQLite made for a constraint, an object gone since the
+  catalog was read) is a notification with the database's or WEEP's words.
+- **Reveal** (`weep/database/reveal`, "Select in Database Tool" at the top of a SQL file's
+  editor menu while the file has a connection) reads the name at the caret through
+  `complete`'s scope (`reveal::named_at`, tested): a table's name in `FROM`, `JOIN`, `INTO`,
+  `UPDATE` as the scope resolved it, its schema when the caret is on the qualifier, an alias
+  as its table, `alias.column`, `table.column`, `schema.table.column`, an unqualified column of
+  a table in scope (the caret's own query level first), a routine by its call, a schema. A CTE
+  or a subquery is said to be the statement's own. It reads the store's catalog alone (the last
+  read or the cache's) and never connects; the tool opens, the rows above the object unfold and
+  it is selected and scrolled to. A name the catalog does not know, a caret on no name, or no
+  catalog yet is said in a notification.
+- Both skins: the rows are the tool's and the editor's existing menus, the file an editor tab;
+  no new size or colour.
+
+**Left.** Reveal of an index, a trigger, a key or a sequence from a name (`complete`'s scope
+names no such thing). A DDL file is not refreshed when the catalog is; Open DDL again replaces
+it. PostgreSQL: a table that inherits from another prints all its columns and no `INHERITS`; a
+partition's own constraints beyond its parent's, storage parameters, tablespaces, owners,
+grants, row security and an aggregate's definition are left out; a type, domain or extension
+has no row to ask from. DuckDB: a macro's parameter defaults are not kept by
+`duckdb_functions()` and are lost; macro overloads are told apart by their parameter names
+only. The tab's run icons stay (running a definition again fails as the object exists).
+
+Seen on screen 2026-12-20 (`xprobe.py`, a debug build, a SQLite fixture, both skins): the
+editor menu's top row on `q.sql`, `orders` selected in the tool from the caret on `FROM orders
+o` with every row above it unfolded, `main.orders.sql` opened with the table, its index and
+its trigger, and the read-only card on a typed key; with the caret on `SELECT` the notification
+says there is no name at the caret.
+
+### Step 11: query history
+
+**Built** (2026-12-20; library `history`; app `history_popup.rs`, `workspace/query_history.rs`).
+
+- **What is kept.** Every statement a SQL file runs (the caret's, a selection's, a file's, a run
+  icon's) and every one run again from the history, when its answer comes: the text whole, when
+  it was sent (its end less its time), how long it took, rows fetched (and whether there were
+  more) or changed, done, cancelled, or failed with the error's code alone (the database's words
+  may quote the data), the SQL file by its path in the workspace, and the connection's name.
+  Not kept: a table's rows asked for in the Database tool, a statement never sent (its
+  connection closed first: the store's own error after no time), one over 100,000 chars, and
+  one a password, a key or a token could be in.
+- **Never a secret** (`history::secret`, tested per dialect). In every dialect: `password`,
+  `passwd`, `passphrase` or `pwd=` anywhere in the text (a name, a string, a comment: a column
+  called `password` keeps its statements out too, a `WHERE password = '...'` holding one), and
+  a URL with a password (`scheme://user:secret@host`). PostgreSQL: the roles' `PASSWORD`, user
+  mappings', subscriptions' and `dblink`'s connection strings are the words' cases; besides,
+  pgcrypto's calls taking a key (`crypt`, `pgp_sym_*`, `pgp_pub_decrypt*`, `encrypt`, `decrypt`,
+  `hmac`). SQLite: SQLCipher's and SEE's `PRAGMA key`, `rekey`, `hexkey`, `hexrekey`, `textkey`,
+  `textrekey`, `activate_extensions`, `ATTACH ... KEY`, a URI's `key=`. DuckDB: `CREATE SECRET`,
+  a setting with `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL` or `CONNECTION_STRING` in its name
+  (`SET s3_secret_access_key`, `motherduck_token`), `ENCRYPTION_KEY`, `add_parquet_key`, a
+  string holding `token` or `secret` (`ATTACH 'md:?motherduck_token=...'`). MySQL and MariaDB
+  (`history::mysql`, read by MySQL's lexer): `IDENTIFIED BY`, `IDENTIFIED WITH ... BY`
+  or `AS`, `AES_ENCRYPT` and its kin; `SET PASSWORD`, `MASTER_PASSWORD`, `SOURCE_PASSWORD` being
+  the words'. `secret`'s match on the driver has no catch-all, so a driver added to
+  `Driver` must name its forms there, and `Driver::Other` is read with every dialect's.
+- **Where** (`history::path`): `db-history/` in WEEP's config folder, a file per workspace and
+  connection named as `db-cache/`'s, never in the workspace. JSON lines: a header naming the
+  root and the key (a file another's flattens to is not read), then a run a line, appended; a
+  line that does not parse (a crash mid-write) is passed over. The newest 1,000 runs of the
+  last 90 days: once a file is 10 % over the count, or its oldest run past the age, it is
+  written again whole, cut back. One file is written at a time in a process.
+  `weep.database.queryHistory` (on by default) off keeps nothing more.
+- **For an agent** (step 14): `history::recent(config, root, key, &Query)` gives a connection's
+  runs newest first, filtered by words (each word of the text in the statement, case aside),
+  at most a limit, each statement once if asked (`distinct`), with no gpui.
+- **`weep/database/history`** (Goto's Actions, under `weep/database/`'s visibility rule): the
+  active SQL file's connection's runs in the Goto frame under the toolbar, as the Keymap and
+  Theme selectors are: "Query History: <connection>", a search field filtering by words, a row
+  per run, newest first, the statement's first line at the left and at the right when it ran
+  (`14:02` today, the date before), how long, and what it gave (`3 rows`, `first 500 rows`,
+  `2 changed`, `done`, `failed 42P01`, `cancelled`; a failure in the error colour); under the
+  rows the selected statement's first six lines. Enter (or a click) puts the statement into the
+  file at the caret, ended with `;`; Ctrl+Enter (Cmd+Return) runs it again on the connection as
+  a run of its own (a result tab, the log; no marks in the file, which does not hold it);
+  Escape or a click outside closes. The tui skin has the same box as the selectors, the times
+  in the row's right column, the keys in the bottom edge, no preview. With no SQL file, or no
+  connection for it, a notification says so.
+- **Why a popup, not a Query Output tab**: the history is asked for from a SQL file and answered
+  with a key, as Goto's lists are; a popup keeps no state, takes no room from the result tabs,
+  and is not the modal dialog DataGrip's history window is (no dialog tree, rule 5 of
+  admission). It closes on Escape and leaves the focus in the file it came from.
+
+**Left.**
+- Each run is a row: a statement run five times shows five times (DataGrip's list merges them;
+  `Query::distinct` can, the list does not ask for it yet).
+- No way in the app to clear a connection's history or drop one run (`history::forget` exists;
+  the file can be deleted); a connection removed from its file keeps its history.
+- The setting is on no Settings page (the pack has none yet), and the limits are not settings.
+- Two WEEP processes writing one connection's file at once may lose a line at a rewrite.
+- A statement a file ran is kept with its text as sent: one with `password` in a column's name
+  is left out, and one with a secret in a form not listed above is kept.
+- Run again, the statement is not marked in the file it came from, and its record has no file.
+- Seen on screen (2026-12-20, `xprobe.py` display 190, a debug build, SQLite): a file run
+  keeps its four statements and leaves `PRAGMA key` out; the list over two sessions, its filter,
+  Ctrl+Enter and Enter, and the tui skin's box. Not seen: PostgreSQL and DuckDB on screen, a
+  history past its limits, the zoomed or narrow window. SQLite's error code shows as rusqlite
+  names it (`failed Unknown` for most errors). Enter at a line's start leaves the statement
+  and the line's old text on one line.
+
 ### SQL as a language (for the console)
 
 **Built** (2026-12-06). A row in `weep-lang` (`sql`: `.sql` and `.ddl`, `--` and `/* */`, no
@@ -604,6 +776,279 @@ strings. An index without a name has no outline row. In 1 of 1,750 rounds a brok
 parsed again from its old tree differed from a fresh parse (accepted in the test only when both
 have errors).
 
+### Step 14: the MCP server for agents
+
+**Built** (2026-12-20; `crates/weep-mcp`, `workspace/mcp.rs`; decision 13). Taken from the
+DataGrip extension's behaviour (its manifest's four permission settings, its skills' tool list,
+the MCP entry it writes for Claude Code), never its words: the tools' names and descriptions
+are WEEP's own.
+
+- **Transport.** MCP's Streamable HTTP, written by hand on `std::net` (`http`, `rpc`, `server`):
+  POST of JSON-RPC answered with `application/json`, a notification with 202, GET and DELETE
+  with 405 (the server sends nothing unasked and keeps no session). It listens on 127.0.0.1
+  alone, at a port the system picks, with a 256-bit bearer token made at its start from the
+  system's generator; every request is checked for the token (compared in constant time), a
+  `Host` naming loopback and, where a browser sends one, a loopback `Origin`, so no web page can
+  reach it or rebind a name to it. Protocol versions 2024-11-05 to 2025-11-25.
+- **The dependency choice.** The official `rmcp` crate (Apache-2.0, 3.16) serves Streamable
+  HTTP only as a `tower` service, so it needs `hyper` and `hyper-util` (or `axum`) besides
+  `http`, `http-body`, `sse-stream`, `tokio-stream`, `schemars`, `rmcp-macros` and more; none of
+  `hyper`, `axum` or `tower` is in WEEP's tree. The server needs one request at a time per
+  connection from a client on the same machine, so it is some 250 lines of HTTP/1.1 and
+  JSON-RPC on `serde_json`, and its one dependency besides `weep-db` and serde, `getrandom`
+  0.3 for the token, was in the tree already (through `tempfile`): no crate added, no GPL.
+- **One server a WEEP process, a path a workspace.** `weep.database.mcp.enabled` (off by
+  default) starts it and its turning off stops it. Each workspace registers with it and gets a
+  random key; every terminal the workspace opens while it runs has `WEEP_MCP_URL`
+  (`http://127.0.0.1:<port>/mcp/<key>`) and `WEEP_MCP_TOKEN`. An agent started there reaches
+  that workspace's connections (its own file's and WEEP's config folder's, the latter as
+  `user:<key>`) and no other's; the agent picks nothing. `/mcp` alone answers while one
+  workspace is open. A closed workspace's path answers 404.
+- **The client's configuration.** `weep/database/mcp/write-config` writes the workspace's
+  `.mcp.json` (every other entry kept) with `weep-database`: `"url": "${WEEP_MCP_URL}"` and
+  `"Authorization": "Bearer ${WEEP_MCP_TOKEN}"`, which Claude Code expands from the
+  environment when it starts. Neither the port nor the token is in a file, and the file can be
+  committed. Chosen over a copied `claude mcp add` line: the file is the project's, read by an
+  agent started in the workspace without a step of the user's, and a pasted line would put the
+  token in `~/.claude.json` unless written with the variables. (`claude mcp add --transport http
+  weep-database '${WEEP_MCP_URL}' --header 'Authorization: Bearer ${WEEP_MCP_TOKEN}'` does the
+  same by hand.)
+- **The tools** (`tools`): `list_connections` (id, name, driver, where it goes without a
+  password, read-only, state, server), `test_connection`, `create_connection` and
+  `edit_connection` (a row of `.weep/connections.json`, the user name in the `.local` twin; a
+  password in the arguments, the URL or the properties is refused), `list_schemas`,
+  `list_objects`, `describe_object` (columns, keys, foreign keys, indexes, checks, triggers, the
+  DDL where the catalog keeps it), `preview_table`, `run_sql` (several statements in order,
+  stopped at the first error), `fetch_rows` (any offset of a kept result), `cancel`,
+  `export_result` (every row as CSV to a new file inside the workspace). Rows come as CSV with
+  NULL an empty field and an empty text `""`, a page of 100 (at most 1,000); the last 32
+  results are kept, their keys above the console's. Left out, with a seam (a `TOOLS` row and an
+  arm of `call`): the recent queries (step 11) and import (step 13); export's `Format` takes
+  the files step's formats.
+- **Permissions** (`permission`): `weep.database.mcp.permissions.readSchema`, `writeSchema`,
+  `readData`, `writeData`, each `ask` (the default), `allow` or `deny`, read from the user's
+  settings alone (a workspace's file cannot loosen them; the Settings page's "Database Tools for
+  Agents" group, Tools section, user scope only). Listing connections and `cancel` need none,
+  a test and the schema tools read schema, a preview reads data. A SQL text is split by the
+  connection's dialect and each statement classified by `script`'s lexer (past comments,
+  strings and quoted names): `SELECT`, `TABLE`, `VALUES`, `SHOW`, `EXPLAIN`, `DESCRIBE`, a
+  reading `WITH` or `PRAGMA` read data; `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY`, `CALL`,
+  `REPLACE`, a writing `WITH` and the transaction statements (a `COMMIT` keeps writes, on the
+  user's session) change data; `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, `REVOKE`,
+  `COMMENT`, `RENAME`, `SELECT ... INTO`, a setting `PRAGMA` and everything else (`SET`,
+  `ATTACH`, `VACUUM`, `DO`, ...) change the schema, the most dangerous kind; `EXPLAIN ANALYZE`
+  is the statement it runs. A text needs each category of its statements: one denied denies
+  the call unrun, and one prompt asks for all that are asked. A denial answers the agent with
+  the setting's key or "the user said no"; no answer in 120 s denies.
+- **The prompt.** A card over the window's bottom right (the tui skin: a box under the
+  toolbar's right) with "An agent asks: ...", the tool, the connection's name and the
+  categories, the exact SQL in the editor's font (scrolling past 12 lines; cut with `…` in the
+  tui skin), and Deny and Allow. Not modal: the window goes on, several cards stack, and the
+  call waits on its own thread. A connection the agent creates or edits is said in a
+  notification.
+- **Quiet.** Off until the user turns it on; nothing listens, no thread runs and the terminals'
+  environment is unchanged before. A tool may open a connection (and the store then asks for a
+  password in its own dialog): the agent asked for it and the user allowed the call, or the
+  user's setting allows it, which counts as "asked" under decision 4. A password never passes
+  through the server, in either direction.
+- **Tests.** `weep-mcp`'s 22 unit tests (the classification table, the unknown as a schema
+  change, words in strings and comments, `EXPLAIN ANALYZE`, a text split per dialect, the modes
+  and decisions, HTTP's reading, the loopback checks, the token, the `.mcp.json` merge, the
+  tools' schemas, CSV, export paths) and `tests/handshake.rs`'s 5 over real HTTP on a SQLite
+  file through `weep_db::Worker`: `initialize`, `notifications/initialized`, `tools/list`,
+  `ping`, an unknown method; the door without the token, with a web page's `Origin`, at another
+  path and after the workspace is gone; schemas, objects, a description with its DDL, a preview,
+  pages, a whole export and its refusals, several statements stopped at an error; one prompt for
+  a text with the whole SQL, a no, no answer, a setting's deny unasked; connections created and
+  edited, a password refused. In the app, `workspace/mcp.rs`'s and `settings_schema.rs`' tests
+  (the prompt's words, the tui box's cut, the ids, the rows in the user scope alone).
+
+Tried with Claude Code (2026-12-20, a scratch `HOME`, the server serving a SQLite workspace
+from a harness over `weep_db::Worker`, not the app): an entry added with `claude mcp add
+--transport http` and the two variables in single quotes was kept with `${...}` (the token not
+in `~/.claude.json`) and `claude mcp list` connected through it; the `.mcp.json` entry this
+action writes is listed, pending the user's approval in `claude` as every project server is.
+
+**Left.** The app was not started with an agent in its terminal: the store's side
+(`workspace/mcp.rs`), the cards and the terminals' variables are checked by building and by
+their plain tests only, not on screen. An agent's statements are not in the Query Output
+log, nor will they be in the history step's until it hears them. They run on the connection's
+one session: in manual transaction mode they join the user's open transaction, and a
+`BEGIN` or `COMMIT` of the agent's is the user's too (asked as changing data). A `SELECT` that
+calls a function with side effects is read data. Terminals opened before the server started
+have no variables. Answers are JSON text alone (no `structuredContent`, no output schemas); no
+progress notifications or cancellation from the client (`cancel` stops the running statement
+instead). A symbolic link inside the workspace can lead an export out of it. "Allow for this
+session" is not offered. The prompt takes no keyboard focus (Tab does not reach its buttons).
+
+### Step 12: the connection form, and connections in and out
+
+**Built** (2026-12-20; library `form`, `transfer`, `datagrip`; app `connection_form.rs`,
+`workspace/connection_forms.rs`, `database_tool.rs`).
+
+- **The form is an editor tab** (decision 12), one per connection, in both skins: the name;
+  the driver as a row of chips, one per row of `form::DRIVERS` (SQLite, DuckDB, PostgreSQL; a
+  new driver is one row there, and a test fails until every driver WEEP has is a row); "Fields"
+  or "URL", each following the other where it parses (a URL's parameters are kept while the
+  fields agree with it); a file database's file with a browse button (the platform's file
+  picker; a file inside the workspace written relative to it) or "In memory"; a server's host,
+  port (the row's port as the placeholder), database, user, authentication (password, none,
+  `~/.pgpass` where the row has it), the password (masked) and how it is kept (the keyring,
+  until WEEP quits, ask each time); transactions, read-only, the idle disconnect in seconds;
+  and where the connection is kept (this workspace, or every workspace through WEEP's config
+  folder).
+- **Save** writes the shared file and its `.local` twin through `Connections::save` (only what
+  differs from the default; every key the form does not show kept as the file had it, tested);
+  a connection moved to the other folder keeps its id and the user's part. The typed password
+  goes to the keyring under `weep://connection/<id>` for its account, to WEEP's memory, or
+  nowhere, by the chosen `savePassword`, once the row is in its file; never to a file. A
+  password typed into the URL is cut out of it into the password field, and said.
+  **Test Connection** opens the form's values on the side, saved or not (the typed password,
+  else the one kept for the connection), and says under the buttons what answered and how fast,
+  or the database's error. **Delete** asks first, then closes the connection, takes the row and
+  the user's part out of the file and closes its form; the store forgets its password when it
+  reads the files again. Enter in a field saves.
+- **A hand edit shows**: when the store reads the files again, each value the user left as it
+  was loaded takes the file's (`Draft::rebase`, tested); a connection gone from its file says
+  so, and Save adds it again.
+- **The entry points**: a `+` in the tool's header (`[ + ]` in the tui skin); Edit Connection,
+  Rename…, Copy Connection, Paste Connections and Delete… on a connection's menu; and in the
+  empty tool, as the extension's welcome view, a quick add per driver (the form with it chosen)
+  and Import from DataGrip…, beside Open Connections File. Rename asks for the name in the
+  confirm dialog with a field; a connection known by its name keeps the user's part and an open
+  form under its new name.
+- **Copy and paste.** Copy (`secondary-c` in the tool) puts WEEP's JSON row on the clipboard,
+  without its id and without a password: it is the file's own format, so it keeps every key a
+  row can have (DataGrip's XML has no place for most of them), it pastes into a connections file
+  by hand as it is, and it never holds a password, as the file never does. Paste
+  (`secondary-v`) takes that row, a list of rows, a whole connections file, or DataGrip's data
+  source XML (its clipboard's form too, `#` lines first), into the selected connection's file
+  (the workspace's where none is selected), and says in a notification what was added, what
+  was left out and why (a driver WEEP lacks, no file, host or URL), and that a password found
+  was not taken.
+- **Import from DataGrip** reads the workspace's own `.idea/dataSources.xml` with
+  `dataSources.local.xml`, or asks for a project folder where it has none. By driver id
+  (`sqlite.xerial` is SQLite's: the part before the first dot when the whole id is not a
+  driver's); the URL becomes the fields where they say all of it, else stays as `url`;
+  `$PROJECT_DIR$` and `$USER_HOME$` resolved; read-only, `auto-commit` false as manual
+  transactions, the user's name and `no-auth` or `pgpass` from the per-user file. The data
+  source's uuid is the connection's id, so a second import adds nothing. No password is read
+  from anywhere; one found in a URL is cut out and counted. Tested on WEEP's own fixtures in
+  DataGrip's shape (no real `dataSources.xml` was on the machine).
+- Seen on screen 2026-12-20 (`xprobe.py`, a debug build, both skins): the empty tool's quick
+  adds open the form with their driver; a SQLite connection saved by Enter in the file field
+  (the file written as `data/shop.sqlite`, no per-user file) and tested ("Connected: SQLite");
+  a hand edit of the name and a new `color` key reached the open form and its tab; the import
+  added two data sources and said a password was not taken; Ctrl+C then Ctrl+V in the tool
+  added "reports@pg 2"; the connection's menu; Delete's question and its tab closed; in the tui
+  skin the form on cells, its chips pressed by Tab and Space.
+
+**Left.** No speed search or drag of connections in the tree, and no cut. The schema choice of
+DataGrip's `dataSources.local.xml` (`introspection-scope`) is not imported, nor its SSH and SSL
+settings, nor a global data source of DataGrip's config folder. The form has no control for
+`ssl`, `ssh`, `properties`, `isolation`, `switchSchema`, `timeZone`, `keepAliveSeconds`,
+`startupScript`, `folder`, `color` or `comment` (kept as the file has them). A URL's parameters
+are lost when the fields are edited away from it. A typed password is kept on Save without the
+server having taken it (the password prompt keeps one only after a connect). Delete asks rather
+than offering an undo. The import's folder picker and the browse button are the platform's
+dialogs and were not driven in a test.
+
+### Step 13: data files as tables, a file's import, export in more formats
+
+**Built** (2026-12-20; `datafile`, `import`, `export`, the CSV reader's quote; `import_form.rs`,
+`workspace/tables.rs`; the reference is the DataGrip extension's Data File Viewer and its
+import and export skills, behaviour only).
+
+- **Files as tables** (`datafile`): a `.parquet` file and a spreadsheet (`.xlsx`, `.xlsm`,
+  `.xlsb`, `.xls`, `.ods`) open in an editor tab as a table only, the same grid as a CSV
+  file's: pages of 500, sort of the page, copy, export. Their document is never read as text
+  (it is made as a file too big to read is), so nothing is read before the tab opens, and the
+  table is read off the main thread. A Parquet page reads only the row groups it lies in
+  (`parquet`'s row API, no Arrow, the Snappy, Zstandard, gzip and LZ4 codecs); Parquet's types
+  show as portable names (`BIGINT`, `DOUBLE`, `DECIMAL(p,s)`, `DATE`, `TIMESTAMP`, `TEXT`,
+  `LIST`...), its values as the grid's (dates and timestamps as ISO text, nested values as
+  their text). A spreadsheet (calamine) shows one sheet at a time, its sheets a row of
+  choices above the grid; the sheet is read whole at the open (one compressed XML part that
+  has to be read through to reach any row), its header guessed as a CSV file's is and
+  overridden by `weep/csv/toggle-header`, a column with no header named by its letters, a
+  column's type from its cells, a date cell as `YYYY-MM-DD`. A CSV file past
+  `localBigFileMinimumThreshold`, which had no table, is now read from the disk a page at a
+  time as these are (step 6's `CsvFile`). The quiet rule holds: the tools' visibility counts
+  these files as it counts a CSV file.
+- **Import** (`import`, `import_form.rs`): from the Files tree's menu on a CSV, TSV, Parquet or
+  spreadsheet file ("Import into Database Table...", `weep/csv/import`, also from the file's
+  own tab), or from a table's or a schema's menu in the Database tool ("Import Data from
+  File...", `weep/database/import-data`, which asks for the file in the prompt under the
+  toolbar, completed as `open`'s path). The file's tab shows its table with the form at its
+  right: no dialog. The form holds the source's reading (a CSV file's delimiter, quote and
+  header, a sheet's header; the table beside it shows the file read so, and the sheet is the
+  one shown), the target (connection, schema, an existing table or a new one named after the
+  file), the columns (each source column with its inferred type mapped to a target column or
+  skipped; for a new table its name and its type in the connection's dialect, both
+  changeable), every problem at once before anything is written (nothing mapped, an unknown
+  or generated target, a target claimed twice, a NOT NULL column without default left out, a
+  new table's empty or repeated names, a name an existing table has), and Import with its
+  progress and Cancel. Columns map by name: the same, then any case, then the same letters
+  and digits. Types are inferred per column from what the file names (Parquet, a sheet's
+  cells) or from a CSV file's first 10,000 rows, and given per dialect with the driver as the
+  parameter (SQLite, PostgreSQL, DuckDB, MySQL and MariaDB; any other gets the standard's
+  names). The rows go in batches of 500 as multi-row `INSERT`s with
+  the dialect's literals, in one transaction with the `CREATE TABLE` first; a value that does
+  not fit its column is found before it is sent, a refused batch is run again row by row in a
+  second transaction to name the row (the same on DuckDB, which has no savepoint), and any
+  failure or a cancel rolls everything back and says "Row N: the database's words. Nothing
+  was imported". The import runs on the connection's worker (`Worker::import`, progress at
+  most ten times a second), refuses to start inside a transaction the user has open, and
+  commits its own whatever the connection's mode. The catalog is read again after it.
+- **Export** (`export`): the grid's footer button is now a menu of five formats
+  (`weep/grid/export`), each its own action: CSV (as before), TSV (what a spreadsheet pastes
+  and `cut` splits), JSON (an array of objects by column name, numbers as numbers, NULL as
+  `null`, a repeated name made unique: what scripts read), Markdown (a GFM table for an issue
+  or a document), SQL `INSERT` statements (one a row, the columns named, the values in the
+  connection's dialect, into the result's own table when every column comes from one, a file
+  table's name after the file, else `result`). Each is a few lines over what the grid had,
+  with no crate added; XLSX and Parquet writing were left out (a writer crate each in the
+  binary, and those files read back as tables already), HTML and XML too (nothing reads them
+  that does not read one of the five). The prompt offers the name with the format's
+  extension. A file's table exports every row of the file (written off the main thread, a
+  row at a time), the selection only when cells are selected; a result exports its loaded
+  page or selection, as before.
+- **Size**: the Linux release binary went from 103,788,840 to 107,338,504 bytes (+3.4 MiB, the
+  two crates with their codecs and the step's own code; measured 2026-12-20 with
+  `cargo build --release -p weep`, unstripped as before). That is small beside DuckDB's 49 MB,
+  so neither `parquet` (Apache-2.0) nor `calamine` (MIT) is behind a feature; neither brings a
+  GPL crate.
+- **Seen** (`xprobe.py` headless, display 210, both skins): a Parquet file of 2,500 rows in
+  three row groups as a table with its types; the export menu, a JSON export of the whole file
+  (2,500 rows) from page 1; a spreadsheet's two sheets switched; the Files tree's row on a CSV
+  file, the form beside its table, Connect from the form, the schema chosen when the catalog
+  came, an existing table chosen and its columns mapped by name, 3 rows imported into SQLite,
+  the same import again refused with "Row 1: UNIQUE constraint failed: people.id. Nothing was
+  imported" and nothing written; the form and the sheets in the tui skin.
+- Tested: `weep-db`'s unit tests (the type inference, the mapping and its check, the
+  statements, the conversions, the five formats, the quote) and `tests/files.rs` against real
+  files and engines: a Parquet file of three row groups paged across them, a spreadsheet of
+  two sheets zipped by hand, a CSV file imported into SQLite (and DuckDB with the feature) with
+  a refused row named, a value that does not fit, a cancel and a transaction left open, a
+  Parquet file through a worker into a SQLite file, a sheet exported as `INSERT`s and read
+  back.
+
+**Left.** A CSV file's import reads the file on disk, not unsaved text in its editor. A
+spreadsheet is read whole (memory: the sheet's cells), and a sheet's formulas show their last
+computed values; merged cells, hidden rows and several tables on one sheet are not told apart.
+A Parquet or spreadsheet file changed on disk is read again only when its tab opens again. No
+`nullText`, trim, charset or first-column-is-header option; no import of a JSON file or of a
+query's result (the extension has both); no "insert inconvertible as NULL", no disabling of
+constraints, no partial import (any failure rolls all back, as the owner's step asked; the
+extension keeps the rows that went in). A table's columns are mapped once the catalog is read;
+a table made outside WEEP needs a Refresh first. Export of a result is of its loaded page
+(every row only for a file's table); no export options (header, transpose, a `CREATE TABLE`
+before the `INSERT`s), no copy as Markdown or `INSERT`s to the clipboard. A decimal column of
+a CSV file is inferred as a float type. Not seen in the app: the Database tool's "Import Data
+from File..." and its prompt, a new table made from the form, Cancel during a long import, a
+CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (both tested in
+`weep-db`, DuckDB with its feature), the light theme.
+
 ### Across the steps
 
 **Left.**
@@ -614,6 +1059,226 @@ have errors).
 - The probe's points on the console not taken yet: parameters (`?`, `:name`; DataGrip pastes
   them as text, WEEP could bind them), history (DataGrip: one SQL file per data source), the
   query plan (`EXPLAIN QUERY PLAN`, `EXPLAIN (FORMAT JSON)`).
+
+### Step 10: the run outside a statement, and column-name hints
+
+**Built** (2026-12-20; library `script::outside_statements`, `hints`; app
+`workspace/console.rs`, `workspace/sql_complete.rs`; settings `weep-settings/src/sql.rs`).
+
+- **The run outside a statement** (`weep.database.runFileOutsideStatement`, off by default as the
+  extension's `datagrip.editor.runWholeDocument`). Read where `weep/database/run` decides what it
+  sends (`console::pieces`, `RunScope`). On, with no selection and the caret in no statement,
+  the run sends every statement up to the first error, as `run-file` does. "In no statement" is
+  `script::outside_statements`: neither of `at_caret`'s first two rules holds (in a statement's
+  text, on its last line, or on the blank line right under it) and the caret's line is blank. So
+  a caret in a statement's leading comment, or in the indent before it on its line, still runs
+  that statement, and a blank line right under a `;` still runs the statement above, as before;
+  the second blank line between two statements, a blank line before the first and the end of the
+  file run the file. Off, nothing changes (the next statement, or "No statement to run here").
+- **Inlay hints with column names** (`hints`, gpui-free, on `script`'s lexer and `complete`'s
+  scope: aliases, CTEs with or without their column lists, subqueries in `FROM`, a query in
+  brackets). Four kinds, a `weep.database.hints.*` key each, on by default:
+  - `insertValues`: in `INSERT ... VALUES`, `name:` before each value of each row, from the column
+    list, or where it is left out from the table's columns in the catalog. SQLite's
+    `INSERT OR ... INTO` and `REPLACE INTO`, PostgreSQL's `INSERT INTO t AS x` and `OVERRIDING ...
+    VALUE`, `ON CONFLICT` after the rows.
+  - `insertSelect`: in `INSERT ... SELECT`, the same before each select item that is not already
+    called so (`o.id` into `id` gets none). This is WEEP's reading of the extension's
+    "column names in select" switch.
+  - `star`: after `*`, `t.*` and `s.t.*` in any select list (subqueries, CTE bodies, `CREATE
+    VIEW ... AS`), the columns it stands for, comma-separated; the editor draws such a hint of the
+    text before it as `*: id, name, email`, as it does a type, and cuts a long list at its hint
+    limit.
+  - `setOperations`: in `UNION`, `INTERSECT` and `EXCEPT` (with `ALL` or `DISTINCT`), the first
+    query's column names (its aliases, its columns, its `*` expanded) before the later queries'
+    items, at every query level, a first query in brackets included; an item already called so
+    gets none, nor does one whose first-query column is an expression without an alias.
+- **Silent unless sure**, as the inspections: no hint for an unknown table or one whose columns
+  were not read, a view read without its columns, a table function, a virtual table (hidden
+  columns), a table with a generated column when the list is left out (each engine counts those
+  its own way), PostgreSQL's `(a.b, c)` field lists, more values or items than columns (fewer, as
+  while typing, get theirs), a `*` beside `USING` or `NATURAL` (those merge a column; `t.*` still
+  gets its hint), DuckDB's `* EXCLUDE`/`REPLACE`, `BY NAME` and `CORRESPONDING`, a later query
+  holding a `*`, `INSERT ... (SELECT ...)` and `INSERT ... WITH`. Names follow the dialect: a
+  PostgreSQL unquoted name folds to lower case, a quoted one is exact.
+- **In the app**: worked out with the inspections, off the main thread, 500 ms after an edit rests,
+  when a catalog changes or the file gets another connection, and when a hint switch or
+  `editor.showInlayHints` changes; only for a file with a connection, from the store's catalog
+  (the cache's before a connect), never connecting. They are set as the document's inlay hints
+  and drawn by the editor's own inlay hint rendering, so they take the server hints' metrics and
+  colours in the Fleet skin and their whole cells in the tui skin (`docs/tui-skin.md`), and
+  `editor.showInlayHints` off hides them. No new size or colour. The five keys are on the Settings
+  page under Tools, "Databases" (the four hint rows greyed while `editor.showInlayHints` is off).
+- **Tests**: `hints`' own (each kind, CTEs and subqueries, every quoting of the three dialects'
+  lexers, the switches, the silent cases, a test at every char of a broken script in all three
+  dialects); `tests/hints.rs` against the real SQLite, and DuckDB with its feature: a `*`'s hint is
+  the engine's own result columns, an insert's values land in the columns hinted, a union's
+  columns are the first query's; `script`'s and `console`'s for the run; `weep-settings`' for the
+  keys' defaults.
+
+**Left.**
+- The joins' hints. The extension has four switches, "full join", "left join", "right join" and
+  "inner join", each described only as showing inlay hints "for ... JOIN operations"; its
+  manifest, readme and skills say nothing of what such a hint says, and WEEP takes behaviour only
+  from what it can read or see. What DataGrip itself shows there (a join's cardinality from the
+  foreign keys, as remembered, not checked) is a guess until the extension is run and looked at,
+  so none is built. Once known it fits `hints` as a fifth kind beside `complete`'s foreign-key
+  pairs.
+- A subquery's or CTE's columns come from `complete::Stmt::select_columns`, which takes no
+  account of `USING`/`NATURAL` inside it nor of an `INSERT`'s target beside it: a `*` over such a
+  subquery can name a merged column twice (no test covers it).
+- A hint is not clickable and has no tooltip (the column's type could go there).
+- Seen 2026-12-20 under `xprobe.py` on SQLite, both skins: before a connect only the hints the
+  text alone gives (column lists, `who:`); after the first run's connect and catalog read the
+  `INSERT` without a list and the two `*`s get theirs; with the run setting on, Ctrl+Enter on the
+  second blank line after the last statement ran the file from its first statement and stopped
+  at its error. Not seen: PostgreSQL and DuckDB in the app, the Settings page's rows, a settings
+  switch changed live, the light theme.
+- With the run setting on, a run from a blank line runs the file without asking, as the
+  extension does; DataGrip itself asks. No confirmation was added.
+- DuckDB's `INSERT INTO t BY POSITION`, `SELECT * EXCLUDE` (whose remaining columns could be
+  given), PostgreSQL's `RETURNING *` and `TABLE t`, SQLite's `VALUES` as a query: no hints.
+
+### Step 15: MySQL
+
+**Built** (2026-12-20; library `mysql` with `connections`, `url`, `session`, `script`, `complete`,
+`inspect`, `edit`; app `database_tool.rs`, `workspace/console.rs`, `data_grid.rs`,
+`workspace/databases.rs`). MySQL and MariaDB as the fourth database, through every layer the
+other three have, on `mysql_async` 0.37 (MIT or Apache-2.0; no TLS, its zlib in Rust, so no C
+library): the same tokio runtime on the session's own thread as PostgreSQL's, a cancel and a
+page's stop over a second connection as easily, and one crate where the sync `mysql` would wrap
+the same `mysql_common` in a blocking layer of its own. It brings 17 crates, all MIT or Apache-2.0
+(`mysql_common`, `sha1`, `sha2`, `lru`, `twox-hash`, `keyed_priority_queue`, ...). The release
+binary (Linux, x86-64, no `duckdb` or `sql`) grows by 1.25 MiB, from 103,724,704 to 105,035,136 bytes
+(1.3 %; measured against the same tree with the session's MySQL part stubbed out), so MySQL is
+compiled in without a feature.
+
+- **Drivers and URLs.** DataGrip's ids: `mysql.8` (its current MySQL driver, the one the
+  extension's quick add names) and `mariadb`, two drivers on one session; DataGrip's `mysql`
+  (Connector/J 5.1's) and `mysql.base` are read as `mysql.8` and written back so. Port 3306.
+  `mysql://` and `mariadb://`, each also with `jdbc:`, of libpq's URI form; either scheme stands
+  for either driver. A host that is a path, or a `socket` property, is a Unix socket; any other
+  property goes through the crate's own reader of a URL's query, so one it does not know is an
+  error naming it (as for PostgreSQL). `Auth::Pgpass` is refused; the password rules are
+  PostgreSQL's (decision 2).
+- **The session.** Connect (10 s at most; `program_name` WEEP among the connection's
+  attributes; the host as named, never the socket the server says it also has), the product and
+  version from `VERSION()` (`MariaDB 11.4.13`, `MySQL 8.4.11`), `COM_PING` as the keep-alive,
+  `readOnly`, `isolation`, `timeZone` and `startupScript` at the connect. A page: a statement that
+  only reads is stopped with `KILL QUERY` from a second connection of the session's own once the
+  page is full, and what was sent already is dropped; one that writes runs to its end. Cancel is
+  `KILL QUERY` on a connection of its own from any thread (a sleeping `SLEEP()` is not stopped
+  with an error by MySQL; a lock wait is). The `UPDATE` count is of the rows found
+  (`CLIENT_FOUND_ROWS`), so setting a value a row already holds still counts the row.
+- **Results kept for their pages**: the result is left open on the connection and read a page at
+  a time (the crate reads on from a result the connection has pending), so the connection runs
+  nothing else meanwhile: as for DuckDB, an open one is read to its end before any other
+  request, the keep-alive waits, and one dropped unread (its tab's next run, its close) is
+  stopped with `KILL QUERY` and its rest dropped before the next statement.
+- **Transactions.** The state is the server's: `SERVER_STATUS_IN_TRANS` in the last OK packet
+  (after an error, which carries none, a `DO 0` asks again). A failed statement leaves the
+  transaction as it was, so there is no failed state and no savepoint round each statement.
+  Manual mode opens none before what MySQL commits by itself (a definition, `TRUNCATE`,
+  `LOCK TABLES`, `GRANT`, `SET TRANSACTION`, ...), and the state after such a statement is idle.
+  The user's own savepoints and `BEGIN` run as typed.
+- **Notices** are the server's warnings and notes (`SHOW WARNINGS` after a statement the server
+  counted some for), with their level and number.
+- **Errors** carry the server's error number (`1146`), not the SQLSTATE; a syntax error's place
+  is found from the server's words (`near '...' at line 2`, MariaDB's cut with `...` too).
+  `1045` and `1698` ask for the password again.
+- **Values.** Integers (unsigned ones past `i64` as exact text), `DECIMAL` as exact text, `FLOAT`
+  and `DOUBLE`, `BIT(1)` a boolean and a wider `BIT` its number, binary strings, `BLOB`s and
+  spatial values as bytes (a geometry's SRID then its WKB), `ENUM` and `SET` as text, `JSON`,
+  dates and times (a zero date `0000-00-00` among them) as the server's text. A column's type
+  is the protocol's in the catalog's spelling (`int unsigned`, `decimal(10,2)`, `varchar`); the
+  protocol does not tell `TEXT` from `MEDIUMTEXT` nor `BOOLEAN` from `TINYINT`.
+- **The catalog**, from `information_schema` in eight statements whatever the number of
+  databases: the databases are the catalog's schemas (no level above them; `mysql`,
+  `information_schema`, `performance_schema` and `sys` the system's; with none chosen the
+  connection's own is loaded), tables and views (a view's query), columns (type as declared,
+  not null, default as an expression, a generated column's expression, comment), the primary
+  key (no name: it is always `PRIMARY`), unique keys, foreign keys with their actions, the
+  indexes no key owns (a prefix as `note(10)`, MySQL 8's functional parts as their
+  expression), checks (MySQL from 8.0.16 through the constraint's name, MariaDB through its
+  table; none on an older server), triggers (their statement written back as a `CREATE TRIGGER`)
+  and routines (their arguments, what a function returns, the body with its head put back).
+  MariaDB's sequences are the schema's sequences, not tables; MySQL has none.
+- **Scripts** (`script`'s MySQL dialect): backtick names, `"` and `'` strings with backslash
+  escapes, `#` comments, `--` a comment only with white space after it, `/*! ... */` and
+  `/*+ ... */` sent as part of the statement, `DELIMITER` lines (MySQL's client's: on a line of
+  their own, the line no statement, the new delimiter ending a statement whatever is open), and
+  without a `DELIMITER` a procedure's, function's, trigger's or event's `BEGIN ... END` body kept
+  whole, its `IF`, `CASE`, `LOOP`, `WHILE` and `REPEAT` blocks followed (`IF(...)` and
+  `REPEAT(...)` as functions told from them by where they stand).
+- **Completion and inspections**: the dialect's rows (`SHOW TABLES`, `USE`, `CALL`,
+  `REPLACE INTO`, `LOAD DATA`, `DELIMITER`, ...; `ON DUPLICATE KEY UPDATE`, index hints, `FOR
+  UPDATE`; `REGEXP`, `DIV`, `XOR`; MySQL's common functions), names quoted in backticks where they
+  need it, `"` read as a string, `dual` no unknown table, `_rowid` no unknown column.
+- **Editing** by `org_table` and `org_name`, the protocol's origin of each result column: a
+  result is editable where they name one table of the catalog with its key among the columns.
+  MySQL has no `RETURNING` (MariaDB's has none on `UPDATE`), so the grid keeps the values as
+  typed after a submit; an empty added row is `INSERT INTO t () VALUES ()`; a text with a
+  backslash goes as `_utf8mb4 X'...'`, which reads the same whatever `NO_BACKSLASH_ESCAPES` says;
+  bytes as `X'...'`; a column of a view, a join and MariaDB's derived table are read-only (MySQL
+  8 merges a plain derived table and names the base table, whose rows they then are).
+- **The app**: the drivers in the Database tool's tree and its notes (`MariaDB 11.4.13`), a
+  qualified name and a table's `SELECT` in backticks, the console's status item by the
+  driver's name, the connections file's first comment naming the ids. Nothing of it differs by
+  skin, so the tui skin has it as it has PostgreSQL.
+- **Tested** against real servers (`tests/mysql.rs`): a scratch MariaDB (`mariadb-install-db`
+  and `mariadbd`) or MySQL (`mysqld --initialize-insecure`) in a temporary folder, its socket
+  and port there, the user made by WEEP's own session as `root` over the socket; skipped without
+  them. Run 2026-12-20 on MariaDB 11.4.13 and MySQL 8.4.11 (nixpkgs; `mysql80` has left
+  nixpkgs), both passing: connect over TCP with a password (MySQL 8.4's `caching_sha2_password`
+  without TLS included) and over the socket, every value kind above, 25 page stops each followed
+  at once by a statement, a cancelled lock wait in a session and in a worker, a connection
+  killed under a worker, the idle disconnect, the catalog of each kind of object, manual
+  transactions with an implicit commit and savepoints, warnings, kept results, and a submit.
+- **In the revisit's other steps** (2026-12-20, after they were merged):
+  - *Open DDL* (step 9): `SHOW CREATE TABLE` (followed by `SHOW CREATE TRIGGER` of each of the
+    table's triggers), `VIEW`, `PROCEDURE` or `FUNCTION` (by `information_schema.ROUTINES`'
+    type), `TRIGGER` and MariaDB's `SEQUENCE`; the server writes a table's and a trigger's name
+    without its database, a view MySQL writes with it. An index has no `SHOW CREATE`, so its
+    `CREATE [UNIQUE | FULLTEXT | SPATIAL] INDEX` is put together from
+    `information_schema.STATISTICS` (prefix lengths, `DESC`, MySQL 8's functional parts); the
+    primary key is sent to the table's statement. A read needs no guard inside a transaction:
+    `SHOW` commits nothing and a failed one leaves the transaction as it was. Tested on both
+    servers as PostgreSQL's is: every definition read, the database dropped and made again,
+    the definitions run, the catalogs equal.
+  - *History* (step 11): `history::secret` reads both drivers with MySQL's forms and lexer.
+  - *The form and import* (step 12): `mysql.8` and `mariadb` rows (a server, port 3306, no
+    `pgpass`); DataGrip's `mysql`, `mysql.8`, `mysql.cloud_sql.8`, `mariadb` and its variants
+    import as the two drivers, from a project and from the clipboard, either scheme for either.
+  - *Files* (step 13): a new table's types (`BIGINT`, `DOUBLE`, `DECIMAL(p,s)` up to 65 digits
+    else `DOUBLE`, `BOOLEAN`, `DATE`, `TIME(6)`, `DATETIME(6)` (not `TIMESTAMP`, which ends in
+    2038 and moves with the time zone), `LONGTEXT`, `LONGBLOB`); names in backticks in the
+    import and in an `INSERT` export. MySQL commits before a `CREATE TABLE`, so an import that
+    makes its table makes it before its transaction and drops it again when it fails or is
+    cancelled. Tested on both servers: 1,234 rows in three batches, a key refused at row 700
+    with the table gone, a cancel, an import through a worker.
+  - *Hints and Reveal* (step 10, step 9): on MySQL's lexer (backticks, `"` strings, `#`
+    comments, `REPLACE INTO`), tested.
+  - *The MCP server* (step 14): a statement is read with its connection's lexer; `SHOW`,
+    `DESCRIBE`, `DESC` and `HANDLER` read data, `LOAD DATA` and `LOAD XML`, `REPLACE`, `LOCK
+    TABLES` and `UNLOCK TABLES` write data, `SET @var` of user variables alone reads, any
+    other `SET` (a system variable, `NAMES`, a password) stays unknown, a schema change; a
+    preview quotes in backticks.
+
+**Left.** TLS (`ssl`) and SSH are refused at the connect, as for PostgreSQL. `~/.my.cnf` is not
+read. A JDBC URL's Connector/J properties (`useSSL`, `serverTimezone`) are errors, not read or
+passed over. A count or a later page reads the open result on the client, and any other
+statement reads it to its end first (a large result is held in memory, as DuckDB's). A
+`SLEEP()` cancelled returns `1` as MySQL has it, not an error. The type of a result column is the
+protocol's, so a `TINYINT(1)` shows as numbers, not booleans. Spatial values show as bytes, not
+as text (`ST_AsText` gives it). Only the first result set of a `CALL` shows. The statement's
+`end` after a delimiter of more than one char points at its first char. An imported timestamp
+written `2024-01-31T10:00:00Z` is refused by MySQL (its `Z`); the import names the row. An Open
+DDL text is the server's, with its `DEFINER`, so it runs again as written only for a user who
+may name that definer. Nothing was seen on screen with a MySQL connection (the tree, a run,
+the form's MySQL rows, Open DDL): every part is tested below the app. `LOAD DATA LOCAL` is
+refused by the crate (no handler is set). Events, MariaDB's packages, users and grants are not
+read. An open result that a statement then reads to its end holds its locks meanwhile. MySQL 5.7
+and MariaDB before 10.2 were not tried (`GENERATION_EXPRESSION`, `CHECK_CONSTRAINTS`).
 
 ## The closing pass (2026-12-06)
 
@@ -776,7 +1441,8 @@ takes no password, so the password rows are PostgreSQL's alone.
   compatibility with DataGrip's Groovy extractor scripts, the AI and MCP tools.
 - **The geo viewer, cloud explorers and the big-data tools** (DataGrip's own; the roadmap's
   table of IDEs lists cloud explorers and big-data tools as out).
-- **DataGrip's tree of modal dialogs** (rule 5): connections are a JSON file, not the Data
+- **DataGrip's tree of modal dialogs** (rule 5): connections are a JSON file, made and edited
+  by hand or in the connection form, an editor tab (step 12, decision 12), never in a Data
   Sources dialog; WEEP keeps no console of its own and opens none.
 
 ## Not taken yet
@@ -786,8 +1452,10 @@ From the probe's tiers (`00-synthesis.md`), neither built nor out:
 - Tier 1: native export and restore (`pg_dump`, `pg_restore`, `sqlite3 .dump`), joins across
   data sources through DuckDB attaching the others, running a tool inside a container.
 - Tier 2, "later": modify-table forms and an `ALTER` generator, schema compare, diagrams,
-  charts, import from a file, scripted extractors.
-- MySQL, the fourth database.
+  charts, scripted extractors. (Import from a file was built in the revisit's step 13.)
+- From the revisit (DataGrip for VS Code): SQL Server (no server to test against on the
+  development machine), the join hints of step 10, and in step 14 the agent tools for recent
+  queries and import, now that steps 11 and 13 give their APIs.
 
 ## Checked against other clients
 
@@ -807,9 +1475,9 @@ tools away by showing them on a condition (Database Output opens on the first ru
 - Step 7: show the statements pending changes become before the submit (DataGrip's DML
   preview). Built (`weep/grid/preview`).
 - Step 7: what Submit means, to be decided first. Decided 2026-12-06 (decision 8).
-- Step 1: SQLTools keeps its connections as JSON too, but ships a form that writes it. Within
-  rule 5 that is completion and checking inside the connections file, or a prompt that writes a
-  row. Left (step 1); the Database tool shows the files' problems.
+- Step 1: SQLTools keeps its connections as JSON too, but ships a form that writes it. Built in
+  the revisit's step 12 as an editor tab that writes the file (decision 12); the Database tool
+  shows the files' problems.
 - Join results became editable in DataGrip only in 2025.2, and a union, a self-join and a
   computed column still are not: step 7's "only where the row's key is known" is the order
   DataGrip took.

@@ -19,6 +19,7 @@ mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
 mod cargo; // M9: the cargo lane
 pub mod closing;
+mod connection_forms; // the databases pack's revisit, step 12: the connection form, copy, paste, import
 mod console; // the databases pack: the SQL console (a .sql file run on a connection)
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
@@ -33,12 +34,14 @@ mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, 
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod mcp; // the databases pack, step 14: the MCP server for agents, its asked calls
 mod packs; // packs with code: their instances, actions, outcomes and processes
 mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
 pub(crate) use packs::packs_gone_globally;
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
+mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
@@ -726,6 +729,9 @@ enum TabView {
     Keymap(Entity<crate::keymap_view::KeymapView>),
     /// The Plugins tab (`open-plugins`, `plugins_view.rs`).
     Plugins(Entity<crate::plugins_view::PluginsView>),
+    /// The connection form (`connection_form.rs`, the databases pack's
+    /// revisit, step 12).
+    Connection(Entity<crate::connection_form::ConnectionForm>),
     Diff(Entity<DiffView>),
     Tool(HostedTool),
 }
@@ -759,6 +765,7 @@ impl Tab {
             TabView::Settings(_)
             | TabView::Keymap(_)
             | TabView::Plugins(_)
+            | TabView::Connection(_)
             | TabView::Diff(_)
             | TabView::Tool(_) => None,
         }
@@ -770,6 +777,7 @@ impl Tab {
             TabView::Settings(s) => s.read(cx).focus_handle(cx),
             TabView::Keymap(k) => k.read(cx).focus_handle(cx),
             TabView::Plugins(v) => v.read(cx).focus_handle(cx),
+            TabView::Connection(f) => f.read(cx).focus_handle(cx),
             TabView::Diff(d) => d.read(cx).focus_handle(cx),
             TabView::Tool(t) => t.focus.clone(),
         }
@@ -781,6 +789,7 @@ impl Tab {
             TabView::Settings(_) => "Settings".into(),
             TabView::Keymap(_) => "Keymap".into(),
             TabView::Plugins(_) => "Plugins".into(),
+            TabView::Connection(f) => f.read(cx).title(),
             TabView::Diff(d) => d.read(cx).title(),
             TabView::Tool(t) => t.title.to_string(),
         }
@@ -793,6 +802,7 @@ impl Tab {
             TabView::Settings(_) => Some(SETTINGS_TAB_ICON),
             TabView::Keymap(_) => Some("weep/keyboard"),
             TabView::Plugins(_) => Some("expui/nodes/plugin"),
+            TabView::Connection(_) => Some("weep/database"),
             // A tool's tab is its name alone, as in its panel.
             TabView::Diff(_) | TabView::Tool(_) => None,
         }
@@ -805,6 +815,7 @@ impl Tab {
             TabView::Settings(s) => s.entity_id(),
             TabView::Keymap(k) => k.entity_id(),
             TabView::Plugins(v) => v.entity_id(),
+            TabView::Connection(f) => f.entity_id(),
             TabView::Diff(d) => d.entity_id(),
             TabView::Tool(t) => t.key.entity_id(),
         }
@@ -1295,6 +1306,9 @@ pub struct Workspace {
     /// The databases pack: the SQL console's runs and the Query Output
     /// tool (`workspace/console.rs`).
     console: console::ConsoleState,
+    /// The databases pack, step 14: this workspace's part of the MCP
+    /// server for agents (`workspace/mcp.rs`).
+    mcp: mcp::McpState,
     /// M12: the TODO tool (`workspace/todo.rs`).
     todo: todo::TodoState,
     /// This workspace's window, for deferred focus changes.
@@ -1570,6 +1584,7 @@ impl Workspace {
             bookmarks_seen: false,
             databases,
             console,
+            mcp: mcp::McpState::new(),
             todo,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
@@ -1593,6 +1608,7 @@ impl Workspace {
         this.init_history(window, cx);
         // The databases pack: the store's events, whether the tool shows.
         this.init_databases(window, cx);
+        this.init_mcp(cx);
         this.init_console(window, cx);
         this.init_grid_edits(cx);
         // M12: the TODO tool.
@@ -1699,8 +1715,14 @@ impl Workspace {
             return Some(doc.clone());
         }
         // M10: past `localBigFileMinimumThreshold` the file is not read;
-        // its editor shows Fleet's empty state (`file_states.rs`).
-        if let Some(bytes) = Self::big_file_size(path, cx) {
+        // its editor shows Fleet's empty state (`file_states.rs`). Revisit
+        // step 13: nor is a Parquet file or a spreadsheet, shown as a table
+        // read from the disk (`workspace/tables.rs`).
+        let big = Self::big_file_size(path, cx).or_else(|| {
+            weep_db::datafile::is_binary_table_file(path)
+                .then(|| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+        });
+        if let Some(bytes) = big {
             let doc = cx.new(|cx| {
                 let settings = &cx.global::<AppSettings>().settings;
                 let mut doc = Document::new(Some(path.to_path_buf()), "", settings);
@@ -2531,8 +2553,11 @@ impl Workspace {
                     // with Fleet's words under the field.
                     // A grid's export: a name that cannot be written
                     // keeps the prompt, with the reason under the field.
-                    if let PromptKind::ExportPath { base } = &kind {
-                        if let Err(error) = this.export_entered(base, text, cx) {
+                    if let PromptKind::ExportPath {
+                        base, extension, ..
+                    } = &kind
+                    {
+                        if let Err(error) = this.export_entered(base, extension, text, cx) {
                             prompt.update(cx, |p, cx| p.set_error(error, cx));
                             return;
                         }
@@ -2544,6 +2569,16 @@ impl Workspace {
                     // A pack to install: the prompt stays until it is.
                     if let PromptKind::InstallPack { base } = &kind {
                         this.install_entered(prompt.clone(), base.clone(), text.clone(), cx);
+                        return;
+                    }
+                    // An import's file: one that is a table file.
+                    if let PromptKind::ImportPath { base } = &kind {
+                        if let Err(error) = this.import_entered(base, text, cx) {
+                            prompt.update(cx, |p, cx| p.set_error(error, cx));
+                            return;
+                        }
+                        this.prompt = None;
+                        cx.notify();
                         return;
                     }
                     if let PromptKind::OpenPath { base } = &kind {
@@ -2650,7 +2685,8 @@ impl Workspace {
             // Handled as it is entered (`open_entered_path`).
             PromptKind::OpenPath { .. }
             | PromptKind::ExportPath { .. }
-            | PromptKind::InstallPack { .. } => {}
+            | PromptKind::InstallPack { .. }
+            | PromptKind::ImportPath { .. } => {}
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),
@@ -3727,6 +3763,7 @@ impl Workspace {
                         TabView::Settings(_) => ("≡", theme.text_secondary),
                         TabView::Keymap(_) => ("⌨", theme.text_secondary),
                         TabView::Plugins(_) => ("◆", theme.text_secondary),
+                        TabView::Connection(_) => ("◆", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
                         TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
                     };
@@ -4082,6 +4119,7 @@ impl Workspace {
             }
             TabView::Keymap(keymap) => div().flex_1().min_h_0().relative().child(keymap.clone()),
             TabView::Plugins(plugins) => div().flex_1().min_h_0().relative().child(plugins.clone()),
+            TabView::Connection(form) => div().flex_1().min_h_0().relative().child(form.clone()),
             TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
             // A tool among the editor's tabs: its own view, as in a panel.
             TabView::Tool(tool) => div()
@@ -4201,7 +4239,7 @@ impl Workspace {
                             ..Default::default()
                         },
                         Some(TabView::Plugins(_)) => crate::plugins_view::PluginsView::tui_edges(),
-                        None => crate::skin::Edges::default(),
+                        Some(TabView::Connection(_)) | None => crate::skin::Edges::default(),
                     },
                     body.size_full().into_any_element(),
                     theme,
@@ -7265,7 +7303,9 @@ impl Render for Workspace {
             .map(|d| bookmarks::actions(d, cx))
             // The databases pack.
             .map(|d| databases::actions(d, cx))
+            .map(|d| connection_forms::actions(d, cx))
             .map(|d| console::actions(d, cx))
+            .map(|d| mcp::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {
                     let side = e.drag(cx).side;

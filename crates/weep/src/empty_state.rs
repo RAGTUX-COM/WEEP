@@ -85,39 +85,56 @@ fn tui_button_cols(label: &str, chord: Option<&str>) -> usize {
     Cell::text_cols(label) + chord.map_or(0, |c| Cell::text_cols(c) + 1) + 4
 }
 
+/// The Debug tool's "Add Watch" form: a 24 px `button.secondary`, 8 in
+/// each side; the chord one Inter space after the label.
+fn fleet_button(b: EmptyButton, theme: &Theme, m: &Metrics) -> gpui::Stateful<gpui::Div> {
+    let on_click = b.on_click.clone();
+    div()
+        .id(ElementId::Name(b.id.into()))
+        .h(px(m.button_height))
+        .px(px(m.debug_add_watch_pad_x))
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(m.run_popup_button_chord_gap))
+        .whitespace_nowrap()
+        .rounded(px(m.button_radius))
+        .bg(theme.button_secondary_bg)
+        .text_color(theme.button_secondary_text)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+        .active(|s| s.bg(theme.button_secondary_bg_pressed))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(b.label)
+        .when_some(b.chord, |d, chord| {
+            d.child(
+                div()
+                    .text_color(theme.button_secondary_text_hint)
+                    .child(SharedString::from(chord)),
+            )
+        })
+}
+
 impl EmptyState {
     /// The Fleet skin: fills its parent and centres the block in it.
     pub fn fleet(self, theme: &Theme, m: &Metrics) -> AnyElement {
-        let button = self.button.map(|b| {
-            let on_click = b.on_click.clone();
-            // The Debug tool's "Add Watch" form: a 24 px `button.secondary`,
-            // 8 in each side; the chord one Inter space after the label.
+        self.fleet_with(Vec::new(), theme, m)
+    }
+
+    /// `fleet`, with `more` buttons in rows under the first (the Database
+    /// tool's quick adds), the button's gap between them.
+    pub fn fleet_with(self, more: Vec<EmptyButton>, theme: &Theme, m: &Metrics) -> AnyElement {
+        let more = (!more.is_empty()).then(|| {
             div()
-                .id(ElementId::Name(b.id.into()))
                 .mt(px(m.empty_tool_gap_text))
-                .h(px(m.button_height))
-                .px(px(m.debug_add_watch_pad_x))
                 .flex()
-                .items_center()
-                .flex_shrink_0()
-                .gap(px(m.run_popup_button_chord_gap))
-                .whitespace_nowrap()
-                .rounded(px(m.button_radius))
-                .bg(theme.button_secondary_bg)
-                .text_color(theme.button_secondary_text)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                .active(|s| s.bg(theme.button_secondary_bg_pressed))
-                .on_click(move |_, window, cx| on_click(window, cx))
-                .child(b.label)
-                .when_some(b.chord, |d, chord| {
-                    d.child(
-                        div()
-                            .text_color(theme.button_secondary_text_hint)
-                            .child(SharedString::from(chord)),
-                    )
-                })
+                .flex_wrap()
+                .gap(px(m.empty_tool_gap_text))
+                .children(more.into_iter().map(|b| fleet_button(b, theme, m)))
         });
+        let button = self
+            .button
+            .map(|b| fleet_button(b, theme, m).mt(px(m.empty_tool_gap_text)));
         div()
             .size_full()
             .pt(px(m.empty_tool_drop))
@@ -151,7 +168,8 @@ impl EmptyState {
                             .text_color(theme.text_tertiary)
                             .child(self.description),
                     )
-                    .children(button),
+                    .children(button)
+                    .children(more),
             )
             .into_any_element()
     }
@@ -159,11 +177,47 @@ impl EmptyState {
     /// The tui skin on a grid of `cols` x `rows` cells (the caller sets the
     /// grid's font and measures it).
     pub fn tui(self, cell: Cell, cols: usize, rows: usize, theme: &Theme) -> AnyElement {
+        self.tui_with(Vec::new(), cell, cols, rows, theme)
+    }
+
+    /// `tui`, with `more` buttons a row each after a blank row.
+    pub fn tui_with(
+        self,
+        more: Vec<EmptyButton>,
+        cell: Cell,
+        cols: usize,
+        rows: usize,
+        theme: &Theme,
+    ) -> AnyElement {
         let lines = wrap(
             self.description,
             TUI_WIDTH.min(cols.saturating_sub(2)).max(1),
         );
-        let height = 3 + lines.len() + if self.button.is_some() { 2 } else { 0 };
+        let height = 3
+            + lines.len()
+            + if self.button.is_some() { 2 } else { 0 }
+            + if more.is_empty() { 0 } else { 1 + more.len() };
+        let more_rows = (!more.is_empty()).then(|| {
+            div()
+                .mt(cell.rows(1))
+                .flex()
+                .flex_col()
+                .children(more.into_iter().map(|b| {
+                    let on_click = b.on_click.clone();
+                    let text = format!("[ {} ]", b.label);
+                    div()
+                        .id(ElementId::Name(b.id.into()))
+                        .w(cell.cols(Cell::text_cols(&text)))
+                        .h(px(cell.h))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .text_color(theme.button_secondary_text)
+                        .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+                        .on_click(move |_, window, cx| on_click(window, cx))
+                        .child(SharedString::from(text))
+                }))
+        });
         let (width, left, top) = tui_place(cols, rows, height);
         let row = |text: SharedString, color| {
             div()
@@ -216,6 +270,7 @@ impl EmptyState {
                     .map(|l| row(l.into(), theme.text_tertiary)),
             )
             .children(button)
+            .children(more_rows)
             .into_any_element()
     }
 }

@@ -503,6 +503,14 @@ actions!(
         GridPreview,
         CsvToggleTable,
         CsvToggleHeader,
+        // Revisit step 13: the export menu and its formats, a file's
+        // import into a table.
+        GridExport,
+        GridExportTsv,
+        GridExportJson,
+        GridExportMarkdown,
+        GridExportSqlInserts,
+        CsvImport,
     ]
 );
 
@@ -521,6 +529,17 @@ actions!(
         DatabaseCopyName,
         DatabaseCopyQualifiedName,
         DatabaseOpenConnections,
+        // The revisit's step 12 (`workspace/connection_forms.rs`): the
+        // connection form, and connections in and out.
+        DatabaseNewConnection,
+        DatabaseEditConnection,
+        DatabaseRenameConnection,
+        DatabaseDeleteConnection,
+        DatabaseCopyConnection,
+        DatabasePasteConnections,
+        DatabaseImportDataGrip,
+        // Revisit step 13: a file imported into the selected table or schema.
+        DatabaseImportData,
         // Step 5, the SQL console (`workspace/console.rs`).
         DatabaseRun,
         DatabaseRunFile,
@@ -531,6 +550,14 @@ actions!(
         QueryOutputJumpToTool,
         // The Query Output tool's own: the selected log entry.
         QueryOutputCopy,
+        // The revisit's step 9: the selected object's definition, and the
+        // name at a SQL file's caret selected in the tool.
+        DatabaseOpenDdl,
+        DatabaseReveal,
+        // Step 14, the MCP server for agents (`workspace/mcp.rs`).
+        DatabaseMcpWriteConfig,
+        // The revisit's step 11, query history (`workspace/query_history.rs`).
+        DatabaseHistory,
     ]
 );
 

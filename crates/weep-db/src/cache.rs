@@ -37,7 +37,7 @@ pub struct Cached {
     pub catalog: Catalog,
 }
 
-fn flatten(text: &str) -> String {
+pub(crate) fn flatten(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_alphanumeric() || c == '.' || c == '-' {

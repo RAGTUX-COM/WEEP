@@ -1,0 +1,21 @@
+[package]
+name = "weep-mcp"
+description = "WEEP's database tools served to agents over MCP's Streamable HTTP on loopback, without gpui: the transport, the protocol, the tools and their four permissions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The tools stand on the database pack's own library: the connection files, a statement's
+# words (`script`), the catalog and the values.
+weep-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The session's bearer token (MIT or Apache-2.0). Already in the tree through `tempfile`, so it
+# adds no crate; HTTP and JSON-RPC are written here on `std::net` (`docs/databases.md`, step 14).
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -64,7 +64,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::time::SystemTime;
-use weep_db::catalog::{quote, Schema};
+use weep_db::catalog::Schema;
 use weep_db::grid::PAGE_ROWS;
 use weep_db::log::{self, Entry, Log, Sent, What};
 use weep_db::script;
@@ -94,18 +94,35 @@ pub struct Piece {
     pub range: Range<usize>,
 }
 
-/// What a run sends, in order: the whole file's statements (`whole`), the
+/// How a run picks its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunScope {
+    /// `weep/database/run-file`: every statement.
+    File,
+    /// `weep/database/run`: the selection's, else the one at the caret;
+    /// with the caret in no statement, every statement where
+    /// `weep.database.runFileOutsideStatement` is on (`outside_whole`).
+    Caret { outside_whole: bool },
+}
+
+/// What a run sends, in order: the whole file's statements, the
 /// selection's when something is selected, else the one at the caret.
-pub fn pieces(text: &str, driver: &Driver, selection: Range<usize>, whole: bool) -> Vec<Piece> {
-    let statements = if whole {
-        script::split(text, driver)
-    } else if selection.start < selection.end {
-        script::in_selection(text, selection, driver)
-    } else {
-        let all = script::split(text, driver);
-        match script::at_caret(text, &all, selection.start) {
-            Some(index) => vec![all[index].clone()],
-            None => Vec::new(),
+pub fn pieces(text: &str, driver: &Driver, selection: Range<usize>, scope: RunScope) -> Vec<Piece> {
+    let statements = match scope {
+        RunScope::File => script::split(text, driver),
+        RunScope::Caret { .. } if selection.start < selection.end => {
+            script::in_selection(text, selection, driver)
+        }
+        RunScope::Caret { outside_whole } => {
+            let all = script::split(text, driver);
+            if outside_whole && script::outside_statements(text, &all, selection.start) {
+                all
+            } else {
+                match script::at_caret(text, &all, selection.start) {
+                    Some(index) => vec![all[index].clone()],
+                    None => Vec::new(),
+                }
+            }
         }
     };
     statements
@@ -159,16 +176,17 @@ pub fn follow(mut range: Range<usize>, edits: &[weep_text::Edit]) -> (Range<usiz
     (range, touched)
 }
 
-/// The statement that shows a table's rows: its name quoted, with its
+/// The statement that shows a table's rows: its name quoted (in MySQL's
+/// backticks there), with its
 /// schema (and for DuckDB its database) before it. PostgreSQL's database
 /// is the connection's, so it is left out there.
 pub fn table_select(driver: &Driver, schema: &Schema, table: &str) -> String {
     let mut parts = Vec::new();
     if *driver == Driver::Duckdb {
-        parts.extend(schema.database.as_deref().map(quote));
+        parts.extend(schema.database.as_deref().map(|name| driver.quote(name)));
     }
-    parts.push(quote(&schema.name));
-    parts.push(quote(table));
+    parts.push(driver.quote(&schema.name));
+    parts.push(driver.quote(table));
     format!("SELECT * FROM {}", parts.join("."))
 }
 
@@ -362,6 +380,8 @@ pub(super) struct ConsoleState {
     /// The SQL files' editors, told their connection's driver for the
     /// gutter's run icons.
     editors: Vec<WeakEntity<EditorView>>,
+    /// The query history's list that is up (`query_history.rs`).
+    pub(super) history: super::query_history::HistoryList,
     _grids: Vec<Subscription>,
 }
 
@@ -383,6 +403,7 @@ impl ConsoleState {
             errors: HashMap::new(),
             close_confirmed: false,
             editors: Vec::new(),
+            history: None,
             _grids: Vec::new(),
         }
     }
@@ -396,6 +417,7 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_rollback))
         .on_action(cx.listener(Workspace::database_toggle_transaction_mode))
         .on_action(cx.listener(Workspace::query_output_jump_to_tool))
+        .on_action(cx.listener(Workspace::database_history))
 }
 
 /// The status bar's item for a SQL file.
@@ -436,7 +458,7 @@ impl Workspace {
     // ---- which connection -------------------------------------------------------
 
     /// The active editor's file, when it is a console.
-    fn console_file(&self, cx: &App) -> Option<(Entity<EditorView>, PathBuf)> {
+    pub(super) fn console_file(&self, cx: &App) -> Option<(Entity<EditorView>, PathBuf)> {
         let editor = self.active_editor()?.clone();
         let path = editor.read(cx).path(cx)?;
         is_sql(&path).then_some((editor, path))
@@ -564,11 +586,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Attaches a file WEEP wrote (an object's definition) to `id`. It is
+    /// written to `layout.json` with the next choice made in the list, as
+    /// any file's.
+    pub(super) fn attach_sql_file(
+        &mut self,
+        path: PathBuf,
+        id: ConnectionId,
+        cx: &mut Context<Self>,
+    ) {
+        self.console.attached.insert(path, id);
+        self.sync_sql_editors(cx);
+    }
+
     pub(super) fn console_overlays(&self) -> Option<AnyElement> {
         self.console
             .popup
             .as_ref()
             .map(|p| p.0.clone().into_any_element())
+            .or_else(|| {
+                self.console
+                    .history
+                    .as_ref()
+                    .map(|h| h.0.clone().into_any_element())
+            })
     }
 
     // ---- the gutter's run icons ------------------------------------------------------
@@ -668,7 +709,16 @@ impl Workspace {
         };
         let text = editor.read(cx).document.read(cx).buffer.text();
         let selection = editor.update(cx, |e, cx| e.selection_range(cx));
-        let pieces = pieces(&text, &info.driver, selection, whole);
+        // `weep.database.runFileOutsideStatement` is read here, as the run
+        // is decided.
+        let scope = if whole {
+            RunScope::File
+        } else {
+            RunScope::Caret {
+                outside_whole: Self::settings(cx).weep_database_run_file_outside_statement(),
+            }
+        };
+        let pieces = pieces(&text, &info.driver, selection, scope);
         if pieces.is_empty() {
             self.notify(Level::Info, "No statement to run here", None, cx);
             return;
@@ -679,7 +729,7 @@ impl Workspace {
     }
 
     /// Starts a run: its first statement is sent, the next when it answers.
-    fn start_batch(
+    pub(super) fn start_batch(
         &mut self,
         connection: ConnectionId,
         path: Option<PathBuf>,
@@ -1130,6 +1180,17 @@ impl Workspace {
         self.console
             .log
             .ran(request.0, &pending.sent, result, took, SystemTime::now());
+        // A statement a SQL file (or the history) ran, not a table's rows.
+        if matches!(pending.purpose, Purpose::Statement { title: None, .. }) {
+            self.record_query(
+                connection,
+                &pending.sent.sql,
+                path.as_deref(),
+                result,
+                took,
+                cx,
+            );
+        }
         self.show_log_entry(path.as_deref(), after, cx);
         let output = self.console.output.clone();
         // What the database holds changed, or an `ATTACH` or `USE` changed
@@ -1203,8 +1264,18 @@ impl Workspace {
                 grid
             }
         };
+        // Revisit step 13: an export's `INSERT`s in the connection's dialect.
+        let dialect = self
+            .databases
+            .store
+            .read(cx)
+            .info(&source.connection)
+            .map(|info| info.driver);
         grid.update(cx, |g, _| {
-            g.set_export_name(title.trim_end_matches('…').trim())
+            g.set_export_name(title.trim_end_matches('…').trim());
+            if let Some(dialect) = dialect {
+                g.set_dialect(dialect);
+            }
         });
         // Step 7: what the grid edits (`workspace/grid_edits.rs`).
         self.grid_source(&grid, &source.connection, &source.sql, cx);
@@ -1660,7 +1731,14 @@ mod tests {
     fn a_run_sends_the_caret_s_statement_the_selection_or_the_file() {
         let text = "select 1;\n\nselect 2;\nselect 3";
         let sqls = |selection: Range<usize>, whole: bool| -> Vec<String> {
-            pieces(text, &Driver::Sqlite, selection, whole)
+            let scope = if whole {
+                RunScope::File
+            } else {
+                RunScope::Caret {
+                    outside_whole: false,
+                }
+            };
+            pieces(text, &Driver::Sqlite, selection, scope)
                 .into_iter()
                 .map(|p| p.sql)
                 .collect()
@@ -1671,9 +1749,37 @@ mod tests {
         assert_eq!(sqls(11..29, false), ["select 2", "select 3"]);
         assert_eq!(sqls(0..0, true), ["select 1", "select 2", "select 3"]);
         // Where each is in the file, for the mark and an error's place.
-        let all = pieces(text, &Driver::Sqlite, 0..0, true);
+        let all = pieces(text, &Driver::Sqlite, 0..0, RunScope::File);
         assert_eq!(all[1].range, 11..19);
-        assert!(pieces("  \n-- nothing\n", &Driver::Sqlite, 0..0, true).is_empty());
+        assert!(pieces("  \n-- nothing\n", &Driver::Sqlite, 0..0, RunScope::File).is_empty());
+    }
+
+    #[test]
+    fn with_the_setting_a_caret_in_no_statement_runs_the_file() {
+        // Lines: 0 `select 1;`, 1 blank, 2 blank, 3 `select 2;`, 4 `select 3`.
+        let text = "select 1;\n\n\nselect 2;\nselect 3";
+        let sqls = |caret: usize, outside_whole: bool| -> Vec<String> {
+            let scope = RunScope::Caret { outside_whole };
+            pieces(text, &Driver::Sqlite, caret..caret, scope)
+                .into_iter()
+                .map(|p| p.sql)
+                .collect()
+        };
+        // The second blank line is in no statement: off, the next one.
+        assert_eq!(sqls(11, false), ["select 2"]);
+        assert_eq!(sqls(11, true), ["select 1", "select 2", "select 3"]);
+        // In a statement, or right under one, the setting changes nothing.
+        assert_eq!(sqls(14, true), ["select 2"]);
+        assert_eq!(sqls(10, true), ["select 1"]);
+        // A selection is still run alone.
+        let scope = RunScope::Caret {
+            outside_whole: true,
+        };
+        let selected: Vec<String> = pieces(text, &Driver::Sqlite, 12..21, scope)
+            .into_iter()
+            .map(|p| p.sql)
+            .collect();
+        assert_eq!(selected, ["select 2"]);
     }
 
     #[test]
@@ -1755,6 +1861,15 @@ mod tests {
         assert_eq!(
             table_select(&Driver::Postgresql, &public, "Orders"),
             r#"SELECT * FROM "public"."Orders""#
+        );
+        // MySQL's database is the schema, its names in backticks.
+        let shop = Schema {
+            name: "shop".into(),
+            ..Schema::default()
+        };
+        assert_eq!(
+            table_select(&Driver::Mysql, &shop, "or`ders"),
+            "SELECT * FROM `shop`.`or``ders`"
         );
     }
 

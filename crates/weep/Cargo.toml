@@ -49,6 +49,8 @@ weep-crates.workspace = true
 weep-history.workspace = true
 weep-markdown.workspace = true
 weep-db.workspace = true
+# The databases pack, step 14: the MCP server for agents.
+weep-mcp.workspace = true
 weep-format.workspace = true
 weep-npm.workspace = true
 weep-vim.workspace = true

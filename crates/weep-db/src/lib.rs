@@ -8,39 +8,63 @@
 //! - [`url`]: the URL forms a connection may be written as.
 //! - [`secrets`]: where a password is kept and when it is asked for. It is
 //!   never in a connection file.
-//! - [`session`]: an open connection, the same for the three drivers
-//!   (SQLite and DuckDB compiled in, PostgreSQL over its wire protocol), and
+//! - [`session`]: an open connection, the same for every driver (SQLite
+//!   and DuckDB compiled in, PostgreSQL, MySQL and MariaDB over their wire
+//!   protocols), and
 //!   the thread it lives on. [`value`] is what a statement gives back.
 //! - [`catalog`]: what a database holds, read from its own catalog through
 //!   a session, and [`cache`], the file that keeps it between runs.
 //! - [`script`]: a `.sql` text as statements, the one at the caret and what
-//!   kind each is; [`log`], the console's output log.
+//!   kind each is; [`log`], the console's output log; [`history`], the
+//!   statements each connection ran, kept between runs (never one a
+//!   password could be in).
 //! - [`edit`]: editing a result's rows: whether it can be, the changes
 //!   pending, the statements they become and their submit.
 //! - [`complete`]: completion at a caret from the catalog: what the caret
 //!   is in, the tables in scope with their aliases, the items.
 //! - [`inspect`]: the first inspections, only what the scope and the
 //!   catalog are sure of.
+//! - [`hints`]: inlay hints with the names of the columns a value, a select
+//!   item or a `*` stands for, as silent as the inspections.
+//! - [`ddl`]: an object's definition as SQL, read when asked; [`reveal`],
+//!   the catalog object a name in a statement stands for.
+//! - [`form`]: the connection form's values and the edits of the files it
+//!   makes; [`transfer`], a connection through the clipboard; [`datagrip`],
+//!   DataGrip's data sources read as connections.
+//! - [`datafile`]: a CSV, Parquet or spreadsheet file as a table's pages;
+//!   [`import`], such a file into a table of a connection; [`export`], rows
+//!   written out as CSV, TSV, JSON, Markdown or SQL `INSERT`s.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod datafile;
+pub mod datagrip;
+pub mod ddl;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]
 #[path = "duck_absent.rs"]
 mod duck;
 pub mod edit;
+pub mod export;
+pub mod form;
 pub mod grid;
+pub mod hints;
+pub mod history;
+pub mod import;
 pub mod inspect;
 pub mod log;
+mod mysql;
 mod pg;
+pub mod reveal;
 pub mod script;
 pub mod secrets;
 pub mod session;
 mod sqlite;
+pub mod transfer;
 pub mod url;
 pub mod value;
 

@@ -20,6 +20,7 @@ mod editorconfig;
 mod git;
 pub mod reset; // the Settings tool's "Reset to default"
 mod snippets;
+mod sql; // the databases pack: WEEP's `weep.database.*`
 pub mod toolchains; // M10: Fleet's `toolchains` key
 mod vim; // vim mode: Fleet's `vimEmulationEnabled` and WEEP's `weep.vim.*`
 mod workbench;
@@ -525,6 +526,14 @@ impl Settings {
     /// WEEP is in alpha (the owner, 2026-12-08); Fleet has no such overlay.
     pub fn weep_show_frame_rate(&self) -> bool {
         self.bool("weep.showFrameRate").unwrap_or(true)
+    }
+
+    /// `weep.database.queryHistory`: each connection's statements run from a
+    /// SQL file are kept in WEEP's config folder (`weep_db::history`), for
+    /// `weep/database/history`. On by default; off, nothing more is kept and
+    /// what was kept stays.
+    pub fn weep_database_query_history(&self) -> bool {
+        self.bool("weep.database.queryHistory").unwrap_or(true)
     }
 
     /// `weep.coverage.showInGutter`: the last coverage run's stripes in the

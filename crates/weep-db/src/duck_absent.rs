@@ -72,4 +72,8 @@ impl DuckDb {
     pub fn introspect(&mut self, _keys: &[String]) -> Result<Catalog, Error> {
         match self.0 {}
     }
+
+    pub(crate) fn rows(&mut self, _sql: &str) -> Result<Vec<crate::catalog::Row>, Error> {
+        match self.0 {}
+    }
 }

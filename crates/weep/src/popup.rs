@@ -53,10 +53,18 @@ pub enum PromptKind {
     /// (`workspace/plugins.rs`). The prompt stays open over one that
     /// cannot be installed, with the reason.
     InstallPack { base: PathBuf },
-    /// `weep/grid/export-csv`: the file a data grid's CSV text is written
-    /// to (`workspace/tables.rs`, which holds the text); a relative path
-    /// starts at `base`. The prompt stays open over a file that exists.
-    ExportPath { base: PathBuf },
+    /// `weep/grid/export-*`: the file a data grid's export is written to
+    /// (`workspace/tables.rs`, which holds the text), `extension` added to
+    /// a name with none; a relative path starts at `base`. The prompt stays
+    /// open over a file that exists.
+    ExportPath {
+        base: PathBuf,
+        title: &'static str,
+        extension: &'static str,
+    },
+    /// `weep/database/import-data`: the file imported into a table
+    /// (`workspace/tables.rs`), completed as `open`'s path is.
+    ImportPath { base: PathBuf },
 }
 
 /// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
@@ -86,7 +94,8 @@ impl PromptKind {
             PromptKind::ToolchainFolder { .. } => "Add Toolchain",
             PromptKind::OpenPath { .. } => "Open",
             PromptKind::InstallPack { .. } => "Install Plugin from Disk",
-            PromptKind::ExportPath { .. } => "Export to CSV",
+            PromptKind::ExportPath { title, .. } => title,
+            PromptKind::ImportPath { .. } => "Import Data from File",
         }
     }
 
@@ -100,6 +109,7 @@ impl PromptKind {
             PromptKind::OpenPath { .. } => "Path to a folder or a file",
             PromptKind::InstallPack { .. } => "A pack's folder or .zip",
             PromptKind::ExportPath { .. } => "File name or path",
+            PromptKind::ImportPath { .. } => "Path to a CSV, Parquet or spreadsheet file",
             _ => "",
         }
     }
@@ -107,7 +117,9 @@ impl PromptKind {
     /// A path typed with completions, as `open`'s: its base folder.
     fn path_base(&self) -> Option<&PathBuf> {
         match self {
-            PromptKind::OpenPath { base } | PromptKind::InstallPack { base } => Some(base),
+            PromptKind::OpenPath { base }
+            | PromptKind::InstallPack { base }
+            | PromptKind::ImportPath { base } => Some(base),
             _ => None,
         }
     }
@@ -123,6 +135,7 @@ impl PromptKind {
                 | PromptKind::OpenPath { .. }
                 | PromptKind::InstallPack { .. }
                 | PromptKind::ExportPath { .. }
+                | PromptKind::ImportPath { .. }
         )
     }
 }

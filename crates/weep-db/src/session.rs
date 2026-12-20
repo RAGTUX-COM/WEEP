@@ -22,6 +22,10 @@
 //!   on a connection with a result open, so the session reads an open one
 //!   to its end before any other statement, a catalog read, a commit or a
 //!   rollback. The keep-alive query is skipped meanwhile.
+//! - MySQL and MariaDB: the same as DuckDB, the result left open on the
+//!   connection and read a page at a time (`mysql::Stream`); the connection
+//!   runs nothing else meanwhile, so an open one is read to its end before
+//!   any other request.
 //! - PostgreSQL: a cursor, `DECLARE ... SCROLL CURSOR WITH HOLD`, read with
 //!   `MOVE ABSOLUTE` and `FETCH`; the server keeps the rows. A cursor needs a
 //!   transaction: inside the user's (manual mode, or a `BEGIN` of their own)
@@ -43,6 +47,7 @@
 use crate::catalog::Catalog;
 use crate::connections::{Auth, Driver, Options, ServerInfo, Target, Transactions};
 use crate::duck::{self, DuckDb};
+use crate::mysql::{self, Mysql};
 use crate::pg::{self, Postgres};
 use crate::script::{self, Control, Kind};
 use crate::sqlite::{self, Sqlite};
@@ -76,6 +81,7 @@ enum Inner {
     Sqlite(Sqlite),
     DuckDb(DuckDb),
     Postgres(Postgres),
+    Mysql(Mysql),
 }
 
 /// Where the session's transaction is.
@@ -125,6 +131,7 @@ enum Rest {
     Done,
     Sqlite(sqlite::Stream),
     Duck(duck::Stream),
+    Mysql(mysql::Stream),
     /// The server keeps the rows. `pending`: declared in a transaction
     /// still open, so a rollback would take it.
     Cursor {
@@ -153,6 +160,7 @@ impl Kept {
         let rows = match &mut self.rest {
             Rest::Sqlite(stream) => stream.next(missing)?,
             Rest::Duck(stream) => stream.next(missing)?,
+            Rest::Mysql(stream) => stream.next(missing)?,
             Rest::Done | Rest::Cursor { .. } => return Ok(()),
         };
         if rows.len() < missing {
@@ -179,7 +187,7 @@ impl Kept {
     }
 
     fn is_stream(&self) -> bool {
-        matches!(self.rest, Rest::Sqlite(_) | Rest::Duck(_))
+        matches!(self.rest, Rest::Sqlite(_) | Rest::Duck(_) | Rest::Mysql(_))
     }
 }
 
@@ -296,6 +304,9 @@ impl Session {
             Driver::Sqlite => Inner::Sqlite(Sqlite::open(target, options)?),
             Driver::Duckdb => Inner::DuckDb(DuckDb::open(target, options, home)?),
             Driver::Postgresql => Inner::Postgres(Postgres::open(target, options, credentials)?),
+            Driver::Mysql | Driver::Mariadb => {
+                Inner::Mysql(Mysql::open(target, options, credentials)?)
+            }
             Driver::Other(id) => return Err(Error::new(format!("WEEP has no driver for `{id}`"))),
         };
         let mut session = Session {
@@ -315,6 +326,7 @@ impl Session {
             Inner::Sqlite(_) => Driver::Sqlite,
             Inner::DuckDb(_) => Driver::Duckdb,
             Inner::Postgres(_) => Driver::Postgresql,
+            Inner::Mysql(session) => session.driver(),
         }
     }
 
@@ -324,6 +336,7 @@ impl Session {
             Inner::Sqlite(session) => session.batch(sql),
             Inner::DuckDb(session) => session.batch(sql),
             Inner::Postgres(session) => session.batch(sql),
+            Inner::Mysql(session) => session.batch(sql),
         }
     }
 
@@ -372,6 +385,13 @@ impl Session {
             // and DuckDB answers nothing while it is open.
             Inner::DuckDb(_) if streaming => self.state,
             Inner::DuckDb(session) => session.transaction().unwrap_or(self.state),
+            // MySQL's status flag is that of the last answer; a statement
+            // that gives rows leaves the transaction as it was.
+            Inner::Mysql(_) if streaming => self.state,
+            Inner::Mysql(session) => match session.in_transaction() {
+                true => TransactionState::Open,
+                false => TransactionState::Idle,
+            },
         };
     }
 
@@ -381,7 +401,7 @@ impl Session {
     /// then keeping their rows.
     fn settle(&mut self, definition: bool) {
         let drain = match &self.inner {
-            Inner::DuckDb(_) => true,
+            Inner::DuckDb(_) | Inner::Mysql(_) => true,
             Inner::Sqlite(_) => definition,
             Inner::Postgres(_) => false,
         };
@@ -459,11 +479,12 @@ impl Session {
         }
     }
 
-    /// The server's notices since the last call (PostgreSQL's; the other
-    /// two send none), in the order they came.
+    /// The server's notices since the last call (PostgreSQL's, MySQL's
+    /// warnings; SQLite and DuckDB send none), in the order they came.
     pub fn notices(&mut self) -> Vec<Notice> {
         match &mut self.inner {
             Inner::Postgres(session) => session.notices(),
+            Inner::Mysql(session) => session.notices(),
             _ => Vec::new(),
         }
     }
@@ -521,6 +542,7 @@ impl Session {
             Inner::Sqlite(session) => session.info(),
             Inner::DuckDb(session) => session.info(),
             Inner::Postgres(session) => session.info(),
+            Inner::Mysql(session) => session.info(),
         }
     }
 
@@ -529,6 +551,7 @@ impl Session {
     pub fn lost(&self) -> Option<Error> {
         match &self.inner {
             Inner::Postgres(session) => session.lost(),
+            Inner::Mysql(session) => session.lost(),
             Inner::Sqlite(_) | Inner::DuckDb(_) => None,
         }
     }
@@ -543,6 +566,10 @@ impl Session {
             // result.
             Inner::DuckDb(_) if streaming => Ok(()),
             Inner::DuckDb(session) => session.ping(),
+            // The connection runs nothing beside an open result, which says
+            // the server is there.
+            Inner::Mysql(_) if streaming => Ok(()),
+            Inner::Mysql(session) => session.ping(),
             // A failed transaction refuses the query, but the server answered.
             Inner::Postgres(session) => session.ping().or_else(|e| {
                 if e.code.as_deref() == Some(IN_FAILED_TRANSACTION) {
@@ -736,6 +763,16 @@ impl Session {
                     Ok(duck::Started::Did(outcome)) => Ok(keep_whole(results, key, outcome, limit)),
                     Err(e) => Err(e),
                 },
+                (Inner::Mysql(session), Some(key)) => match session.start(sql) {
+                    Ok(mysql::Started::Rows(columns, stream)) => {
+                        keep_stream(results, key, columns, Rest::Mysql(stream), limit)
+                    }
+                    Ok(mysql::Started::Did(outcome)) => {
+                        Ok(keep_whole(results, key, outcome, limit))
+                    }
+                    Err(e) => Err(e),
+                },
+                (Inner::Mysql(session), None) => session.run(sql, limit),
                 (Inner::Postgres(session), Some(key)) => {
                     // Run to its end, every row kept.
                     session.cut_reads = false;
@@ -834,14 +871,44 @@ impl Session {
     /// [`crate::catalog::Schema::key`] spells them) or, with none chosen, of
     /// the driver's default ones.
     pub fn introspect(&mut self, schemas: &[String]) -> Result<Catalog, Error> {
-        if matches!(self.inner, Inner::DuckDb(_)) {
+        if matches!(self.inner, Inner::DuckDb(_) | Inner::Mysql(_)) {
             self.settle(false);
         }
         match &mut self.inner {
             Inner::Sqlite(session) => session.introspect(schemas),
             Inner::DuckDb(session) => session.introspect(schemas),
             Inner::Postgres(session) => session.introspect(schemas),
+            Inner::Mysql(session) => session.introspect(schemas),
         }
+    }
+
+    /// An object's definition as SQL (`crate::ddl`), read from the
+    /// catalog now. Inside a PostgreSQL transaction the read is guarded by
+    /// a savepoint, so a failing one leaves the transaction as it was.
+    pub fn ddl(&mut self, object: &crate::ddl::Object) -> Result<String, Error> {
+        if matches!(self.inner, Inner::DuckDb(_) | Inner::Mysql(_)) {
+            self.settle(false);
+        }
+        let driver = self.driver();
+        let in_transaction = self.in_any_transaction();
+        let result = match &mut self.inner {
+            Inner::Sqlite(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
+            Inner::DuckDb(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
+            Inner::Postgres(session) => guarded(session, in_transaction, |session| {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }),
+            // `SHOW` commits nothing, and a failed one leaves MySQL's
+            // transaction as it was: no guard is needed.
+            Inner::Mysql(session) => {
+                crate::ddl::read(&driver, object, &mut |sql| session.rows(sql))
+            }
+        };
+        self.refresh();
+        result
     }
 
     pub fn canceller(&self) -> Canceller {
@@ -849,6 +916,7 @@ impl Session {
             Inner::Sqlite(session) => session.canceller(),
             Inner::DuckDb(session) => session.canceller(),
             Inner::Postgres(session) => session.canceller(),
+            Inner::Mysql(session) => session.canceller(),
         }
     }
 }
@@ -905,11 +973,20 @@ enum Request {
         id: u64,
         schemas: Vec<String>,
     },
+    Ddl {
+        id: u64,
+        object: crate::ddl::Object,
+    },
     End {
         id: u64,
         commit: bool,
     },
     Mode(Transactions),
+    Import {
+        id: u64,
+        job: Box<crate::import::Job>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
     Ping,
     Close,
 }
@@ -941,6 +1018,12 @@ pub enum Event {
     Introspected {
         id: u64,
         result: Result<Catalog, Error>,
+        took: Duration,
+    },
+    /// A [`Worker::ddl`]'s definition, by the id it returned.
+    Ddl {
+        id: u64,
+        result: Result<String, Error>,
         took: Duration,
     },
     /// A [`Worker::ping`]'s result.
@@ -981,6 +1064,15 @@ pub enum Event {
     Counted {
         id: u64,
         result: Result<u64, Error>,
+        took: Duration,
+    },
+    /// A [`Worker::import`]'s rows sent so far, by the id it returned; at
+    /// most ten times a second.
+    ImportProgress { id: u64, rows: usize },
+    /// A [`Worker::import`]'s end, by the id it returned.
+    Imported {
+        id: u64,
+        result: Result<crate::import::Imported, crate::import::Failed>,
         took: Duration,
     },
     /// The connection is closing with a transaction of the user's open,
@@ -1105,8 +1197,38 @@ impl Worker {
         self.next_id
     }
 
+    /// Queues the read of an object's definition ([`Session::ddl`]), in
+    /// order with the statements; its [`Event::Ddl`] carries the id
+    /// returned.
+    pub fn ddl(&mut self, object: crate::ddl::Object) -> u64 {
+        self.next_id += 1;
+        let _ = self.requests.send(Request::Ddl {
+            id: self.next_id,
+            object,
+        });
+        self.next_id
+    }
+
     pub fn ping(&self) {
         let _ = self.requests.send(Request::Ping);
+    }
+
+    /// Queues a file's import into a table ([`crate::import::run`]): its
+    /// [`Event::ImportProgress`] and [`Event::Imported`] carry the id
+    /// returned. Setting `cancel` stops it before its next batch;
+    /// [`Worker::cancel`] also stops the batch running.
+    pub fn import(
+        &mut self,
+        job: crate::import::Job,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> u64 {
+        self.next_id += 1;
+        let _ = self.requests.send(Request::Import {
+            id: self.next_id,
+            job: Box::new(job),
+            cancel,
+        });
+        self.next_id
     }
 
     /// Queues a commit ([`Session::commit`]); its [`Event::Ended`] carries
@@ -1366,6 +1488,41 @@ fn serve(
                 last_alive = last_request;
                 if !notices(&mut session, id, &send)
                     || !send(Event::Introspected { id, result, took })
+                    || !changed(&session, &mut transaction, &send)
+                {
+                    break Closed::Asked;
+                }
+            }
+            Ok(Request::Ddl { id, object }) => {
+                let started = Instant::now();
+                let result = session.ddl(&object);
+                let took = started.elapsed();
+                last_request = Instant::now();
+                last_alive = last_request;
+                if !notices(&mut session, id, &send)
+                    || !send(Event::Ddl { id, result, took })
+                    || !changed(&session, &mut transaction, &send)
+                {
+                    break Closed::Asked;
+                }
+            }
+            Ok(Request::Import { id, job, cancel }) => {
+                let started = Instant::now();
+                let mut told = Instant::now();
+                let mut gone = false;
+                let result =
+                    crate::import::run(&mut session, &open.driver, &job, &cancel, |rows| {
+                        if told.elapsed() >= Duration::from_millis(100) {
+                            told = Instant::now();
+                            gone |= !send(Event::ImportProgress { id, rows });
+                        }
+                    });
+                let took = started.elapsed();
+                last_request = Instant::now();
+                last_alive = last_request;
+                if gone
+                    || !notices(&mut session, id, &send)
+                    || !send(Event::Imported { id, result, took })
                     || !changed(&session, &mut transaction, &send)
                 {
                     break Closed::Asked;

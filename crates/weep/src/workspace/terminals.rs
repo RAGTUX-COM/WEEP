@@ -154,7 +154,9 @@ impl Workspace {
             return;
         };
         let root = self.root.clone();
-        let env = node_modules_path(&root, Self::settings(cx));
+        let mut env = node_modules_path(&root, Self::settings(cx));
+        // Step 14: the database server for agents, while it runs.
+        env.extend(self.mcp_env());
         let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
         cx.subscribe_in(&view, window, Self::on_terminal_event)
             .detach();

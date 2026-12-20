@@ -22,6 +22,7 @@ members = [
     "crates/weep-history",
     "crates/weep-markdown",
     "crates/weep-db",
+    "crates/weep-mcp",
     "crates/weep-format",
     "crates/weep-npm",
     "crates/weep-vim",
@@ -59,6 +60,7 @@ weep-toolchain = { path = "crates/weep-toolchain" }
 weep-history = { path = "crates/weep-history" }
 weep-markdown = { path = "crates/weep-markdown" }
 weep-db = { path = "crates/weep-db" }
+weep-mcp = { path = "crates/weep-mcp" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
 weep-vim = { path = "crates/weep-vim" }
