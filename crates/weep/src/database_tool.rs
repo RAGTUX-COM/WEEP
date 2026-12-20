@@ -26,10 +26,10 @@
 //! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
 //! groups with counts, a column's type and default beside its name.
 
-use crate::actions::DatabaseOpenConnections;
+use crate::actions::{DatabaseCopyConnection, DatabaseOpenConnections, DatabasePasteConnections};
 use crate::assets::icon;
 use crate::database_store::{
-    Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, StoreEvent,
+    Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, Scope, StoreEvent,
 };
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
@@ -246,6 +246,15 @@ pub enum Verb {
     OpenConnections,
     /// The object's definition as SQL (the revisit's step 9).
     OpenDdl,
+    // The revisit's step 12: the connection form, and connections in and
+    // out (`workspace/connection_forms.rs`).
+    New,
+    Edit,
+    Rename,
+    Delete,
+    CopyConnection,
+    Paste,
+    Import,
 }
 
 impl Verb {
@@ -261,6 +270,13 @@ impl Verb {
             Verb::CopyQualifiedName => "weep/database/copy-qualified-name",
             Verb::OpenConnections => "weep/database/open-connections",
             Verb::OpenDdl => "weep/database/open-ddl",
+            Verb::New => "weep/database/new-connection",
+            Verb::Edit => "weep/database/edit-connection",
+            Verb::Rename => "weep/database/rename-connection",
+            Verb::Delete => "weep/database/delete-connection",
+            Verb::CopyConnection => "weep/database/copy-connection",
+            Verb::Paste => "weep/database/paste-connections",
+            Verb::Import => "weep/database/import-datagrip",
         }
     }
 
@@ -277,6 +293,13 @@ impl Verb {
             Verb::CopyQualifiedName => "Copy Qualified Name",
             Verb::OpenConnections => "Open Connections File",
             Verb::OpenDdl => "Show SQL Definition",
+            Verb::New => "New Connection",
+            Verb::Edit => "Edit Connection",
+            Verb::Rename => "Rename…",
+            Verb::Delete => "Delete…",
+            Verb::CopyConnection => "Copy Connection",
+            Verb::Paste => "Paste Connections",
+            Verb::Import => "Import from DataGrip…",
         }
     }
 }
@@ -969,7 +992,8 @@ pub fn node_of(id: &ConnectionId, catalog: &Catalog, named: &Named) -> Option<No
     Some(node)
 }
 
-/// What a row's menu offers, in order (a separator before `CopyName`).
+/// What a row's menu offers, in order (a separator before `Edit` and
+/// before `CopyName`).
 pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     let mut out = Vec::new();
     let connected = info.state == ConnectionState::Connected;
@@ -983,6 +1007,13 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
             out.push(Verb::Cancel);
         }
         out.push(Verb::Test);
+        out.extend([
+            Verb::Edit,
+            Verb::Rename,
+            Verb::CopyConnection,
+            Verb::Paste,
+            Verb::Delete,
+        ]);
     } else if connected && row.node.path.last() != Some(&Step::Note) {
         // A row in a schema reads that schema again.
         out.push(Verb::Refresh);
@@ -1011,13 +1042,16 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     out
 }
 
-/// The tool with no connection to show.
-fn nothing() -> EmptyState {
-    EmptyState {
+/// The tool with no connection to show: a quick add per driver (the
+/// form's rows, `weep_db::form::DRIVERS`), the import from DataGrip, and
+/// the connections file.
+fn nothing(tool: &Entity<DatabaseTool>) -> (EmptyState, Vec<EmptyButton>) {
+    let state = EmptyState {
         icon: "weep/database",
         glyph: "◆",
         title: "Database",
-        description: "Describe a connection in .weep/connections.json to see its tables here",
+        description:
+            "Add a connection to see its tables here, or describe one in .weep/connections.json",
         button: Some(EmptyButton {
             id: "database-open-connections",
             label: "Open Connections File",
@@ -1026,7 +1060,35 @@ fn nothing() -> EmptyState {
                 window.dispatch_action(Box::new(DatabaseOpenConnections), cx)
             }),
         }),
-    }
+    };
+    let mut more: Vec<EmptyButton> = weep_db::form::DRIVERS
+        .iter()
+        .map(|row| {
+            let tool = tool.clone();
+            let driver = Driver::from(row.id.to_string());
+            EmptyButton {
+                id: row.id,
+                label: row.name,
+                chord: None,
+                on_click: Rc::new(move |_, cx| {
+                    let driver = driver.clone();
+                    tool.update(cx, |_, cx| {
+                        cx.emit(DatabaseToolEvent::NewConnection(Some(driver)))
+                    })
+                }),
+            }
+        })
+        .collect();
+    let import = tool.clone();
+    more.push(EmptyButton {
+        id: "database-import-datagrip",
+        label: "Import from DataGrip…",
+        chord: None,
+        on_click: Rc::new(move |_, cx| {
+            import.update(cx, |_, cx| cx.emit(DatabaseToolEvent::Import))
+        }),
+    });
+    (state, more)
 }
 
 /// What the tool asks of the workspace beside a menu.
@@ -1049,6 +1111,19 @@ pub enum DatabaseToolEvent {
         schema: String,
         table: String,
     },
+    /// The connection form for a new connection, of this driver if named
+    /// (the header's `+`, a quick add of the empty tool).
+    NewConnection(Option<Driver>),
+    /// The connection form for this connection.
+    Edit(ConnectionId),
+    /// Rename's question, with the name in a field.
+    Rename(ConnectionId),
+    /// Delete's question.
+    Delete(ConnectionId),
+    /// Paste: the clipboard's connections into this pair of files.
+    Paste(Scope),
+    /// Import from DataGrip.
+    Import,
 }
 
 pub struct DatabaseTool {
@@ -1085,6 +1160,7 @@ impl DatabaseTool {
             }
             cx.notify();
         });
+        bind_keys_once(cx);
         DatabaseTool {
             shell: ToolShell::new(cx),
             store,
@@ -1322,6 +1398,23 @@ impl DatabaseTool {
     /// Carries out a `weep/database/*` action on the selected row. Returns
     /// whether there was a row for it.
     pub fn act(&mut self, verb: Verb, cx: &mut Context<Self>) -> bool {
+        // What needs no row.
+        match verb {
+            Verb::New => {
+                cx.emit(DatabaseToolEvent::NewConnection(None));
+                return true;
+            }
+            Verb::Import => {
+                cx.emit(DatabaseToolEvent::Import);
+                return true;
+            }
+            Verb::Paste => {
+                let scope = self.selected_scope().unwrap_or(Scope::Workspace);
+                cx.emit(DatabaseToolEvent::Paste(scope));
+                return true;
+            }
+            _ => {}
+        }
         let Some(row) = self.target(cx) else {
             return false;
         };
@@ -1370,6 +1463,21 @@ impl DatabaseTool {
             }
             // The workspace's: it has the editor.
             Verb::OpenConnections => return false,
+            Verb::Edit => cx.emit(DatabaseToolEvent::Edit(id)),
+            Verb::Rename => cx.emit(DatabaseToolEvent::Rename(id)),
+            Verb::Delete => cx.emit(DatabaseToolEvent::Delete(id)),
+            Verb::CopyConnection => {
+                let text = self
+                    .store
+                    .read(cx)
+                    .connection(&id)
+                    .map(weep_db::transfer::copy_text);
+                match text {
+                    Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    None => return false,
+                }
+            }
+            Verb::New | Verb::Import | Verb::Paste => {}
         }
         true
     }
@@ -1382,7 +1490,7 @@ impl DatabaseTool {
         };
         let mut entries = Vec::new();
         for verb in verbs(row, &info) {
-            if verb == Verb::CopyName && !entries.is_empty() {
+            if matches!(verb, Verb::CopyName | Verb::Edit) && !entries.is_empty() {
                 entries.push(MenuEntry::Separator);
             }
             entries.extend(MenuEntry::labelled(verb.label(), verb.id(), cx));
@@ -1396,6 +1504,23 @@ impl DatabaseTool {
             self.act(verb, cx);
         }
     }
+}
+
+/// The tool's own chords: Ctrl+C copies the selected row's connection and
+/// Ctrl+V pastes connections (Cmd on macOS), as a list's copy and paste.
+fn bind_keys_once(cx: &mut App) {
+    struct KeysBound;
+    impl gpui::Global for KeysBound {}
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    let c = Some("DatabaseTool");
+    let keys = [
+        crate::keymap::key_binding("secondary-c", Box::new(DatabaseCopyConnection), c, cx),
+        crate::keymap::key_binding("secondary-v", Box::new(DatabasePasteConnections), c, cx),
+    ];
+    cx.bind_keys(keys.into_iter().flatten());
 }
 
 /// A quick button's icon, its tui glyph and its tooltip.
@@ -1450,7 +1575,8 @@ impl Render for DatabaseTool {
         let problems = store.problems();
         let connections = store.connections();
         if connections.is_empty() && problems.is_empty() {
-            let empty = self.shell.empty(nothing(), cx);
+            let (state, more) = nothing(&cx.entity());
+            let empty = self.shell.empty_with(state, more, cx);
             return root.child(empty);
         }
         let rows = tree_rows(&connections, &self.open);
@@ -1514,6 +1640,13 @@ impl DatabaseTool {
                     .child(SharedString::from(count.to_string())),
             )
             .child(div().flex_1())
+            .child(
+                tool_button("database-new", "expui/general/add", "New Connection").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.act(Verb::New, cx);
+                    }),
+                ),
+            )
             .child(
                 tool_button("database-refresh", "expui/general/refresh", "Refresh").on_click(
                     cx.listener(|this, _, _, cx| {
@@ -1625,6 +1758,14 @@ impl DatabaseTool {
                     .child(SharedString::from(count.to_string())),
             )
             .child(div().flex_1())
+            .child(
+                skin::button("database-new", "+", false, &theme, cell).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.act(Verb::New, cx);
+                    },
+                )),
+            )
+            .child(gap())
             .child(
                 skin::button("database-refresh", "Refresh", false, &theme, cell).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -2363,6 +2504,11 @@ mod tests {
                 Verb::Connect,
                 Verb::Refresh,
                 Verb::Test,
+                Verb::Edit,
+                Verb::Rename,
+                Verb::CopyConnection,
+                Verb::Paste,
+                Verb::Delete,
                 Verb::CopyName,
                 Verb::OpenConnections
             ]
@@ -2382,6 +2528,11 @@ mod tests {
                 Verb::Refresh,
                 Verb::Cancel,
                 Verb::Test,
+                Verb::Edit,
+                Verb::Rename,
+                Verb::CopyConnection,
+                Verb::Paste,
+                Verb::Delete,
                 Verb::CopyName,
                 Verb::OpenConnections
             ]
@@ -2474,6 +2625,13 @@ mod tests {
             Verb::CopyName,
             Verb::OpenConnections,
             Verb::OpenDdl,
+            Verb::New,
+            Verb::Edit,
+            Verb::Rename,
+            Verb::Delete,
+            Verb::CopyConnection,
+            Verb::Paste,
+            Verb::Import,
         ] {
             assert!(
                 crate::keymap::action_for(verb.id()).is_some(),

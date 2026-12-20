@@ -517,6 +517,15 @@ actions!(
         DatabaseCopyName,
         DatabaseCopyQualifiedName,
         DatabaseOpenConnections,
+        // The revisit's step 12 (`workspace/connection_forms.rs`): the
+        // connection form, and connections in and out.
+        DatabaseNewConnection,
+        DatabaseEditConnection,
+        DatabaseRenameConnection,
+        DatabaseDeleteConnection,
+        DatabaseCopyConnection,
+        DatabasePasteConnections,
+        DatabaseImportDataGrip,
         // Step 5, the SQL console (`workspace/console.rs`).
         DatabaseRun,
         DatabaseRunFile,

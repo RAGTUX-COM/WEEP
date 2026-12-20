@@ -222,7 +222,7 @@ impl Workspace {
     /// `confirm` with a labelled field holding `text`, focused: `on` gets
     /// the button pressed and the field's text.
     #[allow(clippy::too_many_arguments)]
-    fn confirm_with_field(
+    pub(super) fn confirm_with_field(
         &mut self,
         title: String,
         label: SharedString,

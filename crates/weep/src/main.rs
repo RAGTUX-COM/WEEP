@@ -23,6 +23,7 @@ mod breakpoints;
 mod breakpoints_tool;
 mod cargo_tool; // M9: the Cargo tool (the cargo lane)
 mod code_author; // M12: the author as code vision
+mod connection_form; // the databases pack's revisit, step 12: the connection form as an editor tab
 mod coverage; // M9: the Coverage tool (the cargo lane)
 mod data_grid; // the databases pack, step 6: the data grid
 mod database_store; // the databases pack: the workspace's connections, for the tool, the console and the grid

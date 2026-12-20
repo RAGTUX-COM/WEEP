@@ -29,6 +29,9 @@ duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"], optio
 tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 futures.workspace = true
+# DataGrip's data source XML, read for an import or a paste (MIT or Apache-2.0; already in the
+# lock file through other crates).
+roxmltree = "0.21"
 
 [dev-dependencies]
 tempfile.workspace = true

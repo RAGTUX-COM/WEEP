@@ -449,6 +449,14 @@ action_table! {
     "weep/database/copy-name" => DatabaseCopyName, WORKSPACE;
     "weep/database/copy-qualified-name" => DatabaseCopyQualifiedName, WORKSPACE;
     "weep/database/open-connections" => DatabaseOpenConnections, WORKSPACE;
+    // The revisit's step 12: the connection form, and connections in and out.
+    "weep/database/new-connection" => DatabaseNewConnection, WORKSPACE;
+    "weep/database/edit-connection" => DatabaseEditConnection, WORKSPACE;
+    "weep/database/rename-connection" => DatabaseRenameConnection, WORKSPACE;
+    "weep/database/delete-connection" => DatabaseDeleteConnection, WORKSPACE;
+    "weep/database/copy-connection" => DatabaseCopyConnection, WORKSPACE;
+    "weep/database/paste-connections" => DatabasePasteConnections, WORKSPACE;
+    "weep/database/import-datagrip" => DatabaseImportDataGrip, WORKSPACE;
     // Step 5, the SQL console. `run` is Ctrl+Enter in the bundled keymap,
     // bound in the editor's context so it goes before Fleet's
     // `editor/insert-new-line-below` there; outside a SQL file the
@@ -839,6 +847,13 @@ pub fn action_title(id: &str) -> String {
         "weep/database/copy-name" => Some("Copy Database Object's Name"),
         "weep/database/copy-qualified-name" => Some("Copy Database Object's Qualified Name"),
         "weep/database/open-connections" => Some("Open Connections File"),
+        "weep/database/new-connection" => Some("New Database Connection"),
+        "weep/database/edit-connection" => Some("Edit Database Connection"),
+        "weep/database/rename-connection" => Some("Rename Database Connection"),
+        "weep/database/delete-connection" => Some("Delete Database Connection"),
+        "weep/database/copy-connection" => Some("Copy Database Connection"),
+        "weep/database/paste-connections" => Some("Paste Database Connections"),
+        "weep/database/import-datagrip" => Some("Import Connections from DataGrip"),
         "weep/database/run" => Some("Run Statement"),
         "weep/database/run-file" => Some("Run SQL File"),
         "weep/database/attach" => Some("Choose Connection for SQL File"),
@@ -1469,7 +1484,8 @@ mod tests {
             .filter(|id| id.starts_with("weep/"))
             .collect();
         // M9's 21, M10's `weep/insert-live-template`, and the databases
-        // pack's: 16 under `weep/database/` and 12 of the grid and CSV
+        // pack's: 16 under `weep/database/` (and the revisit's step 12's 7:
+        // the connection form, copy, paste, import) and 12 of the grid and CSV
         // (`weep/grid/`, `weep/csv/`), and the grid's editing's 9 (step 7);
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
@@ -1482,7 +1498,8 @@ mod tests {
         // The databases revisit's step 9: open-ddl and reveal; step 14,
         // `weep/database/mcp/write-config`.
         // Step 11: `weep/database/history`.
-        assert_eq!(own.len(), 89);
+        // Step 12: the connection form's seven.
+        assert_eq!(own.len(), 96);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");
