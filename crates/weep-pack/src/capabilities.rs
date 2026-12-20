@@ -1,12 +1,17 @@
 //! What a pack's manifest asks for (`docs/plugins.md`, "Capabilities"):
 //! the `capabilities` table of `pack.toml`. Each is off unless the table
 //! says `true`; `processes` is the list of programs the pack may start. A
-//! key the host does not know refuses the pack, and so does `network`.
+//! key the format does not know refuses the pack, and so does `network`.
+//!
+//! The one type for the manifest and the host: `weep-plugin` re-exports
+//! it, so the table a pack's folder is read with is the one its component
+//! runs under, and neither crate pulls in the other's dependencies
+//! (wasmtime stays out of this one).
 
 use serde::Deserialize;
 
-/// The capabilities table, deserialized by whoever reads `pack.toml`
-/// (`weep-pack`'s manifest carries it as a field), then [`Capabilities::check`]ed.
+/// The capabilities table, deserialized with the manifest (its
+/// `capabilities` field), then [`Capabilities::check`]ed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capabilities {
@@ -76,8 +81,15 @@ const RUN_ANYTHING: &[&str] = &[
 ];
 
 impl Capabilities {
-    /// What serde cannot say: every program a plain name or path. The
-    /// manifest's reader calls it after deserializing the table.
+    /// Whether it asks for nothing.
+    pub fn none(&self) -> bool {
+        *self == Capabilities::default()
+    }
+
+    /// What serde cannot say: every program a plain name or path, never a
+    /// command line (a bare name with a space in it). The manifest's
+    /// reader calls it after deserializing the table, the host again
+    /// before it loads a pack.
     pub fn check(&self) -> Result<(), String> {
         for program in &self.processes {
             if program.trim().is_empty()
@@ -86,6 +98,12 @@ impl Capabilities {
                 || program.len() > 4096
             {
                 return Err(format!("`processes` lists an invalid program {program:?}"));
+            }
+            let path = program.contains(['/', '\\']);
+            if !path && program.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "`processes` names {program:?}: a program's name, not a command line"
+                ));
             }
         }
         Ok(())
@@ -145,4 +163,11 @@ impl Capabilities {
             || (self.data && !old.data)
             || self.processes.iter().any(|p| !old.allows_program(p))
     }
+}
+
+/// A pack's id, and the id of one of its actions or test runners: ASCII
+/// letters, digits and `-`, 1 to 64 of them (`docs/plugins.md`, "Ids").
+/// A pack's id is its folder's name; its actions are `<id>:<action>`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }

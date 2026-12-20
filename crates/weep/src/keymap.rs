@@ -1303,6 +1303,14 @@ fn bindings_of(keymap: &Keymap, cx: &App) -> Vec<KeyBinding> {
     for r in keymap.resolved(Platform::current()) {
         let mut bound = self::bindings(&r.action);
         bound.extend(component_bindings(&r.action));
+        // A pack's `<id>:<action>`, run by the workspace (`pack_host.rs`).
+        if bound.is_empty() && crate::pack_host::is_pack_action(&r.action) {
+            let id = r.action.clone();
+            bound.push(Bound::new(
+                crate::pack_host::RunPackAction { id },
+                WORKSPACE,
+            ));
+        }
         for b in bound {
             // gpui's parser refuses a few spellings; a bad chord must not take the app down.
             match key_binding(&r.keystroke, b.action, b.context, cx) {

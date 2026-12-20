@@ -11,17 +11,25 @@
 //! - **Enabled by the user alone** ([`Selection`]): `weep.packs.enabled`
 //!   and `weep.packs.disabled` from the user's own settings; a workspace's
 //!   `weep.packs.recommended` is only reported ([`recommended`]).
-//! - **Data only.** A pack with code (`pack.wasm`, a `world`) is refused:
-//!   no pack code runs before step 3. Grammars, snippets, themes and
-//!   keymaps in a pack's folder are not read yet; [`check_folder`] says so.
+//! - **Code.** A pack with code has a `pack.wasm`, a `world` and the
+//!   `parts` it exports. It loads when the world is one of the `worlds`
+//!   the caller's host speaks (the app passes `weep_plugin::WORLDS` with
+//!   the `plugins` feature, none without); its component is the host's to
+//!   compile and compare with `parts` ([`part_problems`]). This crate never
+//!   runs it, and has no wasmtime. Grammars, snippets, themes and keymaps
+//!   in a pack's folder are not read yet; [`check_folder`] says so.
+//! - **Capabilities** ([`Capabilities`]) and the id rule ([`valid_id`])
+//!   live here, for the manifest and the host alike.
 
+mod capabilities;
 mod claims;
 mod manifest;
 
 use std::path::{Path, PathBuf};
 
+pub use capabilities::{valid_id, Capabilities};
 pub use claims::{reserved_ids, Owned};
-pub use manifest::{is_pack_id, Capabilities, Manifest, WORLDS};
+pub use manifest::{part_problems, CodePart, Manifest};
 use weep_lang::{parse_rows, Part, Rows};
 
 /// A pack's folder (`docs/plugins.md`, "The pack format").
@@ -52,6 +60,19 @@ pub struct Pack {
     pub rows: Rows,
     /// Its folder; `None` for a bundled pack.
     pub folder: Option<PathBuf>,
+}
+
+impl Pack {
+    /// Its component's file, for a pack with code.
+    pub fn component(&self) -> Option<PathBuf> {
+        self.manifest.world.as_ref()?;
+        Some(self.folder.as_ref()?.join(layout::COMPONENT))
+    }
+
+    /// Its own data folder, for the `data` capability.
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(layout::DATA))
+    }
 }
 
 /// A pack that is not loaded, and why.
@@ -118,7 +139,7 @@ pub fn recommended(
         } else {
             on.enabled.contains(&id)
         };
-        if is_pack_id(&id) && !enabled && !out.contains(&id) {
+        if valid_id(&id) && !enabled && !out.contains(&id) {
             out.push(id);
         }
     }
@@ -126,8 +147,10 @@ pub fn recommended(
 }
 
 /// Reads the pack in `folder`: its manifest and rows, each checked on its
-/// own (the table is [`claims`]'). `Err` holds every reason it is refused.
-pub fn read_folder(folder: &Path) -> Result<Pack, Vec<String>> {
+/// own (the table is [`claims`]'). A pack with code is read when its world
+/// is one of `worlds` (none: this build runs no pack code). `Err` holds
+/// every reason it is refused.
+pub fn read_folder(folder: &Path, worlds: &[&str]) -> Result<Pack, Vec<String>> {
     let mut reasons = Vec::new();
     let manifest_path = folder.join(layout::MANIFEST);
     let manifest = match std::fs::read_to_string(&manifest_path) {
@@ -144,7 +167,7 @@ pub fn read_folder(folder: &Path) -> Result<Pack, Vec<String>> {
         }
     };
     if let Some(m) = &manifest {
-        reasons.extend(m.problems());
+        reasons.extend(m.problems(worlds));
         let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name != m.id {
             reasons.push(format!(
@@ -153,11 +176,15 @@ pub fn read_folder(folder: &Path) -> Result<Pack, Vec<String>> {
             ));
         }
     }
-    if folder.join(layout::COMPONENT).exists() {
-        reasons.push(format!(
-            "it has code ({}), and this WEEP runs no pack code yet",
-            layout::COMPONENT
-        ));
+    let has_component = folder.join(layout::COMPONENT).is_file();
+    match manifest.as_ref().map(|m| m.world.is_some()) {
+        Some(true) if !has_component => {
+            reasons.push(format!("it names a world but has no {}", layout::COMPONENT))
+        }
+        Some(false) if has_component => {
+            reasons.push(format!("it has {} but names no world", layout::COMPONENT))
+        }
+        _ => {}
     }
     let rows = match std::fs::read_to_string(folder.join(layout::LANGUAGES)) {
         Ok(text) => match parse_rows(&text) {
@@ -229,7 +256,8 @@ fn bundled_owned(on: impl Fn(&str) -> bool) -> (Vec<Owned>, Vec<Refusal>) {
                 let manifest = Manifest::parse(pack.manifest).map_err(|e| vec![e]);
                 let problems = match &manifest {
                     Ok(m) if m.id != pack.id => vec![format!("its manifest's id is `{}`", m.id)],
-                    Ok(m) => m.problems(),
+                    // Bundled packs are data: no world is spoken for them.
+                    Ok(m) => m.problems(&[]),
                     Err(e) => e.clone(),
                 };
                 if !problems.is_empty() {
@@ -258,9 +286,10 @@ fn bundled_owned(on: impl Fn(&str) -> bool) -> (Vec<Owned>, Vec<Refusal>) {
 
 /// The table with the packs `on` selects: the bundled ones it keeps, then
 /// each user pack it enables found in `user_dir`, in its order, each
-/// checked against what came before it. A pack that fails is left out and
-/// said in [`Loaded::refused`].
-pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
+/// checked against what came before it. A pack with code loads when its
+/// world is one of `worlds`. A pack that fails is left out and said in
+/// [`Loaded::refused`].
+pub fn load(on: &Selection, user_dir: Option<&Path>, worlds: &[&str]) -> Loaded {
     let (mut owned, mut refused) = bundled_owned(|id| on.bundled_on(id));
     let mut user = Vec::new();
     let reserved = reserved_ids();
@@ -281,7 +310,7 @@ pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
             id: id.clone(),
             reasons,
         };
-        if !is_pack_id(id) {
+        if !valid_id(id) {
             refused.push(refuse(vec![format!(
                 "{id:?} is not ASCII letters, digits and `-`"
             )]));
@@ -305,7 +334,7 @@ pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
             )]));
             continue;
         };
-        let pack = match read_folder(&folder) {
+        let pack = match read_folder(&folder, worlds) {
             Ok(pack) => pack,
             Err(reasons) => {
                 refused.push(refuse(reasons));
@@ -347,10 +376,17 @@ pub struct Loaded {
 
 /// At start, before anything reads the language table: the packs the
 /// user's own settings select, from WEEP's config folder, made the table
-/// for the run (`weep_lang::install`). A change takes effect at the next
-/// start.
-pub fn start(user: &weep_settings::Settings) -> Result<Loaded, weep_lang::AlreadyInUse> {
-    let loaded = load(&Selection::from_user(user), user_packs_dir().as_deref());
+/// for the run (`weep_lang::install`). `worlds` are those the app's host
+/// speaks. A change takes effect at the next start.
+pub fn start(
+    user: &weep_settings::Settings,
+    worlds: &[&str],
+) -> Result<Loaded, weep_lang::AlreadyInUse> {
+    let loaded = load(
+        &Selection::from_user(user),
+        user_packs_dir().as_deref(),
+        worlds,
+    );
     weep_lang::install(loaded.rows.clone())?;
     Ok(loaded)
 }
@@ -368,10 +404,11 @@ pub struct Checked {
 
 /// Checks the pack in `folder` as a user's pack: its manifest, its rows,
 /// its ids against the bundled table (without the bundled pack of the same
-/// id, which it can only stand in for once that one is disabled).
-pub fn check_folder(folder: &Path) -> Checked {
+/// id, which it can only stand in for once that one is disabled). Its
+/// component, if any, is the host's to check (`weep --check-pack` does).
+pub fn check_folder(folder: &Path, worlds: &[&str]) -> Checked {
     let mut notes = notes(folder);
-    let pack = match read_folder(folder) {
+    let pack = match read_folder(folder, worlds) {
         Ok(pack) => pack,
         Err(problems) => {
             return Checked {
@@ -397,11 +434,8 @@ pub fn check_folder(folder: &Path) -> Checked {
     let (owned, _) = bundled_owned(|b| b != id);
     problems.extend(claims::problems(&id, &pack.rows, &owned, false));
     let caps = &pack.manifest.capabilities;
-    if !caps.none() {
-        notes.push(format!("asks for {caps:?}; no pack code runs yet"));
-    }
-    if caps.may_run_any_program() {
-        notes.push("its processes may run any program".to_string());
+    for grant in caps.grants() {
+        notes.push(format!("asks to {grant}"));
     }
     Checked {
         pack: Some(pack),

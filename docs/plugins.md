@@ -1,7 +1,7 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Steps 1 (the format, data only) and 3 (the host) are
-built, step 2 is settled; the rest is not yet. Rule 8 of admission
+Decided 2026-12-19 with the owner. Steps 1 (the format) and 3 (the host, joined to the format
+and to the app for actions) are built, step 2 is settled; the rest is not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -82,10 +82,12 @@ A pack is a folder:
 ```
 
 - **The manifest.** `pack.toml` holds `id`, `name`, `version` (`major.minor.patch`), an
-  optional `description`, `world` for a pack with code, and a `[capabilities]` table with the
-  keys below (`processes` a list of program names). A key the format does not know refuses the
-  pack, at the top level as in `[capabilities]`. `network = true` refuses it. So do a `world`
-  and a `pack.wasm` while no pack code runs (step 3).
+  optional `description`, for a pack with code `world` and `parts` (the world's exports it
+  has: `actions`, `test-runner`, `build-tool`, `manifest-help`), and a `[capabilities]` table
+  with the keys below (`processes` a list of program names). A key the format does not know
+  refuses the pack, at the top level as in `[capabilities]`. `network = true` refuses it. A
+  `world` without a `pack.wasm` or `parts`, a `pack.wasm` without a `world`, a world the host
+  does not speak, and any code in a build without the `plugins` feature refuse it too.
 - **The rows.** `languages.toml` holds `[[language]]`, `[[server]]` and `[[formatter]]`
   tables with `weep-lang`'s field names (`file_names`, `line_comment`, `root_markers`). A row
   leaves out what it does not set: rung 0's value for a language (`auto_pairs` on), and
@@ -394,6 +396,64 @@ What is left of step 3:
   nor `Dialect`'s name splitting and failure reading; weep-cargo's choices (check boxes,
   presets, settings); weep-crates' `plan` and the network. Each is added when a pack needs
   it.
+
+## The join: format, host and app
+
+Built on branch `lane/pack-wire` (2026-12-19): step 1's format and step 3's host are one
+thing, and the app runs a pack's actions.
+
+- **One manifest type, one id rule.** `Capabilities` (with `check`, `grants`, `widens`,
+  `runs_anything`, `none`) and `valid_id` moved from `weep-plugin` to `weep-pack`
+  (`capabilities.rs`); `weep-pack`'s own copy and `is_pack_id` were deleted. `weep-plugin`
+  depends on `weep-pack` and re-exports both, so `pack.toml`'s `[capabilities]` parses
+  straight into the type the host runs under, and `weep-pack` has no wasmtime. The two
+  copies differed: the host's `network = true` fails the parse (it now does in the
+  manifest), the format's refused a program with a space; `check` now does both (a bare name
+  with a space is a command line; a path may have one), and ids are at most 64 bytes.
+- **Code packs load.** `parts` (`CodePart`) is new in the manifest; `part_problems` compares
+  it with what a component exports (missing or undeclared, each an error). `weep_pack::load`,
+  `start`, `read_folder` and `check_folder` take the `worlds` the caller's host speaks:
+  `weep_plugin::WORLDS` (`weep:pack@0.1.0`) with the `plugins` feature, none without, where
+  a pack with code is refused "built without the `plugins` feature". `Pack::component` and
+  `Pack::data_dir` name its files. `weep --check-pack` compiles the component (nothing
+  cached), loads it with the manifest's capabilities, compares its exports with `parts` and
+  lists its actions and test runners (`pack_host::check_component`). The sample pack's
+  manifest declares `parts = ["actions", "test-runner"]`.
+- **The app** (`crates/weep/src/pack_host.rs`, plain and tested; `workspace/packs.rs`).
+  `main` keeps the loaded packs with code (`pack_host::set_loaded`). One `PackHost` a process,
+  made when the first pack starts, its cache in `weep/packs` under WEEP's cache folder
+  (`pack_host::cache_dir`). A workspace starts a pack's instance the first time one of its
+  actions is wanted: Goto's Actions list shown (not Goto opened on another list), or a chord
+  pressed. Its `Setup`: the workspace's root, `data/` only with `data`, `weep_toolchain::command`
+  as the resolver, a wake that sends the pack's id down a channel whose task calls
+  `Pack::pump` on the main thread. A pack that cannot start (a bad component, exports unlike
+  its `parts`) is said once and not tried again in that workspace.
+- **Actions.** `<id>:<action>` (`docs/weep-ids.md`) is bound from `keymap.json` like any
+  action: `keymap.rs` binds `pack_host::RunPackAction { id }` in the workspace for an id of an
+  enabled pack that declares `actions`, without starting it. Goto's Actions list asks each
+  action's `check` once per opening (2 epochs in the host) and lists those that pass under
+  the pack's name for them, with their chord; the list asks the workspace
+  (`GotoEvent::WantPackActions`) when it first shows. `run` gets the active editor's
+  document and the other open editors' texts.
+- **Outcomes** (`pack_host::steps`, tested): the document's edits through its editor's
+  `replace_ranges_in_place`, one undo step, refused whole if one leaves the text; an
+  `open_writes` entry as the smallest edits from the editor's text to the new one
+  (`weep_format::minimal_edits`, CRLF read as LF), one step per editor; workspace writes
+  are on disk already; notices as Info toasts titled with the pack's name; failed writes as
+  errors. A `resume`'s outcome is made the same way.
+- **Failures.** A guest's `Err` is an error toast each time. A run, check or resume that
+  runs over its budget or traps (the instance restarted) is said once a session per pack
+  (`pack_host::Reported`), and always on standard error.
+- **Processes** are stopped (`Pack::stop_processes`) when the workspace's window closes and
+  when the app quits (`workspace/closing.rs`); dropping the pack does the same.
+- **Seen headless** (`xprobe.py`, a scratch `WEEP_CONFIG_DIR` holding `packs/sample` from
+  `examples/pack` and `weep.packs.enabled: ["sample"]`): see the record below.
+
+Left of the join: the Plugins page and the refusals' notifications (step 4, lane
+`pack-page`); a pack's test runner, build tool and manifest help in the app (the native
+seams take owned data first, lane `pack-seams`); a pack's roots beyond the workspace's
+one root; `widens` read at start (nothing remembers a pack's last granted capabilities
+yet); a pack's process's missing program said as a missing server is.
 
 ## Left open
 

@@ -67,6 +67,7 @@ mod menu_placement;
 mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
+mod pack_host; // packs with code: the host, `<id>:<action>`, outcomes as editor operations
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
 mod problems_tool; // M12: the Problems tool
@@ -522,7 +523,13 @@ impl Drop for ParentConsole {
 /// `weep --check-pack <folder>`: what is wrong with the pack, or that it
 /// would load; the exit code is 1 when something is wrong.
 fn check_pack(folder: &std::path::Path) -> i32 {
-    let checked = weep_pack::check_folder(folder);
+    let mut checked = weep_pack::check_folder(folder, pack_host::worlds());
+    // A component is compiled and its exports compared with `parts`.
+    if let Some(pack) = &checked.pack {
+        let (problems, notes) = pack_host::check_component(pack);
+        checked.problems.extend(problems);
+        checked.notes.extend(notes);
+    }
     for note in &checked.notes {
         println!("note: {note}");
     }
@@ -572,8 +579,9 @@ fn main() {
     let user = weep_settings::Paths::for_machine()
         .map(|paths| weep_settings::Settings::load(&paths))
         .unwrap_or_default();
-    match weep_pack::start(&user) {
+    match weep_pack::start(&user, pack_host::worlds()) {
         Ok(loaded) => {
+            pack_host::set_loaded(&loaded);
             for refused in &loaded.refused {
                 eprintln!("weep: {refused}");
             }

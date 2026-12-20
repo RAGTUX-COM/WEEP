@@ -609,6 +609,21 @@ fn the_sample_pack_loads_with_only_its_parts() {
     assert!(pack.project(Path::new("/x"), "").is_err());
     assert_eq!(pack.dialects(), ["tap"]);
     assert_eq!(pack.actions()[0].id, "sample:word-count");
+    // Its manifest declares exactly what its component exports.
+    let manifest = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack/pack.toml"),
+    )
+    .unwrap();
+    let manifest = weep_pack::Manifest::parse(&manifest).unwrap();
+    assert!(manifest.problems(weep_plugin::WORLDS).is_empty());
+    assert_eq!(
+        pack.parts(),
+        [
+            weep_plugin::CodePart::Actions,
+            weep_plugin::CodePart::TestRunner
+        ]
+    );
+    assert!(weep_pack::part_problems(&manifest.parts, &pack.parts()).is_empty());
     let caps = Capabilities {
         read_document: true,
         ..Capabilities::default()

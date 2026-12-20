@@ -7445,11 +7445,11 @@ name = "weep-plugin"
 version = "0.7.0"
 dependencies = [
  "libc",
- "serde",
  "sha2 0.11.1",
  "tempfile",
  "toml 0.8.23",
  "wasmtime",
+ "weep-pack",
 ]
 
 [[package]]
