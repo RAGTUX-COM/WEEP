@@ -271,6 +271,12 @@ pub fn msvc_line(line: &str, build: &Path) -> Option<Diagnostic> {
 mod tests {
     use super::*;
 
+    /// A relative name against a folder, joined as the platform joins it
+    /// (`/w\CMakeLists.txt` on Windows).
+    fn joined(folder: &str, name: &str) -> String {
+        Path::new(folder).join(name).display().to_string()
+    }
+
     fn read(lines: &[&str]) -> Vec<(String, usize, usize, Level, String, Option<String>)> {
         let mut r = Reader::new(Path::new("/w"), Path::new("/w/build"));
         let mut out = Vec::new();
@@ -330,7 +336,7 @@ mod tests {
                     Some("compiler::".into())
                 ),
                 (
-                    "/w/build/../src/b.h".into(),
+                    joined("/w/build", "../src/b.h"),
                     2,
                     10,
                     e.clone(),
@@ -433,7 +439,7 @@ mod tests {
             got,
             [
                 (
-                    "/w/CMakeLists.txt".into(),
+                    joined("/w", "CMakeLists.txt"),
                     7,
                     1,
                     Level::Error,
@@ -441,7 +447,7 @@ mod tests {
                     Some("cmake::".into())
                 ),
                 (
-                    "/w/cmake/x.cmake".into(),
+                    joined("/w", "cmake/x.cmake"),
                     3,
                     1,
                     Level::Warning,
