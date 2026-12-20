@@ -37,6 +37,9 @@ tree-sitter-astro-next.workspace = true
 tree-sitter-jig.workspace = true
 # The Python pack's grammar.
 tree-sitter-python.workspace = true
+# The C# and F# pack's grammars.
+tree-sitter-c-sharp.workspace = true
+tree-sitter-fsharp.workspace = true
 ropey.workspace = true
 
 [dev-dependencies]

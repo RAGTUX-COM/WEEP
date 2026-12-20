@@ -67,6 +67,9 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::CSharp
+        | Language::FSharp
+        | Language::FSharpSignature
         | Language::Pack(_)
         | Language::Sql => None,
     }
@@ -115,6 +118,9 @@ impl SyntaxTree {
             | Language::Svelte
             | Language::Astro
             | Language::Jig
+            | Language::CSharp
+            | Language::FSharp
+            | Language::FSharpSignature
             | Language::Pack(_)
             | Language::Sql => {}
         }

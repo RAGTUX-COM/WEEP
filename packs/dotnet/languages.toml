@@ -1,0 +1,30 @@
+# The C# and F# pack's rung 0 (`docs/csharp.md`, "Rung 0: text"): the
+# grammars and comment marks, no server, toolchain, adapter, test runner or
+# build tool yet (the later rungs add them). The ids are VS Code's and the
+# language servers', `csharp` and `fsharp`.
+#
+# C#'s scripts (`.csx`) are C#. Razor and Blazor (`.razor`, `.cshtml`) are
+# not rows yet: plain text (`docs/csharp.md`, "Rung 0: text", Razor).
+[[language]]
+id = "csharp"
+name = "C#"
+extensions = ["cs", "csx"]
+grammar = "csharp"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+
+# F#'s source files, signature files (`.fsi`, parsed with the grammar's
+# signature twin: `weep_syntax::Language::from_path`) and scripts.
+[[language]]
+id = "fsharp"
+name = "F#"
+extensions = ["fs", "fsi", "fsx", "fsscript"]
+grammar = "fsharp"
+line_comment = "// "
+block_comment = ["(*", "*)"]
+
+# The solution and project files (`.sln`, `.slnx`, `.csproj`, `.fsproj`,
+# `Directory.Build.props`, ...) have no row at this rung: they are plain
+# text, and a folder of them alone makes nothing of the pack present (rule
+# 4). Their row is rung 5's, with the build tool (decision 6), as CMake's
+# is C and C++'s.

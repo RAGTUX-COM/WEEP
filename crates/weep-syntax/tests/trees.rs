@@ -422,6 +422,96 @@ const JIG_PIECES: &[&str] = &[
     "{{", "}}", "{{{", "\n    ", "\n", ":", "(", "--x", "\"", "`",
 ];
 
+/// The C# and F# pack's: C#'s declarations, patterns and every kind of
+/// string; F#'s indentation, unions, records, members, computation
+/// expressions and interpolations; an F# signature file's `val`s.
+const CSHARP: &str = r#"// Shapes é.
+using System;
+namespace App;
+
+/// <summary>A shape.</summary>
+[Serializable]
+public abstract class Shape<T> : IComparable<Shape<T>> where T : struct
+{
+    public const int Limit = 10;
+    public string Name { get; init; } = "s";
+    public abstract double Area();
+    public int this[int i] => i;
+    #region Inner
+    public record Point(int X, int Y);
+    #endregion
+}
+
+static async Task<int> Main(string[] args)
+{
+    var text = $"item {args.Length + 1:D2}\n" + @"raw\d" + """raw""" + 'c';
+    foreach (var s in args) { if (s is { Length: > 3 } t) continue; }
+    var r = args switch { [] => 0, _ => 1 };
+    /* block
+       comment */
+    return await Task.FromResult(r);
+}
+"#;
+
+const FSHARP: &str = r#"/// Shapes é.
+module App.Shapes
+
+open System
+
+type Color =
+    | Red
+    | Green of int
+
+type Point = { X: int; Y: float }
+
+type Shape(width: int) =
+    member this.Width = width
+    abstract member Area: unit -> float
+    default this.Area() = float width * 2.5
+    static member Make(w) = Shape(w)
+
+let rec fact n = if n <= 1 then 1 else n * fact (n - 1)
+
+let describe color =
+    match color with
+    | Red -> "red"
+    | Green n when n > 0 -> sprintf "green %d" n
+    | _ -> $"other {color}\n"
+
+(* block
+   comment *)
+let fetch url =
+    async {
+        let! data = Async.Sleep 10
+        return [ 1; 2 ] |> List.map (fun x -> x * 2)
+    }
+"#;
+
+const FSHARP_SIGNATURE: &str = r#"/// Shapes é.
+module App.Shapes
+
+type Color =
+    | Red
+    | Green of int
+
+type Shape =
+    new: width: int -> Shape
+    member Width: int
+    abstract Area: unit -> float
+
+val area: shape: Shape -> float
+
+module Inner =
+    val helper: unit -> unit
+"#;
+
+/// C#'s and F#'s own: braces and the semicolon, interpolations, F#'s
+/// indentation and its block comment.
+const DOTNET_PIECES: &[&str] = &[
+    ";", "{", "}", "$\"{", "\"\"\"", "@\"", "\n    ", "    ", "(*", "*)", "|> ", "let ", "| ",
+    "///", "#if X\n", "#endif\n",
+];
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -453,6 +543,9 @@ fn pieces(language: Language) -> Vec<&'static str> {
         Language::Vue => pieces.extend_from_slice(VUE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         Language::Python => pieces.extend_from_slice(PYTHON_PIECES),
+        Language::CSharp | Language::FSharp | Language::FSharpSignature => {
+            pieces.extend_from_slice(DOTNET_PIECES)
+        }
         _ => {}
     }
     pieces
@@ -615,6 +708,9 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Vue, VUE),
         (Language::Jig, JIG),
         (Language::Python, PYTHON),
+        (Language::CSharp, CSHARP),
+        (Language::FSharp, FSHARP),
+        (Language::FSharpSignature, FSHARP_SIGNATURE),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -686,6 +782,9 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Svelte, SVELTE),
         (Language::Jig, JIG),
         (Language::Python, PYTHON),
+        (Language::CSharp, CSHARP),
+        (Language::FSharp, FSHARP),
+        (Language::FSharpSignature, FSHARP_SIGNATURE),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

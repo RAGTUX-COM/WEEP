@@ -14,6 +14,7 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 mod cc;
 mod cctests;
 pub mod complete;
+mod dotnet;
 pub mod grammars;
 mod highlight;
 pub mod indent;
@@ -74,6 +75,12 @@ pub enum Language {
     Jig,
     /// The Python pack (`docs/roadmap.md`, "A language pack").
     Python,
+    /// The C# and F# pack (`docs/csharp.md`): C#, F#'s source files and
+    /// scripts, and F#'s signature files (`.fsi`), which the F# row's
+    /// grammar has a twin for ([`Language::from_path`]).
+    CSharp,
+    FSharp,
+    FSharpSignature,
     /// A grammar a pack brought (`docs/plugins.md`, step 2): colours and
     /// folds from its queries, the rest of what is written per grammar
     /// (symbols, completion's rules, relations) left out.
@@ -81,20 +88,35 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 19;
+pub(crate) const LANGUAGES: usize = 22;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
     /// table (`weep_lang`), when WEEP ships that grammar.
     pub fn from_path(path: &Path) -> Option<Language> {
-        Language::from_grammar(weep_lang::of_path(path)?.grammar?)
+        Language::from_grammar(weep_lang::of_path(path)?.grammar?).map(|l| l.twin_for(path))
     }
 
     /// The grammar of a file on disk as a document opens it: C and C++'s
     /// `.h` by its folder's sources (`weep_lang::of_file`), every other
     /// file as [`Language::from_path`].
     pub fn from_file(path: &Path) -> Option<Language> {
-        Language::from_grammar(weep_lang::of_file(path)?.grammar?)
+        Language::from_grammar(weep_lang::of_file(path)?.grammar?).map(|l| l.twin_for(path))
+    }
+
+    /// The grammar a file of this grammar's row is parsed with: F#'s
+    /// signature files (`.fsi`) with the F# grammar's signature twin, which
+    /// reads `val` declarations and type signatures the source grammar does
+    /// not; every other file with its row's grammar.
+    fn twin_for(self, path: &Path) -> Language {
+        let signature = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("fsi"));
+        match self {
+            Language::FSharp if signature => Language::FSharpSignature,
+            other => other,
+        }
     }
 
     /// The grammar the language table calls `name`: a bundled one, else a
@@ -140,6 +162,9 @@ impl Language {
             Language::Astro => "astro",
             Language::Jig => "jig",
             Language::Python => "python",
+            Language::CSharp => "csharp",
+            Language::FSharp => "fsharp",
+            Language::FSharpSignature => "fsharp_signature",
             Language::Pack(grammar) => grammar.name(),
         }
     }
@@ -157,6 +182,7 @@ impl Language {
     fn row_id(self) -> &'static str {
         match self {
             Language::Tsx => "typescriptreact",
+            Language::FSharpSignature => "fsharp",
             other => other.grammar(),
         }
     }
@@ -229,6 +255,15 @@ impl Language {
     /// `match`, `type` and the f-strings of 3.12 among them, without one),
     /// and a file is the program, with no preprocessor or build settings
     /// that a tree could not see.
+    ///
+    /// C#'s are problems: its grammar parsed 160 files of a real project
+    /// (some 14,000 lines, top-level programs, records, patterns, raw and
+    /// interpolated strings among them) without one, and a branch of `#if`
+    /// the grammar does not take is one node, not an error. F#'s are not:
+    /// its grammar (0.3, "unstable" by its own name) misread 4 of 82 files of
+    /// two real projects (some 21,000 lines that compile), a `#nowarn`
+    /// between a union's cases among them (`tests/dotnet.rs`); FsAutoComplete
+    /// says what is wrong, at rung 1.
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
@@ -243,6 +278,8 @@ impl Language {
                 | Language::Svelte
                 | Language::Astro
                 | Language::Jig
+                | Language::FSharp
+                | Language::FSharpSignature
         )
     }
 
@@ -267,6 +304,9 @@ impl Language {
             Language::Astro,
             Language::Jig,
             Language::Python,
+            Language::CSharp,
+            Language::FSharp,
+            Language::FSharpSignature,
         ]
     }
 }
@@ -345,6 +385,13 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     // colour Fleet paints them (`docs/fleet-probe.md`, "Python: the colours
     // of a file").
     ("string.format", "string.formatItem"),
+    // The C# and F# pack (`docs/fleet-probe.md`, "C# and F#: the colours of
+    // a file"): a struct's or an enum's name where C# declares it, in the
+    // colour Fleet paints it (its theme's `identifier.typeParameter`), and
+    // an F# static member's name where it is declared (Fleet's
+    // `identifier.method.static`, the colour of a call, in italics).
+    ("type.value", "identifier.typeParameter"),
+    ("function.static", "identifier.method.static"),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.
@@ -583,6 +630,27 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::CSharp => HighlightConfiguration::new(
+            tree_sitter_c_sharp::LANGUAGE.into(),
+            "csharp",
+            dotnet::CSHARP_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::FSharp => HighlightConfiguration::new(
+            tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
+            "fsharp",
+            &dotnet::fsharp_highlights(),
+            "",
+            "",
+        ),
+        Language::FSharpSignature => HighlightConfiguration::new(
+            tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
+            "fsharp_signature",
+            &dotnet::fsharp_signature_highlights(),
+            "",
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -730,6 +798,9 @@ fn injections(language: Language) -> &'static str {
         | Language::Less
         | Language::Jig
         | Language::Python
+        | Language::CSharp
+        | Language::FSharp
+        | Language::FSharpSignature
         | Language::Pack(_) => "",
     }
 }
@@ -1120,8 +1191,42 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_file_is_parsed_with_the_twin() {
+        let of = |p: &str| Language::from_path(Path::new(p));
+        assert_eq!(of("Shapes.fs"), Some(Language::FSharp));
+        assert_eq!(of("script.fsx"), Some(Language::FSharp));
+        assert_eq!(of("build.fsscript"), Some(Language::FSharp));
+        assert_eq!(of("Shapes.fsi"), Some(Language::FSharpSignature));
+        assert_eq!(of("SHAPES.FSI"), Some(Language::FSharpSignature));
+        assert_eq!(of("Program.cs"), Some(Language::CSharp));
+        assert_eq!(of("build.csx"), Some(Language::CSharp));
+        assert_eq!(Language::FSharpSignature.display_name(), "F#");
+        assert_eq!(
+            Language::FSharpSignature.block_comment(),
+            Some(("(*", "*)"))
+        );
+        assert_eq!(Language::CSharp.display_name(), "C#");
+        // Razor and the project files are plain text at rung 0.
+        for p in [
+            "Index.razor",
+            "Home.cshtml",
+            "App.csproj",
+            "App.sln",
+            "App.fsproj",
+        ] {
+            assert_eq!(of(p), None, "{p}");
+        }
+    }
+
+    #[test]
     fn every_grammar_has_its_row_and_every_rows_grammar_is_shipped() {
         for l in Language::all() {
+            // F#'s signature twin is the F# row's, chosen by `.fsi`
+            // (`a_signature_file_is_parsed_with_the_twin`).
+            if l == Language::FSharpSignature {
+                assert_eq!(l.row().id, "fsharp");
+                continue;
+            }
             assert_eq!(l.row().grammar, Some(l.grammar()));
             assert_eq!(
                 Language::from_path(
