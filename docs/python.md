@@ -364,14 +364,61 @@ manifest reading or help, beside a Rust project too; and in `weep-lang`).
 | `uv sync`, `pip install -e .`, `pip install -r`, a script, a coverage run (pytest-cov, coverage.py) | The user clicks the row (or runs Coverage); a coverage run first asks the interpreter whether pytest-cov or coverage is there |
 | Memory, Disassembly, data breakpoints | Not in a Python-only folder (debugpy is no native debugger) |
 
-**The quiet test** as scenes (`quiet.py` over every Fleet scene against the commit before the
-pack, `compare.py`'s verdicts) was **not run**. What was run instead: the pack's release build
-opened on the Fleet fixture (`make-fixture.py`, no Python file) under `xprobe.py`, `main.rs`
-opened, Smart Mode on, 25 s, under `strace -f -e trace=execve`, with basedpyright, Ruff,
-Python with pytest and debugpy, and gdb all on `PATH`: the programs started were `git`,
-`cargo` (and its wrapper), `rustc`, `rustup`, `rust-analyzer` and its proc-macro server, none
-of the pack's (no `python`, `basedpyright-langserver`, `ruff` or `gdb`). And rule 4's
-functions are held by tests (above).
+**The quiet test** as scenes (2026-12-20, lane `py-quiet`): `tools/fleet-probe/quiet.py` on
+the 51 scenes with WEEP steps but the seven `web-*` ones (they need fixtures of their own), this
+branch's release build (`python-close` with rung 5 and the Windows pass, `b7b6b4d`) against
+`a66dd73`, the commit before the pack was merged, each built from source in its own target
+folder; displays 301 to 306 and 321 to 326; scratch `HOME`, `XDG_*`, `CARGO_HOME`, uv and npm
+caches; WEEP under `strace -f -e trace=execve`; on `PATH` in both runs basedpyright 1.39.3,
+Pyright 1.1.411, Ruff 0.15.14, uv 0.11.21, gdb 17.2 and Python 3.13.18 holding pytest,
+pytest-cov, coverage and debugpy (inside `shell.nix`, a `nix-shell` of these with `strace` and
+Pillow). No Fleet shots were left on the machine, so the two builds were compared with each
+other, as C and C++'s pass did.
+
+| What | Result |
+|---|---|
+| Shots | 368 a build, all played (the driver's exit 0 in every scene); 334 the same to the pixel |
+| Programs | the same set from both, scene by scene: `git`, `cargo` (and `.cargo-wrapped`), `rustc`, `rust-analyzer` and its proc-macro server, the terminal scenes' `bash`, `sh` (`sh -c exit 3`), `ps`, `clear`, `dircolors`, `seq`, `less`. No `python`, `basedpyright-langserver`, `pyright-langserver`, `ruff`, `uv`, `pip`, `gdb` or debugpy; their folders show in the trace only as `PATH`'s missed lookups of `git` and `cargo` |
+
+The 34 shots that differ, each accounted for:
+
+- **The Python pack in the Plugins tab** (`pack-index` `plugins`, `search`, `after`): "Bundled 10"
+  (or "Results 10") with the row "Python 0.1.0 · python" after "Vue, Svelte and Astro". The tab
+  lists every bundled pack whatever the workspace holds, as it lists C and C++ and the web packs
+  on this Rust fixture; nothing of the pack runs for it.
+- **The harness' noise**: the terminal's prompt naming each build's fixture folder (`b0-30x`
+  against `b1-32x`; 21 shots of `terminal`, `terminal2`, `terminal-linux`, `terminal-scroll`,
+  in `terminal` `long` and its scrolled shots also the order in which `sh` printed its two "not
+  found" lines) and the tab's tooltip (`tabs` `tooltip`); the attach list's process ids (`debug`
+  `attach`); the caret's blink (176 px: `debug` `ended`, `panels` `left-hidden` and `left-min`,
+  `smart` `parameter-info`, `surface` `fold-hover`); the moment `cargo check` and rust-analyzer
+  answered (`gutter` `digits4`: "checking probe-fixture (bin)" against "checking…"; `splits`
+  `typed-right`: the two errors and the code vision row not yet in the newer build's shot; `run`
+  `broken-rs`: `Cargo.lock`, which the scenes' `cargo check` writes, in the tree in one shot).
+
+Found and fixed on the way, in the harness: `quiet.py` counted an `execve` that `strace -f`
+split round another thread's call (`<unfinished ...>`, then `<... execve resumed> = -1 ENOENT`)
+as a program started, so a missed `PATH` lookup of a hidden or absent program showed as run.
+That is where the earlier passes' "`rustup` in one build's scene and not the other's at random"
+came from (no `rustup` is on this machine's `PATH`), and here a `cargo` in `confirm-check`,
+whose scene hides cargo. Read with both halves joined (`quiet.py --self-test` holds it), the two
+builds start the same programs in every one of the 51 scenes, `rustup` in none.
+
+**Rung 5's case by hand**: the Fleet fixture with a `pyproject.toml` (two dependencies and an
+extra) and a `requirements.txt` (two lines) added and no `.py` file, `weep.pypi.registryLookups`
+on in the user's settings, played as a scene (`pyproject.toml` opened, completion asked in its
+dependencies, `requirements.txt` opened, "Python" searched in Tools and Actions, "Coverage" in
+Actions, the Tools list; 8 shots) under `strace -f -e trace=execve,connect`, on this branch, on
+`a66dd73`, and on this branch with a `main.py` added as the control (displays 341 to 343). This
+branch's 8 shots are the same to the pixel as `a66dd73`'s: no hint or completion in either
+manifest, "Nothing found" for Python in Tools, no Coverage. Both start only `git`, `cargo
+metadata` and `rustc -vV`, connect to nothing outside the machine, and write no `pypi/` cache.
+With `main.py` the same scene shows the help (`requests>=2.0` : 2.34.2, `pytest` : 9.0.3, the
+completion, the requirement's "is available: 2.34.2" finding, "Cargo and Python" in Tools),
+runs the interpreter's probe (`python3 -I -c`) and asks pypi.org (HTTPS to its addresses), so
+the scene sees the help where a Python file is present. With `pack.rs`'
+`nothing_of_python_waits_without_a_python_file` and `weep-lang`'s tests, this is rule 4,
+measured.
 
 ## The network
 

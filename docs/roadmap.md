@@ -1925,11 +1925,25 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      reporters of WEEP's own on the web pack's protocol, the gutter's icons
      from the tree. Rung 4: debugpy on its pipes, its child processes as
      child sessions, attach by pid. Tested against the real tools.
-   - Left: rung 5 (`pyproject.toml` and `requirements.txt` help) and
-     Coverage, both waiting for a build tool row; the REPL; Poetry's and
-     pipenv's environments; macOS and Windows (for Windows compiled, its
-     gpui-free tests passing under Wine, 2026-12-20); the quiet test as scenes
-     (rule 4 held by `pack.rs`' tests instead).
+   - Rung 5 built on 2026-12-20 (`lane/py-help`, `lane/py-build`): the
+     build tool `pyproject` (the project, its installs, extras and groups),
+     Coverage, and `pyproject.toml` and requirements files' help over PyPI
+     while `weep.pypi.registryLookups` is on.
+   - The quiet test as scenes (2026-12-20, `docs/python.md`, "What makes the
+     tools show"): 51 scenes against `a66dd73` with basedpyright, Pyright,
+     Ruff, uv, gdb and a Python with pytest, pytest-cov, coverage and debugpy
+     on `PATH`, 368 shots a build, 334 the same to the pixel, the 34 others
+     the Plugins tab's new bundled row and the harness' noise; both builds
+     start the same programs in every scene, none of the pack's. The Fleet
+     fixture with a `pyproject.toml` and a `requirements.txt` and no Python
+     file shows and starts nothing of it, the same to the pixel as
+     `a66dd73`, and asks no registry. `quiet.py` no longer counts a missed
+     `PATH` lookup that strace split in two as a program (the earlier
+     passes' random `rustup`).
+   - Left: what `docs/python.md` lists under "Left" (the REPL; Poetry's
+     and pipenv's environments; the leftovers of rung 5's project, Coverage
+     and help); macOS and Windows (for Windows compiled, its gpui-free tests
+     passing under Wine, 2026-12-20).
 6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
    the plainest full climb.
 7. **Java and Kotlin** (IntelliJ IDEA; XL). As C#: a list of what will be
