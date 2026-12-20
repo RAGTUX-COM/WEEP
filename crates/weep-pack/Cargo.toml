@@ -7,8 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# A pack's grammars loaded as Wasm (`docs/plugins.md`, step 2); without it a pack that brings
+# one is refused, and says why.
+wasm-grammars = ["weep-syntax/wasm-grammars"]
+
 [dependencies]
 weep-lang.workspace = true
+# A pack's grammars: loaded, checked and registered beside the bundled ones.
+weep-syntax.workspace = true
 # `weep.packs.*`, from the user's own settings; WEEP's config folder.
 weep-settings.workspace = true
 serde.workspace = true
@@ -17,3 +24,5 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests load the Wasm grammar in `tests/packs/wasm-json`.
+weep-syntax = { workspace = true, features = ["wasm-grammars"] }

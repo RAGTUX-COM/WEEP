@@ -68,8 +68,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
 # Rope text storage (MIT). Zed's own `rope` crate is GPL-3.0, so it stays out of the tree.
 ropey = "1.6"
-tree-sitter = "0.25"
-tree-sitter-highlight = "0.25"
+# 0.27 builds its `wasm` feature (a pack's grammar as Wasm, `docs/plugins.md` step 2) on
+# wasmtime 48, the plugin host's: moved together with the wasmtime pin below.
+tree-sitter = "0.27.3"
+tree-sitter-highlight = "0.27.3"
+# Pinned exactly, as gpui is: an LTS, moved one at a time (`docs/plugins.md`). weep-syntax only
+# names it for a grammar's own `Engine`; tree-sitter's `wasm` feature brings its features.
+wasmtime = { version = "=48.0.12", default-features = false }
 tree-sitter-rust = "0.24"
 tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"

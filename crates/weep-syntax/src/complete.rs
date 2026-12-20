@@ -145,7 +145,8 @@ fn inside_string_or_comment(
             | Language::Less
             | Language::Vue
             | Language::Svelte
-            | Language::Astro => false,
+            | Language::Astro
+            | Language::Pack(_) => false,
         };
         if string {
             if !(a < caret && caret < b) {
@@ -278,6 +279,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::Pack(_)
         | Language::Sql => return None,
     };
     let mut node = tree
@@ -287,8 +289,10 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
     loop {
         let kind = node.kind();
         let around = node.start_byte() < first || node.parent().is_none();
-        if around && kinds.iter().any(|k| k.contains(&kind)) {
-            return Some(kind);
+        if around {
+            if let Some(k) = kinds.iter().flat_map(|k| k.iter()).find(|k| **k == kind) {
+                return Some(*k);
+            }
         }
         node = node.parent()?;
     }
@@ -336,6 +340,7 @@ fn statement_start(
             | Language::Svelte
             | Language::Astro
             | Language::Jig
+            | Language::Pack(_)
             | Language::Sql => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
@@ -543,6 +548,7 @@ fn several_lines(
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::Pack(_)
         | Language::Sql => {}
     }
     let caret = insert.len() + tail_len;
@@ -708,6 +714,7 @@ fn complete_line(
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::Pack(_)
         | Language::Sql => {}
     }
     if insert.is_empty() {
@@ -763,7 +770,8 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         | Language::Vue
         | Language::Svelte
         | Language::Astro
-        | Language::Jig => false,
+        | Language::Jig
+        | Language::Pack(_) => false,
     }
 }
 
@@ -839,6 +847,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::Pack(_)
         | Language::Sql => false,
     }
 }
@@ -979,6 +988,10 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Cpp => rest.starts_with("//"),
             Language::Toml | Language::Jig => b == b'#',
             Language::Sql => rest.starts_with("--"),
+            // A pack's grammar: its row's line comment.
+            Language::Pack(_) => language
+                .line_comment()
+                .is_some_and(|c| rest.starts_with(c.trim_end())),
             Language::Markdown
             | Language::Html
             | Language::Css

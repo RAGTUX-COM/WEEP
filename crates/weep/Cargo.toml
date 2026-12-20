@@ -12,6 +12,10 @@ name = "weep"
 path = "src/main.rs"
 
 [features]
+# A pack's grammar loaded as Wasm (`docs/plugins.md`, step 2), on by default. It is to join the
+# plugin host's `plugins` feature, which shares its wasmtime.
+default = ["wasm-grammars"]
+wasm-grammars = ["weep-pack/wasm-grammars"]
 # Both off for now, for the binary's size (some 49 MB and 13 MB of it):
 #   cargo build --release -p weep --features duckdb,sql
 # DuckDB compiled in. Without it a DuckDB connection says on connecting that this build has none.
