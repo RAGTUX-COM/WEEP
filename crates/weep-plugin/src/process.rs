@@ -124,7 +124,8 @@ impl Processes {
         args: &[String],
         dir: &Path,
     ) -> Result<u32, String> {
-        self.running.retain(|_, p| !p.finished());
+        self.running
+            .retain(|_, p| !p.shared.lock().unwrap().exit_told);
         if self.running.len() >= MAX_RUNNING {
             return Err(format!(
                 "a pack runs at most {MAX_RUNNING} processes at once"
@@ -239,10 +240,13 @@ impl Processes {
         out
     }
 
-    /// Forgets the processes that ended and whose exit the guest was told.
-    pub fn forget_told(&mut self) {
-        self.running
-            .retain(|_, p| !p.shared.lock().unwrap().exit_told);
+    /// Forgets the processes that ended and whose exit the guest was told,
+    /// or could have been: their last news was taken and nothing came since.
+    pub fn forget_ended(&mut self) {
+        self.running.retain(|_, p| {
+            let s = p.shared.lock().unwrap();
+            !(s.exit_told || (s.exit.is_some() && s.open_pipes == 0 && !s.news))
+        });
     }
 
     /// The process group's id of a running process (for tests).
@@ -252,12 +256,6 @@ impl Processes {
 
     pub fn len(&self) -> usize {
         self.running.len()
-    }
-}
-
-impl Proc {
-    fn finished(&self) -> bool {
-        self.shared.lock().unwrap().exit_told
     }
 }
 
@@ -338,10 +336,16 @@ fn watch(
 ) {
     let deadline = Instant::now() + timeout;
     let exit = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break exit_of(status),
-            Ok(None) => {}
-            Err(_) => break Exit::Stopped,
+        // The program ended: whatever it started in its group goes with it,
+        // so nothing holds the pipes open past it. On Unix this is done
+        // before the reap, while the ended leader keeps the group's id from
+        // being given to another process.
+        if ended_unreaped(&mut child) {
+            kill_group(child.id());
+            match child.wait() {
+                Ok(status) => break exit_of(status),
+                Err(_) => break Exit::Stopped,
+            }
         }
         let stopped = stop.load(Ordering::SeqCst);
         if stopped || Instant::now() >= deadline {
@@ -356,10 +360,6 @@ fn watch(
         }
         std::thread::sleep(WATCH);
     };
-    // The program ended; whatever it started in its group goes with it, so
-    // nothing holds the pipes open past it. The group's id is still its own
-    // while any member lives.
-    kill_group(child.id());
     let mut s = shared.lock().unwrap();
     s.exit = Some(exit);
     s.news = true;
@@ -367,6 +367,31 @@ fn watch(
     if let Some(wake) = &wake {
         wake();
     }
+}
+
+/// Whether the child has ended, without reaping it where the system allows
+/// (Unix: `waitid` with `WNOWAIT`).
+#[cfg(unix)]
+fn ended_unreaped(child: &mut Child) -> bool {
+    // SAFETY: `waitid` writes only into `info`, a zeroed `siginfo_t` of
+    // ours; `WNOWAIT` leaves the child waitable for `Child::wait`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        // With nothing to report the zeroed `info` stays as it was.
+        found == 0 && info.si_signo != 0
+    }
+}
+
+/// Whether the child has ended (reaped: Windows has no group id to keep).
+#[cfg(not(unix))]
+fn ended_unreaped(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
 }
 
 fn exit_of(status: std::process::ExitStatus) -> Exit {

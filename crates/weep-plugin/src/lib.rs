@@ -593,7 +593,7 @@ impl Pack {
                 });
             out.push((id, result));
         }
-        self.store.data_mut().processes.forget_told();
+        self.store.data_mut().processes.forget_ended();
         out
     }
 

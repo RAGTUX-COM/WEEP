@@ -7262,6 +7262,7 @@ dependencies = [
  "weep-lsp",
  "weep-markdown",
  "weep-npm",
+ "weep-plugin",
  "weep-run",
  "weep-search",
  "weep-settings",
