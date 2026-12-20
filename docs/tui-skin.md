@@ -515,7 +515,13 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   level, `▾`/`▸` on a row with children, the kind's glyph (the Problems tool's `✗ ▲ ●`, the
   Tests tool's `✓ × ○ ●`, a file's the file tree's; a folder its chevron alone), the text,
   then two cells and the secondary text in `text_secondary`. No rows: the empty state's tui
-  block with the pack's words and `[ Button ]`.
+  block with the pack's words and `[ Button ]`. A model's toolbar buttons take the tool's
+  first row, at its right end a cell apart: a word where the mono font has no pictogram
+  (`[Refresh]`, `[Filter]`, as the TODO tool's), else a glyph in brackets (`[ ▶ ]`, `[ ■ ]`,
+  `[ ● ]`, `[ + ]`, `[ × ]`, `[ ⋯ ]`, `[ ↑ ]`, `[ ↓ ]`), a disabled one in `text_disabled`.
+  Typing finds rows as in the file tree: `›query` at the list's top right, the matched chars
+  in `search.match.*`.
+- A pack's gutter marks: WEEP's own marks' glyphs (`↓`, `↑`, `∞`) in the run icon's cell.
 - Status items: segments after a `│`, as the toolchain's; Goto groups and settings pages are
   Goto's and the Settings tab's own tui rows.
 

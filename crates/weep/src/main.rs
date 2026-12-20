@@ -643,6 +643,7 @@ fn main() {
             }
             editor::bind_keys(cx);
             file_tree::bind_keys(cx);
+            pack_tool::bind_keys(cx);
             input::bind_keys(cx);
             find::bind_keys(cx);
             terminal::bind_keys(cx);

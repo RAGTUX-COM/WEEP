@@ -422,7 +422,7 @@ fn mark_runs(
 /// `text` styled for a row: the search's matched chars (`positions`, char
 /// indices) on `search.match.background` in `search.match.text`, and the
 /// chars of `underline` (a compact chain's chosen name) underlined.
-fn marked_text(
+pub(crate) fn marked_text(
     text: &str,
     positions: &[usize],
     underline: Option<(std::ops::Range<usize>, gpui::Hsla, f32)>,
@@ -2073,9 +2073,6 @@ impl Render for FileTree {
 }
 
 impl FileTree {
-    /// The search's field at the tree's top right while a query is typed:
-    /// Fleet's focused field (its border and ring) over the root row; in
-    /// the tui skin one row of cells, `›query` on the island's colour.
     fn search_field(
         &self,
         tui: bool,
@@ -2084,61 +2081,76 @@ impl FileTree {
         m: &Metrics,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
-        if self.query.is_empty() {
-            return None;
-        }
-        let query: SharedString = self.query.clone().into();
-        if tui {
-            let cell = Cell::current(cx);
-            return Some(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .h(px(cell.h))
-                    .flex()
-                    .bg(theme.island_background)
-                    .font_family(theme.mono_font.clone())
-                    .text_size(px(cell.font_size))
-                    .line_height(px(cell.h))
-                    .child(
-                        div()
-                            .w(px(cell.w))
-                            .text_color(theme.input_focus_border)
-                            .child("›"),
-                    )
-                    .child(div().text_color(theme.input_text).child(query))
-                    .into_any_element(),
-            );
-        }
-        let border = crate::theme::device_line(window, m.input_focus_border);
-        Some(
+        search_field(&self.query, tui, window, theme, m, cx)
+    }
+}
+
+/// A tree's search field at its top right while a query is typed (the
+/// file tree's, a pack's tool's): Fleet's focused field (its border and
+/// ring) over the first row; in the tui skin one row of cells, `›query` on
+/// the island's colour. None for no query.
+pub(crate) fn search_field(
+    query: &str,
+    tui: bool,
+    window: &Window,
+    theme: &Theme,
+    m: &Metrics,
+    cx: &App,
+) -> Option<gpui::AnyElement> {
+    if query.is_empty() {
+        return None;
+    }
+    let query: SharedString = query.to_string().into();
+    if tui {
+        let cell = Cell::current(cx);
+        return Some(
             div()
                 .absolute()
-                .top(px(m.tree_search_top))
-                .right(px(m.tree_search_right))
-                .w(px(m.tree_search_width))
-                .h(px(m.tree_search_height))
+                .top_0()
+                .right_0()
+                .h(px(cell.h))
                 .flex()
-                .items_center()
-                .pl(px(m.tree_search_pad_x))
                 .bg(theme.island_background)
-                .border(border)
-                .border_color(theme.input_focus_border)
-                .rounded(px(m.input_radius))
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
-                .text_color(theme.input_text)
-                .child(crate::dialog::focus_ring(
-                    border,
-                    m.focus_outline,
-                    m.input_radius,
-                    theme.input_focus_outline,
-                ))
-                .child(div().overflow_hidden().whitespace_nowrap().child(query))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(cell.font_size))
+                .line_height(px(cell.h))
+                .child(
+                    div()
+                        .w(px(cell.w))
+                        .text_color(theme.input_focus_border)
+                        .child("›"),
+                )
+                .child(div().text_color(theme.input_text).child(query))
                 .into_any_element(),
-        )
+        );
     }
+    let border = crate::theme::device_line(window, m.input_focus_border);
+    Some(
+        div()
+            .absolute()
+            .top(px(m.tree_search_top))
+            .right(px(m.tree_search_right))
+            .w(px(m.tree_search_width))
+            .h(px(m.tree_search_height))
+            .flex()
+            .items_center()
+            .pl(px(m.tree_search_pad_x))
+            .bg(theme.island_background)
+            .border(border)
+            .border_color(theme.input_focus_border)
+            .rounded(px(m.input_radius))
+            .font_family(theme.ui_font.clone())
+            .text_size(px(m.ui_font_size))
+            .text_color(theme.input_text)
+            .child(crate::dialog::focus_ring(
+                border,
+                m.focus_outline,
+                m.input_radius,
+                theme.input_focus_outline,
+            ))
+            .child(div().overflow_hidden().whitespace_nowrap().child(query))
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

@@ -237,6 +237,9 @@ pub struct Document {
     /// Step 5 of `docs/plugins.md`: each pack's code vision entries, as
     /// lenses at their lines' starts in the text of a buffer version.
     pack_vision: Vec<(String, u64, Vec<Lens>)>,
+    /// Each pack's gutter marks (the code vision slot's other half), each
+    /// in the offsets of the buffer version it answered for.
+    pack_marks: Vec<(String, crate::annotations::Layer<GutterMark>)>,
     /// The server's inlay hints (M7) in the current text (`edit` moves
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
@@ -342,6 +345,7 @@ impl Document {
             code_vision_generation: 0,
             author_blame: None,
             pack_vision: Vec::new(),
+            pack_marks: Vec::new(),
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
@@ -1627,9 +1631,55 @@ impl Document {
         }
     }
 
-    /// The marks in the current text, as they were given.
+    /// The marks in the current text, as they were given: the server's,
+    /// then each pack's.
     pub fn gutter_marks(&self) -> Vec<GutterMark> {
-        self.annotations.marks.current(&self.buffer)
+        let mut marks = self.annotations.marks.current(&self.buffer);
+        for (_, layer) in &self.pack_marks {
+            marks.extend(layer.current(&self.buffer));
+        }
+        marks
+    }
+
+    /// A pack's gutter marks for buffer `version` (`workspace/packs.rs`):
+    /// each at its line's start, drawn as WEEP's own marks are; a click
+    /// runs the pack's action, the mark's key chosen.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_pack_marks(
+        &mut self,
+        pack: &str,
+        version: u64,
+        marks: Vec<weep_pack::shown::Mark>,
+        cx: &mut Context<Self>,
+    ) {
+        if version != self.buffer.version() {
+            return;
+        }
+        let lines = self.buffer.line_count();
+        let marks: Vec<GutterMark> = crate::pack_shown::mark_rows(&marks, lines)
+            .into_iter()
+            .map(|(row, m)| GutterMark {
+                offset: self.buffer.line_to_char(row),
+                kind: crate::pack_shown::mark_kind(m.kind),
+                tooltip: m.tooltip.clone(),
+                pack: Some(crate::annotations::PackMark {
+                    action: m.action.clone(),
+                    key: m.key.clone(),
+                }),
+            })
+            .collect();
+        let changed = match self.pack_marks.iter_mut().find(|(p, _)| p == pack) {
+            Some((_, layer)) => layer.set(version, marks),
+            None => {
+                let mut layer = crate::annotations::Layer::default();
+                layer.set(version, marks);
+                self.pack_marks.push((pack.to_string(), layer));
+                true
+            }
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     /// The web pack: the colours a server found in the text, for buffer

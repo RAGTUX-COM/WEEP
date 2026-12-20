@@ -1791,6 +1791,8 @@ impl Workspace {
                         }
                     }
                     this.schedule_autosave(cx);
+                    // A pack's code vision is asked again once edits settle.
+                    this.pack_edited(&editor, cx);
                 }
                 EditorEvent::Copied(text) => this.remember_copied(text),
                 EditorEvent::ContextMenu(position) => {
@@ -1824,9 +1826,11 @@ impl Workspace {
                     alt,
                 } => this.run_icon_click(&editor, *config, *anchor, *shift, *alt, cx),
                 // M9: a gutter mark's click (the lsp lane answers it).
-                EditorEvent::GutterMark { mark, anchor } => {
-                    this.gutter_mark_clicked(&editor, mark, *anchor, cx)
-                }
+                EditorEvent::GutterMark { mark, anchor } => match &mark.pack {
+                    // A pack's mark runs its action (`packs.rs`).
+                    Some(pack) => this.pack_mark_clicked(pack.clone(), cx),
+                    None => this.gutter_mark_clicked(&editor, mark, *anchor, cx),
+                },
                 // M10: the problems widget's sort menu.
                 EditorEvent::ProblemsSortMenu { at } => this.problems_sort_menu(&editor, *at, cx),
                 // Vim mode: what the engine asked of the workspace (`workspace/vim.rs`).

@@ -11,8 +11,9 @@
 //! once the workspace's languages are known; its tools join the `+`
 //! chooser as `Tool::Pack`, each a [`PackTool`] view asking for its model
 //! when first drawn; its status items follow the active editor; its code
-//! vision entries the active document (asked when it becomes active or is
-//! saved); its Goto group is asked once each time Goto opens; its settings
+//! vision entries and gutter marks the active document (asked when it
+//! becomes active, when it is saved, and 250 ms after its last edit, as the
+//! servers' code lenses); its Goto group is asked once each time Goto opens; its settings
 //! page when it starts, or when Settings opens. A pack's action says what
 //! changed (`shown.changed`) through the wake, which asks again.
 
@@ -41,6 +42,9 @@ pub(super) struct PackState {
     pub(super) status: Vec<PackStatus>,
     /// The active editor the packs last answered for.
     followed: Option<Option<EntityId>>,
+    /// Counts edits: the code vision asked after one only if no other came
+    /// in the meantime.
+    edits: u64,
 }
 
 impl Workspace {
@@ -83,6 +87,50 @@ impl Workspace {
                 let col = (at.column as usize).saturating_sub(1).min(len);
                 e.select_range(start + col..start + col, cx);
             });
+        }
+    }
+
+    /// An editor's text changed: the packs' code vision, gutter marks and
+    /// status items of the active document are asked again once the edits settle, 250
+    /// ms after the last (the servers' code lenses' wait,
+    /// `request_code_vision`).
+    pub(super) fn pack_edited(
+        &mut self,
+        editor: &Entity<crate::editor::EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        use weep_pack::CodePart;
+        let any = crate::pack_host::code_packs().iter().any(|p| {
+            p.parts.contains(&CodePart::CodeVision) || p.parts.contains(&CodePart::Status)
+        });
+        if !any || self.active_editor() != Some(editor) {
+            return;
+        }
+        self.packs.edits += 1;
+        let edits = self.packs.edits;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.packs.edits == edits {
+                    // The status items answer for the text as it is now
+                    // too (a word count), on the same settle.
+                    this.packs_shown_changed(false, true, true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A click on a pack's gutter mark: its action, its key chosen.
+    pub(super) fn pack_mark_clicked(
+        &mut self,
+        mark: crate::annotations::PackMark,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = mark.action {
+            self.run_pack_action_with(&action, Some(mark.key), cx);
         }
     }
 
@@ -542,8 +590,8 @@ mod host {
             cx.notify();
         }
 
-        /// The active document's code vision entries from each started
-        /// pack that shows them here.
+        /// The active document's code vision entries and gutter marks from
+        /// each started pack that shows them here.
         fn refresh_pack_vision(&mut self, cx: &mut Context<Self>) {
             let Some(editor) = self.active_editor().cloned() else {
                 return;
@@ -570,9 +618,31 @@ mod host {
                     Ok(entries) => doc.update(cx, |d, cx| {
                         d.set_pack_vision(&code.id, version, entries, cx)
                     }),
+                    Err(e) => {
+                        self.pack_failed(
+                            code,
+                            format!("{}: its code vision", code.name),
+                            e,
+                            (before, after),
+                            cx,
+                        );
+                        continue;
+                    }
+                }
+                // The slot's other half: its gutter marks.
+                let Some(Ok(pack)) = self.packs.live.packs.get_mut(&code.id) else {
+                    continue;
+                };
+                let before = pack.restarts();
+                let answer = pack.code_marks(&call);
+                let after = pack.restarts();
+                match answer {
+                    Ok(marks) => {
+                        doc.update(cx, |d, cx| d.set_pack_marks(&code.id, version, marks, cx))
+                    }
                     Err(e) => self.pack_failed(
                         code,
-                        format!("{}: its code vision", code.name),
+                        format!("{}: its gutter marks", code.name),
                         e,
                         (before, after),
                         cx,

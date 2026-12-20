@@ -115,6 +115,50 @@ impl GotoPanel {
         (Self::grouped(lead), after)
     }
 
+    /// The packs' groups before a query is typed: after the recent files,
+    /// each group that asks for it (`GotoGroup::before_query`) under its
+    /// header with its first items in its own order
+    /// (`pack_shown::goto_before_query`, [`ev::GROUP_ROWS`]), as the kinds'
+    /// groups show the rows of a query: no tier orders them, since none
+    /// matched.
+    pub(super) fn pack_rows_before_query(&self) -> Vec<Row> {
+        let none = FuzzyMatch {
+            score: 0,
+            positions: Vec::new(),
+        };
+        let mut rows = Vec::new();
+        for group in &self.sources.pack_groups {
+            let shown = crate::pack_shown::goto_before_query(group);
+            if shown.is_empty() {
+                continue;
+            }
+            rows.push(Row::Header(group.title.clone().into()));
+            for ix in shown {
+                rows.push(Row::Item(Self::pack_item(&group.items[ix], &none)));
+            }
+        }
+        rows
+    }
+
+    /// A pack's Goto item as a row, its matched chars marked.
+    fn pack_item(it: &weep_pack::shown::GotoItem, m: &FuzzyMatch) -> GotoItem {
+        let mut item = Self::item(
+            it.text.clone(),
+            m,
+            GotoTarget::Pack {
+                action: it.action.clone(),
+                key: it.key.clone(),
+                location: it.location.clone(),
+            },
+        );
+        // A place shows its file's icon, as a file row does.
+        item.icon = it.location.as_ref().map(|l| {
+            crate::assets::file_icon(&l.path.file_name().unwrap_or_default().to_string_lossy())
+        });
+        item.detail = it.secondary.clone().map(Into::into);
+        item
+    }
+
     /// The packs' groups (`docs/plugins.md`, step 5), after WEEP's own,
     /// each under the header its pack gives, its items matched as the
     /// snapshots' are (`pack_shown::goto_matches`), at most
@@ -128,24 +172,7 @@ impl GotoPanel {
             }
             rows.push(Row::Header(group.title.clone().into()));
             for (ix, m) in found {
-                let it = &group.items[ix];
-                let mut item = Self::item(
-                    it.text.clone(),
-                    &m,
-                    GotoTarget::Pack {
-                        action: it.action.clone(),
-                        key: it.key.clone(),
-                        location: it.location.clone(),
-                    },
-                );
-                // A place shows its file's icon, as a file row does.
-                item.icon = it.location.as_ref().map(|l| {
-                    crate::assets::file_icon(
-                        &l.path.file_name().unwrap_or_default().to_string_lossy(),
-                    )
-                });
-                item.detail = it.secondary.clone().map(Into::into);
-                rows.push(Row::Item(item));
+                rows.push(Row::Item(Self::pack_item(&group.items[ix], &m)));
             }
         }
         rows

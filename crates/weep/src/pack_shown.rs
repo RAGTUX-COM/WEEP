@@ -2,9 +2,10 @@
 //! the host's plain data (`weep_pack::shown`) and WEEP's own pieces, as
 //! tested plain functions: which tools the `+` chooser offers (rule 4),
 //! each tool's tab icon and each row's icon among WEEP's, a tool's tree as
-//! the rows shown with what is folded, what Enter on a row does, a
-//! settings page as the Settings tool's rows, code vision entries as the
-//! rows they sit on, a Goto group's items matching a query.
+//! the rows shown with what is folded, what Enter on a row does, the rows
+//! typing finds, a toolbar button's icon, a settings page as the Settings
+//! tool's rows, code vision entries and gutter marks as the rows they sit
+//! on, a Goto group's items matching a query or shown before one.
 //!
 //! A pack never paints: every icon and colour here is one an existing tool
 //! draws (the Problems tool's severities, the Tests tool's states, the file
@@ -18,7 +19,9 @@ use crate::settings_schema::{Group, Item, Kind, Section};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Mutex;
-use weep_pack::shown::{GotoGroup, Location, RowKind, Setting, SettingKind, ToolIcon, ToolRow};
+use weep_pack::shown::{
+    ButtonIcon, GotoGroup, Location, MarkKind, RowKind, Setting, SettingKind, ToolIcon, ToolRow,
+};
 use weep_pack::CodePart;
 
 /// Whether `code`'s `part` shows in a workspace: the pack is on (it is
@@ -70,6 +73,52 @@ pub fn tool_glyph(icon: ToolIcon) -> &'static str {
     }
 }
 
+/// A toolbar button's icon (an `assets::icon` path) and its tint when on:
+/// the Tests and Debug tools' toolbar icons, the panels' general ones.
+pub fn button_icon(icon: ButtonIcon) -> (&'static str, Tint) {
+    match icon {
+        ButtonIcon::Refresh => ("expui/general/refresh", Tint::Primary),
+        ButtonIcon::Run => ("expui/run/run", Tint::Green),
+        ButtonIcon::Rerun => ("expui/run/rerun", Tint::Primary),
+        ButtonIcon::Stop => ("expui/run/stop", Tint::Red),
+        ButtonIcon::Debug => ("expui/run/debug", Tint::Primary),
+        ButtonIcon::Filter => ("expui/general/filter", Tint::Primary),
+        ButtonIcon::Add => ("expui/general/add", Tint::Primary),
+        ButtonIcon::Delete => ("expui/general/delete", Tint::Primary),
+        ButtonIcon::Settings => ("expui/general/settings", Tint::Primary),
+        ButtonIcon::Previous => ("weep/arrow-up", Tint::Primary),
+        ButtonIcon::Next => ("weep/arrow-down", Tint::Primary),
+    }
+}
+
+/// A toolbar button in the tui skin: its glyph where the mono font has
+/// one (rule 3, the Tests tool's), else its word in brackets, as the TODO
+/// tool's `[Refresh]`.
+pub fn button_tui(icon: ButtonIcon) -> &'static str {
+    match icon {
+        ButtonIcon::Refresh => "[Refresh]",
+        ButtonIcon::Run | ButtonIcon::Rerun => "[ ▶ ]",
+        ButtonIcon::Stop => "[ ■ ]",
+        ButtonIcon::Debug => "[ ● ]",
+        ButtonIcon::Filter => "[Filter]",
+        ButtonIcon::Add => "[ + ]",
+        ButtonIcon::Delete => "[ × ]",
+        ButtonIcon::Settings => "[ ⋯ ]",
+        ButtonIcon::Previous => "[ ↑ ]",
+        ButtonIcon::Next => "[ ↓ ]",
+    }
+}
+
+/// A pack's gutter mark as one of WEEP's marks (`annotate::mark_look`
+/// draws it).
+pub fn mark_kind(kind: MarkKind) -> crate::annotations::MarkKind {
+    match kind {
+        MarkKind::Implemented => crate::annotations::MarkKind::Implemented,
+        MarkKind::Implementing => crate::annotations::MarkKind::Implementing,
+        MarkKind::Recursive => crate::annotations::MarkKind::Recursive,
+    }
+}
+
 /// The colour a row's icon takes, by the theme's icon keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tint {
@@ -78,6 +127,8 @@ pub enum Tint {
     Blue,
     Green,
     Secondary,
+    /// `icon.primary` (a toolbar button's).
+    Primary,
 }
 
 /// A row's icon and its colour: the Problems tool's outlined severities,
@@ -165,6 +216,33 @@ pub fn row_at<'a>(rows: &'a [ToolRow], path: &[usize]) -> Option<&'a ToolRow> {
     }
 }
 
+/// The shown rows (`rows` as [`shown`] gave them) whose text typing
+/// `query` finds under Goto's matcher, as the file tree's search: each
+/// with its index among the shown rows and the matched chars; none for an
+/// empty query.
+pub fn find(tree: &[ToolRow], rows: &[Shown], query: &str) -> Vec<(usize, Vec<usize>)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .filter_map(|(ix, s)| {
+            let row = row_at(tree, &s.path)?;
+            weep_search::fuzzy::fuzzy_match(query, &row.text).map(|m| (ix, m.positions))
+        })
+        .collect()
+}
+
+/// The match after (`forward`) or before the row `from` among the
+/// matching rows (in row order); none past either end.
+pub fn step_match(matches: &[usize], from: usize, forward: bool) -> Option<usize> {
+    if forward {
+        matches.iter().copied().find(|&m| m > from)
+    } else {
+        matches.iter().copied().rev().find(|&m| m < from)
+    }
+}
+
 /// What Enter or a double click on a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Activation {
@@ -211,11 +289,17 @@ pub enum RowControl {
     Number,
     /// (JSON value, label) pairs.
     Dropdown(Vec<(String, String)>),
+    /// A list or a map: "Edit in settings.json", as Fleet's own list rows
+    /// (`files.exclude`, `terminal.profiles`).
+    Link,
 }
 
 /// A pack's page as the Settings tool's rows: a boolean a checkbox with
 /// its description under it, a string a text field, a choice a dropdown
-/// of its values, a number a number field; each key `<pack-id>.<key>`.
+/// of its values, a number a number field, a list or a map Fleet's link
+/// to settings.json (Fleet has no form for a list's items or a map's
+/// pairs: its own list keys are each that link); each key
+/// `<pack-id>.<key>`.
 pub fn setting_rows(id: &str, page: &[Setting]) -> Vec<SettingRow> {
     page.iter()
         .map(|s| SettingRow {
@@ -225,6 +309,7 @@ pub fn setting_rows(id: &str, page: &[Setting]) -> Vec<SettingRow> {
                 SettingKind::Bool => RowControl::Checkbox,
                 SettingKind::Text => RowControl::Text,
                 SettingKind::Number { .. } => RowControl::Number,
+                SettingKind::List(_) | SettingKind::Map(_) => RowControl::Link,
                 SettingKind::Choice(values) => RowControl::Dropdown(
                     values
                         .iter()
@@ -252,6 +337,7 @@ pub fn section(name: &str, rows: Vec<SettingRow>) -> Section {
                 RowControl::Checkbox => Kind::Checkbox,
                 RowControl::Text => Kind::Text,
                 RowControl::Number => Kind::Number,
+                RowControl::Link => Kind::Link,
                 RowControl::Dropdown(options) => Kind::Dropdown(Box::leak(
                     options
                         .into_iter()
@@ -307,6 +393,18 @@ pub fn page(id: &str) -> Option<Vec<Setting>> {
         .iter()
         .find(|(p, _, _)| p == id)
         .map(|(_, page, _)| page.clone())
+}
+
+/// The default of a pack's setting by its full key (`<pack-id>.<key>`),
+/// for "Edit in settings.json" to write into a workspace's file.
+pub fn default_of(full: &str) -> Option<Value> {
+    let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    pages.iter().find_map(|(id, page, _)| {
+        let key = full.strip_prefix(id.as_str())?.strip_prefix('.')?;
+        page.iter()
+            .find(|s| s.key == key)
+            .map(|s| s.default.clone())
+    })
 }
 
 /// The sections of the pages kept so far, in the order they came.
@@ -377,6 +475,29 @@ pub fn vision_rows(
         .collect();
     out.sort_by_key(|(row, _)| *row);
     out
+}
+
+/// Gutter marks as the rows (from 0) they sit on, in a text of `lines`
+/// lines: a line past the end is dropped.
+pub fn mark_rows(
+    marks: &[weep_pack::shown::Mark],
+    lines: usize,
+) -> Vec<(usize, &weep_pack::shown::Mark)> {
+    marks
+        .iter()
+        .filter(|m| (m.line as usize) <= lines && m.line >= 1)
+        .map(|m| (m.line as usize - 1, m))
+        .collect()
+}
+
+/// The items of a group Goto shows before a query is typed: its first
+/// [`weep_pack::shown::GOTO_BEFORE_QUERY`], in its order, when it asks.
+pub fn goto_before_query(group: &GotoGroup) -> std::ops::Range<usize> {
+    if group.before_query {
+        0..group.items.len().min(weep_pack::shown::GOTO_BEFORE_QUERY)
+    } else {
+        0..0
+    }
 }
 
 /// The items of a pack's Goto group the query matches, best first, at most
@@ -531,7 +652,8 @@ mod tests {
             r#"{"properties": {
                 "on": {"type": "boolean", "title": "On", "description": "Turns it on", "default": true},
                 "mode": {"type": "string", "title": "Mode", "enum": ["a", "b"], "default": "b"},
-                "n": {"type": "number", "title": "N", "default": 2.5}
+                "n": {"type": "number", "title": "N", "default": 2.5},
+                "globs": {"type": "array", "title": "Globs", "items": {"type": "string"}, "default": ["*.md"]}
             }}"#,
         )
         .unwrap();
@@ -549,10 +671,20 @@ mod tests {
         );
         assert_eq!(rows[1].default, "\"b\"");
         assert_eq!(rows[2].kind, RowControl::Number);
+        assert_eq!(rows[3].kind, RowControl::Link, "Fleet's list rows' form");
+        assert_eq!(rows[3].default, "[\"*.md\"]");
         let s = section("Sample", rows);
         assert_eq!(s.title, "Sample");
         assert_eq!(s.groups[0].items[1].key, "sample.mode");
         assert_eq!(s.groups[0].items[1].default, "\"b\"");
+        assert_eq!(s.groups[0].items[3].kind, Kind::Link);
+        keep_page("pagetest", "Page Test", page);
+        assert_eq!(
+            default_of("pagetest.globs"),
+            Some(serde_json::json!(["*.md"]))
+        );
+        assert_eq!(default_of("pagetest.nope"), None);
+        assert_eq!(default_of("pagetes.globs"), None);
     }
 
     #[test]
@@ -582,7 +714,8 @@ mod tests {
             location: None,
             action: Some("p:a".into()),
         };
-        let group = GotoGroup {
+        let mut group = GotoGroup {
+            before_query: false,
             title: "G".into(),
             items: vec![
                 item("alpha", None),
@@ -596,5 +729,59 @@ mod tests {
             .collect();
         assert_eq!(found, [0, 1]);
         assert_eq!(goto_matches(&group, "alpha", 1).len(), 1);
+        assert_eq!(goto_before_query(&group), 0..0, "not asked for");
+        group.before_query = true;
+        assert_eq!(goto_before_query(&group), 0..3);
+        group.items = (0..9).map(|i| item(&i.to_string(), None)).collect();
+        assert_eq!(goto_before_query(&group), 0..5);
+    }
+
+    #[test]
+    fn typing_finds_shown_rows() {
+        let mut rows = vec![
+            row("alpha", vec![row("beta", vec![]), row("alps", vec![])]),
+            row("gamma", vec![]),
+        ];
+        rows[0].text = "alpha".into();
+        let all = shown(&rows, &HashSet::new());
+        let found: Vec<usize> = find(&rows, &all, "al")
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(found, [0, 2]);
+        assert_eq!(find(&rows, &all, "al")[1].1, [0, 1]);
+        assert!(find(&rows, &all, "").is_empty());
+        // A folded row's children are not found: they are not shown.
+        let closed: HashSet<String> = ["alpha".to_string()].into();
+        let some = shown(&rows, &closed);
+        assert_eq!(find(&rows, &some, "al").len(), 1);
+        assert_eq!(step_match(&[0, 2], 0, true), Some(2));
+        assert_eq!(step_match(&[0, 2], 2, true), None);
+        assert_eq!(step_match(&[0, 2], 2, false), Some(0));
+    }
+
+    #[test]
+    fn buttons_and_marks_are_weeps_own() {
+        assert_eq!(
+            button_icon(ButtonIcon::Refresh),
+            ("expui/general/refresh", Tint::Primary)
+        );
+        assert_eq!(button_icon(ButtonIcon::Stop).1, Tint::Red);
+        assert_eq!(button_tui(ButtonIcon::Refresh), "[Refresh]");
+        assert_eq!(button_tui(ButtonIcon::Next), "[ ↓ ]");
+        assert_eq!(
+            mark_kind(MarkKind::Recursive),
+            crate::annotations::MarkKind::Recursive
+        );
+        let m = |line| weep_pack::shown::Mark {
+            key: String::new(),
+            line,
+            kind: MarkKind::Implemented,
+            tooltip: String::new(),
+            action: None,
+        };
+        let marks = [m(2), m(0), m(7)];
+        let rows: Vec<usize> = mark_rows(&marks, 5).iter().map(|(r, _)| *r).collect();
+        assert_eq!(rows, [1]);
     }
 }

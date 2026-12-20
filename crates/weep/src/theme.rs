@@ -1757,8 +1757,11 @@ pub mod metrics {
     /// row's end, each chord of a selected or hovered row in an 18 px box
     /// about 4.5 wider at each side (radius about 2, estimate); the "⋮"
     /// (20 px) and the gear in a column of their own beside them. The
-    /// field's top under the tab row and the gaps are estimates.
-    pub const KEYMAP_FIELD_TOP: f32 = 26.;
+    /// gaps are estimates. The field's top under the tab row: measured
+    /// 2026-12-20 (`docs/fleet-probe.md`, "The Keymap tab's field top"),
+    /// Fleet's ring at 96, WEEP's at 102 with the earlier estimate 26 in
+    /// both of its styles.
+    pub const KEYMAP_FIELD_TOP: f32 = 20.;
     pub const KEYMAP_FIELD_HEIGHT: f32 = 24.;
     pub const KEYMAP_FIELD_PAD_RIGHT: f32 = 6.;
     pub const KEYMAP_LIST_GAP: f32 = 12.;

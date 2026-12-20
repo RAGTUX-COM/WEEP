@@ -130,13 +130,15 @@ pub fn note_color(severity: Severity, theme: &Theme) -> Hsla {
 }
 
 /// The mark each row shows, by row: of several on a row the first kind in
-/// [`MarkKind`]'s order (implemented, implementing, recursive), then the
-/// first in the text. `marks` come with their rows.
+/// [`MarkKind`]'s order (implemented, implementing, recursive), a server's
+/// before a pack's, then the first in the text. `marks` come with their
+/// rows.
 pub fn row_marks(marks: Vec<(usize, GutterMark)>) -> Vec<(usize, GutterMark)> {
     let mut by_row: BTreeMap<usize, GutterMark> = BTreeMap::new();
+    let order = |m: &GutterMark| (m.kind, m.pack.is_some(), m.offset);
     for (row, mark) in marks {
         match by_row.get(&row) {
-            Some(shown) if (shown.kind, shown.offset) <= (mark.kind, mark.offset) => {}
+            Some(shown) if order(shown) <= order(&mark) => {}
             _ => {
                 by_row.insert(row, mark);
             }
@@ -344,18 +346,32 @@ mod tests {
             offset,
             kind,
             tooltip: String::new(),
+            pack: None,
+        };
+        let packs = |offset, kind| GutterMark {
+            pack: Some(crate::annotations::PackMark {
+                action: None,
+                key: String::new(),
+            }),
+            ..mark(offset, kind)
         };
         let rows = row_marks(vec![
             (4, mark(40, MarkKind::Recursive)),
             (2, mark(20, MarkKind::Implementing)),
             (4, mark(44, MarkKind::Implemented)),
             (2, mark(12, MarkKind::Implementing)),
+            (6, packs(60, MarkKind::Implemented)),
+            (6, mark(66, MarkKind::Implemented)),
+            (8, packs(80, MarkKind::Implemented)),
+            (8, mark(88, MarkKind::Recursive)),
         ]);
         assert_eq!(
             rows,
             [
                 (2, mark(12, MarkKind::Implementing)),
-                (4, mark(44, MarkKind::Implemented))
+                (4, mark(44, MarkKind::Implemented)),
+                (6, mark(66, MarkKind::Implemented)),
+                (8, packs(80, MarkKind::Implemented)),
             ]
         );
     }

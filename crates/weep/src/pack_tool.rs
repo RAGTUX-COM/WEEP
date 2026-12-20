@@ -13,13 +13,23 @@
 //!
 //! Keys: Fleet's list keys (`list.rs`): Up and Down move, Right opens or
 //! goes in, Left closes or goes out, Enter runs the row's action, else
-//! opens its place, else folds it; a double click does the same. The tui
-//! skin draws the Symbols tool's tui rows: `▾`/`▸`, the kind's glyph, the
-//! text and the secondary text in `text_secondary`.
+//! opens its place, else folds it; a double click does the same. Typing
+//! finds rows as in the file tree (its search field at the top right, the
+//! matched chars marked, Up and Down to the previous or next match,
+//! Backspace, Escape ends it; with vim mode's lists, `/` starts it). The
+//! tui skin draws the Symbols tool's tui rows: `▾`/`▸`, the kind's glyph,
+//! the text and the secondary text in `text_secondary`.
+//!
+//! A model's toolbar buttons (`ToolModel::buttons`) sit at the right of a
+//! title row over the rows: the Tests tool's (the Breakpoints tool's title
+//! row with the Debug tool's toolbar buttons), each a pack's action run
+//! with the selected row's key chosen; in the tui skin a row of bracketed
+//! words and glyphs at the right end.
 
 // Without the host no pack has a tool: the view is kept and unused.
 #![cfg_attr(not(feature = "plugins"), allow(dead_code))]
 
+use crate::actions::TreeEscape;
 use crate::assets::icon;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
@@ -27,11 +37,12 @@ use crate::pack_shown::{self, Activation, Shown, Tint};
 use crate::rust_tools::ToolShell;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
+use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    Hsla, Render, ScrollHandle, SharedString, Window,
+    Hsla, KeyBinding, Render, ScrollHandle, SharedString, Window,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use weep_pack::shown::{ToolIcon, ToolModel, ToolRow};
 
@@ -40,6 +51,12 @@ const TUI_INDENT: usize = 2;
 
 /// The key context the tool's keys are bound in.
 const CONTEXT: &str = "PackTool";
+
+/// Escape ends a search before the workspace's `focus-editor` hears it,
+/// as in the file tree.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", TreeEscape, Some(CONTEXT))]);
+}
 
 #[derive(Clone, Debug)]
 pub enum PackToolEvent {
@@ -63,6 +80,10 @@ pub struct PackTool {
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
     reveal: bool,
+    /// What was typed to find rows (empty: no search).
+    query: String,
+    /// Vim mode's lists: `/` typed, so what follows finds.
+    vim_slash: bool,
 }
 
 impl EventEmitter<PackToolEvent> for PackTool {}
@@ -80,6 +101,7 @@ fn tint(t: Tint, theme: &Theme) -> Hsla {
         Tint::Blue => theme.icon_blue,
         Tint::Green => theme.icon_green,
         Tint::Secondary => theme.icon_secondary,
+        Tint::Primary => theme.icon_primary,
     }
 }
 
@@ -97,6 +119,8 @@ impl PackTool {
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
             reveal: false,
+            query: String::new(),
+            vim_slash: false,
         }
     }
 
@@ -179,6 +203,199 @@ impl PackTool {
         }
     }
 
+    /// The shown rows the query finds, with their matched chars.
+    fn matches(&self, rows: &[Shown]) -> Vec<(usize, Vec<usize>)> {
+        pack_shown::find(self.rows(), rows, &self.query)
+    }
+
+    /// The query changed: the selection stays on a match, else goes to
+    /// the first (none: it stays where it is).
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let rows = self.shown();
+        let found: Vec<usize> = self.matches(&rows).into_iter().map(|(i, _)| i).collect();
+        let at = self.selected_index(&rows);
+        if !at.is_some_and(|at| found.contains(&at)) {
+            if let Some(&first) = found.first() {
+                self.select(first, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Typing in the tree: a printable char extends the search, Backspace
+    /// takes one back. Runs only for keys no binding took.
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let m = ks.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        // Vim mode's lists: j and k move (`list::vim_key`) until `/`.
+        if self.query.is_empty() && !self.vim_slash && crate::vim::lists(cx) {
+            return;
+        }
+        if ks.key == "backspace" {
+            if self.query.pop().is_some() {
+                cx.stop_propagation();
+                self.search_changed(cx);
+            }
+            return;
+        }
+        let Some(typed) = ks.key_char.as_ref() else {
+            return;
+        };
+        if typed.is_empty() || typed.chars().any(char::is_control) {
+            return;
+        }
+        // A space starts no search; inside one it is text.
+        if typed == " " && self.query.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        self.query.push_str(typed);
+        self.search_changed(cx);
+    }
+
+    /// Escape: a search's query goes first; with none the key goes on to
+    /// the workspace's `focus-editor`.
+    fn escape(&mut self, _: &TreeEscape, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.vim_slash) && self.query.is_empty() {
+            return;
+        }
+        if self.query.is_empty() {
+            cx.propagate();
+            return;
+        }
+        self.query.clear();
+        cx.notify();
+    }
+
+    /// A toolbar button: the pack's action, the selected row's key chosen.
+    fn press(&mut self, action: String, cx: &mut Context<Self>) {
+        let key = self.selected.clone().unwrap_or_default();
+        cx.emit(PackToolEvent::Activate(Activation::Run(action, key)));
+    }
+
+    fn buttons(&self) -> &[weep_pack::shown::ToolButton] {
+        self.model.as_ref().map_or(&[], |m| m.buttons.as_slice())
+    }
+
+    /// The title row with the toolbar's buttons at its right (the Tests
+    /// tool's), none without buttons.
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.buttons().is_empty() {
+            return None;
+        }
+        let theme = cx.global::<Theme>().clone();
+        let entity = cx.entity();
+        if Skin::current(cx) == Skin::Tui {
+            let cell = Cell::current(cx);
+            let (cols, _) = self.shell.tui_grid();
+            let mut row = div()
+                .h(px(cell.h))
+                .w(cell.cols(cols))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .whitespace_nowrap()
+                .overflow_hidden();
+            for (ix, b) in self.buttons().iter().enumerate() {
+                let text = pack_shown::button_tui(b.icon);
+                let action = b.action.clone();
+                let press = entity.clone();
+                row = row.child(div().w(px(cell.w)).flex_shrink_0()).child(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "pack-tool-button".into(),
+                            ix as u64,
+                        ))
+                        .flex_shrink_0()
+                        .w(cell.cols(Cell::text_cols(text)))
+                        .text_color(if b.enabled {
+                            theme.button_secondary_text
+                        } else {
+                            theme.text_disabled
+                        })
+                        .when(b.enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+                                .on_click(move |_, _, cx| {
+                                    let action = action.clone();
+                                    press.update(cx, |this, cx| this.press(action, cx));
+                                })
+                        })
+                        .child(text),
+                );
+            }
+            return Some(
+                row.child(div().w(px(cell.w)).flex_shrink_0())
+                    .into_any_element(),
+            );
+        }
+        let m = *cx.global::<Metrics>();
+        let buttons: Vec<AnyElement> = self
+            .buttons()
+            .iter()
+            .enumerate()
+            .map(|(ix, b)| {
+                let (path, t) = pack_shown::button_icon(b.icon);
+                let action = b.action.clone();
+                let press = entity.clone();
+                div()
+                    .id(ElementId::NamedInteger(
+                        "pack-tool-button".into(),
+                        ix as u64,
+                    ))
+                    .size(px(m.debug_toolbar_button))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(m.button_radius))
+                    .when(!b.tooltip.is_empty(), |d| {
+                        d.tooltip(Tooltip::text(pack_shown::kept(&b.tooltip)))
+                    })
+                    .when(b.enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .on_click(move |_, _, cx| {
+                                let action = action.clone();
+                                press.update(cx, |this, cx| this.press(action, cx));
+                            })
+                    })
+                    .child(icon(
+                        path,
+                        m.icon_size,
+                        if b.enabled {
+                            tint(t, &theme)
+                        } else {
+                            theme.text_disabled
+                        },
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .flex_shrink_0()
+                .mt(px(m.breakpoints_top))
+                .mx(px(m.panel_pad_x))
+                .h(px(m.breakpoints_header))
+                .px(px(m.debug_row_pad))
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .gap(px(m.debug_toolbar_gap))
+                        .children(buttons),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn click(&mut self, ix: usize, count: usize, cx: &mut Context<Self>) {
         self.select(ix, cx);
         if count >= 2 {
@@ -229,8 +446,27 @@ impl crate::list::ListKeys for PackTool {
         let rows = self.shown();
         self.selected_index(&rows)
     }
+    /// While a query is typed, Up and Down go to the previous or next
+    /// match, as in the file tree.
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(ix, cx);
+        if self.query.is_empty() {
+            return self.select(ix, cx);
+        }
+        let rows = self.shown();
+        let found: Vec<usize> = self.matches(&rows).into_iter().map(|(i, _)| i).collect();
+        let from = self.selected_index(&rows).unwrap_or(0);
+        if ix == from {
+            return;
+        }
+        if let Some(to) = pack_shown::step_match(&found, from, ix > from) {
+            self.select(to, cx);
+        }
+    }
+    /// Vim mode's `/`: what follows finds rows.
+    fn list_search(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.vim_slash = true;
+        cx.notify();
+        true
     }
     /// Closes the row, or goes to its parent.
     fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -280,19 +516,47 @@ impl Render for PackTool {
             self.asked = true;
             cx.emit(PackToolEvent::Want);
         }
-        let root = crate::list::keys(self.shell.list_root(CONTEXT, cx), cx);
+        // A search ends when the tool loses the focus.
+        if !self.shell.focus_handle().is_focused(window) {
+            self.query.clear();
+            self.vim_slash = false;
+        }
+        let tui = Skin::current(cx) == Skin::Tui;
+        let root = crate::list::keys(self.shell.list_root(CONTEXT, cx), cx)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::escape))
+            .flex()
+            .flex_col()
+            .children(self.render_toolbar(cx));
         let rows = self.shown();
         if rows.is_empty() {
             let state = self.empty_state(cx);
-            return root.child(self.shell.empty(state, cx));
+            return root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.shell.empty(state, cx)),
+            );
         }
         let selected = self.selected_index(&rows);
-        let body = if Skin::current(cx) == Skin::Tui {
-            self.render_tui(rows, selected, window, cx)
+        let marks: HashMap<usize, Vec<usize>> = self.matches(&rows).into_iter().collect();
+        let body = if tui {
+            self.render_tui(rows, selected, &marks, window, cx)
         } else {
-            self.render_fleet(rows, selected, window, cx)
+            self.render_fleet(rows, selected, &marks, window, cx)
         };
-        root.child(body)
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let field = crate::file_tree::search_field(&self.query, tui, window, &theme, &m, cx);
+        root.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(body)
+                .children(field),
+        )
     }
 }
 
@@ -301,6 +565,7 @@ impl PackTool {
         &mut self,
         rows: Vec<Shown>,
         selected: Option<usize>,
+        found: &HashMap<usize, Vec<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -403,7 +668,12 @@ impl PackTool {
                                     .flex_shrink(1.)
                                     .truncate()
                                     .text_color(text)
-                                    .child(SharedString::from(row.text.clone())),
+                                    .child(crate::file_tree::marked_text(
+                                        &row.text,
+                                        found.get(&at).map_or(&[], Vec::as_slice),
+                                        None,
+                                        &theme,
+                                    )),
                             )
                             // The Search tool's file row: its folder after
                             // the name, a tree gap on.
@@ -438,12 +708,15 @@ impl PackTool {
         &mut self,
         rows: Vec<Shown>,
         selected: Option<usize>,
+        found: &HashMap<usize, Vec<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let cell = Cell::current(cx);
         let (cols, visible) = self.shell.tui_grid();
+        // The toolbar's row comes off the list's.
+        let visible = visible.saturating_sub(usize::from(!self.buttons().is_empty()));
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
         let total = rows.len();
@@ -529,7 +802,12 @@ impl PackTool {
                             } else {
                                 theme.list_text
                             })
-                            .child(SharedString::from(text)),
+                            .child(crate::file_tree::marked_text(
+                                &text,
+                                found.get(&at).map_or(&[], Vec::as_slice),
+                                None,
+                                &theme,
+                            )),
                     )
                     .children(secondary.map(|sec| {
                         div()

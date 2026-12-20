@@ -1,0 +1,33 @@
+{
+  "name": "packs-live",
+  "about": "docs/plugins.md, \"What is live\" (WEEP only): packs switched, installed and missing a program while WEEP runs. Run with XPROBE_KEEP_CONFIG=1 over a scratch WEEP_CONFIG_DIR (the run's `d<N>/weep-config`) holding packs/sample (examples/pack's pack.toml and pack.wasm) and packs/needs (the same component under a manifest with id `needs`, `processes = [\"weep-missing-tool\"]` and an `[install]` with `into_folder`), neither enabled, `weep.showFrameRate: false`; XPROBE_PACK names a folder holding a data pack `zigx` (a language `zigx`, extension `.zigx`); a workspace with notes.md and a.zigx.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 5000,
+  "steps": {
+    "weep": [
+      ["wait", 3000],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "a.zigx"], ["wait", 1200], ["key", "enter"], ["wait", 2000],
+      ["shot", "plain"],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.md"], ["wait", 1200], ["key", "enter"], ["wait", 2000],
+      ["shot", "before"],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Plugins"], ["wait", 1000], ["key", "enter"], ["wait", 2000],
+      ["type", "Sample"], ["wait", 1000], ["key", "enter"], ["wait", 3000], ["shot", "sample-on-tab"],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.md"], ["wait", 1200], ["key", "enter"], ["wait", 2500],
+      ["shot", "sample-on"],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Plugins"], ["wait", 1000], ["key", "enter"], ["wait", 1500],
+      ["key", "enter"], ["wait", 2500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.md"], ["wait", 1200], ["key", "enter"], ["wait", 2500],
+      ["shot", "sample-off"],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Plugins"], ["wait", 1000], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+a"], ["type", "Needs"], ["wait", 1000], ["key", "enter"], ["wait", 3000],
+      ["shot", "missing"],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Install from Disk"], ["wait", 1000], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+a"], ["type", "$XPROBE_PACK"], ["wait", 800], ["key", "enter"], ["wait", 3000],
+      ["shot", "installed"],
+      ["key", "ctrl+a"], ["type", "zigx"], ["wait", 1000], ["key", "enter"], ["wait", 3000],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "a.zigx"], ["wait", 1200], ["key", "enter"], ["wait", 2500],
+      ["shot", "zigx-on"]
+    ]
+  }
+}
