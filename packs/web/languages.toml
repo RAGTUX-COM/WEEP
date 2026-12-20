@@ -1,0 +1,401 @@
+# The four script languages (M11's proof, the web pack's first step): the
+# comment marks, a type server and a linter on every file, and Tailwind's
+# server where the project uses Tailwind (its row's marker; step 7). Their
+# names are Fleet's, read off its status bar (`docs/fleet-probe.md`,
+# "M11"): "TypeScript React" for `.tsx`, "JavaScript React" for `.jsx`.
+#
+# The tests lane (`docs/web/tests.md`): Fleet's three test types, each its
+# runner's, and Fleet's `node` type, whose rows are Node's own test
+# runner's when they pass `--test`. On all four rows, so a test file of any
+# of them finds its runners; the types themselves are the JavaScript row's
+# (`run_types` there). Step 4: their tools run under the Node.js runtime
+# (`weep_toolchain::node`). The debug lane: vscode-js-debug, for Node and
+# the browsers.
+[[language]]
+id = "typescript"
+name = "TypeScript"
+extensions = ["ts", "mts", "cts"]
+grammar = "typescript"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["typescript", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+test_runners = [
+    { run_type = "vitest", runner = "vitest" },
+    { run_type = "jest", runner = "jest" },
+    { run_type = "mocha", runner = "mocha" },
+    { run_type = "node", runner = "node-test" },
+]
+
+[[language]]
+id = "typescriptreact"
+name = "TypeScript React"
+extensions = ["tsx"]
+grammar = "tsx"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["typescript", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+test_runners = [
+    { run_type = "vitest", runner = "vitest" },
+    { run_type = "jest", runner = "jest" },
+    { run_type = "mocha", runner = "mocha" },
+    { run_type = "node", runner = "node-test" },
+]
+
+# Step 4 (`docs/web/package.md`): `package.json` is the manifest of npm's
+# kind of project, whichever package manager the project uses, and Fleet's
+# `npm` and `node` rows are its run types. They hang on this one row of the
+# four: a `package.json` makes it present, and a row of these types shows
+# its file icon. The tests lane's types join them, and the debug lane's
+# (`docs/web/debug.md`): a run type is one row's.
+[[language]]
+id = "javascript"
+name = "JavaScript"
+extensions = ["js", "mjs", "cjs"]
+grammar = "javascript"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["typescript", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+test_runners = [
+    { run_type = "vitest", runner = "vitest" },
+    { run_type = "jest", runner = "jest" },
+    { run_type = "mocha", runner = "mocha" },
+    { run_type = "node", runner = "node-test" },
+]
+build_tool = "npm"
+manifests = ["package.json"]
+run_types = ["npm", "node", "nodeAttach", "browser", "vitest", "jest", "mocha"]
+
+[[language]]
+id = "javascriptreact"
+name = "JavaScript React"
+extensions = ["jsx"]
+grammar = "javascript"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["typescript", "eslint", "tailwind"]
+toolchain = "node"
+adapter = "js-debug"
+test_runners = [
+    { run_type = "vitest", runner = "vitest" },
+    { run_type = "jest", runner = "jest" },
+    { run_type = "mocha", runner = "mocha" },
+    { run_type = "node", runner = "node-test" },
+]
+
+# The markup (`docs/web/markup.md`): HTML, with the CSS of a `<style>` and
+# the JavaScript of a `<script>` inside it by their own grammars
+# (`weep-syntax`'s layers), and the three style sheet languages one server
+# reads.
+[[language]]
+id = "html"
+name = "HTML"
+extensions = ["html", "htm", "xhtml"]
+grammar = "html"
+block_comment = ["<!--", "-->"]
+servers = ["html", "tailwind"]
+
+[[language]]
+id = "css"
+name = "CSS"
+extensions = ["css"]
+grammar = "css"
+block_comment = ["/*", "*/"]
+servers = ["css", "tailwind"]
+
+[[language]]
+id = "scss"
+name = "SCSS"
+extensions = ["scss"]
+grammar = "scss"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["css", "tailwind"]
+
+[[language]]
+id = "less"
+name = "Less"
+extensions = ["less"]
+grammar = "less"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["css", "tailwind"]
+
+# A TypeScript server, for JavaScript too. vtsls first (it wraps the
+# TypeScript extension's own server and reads its settings), else
+# typescript-language-server; both run the project's own TypeScript when it
+# has one. The web pack settles the choice per project. One for the
+# workspace: it finds each file's `tsconfig.json`.
+#
+# Left to itself the server fetches `@types` packages through npm for what
+# a file imports (automatic type acquisition). WEEP downloads nothing
+# unasked (rule 4 of admission), so it is off until
+# `weep.typescript.disableAutomaticTypeAcquisition` is set to false; VS
+# Code's key, which covers JavaScript too. `init_options` says the same to
+# typescript-language-server, which reads it there.
+#
+# Step 7: vtsls loads the frameworks' plugins (`plugins_at`), and
+# `typescript@6` is the last TypeScript with a `tsserver` (7 has none),
+# which they load in. vtsls takes a change's settings as all of its own:
+# sent whole, or the frameworks' plugins are dropped
+# (`docs/web/frameworks.md`).
+[[server]]
+id = "typescript"
+name = "TypeScript"
+programs = [
+    { name = "vtsls", args = ["--stdio"], plugins_at = "/tsserver/globalPlugins" },
+    { name = "typescript-language-server", args = ["--stdio"] },
+]
+root_markers = ["tsconfig.json", "jsconfig.json", "package.json"]
+roots = "workspace"
+settings = "weep.vtsls"
+section = "vtsls"
+more_sections = [
+    { settings = "weep.typescript", section = "typescript", defaults = '{"disableAutomaticTypeAcquisition": true}' },
+    { settings = "weep.javascript", section = "javascript" },
+]
+init_options = '{"disableAutomaticTypingAcquisition": true}'
+install = { line = "npm install -g @vtsls/language-server typescript@6", into_folder = { manager = "npm", packages = ["@vtsls/language-server", "typescript@6"] } }
+settings_in_change = true
+
+# ESLint's server (the VS Code extension's, as `vscode-langservers-extracted`
+# ships it). It lints with the project's own `eslint` package and says
+# nothing where there is none: only in a project with an ESLint
+# configuration. It asks for its settings without a section, per file.
+#
+# The server reads every one of `defaults` without a fallback (the VS Code
+# extension always sends them): its own defaults, but for
+# `workingDirectory`, where "auto" finds the folder of the file's
+# configuration without being told the workspace's.
+[[server]]
+id = "eslint"
+name = "ESLint"
+programs = [{ name = "vscode-eslint-language-server", args = ["--stdio"] }]
+root_markers = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.yaml",
+    ".eslintrc.yml",
+    ".eslintrc",
+]
+roots = "workspace"
+marker = "root_marker"
+settings = "weep.eslint"
+section = ""
+defaults = '''{
+            "validate": "on",
+            "useESLintClass": false,
+            "useFlatConfig": null,
+            "experimental": {"useFlatConfig": false},
+            "codeActionOnSave": {"enable": false, "mode": "all"},
+            "format": false,
+            "quiet": false,
+            "onIgnoredFiles": "off",
+            "options": {},
+            "rulesCustomizations": [],
+            "run": "onType",
+            "problems": {"shortenToSingleLine": false},
+            "nodePath": null,
+            "workingDirectory": {"mode": "auto"},
+            "codeAction": {
+                "disableRuleComment": {"enable": true, "location": "separateLine"},
+                "showDocumentation": {"enable": true}
+            }
+        }'''
+install = { line = "npm install -g vscode-langservers-extracted", into_folder = { manager = "npm", packages = ["vscode-langservers-extracted"] } }
+
+# The markup servers (`docs/web/markup.md`): VS Code's for HTML and CSS
+# (the JSON one is the `json` pack's), which come in the package ESLint's
+# server does (`vscode-langservers-extracted`), so they share its folder
+# under WEEP's own (`Server::install_folder`): one a workspace, no marker,
+# optional (a file of theirs is read well without), no toolchain.
+#
+# The HTML server reads a `<style>`'s CSS and a `<script>`'s JavaScript
+# itself (it carries a TypeScript of its own for that), asks for the three
+# sections per file and fails on one answered `null`, so each is an object.
+# `handledSchemas`: it reads `file:` paths itself and asks the client for
+# nothing else. `provideFormatter`: without it the server waits for a
+# client that registers formatting dynamically.
+[[server]]
+id = "html"
+name = "HTML"
+programs = [{ name = "vscode-html-language-server", args = ["--stdio"] }]
+settings = "weep.html"
+section = "html"
+more_sections = [
+    { settings = "weep.css", section = "css" },
+    { settings = "weep.javascript", section = "javascript" },
+]
+init_options = '''{
+        "provideFormatter": true,
+        "embeddedLanguages": {"css": true, "javascript": true},
+        "handledSchemas": ["file"]
+    }'''
+optional = true
+install = { line = "npm install -g vscode-langservers-extracted", into_folder = { manager = "npm", packages = ["vscode-langservers-extracted"] } }
+
+# The CSS server, for SCSS and Less too: a section per language, asked for
+# per file, an object each.
+[[server]]
+id = "css"
+name = "CSS"
+programs = [{ name = "vscode-css-language-server", args = ["--stdio"] }]
+settings = "weep.css"
+section = "css"
+more_sections = [
+    { settings = "weep.scss", section = "scss" },
+    { settings = "weep.less", section = "less" },
+]
+init_options = '{"provideFormatter": true, "handledSchemas": ["file"]}'
+optional = true
+install = { line = "npm install -g vscode-langservers-extracted", into_folder = { manager = "npm", packages = ["vscode-langservers-extracted"] } }
+
+# Tailwind CSS's server (`@tailwindcss/language-server`, step 7): class
+# completion, hover, colours and problems in every file that may hold
+# classes, started only where the project uses Tailwind (the owner's
+# decision 2): a `package.json` listing it, a configuration file, or a
+# style sheet that imports or configures it. The Tailwind lane's row
+# (`docs/web/tailwind.md`); Fleet's key for the program is
+# `tailwindcss.languageServerPath`. In this pack, not the frameworks', as
+# the host languages here name it as the components do.
+#
+# A style sheet's at-rules are each in the form Tailwind writes it:
+# `@theme: dark;` is a Less or SCSS variable, `@plugin "x";` in a `.less`
+# file Less's own plugin. Version 4's first, then version 3's.
+#
+# The `editor` section is Fleet's own keys (`editor.tabSize`, the indent of
+# the CSS a hover shows), with Fleet's default. It only joins other
+# languages' files, which are read well without it: a missing one is said
+# once, as information. Its project is built after the first file opened
+# (that file's colours came back empty); `clearColors` follows a settings
+# change, `projectReloaded` a rebuild.
+[[server]]
+id = "tailwind"
+name = "Tailwind CSS"
+programs = [{ name = "tailwindcss-language-server", args = ["--stdio"] }]
+root_markers = ["package.json"]
+settings = "weep.tailwindCSS"
+section = "tailwindCSS"
+more_sections = [{ settings = "editor", section = "editor", defaults = '{"tabSize": 4}' }]
+defaults = "{}"
+install = { line = "npm install -g @tailwindcss/language-server", into_folder = { manager = "npm", packages = ["@tailwindcss/language-server"] } }
+optional = true
+watched_files = true
+program_key = "tailwindcss.languageServerPath"
+colours_again = [
+    "@/tailwindCSS/projectInitialized",
+    "@/tailwindCSS/projectReloaded",
+    "@/tailwindCSS/clearColors",
+]
+
+[[server.marker.any]]
+dependency = { manifest = "package.json", names = ["tailwindcss", "@tailwindcss/*"] }
+
+[[server.marker.any]]
+files = [
+    "tailwind.js",
+    "tailwind.cjs",
+    "tailwind.ts",
+    "tailwind.mjs",
+    "tailwind.mts",
+    "tailwind.cts",
+    "tailwind.config.*.js",
+    "tailwind.config.*.cjs",
+    "tailwind.config.*.ts",
+    "tailwind.config.*.mjs",
+    "tailwind.config.*.mts",
+    "tailwind.config.*.cts",
+    "tailwind.*.config.js",
+    "tailwind.*.config.cjs",
+    "tailwind.*.config.ts",
+    "tailwind.*.config.mjs",
+    "tailwind.*.config.mts",
+    "tailwind.*.config.cts",
+    "tailwind.config.js",
+    "tailwind.config.cjs",
+    "tailwind.config.ts",
+    "tailwind.config.mjs",
+    "tailwind.config.mts",
+    "tailwind.config.cts",
+]
+
+[[server.marker.any]]
+[server.marker.any.text]
+files = ["*.css", "*.scss", "*.sass", "*.less", "*.pcss"]
+imports = ["tailwindcss"]
+at_rules = [
+    { name = "theme", then = "block" },
+    { name = "plugin", then = "quoted", not_in = ["*.less"] },
+    { name = "utility", then = "block" },
+    { name = "custom-variant", then = "block_or_parens" },
+    { name = "variant", then = "block" },
+    { name = "reference", then = "quoted" },
+    { name = "tailwind", then = "word" },
+    { name = "config", then = "quoted" },
+    { name = "apply", then = "names" },
+]
+
+# The tools that format or fix a file beside its server (step 2,
+# `docs/web/format.md`): a row each, in the order a reformat runs them,
+# which is WebStorm's order of its on-save actions (its `02-run-tools.md`,
+# 6.6: Stylelint's fix, ESLint's fix, Prettier). What a row runs on is
+# decided by Fleet's own keys, not by a language: its mode and its glob of
+# files. The keys are named by Fleet's `documentation.yaml`; the labels and
+# defaults were seen on Fleet's "On reformat" page (`docs/web/format.md`,
+# "Ids and settings keys"); the mode's values are an estimate.
+#
+# Stylelint: with `--fix` and the text on standard input, the fixed text is
+# the standard output and the problems left go to standard error (checked
+# against Stylelint 17). It exits 2 when problems are left after its fixes
+# and still prints the fixed text, 78 where the project has not configured
+# it, and prints nothing for an ignored file.
+[[formatter]]
+id = "stylelint"
+name = "Stylelint"
+mode_key = "nodejs.editor.formatOnSave.stylelint.mode"
+mode_default = "auto"
+glob_key = "nodejs.editor.formatOnSave.stylelint.glob"
+glob_default = "{**/*,*}.{css, less, scss}"
+runs = { cli = { package = "stylelint", program = "stylelint", args = ["--fix", "--stdin-filename", "{file}"], text_exits = [0, 2], unconfigured_exit = 78, empty_is_unchanged = true } }
+install = { line = "npm install --save-dev stylelint" }
+
+# ESLint's fix-all code action. Fleet's page shows `{**/*,*}.{js,ts,jsx,tsx}`;
+# step 7 widens it to the components as WebStorm's does (the owner's
+# decision 4, a departure: `docs/web.md`). Its server's row says what is
+# missing.
+[[formatter]]
+id = "eslint"
+name = "ESLint"
+mode_key = "nodejs.editor.formatOnSave.eslint.mode"
+mode_default = "auto"
+glob_key = "nodejs.editor.formatOnSave.eslint.glob"
+glob_default = "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}"
+runs = { server = { server = "eslint", kind = "source.fixAll.eslint" } }
+
+# Prettier, the one tool that stands in for the server's formatter where it
+# runs (the owner's decision 5). Fleet's page shows "Never" as its default;
+# WEEP's is `Auto`, decision 5 (WebStorm's "Automatic Prettier
+# configuration", seen as its default). Its glob widened as ESLint's.
+[[formatter]]
+id = "prettier"
+name = "Prettier"
+mode_key = "prettier.mode"
+mode_default = "auto"
+glob_key = "prettier.applicableFilesGlob"
+glob_default = "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}"
+binary_key = "prettier.specificBinary"
+runs = { cli = { package = "prettier", program = "prettier", args = ["--stdin-filepath", "{file}"], range = ["--range-start", "--range-end"], text_exits = [0] } }
+reformats = true
+install = { line = "npm install --save-dev prettier" }

@@ -713,6 +713,59 @@ mod tests {
         assert_eq!(order, ["rust-analyzer", "clangd", "jig", "typescript"]);
     }
 
+    /// The web rows' move (`docs/plugins.md`, "The web rows"): the files of
+    /// the `json`, `web` and `web-frameworks` packs give the rows Rust
+    /// gave, row by row and field by field (`Language`, `Server` and
+    /// `Formatter` compare every field).
+    #[test]
+    fn the_web_packs_files_give_the_rust_rows() {
+        let json = include_str!("../../../packs/json/languages.toml");
+        let web = include_str!("../../../packs/web/languages.toml");
+        let frameworks = include_str!("../../../packs/web-frameworks/languages.toml");
+        for (text, languages, servers, formatters) in [
+            (json, &["json", "jsonc"][..], &["json"][..], &[][..]),
+            (
+                web,
+                &[
+                    "typescript",
+                    "typescriptreact",
+                    "javascript",
+                    "javascriptreact",
+                    "html",
+                    "css",
+                    "scss",
+                    "less",
+                ],
+                &["typescript", "eslint", "html", "css", "tailwind"],
+                &["stylelint", "eslint", "prettier"],
+            ),
+            (
+                frameworks,
+                &["vue", "svelte", "astro"],
+                &["vue", "svelte", "astro"],
+                &[],
+            ),
+        ] {
+            let read = parse_rows(text).unwrap();
+            let ids: Vec<&str> = read.languages.iter().map(|l| l.id).collect();
+            assert_eq!(ids, languages);
+            for row in &read.languages {
+                assert_eq!(row, crate::language(row.id).unwrap(), "{}", row.id);
+            }
+            let ids: Vec<&str> = read.servers.iter().map(|s| s.id).collect();
+            assert_eq!(ids, servers);
+            for row in &read.servers {
+                assert_eq!(row, crate::server(row.id).unwrap(), "{}", row.id);
+            }
+            let ids: Vec<&str> = read.formatters.iter().map(|f| f.id).collect();
+            assert_eq!(ids, formatters);
+            for row in &read.formatters {
+                let rust = crate::formatters::formatter(row.id).unwrap();
+                assert_eq!(row, rust, "{}", row.id);
+            }
+        }
+    }
+
     /// Without the packs a user disabled, their rows are gone and the
     /// rest keep their order.
     #[test]

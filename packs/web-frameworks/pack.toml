@@ -1,0 +1,9 @@
+# A bundled pack (`docs/plugins.md`): the web pack's step 7
+# (`docs/web/frameworks.md`), the single-file components and their
+# servers, in the format a third party writes. It needs the bundled pack
+# `web`: its rows name the TypeScript server, ESLint and Tailwind CSS, and
+# Vue's server reaches its script through the TypeScript server.
+id = "web-frameworks"
+name = "Vue, Svelte and Astro"
+version = "0.1.0"
+description = "Vue, Svelte and Astro components: their grammars and servers, beside the web pack's TypeScript server, ESLint and Tailwind CSS"

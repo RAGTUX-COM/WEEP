@@ -1,0 +1,9 @@
+# A bundled pack (`docs/plugins.md`): the web pack (`docs/web.md`), its
+# script and markup languages with their servers and the three tools a
+# reformat runs, in the format a third party writes. JSON is a pack of its
+# own (`json`), the components another (`web-frameworks`), which needs
+# this one.
+id = "web"
+name = "Web"
+version = "0.1.0"
+description = "JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS and Less: their grammars, the TypeScript server, ESLint, the HTML and CSS servers, Tailwind CSS where a project uses it, Stylelint and Prettier, Node.js and js-debug"
