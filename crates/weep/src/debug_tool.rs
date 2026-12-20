@@ -371,13 +371,13 @@ fn state_dot(session: &DebugSession, theme: &Theme) -> Option<Hsla> {
 
 /// A session's icon: Fleet's shows the configuration's (a Rust gear for the
 /// `cargo` row). The session does not keep its configuration's type, so a
-/// launched one shows the Rust monogram (estimate) and an attached one the
+/// launched one shows the Rust file's gear (estimate) and an attached one the
 /// debug icon (estimate).
 fn session_icon(session: &DebugSession) -> &'static str {
     if session.attached {
         "expui/run/debug"
     } else {
-        "weep/file-rust"
+        "expui/language/rust"
     }
 }
 
@@ -1922,7 +1922,8 @@ impl DebugTool {
                     .flex()
                     .flex_col()
                     .children(status)
-                    .children(list),
+                    .children(list)
+                    .child(crate::scrollbar::top_fade(&self.frames_scroll, theme, m)),
             )
             .into_any_element()
     }
@@ -1992,7 +1993,8 @@ impl DebugTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(None, at, cx));
                     })
-                    .children(tree_rows),
+                    .children(tree_rows)
+                    .child(crate::scrollbar::top_fade(&self.tree_scroll, theme, m)),
             )
             .into_any_element()
     }

@@ -2060,6 +2060,7 @@ impl Render for FileTree {
                             .size_full(),
                         ),
                     )
+                    .child(crate::scrollbar::top_fade(&base, &theme, &m))
                     .child(scrollbar(
                         "file-tree-scrollbar",
                         &base,

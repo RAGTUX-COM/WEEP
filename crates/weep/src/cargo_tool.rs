@@ -966,7 +966,8 @@ impl CargoTool {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    .children(children),
+                    .children(children)
+                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             )
             .children(caveats)
             .into_any_element()
@@ -1482,7 +1483,7 @@ mod tests {
                 "weep/cargo",
                 "expui/nodes/module",
                 "weep/console",
-                "weep/file-rust",
+                "expui/language/rust",
                 "weep/tests",
                 "weep/cargo",
                 "expui/nodes/module",

@@ -23,11 +23,16 @@
 //! the same [`Markdown::anchor_line`]) or hands an `http`,
 //! `https` or `mailto` URL to the desktop's handler; other schemes and
 //! folders do nothing. Nothing is fetched: an image shows only when it is
-//! a raster file inside the workspace (read from disk by gpui); a remote
-//! one, one outside the workspace, an SVG (which could pull in files of its
-//! own) and a file that fails to load show a box with their alt text.
-//! Raw HTML shows as its source, never interpreted. Text is not
-//! selectable: gpui's text elements have no selection of their own.
+//! a file inside the workspace (a raster read from disk by gpui, an SVG read
+//! here and drawn only when it names no file of its own,
+//! [`weep_markdown::svg::self_contained`]); a remote one (a badge), one
+//! outside the workspace and a file that fails to load show a box with
+//! their alt text. HTML (a README's centred logo, badges and links,
+//! `<details>`) comes as the same blocks (`weep_markdown::html`): `align`
+//! centres or right-aligns its blocks, `<img>`'s `width` and `height` size
+//! the image, a `<picture>` shows its source for the theme's scheme; a tag
+//! never shows as text. Its text is selected with the mouse and copied as
+//! plain text ([`select`]).
 //!
 //! The tui skin sets the same blocks on the character grid: everything in
 //! the mono font at the cell's size on rows of `cell.h`, blocks a row apart,
@@ -35,17 +40,19 @@
 //! lines through the cells' centres, quotes behind a line through their
 //! first column, task boxes as `[x]`, images as `⊡ alt`.
 
+mod select;
+
 use crate::document::Document;
 use crate::editor::EditorView;
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    canvas, div, img, list, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent,
-    Context, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, InteractiveText, ListAlignment, ListOffset, ListState, ObjectFit, Pixels,
-    SharedString, StrikethroughStyle, StyledImage, StyledText, Subscription, Task, TextRun,
-    UnderlineStyle, WeakEntity, Window,
+    canvas, div, img, list, point, prelude::*, px, relative, size, AnyElement, App, Bounds,
+    ClickEvent, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures,
+    FontStyle, FontWeight, Hsla, ImageFormat, ImageSource, InteractiveText, ListAlignment,
+    ListOffset, ListState, ObjectFit, Pixels, SharedString, StrikethroughStyle, StyledImage,
+    StyledText, Subscription, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window,
 };
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
@@ -53,9 +60,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use weep_markdown::{Align, Block, Image, Inline, Item, Kind, Markdown, Text};
+use weep_markdown::select::{expand_tabs, only_images, table_columns};
+use weep_markdown::{Align, Block, Dim, Image, Inline, Item, Kind, Markdown, Text};
 use weep_settings::Settings;
 use weep_syntax::{Highlighter, Language, Span};
+
+/// The preview's key context, beside `List`'s: its `copy` and `select-all`.
+pub const CONTEXT: &str = "MarkdownPreview";
 
 /// What the preview asks of the workspace.
 pub enum PreviewEvent {
@@ -97,10 +108,14 @@ pub struct MarkdownPreview {
     start: Option<usize>,
     /// Images' pixel sizes, read from their headers once.
     image_sizes: Rc<ImageSizes>,
+    /// SVG files read and checked, once.
+    svgs: Rc<Svgs>,
     /// The source line a link's `#anchor` brought the preview to: it stays
     /// there while the editor settles round that line, until the caret
     /// leaves it.
     anchored: Option<usize>,
+    /// The text selected with the mouse, and the texts it is found in.
+    selecting: select::Selecting,
     _watch: Vec<Subscription>,
 }
 
@@ -111,6 +126,17 @@ type CodeSpans = HashMap<(Language, String), Arc<Vec<Span>>>;
 
 /// Images' pixel sizes by file, `None` for one whose header did not read.
 type ImageSizes = RefCell<HashMap<PathBuf, Option<(f32, f32)>>>;
+
+/// SVG files by path: the image and its size, `None` for one that did not
+/// read or names files outside itself.
+type Svgs = RefCell<HashMap<PathBuf, Option<Svg>>>;
+
+/// An SVG to draw and its size.
+type Svg = (Arc<gpui::Image>, Option<(f32, f32)>);
+
+/// The largest SVG file the preview reads (gpui's own limit for a local
+/// image is larger; an SVG is parsed whole on the main thread's frame).
+const MAX_SVG_BYTES: u64 = 4 << 20;
 
 /// Where [`MarkdownPreview::scroll_to_line`] is going: a fraction into a
 /// block, and whether only to bring it into view (a third of the way down).
@@ -252,17 +278,60 @@ pub fn image_path(src: &str, base: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// The image file the preview may read: a raster image (not an SVG, whose
-/// own references could reach other files) that is, links resolved, inside
-/// `root`. Anything else is drawn as its placeholder.
+/// The image file the preview may read: a raster image or an SVG (drawn
+/// only when it names no file of its own, [`read_svg`]) that is, links
+/// resolved, inside `root`. Anything else is drawn as its placeholder.
 pub fn allowed_image(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&ext.as_str()) {
+    if !["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"].contains(&ext.as_str()) {
         return None;
     }
     let path = path.canonicalize().ok()?;
     let root = root?.canonicalize().ok()?;
     (path.starts_with(&root) && path.is_file()).then_some(path)
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+/// An SVG file's text and size, when it is small enough and names nothing
+/// outside itself: what it holds is drawn from these bytes, so the renderer
+/// never reads a file of its choosing.
+pub fn read_svg(path: &Path) -> Option<(String, Option<(f32, f32)>)> {
+    if std::fs::metadata(path).ok()?.len() > MAX_SVG_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    if !weep_markdown::svg::self_contained(&text) {
+        return None;
+    }
+    let size = weep_markdown::svg::size(&text);
+    Some((text, size))
+}
+
+/// The box an image is laid in, in CSS pixels or a share of the page: its
+/// HTML `width` and `height`, one from the other by the file's own ratio,
+/// else the file's own size. A percentage height is not followed (it is of
+/// a height the page does not have).
+pub fn image_box(
+    width: Option<Dim>,
+    height: Option<Dim>,
+    own: Option<(f32, f32)>,
+) -> (Option<Dim>, Option<Dim>) {
+    let ratio = own.map(|(w, h)| h / w);
+    match (width, height) {
+        (Some(Dim::Px(w)), Some(Dim::Px(h))) => (Some(Dim::Px(w)), Some(Dim::Px(h))),
+        (Some(Dim::Percent(p)), _) => (Some(Dim::Percent(p)), None),
+        (Some(Dim::Px(w)), _) => (Some(Dim::Px(w)), ratio.map(|r| Dim::Px(w * r))),
+        (None, Some(Dim::Px(h))) => (ratio.map(|r| Dim::Px(h / r)), Some(Dim::Px(h))),
+        (None, _) => match own {
+            Some((w, h)) => (Some(Dim::Px(w)), Some(Dim::Px(h))),
+            None => (None, None),
+        },
+    }
 }
 
 /// Whether a click may hand `url` to the desktop: web pages and mail only.
@@ -271,33 +340,6 @@ pub fn openable_url(url: &str) -> bool {
     ["http", "https", "mailto"]
         .iter()
         .any(|s| s.eq_ignore_ascii_case(scheme))
-}
-
-/// Tabs as spaces to the next multiple of four, for a code block's rows.
-fn expand_tabs(s: &str) -> String {
-    if !s.contains('\t') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut col = 0;
-    for c in s.chars() {
-        match c {
-            '\t' => {
-                let n = 4 - col % 4;
-                out.extend(std::iter::repeat_n(' ', n));
-                col += n;
-            }
-            '\n' => {
-                out.push(c);
-                col = 0;
-            }
-            _ => {
-                out.push(c);
-                col += 1;
-            }
-        }
-    }
-    out
 }
 
 impl MarkdownPreview {
@@ -324,7 +366,9 @@ impl MarkdownPreview {
             followed,
             start: Some(followed.1),
             image_sizes: Rc::default(),
+            svgs: Rc::default(),
             anchored: None,
+            selecting: Default::default(),
             _watch: watch,
         };
         preview.parse(cx);
@@ -374,6 +418,7 @@ impl MarkdownPreview {
         if range.is_empty() && count == 0 {
             return;
         }
+        self.selecting.blocks_changed(range.start);
         if count == range.len() {
             // Blocks changed in place: measured again where they are.
             self.list.remeasure_items(range);
@@ -514,6 +559,14 @@ impl MarkdownPreview {
         true
     }
 
+    /// A click on a link: followed unless the press selected text (a drag,
+    /// Shift, a double press).
+    fn follow_link(&mut self, dest: &str, cx: &mut Context<Self>) {
+        if self.selecting.follows_link() {
+            self.open_link(dest, cx);
+        }
+    }
+
     fn open_link(&mut self, dest: &str, cx: &mut Context<Self>) {
         match link_target(dest, self.base_dir(cx).as_deref()) {
             Some(LinkTarget::Anchor(anchor)) => {
@@ -560,7 +613,9 @@ fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
                     out.push((lang, expand_tabs(text)));
                 }
             }
-            Kind::Quote(inner) => collect_code(inner, out),
+            Kind::Quote(inner)
+            | Kind::Div { blocks: inner, .. }
+            | Kind::Details { blocks: inner, .. } => collect_code(inner, out),
             Kind::List { items, .. } => {
                 for item in items {
                     collect_code(&item.blocks, out);
@@ -610,6 +665,10 @@ impl Render for MarkdownPreview {
                 window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             }
         }
+        // A drag past the top or bottom scrolls, on the last frame's texts;
+        // this frame's are tracked anew.
+        self.autoscroll(window);
+        self.selecting.hits.clear();
         // The tui skin scrolls by whole rows (its rule 6).
         if let Some(cell) = tui {
             let top = self.list.logical_scroll_top();
@@ -622,7 +681,17 @@ impl Render for MarkdownPreview {
                 });
             }
         }
+        let selection_color = if self.focus_handle.is_focused(window) {
+            theme.selection_focused
+        } else {
+            theme.selection
+        };
         let frame = Rc::new(Frame {
+            select: select::Paint {
+                hits: self.selecting.hits.clone(),
+                selection: self.selecting.selection,
+                color: selection_color,
+            },
             stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
             hair: crate::theme::device_line(window, m.zoom),
             theme,
@@ -636,6 +705,7 @@ impl Render for MarkdownPreview {
         let parsed = self.parsed.clone();
         let spans = self.code_spans.clone();
         let image_sizes = self.image_sizes.clone();
+        let svgs = self.svgs.clone();
         let entity = cx.entity().downgrade();
         let count = parsed.blocks.len();
         let text_color = frame.theme.text_primary;
@@ -653,12 +723,16 @@ impl Render for MarkdownPreview {
                 stroke: frame.stroke,
                 hair: frame.hair,
                 image_sizes: &image_sizes,
+                svgs: &svgs,
+                align: StdCell::new(Align::None),
                 spans: &spans,
                 base: frame.base.clone(),
                 root: frame.root.clone(),
                 entity: entity.clone(),
                 block: ix as u64,
                 ids: StdCell::new(0),
+                select: &frame.select,
+                pieces: StdCell::new(0),
             };
             // The page's padding and the gaps between blocks are the items'.
             div()
@@ -675,13 +749,23 @@ impl Render for MarkdownPreview {
         let state = self.list.clone();
         let step = f32::from(line);
         let focus = self.focus_handle.clone();
+        let drag = self.drag_listener(cx);
         div()
             .id("markdown-preview")
-            .key_context(crate::list::CONTEXT)
+            .key_context(format!("{} {CONTEXT}", crate::list::CONTEXT).as_str())
             .track_focus(&self.focus_handle)
+            .cursor(gpui::CursorStyle::IBeam)
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 focus.focus(window, cx);
             })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, e, _, cx| this.select_down(e, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectAll, _, cx| this.select_all(cx)),
+            )
             .map(|d| {
                 crate::list::scroll_keys(d, None, move |mv, window, _| {
                     use crate::list::Move;
@@ -703,11 +787,13 @@ impl Render for MarkdownPreview {
             .line_height(line)
             .text_color(text_color)
             .child(blocks)
+            .children(drag)
     }
 }
 
 /// What a frame's blocks are painted with, shared by the list's items.
 struct Frame {
+    select: select::Paint,
     theme: Theme,
     m: Metrics,
     tui: Option<Cell>,
@@ -732,6 +818,9 @@ struct Painter<'a> {
     /// A 1 px line at the zoom, on whole device pixels.
     hair: Pixels,
     image_sizes: &'a ImageSizes,
+    svgs: &'a Svgs,
+    /// The alignment of the HTML `align` being painted in.
+    align: StdCell<Align>,
     spans: &'a CodeSpans,
     base: Option<PathBuf>,
     root: Option<PathBuf>,
@@ -740,6 +829,10 @@ struct Painter<'a> {
     /// element's id is unique in the page.
     block: u64,
     ids: StdCell<u64>,
+    /// The selection, and a count of the texts painted in the block: the
+    /// `n`th is piece `n` of `weep_markdown::select::pieces`.
+    select: &'a select::Paint,
+    pieces: StdCell<usize>,
 }
 
 /// How a text is set before its runs' own styles.
@@ -771,6 +864,13 @@ impl Painter<'_> {
         ElementId::NamedInteger(name.into(), self.block << 24 | n)
     }
 
+    /// The next text's piece in the block.
+    fn piece(&self) -> usize {
+        let n = self.pieces.get();
+        self.pieces.set(n + 1);
+        n
+    }
+
     fn font(&self, mono: bool, weight: FontWeight, italic: bool) -> Font {
         Font {
             family: if mono || self.tui.is_some() {
@@ -798,8 +898,6 @@ impl Painter<'_> {
             let s = &run.style;
             let color = if s.link.is_some() {
                 theme.link
-            } else if s.html {
-                theme.text_tertiary
             } else {
                 base.color
             };
@@ -810,11 +908,7 @@ impl Painter<'_> {
             };
             runs.push(TextRun {
                 len: run.range.len(),
-                font: self.font(
-                    base.mono || s.code || s.html,
-                    weight,
-                    base.italic || s.emphasis,
-                ),
+                font: self.font(base.mono || s.code, weight, base.italic || s.emphasis),
                 color,
                 background_color: s.code.then_some(theme.background_primary),
                 underline: (s.link.is_some() || base.underline).then_some(UnderlineStyle {
@@ -834,18 +928,48 @@ impl Painter<'_> {
                 }
             }
         }
+        let block = self.block as usize;
+        let piece = self.piece();
+        let align = match self.align.get() {
+            Align::Center => TextAlign::Center,
+            Align::Right => TextAlign::Right,
+            Align::None | Align::Left => TextAlign::Left,
+        };
+        // Left-aligned text shows its selection as its runs' background;
+        // aligned text as boxes painted behind it (`select::selection_boxes`).
+        let runs = if align == TextAlign::Left {
+            self.select.runs(block, piece, t.text.len(), runs)
+        } else {
+            runs
+        };
         let styled = StyledText::new(SharedString::from(t.text.clone())).with_runs(runs);
-        if links.is_empty() {
-            return styled.into_any_element();
-        }
-        let (ranges, dests): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-        let entity = self.entity.clone();
-        InteractiveText::new(self.id("md-text"), styled)
-            .on_click(ranges, move |ix, _, cx| {
-                let dest = dests[ix].clone();
-                entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
-            })
-            .into_any_element()
+        let layout = styled.layout().clone();
+        let element = if links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let (ranges, dests): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+            let entity = self.entity.clone();
+            InteractiveText::new(self.id("md-text"), styled)
+                .on_click(ranges, move |ix, _, cx| {
+                    let dest = dests[ix].clone();
+                    entity
+                        .update(cx, |this, cx| this.follow_link(&dest, cx))
+                        .ok();
+                })
+                .into_any_element()
+        };
+        let element = match self
+            .select
+            .boxes(block, piece, t.text.len(), layout.clone(), align)
+        {
+            Some(boxes) => div()
+                .relative()
+                .child(boxes)
+                .child(element)
+                .into_any_element(),
+            None => element,
+        };
+        self.select.track(block, piece, layout, align, element)
     }
 
     fn block(&self, b: &Block, depth: usize, color: Hsla) -> AnyElement {
@@ -953,15 +1077,61 @@ impl Painter<'_> {
                     .bg(theme.separator)
                     .into_any_element(),
             },
-            Kind::Html(html) => {
-                let mut base = Base::of(theme.text_tertiary);
-                base.mono = true;
-                div()
-                    .when(self.tui.is_none(), |d| {
-                        d.text_size(px(self.code_size))
-                            .line_height(px(self.code_line))
+            Kind::Div { align, blocks } => {
+                let outer = self.align.replace(*align);
+                let div = div()
+                    .flex()
+                    .flex_col()
+                    .gap(self.gap())
+                    .map(|d| match align {
+                        Align::Center => d.text_center(),
+                        Align::Right => d.text_right(),
+                        _ => d,
                     })
-                    .child(self.text(&Text::plain(html), base))
+                    .children(blocks.iter().map(|b| self.block(b, depth, color)))
+                    .into_any_element();
+                self.align.set(outer);
+                div
+            }
+            Kind::Details {
+                summary, blocks, ..
+            } => {
+                // Drawn open, its body under its summary: the page has no
+                // state to fold it in.
+                let indent = match self.tui {
+                    Some(cell) => px(cell.w * 2.),
+                    None => px(m.md_list_indent),
+                };
+                let head = div()
+                    .flex()
+                    .child(
+                        div()
+                            .w(indent)
+                            .flex_shrink_0()
+                            .text_color(theme.text_secondary)
+                            .child("▾"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.text(summary, Base::of(color))),
+                    );
+                let body = div().flex().child(div().w(indent).flex_shrink_0()).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(self.gap())
+                        .children(blocks.iter().map(|b| self.block(b, depth, color))),
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(self.gap())
+                    .child(head)
+                    .when(!blocks.is_empty(), |d| d.child(body))
                     .into_any_element()
             }
         }
@@ -975,19 +1145,22 @@ impl Painter<'_> {
         }
     }
 
+    /// A row laid out by the HTML `align` being painted in.
+    fn aligned(&self, d: Div) -> Div {
+        match self.align.get() {
+            Align::Center => d.justify_center(),
+            Align::Right => d.justify_end(),
+            Align::None | Align::Left => d,
+        }
+    }
+
     fn paragraph(&self, inlines: &[Inline], color: Hsla) -> AnyElement {
-        let only_images = inlines.iter().all(|i| match i {
-            Inline::Image(_) => true,
-            Inline::Text(t) => t.text.trim().is_empty(),
-        });
+        let only_images = only_images(inlines);
         let m_item_gap = self.m.md_item_gap;
         if only_images {
             // A row of images (badges), wrapping.
-            return div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(m_item_gap))
+            return self
+                .aligned(div().flex().flex_wrap().items_start().gap(px(m_item_gap)))
                 .children(inlines.iter().filter_map(|i| match i {
                     Inline::Image(img) => Some(self.image(img)),
                     Inline::Text(_) => None,
@@ -997,17 +1170,26 @@ impl Painter<'_> {
         div()
             .flex()
             .flex_col()
-            .children(inlines.iter().map(|i| match i {
-                Inline::Text(t) => self.text(t, Base::of(color)),
-                Inline::Image(img) => self.image(img),
+            .children(inlines.iter().map(|i| {
+                match i {
+                    Inline::Text(t) => self.text(t, Base::of(color)),
+                    Inline::Image(img) => self
+                        .aligned(div().flex())
+                        .child(self.image(img))
+                        .into_any_element(),
+                }
             }))
             .into_any_element()
     }
 
     fn image(&self, image: &Image) -> AnyElement {
         let theme = self.theme;
+        // A picture for the other colour scheme shows nothing.
+        let Some(src) = image.source(theme.dark) else {
+            return div().into_any_element();
+        };
         let alt = if image.alt.is_empty() {
-            image.src.clone()
+            src.to_string()
         } else {
             image.alt.clone()
         };
@@ -1039,19 +1221,37 @@ impl Painter<'_> {
                     .into_any_element()
             }
         };
-        let path = image_path(&image.src, self.base.as_deref())
+        let path = image_path(src, self.base.as_deref())
             .and_then(|p| allowed_image(&p, self.root.as_deref()));
-        let element = match (path, self.tui) {
+        let source = path.and_then(|path| -> Option<(ImageSource, Option<(f32, f32)>)> {
+            if is_svg(&path) {
+                let (svg, size) = self.svg(&path)?;
+                Some((svg.into(), size))
+            } else {
+                let size = self.image_size(&path);
+                Some((path.into(), size))
+            }
+        });
+        let element = match (source, self.tui) {
             // Its pixels are CSS pixels, scaled by the zoom as the text is.
-            (Some(path), None) => img(path.clone())
-                .map(|i| match self.image_size(&path) {
-                    Some((w, h)) => i.w(px(w * self.m.zoom)).h(px(h * self.m.zoom)),
-                    None => i,
-                })
-                .max_w_full()
-                .object_fit(ObjectFit::ScaleDown)
-                .with_fallback(placeholder)
-                .into_any_element(),
+            (Some((source, own)), None) => {
+                let zoom = self.m.zoom;
+                let (w, h) = image_box(image.width, image.height, own);
+                img(source)
+                    .map(|i| match w {
+                        Some(Dim::Px(w)) => i.w(px(w * zoom)),
+                        Some(Dim::Percent(p)) => i.w(relative(p / 100.)),
+                        None => i,
+                    })
+                    .map(|i| match h {
+                        Some(Dim::Px(h)) => i.h(px(h * zoom)),
+                        _ => i,
+                    })
+                    .max_w_full()
+                    .object_fit(ObjectFit::ScaleDown)
+                    .with_fallback(placeholder)
+                    .into_any_element()
+            }
             _ => placeholder(),
         };
         match &image.link {
@@ -1063,12 +1263,28 @@ impl Painter<'_> {
                     .cursor_pointer()
                     .child(element)
                     .on_click(move |_: &ClickEvent, _, cx| {
-                        entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
+                        entity
+                            .update(cx, |this, cx| this.follow_link(&dest, cx))
+                            .ok();
                     })
                     .into_any_element()
             }
             None => element,
         }
+    }
+
+    /// An SVG file as an image to draw and its size (cached), when it names
+    /// nothing outside itself.
+    fn svg(&self, path: &Path) -> Option<Svg> {
+        self.svgs
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let (text, size) = read_svg(path)?;
+                let image = gpui::Image::from_bytes(ImageFormat::Svg, text.into_bytes());
+                Some((Arc::new(image), size))
+            })
+            .clone()
     }
 
     /// An image file's pixel size, from its header (cached).
@@ -1127,16 +1343,25 @@ impl Painter<'_> {
         if at < text.len() {
             runs.push(plain(text.len() - at));
         }
+        let block = self.block as usize;
+        let piece = self.piece();
         let styled = if text.is_empty() {
             StyledText::new(" ")
         } else {
+            let runs = self.select.runs(block, piece, text.len(), runs);
             StyledText::new(SharedString::from(text)).with_runs(runs)
         };
+        let layout = styled.layout().clone();
         let scroller = div()
             .id(self.id("md-code"))
             .overflow_x_scroll()
             .whitespace_nowrap()
-            .child(styled);
+            .child(styled)
+            .into_any_element();
+        // Tracked outside its scroller, whose content width is its child's.
+        let scroller = self
+            .select
+            .track(block, piece, layout, TextAlign::Left, scroller);
         match self.tui {
             Some(cell) => div()
                 .bg(theme.background_primary)
@@ -1241,7 +1466,7 @@ impl Painter<'_> {
     fn table(&self, align: &[Align], head: &[Text], rows: &[Vec<Text>], color: Hsla) -> AnyElement {
         let theme = self.theme;
         let m = &self.m;
-        let cols = align.len().max(head.len());
+        let cols = table_columns(align.len(), head.len());
         // Column widths from the longest cell, in chars: exact on the grid,
         // an average advance for the UI font.
         let chars: Vec<usize> = (0..cols)
@@ -1286,7 +1511,13 @@ impl Painter<'_> {
                         .py(px(m.md_cell_padding_y))
                         .when(c > 0, |d| d.border_l(self.hair).border_color(theme.border)),
                 };
-                d.child(self.text(&cell_text, base))
+                // The column's alignment, for the selection's hit test.
+                let outer = self
+                    .align
+                    .replace(align.get(c).copied().unwrap_or(Align::None));
+                let text = self.text(&cell_text, base);
+                self.align.set(outer);
+                d.child(text)
             }))
         };
         let body = match self.tui {
@@ -1442,12 +1673,37 @@ mod tests {
         let r = Some(root.as_path());
         assert!(allowed_image(&root.join("img/a.png"), r).is_some());
         assert!(allowed_image(&root.join("img/../img/a.png"), r).is_some());
-        assert!(allowed_image(&root.join("img/b.svg"), r).is_none());
+        // An SVG is allowed by place; what it holds is checked when read.
+        assert!(allowed_image(&root.join("img/b.svg"), r).is_some());
+        std::fs::write(root.join("img/c.svg"), r#"<svg width="8" height="4"/>"#).unwrap();
+        std::fs::write(
+            root.join("img/d.svg"),
+            r#"<svg><image href="/etc/x.png"/></svg>"#,
+        )
+        .unwrap();
+        assert_eq!(read_svg(&root.join("img/c.svg")).unwrap().1, Some((8., 4.)));
+        assert!(read_svg(&root.join("img/d.svg")).is_none());
         assert!(allowed_image(&root.join("../out.png"), r).is_none());
         assert!(allowed_image(&dir.join("out.png"), r).is_none());
         assert!(allowed_image(&root.join("img/missing.png"), r).is_none());
         assert!(allowed_image(&root.join("img/a.png"), None).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn image_boxes() {
+        let own = Some((128., 64.));
+        let px = |n| Some(Dim::Px(n));
+        assert_eq!(image_box(px(112.), px(112.), own), (px(112.), px(112.)));
+        assert_eq!(image_box(px(32.), None, own), (px(32.), px(16.)));
+        assert_eq!(image_box(None, px(16.), own), (px(32.), px(16.)));
+        assert_eq!(image_box(None, None, own), (px(128.), px(64.)));
+        assert_eq!(image_box(px(32.), None, None), (px(32.), None));
+        assert_eq!(
+            image_box(Some(Dim::Percent(50.)), px(9.), own),
+            (Some(Dim::Percent(50.)), None)
+        );
+        assert_eq!(image_box(None, None, None), (None, None));
     }
 
     #[test]

@@ -409,6 +409,7 @@ impl StacksTool {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .children(children)
+            .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
             .into_any_element()
     }
 

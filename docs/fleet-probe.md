@@ -304,7 +304,7 @@ replace bar is Ctrl+H), which gave the Run & Debug popup as a bonus for M6.
 | Identifier under the caret | `identifier.underCaret` box on every whole-word occurrence, the caret's own included: the glyph run wide, 20.67 tall (0.67 in from the line's top and bottom), rounded (AA on the end columns, about 2 px) | `OCCURRENCE_INSET` 0.67, `OCCURRENCE_RADIUS` 2 (estimate) |
 | When the boxes appear | with the caret put at 7:12 by Goto they were there; after a click at 7:15 none showed within 2 s. Estimate: when the caret touches an identifier and the view has been idle | |
 | Bracket match | `editor.brace.match` box on both brackets when the caret is next to one: the character cell wide, the full line tall | |
-| Indent guides | one device px of `editor.indentGuide` ink at the text origin of each tab stop before a line's indent (spread over 3 device px: `#1C1D1F #262729 #222325`, together one pixel of the key's alpha), solid although the key says `DASHED`, continuing through blank lines inside a block (line 17), absent between blocks (line 12): a blank line takes the smaller of its neighbours' indents. The caret's block is drawn over in `editor.indentGuide.current` (peak `#454648`): the innermost block that holds the caret's row or that the caret's row opens (caret on line 7 `pub struct Record {`, at its end or inside its text: lines 8–10 are current) | `INDENT_GUIDE_WIDTH` 1 device px; `analysis::current_block` |
+| Indent guides | one device px of `editor.indentGuide` ink at the text origin of each tab stop before a line's indent (spread over 3 device px: `#1C1D1F #262729 #222325`, together one pixel of the key's alpha), solid here (every block on the shot a declaration's body; **corrected 2026-12-20**, "Dashed indent guides" below: a control-flow block's guide is dashed, as the key says), continuing through blank lines inside a block (line 17), absent between blocks (line 12): a blank line takes the smaller of its neighbours' indents. The caret's block is drawn over in `editor.indentGuide.current` (peak `#454648`): the innermost block that holds the caret's row or that the caret's row opens (caret on line 7 `pub struct Record {`, at its end or inside its text: lines 8–10 are current) | `INDENT_GUIDE_WIDTH` 1 device px; `analysis::current_block` |
 | Caret | 2 px, `editor.caret.background` | `CARET_WIDTH` 2 |
 | Scrollbar | the thumb is translucent (`scrollbar.thumb.default` is `#FFFFFF21`): the current-line wash shows through it; a 12 × 2 px mark in the caret colour sits at the caret line, at `row × line height × track / content`, where the content includes the 4-line overscroll (line 7 → 178) | `SCROLLBAR_MARK_WIDTH` 12, `SCROLLBAR_MARK_HEIGHT` 2 |
 | Find bar (Ctrl+F) | a field 841.3–1258 × 88–116: 416.7 wide, 28 tall, 16 from the island's right edge, 12 below the tab row, 1.33 `inputField.focusBorder.default` inside a 2 px `inputField.focusOutline.default`; a chevron (16 box, glyph 822.7–832) 10 px to its left opens the replace row. Inside, from the left: text at +6 (placeholder "Search (Alt+Up for history)" in `inputField.hint.default`), the match counter ("3/8") right-aligned at 1093, ↑ and ↓ in 16 px boxes at 1101 and 1123, a separator at 1147.3, the toggles Aa, W and .* at 1156.7, 1179.3 and 1203.3 (pitch 22, `toggleButton.*`, no visible border when off), a separator at 1224.7, the close glyph at 1236.7–1247.3, 8 px right pad. Tab from the field focuses ↑ | `FIND_BAR_*` |
@@ -4104,6 +4104,35 @@ Fleet's page still only spins (above), so the preview was judged against the edi
 Fleet's own restore of a tab's split and layout was not seen: the probe makes Fleet's config
 folder new for every run (estimate). Not seen either: macOS, Windows, a GIF (gpui animates it).
 
+### HTML in the preview (lane md-html, 2026-12-20, Linux, `xprobe.py` display 187, scale 2)
+
+README.md opens with HTML (a centred logo, an `h1`, a tagline in `<strong>`, a row of shields.io
+badges, a line of `#anchor` links); the preview showed all of it as tag source in
+`text.tertiary`. Fleet's own page could not be seen (it only spins, "Ported leftovers:
+markdown-port"), so nothing here is Fleet's: what GitHub's README view does is the model, as in
+a browser. `weep_markdown::html` reads the subset READMEs use into the same blocks (a small
+tolerant tokenizer of WEEP's own, no new dependency): `p`, `div`, `center` and the sectioning
+tags with `align` (`Kind::Div`, its text centred or right-aligned, an image row justified),
+`h1`-`h6`, `blockquote`, `ul`/`ol`/`li`, `pre`, `hr`, `details`/`summary` (`Kind::Details`,
+drawn open under a `▾`: the page keeps no fold state), inline `strong`/`b`, `em`/`i`,
+`code`/`kbd`, `s`/`del`, `a href`, `br`, `img` with `width` and `height`, `picture` with its
+`prefers-color-scheme` sources (chosen by the theme's `dark`; GitHub's `#gh-dark-mode-only` and
+`#gh-light-mode-only` honoured), entities; any other tag stands for its text, comments,
+`script` and `style` show nothing. An element left open (a `<details>` or `<div>` round
+Markdown) takes the Markdown blocks after it until its end tag, as on GitHub. `sub` and `sup`
+are plain text (a gpui text run has no baseline shift).
+
+**Images.** A local SVG now shows (README's `docs/img/marks/weep.svg`): the preview reads the
+file itself and hands gpui its bytes only when `weep_markdown::svg::self_contained` finds no
+`href` or `url(...)` other than a `#fragment` or an embedded raster, no `@import` and no entity
+declaration, so the renderer never reads a file the SVG names. A remote image (every shields.io
+badge) is still not fetched: it is the bordered alt-text box, clickable when it sits in a link.
+WEEP downloads nothing unasked, Fleet's own behaviour here could not be observed, and Fleet has
+no setting about remote images in its preview (its settings list,
+`tools/fleet-probe/out/settings.txt`); a `weep.` opt-in that fetches is left for when it is asked
+for. New constant: `MAX_SVG_BYTES` (4 MiB, the largest SVG the preview reads; an estimate).
+The details' indent is `MD_LIST_INDENT`'s (an estimate already).
+
 ### "Show Preview Only": the badge, the find bar and the keys
 
 Fleet (`sample.md`, the group's middle button): the tab body shows the preview (spinning) and
@@ -4154,6 +4183,21 @@ list item `- word…`: its rows at column 0, the line's indentation, not under t
 caret, selection, click, hint, guide and scrollbar code each reads a row's x from it; done
 properly it is the map carrying an x offset per segment and every one of those reading it, with
 the wrap width reduced by the indent. Left (estimate of size: the map and the element's row code).
+
+### Selecting the Markdown preview's text (lane md-select, 2026-12-20)
+
+Fleet's page (Chromium) selects as a browser does; it was not probed (its preview still only
+spins under the probe). WEEP's preview now selects with the mouse as Zed's does
+(`markdown_preview/select.rs` on `weep_markdown::select`): a press puts the caret at the text
+nearest the pointer, a drag selects across runs and blocks, Shift extends, a double press takes
+a word, a triple one the whole paragraph, heading, cell or code block; `copy` and `select-all`
+(Fleet's ids, bound in the preview's `MarkdownPreview` context too) copy plain text, cells
+joined by a tab, a table's rows, a paragraph's lines and a tight list's items by a line break,
+other blocks by a blank line; a link opens only on a press and release with no drag between.
+The selection is the runs' background in `editor.selection.focused` (focused) or
+`editor.selection` (not). New constants, all estimates: a press becomes a drag past 3 px
+(`DRAG_THRESHOLD`); a drag past the view's top or bottom scrolls a quarter of the distance past
+the edge each frame, at most 48 px (`AUTOSCROLL_RATE`, `AUTOSCROLL_MAX`).
 
 ### `complete-statement` over several lines
 
@@ -5813,6 +5857,25 @@ need 465.5 px; then the panel dragged to 200. Shots (scratch, not kept in the re
 The tui skin's form of it is in `docs/tui-skin.md`, "Tabs". Not measured: the same in Fleet's
 bottom and right panels and in a half (taken to be the same row), a tab cut on the left
 clicked (taken as the mirror image), and whether Fleet's row follows a tab dragged along it.
+
+## A side pane's list scrolled under its top edge (Linux, `xprobe.py` display 143, scale 2, 2026-12-20)
+
+Fleet 1.48 on the probe fixture with 80 more files at its root (`zz-file-01.txt` ...), the
+left panel at its 360 px on Files; wheel notches down over the tree (one, three, forty) and
+back. Shots (scratch, not kept): `pane-fade-fleet-{rest,notch1,notch3,bottom,top}.png`. The
+fade was read by comparing each row's glyph pixels with the same row at rest: their distance
+from the island's `#18191B` over that at rest is the fade's clear share at that height.
+
+| What | Fleet | WEEP |
+|---|---|---|
+| A list scrolled away from its top | its top 12 px fade into the island's colour: nothing of a row shows at the list's top edge (device row 152, the tab strip's bottom) and the share shown climbs in a straight line, 0.016 at 152, 0.228 at 157, 0.521 at 164, 0.811 at 171, 1 from 176 (24 device px); the tab strip's own pixels are untouched | `LIST_TOP_FADE` 12, measured: `scrollbar::top_fade`, a gradient from `island_background` to clear over the list's top 12 px, painted over the rows |
+| At rest (offset 0) | no fade: the root row's box reads `#363739` from its first device row | the same: none at offset 0 (`scrollbar::faded`) |
+| The bottom edge | no fade: the last rows are cut at the island's edge at the same brightness as when whole | the same: none |
+| Which lists | Files probed; taken to be every side pane's list | Files, Search, Git (changed files, unsynced commits), History, Snapshots, Problems, TODO, Bookmarks, Database, Symbols, Breakpoints, Debug (frames, variables), Tests' tree, the build tool's tool, Coverage, Stacks, Hierarchy and a pack's tool; not the outputs (Run, Terminal, consoles, Query Output, Memory, Disassembly) |
+
+Estimates: that the fade is all or nothing (a scroll of less than 12 px was not tried: a wheel
+notch is 30), and that the other tools' lists, and the lists under a tool's own header (Search
+under its fields, Git under its commit field), fade as Files does. Not in the tui skin.
 
 **Keys dead after a restart (WEEP's own defect, fixed 2026-12-07).** With no tab open the focus
 went to the file tree's handle at startup and after a popup closed, whether or not a panel
@@ -7484,3 +7547,70 @@ by `pyproject.toml`'s data. Every constant below is an estimate.
 | A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
 | Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
 | Coverage's options | `--cov=. --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch --source=.` (bare `--cov` and no `--source` where the project's coverage settings name a source); coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
+
+## File-type icons in colour (Linux, `xprobe.py` displays 93 and 94, scale 2, 2026-12-20)
+
+A flat fixture of one file per type (`.rs`, `.toml`, `.md`, `.json`, `.mjs`, `.ts`, `.tsx`,
+`.jsx`, `.html`, `.css`, `.scss`, `.yaml`, `.txt`, `.sh`, `.sql`, `.c`, `.cpp`, `.h`, `.py`,
+`.vue`, `.svelte`, `.astro`, `.xml`, `.csv`, `.properties`, `.png`, `.zip`, `.ttf`,
+`.graphql`, `Makefile`, `Dockerfile`, `.gitignore`, `.editorconfig`), Fleet 1.48 and WEEP each
+shot with the Files panel open (WEEP also with Goto and three tabs, in the dark and the light
+theme and in the tui skin).
+
+**Seen in Fleet** (dark theme; the light run's `"theme": "light"` in the scene's
+`fleet_settings` left Fleet dark, so its light icons are unseen). Every file-type icon in the
+tree is a drawing in its own colours: a yellow "JS" tile, a blue "TS"
+tile, a blue "M↓", orange braces for JSON, a green `<>` for HTML, blue braces for CSS and a
+pink swirl for SCSS, a purple "Y" for YAML, a blue and yellow Python, a green Vue "V", blue
+"C" and "C‡" (`.h` too), a purple database for SQL, a green grid for CSV, a blue whale for
+Docker, a red "M" for a Makefile, an orange `</>` for XML, a blue hexagon for
+`.editorconfig` and `.properties`, a green box for an archive, a blue "Aa" for a font, the
+React atom in blue, Svelte's red "S". Rust's gear, the text file's lines (also an unknown
+type's: `.astro` without the pack, `.graphql`) and the shell prompt are one colour, the
+icon colour of the row's text.
+
+**WEEP.** gpui's `svg` paints a file as a one-colour mask, which is why every file icon was a
+grey outline (WEEP's own monograms, `weep/file-*`). Fleet's drawings are its own and not
+taken; WEEP draws the expui set's (intellij-community, Apache 2.0, `assets/icons/expui/LICENSE.txt`)
+as images in their own colours: `assets::icon` draws a path in `assets::COLOUR_ICONS` with
+`img`, rasterised at the device pixels it shows on (as the toolbar's logo) and from the set's
+`_dark` file under a dark theme. Every caller of `file_icon` (the tree, the tabs, Goto, Search,
+Git, Problems, usages, bookmarks, diff, the empty pane, the build tool's examples) gets it
+through `icon` unchanged. The tui skin keeps its glyphs (`list_popup::icon_glyph` knows the
+new paths).
+
+| What | Value | Why |
+|---|---|---|
+| Which icon a type shows | `assets::file_icon`: the expui file type of the language or extension (toml, json/jsonc/json5, markdown, javaScript, typeScript, html, css for CSS, SCSS and Less, vue, c, cpp, h for `.h`/`.hpp`, sql, csv/tsv, yaml, xml, shell, properties, image (`.svg` too), archive, font, docker, gitignore, editorConfig); Python the Python plugin's expui `python.svg`; Rust the platform's `language/rust.svg` | Estimate: the expui set's own choice per type, not Fleet's drawings, so colours and some shapes differ (JSON purple, CSS a purple "CSS" tile, YAML a red file, C and C++ purple, `.editorconfig` and `.properties` a grey gear) |
+| Masks still | Rust's gear (one fill, drawn in the row's icon colour as Fleet's grey gear), the text file's lines, WEEP's own React atom, Svelte "S", Astro "A" and the generic document for any other type | The expui set has no React, Svelte or Astro file icon; Fleet's unknown type shows lines where WEEP keeps its document |
+| Light or dark variant | the `_dark` file when the theme is dark (`Theme::dark`), where the set has one (CSS, gitignore and Vue have none) | The expui set's convention |
+
+## Dashed indent guides (Linux, `xprobe.py` display 87, scale 2, 2026-12-20)
+
+The user's shot of a JS function showed the guide beside the function's body solid and the
+one beside an inner `if (…) {` body dashed. Fleet 1.48.261, Smart Mode off (the Trust dialog
+dismissed), dark theme, fixtures `routes.js`, `kinds.js`, `more.js`, `kinds.py`, `more.py` and
+`src/kinds.rs` written into the probe fixture; shots read column by column at scale 2.
+
+| What | Fleet | WEEP |
+| --- | --- | --- |
+| The rule | not depth, not the caret: by the kind of block. **Dashed**: the body of a control-flow construct (`if`, `else`, `for`, `while`, `do`, `loop`, `try`, `catch`, `with`, `match` and a match arm), a Rust closure's body, a bare block (`{ … }` in a block or at the top of the file). **Solid**: a function's, method's, arrow function's (JS), class's or `impl`'s body, an object, struct or list literal. The same at every depth: `kinds.js`' top-level `if` is dashed, a method's body two levels in solid | `weep_syntax::structure`'s `dashes`, on the grammars' node names (no language named): a fold's node that is a block (`block`, `*_block`, `compound_statement`) whose parent is a statement, expression, clause, arm, block or the file, and not a function, method, constructor or class. `Fold::dashed`; the guide of a block takes the innermost fold opened on its head row |
+| The caret's block | its guide is `editor.indentGuide.current` in the same style: solid beside a function (caret on `function routeOf(rel) {`: lines 4-21 solid `#555557`), dashed beside an `if` (caret on `if (i > 1) {`: lines 10-15 dashed `#555557`) | the same flag, in `.current` |
+| Dash and gap | 10 device px on, 6 off (5 and 3 logical) on every dashed guide, 1 logical (2 device px) wide | `INDENT_GUIDE_DASH` 5, `INDENT_GUIDE_GAP` 3 (measured) |
+| Phase | from the block's first body row: the first dash starts at that row's top (rows at device 416, 504, 548, 592 for four nested blocks, 88 and 44 apart, not a multiple of 16); the last dash cut where the block's last row ends (672+8 to 680). Scrolled 30 logical px by one wheel notch, every dash moved with its text (415 → 355, 547 → 487): no crawl | dashes counted from the block's first display row (`guide_dashes`) |
+| Colours | dashed, not current: `#363739`, `editor.indentGuide` (`#FFFFFF21`) over `#18191B`; current `#555557`, `.current` (`#FFFFFF43`) alone; a solid guide not current reads `#2C2D2F`, dimmer than the key (about `#FFFFFF16`) | `editor.indentGuide`; the caret's block in `.current` alone (painted over the base it read `#6B6C6D`; now `#555557`, and `#525F6D` over the current-line wash against Fleet's `#535F6D`). The solid guide's `#2C2D2F` is not matched (open: WEEP `#363739`) |
+| Python | not the brace languages' rule, and not one rule found: a top-level `if`, `for`, `while`, `try` or `except` body has no guide at all; a top-level `with` body is dashed; `def` and `class` bodies solid; an `if` or `for` body directly in a `def` solid, one inside `for` or `if` dashed (`more.py`, `kinds.py`). Looks like the guide of a block takes the style of the block around it, but the top-level ones do not fit | the brace rule: `if`, `for`, `while`, `with`, `try` bodies dashed, `def` and `class` solid. A one-row Python body has no fold (a one-row node), so its guide stays solid |
+| JS `switch` | no guide beside its body or a `case`'s (`more.js` lines 5-6) | a solid guide (`switch_body` is no block) |
+
+Where else Fleet's theme says dashed: only `editor.indentGuide` and `editor.indentGuide.current`
+have `"style": "DASHED"` in the three themes; no other key is `DASHED`, `DOTTED` or `WAVE`.
+Already measured elsewhere and not dashed: the `editor.guides` ruler (solid, above), the sticky
+lines' border (solid, batch 5), the folded-region mark (a box, batch 5), the fold mark of the
+M10 git pass (a sine). The Files tree has no guides.
+
+WEEP checked against it on the same display (`routes.js`, caret on lines 3, 9 and 26, then
+scrolled by one notch): every dash at the same device row as Fleet's (416, 504, 548, 592 starts;
+the last cut at 680), the current guide `#555557`, the scroll moving the dashes with the text
+(416 → 312, 548 → 444). Left open: Fleet's guide is 2 device px wide at scale 2 (906-907) where
+WEEP's `INDENT_GUIDE_WIDTH` paints 1 (907); Fleet's solid non-current `#2C2D2F`.
+

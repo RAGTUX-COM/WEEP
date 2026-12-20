@@ -1146,6 +1146,7 @@ impl Render for SearchTool {
                         .w_full()
                         .h(px(0.)),
                     )
+                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
                     .when_some(empty, |d, text| {
                         d.child(
                             div()

@@ -654,7 +654,8 @@ impl HierarchyTool {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    .children(children),
+                    .children(children)
+                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m)),
             )
             .into_any_element()
     }

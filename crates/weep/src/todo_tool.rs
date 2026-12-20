@@ -489,6 +489,7 @@ impl TodoTool {
                     // The rows first: `scroll_to_item` counts children, so row
                     // `ix` must be child `ix` (the width probe after them).
                     .children(rows)
+                    .child(crate::scrollbar::top_fade(&self.scroll, &theme, &m))
                     .child(
                         canvas(
                             move |bounds, _, _| width.set(f32::from(bounds.size.width)),

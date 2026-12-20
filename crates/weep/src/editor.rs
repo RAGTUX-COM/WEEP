@@ -6099,6 +6099,18 @@ struct FoldedMarkLayout {
     tail: ShapedLine,
 }
 
+/// One row's piece of an indent guide.
+struct IndentGuide {
+    /// The column it stands at, in character cells from the text start.
+    col: f32,
+    /// The caret block's guide (`editor.indentGuide.current`).
+    current: bool,
+    /// Dashed (Fleet's guide beside a block of statements no declaration
+    /// owns, `Fold::dashed`): how many display rows the block starts above
+    /// this one, so its dashes keep their place from the block's top.
+    dashed: Option<usize>,
+}
+
 struct LaidOutRow {
     row: usize,
     /// The display row it is painted on (an interline block's rows have none).
@@ -6109,8 +6121,8 @@ struct LaidOutRow {
     shaped: ShapedLine,
     number: Option<ShapedLine>,
     boxes: Vec<(Range<usize>, BoxKind)>,
-    /// Indent-guide columns, and whether each is the caret block's.
-    guides: Vec<(f32, bool)>,
+    /// The row's indent guides.
+    guides: Vec<IndentGuide>,
     /// A fold chevron: open, or folded.
     chevron: Option<bool>,
     /// The row carries a run icon (`run_rows`).
@@ -6766,6 +6778,10 @@ impl Element for EditorElement {
             problem_mark_rows.dedup_by_key(|(row, _)| *row);
             let current_block = analysis::current_block(&doc.buffer, cursor.row);
             let tab_width = doc.buffer.indent.width;
+            // Each guide level's block on the last row laid: its first
+            // display row and whether its guide is dashed.
+            let mut guide_blocks: Vec<(usize, bool)> = Vec::new();
+            let mut guide_row: Option<usize> = None;
             let mut shaped_rows: Vec<(usize, LineSpans)> = Vec::new();
             let mut d = first_display;
             let mut row_cache: Option<(usize, String)> = None;
@@ -6989,13 +7005,45 @@ impl Element for EditorElement {
                     .collect();
                 let guides = if options.indent_guides && seg == 0 {
                     let indent = analysis::effective_indent(&doc.buffer, row);
-                    (0..indent)
-                        .step_by(tab_width.max(1))
-                        .map(|col| {
+                    let tab = tab_width.max(1);
+                    let levels = indent.div_ceil(tab);
+                    // The blocks of the row before carry on; a level new
+                    // here starts its block here, unless this is the first
+                    // row laid (or one after a fold), whose blocks are
+                    // looked up.
+                    let follows = guide_row.is_some_and(|r| r + 1 == row);
+                    guide_blocks.truncate(if follows { levels } else { 0 });
+                    for level in guide_blocks.len()..levels {
+                        let col = level * tab;
+                        let start = if follows {
+                            row
+                        } else {
+                            analysis::block_start(&doc.buffer, row, col)
+                        };
+                        // The innermost fold opened on the head row.
+                        let dashed = start.checked_sub(1).is_some_and(|head| {
+                            doc_folds
+                                .iter()
+                                .rfind(|f| f.start_row == head)
+                                .is_some_and(|f| f.dashed)
+                        });
+                        let top = map.display_row(start, 0);
+                        guide_blocks.push((top, dashed));
+                    }
+                    guide_row = Some(row);
+                    guide_blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(level, (top, dashed))| {
+                            let col = level * tab;
                             let current = current_block
                                 .as_ref()
                                 .is_some_and(|(c, rows)| *c == col && rows.contains(&row));
-                            (line.drawn_column(col, true), current)
+                            IndentGuide {
+                                col: line.drawn_column(col, true),
+                                current,
+                                dashed: dashed.then(|| d.saturating_sub(*top)),
+                            }
                         })
                         .collect()
                 } else {
@@ -7659,13 +7707,32 @@ impl Element for EditorElement {
                         paint_selection_piece(piece, y, lh, color, window);
                     }
                     // Indent guides: one device pixel at each tab stop before the
-                    // indent; the caret block's guide gets its colour painted over.
-                    for (col, current) in &laid.guides {
-                        let x = text_x + prepaint.space_width * *col;
-                        let guide = Bounds::new(point(x, y), size(device_px, lh));
-                        window.paint_quad(fill(guide, theme.indent_guide));
-                        if *current {
-                            window.paint_quad(fill(guide, theme.indent_guide_current));
+                    // indent; the caret block's in `.current` alone (Fleet's
+                    // `#555557` at scale 2 is the key's `#FFFFFF43` over the
+                    // background, not over the guide's own). A dashed one is dashes from its block's top, so they move
+                    // with the text and stay whole across rows.
+                    for guide in &laid.guides {
+                        let x = text_x + prepaint.space_width * guide.col;
+                        let pieces: Vec<(Pixels, Pixels)> = match guide.dashed {
+                            None => vec![(px(0.), lh)],
+                            Some(rows_down) => {
+                                let zoom = cx.global::<Metrics>().zoom;
+                                guide_dashes(
+                                    lh * rows_down as f32,
+                                    lh,
+                                    px(crate::theme::metrics::INDENT_GUIDE_DASH * zoom),
+                                    px(crate::theme::metrics::INDENT_GUIDE_GAP * zoom),
+                                )
+                            }
+                        };
+                        for (top, height) in pieces {
+                            let piece = Bounds::new(point(x, y + top), size(device_px, height));
+                            let color = if guide.current {
+                                theme.indent_guide_current
+                            } else {
+                                theme.indent_guide
+                            };
+                            window.paint_quad(fill(piece, color));
                         }
                     }
                     // A block caret sits under the glyph.
@@ -8522,7 +8589,8 @@ fn paint_tui(
                 fill_cells(window, row_text_x + x0, row_text_x + x1, y, lh, color);
             }
             // Indent guides through the centre of each level's first cell.
-            for (col, current) in &laid.guides {
+            for guide in &laid.guides {
+                let (col, current) = (&guide.col, &guide.current);
                 let x = sn(window, text_x + w * *col + w / 2.) - t / 2.;
                 let color = if *current {
                     theme.indent_guide_current
@@ -8993,6 +9061,28 @@ fn selection_pieces(
 
 /// One row's piece of a selection, from `y` for `lh`: a single path, so the
 /// row's rectangle and the fillets beside it leave no seam between them.
+/// The dashes of a dashed guide inside one row's band, as (top, height) from
+/// the row's top: `dash` on and `gap` off, counted from the block's top
+/// `from_top` above the row, a dash cut where the band ends.
+fn guide_dashes(from_top: Pixels, row: Pixels, dash: Pixels, gap: Pixels) -> Vec<(Pixels, Pixels)> {
+    let period = dash + gap;
+    if period <= px(0.) {
+        return vec![(px(0.), row)];
+    }
+    let mut out = Vec::new();
+    // The dash the row's top falls in or after.
+    let mut at = px((from_top / period).floor() * f32::from(period)) - from_top;
+    while at < row {
+        let top = at.max(px(0.));
+        let bottom = (at + dash).min(row);
+        if bottom > top {
+            out.push((top, bottom - top));
+        }
+        at += period;
+    }
+    out
+}
+
 fn paint_selection_piece(
     piece: &selection_shape::Piece,
     y: Pixels,
@@ -9513,6 +9603,23 @@ mod tests {
         assert_eq!(folds, vec![(1, 3)]);
         assert_eq!(hidden, vec![2, 3], "as in the control");
         assert_eq!(closed, vec![(1, 3, "fn f() {".into(), "}".into())]);
+    }
+
+    #[test]
+    fn guide_dashes_keep_their_place_from_the_block_top() {
+        let d = |from: f32| {
+            guide_dashes(px(from), px(22.), px(5.), px(3.))
+                .into_iter()
+                .map(|(t, h)| (f32::from(t), f32::from(h)))
+                .collect::<Vec<_>>()
+        };
+        // The block's first row: dashes at 0, 8, 16, the last cut at 22.
+        assert_eq!(d(0.), vec![(0., 5.), (8., 5.), (16., 5.)]);
+        // Its second row starts 22 down: 6 into the third period's gap
+        // (16..21 on, 21..24 off), so 2 off, then dashes at 2, 10, 18.
+        assert_eq!(d(22.), vec![(2., 5.), (10., 5.), (18., 4.)]);
+        // A row starting inside a dash shows its rest.
+        assert_eq!(d(3.), vec![(0., 2.), (5., 5.), (13., 5.), (21., 1.)]);
     }
 
     #[test]

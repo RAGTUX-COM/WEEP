@@ -584,26 +584,31 @@ impl TuiRow {
 /// Fleet's badges have them, so an impl and its type differ), `▪` fields
 /// and constants, a file's glyph by its type, `·` the rest.
 pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
+    // The file-type icons `assets::file_icon` names from the expui set.
+    match path {
+        "expui/language/rust" => return skin::file_glyph("a.rs", theme),
+        "expui/python/python" => return skin::file_glyph("a.py", theme),
+        "expui/fileTypes/toml" => return skin::file_glyph("a.toml", theme),
+        "expui/fileTypes/json" => return skin::file_glyph("a.json", theme),
+        "expui/fileTypes/markdown" => return skin::file_glyph("a.md", theme),
+        "expui/fileTypes/javaScript" => return skin::file_glyph("a.js", theme),
+        "expui/fileTypes/typeScript" => return skin::file_glyph("a.ts", theme),
+        "expui/fileTypes/html" => return skin::file_glyph("a.html", theme),
+        "expui/fileTypes/css" => return skin::file_glyph("a.css", theme),
+        "expui/fileTypes/vue" => return skin::file_glyph("a.vue", theme),
+        "expui/fileTypes/c" | "expui/fileTypes/h" => return skin::file_glyph("a.c", theme),
+        "expui/fileTypes/cpp" => return skin::file_glyph("a.cpp", theme),
+        _ => {}
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
         "function" | "method" => ("ƒ", theme.icon_red),
         "interface" => ("◇", theme.icon_green),
         "class" | "enum" | "module" | "package" => ("◇", theme.icon_blue),
         "field" | "property" | "constant" | "variable" | "parameter" => ("▪", theme.icon_green),
-        "file-rust" => skin::file_glyph("a.rs", theme),
-        "file-toml" => skin::file_glyph("a.toml", theme),
-        "file-json" => skin::file_glyph("a.json", theme),
-        "file-markdown" => skin::file_glyph("a.md", theme),
-        "file-javascript" => skin::file_glyph("a.js", theme),
-        "file-typescript" => skin::file_glyph("a.ts", theme),
         "file-react" => skin::file_glyph("a.tsx", theme),
-        "file-html" => skin::file_glyph("a.html", theme),
-        "file-css" => skin::file_glyph("a.css", theme),
-        "file-vue" => skin::file_glyph("a.vue", theme),
         "file-svelte" => skin::file_glyph("a.svelte", theme),
         "file-astro" => skin::file_glyph("a.astro", theme),
-        "file-c" => skin::file_glyph("a.c", theme),
-        "file-cpp" => skin::file_glyph("a.cpp", theme),
         "file-python" => skin::file_glyph("a.py", theme),
         "file-csharp" => skin::file_glyph("a.cs", theme),
         "file-fsharp" => skin::file_glyph("a.fs", theme),

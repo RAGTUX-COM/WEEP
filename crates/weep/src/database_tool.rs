@@ -1744,6 +1744,7 @@ impl DatabaseTool {
                     .min_h_0()
                     .relative()
                     .child(div().size_full().px(px(m.panel_pad_x)).child(list))
+                    .child(crate::scrollbar::top_fade(&base, &theme, &m))
                     .child(scrollbar(
                         "database-scrollbar",
                         &base,
@@ -1914,7 +1915,7 @@ fn fleet_row(
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
     let indent = m.tree_pad_left + row.node.depth() as f32 * m.tree_indent;
-    let boxed = |child: Option<gpui::Svg>| {
+    let boxed = |child: Option<crate::assets::Icon>| {
         div()
             .size(px(m.icon_size))
             .flex_shrink_0()

@@ -26,6 +26,9 @@ pub struct Fold {
     /// The bytes `start_row` and `end_row` are the tree's rows of. The tree
     /// starts a row at `\n` only; the editor's rows come from these.
     pub ends: Range<usize>,
+    /// The region is a block of statements no declaration owns ([`dashes`]):
+    /// Fleet dashes the indent guide beside it.
+    pub dashed: bool,
 }
 
 /// A parsed document: the tree plus the parser that produced it, kept so a
@@ -333,7 +336,9 @@ impl SyntaxTree {
                 // Nothing inside a single row can span rows either.
                 return false;
             }
-            if let Some(fold) = bracket_fold(node).or_else(|| region_fold(language, node, text)) {
+            if let Some(mut fold) = bracket_fold(node).or_else(|| region_fold(language, node, text))
+            {
+                fold.dashed = dashes(node);
                 folds.push(fold);
             }
             true
@@ -628,6 +633,39 @@ fn is_bracket_token(node: Node<'_>) -> bool {
     matches!(node.kind(), "(" | ")" | "[" | "]" | "{" | "}" | "<" | ">")
 }
 
+/// Whether `node` is a block of statements that no declaration owns: the
+/// body of a control-flow construct (`if`, `else`, a loop, `try`, `catch`,
+/// `with`, `match` and its arms), of a closure that is an expression
+/// (Rust's `|x| {…}`, Java's lambda), or a bare block. Fleet dashes the
+/// indent guide beside such a block and draws solid the one beside a
+/// function's, method's or class's body, an `impl`'s or a literal's (fleet
+/// probe, 2026-12-20). Read off the grammars' own names: a block (`block`,
+/// `*_block`, `compound_statement`) whose parent is a statement, an
+/// expression, a clause, an arm, another block or the file, and no
+/// function, method, constructor or class.
+fn dashes(node: Node<'_>) -> bool {
+    let is_block =
+        |kind: &str| kind == "block" || kind.ends_with("_block") || kind == "compound_statement";
+    if !is_block(node.kind()) {
+        return false;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let p = parent.kind();
+    if ["function", "method", "constructor", "class"]
+        .iter()
+        .any(|d| p.contains(d))
+    {
+        return false;
+    }
+    ["_statement", "_expression", "_clause", "_arm"]
+        .iter()
+        .any(|end| p.ends_with(end))
+        || is_block(p)
+        || matches!(p, "program" | "source_file" | "module" | "translation_unit")
+}
+
 /// Rule (a): a node delimited by an anonymous bracket pair.
 fn bracket_fold(node: Node<'_>) -> Option<Fold> {
     let first = node.child(0)?;
@@ -645,6 +683,7 @@ fn bracket_fold(node: Node<'_>) -> Option<Fold> {
         end_row,
         inner: first.end_byte()..last.start_byte(),
         ends: node.start_byte()..last.start_byte(),
+        dashed: false,
     })
 }
 
@@ -701,6 +740,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 end_row,
                 inner: open.end_byte()..close.start_byte(),
                 ends: open.end_byte() - 1..close.start_byte(),
+                dashed: false,
             })
         }
         // Astro's frontmatter: from the end of its first fence to its
@@ -717,6 +757,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 end_row,
                 inner: open.end_byte()..close.start_byte(),
                 ends: open.start_byte()..close.start_byte(),
+                dashed: false,
             })
         }
         (Language::Html | Language::Vue | Language::Svelte | Language::Astro, "comment") => {
@@ -747,6 +788,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 end_row,
                 inner: open.end_byte()..close.start_byte(),
                 ends: node.start_byte()..close.start_byte(),
+                dashed: false,
             })
         }
         // A `/* */` comment; a statement over several lines, from the end
@@ -769,6 +811,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 end_row,
                 inner: open.end_byte()..close.start_byte(),
                 ends: open.start_byte()..close.start_byte(),
+                dashed: false,
             })
         }
         _ => None,
@@ -794,6 +837,7 @@ fn python_block_fold(block: Node<'_>, text: &str) -> Option<Fold> {
         end_row,
         inner: colon.end_byte()..end,
         ends: colon.start_byte()..end,
+        dashed: false,
     })
 }
 
@@ -850,6 +894,7 @@ fn delimited_fold(node: Node<'_>, text: &str, open: &str, close: &str) -> Option
         end_row,
         inner: range.start + open.len()..range.end - close.len(),
         ends: range.clone(),
+        dashed: false,
     })
 }
 
@@ -870,6 +915,7 @@ pub(crate) fn line_region_fold(node: Node<'_>, text: &str) -> Option<Fold> {
         end_row,
         inner: first_line_end..trimmed_end,
         ends: range.start..trimmed_end,
+        dashed: false,
     })
 }
 
@@ -997,6 +1043,54 @@ mod tests {
                 (0, 6, at(RUST, "{") + 1..outer_close),
                 (3, 5, at(RUST, "{\n        bar") + 1..inner_close),
             ]
+        );
+    }
+
+    /// Which folds' guides are dashed, as Fleet drew them (fleet probe,
+    /// 2026-12-20): the head row of each fold and its flag.
+    fn dashed_heads(language: Language, src: &str) -> Vec<(usize, bool)> {
+        parse(language, src)
+            .folds(src)
+            .iter()
+            .map(|f| (f.start_row, f.dashed))
+            .collect()
+    }
+
+    #[test]
+    fn control_flow_and_bare_blocks_are_dashed_declarations_and_literals_solid() {
+        let rust = "impl P {\n    fn m(&self) {\n        if x {\n            a;\n        }\n        match y {\n            1 => {\n                2\n            }\n            _ => 3,\n        }\n        let c = |x| {\n            x\n        };\n        let p = P {\n            a: 1,\n        };\n        loop {\n            break;\n        }\n        {\n            b;\n        }\n    }\n}\n";
+        assert_eq!(
+            dashed_heads(Language::Rust, rust),
+            vec![
+                (0, false),
+                (1, false),
+                (2, true),
+                (5, true),
+                (6, true),
+                (11, true),
+                (14, false),
+                (17, true),
+                (20, true),
+            ]
+        );
+        let js = "class A {\n  m() {\n    if (x) {\n      a();\n    } else {\n      b();\n    }\n  }\n}\nconst o = {\n  a: 1,\n};\nconst h = () => {\n  g();\n};\nfor (;;) {\n  {\n    q();\n  }\n}\n";
+        assert_eq!(
+            dashed_heads(Language::JavaScript, js),
+            vec![
+                (0, false),
+                (1, false),
+                (2, true),
+                (4, true),
+                (9, false),
+                (12, false),
+                (15, true),
+                (16, true),
+            ]
+        );
+        let py = "class K:\n    def m(self):\n        for i in x:\n            a = 1\n            b = 2\n        return [\n            1,\n        ]\n";
+        assert_eq!(
+            dashed_heads(Language::Python, py),
+            vec![(0, false), (1, false), (2, true), (5, false)]
         );
     }
 

@@ -12,3 +12,15 @@ own drawings are in ../weep.
 `nodes/plugin.svg` and `nodes/pluginLogo.svg` (the Plugins tab, 2026-12-19) are the same set's
 files as the IntelliJ Platform's icon jar ships them (`expui/nodes`), Apache 2.0; plugin.svg's
 inner fill is left out, since gpui paints an SVG as a one-colour mask.
+
+The coloured file-type icons (2026-12-20, `assets::COLOUR_ICONS`), drawn in their own colours
+as images rather than as one-colour masks, fetched from intellij-community at commit
+9bd02986fe558698d372bfcf186a51d5da87909b, Apache 2.0 (the repository's licence; files
+without a header of their own are under it as the rest):
+
+- `fileTypes/*_dark.svg`, `fileTypes/c.svg`, `cpp.svg`, `h.svg`, `vue.svg` and the newer
+  `css.svg`: platform/icons/src/expui/fileTypes, the light file and its dark variant.
+- `language/rust.svg`: platform/icons/src/language/rust.svg (drawn as a mask, one fill).
+- `python/python.svg` and `python_dark.svg`:
+  python/python-parser/resources/icons/com/jetbrains/python/parser/expui, the Python file's
+  icon (`PythonParserIcons.PythonFile`).

@@ -238,6 +238,11 @@ pub mod metrics {
     /// (a straight ramp, 180-192 before a `+` box from 192).
     pub const PANEL_TAB_PLUS_RIGHT: f32 = 4.;
     pub const PANEL_TAB_FADE: f32 = 12.;
+    /// A side pane's list scrolled away from its top fades into the
+    /// island's colour over its top 12 px, a straight ramp, opaque at the
+    /// list's top edge (`docs/fleet-probe.md`, "A side pane's list
+    /// scrolled under its top edge"): none at rest, none at the bottom.
+    pub const LIST_TOP_FADE: f32 = 12.;
     /// A wheel notch moves the row 30 px; gpui's notch is three lines.
     pub const PANEL_TAB_WHEEL_LINE: f32 = 10.;
     /// The row's scroll bar: a thumb 2 px thick on the island's top edge
@@ -1059,6 +1064,11 @@ pub mod metrics {
     /// The `+` is 8.67 wide to the `?`'s 6 in Fleet's shot; at 13 px WEEP's
     /// `+` came out 6.67, so it gets 17 (estimate, scaled by the ratio).
     pub const TREE_BADGE_PLUS_FONT: f32 = 17.;
+    /// A dashed indent guide (`editor.indentGuide`'s `DASHED`): 5 on, 3 off,
+    /// counted from the block's first row (fleet probe 2026-12-20, scale 2:
+    /// 10 and 6 device px, every guide of `routes.js`, scrolled too).
+    pub const INDENT_GUIDE_DASH: f32 = 5.;
+    pub const INDENT_GUIDE_GAP: f32 = 3.;
     /// The shadow under sticky lines (batch 5, estimate).
     pub const STICKY_SHADOW: f32 = 3.;
     /// The fold chevron's box is 16 (`ICON_SIZE`); the folded mark `{…}` is 3
@@ -2272,6 +2282,7 @@ scaled_metrics!(
     panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
     panel_tab_plus_right = PANEL_TAB_PLUS_RIGHT,
     panel_tab_fade = PANEL_TAB_FADE,
+    list_top_fade = LIST_TOP_FADE,
     panel_tab_bar = PANEL_TAB_BAR,
     panel_tab_bar_inset = PANEL_TAB_BAR_INSET,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
