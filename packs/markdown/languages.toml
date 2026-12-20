@@ -1,0 +1,7 @@
+# Markdown: a grammar and HTML's comment marks, no server.
+[[language]]
+id = "markdown"
+name = "Markdown"
+extensions = ["md", "markdown"]
+grammar = "markdown"
+block_comment = ["<!--", "-->"]

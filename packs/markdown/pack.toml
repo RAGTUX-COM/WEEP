@@ -1,0 +1,7 @@
+# A bundled pack (`docs/plugins.md`): Markdown, in the format a third
+# party writes. The preview and the `markdown/*` edits are WEEP's own
+# code, shown for a file of this row's grammar.
+id = "markdown"
+name = "Markdown"
+version = "0.1.0"
+description = "Markdown: the grammar, comments, the preview and its edits"

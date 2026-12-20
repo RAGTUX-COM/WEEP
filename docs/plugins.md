@@ -205,6 +205,57 @@ the fixture does not need.
      as a user's pack against the bundled table (without the bundled pack of the same id),
      prints notes and errors, and exits 1 when it would not load.
 
+   **Rust, TOML, Markdown, SQL, CSV and TSV** (2026-12-19, branch `lane/pack-rows-rest`)
+   moved the same way: four more bundled packs, `packs/rust/` (Rust and rust-analyzer with
+   its extras), `packs/toml/`, `packs/markdown/` and `packs/sql/` (SQL, CSV and TSV). Their
+   rows were compared field by field with the Rust rows in one commit, the Rust rows deleted
+   in the next, and every language, server and formatter of the table, dumped in order with
+   `Debug` before and after, came out byte-identical. They keep Fleet's keys
+   (`rust-analyzer.*`) and the native names (`cargo`, `libtest`, `flycheck`, `lldb-dap`, the
+   toolchain kind `rust`), which a pack from outside could not use. So `weep --check-pack` passes `packs/toml`,
+   `packs/markdown` and `packs/sql` (with the note that the bundled pack of that id must be
+   disabled first) and refuses `packs/rust` as a pack from outside, as it reports
+   `packs/c-cpp`'s `lsp.clangd.arguments`: `libtest` and `cargo` not named `rust:<name>`,
+   `rust-analyzer` not under `rust.`. That is the namespace rule, not a gap in the format;
+   the bundled pack passes the bundled claims (`the_bundled_packs_pass_their_own_checks`).
+
+   - **The boundaries** are what a user would look for in the Plugins tab, within the one
+     constraint that a pack's rows are together in the table's order (a part of `PARTS`), so
+     that the table is unchanged with every pack on. Rust is one pack with its server:
+     rust-analyzer serves nothing else, and the tools behind Rust's names are Rust's. TOML
+     cannot join it or Markdown: its row stood between JSON and jig, apart from both, and it
+     is a language of its own (Cargo's manifest is one TOML file among many; `pyproject.toml`
+     is another). Markdown is a pack of its own: what it gives (the preview and the
+     `markdown/*` edits) is a writer's, not a database's. SQL, CSV and TSV
+     are one pack: they are the database tools' languages (`docs/databases.md`), CSV and TSV
+     known by name so a result exported or a file a query reads is told from plain text.
+   - **What a disable does** (`weep.packs.disabled`, the Plugins tab's switch; tests in
+     `weep-lang` and `weep-pack` disable each pack and check that only its own rows go, the
+     rest in order and unchanged). With a pack on, nothing changes. Off:
+     - `rust`: a `.rs` file is plain text, no rust-analyzer starts, and no row names
+       `cargo`, `libtest`, `flycheck`, `lldb-dap` or the `rust` toolchain kind, so the Cargo
+       tool, Tests, Coverage, the checker's and toolchain's items and the `Cargo.toml` help
+       are never offered (rule 4 asks for a row; `Cargo.toml` stays a TOML file). A
+       workspace without Rust is as it was: nothing of Rust showed there before either.
+       A `cargo` row of `run.json` names no language then. The debugger console still colours its input
+       with Rust's grammar, as it does whatever the program's language.
+     - `toml`: a `.toml` file is plain text. `Cargo.toml`'s help keeps working: it is
+       found by Rust's row (`manifests`) and reads the text itself (`weep-crates`' `toml`).
+     - `markdown`: a `.md` file is plain text, so the preview, its layout button and the
+       `markdown/*` edits are not offered (they ask for Markdown's grammar on the editor).
+     - `sql`: `.sql` is plain text with no comment marks; it is still a console by its
+       extension (`workspace/console.rs`, `is_sql`), and the database tools show by file
+       names as before; `.ddl` is no longer a console. CSV and TSV lose their names only:
+       a CSV file opens as a table by its extension (`weep-db`'s `csv`).
+     A grammar WEEP ships whose language's pack is off is given to no file and to no
+     embedded range (`weep-syntax`'s `from_injection` asks for the row; a code fence in the
+     Markdown preview already went through the table), so a `<style lang="toml">` in a
+     component asks for no row that is not there. SQL's grammar stays behind the `sql`
+     feature: the row is the same with or without it, and without it a `.sql` file is plain
+     text with its name and comment marks, as before.
+   - **Left in `table.rs`:** nothing but `PACKS` and `PARTS`: the web rows moved too ("The
+     web rows" below), and with them `TEXT` and the shared constants.
+
    **How the table is loaded.** The lookups (`weep_lang::language`, `of_path`, `server`,
    `of_run_type`, `of_manifest`, `present`) read a process-wide table in a `OnceLock`.
    `weep_lang::install` sets it once at start. Without that call, the first read builds the
@@ -233,8 +284,8 @@ the fixture does not need.
    are reserved; Fleet's list is in `tools/fleet-probe/out/`, which is not in the
    repository); whether a pack's toolchain, adapter, test runner, build tool or checker
    names something WEEP has code for (those crates are not `weep-pack`'s dependencies; an
-   unknown name does nothing); the other bundled rows (Rust, the databases', TOML,
-   Markdown) moving onto the format (the web rows and JSON moved: "The web rows" below). `c-cpp` keeps Fleet's
+   unknown name does nothing). No bundled row is Rust's any more (the web rows and JSON's:
+   "The web rows" below). `c-cpp` keeps Fleet's
    `lsp.clangd.arguments`, which a pack from outside could not use, so `--check-pack
    packs/c-cpp` reports it; that is the namespace rule, not a gap in the format.
    **The web rows** (2026-12-19, branch `lane/pack-rows-web`): JavaScript, JSX, TypeScript,
@@ -284,8 +335,11 @@ the fixture does not need.
      packs' order, with the rows themselves unchanged (a dump of every language, server and
      formatter compared as a set of rows: the same 37), and then the move replaced them
      with the packs: the dump of the whole table in order was byte-identical before and
-     after. The table is now Rust, `c-cpp`, TOML, `jig`, `web`, `json`, Markdown, SQL, CSV,
-     TSV, `web-frameworks`; the servers rust-analyzer, clangd, jig, typescript, eslint,
+     after. Merged with `lane/pack-rows-rest` (Rust, TOML, Markdown and SQL as packs), the
+     table dumped the same, byte for byte, as this branch's before the merge, and as a set
+     of rows the same as `packs`' before it. The table is now the packs `rust`, `c-cpp`,
+     `toml`, `jig`, `web`, `json`, `markdown`, `sql`, `web-frameworks`, and `table.rs` holds
+     only `PACKS` and `PARTS`; the servers rust-analyzer, clangd, jig, typescript, eslint,
      html, css, tailwind, json, vue, svelte, astro. Nothing reads the order between these
      rows but `present`'s list (`package.json` gives JavaScript, then JSON) and
      `install_folder`, fixed above; the lookups by path, id, run type and manifest give the

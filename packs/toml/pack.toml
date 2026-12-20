@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): TOML, in the format a third party
+# writes. `Cargo.toml`'s help is the Rust pack's (its manifest), not this.
+id = "toml"
+name = "TOML"
+version = "0.1.0"
+description = "TOML: the grammar and comments"

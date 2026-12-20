@@ -184,6 +184,10 @@ impl Language {
             "sql" if Language::Sql.bundled() => Language::Sql,
             _ => return None,
         })
+        // A disabled pack's language (`weep.packs.disabled`) is no layer:
+        // its row, which the layer's comments and name are read from, is
+        // not in the table.
+        .filter(|l| weep_lang::language(l.row_id()).is_some())
     }
 }
 
