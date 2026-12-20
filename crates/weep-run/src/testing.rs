@@ -64,6 +64,7 @@
 //! # Some(()) }
 //! ```
 
+pub mod cc;
 pub mod command;
 pub mod event;
 pub mod failure;

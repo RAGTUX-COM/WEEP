@@ -451,10 +451,19 @@ impl Reader for Refused {
 
 /// The native runners, in the table's order.
 fn natives() -> &'static [Arc<Runner>] {
+    use super::cc::{CTEST, TEST_BINARY};
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     static NATIVES: LazyLock<Vec<Arc<Runner>>> = LazyLock::new(|| {
         #[cfg(not(test))]
-        let natives = [super::command::LIBTEST, VITEST, JEST, MOCHA, NODE_TEST];
+        let natives = [
+            super::command::LIBTEST,
+            VITEST,
+            JEST,
+            MOCHA,
+            NODE_TEST,
+            TEST_BINARY,
+            CTEST,
+        ];
         #[cfg(test)]
         let natives = [
             super::command::LIBTEST,
@@ -463,6 +472,8 @@ fn natives() -> &'static [Arc<Runner>] {
             JEST,
             MOCHA,
             NODE_TEST,
+            TEST_BINARY,
+            CTEST,
         ];
         natives.into_iter().map(Arc::new).collect()
     });

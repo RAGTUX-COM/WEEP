@@ -48,11 +48,12 @@ const GROUPS: [&str; 5] = ["describe", "suite", "context", "xdescribe", "fdescri
 const TESTS: [&str; 6] = ["it", "test", "specify", "xit", "xtest", "fit"];
 
 /// Whether a grammar's files declare tests by such calls: the others
-/// have none to look for.
+/// have none to look for. C++'s are GoogleTest's and Catch2's macros
+/// (`crate::cctests`).
 pub fn reads(language: Language) -> bool {
     matches!(
         language,
-        Language::JavaScript | Language::TypeScript | Language::Tsx
+        Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Cpp
     )
 }
 
@@ -60,6 +61,9 @@ impl SyntaxTree {
     /// The test calls of `text`, in source order, a group before what is
     /// in it.
     pub fn test_calls(&self, text: &str) -> Vec<TestCall> {
+        if self.language() == Language::Cpp {
+            return crate::cctests::test_calls(self.tree().root_node(), text);
+        }
         let mut out = Vec::new();
         if reads(self.language()) {
             walk(self.tree().root_node(), text, None, &mut out);
@@ -68,8 +72,12 @@ impl SyntaxTree {
     }
 
     /// The modules `text` imports: `import ... from 'x'`, `import 'x'`,
-    /// `export ... from 'x'` and `require('x')`, in source order.
+    /// `export ... from 'x'` and `require('x')`, in source order; in C++
+    /// the files `#include` names.
     pub fn imports(&self, text: &str) -> Vec<String> {
+        if self.language() == Language::Cpp {
+            return crate::cctests::includes(self.tree().root_node(), text);
+        }
         let mut out = Vec::new();
         if reads(self.language()) {
             imports(self.tree().root_node(), text, &mut out);

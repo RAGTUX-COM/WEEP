@@ -765,11 +765,11 @@ mod tests {
         // The order the table had: the packs' rows where theirs stood.
         let order: Vec<&str> = crate::LANGUAGES.iter().map(|l| l.id).collect();
         assert_eq!(
-            order[..6],
-            ["rust", "c", "cpp", "toml", "jig", "typescript"]
+            order[..7],
+            ["rust", "c", "cpp", "cmake", "toml", "jig", "typescript"]
         );
         assert_eq!(
-            order[13..19],
+            order[14..20],
             ["json", "jsonc", "markdown", "sql", "csv", "tsv"]
         );
         let order: Vec<&str> = crate::SERVERS.iter().take(4).map(|s| s.id).collect();
@@ -848,7 +848,7 @@ mod tests {
         // databases', then the components.
         let order: Vec<&str> = crate::LANGUAGES.iter().map(|l| l.id).collect();
         assert_eq!(
-            order[5..],
+            order[6..],
             [
                 "typescript",
                 "typescriptreact",

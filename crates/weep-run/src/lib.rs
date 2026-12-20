@@ -13,6 +13,7 @@
 
 pub mod cargo;
 pub mod chain;
+pub mod cmake;
 pub mod config;
 pub mod node;
 pub mod process;

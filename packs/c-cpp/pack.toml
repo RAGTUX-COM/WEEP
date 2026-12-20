@@ -3,4 +3,4 @@
 id = "c-cpp"
 name = "C and C++"
 version = "0.1.0"
-description = "C and C++: the grammars, comments, clangd and the lldb-dap debugger"
+description = "C and C++: the grammars, comments, clangd, the lldb-dap debugger, CMake and their tests"

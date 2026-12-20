@@ -7317,3 +7317,31 @@ measurement). `KEYMAP_FIELD_TOP` is now **20**, measured; nothing else changed. 
 style's first row then sits at 133 against Fleet's 132 (`KEYMAP_LIST_GAP`, still an
 estimate, not changed here). Shots: `keymap-field-fleet-keymap-tab-panel.png`,
 `keymap-weep-{fleet,table}.png` and `keymap-weep-{fleet,table}-20.png` in the lane's scratch.
+
+## C and C++: CMake, runs and tests (WEEP's own, the `cc` lane, 2026-12-14)
+
+No surface of Fleet and no probe of CLion stands behind these: the CMake tool, the run icons,
+the Tests tool's rows and the notifications are the common forms already measured, filled by
+CMake's and the test frameworks' data. Every constant below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The CMake tool's words | "CMake", "Projects", "Presets" (the "⋯" button's tooltip), "Open a folder with a CMakeLists.txt to see its targets", "The CMake project was not read", "Reading the CMake project…", "Not changed" | `weep-cmake/src/project.rs`, `WORDS` |
+| The CMake icon | `weep/cmake`: a triangle parted into three from its middle, 16 units, 1 px strokes; `△` in the tui skin (in the bundled JetBrains Mono: `skin.rs`' `every_build_tools_glyph_is_in_the_bundled_mono_font`) | WEEP's own drawing; Fleet's `file-types/cmake.svg` is not taken (clean room) |
+| A project's row | its `project()` name, else its folder's; the note the build folder against the project (`build`, `out/dev`), with ", not configured yet" before the first configure; its actions Build, Configure, Run CTest | `project.rs` |
+| A target's row | its name, the note its kind in words ("executable", "static library", "custom target", ...); programs first, then test programs (a framework linked), libraries, the rest, by name; Visual Studio's and Xcode's own targets (`ALL_BUILD`, `ZERO_CHECK`, ...) left out | `project.rs` |
+| The presets' rows | "Configure Presets" and "Build Presets", a check box each, one chosen; the display name as the note | `project.rs` |
+| The notes under the tree before a configure | "Configure reads the targets; it builds in <folder> (WEEP's own folder)", "Configure reads the targets of <folder>" | `project.rs` |
+| How deep a configured build folder is looked for | 3 levels below the project, 2000 folders at most | `weep-cmake/src/folder.rs`, `DEPTH`, `LOOKED_AT` |
+| WEEP's own build folder | `build`, else `build-weep` | `folder.rs`; CMake Tools' default and clangd's search place |
+| The configuration a multi-configuration generator builds, the build type of WEEP's own folder | `Debug` | `launcher.rs`, `DEFAULT_CONFIG`: what a debugger needs |
+| A build's parallelism | `--parallel <the machine's threads>` unless `CMAKE_BUILD_PARALLEL_LEVEL` is set | `launcher.rs` (Unix Makefiles build one at a time otherwise) |
+| What a run tab shows for a CMake row | the CMake commands it stands for (`cmake --build <folder> --target hello && hello`), each step's own line printed by the launcher before it runs | `call.rs`, `Call::display` |
+| The launcher's words | "No executable target of the CMake project compiles <file>", "The CMake project has no target '<name>'", "'<name>' is not an executable target (...)", "'<name>' needs a CMake project: <folder> has no CMakeLists.txt", "'<name>' names no target to run (\"target\" or \"file\")" | `launcher.rs`, `rows.rs` |
+| A `main`'s run icon | read again 250 ms after the last edit, its target read from files when the file opens and is saved | `workspace/main_icons.rs`; the test icons' delay |
+| The Problems tool's sources of a CMake build | `compiler` (the code its flag or MSVC code), `cmake` | `weep-cmake/src/messages.rs` |
+| Switch Header/Source | the action's title "Switch Header/Source"; "No header or source file found for <name>", "Turn on Smart Mode with clangd to switch" | `workspace/smart/source_header.rs` |
+| A test binary's row names | GoogleTest's `Suite.Name` split into the suite's group and the test; Catch2's case names as they are; a CTest suite named by the project's folder | `weep-run/src/testing/cc.rs` |
+| The sides of a failed equality | `expected` (the second value written) and `actual` (the first), GoogleTest's own `Value of`/`Expected` where it says them | `weep-run/src/testing/cc/failures.rs`; both frameworks' documentation writes the computed value first |
+| The reports' folder | `test-reports` in WEEP's cache folder (gtest's JSON, CTest's JUnit), each removed after it is read | `cc.rs` |
+

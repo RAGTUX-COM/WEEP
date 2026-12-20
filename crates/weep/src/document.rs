@@ -304,7 +304,8 @@ impl EventEmitter<DocumentEvent> for Document {}
 
 impl Document {
     pub fn new(path: Option<PathBuf>, text: &str, settings: &Settings) -> Self {
-        let language = path.as_deref().and_then(Language::from_path);
+        // A `.h` beside C++ sources is C++ (`weep_lang::header_is_cpp`).
+        let language = path.as_deref().and_then(Language::from_file);
         let editorconfig = path
             .as_deref()
             .map(EditorConfig::for_path)
@@ -555,7 +556,7 @@ impl Document {
     /// `set_path` without the app: the new path's language and
     /// `.editorconfig`, and nothing computed for the old one kept.
     fn retarget(&mut self, path: Option<PathBuf>) {
-        self.language = path.as_deref().and_then(Language::from_path);
+        self.language = path.as_deref().and_then(Language::from_file);
         self.editorconfig = path
             .as_deref()
             .map(EditorConfig::for_path)

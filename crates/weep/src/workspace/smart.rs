@@ -62,6 +62,7 @@ mod inlay;
 pub(super) mod install; // M11: a missing server, and its install on a click (a pack's missing programs too)
 mod markup; // the web pack: schemas, colours, links
 mod rename;
+pub(super) mod source_header; // C and C++: clangd's switch between source and header
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
 
@@ -1113,6 +1114,8 @@ impl Workspace {
                 return None;
             }
         };
+        // C and C++: clangd told of a CMake build folder it would not find.
+        crate::pack::server_arguments(row, &root, &mut command.args);
         // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).

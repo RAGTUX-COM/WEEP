@@ -23,6 +23,30 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["clangd"]
 adapter = "lldb-dap"
+# GoogleTest's and Catch2's tests in a C++ file: the run icons of its
+# `TEST` and `TEST_CASE` lines, run as a CMake target's test binary
+# (CMake's row below has the type).
+test_runners = [{ run_type = "weep.cmake", runner = "test-binary" }]
+
+# C and C++'s build tool (`docs/c-cpp.md`): CMake, a language of its own
+# (its files make it present, not C's or C++'s), with WEEP's own run.json
+# types for a target and for CTest (Fleet has none), debugged by LLDB as a
+# C or C++ program is. No grammar: CMake's files are plain text with `#`
+# comments.
+[[language]]
+id = "cmake"
+name = "CMake"
+extensions = ["cmake"]
+file_names = ["CMakeLists.txt"]
+line_comment = "# "
+adapter = "lldb-dap"
+test_runners = [
+    { run_type = "weep.cmake", runner = "test-binary" },
+    { run_type = "weep.ctest", runner = "ctest" },
+]
+build_tool = "cmake"
+manifests = ["CMakeLists.txt"]
+run_types = ["weep.cmake", "weep.ctest"]
 
 # One clangd a project root, found by its markers; optional, and with no
 # install line. `lsp.clangd.arguments` is Fleet's key, read from the

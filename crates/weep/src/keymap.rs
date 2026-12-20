@@ -425,6 +425,9 @@ action_table! {
     "go-to-sub" => GoToImplementations, EDITOR;
     "go-to-super" => GoToSuper, EDITOR;
     "weep/type-hierarchy" => TypeHierarchy, EDITOR;
+    // C and C++: clangd's `textDocument/switchSourceHeader` (Fleet has no
+    // id for it).
+    "weep/switch-source-header" => SwitchSourceHeader, EDITOR;
     "weep/linter/run" => LinterRun, WORKSPACE;
     "weep/linter/cancel" => LinterCancel, WORKSPACE;
     "weep/linter/use-check" => LinterUseCheck, WORKSPACE;
@@ -824,6 +827,7 @@ pub fn action_title(id: &str) -> String {
         "go-to-sub" => Some("Go to Implementations"),
         "go-to-super" => Some("Go to Super"),
         "weep/type-hierarchy" => Some("Type Hierarchy"),
+        "weep/switch-source-header" => Some("Switch Header/Source"),
         "weep/linter/run" => Some("Run Linter"),
         "weep/linter/cancel" => Some("Cancel Linter"),
         "weep/linter/use-check" => Some("Lint with cargo check"),
@@ -1533,7 +1537,9 @@ mod tests {
         // Step 12: the connection form's seven.
         // The databases revisit's step 13: the export menu and its four new
         // formats, a file's import from the tree and from the Database tool.
-        assert_eq!(own.len(), 104);
+        // C and C++'s `weep/switch-source-header`.
+        assert_eq!(own.len(), 105);
+        assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

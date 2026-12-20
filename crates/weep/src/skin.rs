@@ -1427,6 +1427,23 @@ mod glyph_tests {
         assert_eq!(found, vec![('◆', 1), ('▾', 2), ('⏎', 2), ('…', 6)]);
     }
 
+    /// The build tools' glyphs live in their own crates (`Words::glyph`),
+    /// which the scan below does not read.
+    #[test]
+    fn every_build_tools_glyph_is_in_the_bundled_mono_font() {
+        let fonts = fonts();
+        for row in weep_lang::LANGUAGES {
+            let Some(tool) = crate::pack::build_tool(row) else {
+                continue;
+            };
+            for c in tool.words.glyph.chars() {
+                for (name, font) in &fonts {
+                    assert!(font.has(c), "{}'s glyph {c:?} is not in {name}", tool.id);
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_glyph_the_code_sets_is_in_the_bundled_mono_font() {
         let fonts = fonts();

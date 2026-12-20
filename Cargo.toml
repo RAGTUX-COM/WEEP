@@ -25,6 +25,7 @@ members = [
     "crates/weep-mcp",
     "crates/weep-format",
     "crates/weep-npm",
+    "crates/weep-cmake",
     "crates/weep-vim",
     "crates/weep-spell",
     "crates/weep-plugin",
@@ -63,6 +64,7 @@ weep-db = { path = "crates/weep-db" }
 weep-mcp = { path = "crates/weep-mcp" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
+weep-cmake = { path = "crates/weep-cmake" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }
 weep-plugin = { path = "crates/weep-plugin" }

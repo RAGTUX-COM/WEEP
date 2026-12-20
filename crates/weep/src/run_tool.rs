@@ -200,6 +200,9 @@ pub struct RunView {
     /// root, for the Problems tool; `None` while no step printed any in
     /// JSON (the run was no build).
     compiler: Option<Vec<(PathBuf, cargo_messages::Diagnostic)>>,
+    /// C and C++: the step's compiler messages read from its text (a
+    /// CMake build's), with the folder their files are under.
+    text_messages: Option<(weep_cmake::messages::Reader, PathBuf)>,
     exit: Option<Option<i32>>,
     error: Option<String>,
     focus_handle: FocusHandle,
@@ -269,6 +272,7 @@ impl RunView {
             seen_diagnostics: HashSet::new(),
             roots: HashMap::new(),
             compiler: None,
+            text_messages: None,
             exit: None,
             error: None,
             focus_handle: cx.focus_handle(),
@@ -678,6 +682,27 @@ impl RunView {
         self.compiler.as_deref()
     }
 
+    /// C and C++: a line of a step whose compiler messages are text (a
+    /// CMake build's), or its end (`None`), read into the run's messages
+    /// for the Problems tool; the line itself shows as it is.
+    fn read_text_messages(&mut self, line: Option<&str>) {
+        let Some((reader, root)) = &mut self.text_messages else {
+            return;
+        };
+        let found = match line {
+            Some(line) => reader.feed(line),
+            None => reader.finish(),
+        };
+        if let Some(seen) = &mut self.compiler {
+            seen.extend(found.into_iter().map(|d| (root.clone(), d)));
+        }
+    }
+
+    /// The `"type"` of the step that runs, or ran last.
+    pub fn step_kind(&self) -> Option<&str> {
+        self.steps.get(self.at).map(|s| s.kind.as_str())
+    }
+
     /// M9: a line of stdout under cargo's JSON messages: a diagnostic's
     /// text and its fixes' rows, nothing for cargo's other messages, the
     /// line itself for a program's own output.
@@ -800,6 +825,11 @@ impl RunView {
                 self.compiler.get_or_insert_with(Vec::new);
             }
         }
+        // C and C++: a CMake build's messages are its text's.
+        self.text_messages = crate::pack::text_messages(&step.kind, &command).map(|reader| {
+            self.compiler.get_or_insert_with(Vec::new);
+            (reader, command.cwd.clone())
+        });
         // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {
@@ -916,6 +946,10 @@ impl RunView {
         }
         let mut go_on = true;
         for event in events {
+            match &event {
+                Event::Line(line) | Event::Stderr(line) => self.read_text_messages(Some(line)),
+                Event::Exited(_) => self.read_text_messages(None),
+            }
             match event {
                 Event::Line(line) if self.json => self.json_line(line),
                 Event::Line(line) => self.lines.push(OutLine::Text(line.into(), false)),

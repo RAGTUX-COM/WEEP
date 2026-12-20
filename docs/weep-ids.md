@@ -414,6 +414,30 @@ files above and its password to the keyring under the name above. Shown with the
 | `weep/database/import-datagrip` | action | Adds the data sources of the workspace's `.idea/dataSources.xml` (with `dataSources.local.xml`), or of a project folder chosen where it has none; never a password, and a data source imported before is not added again |
 
 
+## C and C++ (`docs/c-cpp.md`)
+
+Fleet 1.48 knows clangd (`lsp.clangd.*`, of which WEEP reads `lsp.clangd.arguments`) and a
+CMake file icon, and has no run.json type, action or key for CMake, CTest, GoogleTest, Catch2 or
+clangd's extensions (`tools/fleet-probe/out/`: `documentation.yaml.md`'s run configurations,
+`actions.txt`, `settings.txt`, searched for `cmake`, `ctest`, `gtest`, `catch`, `clang`,
+`header`, `switch`). No probe of CLion was made, so nothing of it is taken: the forms below are
+WEEP's own. Fleet's `lsp.clangd.compilation.databases` (a list of `compile_commands.json` files)
+is not read yet; WEEP tells clangd of a CMake folder through its own argument instead (below).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.cmake` | run.json type | A CMake target: `target`, or `file` (a source file; its target is the executable that compiles it, known once the build folder is configured); `action`: `run` (the default: build the target, then run its executable), `build` (the target, or everything without one), `configure`; `project` (the top source folder, absolute or against the workspace; by default the top folder above `file`, else the workspace), `preset`, `buildPreset` (CMake's presets), `config` (a multi-configuration generator's, `Debug` by default), `args` (the program's arguments, Fleet's `command` field), and Fleet's common `workingDir`, `environment`, `environmentFile`, `dependsOn`, `allowParallelRun`. Debugged by lldb-dap: built, then its executable launched (`weep_run::cmake::debug_build`). Fleet has no CMake type |
+| `weep.ctest` | run.json type | CTest in the project's build folder after a build of everything: `project`, `preset`, `buildPreset`, `config`, `args` (CTest's own, `["-R", "^unit$"]`). Its tests fill the Tests tool |
+| `--weep-cmake` | WEEP's command-line flag | WEEP as the launcher a `weep.cmake` or `weep.ctest` row starts (`weep_cmake::launcher`, called first thing in `main`): `<weep> --weep-cmake <configure\|build\|run\|artifact\|ctest> --source <dir> --build <dir> [--preset <p>] [--build-preset <p>] [--config <c>] [--generator <g>] [--target <t> \| --file <f>] [--markers] [-- <args>]`. It writes the file API query, configures where the folder has no reply, builds, then runs the executable (or CTest) in its place, or, for `artifact`, prints it as cargo's `compiler-artifact` message for the debugger. A run tab shows the CMake commands it stands for, not this line |
+| `##weep-cmake: built` | a line on a launcher's standard output | With `--markers` (the Tests tool's runs): the build is over and the program starts. A run without it failed to configure or build |
+| `.cmake/api/v1/query/client-weep/query.json` in a build folder | file location | CMake's file API query of WEEP's own (the code model and the cache), written by the launcher before it configures; a client's own folder, so another IDE's queries are untouched |
+| `build`, `build-weep` | folder names | WEEP's own build folder beside the top `CMakeLists.txt` where no preset names one and none is configured for the project (`weep_cmake::folder`): `build`, or `build-weep` where a `build` folder holds something that is no CMake build |
+| `--compile-commands-dir=<folder>` | an argument WEEP gives clangd | Where a CMake project's build folder holds a `compile_commands.json` clangd would not find by itself (a preset's `out/...`), unless the user's `lsp.clangd.arguments` names one (`pack::server_arguments`) |
+| `weep/switch-source-header` | action, no chord | The header of the source file in the editor, or the source of the header, from clangd's `textDocument/switchSourceHeader`; offered where a language present has clangd (`pack::SERVER_ACTIONS`). Fleet has no id for it (its `switch-to-next-file` is the tabs') |
+| `compiler::`, `cmake::` | the Problems tool's sources | Who reports a CMake build's problem: a compiler (its flag or MSVC code after the `::`, `compiler::-Wunused-variable`, `compiler::C4101`) or CMake itself (`weep_cmake::messages::SOURCES`) |
+| `test-reports/` in WEEP's cache folder | file location | GoogleTest's JSON reports and CTest's JUnit files of the Tests tool's runs, each removed once read (`weep_run::testing::cc`) |
+| `WEEP_CMAKE_LAUNCHER` | environment variable | The launcher a row's command starts instead of WEEP itself: `weep-cmake`'s own `weep-cmake-launcher` binary, for tests and probes |
+
 ## The common tools (M12)
 
 Built once, with no language's name in them (`docs/roadmap.md`, M12). `weep/goto/git`,

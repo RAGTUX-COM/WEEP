@@ -486,6 +486,12 @@ impl Workspace {
                 RunViewEvent::Exited(_) => {
                     // M12: a build's messages for the Problems tool.
                     this.problems_from_run(&view, cx);
+                    // C and C++: a CMake row's configure leaves the reply
+                    // its targets are read from.
+                    let kind = view.read(cx).step_kind().map(str::to_string);
+                    if kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
+                        this.build_projects_read_again(cx);
+                    }
                     cx.notify()
                 }
                 RunViewEvent::DebugRestart(session) => {

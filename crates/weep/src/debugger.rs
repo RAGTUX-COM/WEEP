@@ -1089,7 +1089,10 @@ impl DebugSession {
         }) {
             Ok(run) => run,
             Err(e) => {
-                self.fail(format!("cargo could not start: {e}"), cx);
+                self.fail(
+                    format!("{} could not start: {e}", build.command.program),
+                    cx,
+                );
                 return;
             }
         };
@@ -1176,7 +1179,8 @@ impl DebugSession {
                     cwd,
                     env,
                     stop_on_entry: false,
-                    rust_formatters: true,
+                    // Cargo's build is Rust's; a CMake target's is not.
+                    rust_formatters: build.rust,
                     run_in_terminal: false,
                 });
                 self.start(adapter, start, cx);

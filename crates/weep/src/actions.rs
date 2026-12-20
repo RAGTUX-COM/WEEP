@@ -404,6 +404,8 @@ actions!(
         // `go-to-super`.
         TypeHierarchy,
         GoToSuper,
+        // C and C++: clangd's switch between a source file and its header.
+        SwitchSourceHeader,
         LinterRun,
         LinterCancel,
         LinterUseCheck,

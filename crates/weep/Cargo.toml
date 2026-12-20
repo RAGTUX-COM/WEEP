@@ -46,6 +46,8 @@ weep-db.workspace = true
 weep-mcp.workspace = true
 weep-format.workspace = true
 weep-npm.workspace = true
+# C and C++: CMake as the third build tool (`docs/c-cpp.md`).
+weep-cmake.workspace = true
 weep-vim.workspace = true
 weep-spell.workspace = true
 weep-plugin = { workspace = true, optional = true }

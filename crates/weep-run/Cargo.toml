@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 # The toolchain chosen for the workspace (M10): every process of the language's tools starts through it.
 weep-toolchain.workspace = true
+# C and C++: the launcher a `weep.cmake` or `weep.ctest` row starts, the build folder, the
+# file API's targets (which test framework a binary is of).
+weep-cmake.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
