@@ -4104,6 +4104,35 @@ Fleet's page still only spins (above), so the preview was judged against the edi
 Fleet's own restore of a tab's split and layout was not seen: the probe makes Fleet's config
 folder new for every run (estimate). Not seen either: macOS, Windows, a GIF (gpui animates it).
 
+### HTML in the preview (lane md-html, 2026-12-20, Linux, `xprobe.py` display 187, scale 2)
+
+README.md opens with HTML (a centred logo, an `h1`, a tagline in `<strong>`, a row of shields.io
+badges, a line of `#anchor` links); the preview showed all of it as tag source in
+`text.tertiary`. Fleet's own page could not be seen (it only spins, "Ported leftovers:
+markdown-port"), so nothing here is Fleet's: what GitHub's README view does is the model, as in
+a browser. `weep_markdown::html` reads the subset READMEs use into the same blocks (a small
+tolerant tokenizer of WEEP's own, no new dependency): `p`, `div`, `center` and the sectioning
+tags with `align` (`Kind::Div`, its text centred or right-aligned, an image row justified),
+`h1`-`h6`, `blockquote`, `ul`/`ol`/`li`, `pre`, `hr`, `details`/`summary` (`Kind::Details`,
+drawn open under a `▾`: the page keeps no fold state), inline `strong`/`b`, `em`/`i`,
+`code`/`kbd`, `s`/`del`, `a href`, `br`, `img` with `width` and `height`, `picture` with its
+`prefers-color-scheme` sources (chosen by the theme's `dark`; GitHub's `#gh-dark-mode-only` and
+`#gh-light-mode-only` honoured), entities; any other tag stands for its text, comments,
+`script` and `style` show nothing. An element left open (a `<details>` or `<div>` round
+Markdown) takes the Markdown blocks after it until its end tag, as on GitHub. `sub` and `sup`
+are plain text (a gpui text run has no baseline shift).
+
+**Images.** A local SVG now shows (README's `docs/img/marks/weep.svg`): the preview reads the
+file itself and hands gpui its bytes only when `weep_markdown::svg::self_contained` finds no
+`href` or `url(...)` other than a `#fragment` or an embedded raster, no `@import` and no entity
+declaration, so the renderer never reads a file the SVG names. A remote image (every shields.io
+badge) is still not fetched: it is the bordered alt-text box, clickable when it sits in a link.
+WEEP downloads nothing unasked, Fleet's own behaviour here could not be observed, and Fleet has
+no setting about remote images in its preview (its settings list,
+`tools/fleet-probe/out/settings.txt`); a `weep.` opt-in that fetches is left for when it is asked
+for. New constant: `MAX_SVG_BYTES` (4 MiB, the largest SVG the preview reads; an estimate).
+The details' indent is `MD_LIST_INDENT`'s (an estimate already).
+
 ### "Show Preview Only": the badge, the find bar and the keys
 
 Fleet (`sample.md`, the group's middle button): the tab body shows the preview (spinning) and

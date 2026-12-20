@@ -4,9 +4,10 @@
 //! and strikethrough) into events with byte ranges; [`parse`] folds them into
 //! a tree of [`Block`]s whose inline text is one string with styled [`Run`]s,
 //! and gives every block the source lines it spans (0-based, end exclusive),
-//! which is what scroll sync follows. Raw HTML is kept as text and never
-//! interpreted.
+//! which is what scroll sync follows. HTML, inline or in blocks, is read by
+//! [`crate::html`] into the same blocks and styles; a tag never shows as text.
 
+use crate::html::{self, Builder, Dim, InlineState, Inlined, Tok};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -57,8 +58,18 @@ pub enum Kind {
         rows: Vec<Vec<Text>>,
     },
     Rule,
-    /// An HTML block, shown as its source.
-    Html(String),
+    /// Blocks set centred or to the right (HTML's `align`, `<center>`).
+    Div {
+        align: Align,
+        blocks: Vec<Block>,
+    },
+    /// HTML's `<details>`: its `<summary>`, whether it is `open`, and its
+    /// blocks.
+    Details {
+        summary: Text,
+        open: bool,
+        blocks: Vec<Block>,
+    },
 }
 
 /// A list item: its task box (`- [x]`) if it has one, and its blocks.
@@ -84,13 +95,36 @@ pub enum Inline {
     Image(Image),
 }
 
-/// `![alt](src "title")`; `link` is where a link around it points.
-#[derive(Clone, Debug, PartialEq)]
+/// `![alt](src "title")` or HTML's `<img>`; `link` is where a link around
+/// it points.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Image {
     pub src: String,
     pub alt: String,
     pub title: String,
     pub link: Option<String>,
+    /// HTML's `width` and `height`.
+    pub width: Option<Dim>,
+    pub height: Option<Dim>,
+    /// A `<picture>`'s sources for a dark and a light colour scheme.
+    pub dark: Option<String>,
+    pub light: Option<String>,
+}
+
+impl Image {
+    /// What to draw under a dark or a light theme: a `<picture>`'s source
+    /// for it, else `src`; `None` when the image is for the other scheme
+    /// only (GitHub's `#gh-dark-mode-only` and `#gh-light-mode-only`).
+    pub fn source(&self, dark: bool) -> Option<&str> {
+        let chosen = if dark { &self.dark } else { &self.light };
+        let src = chosen.as_deref().unwrap_or(&self.src);
+        let other = if dark {
+            "#gh-light-mode-only"
+        } else {
+            "#gh-dark-mode-only"
+        };
+        (!src.ends_with(other)).then_some(src)
+    }
 }
 
 /// Text and its styles: the runs cover `text` end to end, in order, and
@@ -113,10 +147,8 @@ pub struct Style {
     pub strong: bool,
     pub emphasis: bool,
     pub strike: bool,
-    /// Inline code (also inline math).
+    /// Inline code (also inline math, HTML's `<code>` and `<kbd>`).
     pub code: bool,
-    /// Inline HTML, shown as its source.
-    pub html: bool,
     /// The destination of the link this text is in.
     pub link: Option<String>,
 }
@@ -179,7 +211,8 @@ impl Markdown {
                 Kind::Heading { anchor: a, .. } if a.eq_ignore_ascii_case(anchor) => {
                     Some(b.lines.start)
                 }
-                Kind::Quote(inner) => find(inner, anchor),
+                Kind::Quote(inner) | Kind::Div { blocks: inner, .. } => find(inner, anchor),
+                Kind::Details { blocks, .. } => find(blocks, anchor),
                 Kind::List { items, .. } => items.iter().find_map(|i| find(&i.blocks, anchor)),
                 _ => None,
             })
@@ -283,7 +316,9 @@ fn name_anchors(blocks: &mut [Block], seen: &mut HashMap<String, usize>) {
                 *anchor = if *n == 0 { base } else { format!("{base}-{n}") };
                 *n += 1;
             }
-            Kind::Quote(inner) => name_anchors(inner, seen),
+            Kind::Quote(inner)
+            | Kind::Div { blocks: inner, .. }
+            | Kind::Details { blocks: inner, .. } => name_anchors(inner, seen),
             Kind::List { items, .. } => {
                 for item in items {
                     name_anchors(&mut item.blocks, seen);
@@ -339,23 +374,15 @@ fn is_inline(event: &Event) -> bool {
     }
 }
 
-/// The styles open while reading inline events.
-#[derive(Default)]
-struct InlineState {
-    strong: usize,
-    emphasis: usize,
-    strike: usize,
-    links: Vec<String>,
-}
-
-impl InlineState {
-    fn style(&self) -> Style {
-        Style {
-            strong: self.strong > 0,
-            emphasis: self.emphasis > 0,
-            strike: self.strike > 0,
-            link: self.links.last().cloned(),
-            ..Style::default()
+/// Appends `s` in `style` to the last text of `out`, or as a new text.
+pub(crate) fn push_text(out: &mut Vec<Inline>, s: &str, style: Style) {
+    if let Some(Inline::Text(t)) = out.last_mut() {
+        t.push(s, &style);
+    } else {
+        let mut t = Text::default();
+        t.push(s, &style);
+        if !t.is_empty() {
+            out.push(Inline::Text(t));
         }
     }
 }
@@ -397,6 +424,14 @@ impl<'a> Walker<'a> {
     /// consumed) or of the events.
     fn blocks(&mut self) -> Vec<Block> {
         let mut out = Vec::new();
+        // HTML read in this container, and the elements it left open.
+        let mut html: Option<Builder> = None;
+        fn put(out: &mut Vec<Block>, html: &mut Option<Builder>, block: Block) {
+            match html {
+                Some(b) if b.is_open() => b.push_block(block),
+                _ => out.push(block),
+            }
+        }
         while let Some(event) = self.peek() {
             if is_inline(event) {
                 let start = self.events[self.pos].1.start;
@@ -409,19 +444,29 @@ impl<'a> Walker<'a> {
                     self.inline(event, &mut state, &mut inlines);
                 }
                 if !inlines.is_empty() {
-                    out.push(Block {
+                    let block = Block {
                         kind: Kind::Paragraph(inlines),
                         lines: self.lines(&(start..end)),
-                    });
+                    };
+                    put(&mut out, &mut html, block);
                 }
                 continue;
             }
             let (event, range) = self.next().unwrap();
             let lines = self.lines(&range);
             let kind = match event {
-                Event::End(_) => return out,
+                Event::End(_) => break,
                 Event::Rule => Kind::Rule,
-                Event::Html(s) | Event::DisplayMath(s) => Kind::Html(s.trim_end().to_string()),
+                Event::Html(s) => {
+                    let builder = html.get_or_insert_with(Builder::new);
+                    builder.feed(&s, lines.start);
+                    out.extend(builder.take_done());
+                    continue;
+                }
+                Event::DisplayMath(s) => Kind::Code {
+                    info: "math".into(),
+                    text: s.trim_end().to_string(),
+                },
                 Event::Start(tag) => match tag {
                     Tag::Paragraph => {
                         self.paragraph = true;
@@ -446,7 +491,13 @@ impl<'a> Walker<'a> {
                         }
                         Kind::Code { info, text }
                     }
-                    Tag::HtmlBlock => Kind::Html(self.text_until_end().trim_end().to_string()),
+                    Tag::HtmlBlock => {
+                        let text = self.text_until_end();
+                        let builder = html.get_or_insert_with(Builder::new);
+                        builder.feed(&text, lines.start);
+                        out.extend(builder.take_done());
+                        continue;
+                    }
                     Tag::List(start) => {
                         let (items, tight) = self.items();
                         Kind::List {
@@ -465,7 +516,10 @@ impl<'a> Walker<'a> {
                 },
                 _ => continue,
             };
-            out.push(Block { kind, lines });
+            put(&mut out, &mut html, Block { kind, lines });
+        }
+        if let Some(builder) = html {
+            out.extend(builder.finish());
         }
         out
     }
@@ -549,52 +603,38 @@ impl<'a> Walker<'a> {
     }
 
     fn inline(&mut self, event: Event<'a>, state: &mut InlineState, out: &mut Vec<Inline>) {
-        let push = |s: &str, style: Style, out: &mut Vec<Inline>| {
-            if let Some(Inline::Text(t)) = out.last_mut() {
-                t.push(s, &style);
-            } else {
-                let mut t = Text::default();
-                t.push(s, &style);
-                if !t.is_empty() {
-                    out.push(Inline::Text(t));
-                }
-            }
+        let code = |state: &InlineState| Style {
+            code: true,
+            ..state.style()
         };
         match event {
-            Event::Text(s) => push(&s, state.style(), out),
-            Event::Code(s) => push(
-                &s,
-                Style {
-                    code: true,
-                    ..state.style()
-                },
-                out,
-            ),
-            Event::InlineMath(s) => push(
-                &format!("${s}$"),
-                Style {
-                    code: true,
-                    ..state.style()
-                },
-                out,
-            ),
-            Event::InlineHtml(s) | Event::Html(s) => push(
-                &s,
-                Style {
-                    html: true,
-                    ..state.style()
-                },
-                out,
-            ),
-            Event::SoftBreak => push(" ", state.style(), out),
-            Event::HardBreak => push("\n", state.style(), out),
-            Event::FootnoteReference(s) => push(&format!("[^{s}]"), state.style(), out),
+            Event::Text(s) => push_text(out, &s, state.style()),
+            Event::Code(s) => push_text(out, &s, code(state)),
+            Event::InlineMath(s) => push_text(out, &format!("${s}$"), code(state)),
+            Event::InlineHtml(s) | Event::Html(s) => {
+                for (tok, _) in html::tokenize(&s) {
+                    match tok {
+                        // Inline HTML events are tags; text in one (a tag
+                        // pulldown-cmark did not take whole) is shown.
+                        Tok::Text(t) => push_text(out, &html::decode_entities(t), state.style()),
+                        Tok::Nothing => {}
+                        tok => match html::inline_tag(&tok, state) {
+                            Inlined::Text(t) => push_text(out, t, state.style()),
+                            Inlined::Image(img) => out.push(Inline::Image(img)),
+                            Inlined::Styled | Inlined::Block => {}
+                        },
+                    }
+                }
+            }
+            Event::SoftBreak => push_text(out, " ", state.style()),
+            Event::HardBreak => push_text(out, "\n", state.style()),
+            Event::FootnoteReference(s) => push_text(out, &format!("[^{s}]"), state.style()),
             Event::TaskListMarker(done) => self.task = Some(done),
             Event::Start(tag) => match tag {
                 Tag::Strong => state.strong += 1,
                 Tag::Emphasis => state.emphasis += 1,
                 Tag::Strikethrough => state.strike += 1,
-                Tag::Link { dest_url, .. } => state.links.push(dest_url.to_string()),
+                Tag::Link { dest_url, .. } => state.links.push(Some(dest_url.to_string())),
                 Tag::Image {
                     dest_url, title, ..
                 } => {
@@ -603,7 +643,8 @@ impl<'a> Walker<'a> {
                         src: dest_url.to_string(),
                         alt,
                         title: title.to_string(),
-                        link: state.links.last().cloned(),
+                        link: state.links.last().cloned().flatten(),
+                        ..Image::default()
                     }));
                 }
                 _ => {}
@@ -675,7 +716,7 @@ fn heading_level(level: HeadingLevel) -> u8 {
 
 /// Inline content as one text, an image standing as its alt text (a
 /// heading's or a table cell's).
-fn flatten(inlines: Vec<Inline>) -> Text {
+pub(crate) fn flatten(inlines: Vec<Inline>) -> Text {
     let mut out = Text::default();
     for inline in inlines {
         match inline {
@@ -705,7 +746,8 @@ mod tests {
                 Kind::List { .. } => "list",
                 Kind::Table { .. } => "table",
                 Kind::Rule => "rule",
-                Kind::Html(_) => "html",
+                Kind::Div { .. } => "div",
+                Kind::Details { .. } => "details",
             })
             .collect()
     }
@@ -757,7 +799,7 @@ mod tests {
     fn inline_styles_become_runs() {
         let md = parse("a **b** *c* ~~d~~ `e` [f](http://x.y) <span>g</span>\\\nh\n");
         let t = text(&md.blocks[0]);
-        assert_eq!(t.text, "a b c d e f <span>g</span>\nh");
+        assert_eq!(t.text, "a b c d e f g\nh");
         let style_of = |needle: &str| {
             let at = t.text.find(needle).unwrap();
             t.runs
@@ -772,8 +814,8 @@ mod tests {
         assert!(style_of("d").strike);
         assert!(style_of("e").code);
         assert_eq!(style_of("f").link.as_deref(), Some("http://x.y"));
-        assert!(style_of("<span>").html);
-        assert!(!style_of("g").html);
+        // Inline HTML's tags are read, never shown.
+        assert_eq!(style_of("g"), Style::default());
         assert_eq!(style_of("a"), Style::default());
         // The runs tile the text.
         let mut at = 0;
@@ -908,14 +950,16 @@ mod tests {
     fn quotes_rules_html_and_images() {
         let src = "> quoted\n> > deeper\n\n---\n\n<div>\n*raw*\n</div>\n\n![alt *t*](img.png \"T\") after [![b](b.svg)](http://l)\n";
         let md = parse(src);
-        assert_eq!(kinds(&md), ["quote", "rule", "html", "paragraph"]);
+        assert_eq!(kinds(&md), ["quote", "rule", "paragraph", "paragraph"]);
         let Kind::Quote(inner) = &md.blocks[0].kind else {
             panic!()
         };
         assert_eq!(inner.len(), 2);
         assert!(matches!(inner[1].kind, Kind::Quote(_)));
         assert_eq!(md.blocks[1].lines, 3..4);
-        assert_eq!(md.blocks[2].kind, Kind::Html("<div>\n*raw*\n</div>".into()));
+        // Markdown inside an HTML block is its text, as on GitHub.
+        assert_eq!(text(&md.blocks[2]).text, "*raw*");
+        assert_eq!(md.blocks[2].lines, 6..7);
         let p = para(&md.blocks[3]);
         assert_eq!(
             p[0],
@@ -923,7 +967,8 @@ mod tests {
                 src: "img.png".into(),
                 alt: "alt t".into(),
                 title: "T".into(),
-                link: None
+                link: None,
+                ..Image::default()
             })
         );
         assert!(matches!(&p[1], Inline::Text(t) if t.text == " after "));
