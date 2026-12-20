@@ -460,6 +460,8 @@ action_table! {
     "weep/database/rollback" => DatabaseRollback, WORKSPACE;
     "weep/database/toggle-transaction-mode" => DatabaseToggleTransactionMode, WORKSPACE;
     "weep/database/output/jump-to-tool" => QueryOutputJumpToTool, WORKSPACE;
+    // Step 14: the MCP server's entry in the workspace's `.mcp.json`.
+    "weep/database/mcp/write-config" => DatabaseMcpWriteConfig, WORKSPACE;
     // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
     "select-toolchain" => SelectToolchain, WORKSPACE;
     // The databases pack, step 6: the data grid's own (`data_grid.rs`,
@@ -839,6 +841,7 @@ pub fn action_title(id: &str) -> String {
         "weep/database/rollback" => Some("Roll Back Transaction"),
         "weep/database/toggle-transaction-mode" => Some("Toggle Manual Transactions"),
         "weep/database/output/jump-to-tool" => Some("Jump to Query Output Tool"),
+        "weep/database/mcp/write-config" => Some("Add the Database Server for Agents to .mcp.json"),
         "weep/problems/jump-to-tool" => Some("Jump to Problems Tool"),
         "weep/grid/copy" => Some("Copy Cells"),
         "weep/grid/select-all" => Some("Select All Cells"),
@@ -1467,8 +1470,9 @@ mod tests {
         // (the lightning, the workspace menu, the gear's settings menu, a
         // panel's tool tabs); Linux's desktop entry, installed and removed;
         // the tab row's menu's move and copy into a new window; vim mode's
-        // vimrc, edited and reloaded; the gear's Configure Workspace....
-        assert_eq!(own.len(), 85);
+        // vimrc, edited and reloaded; the gear's Configure Workspace...;
+        // the databases pack's step 14, `weep/database/mcp/write-config`.
+        assert_eq!(own.len(), 86);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

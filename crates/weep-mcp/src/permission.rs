@@ -1,0 +1,408 @@
+//! The four permissions an agent's tool call is gated by, and what kind a
+//! SQL statement is for them.
+//!
+//! Each category is allowed, asked or denied by a `weep.` setting, asked by
+//! default ([`SETTINGS`]). A statement is read by `weep_db::script`'s lexer
+//! (past comments, strings and quoted names): its first word decides, and
+//! anything not known is taken as the most dangerous kind, a change of the
+//! schema. A text of several statements needs each of them allowed.
+
+use weep_db::script;
+use weep_db::Driver;
+
+/// What a tool call does to a database, from the least to the most
+/// dangerous: the order [`classify`] takes the worst of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Category {
+    /// What the database holds: schemas, tables, columns, the server.
+    ReadSchema,
+    /// Rows: `SELECT`, `SHOW`, `EXPLAIN`.
+    ReadData,
+    /// Rows changed: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY`, `CALL`,
+    /// and the transaction statements (a `COMMIT` keeps what was written).
+    WriteData,
+    /// What the database holds changed: `CREATE`, `ALTER`, `DROP`,
+    /// `TRUNCATE`, `GRANT`; and whatever is not known.
+    WriteSchema,
+}
+
+impl Category {
+    pub const ALL: [Category; 4] = [
+        Category::ReadSchema,
+        Category::WriteSchema,
+        Category::ReadData,
+        Category::WriteData,
+    ];
+
+    /// The settings key that holds this category's [`Mode`].
+    pub fn key(self) -> &'static str {
+        match self {
+            Category::ReadSchema => "weep.database.mcp.permissions.readSchema",
+            Category::WriteSchema => "weep.database.mcp.permissions.writeSchema",
+            Category::ReadData => "weep.database.mcp.permissions.readData",
+            Category::WriteData => "weep.database.mcp.permissions.writeData",
+        }
+    }
+
+    /// Its words, as a prompt and an error say them.
+    pub fn words(self) -> &'static str {
+        match self {
+            Category::ReadSchema => "read the schema",
+            Category::WriteSchema => "change the schema",
+            Category::ReadData => "read data",
+            Category::WriteData => "change data",
+        }
+    }
+}
+
+/// The settings keys of the four permissions, in the Settings page's order.
+pub const SETTINGS: [&str; 4] = [
+    "weep.database.mcp.permissions.readSchema",
+    "weep.database.mcp.permissions.writeSchema",
+    "weep.database.mcp.permissions.readData",
+    "weep.database.mcp.permissions.writeData",
+];
+
+/// What a category's setting says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    Allow,
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl Mode {
+    /// A setting's value: `"allow"`, `"ask"` or `"deny"`, case ignored; any
+    /// other value (or none) asks.
+    pub fn parse(text: Option<&str>) -> Mode {
+        match text.map(str::to_ascii_lowercase).as_deref() {
+            Some("allow") => Mode::Allow,
+            Some("deny") => Mode::Deny,
+            _ => Mode::Ask,
+        }
+    }
+}
+
+/// The four modes, as the settings give them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Permissions {
+    pub read_schema: Mode,
+    pub write_schema: Mode,
+    pub read_data: Mode,
+    pub write_data: Mode,
+}
+
+impl Permissions {
+    /// Every category allowed (tests).
+    pub fn all_allowed() -> Permissions {
+        Permissions {
+            read_schema: Mode::Allow,
+            write_schema: Mode::Allow,
+            read_data: Mode::Allow,
+            write_data: Mode::Allow,
+        }
+    }
+
+    /// From a lookup of a settings key's string value.
+    pub fn from_settings<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Permissions {
+        Permissions {
+            read_schema: Mode::parse(value(Category::ReadSchema.key())),
+            write_schema: Mode::parse(value(Category::WriteSchema.key())),
+            read_data: Mode::parse(value(Category::ReadData.key())),
+            write_data: Mode::parse(value(Category::WriteData.key())),
+        }
+    }
+
+    pub fn mode(&self, category: Category) -> Mode {
+        match category {
+            Category::ReadSchema => self.read_schema,
+            Category::WriteSchema => self.write_schema,
+            Category::ReadData => self.read_data,
+            Category::WriteData => self.write_data,
+        }
+    }
+
+    /// What a call needing `needed` comes to: denied by the first category
+    /// denied, else asked where any is asked, else allowed.
+    pub fn decide(&self, needed: &[Category]) -> Decision {
+        if let Some(denied) = needed.iter().copied().find(|c| self.mode(*c) == Mode::Deny) {
+            return Decision::Deny(denied);
+        }
+        let mut asked: Vec<Category> = needed
+            .iter()
+            .copied()
+            .filter(|c| self.mode(*c) == Mode::Ask)
+            .collect();
+        asked.sort();
+        asked.dedup();
+        if asked.is_empty() {
+            Decision::Allow
+        } else {
+            Decision::Ask(asked)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    /// The user is to be asked about these categories.
+    Ask(Vec<Category>),
+    /// This category's setting denies it.
+    Deny(Category),
+}
+
+/// The words that start a statement which changes rows.
+const WRITES_DATA: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "MERGE", "COPY", "CALL", "REPLACE", "UPSERT",
+];
+
+/// The transaction statements: a `COMMIT` keeps writes, and the session is
+/// the user's too, so they count as changing data.
+const TRANSACTION: &[&str] = &[
+    "BEGIN",
+    "START",
+    "COMMIT",
+    "END",
+    "ROLLBACK",
+    "ABORT",
+    "SAVEPOINT",
+    "RELEASE",
+];
+
+/// The words that start a statement which changes the schema.
+const WRITES_SCHEMA: &[&str] = &[
+    "CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "COMMENT", "RENAME",
+];
+
+/// The words that start a statement which only reads rows.
+const READS: &[&str] = &[
+    "SELECT",
+    "TABLE",
+    "VALUES",
+    "SHOW",
+    "DESCRIBE",
+    "DESC",
+    "SUMMARIZE",
+    "FROM",
+];
+
+/// What one statement is, by its words ([`script::keywords`]).
+fn by_words(words: &[String]) -> Category {
+    let Some(first) = words.first().map(String::as_str) else {
+        // Nothing but comments: nothing runs.
+        return Category::ReadData;
+    };
+    let has = |wanted: &str| words.iter().skip(1).any(|word| word == wanted);
+    match first {
+        // `WITH ... INSERT`; a word of a write anywhere counts.
+        "WITH" => {
+            if words.iter().any(|w| WRITES_DATA.contains(&w.as_str())) {
+                Category::WriteData
+            } else {
+                Category::ReadData
+            }
+        }
+        // PostgreSQL's `SELECT ... INTO t` makes a table.
+        "SELECT" if has("INTO") => Category::WriteSchema,
+        "EXPLAIN" if has("ANALYZE") || has("ANALYSE") => {
+            // It runs the statement: the statement's own kind, from its
+            // first word past `EXPLAIN` and its options.
+            let inner = words
+                .iter()
+                .skip(1)
+                .position(|w| {
+                    let w = w.as_str();
+                    w == "WITH"
+                        || READS.contains(&w)
+                        || WRITES_DATA.contains(&w)
+                        || WRITES_SCHEMA.contains(&w)
+                })
+                .map(|at| by_words(&words[at + 1..]));
+            inner
+                .unwrap_or(Category::WriteSchema)
+                .max(Category::ReadData)
+        }
+        "EXPLAIN" => Category::ReadData,
+        // `PRAGMA user_version = 3` sets; `PRAGMA table_info(t)` reads.
+        "PRAGMA" => Category::WriteSchema,
+        w if READS.contains(&w) => Category::ReadData,
+        w if WRITES_DATA.contains(&w) => Category::WriteData,
+        w if TRANSACTION.contains(&w) => Category::WriteData,
+        w if WRITES_SCHEMA.contains(&w) => Category::WriteSchema,
+        _ => Category::WriteSchema,
+    }
+}
+
+/// What one statement's text is.
+pub fn classify(statement: &str) -> Category {
+    let words = script::keywords(statement);
+    if words.first().is_some_and(|w| w == "PRAGMA") {
+        // An `=` (or a call's brackets with a value) sets; read through
+        // `script::kind`, which knows the `=`.
+        return match script::kind(statement) {
+            script::Kind::Reads => Category::ReadData,
+            _ => Category::WriteSchema,
+        };
+    }
+    by_words(&words)
+}
+
+/// A text's statements in order, each with its kind, split by the
+/// connection's dialect.
+pub fn classify_text(text: &str, driver: &Driver) -> Vec<(String, Category)> {
+    script::split(text, driver)
+        .iter()
+        .map(|statement| {
+            let sql = statement.text(text).to_string();
+            let category = classify(&sql);
+            (sql, category)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Category::*;
+
+    #[test]
+    fn statements_are_their_first_words_kind() {
+        let cases = [
+            ("select 1", ReadData),
+            ("  -- a comment\n SELECT * FROM t", ReadData),
+            ("SHOW search_path", ReadData),
+            ("EXPLAIN SELECT * FROM t", ReadData),
+            ("explain query plan select 1", ReadData),
+            ("VALUES (1), (2)", ReadData),
+            ("TABLE orders", ReadData),
+            ("FROM 'x.csv'", ReadData),
+            ("DESCRIBE t", ReadData),
+            ("WITH a AS (SELECT 1) SELECT * FROM a", ReadData),
+            ("insert into t values (1)", WriteData),
+            ("UPDATE t SET a = 1", WriteData),
+            ("DELETE FROM t", WriteData),
+            (
+                "MERGE INTO t USING s ON true WHEN MATCHED THEN DELETE",
+                WriteData,
+            ),
+            ("COPY t FROM '/tmp/x.csv'", WriteData),
+            ("CALL refresh()", WriteData),
+            ("REPLACE INTO t VALUES (1)", WriteData),
+            (
+                "WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a",
+                WriteData,
+            ),
+            ("BEGIN", WriteData),
+            ("COMMIT", WriteData),
+            ("ROLLBACK", WriteData),
+            ("CREATE TABLE t (a int)", WriteSchema),
+            ("create temp table t (a int)", WriteSchema),
+            ("ALTER TABLE t ADD b int", WriteSchema),
+            ("DROP TABLE t", WriteSchema),
+            ("TRUNCATE t", WriteSchema),
+            ("GRANT SELECT ON t TO bob", WriteSchema),
+            ("REVOKE ALL ON t FROM bob", WriteSchema),
+            ("COMMENT ON TABLE t IS 'x'", WriteSchema),
+            ("SELECT * INTO copy FROM t", WriteSchema),
+            ("PRAGMA table_info(t)", ReadData),
+            ("PRAGMA user_version = 3", WriteSchema),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(classify(sql), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_known_is_the_most_dangerous() {
+        for sql in [
+            "VACUUM",
+            "ATTACH 'x.db' AS x",
+            "SET search_path TO x",
+            "DO $$ BEGIN DELETE FROM t; END $$",
+            "LOAD httpfs",
+            "frobnicate the database",
+        ] {
+            assert_eq!(classify(sql), WriteSchema, "{sql}");
+        }
+    }
+
+    #[test]
+    fn words_in_strings_and_comments_do_not_count() {
+        assert_eq!(classify("SELECT 'DELETE FROM t' AS x"), ReadData);
+        assert_eq!(classify("/* DROP TABLE t */ SELECT 1"), ReadData);
+        assert_eq!(classify("SELECT \"into\" FROM t"), ReadData);
+        assert_eq!(
+            classify("WITH a AS (SELECT 'INSERT' AS w) SELECT * FROM a"),
+            ReadData
+        );
+    }
+
+    #[test]
+    fn explain_analyze_is_the_statement_it_runs() {
+        assert_eq!(classify("EXPLAIN ANALYZE SELECT 1"), ReadData);
+        assert_eq!(classify("EXPLAIN ANALYZE DELETE FROM t"), WriteData);
+        assert_eq!(
+            classify("EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a = 1"),
+            WriteData
+        );
+        assert_eq!(
+            classify("EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1"),
+            WriteSchema
+        );
+    }
+
+    #[test]
+    fn a_text_is_split_by_its_dialect() {
+        let text = "SELECT 1; INSERT INTO t VALUES ('a;b'); -- done\nDROP TABLE t;";
+        let kinds: Vec<Category> = classify_text(text, &Driver::Sqlite)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(kinds, [ReadData, WriteData, WriteSchema]);
+        let pg =
+            "SELECT $$;DROP$$; CREATE FUNCTION f() RETURNS int AS $x$ SELECT 1; $x$ LANGUAGE sql";
+        let kinds: Vec<Category> = classify_text(pg, &Driver::Postgresql)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(kinds, [ReadData, WriteSchema]);
+    }
+
+    #[test]
+    fn settings_ask_by_default_and_deny_first() {
+        let p = Permissions::from_settings(|key| match key {
+            "weep.database.mcp.permissions.readData" => Some("allow"),
+            "weep.database.mcp.permissions.writeSchema" => Some("DENY"),
+            "weep.database.mcp.permissions.writeData" => Some("nonsense"),
+            _ => None,
+        });
+        assert_eq!(p.read_schema, Mode::Ask);
+        assert_eq!(p.read_data, Mode::Allow);
+        assert_eq!(p.write_data, Mode::Ask);
+        assert_eq!(p.write_schema, Mode::Deny);
+        assert_eq!(p.decide(&[ReadData]), Decision::Allow);
+        assert_eq!(
+            p.decide(&[ReadData, WriteData, WriteData]),
+            Decision::Ask(vec![WriteData])
+        );
+        assert_eq!(
+            p.decide(&[WriteData, WriteSchema]),
+            Decision::Deny(WriteSchema)
+        );
+        assert_eq!(
+            Permissions::default().decide(&[ReadSchema]),
+            Decision::Ask(vec![ReadSchema])
+        );
+        assert_eq!(p.decide(&[]), Decision::Allow);
+    }
+
+    #[test]
+    fn the_keys_are_weeps_own() {
+        for category in Category::ALL {
+            assert!(category.key().starts_with("weep.database.mcp.permissions."));
+            assert!(SETTINGS.contains(&category.key()));
+        }
+    }
+}

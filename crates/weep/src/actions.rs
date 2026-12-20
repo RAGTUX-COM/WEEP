@@ -527,6 +527,8 @@ actions!(
         QueryOutputJumpToTool,
         // The Query Output tool's own: the selected log entry.
         QueryOutputCopy,
+        // Step 14, the MCP server for agents (`workspace/mcp.rs`).
+        DatabaseMcpWriteConfig,
     ]
 );
 

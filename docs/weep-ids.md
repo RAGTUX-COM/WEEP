@@ -325,6 +325,23 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
 | `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
 
+### The MCP server for agents (step 14)
+
+`docs/databases.md`, "Step 14". Off until the user turns it on; read from the user's own
+settings only (a workspace's `.weep/settings.json` cannot turn it on or loosen a permission).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.database.mcp.enabled` | setting, bool, default `false` | Starts WEEP's MCP server for agents: Streamable HTTP on 127.0.0.1, a port the system picks and a bearer token made at the start, one server a WEEP process. Off, it is stopped |
+| `weep.database.mcp.permissions.readSchema` | setting, `"ask"`, `"allow"` or `"deny"`, default `"ask"` | Whether an agent may read what a database holds (schemas, objects, a description, a test of the connection) |
+| `weep.database.mcp.permissions.writeSchema` | setting, as above | Whether an agent's SQL may change the schema: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, and any statement WEEP does not know |
+| `weep.database.mcp.permissions.readData` | setting, as above | Whether an agent may read rows: `SELECT`, `SHOW`, `EXPLAIN`, a table's preview |
+| `weep.database.mcp.permissions.writeData` | setting, as above | Whether an agent's SQL may change rows: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `COPY`, `CALL`, and the transaction statements |
+| `weep/database/mcp/write-config` | action, no chord | Writes the workspace's `.mcp.json` with the server's entry, everything else in the file kept: the entry names the two variables below, never their values |
+| `WEEP_MCP_URL`, `WEEP_MCP_TOKEN` | environment variables of WEEP's own terminals | The server's address for the terminal's workspace (`http://127.0.0.1:<port>/mcp/<key>`, the key random a workspace) and its token, in every terminal a workspace opens while the server runs |
+| `weep-database` in `.mcp.json` | the server's name in a client's file | `{"type": "http", "url": "${WEEP_MCP_URL}", "headers": {"Authorization": "Bearer ${WEEP_MCP_TOKEN}"}}` |
+| `list_connections`, `test_connection`, `create_connection`, `edit_connection`, `list_schemas`, `list_objects`, `describe_object`, `preview_table`, `run_sql`, `fetch_rows`, `cancel`, `export_result` | MCP tools | The server's tools, WEEP's own names and words (`crates/weep-mcp/src/tools.rs`) |
+
 
 ## The common tools (M12)
 
