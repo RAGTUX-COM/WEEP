@@ -211,6 +211,18 @@ pub fn guide_indents(buffer: &Buffer, rows: Range<usize>) -> Vec<usize> {
     rows.map(|row| effective_indent(buffer, row)).collect()
 }
 
+/// The first row of the block whose indent guide at `col` passes `row`: the
+/// top of the run of rows above it (itself included) indented past `col`.
+/// The row before it is the block's head. Looks at most 5000 rows up.
+pub fn block_start(buffer: &Buffer, row: usize, col: usize) -> usize {
+    const REACH: usize = 5000;
+    let mut start = row;
+    while start > 0 && row - start < REACH && effective_indent(buffer, start - 1) > col {
+        start -= 1;
+    }
+    start
+}
+
 /// The block whose indent guide is the caret's: the innermost run of rows
 /// indented past a tab stop that holds `caret_row` or starts right under it
 /// (the row that opens a block owns it, as Fleet shows). The guide's column
@@ -393,6 +405,17 @@ mod tests {
         t.set_indent(crate::Indent::tabs(8));
         assert_eq!(guide_indents(&t, 0..3), vec![0, 8, 0]);
         assert_eq!(current_block(&t, 1), Some((0, 1..2)));
+    }
+
+    #[test]
+    fn a_guide_block_starts_under_its_head() {
+        let mut b = Buffer::new("fn a() {\n  x;\n  if x {\n\n    y;\n  }\n}\n");
+        b.set_indent(crate::Indent::spaces(2));
+        assert_eq!(block_start(&b, 4, 0), 1);
+        // A blank row right under the head takes the head's indent: the
+        // guide starts below it, as it is drawn.
+        assert_eq!(block_start(&b, 4, 2), 4);
+        assert_eq!(block_start(&b, 2, 0), 1);
     }
 
     #[test]
