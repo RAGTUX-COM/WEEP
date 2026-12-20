@@ -1,8 +1,8 @@
 # Packs and plugins
 
 Decided 2026-12-19 with the owner. Steps 1 (the format), 2 (a pack's grammar as Wasm), 3 (the
-host, joined to the format and to the app), 4 (the Plugins page) and 5 (what a pack shows,
-`weep:pack@0.2.0`) are built; the rest is not yet. Rule 8 of admission
+host, joined to the format and to the app), 4 (the Plugins page), 5 (what a pack shows,
+`weep:pack@0.2.0`) and 6 (the pack index on weep.cc) are built. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -518,7 +518,9 @@ the fixture does not need.
    and SHA-256, fetched only with `weep.packs.index.enable` in the user's own settings. A pack
    from it is checked against its pin before it is unpacked, as js-debug's archive is
    (`weep-dap`'s `install`), and never updated unasked. No accounts, no ranking, no payments.
-   Written in `weep-site`, which also gets a manual page for writing a pack.
+   Written in `weep-site`, which also gets a manual page for writing a pack. **Built**
+   (2026-12-20, branches `lane/pack-index` here and `pack-index` in `weep-site`; "Step 6:
+   status" below).
 
 ## Step 3: status
 
@@ -985,6 +987,158 @@ tui skin drew the same (`[Refresh]`, `›wor`, `↓`/`↑` in the gutter).
 **Left:** a status item asked again after an edit (only on activation, save and
 `shown.changed(status)`); a tool's toolbar with words of its own beside the buttons (the
 Tests tool's counts); nested lists or maps in a settings page, which still refuse it.
+
+## Step 6: status
+
+Built on branch `lane/pack-index` (2026-12-20), with weep-site's branch `pack-index`.
+
+### The index's format
+
+`https://weep.cc/packs/index.json`, format 1, its schema `index.schema.json` beside it (in
+weep-site, `sites/weep/packs/index.schema.json`):
+
+```json
+{ "format": 1,
+  "packs": [ { "id": "sample", "name": "Sample", "version": "0.2.0",
+               "description": "...", "world": "weep:pack@0.2.0",
+               "capabilities": { "readDocument": true },
+               "archive": { "url": "https://weep.cc/packs/sample-0.2.0.zip", "size": 87935,
+                            "sha256": "7b3d2d21..." },
+               "license": "MIT", "source": "https://github.com/RAGTUX-COM/WEEP/tree/main/examples/pack" } ] }
+```
+
+`id`, `version`, `world` and `capabilities` are the pack's `pack.toml`'s (`capabilities` its
+`[capabilities]` table as JSON, so WEEP words it as it words an installed pack's); `world` is
+left out for a pack that is data only. The archive is a `.zip` at an HTTPS address, 1 byte to
+64 MB, its SHA-256 in lowercase hex. The order is the ids'; nothing is ranked. A change an
+older WEEP would misread is a new `format`, which WEEP refuses saying so; a key added to
+format 1 is passed over (the site's schema refuses it until it is added there), except in
+`capabilities`, where an unknown key refuses the index: WEEP cannot show what it does not
+know a pack asks for.
+
+### The site (weep-site, branch `pack-index`)
+
+- `sites/weep/packs/entries/<id>.json`, one file per pack, added by pull request;
+  `hosted/<id>/` for a pack weep.cc serves itself; `README.md` says how an entry is reviewed
+  (the pin downloaded and checked, `weep --check-pack` on the archive).
+- `tools/packs.mjs`, run by `npm run build` before the vendored `build.mjs` (unchanged): each
+  entry against the schema by a validator of the schema's keywords (a keyword it does not
+  know is an error, so the schema cannot say more than is checked), one entry per id, the
+  file named for it. A hosted pack's folder is zipped reproducibly (entries sorted, stored,
+  one fixed date, mode 0644) and the build fails unless the zip's size and SHA-256 are the
+  entry's and its `pack.toml`'s id, version, world and capabilities are too. It writes,
+  gitignored, `static/packs/` (the index, its schema, the zips) and the listing page
+  `/packs/` (each pack's version, what it needs and asks for, its archive, pin, licence and
+  source). `npm test` (`tools/packs.test.mjs`) tests the validator, the zip and the words.
+- The index holds one pack, the sample (`examples/pack`'s `pack.toml` and `pack.wasm`,
+  copied into `hosted/sample/`), 87,935 bytes, SHA-256 `7b3d2d21...4684fa22`.
+- The manual's "Writing a pack" (`/docs/packs/`): the folder, `pack.toml`, `languages.toml`,
+  grammars, the world's parts, capabilities, `--check-pack`, Install from Disk, getting listed.
+  The sidebar has a Packs group, the footer a Packs link; the Settings page no longer says the
+  Plugins page is not built.
+
+### The client (`crates/weep-pack-index`, no gpui)
+
+- **The gate.** `Gate::from_user` reads `weep.packs.index.enable` (off by default) and
+  `weep.packs.index.url` (empty: `https://weep.cc/packs/index.json`) from the user's own
+  settings; the app hands it `AppSettings`' settings, never a workspace's layer
+  (`plugins_view::gate_now`). With it off, `listing` returns `Failure::Off` without asking
+  or reading the cache, and `install` refuses. An address is HTTPS, or plain HTTP to
+  `127.0.0.1`, `localhost` or `[::1]` (tests, a local mirror); archives are held to the same.
+  The request is a GET with the user agent `weep/<version>`, nothing else; no account, no
+  telemetry.
+- **Fetched and kept.** `listing(gate, cache_dir, again, timeout)`: the copy kept in
+  `weep/pack-index/index.json` in WEEP's cache folder answers for an hour (`TTL`, estimate)
+  without asking; after, or with `again` (the gear's Refresh Index), the address is asked with
+  a 10 s limit (`INDEX_TIMEOUT`) and at most 4 MB read; a good answer is kept, a failure
+  (the network, a status, a bad index) answers with the kept copy of the same address and
+  why (`Origin::Stale`), else fails with why. A copy of another address is never used.
+- **Installed.** `install(gate, entry, packs_dir, check, timeout)`, on the user's click: a pack
+  of the id installed is refused before anything is downloaded ("installed already (0.2.0);
+  remove it first"; **the seam** for an update in place: once `weep_pack::install` replaces a
+  pack under the `widens` rule, that branch hands it the checked archive). The archive is
+  downloaded (at most its pinned size plus one byte read), its size and then its SHA-256
+  compared with the entry's, written as a hidden `.download-*.zip` in `packs/`, and put
+  through `install_checked` with the app's check (`pack_host::check_full`) plus one more:
+  the staged `pack.toml`'s id, version, world and capabilities must be the entry's, so a
+  pack cannot ask for more than the row the user clicked showed. Nothing is left behind
+  either way. The pack is installed off.
+- `cargo run -p weep-pack-index --example read_index -- <index.json>` reads an index file and
+  prints its packs or why it is refused (it read the site's built index: `sample 0.2.0`).
+
+### The Plugins tab
+
+- After "Bundled" and "Installed", an **"Available"** header with its count. With the key
+  off, the line "The pack index on weep.cc is off." and the link "Turn it on in Settings",
+  which opens the Settings tab at Application › Pack Index (the two keys; the user's scope
+  alone, not the workspace's). With it on, the index is read when the tab opens (off the main
+  thread; "Reading the index..."), again when the key or the address changes, and by the
+  gear's Refresh Index; a failure is a line in the danger colour, an old copy a line saying
+  how old and why.
+- A row: the generic puzzle, the name over "version · id · size", and at its end Install (a
+  secondary button) or what stands in its place: "Installing...", "Installed", "Bundled", or
+  "Not for this WEEP" (its world is not one this build speaks). The search field filters both
+  halves by name, id and description; the arrows and Enter go through both (Enter on an
+  available row installs it).
+- The detail: the head ("version · id · from the index"), Install (primary), what Install
+  does ("downloads it, checks its size and SHA-256 against the index, and leaves it off") or
+  why there is none ("Version 0.1.0 is installed; remove it first to install 0.2.0"), the
+  description, "Asks for" in the installed rows' words (a shell or interpreter warned), "Code"
+  (the world, or data only), "Archive" (size, SHA-256, address), "Licence", "Source".
+- Install: the workspace downloads and installs off the main thread, leaves the pack off
+  (`weep.packs.enabled` cleaned of it), says "Installed the pack Sample / It is off: turn it on
+  in Plugins, then start WEEP again", and the row moves to Installed; a refusal is an error
+  notification with every reason.
+- The tui skin: the same rows on one line each, `[ Install ]` as its buttons.
+- Fleet's marketplace half could not be measured (Fleet runs offline in the probe), so the
+  section takes the installed rows' measured form; the Install button in a row and its place
+  are estimates (`docs/fleet-probe.md`, "The Plugins tab").
+
+### Tests
+
+- `weep-pack-index`: the gate (off unless the user's own settings say so; a URL alone does not
+  turn it on; a workspace's layer with both keys cannot), the addresses, every rule of the
+  format, unknown keys; against a local HTTP server on 127.0.0.1 (`tests/server.rs`): a good
+  index fetched, kept (no second request), asked again, another address not answered by the
+  copy, the pack installed and nothing left behind, installed again refused with no request;
+  a bad entry, format 2, a 500 and HTML refused, the kept copy answering with why; the wrong
+  SHA-256, a size too large and too small, and a pack asking for more than its entry, none
+  unpacked; a server that never answers timed out; the key off, nothing asked (a copy kept
+  from when it was on not read either).
+- `plugins_view/available.rs`: what each row offers (Install, Installing, Installed with its
+  version, Bundled, a world not spoken), the subtitle and sizes, the search, the facts, the
+  old copy's line.
+- weep-site: `npm test` and the build's own checks.
+
+### Seen headless
+
+2026-12-20, `xprobe.py` on displays 220 (the key on) and 221 (off), a debug build through
+`WEEP_EXE`, `XPROBE_KEEP_CONFIG=1` over a scratch `WEEP_CONFIG_DIR`, the scene
+`tools/fleet-probe/scenes/pack-index.json`. The index served by a Python `http.server` on
+127.0.0.1:8765: weep-site's built `dist/weep/packs/index.json` with its archives' addresses
+turned to that server, plus a data-only `zig` entry asking for `zig` and `sh`; never weep.cc.
+
+- Key on: Ctrl+Shift+K, "Plugins": after Installed 0 and Install from Disk..., "Available 2",
+  "Sample / 0.2.0 · sample · 86 KB" with Install at the row's end. The server's log has one
+  GET of the index.
+- "a" in the field: "Results 9" and "Available 1" (Zig's words have no "a"). "sample": "Results
+  0", "Nothing found", "Available 1", the Sample row selected and its detail: "0.2.0 · sample ·
+  from the index", Install, the note on what Install does, the description, "Asks for: Read the
+  document it is asked about", "Code: A component on weep:pack@0.2.0, run in WEEP's sandbox",
+  the archive's size, SHA-256 and address, "Licence MIT", the source.
+- Enter: one GET of the zip; the toast "Installed the pack Sample / It is off: turn it on in
+  Plugins, then start WEEP again"; "Results 1" holds Sample, unchecked, its folder
+  `packs/sample` in the scratch config; the Available row says "Installed". The index was kept
+  in the run's `XDG_CACHE_HOME/weep/pack-index/`.
+- Key off: "Available 0", "The pack index on weep.cc is off." and the link "Turn it on in
+  Settings", which opened the Settings tab with Application's "Pack Index" group in view (the
+  check box and the address field under it). No request reached the server and no
+  `weep/pack-index` folder was made.
+
+**Left:** updating a pack in place from the index (the seam above, after lane
+`pack-runtime`'s update); a pack's picture of its own (every row the puzzle); signatures
+beyond the SHA-256 pin (the index is served over HTTPS from weep.cc, and an entry is reviewed
+by pull request); an index of another format.
 
 ## Left open
 

@@ -27,6 +27,7 @@ members = [
     "crates/weep-vim",
     "crates/weep-spell",
     "crates/weep-plugin",
+    "crates/weep-pack-index",
 ]
 exclude = ["crates/tree-sitter-scss", "crates/tree-sitter-jig"]
 
@@ -63,6 +64,7 @@ weep-npm = { path = "crates/weep-npm" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }
 weep-plugin = { path = "crates/weep-plugin" }
+weep-pack-index = { path = "crates/weep-pack-index" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
