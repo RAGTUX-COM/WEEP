@@ -268,12 +268,14 @@ own path, the caret's blink phase, the process list and the moment Smart Mode's 
 ## Ids of WEEP's own
 
 In `docs/weep-ids.md`, "Databases (the pack so far)": the three file locations, the keyring's
-name, `db-cache/`, 16 actions under `weep/database/`, 19 under `weep/grid/`, 2 under `weep/csv/`
-and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
+name, `db-cache/`, `db-history/`, 28 actions under `weep/database/`, 24 under `weep/grid/`, 3 under
+`weep/csv/` (as of the revisit, 2026-12-20) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
 counts them). The keys inside the connection files are listed where they are read,
 `crates/weep-db/src/connections.rs`. The pack's settings keys are `weep.database.*`, on the
 Settings page under Tools, "Databases" (revisit step 10: the run outside a statement and the
-four hint switches).
+four hint switches; step 11: `weep.database.queryHistory`), and under "Database Tools for
+Agents" the MCP server's switch and its four permissions (step 14, from the user's own settings
+only).
 
 ## Status
 
@@ -1441,7 +1443,10 @@ From the probe's tiers (`00-synthesis.md`), neither built nor out:
 - Tier 1: native export and restore (`pg_dump`, `pg_restore`, `sqlite3 .dump`), joins across
   data sources through DuckDB attaching the others, running a tool inside a container.
 - Tier 2, "later": modify-table forms and an `ALTER` generator, schema compare, diagrams,
-  charts, import from a file, scripted extractors.
+  charts, scripted extractors. (Import from a file was built in the revisit's step 13.)
+- From the revisit (DataGrip for VS Code): SQL Server (no server to test against on the
+  development machine), the join hints of step 10, and in step 14 the agent tools for recent
+  queries and import, now that steps 11 and 13 give their APIs.
 
 ## Checked against other clients
 

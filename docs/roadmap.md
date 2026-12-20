@@ -1756,8 +1756,8 @@ Rust, databases and the web first, then C#, Python, Go and Java.
    gives any of this, so it is native work that stands alone, and what
    needs JDBC is out. Three databases done well: SQLite, PostgreSQL and
    DuckDB (the owner's choice over MySQL, 2026-12-02; DuckDB is embedded,
-   reads CSV and Parquet, and attaches the other two); MySQL is a later
-   fourth. Every id is WEEP's own. The eight steps: the connection file
+   reads CSV and Parquet, and attaches the other two); MySQL and MariaDB
+   came fourth in the revisit. Every id is WEEP's own. The eight steps: the connection file
    with no password in it, drivers and connecting, introspection with a
    cache, the explorer, the console on a plain `.sql` file, the grid (also
    a CSV file's viewer), the grid's editing where the row's key is known,
@@ -1779,7 +1779,14 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      look for the connection files, actions answering from a keymap), and,
      from the probe's tiers, what was not taken yet: native export and
      restore, joins across connections through DuckDB, parameters,
-     history, the query plan, schema compare, diagrams, import.
+     the query plan, schema compare, diagrams.
+   - Revisited 2026-12-20 with JetBrains' DataGrip extension for VS Code
+     as the reference (the owner's): steps 9 to 15 in `docs/databases.md`,
+     "The revisit": Open DDL and Reveal, the run outside a statement and
+     column-name hints, query history, the connection form, Parquet and
+     spreadsheets as tables with import and more export formats, an MCP
+     server for agents with four permissions (`crates/weep-mcp`), and MySQL
+     and MariaDB. SQL Server is left.
    - Out, as that document says: exact errors in every dialect, the 13
      inspections that need a type system, database debuggers, any
      database reached only through JDBC. All eight IDEs bundle these
