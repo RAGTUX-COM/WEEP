@@ -110,7 +110,7 @@ what is out. Keep it current: a rung that gains or drops something says so in it
 | 2 Run | The interpreter as the toolchain, `python` rows, the main guard's icon | `weep-toolchain` (`python/`), `weep-run` (`python.rs`), `weep-settings` (`python.interpreters`, `python.extraPaths`) | `workspace/runs.rs` (`PYTHONPATH`) | Built |
 | 3 Test | pytest and unittest in the Tests tool, the gutter's test icons | `weep-run` (`testing/python.rs`, `testing/python/`) | none (the seam's) | Built and tested against the real pytest and unittest; coverage left |
 | 4 Debug | debugpy: a file, a module, a test, children, attach | `weep-dap` (`python.rs`, `tree.rs`' children over TCP) | `py_debug.rs`, `pack.rs` (`debug_start`, adapters found under the root) | Built and tested against the real debugpy |
-| 5 Build | `pyproject.toml`, `requirements.txt` help | | | Left (below) |
+| 5 Build | `pyproject.toml`, `requirements.txt` help (and the build tool's row, its tool, Coverage: `lane/py-build`) | `weep-pyproject` (`manifest`, `spec`, `installed`, `registry`, `help`), `weep-crates` (`toml` public), `weep-toolchain` (`python::site_packages`) | `pack.rs` (the help by its name, the lookups row), `settings_schema.rs` | Manifest help built (below); the build tool `lane/py-build`'s |
 
 ### Rung 0: text
 
@@ -184,12 +184,84 @@ small: `Client.many` (a session that may have children, not only a server's), a 
 that is a TCP link with no process, a first session with threads of its own keeping its
 routing, the adapter's stdin closed after `disconnect` (debugpy waits for it).
 
-### Rung 5: manifests (left)
+### Rung 5: manifest help
 
-`pyproject.toml` and `requirements.txt` help on the `weep_crates::Helper` seam (PyPI's JSON
-API, nothing sent unless `Network::On` and a `weep.pypi.registryLookups` of the user's own)
-needs a build tool row for Python (the seam is reached through `build_tool` and `manifests`),
-and with it the build tool's tool and Coverage. Not started.
+Built on 2026-12-20 on `lane/py-help` (the build tool's row, its tool and Coverage are
+`lane/py-build`'s, beside it). `pyproject.toml` and requirements files get what `Cargo.toml` and
+`package.json` have, behind the same seam (`weep_crates::Helper`), in `crates/weep-pyproject`:
+`manifest`, `spec`, `installed`, `registry`, `help`. The help is found by the build tool's name
+`pyproject` (`weep_pyproject::manifest_help`, asked by `pack.rs` after cargo's and npm's), so it
+shows on the files Python's row lists as `manifests` once that row names `build_tool =
+"pyproject"`; nothing else in the app knows Python's manifests.
+
+Decisions:
+
+1. **What is read** (`manifest`). `pyproject.toml` through `weep_crates::toml`, the line-tolerant
+   reader cargo's help has (made public; a quoted string followed by `==` is no longer taken for a
+   `"key" =` line, which cut an array of PEP 508 strings short): `[project]`'s `dependencies` and
+   `optional-dependencies`, `[dependency-groups]` (PEP 735; `{include-group}` passed over),
+   `[build-system].requires`, `[tool.uv]`'s `dev-dependencies`, `constraint-dependencies` and
+   `override-dependencies`. The strings are read as written (not unescaped), so the ranges hold
+   and a marker's `\"` costs nothing. **Poetry's own tables are not read**: their values are
+   Poetry's constraint language (`^1.2`, tables), not PEP 440, and Poetry 2 reads `[project]`;
+   Poetry's and PDM's `source` tables are read, as other indexes. PDM's `dev-dependencies` are
+   not read. A requirements file (any `.txt` or `.in` the row lists): a requirement a line, its
+   own options (`--hash`) cut off, comments, `-r`/`-c` as places only, the index options kept,
+   URLs, paths and `-e` lines as requirements that are no registry's (named by `#egg=` when
+   given); a `\` continuation is not joined. Names compare by PEP 503.
+2. **PEP 440 is `weep_toolchain::python::spec`'s**, the reader `requires-python` uses, not a
+   second one. Choosing a release adds PEP 440's rule on top (`spec::best`): a pre-release only
+   when a clause names one or nothing else matches. The update fix keeps each clause that
+   already admits the version and rewrites the others with their operator and as many numbers
+   (`==1.2.3` to `==3.0.1`, `~=1.2` to `~=3.0`, `==1.*` to `==3.*`, an upper bound `<2` to the
+   next major `<4`); none for `!=`, `===` or a pre-release.
+3. **The version in use** (`installed`): the `*.dist-info` (and `*.egg-info`) folders of the
+   workspace's interpreter (`weep_toolchain::python::interpreter`, the chosen toolchain's, else
+   the first on `PATH`), read by name, nothing run; `site_packages` moved from `weep-dap` to
+   `weep_toolchain::python` for both. Else the nearest `uv.lock`, `pylock.toml` (PEP 751),
+   `poetry.lock` or `pdm.lock` up to the workspace's root (one reader: all four list a table per
+   package with `name` and `version`). `[build-system].requires` gets neither (pip and uv build
+   in an environment of their own).
+4. **PyPI's simple API in its JSON form** (PEP 691, `Accept:
+   application/vnd.pypi.simple.v1+json`, PEP 700's `versions`, a release yanked when every file
+   of it is), not the Warehouse JSON API: it is the standard every index speaks and carries what
+   is read; it has no summaries, so completion rows have none. Cache: `pypi/simple/<name>.json`
+   in WEEP's cache folder, the versions and yanks only, 30 minutes then revalidated with the
+   `ETag` (estimate, as npm's).
+5. **No name search**: PyPI has none to ask without scraping (XML-RPC `search` is gone, the
+   search page is HTML, the simple index's root lists every project in tens of megabytes). Names
+   are completed from the environment, the lock and WEEP's cache; versions after an operator from
+   the project's releases.
+6. **The hints and findings** follow npm's: the version in use and `latest: x`; an invalid
+   specifier (error), an installed or locked version the specifiers refuse, no release matching
+   (with the update), a newer release than the specifiers admit (with the update), every match
+   yanked (with the update), a project PyPI does not have.
+
+**The network.** Nothing is sent unless the caller passes `Network::On`, which the app does only
+while `weep.pypi.registryLookups` is true in the user's own settings (the Settings row "Look up
+packages on PyPI", beside cargo's and npm's, shown only where the build tool is present; a
+workspace's settings file cannot turn it on). Then one `GET https://pypi.org/simple/<name>/` per
+name, User-Agent `weep/<version>`, no credential. **Never asked**, not even the cache read: every
+name of a manifest when another index is named anywhere pip, uv, Poetry or PDM would take it from
+(the manifest's own `--index-url`, `-i`, `--extra-index-url`, `-f`/`--find-links`,
+`--no-index`, those of the files it includes; `[tool.uv]`'s and `[tool.uv.pip]`'s `index-url`,
+`extra-index-url`, `default-index`, `find-links`, `no-index`, `index`, `[[tool.uv.index]]`;
+`[[tool.poetry.source]]`, `[[tool.pdm.source]]`; a `uv.toml`, another `pyproject.toml` or a
+`pdm.toml` in the folders up to the root; `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
+`PIP_FIND_LINKS`, `PIP_NO_INDEX`, `UV_INDEX_URL`, `UV_EXTRA_INDEX_URL`, `UV_DEFAULT_INDEX`,
+`UV_INDEX`, `UV_FIND_LINKS`, `UV_NO_INDEX`, `PDM_PYPI_URL`; `PIP_CONFIG_FILE`, the machine's,
+the user's and the environment's own `pip.conf`; the user's and the machine's `uv.toml`, PDM's
+user config); a name `[tool.uv.sources]` gives a source; the project's own name; a URL or a
+path. PyPI's own address in any of these is no other index. With lookups on, the hint says why
+a name was not asked ("not looked up: --index-url in requirements.txt"). Tests run against an
+index on 127.0.0.1 (`registry::tests::Server`); none reaches the network, and the help was not
+tried against the real PyPI.
+
+What is left: the real PyPI tried by hand; the files beside `requirements.txt` the row may not
+list (`requirements-dev.txt`, pip-tools' `.in`) depend on the row's `manifests`; Poetry's tables;
+uv's own cache (`rkyv`, not read) and pip's HTTP cache; `requires-python` of a release against the
+project's (the simple API gives it per file); a release's summary in completion (not in the
+simple API); a hint for a requirement whose marker excludes the interpreter.
 
 ## What makes the tools show
 
@@ -220,7 +292,7 @@ functions are held by tests (above).
 
 ## The network
 
-Nothing of the pack reaches the network by itself. The installs on a click do (npm's registry
+Nothing of the pack reaches the network by itself. The manifest help asks PyPI only while the user's own `weep.pypi.registryLookups` is on, and never for a project that names another index (rung 5, "The network"). The installs on a click do (npm's registry
 for basedpyright, PyPI through uv for Ruff), as the web servers' do; uv is told to download no
 Python. The probe and discovery run nothing that installs (no pyenv, asdf or mise shim). No
 test reaches the network.
@@ -231,7 +303,8 @@ In `docs/weep-ids.md`, "The Python pack": the settings prefixes `weep.basedpyrig
 `weep.python.*`, `weep.pyright.*`, `weep.ruff.*`; the cache files `test-reporters/weep_pytest.py`,
 `weep_unittest.py`, `weep_protocol.py`; the folders `servers/pyright`, `servers/ruff` and
 `adapters/debugpy` (a debugpy put there by hand is found); the toolchain keys `uv:<name>`,
-`pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>`. No action id was added.
+`pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>`; rung 5's setting
+`weep.pypi.registryLookups` and the cache folder `pypi/`. No action id was added.
 
 ## What was seen
 
@@ -263,7 +336,7 @@ told apart only by their paths.
 
 ## Left
 
-- Rung 5 (above) and Coverage.
+- Rung 5's manifest help: what is left is listed in its part (above).
 - Fleet's Python REPL (`python/console/*`), `python.useCommonExtraPaths`,
   `python.terminal.activateVirtualEnv`, `conda.executable`, `pipenv.executable`,
   `poetry.executable` (Poetry's and pipenv's environments are not found).

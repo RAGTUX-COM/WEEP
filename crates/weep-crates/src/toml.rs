@@ -476,10 +476,29 @@ impl Reader<'_> {
                 && !inner.starts_with('"')
                 && !inner.starts_with('\'');
         }
+        // A quoted key ends at its closing quote: `"old==1.2.3",` in an
+        // array of PEP 508 strings (`pyproject.toml`) is a value, not
+        // `"old` = ... .
+        if let Some(q) = line.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            let Some(close) = line[1..].find(q) else {
+                return false;
+            };
+            let rest = line[close + 2..].trim_start();
+            return (rest.starts_with('=') && !rest.starts_with("=="))
+                || (rest.starts_with('.') && self.dotted_key_line(rest));
+        }
         let key_end = line
             .find(|c: char| !(c.is_alphanumeric() || "-_.'\" ".contains(c)))
             .unwrap_or(line.len());
-        key_end > 0 && line[key_end..].starts_with('=')
+        key_end > 0 && line[key_end..].starts_with('=') && !line[key_end..].starts_with("==")
+    }
+
+    /// The rest of a dotted key after a quoted segment (`."b" = 1`).
+    fn dotted_key_line(&self, rest: &str) -> bool {
+        let key_end = rest
+            .find(|c: char| !(c.is_alphanumeric() || "-_.'\" ".contains(c)))
+            .unwrap_or(rest.len());
+        rest[key_end..].starts_with('=') && !rest[key_end..].starts_with("==")
     }
 
     fn single_line_string(&mut self, q: u8) -> Str {
@@ -735,6 +754,23 @@ mod tests {
                 k(&["z"], Some("\"3\"")),
             ]
         );
+    }
+
+    #[test]
+    fn an_array_of_pep_508_strings_is_no_statement() {
+        let text = "deps = [\n  \"a>=1\",\n  \"old==1.2.3\",\n  \"b ; c == 'd'\",\n  \"open\n]\n\"quoted\" = 1\n";
+        let items = parse(text);
+        let Item::Pair(p) = &items[0] else { panic!() };
+        let Some(Value::Array { items: values, .. }) = &p.value else {
+            panic!()
+        };
+        let strings: Vec<&str> = values
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.value.as_str()))
+            .collect();
+        assert_eq!(strings, ["a>=1", "old==1.2.3", "b ; c == 'd'", "open"]);
+        // A quoted key is still a statement.
+        assert!(matches!(&items[1], Item::Pair(p) if p.key.names() == ["quoted"]));
     }
 
     #[test]

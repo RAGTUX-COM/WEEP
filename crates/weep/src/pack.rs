@@ -135,19 +135,32 @@ pub fn server_arguments(server: &weep_lang::Server, root: &Path, args: &mut Vec<
 /// The manifest help of the build tool with this name, in whichever
 /// crate implements it.
 fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
-    weep_crates::help(name).or_else(|| weep_npm::manifest_help(name))
+    weep_crates::help(name)
+        .or_else(|| weep_npm::manifest_help(name))
+        .or_else(|| weep_pyproject::manifest_help(name))
 }
 
 /// Whether `key` is a manifest help's switch for its registry lookups
-/// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`): its
+/// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`,
+/// `weep.pypi.registryLookups`): its
 /// settings row shows only where the build tool is present
 /// ([`Present::lookups_keys`], rule 4 of admission).
 pub fn is_lookups_key(key: &str) -> bool {
     weep_lang::LANGUAGES
         .iter()
         .filter_map(|row| row.build_tool.and_then(manifest_help_named))
+        .chain(
+            NATIVE_HELPS
+                .iter()
+                .filter_map(|name| manifest_help_named(name)),
+        )
         .any(|help| help.lookups_key == key)
 }
+
+/// The build tools WEEP has a native manifest help for: their lookups
+/// rows are hidden until the tool is present even while no row of the
+/// table names it (a pack disabled, a row not yet merged).
+const NATIVE_HELPS: [&str; 3] = ["cargo", "npm", "pyproject"];
 
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
@@ -850,6 +863,14 @@ mod tests {
             manifest_help(file).map(|h| h.lookups_key),
             Some("weep.npm.registryLookups")
         );
+        // Python's (`weep-pyproject`), found by its build tool's name; its
+        // settings row waits for the tool like npm's.
+        assert_eq!(
+            manifest_help_named("pyproject").map(|h| h.lookups_key),
+            Some("weep.pypi.registryLookups")
+        );
+        assert!(is_lookups_key("weep.pypi.registryLookups"));
+        assert!(!is_lookups_key("weep.other.registryLookups"));
         assert_eq!(
             build_tool_of_manifest(file)
                 .map(|t| t.id.to_string())
