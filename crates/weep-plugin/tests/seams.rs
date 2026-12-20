@@ -251,3 +251,102 @@ fn a_row_naming_another_packs_build_tool_is_refused() {
     // Nothing is left behind.
     assert!(testing::runner("mine:lines").is_none());
 }
+
+/// One instance behind the seams serves every workspace that uses it:
+/// each call gets the roots of the workspace its place is in, and a
+/// place in none gets none.
+#[test]
+fn each_seam_call_gets_the_roots_of_its_workspace() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    for (dir, text) in [(&a, "alpha\n"), (&b, "beta\n"), (&elsewhere, "gamma\n")] {
+        std::fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+        std::fs::write(dir.path().join("src/a.txt"), text).unwrap();
+        std::fs::write(dir.path().join("src/nested/tasks.txt"), "build\n").unwrap();
+    }
+    let real = |d: &tempfile::TempDir| d.path().canonicalize().unwrap();
+    let setup = Setup {
+        capabilities: weep_plugin::Capabilities {
+            read_workspace: true,
+            ..Default::default()
+        },
+        ..Setup::new("roots")
+    };
+    let pack: Shared = Arc::new(Mutex::new(
+        PackHost::new(None).unwrap().load(GUEST, setup).unwrap(),
+    ));
+    let roots = seams::Roots::default();
+    roots.set(1, vec![real(&a)]);
+    roots.set(2, vec![real(&b)]);
+    let rows = [BuildToolRow {
+        name: "roots:tasks".into(),
+        title: "Tasks".into(),
+        manifests: vec!["tasks.txt".into()],
+    }];
+    let done = seams::register_in(&pack, &rows, &roots).unwrap();
+    let held = |pack: &Shared| pack.lock().unwrap().roots().to_vec();
+
+    // The build tool: the folder's workspace.
+    let tool = weep_cargo::build_tool("roots:tasks").unwrap();
+    let project = tool.load(&b.path().join("src/nested")).unwrap();
+    assert_eq!(held(&pack), [real(&b)]);
+    // What the pack reads then is that workspace's.
+    let out = pack
+        .lock()
+        .unwrap()
+        .run("roots:read-file", weep_plugin::Context::default())
+        .unwrap();
+    assert_eq!(out.notices, ["beta\n"]);
+    tool.load(&a.path().join("src/nested")).unwrap();
+    assert_eq!(held(&pack), [real(&a)]);
+    project.launch(&serde_json::Value::Null, "build", "run");
+    assert_eq!(held(&pack), [real(&b)], "the project's own workspace");
+    // A folder in no workspace: no roots, so nothing of a workspace.
+    tool.load(&elsewhere.path().join("src/nested")).unwrap();
+    assert!(held(&pack).is_empty());
+    let err = pack
+        .lock()
+        .unwrap()
+        .run("roots:read-file", weep_plugin::Context::default())
+        .unwrap_err();
+    assert!(err.contains("no roots"), "{err}");
+
+    // Manifest help: the manifest's workspace.
+    let helper = weep_crates::help("roots:tasks")
+        .unwrap()
+        .open(Path::new("/unused"));
+    let manifest = a.path().join("src/nested/tasks.txt");
+    helper.survey_at(&manifest, a.path(), "x\n", None, weep_crates::Network::Off);
+    assert_eq!(held(&pack), [real(&a)]);
+    helper.complete_at(
+        &b.path().join("tasks.txt"),
+        b.path(),
+        "x",
+        1,
+        weep_crates::Network::Off,
+        false,
+    );
+    assert_eq!(held(&pack), [real(&b)]);
+
+    // A test run: its folder's workspace, kept for each line it reads
+    // whatever another call set meanwhile.
+    let runner = testing::runner("roots:lines").unwrap();
+    let command = Command {
+        cwd: a.path().join("src"),
+        ..command()
+    };
+    let prepared = (runner.setup)(None, None, &command);
+    let plan = (runner.plan)(&command, &prepared).unwrap();
+    let mut reader = plan.reader();
+    assert_eq!(held(&pack), [real(&a)]);
+    tool.load(&b.path().join("src/nested")).unwrap();
+    reader.feed(Stream::Stdout, "plain");
+    assert_eq!(held(&pack), [real(&a)]);
+
+    // A workspace closed: its places are in none.
+    roots.remove(2);
+    tool.load(&b.path().join("src/nested")).unwrap();
+    assert!(held(&pack).is_empty());
+    done.unregister();
+}

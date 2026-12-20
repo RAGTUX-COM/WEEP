@@ -9,6 +9,15 @@
 //! A pack is called through a lock ([`Shared`]): a reader of a run, a
 //! project's read on a worker thread and a manifest's survey may ask it at
 //! once, and each call waits for the one before.
+//!
+//! **Roots per call.** One instance serves every workspace that uses the
+//! pack (the registries are the process's, by name), so its roots are not
+//! the instance's: [`Roots`] holds each using workspace's roots, set by the
+//! app, and each call is given those of the workspace its folder or file is
+//! in (the deepest root that holds it), set on the instance under the lock
+//! for that call alone. A call about a place in no workspace gets none, so
+//! `readWorkspace` reads nothing there. Confinement and budgets are the
+//! host's as for any call.
 
 use crate::{world, Pack};
 use std::borrow::Cow;
@@ -31,6 +40,66 @@ fn lock(pack: &Shared) -> MutexGuard<'_, Pack> {
     pack.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The pack locked for a call with `roots`.
+fn lock_with(pack: &Shared, roots: Vec<PathBuf>) -> MutexGuard<'_, Pack> {
+    let mut p = lock(pack);
+    p.set_roots(roots);
+    p
+}
+
+/// The roots of the workspaces that use a pack behind the seams, each
+/// workspace's under a key of the app's (see the module's "Roots per
+/// call").
+#[derive(Clone, Debug, Default)]
+pub struct Roots(Arc<Mutex<Vec<(u64, Vec<PathBuf>)>>>);
+
+impl Roots {
+    fn all(&self) -> MutexGuard<'_, Vec<(u64, Vec<PathBuf>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Workspace `key` uses the pack, with these roots.
+    pub fn set(&self, key: u64, roots: Vec<PathBuf>) {
+        let mut all = self.all();
+        all.retain(|(k, _)| *k != key);
+        all.push((key, roots));
+    }
+
+    /// Workspace `key` no longer uses it.
+    pub fn remove(&self, key: u64) {
+        self.all().retain(|(k, _)| *k != key);
+    }
+
+    /// Whether no workspace uses it.
+    pub fn is_empty(&self) -> bool {
+        self.all().is_empty()
+    }
+
+    /// The roots of the workspace that `path` (a folder or a file, as a
+    /// seam's call names it) is in: the one with the deepest root holding
+    /// it, links resolved on both sides. None when no workspace holds it.
+    pub fn for_path(&self, path: &Path) -> Vec<PathBuf> {
+        if path.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let path = real(path);
+        let all = self.all();
+        all.iter()
+            .filter_map(|(_, roots)| {
+                let depth = roots
+                    .iter()
+                    .filter(|r| path.starts_with(real(r)))
+                    .map(|r| r.components().count())
+                    .max()?;
+                Some((depth, roots))
+            })
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, roots)| roots.clone())
+            .unwrap_or_default()
+    }
+}
+
 /// The name a seam knows a pack's part by: `<pack-id>:<name>`.
 pub fn part_name(pack: &str, name: &str) -> String {
     format!("{pack}:{name}")
@@ -42,30 +111,52 @@ pub fn part_name(pack: &str, name: &str) -> String {
 pub struct PackRunner {
     pack: Shared,
     dialect: String,
+    roots: Roots,
 }
 
 impl PackRunner {
     pub fn new(pack: Shared, dialect: &str) -> PackRunner {
+        PackRunner::with_roots(pack, dialect, Roots::default())
+    }
+
+    /// A runner whose runs read the workspace their folder is in.
+    pub fn with_roots(pack: Shared, dialect: &str, roots: Roots) -> PackRunner {
         PackRunner {
             pack,
             dialect: dialect.to_string(),
+            roots,
         }
     }
 
     /// The runner `<pack-id>:<dialect>` the Tests tool follows.
     pub fn runner(pack: &Shared, dialect: &str) -> Runner {
+        PackRunner::runner_in(pack, dialect, &Roots::default())
+    }
+
+    fn runner_in(pack: &Shared, dialect: &str, roots: &Roots) -> Runner {
         let id = part_name(lock(pack).id(), dialect);
-        Runner::external(&id, Arc::new(PackRunner::new(pack.clone(), dialect)))
+        let runner = PackRunner::with_roots(pack.clone(), dialect, roots.clone());
+        Runner::external(&id, Arc::new(runner))
+    }
+
+    fn reader_with(&self, roots: Vec<PathBuf>) -> Result<Box<dyn Reader>, String> {
+        let reader = lock_with(&self.pack, roots.clone()).reader(&self.dialect)?;
+        Ok(Box::new(PackReader {
+            pack: self.pack.clone(),
+            reader: Some(reader),
+            roots,
+        }))
     }
 }
 
 impl External for PackRunner {
     fn reader(&self) -> Result<Box<dyn Reader>, String> {
-        let reader = lock(&self.pack).reader(&self.dialect)?;
-        Ok(Box::new(PackReader {
-            pack: self.pack.clone(),
-            reader: Some(reader),
-        }))
+        self.reader_with(Vec::new())
+    }
+
+    /// The run's folder names its workspace, whose roots each call gets.
+    fn reader_in(&self, cwd: &Path) -> Result<Box<dyn Reader>, String> {
+        self.reader_with(self.roots.for_path(cwd))
     }
 }
 
@@ -74,6 +165,8 @@ impl External for PackRunner {
 struct PackReader {
     pack: Shared,
     reader: Option<crate::Reader>,
+    /// The roots of the run's workspace, given to each call.
+    roots: Vec<PathBuf>,
 }
 
 fn stopped(error: &str) -> TestEvent {
@@ -92,7 +185,8 @@ impl Reader for PackReader {
         let Some(reader) = &self.reader else {
             return vec![text()];
         };
-        let fed = lock(&self.pack).feed(reader, world_stream(stream), line);
+        let fed =
+            lock_with(&self.pack, self.roots.clone()).feed(reader, world_stream(stream), line);
         match fed {
             Ok(events) => events.into_iter().map(event).collect(),
             Err(error) => {
@@ -106,7 +200,7 @@ impl Reader for PackReader {
         let Some(reader) = self.reader.take() else {
             return Vec::new();
         };
-        match lock(&self.pack).finish(reader) {
+        match lock_with(&self.pack, self.roots.clone()).finish(reader) {
             Ok(events) => events.into_iter().map(event).collect(),
             Err(error) => vec![stopped(&error)],
         }
@@ -264,25 +358,39 @@ pub fn event(e: world::TestEvent) -> TestEvent {
 pub struct PackBuildTool {
     pack: Shared,
     manifests: Vec<String>,
+    roots: Roots,
 }
 
 impl PackBuildTool {
     pub fn new(pack: Shared, manifests: &[&str]) -> PackBuildTool {
+        PackBuildTool::with_roots(pack, manifests, Roots::default())
+    }
+
+    /// A build tool whose reads see the workspace the folder is in.
+    pub fn with_roots(pack: Shared, manifests: &[&str], roots: Roots) -> PackBuildTool {
         PackBuildTool {
             pack,
             manifests: manifests.iter().map(|m| m.to_string()).collect(),
+            roots,
         }
     }
 
     /// The build tool `<pack-id>:<name>`, called `title` in the tool.
     pub fn build_tool(pack: &Shared, name: &str, title: &str, manifests: &[&str]) -> BuildTool {
+        PackBuildTool::build_tool_in(pack, name, title, manifests, &Roots::default())
+    }
+
+    fn build_tool_in(
+        pack: &Shared,
+        name: &str,
+        title: &str,
+        manifests: &[&str],
+        roots: &Roots,
+    ) -> BuildTool {
         let id = part_name(lock(pack).id(), name);
         let words = Words::named(title, manifests.first().copied().unwrap_or("manifest"));
-        BuildTool::external(
-            &id,
-            words,
-            Arc::new(PackBuildTool::new(pack.clone(), manifests)),
-        )
+        let tool = PackBuildTool::with_roots(pack.clone(), manifests, roots.clone());
+        BuildTool::external(&id, words, Arc::new(tool))
     }
 }
 
@@ -296,9 +404,10 @@ impl build::External for PackBuildTool {
             .ok_or_else(|| format!("no {} in {}", self.manifests.join(" or "), dir.display()))?;
         let text = std::fs::read_to_string(&manifest)
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let nodes = lock(&self.pack).project(&manifest, &text)?;
+        let nodes = lock_with(&self.pack, self.roots.for_path(dir)).project(&manifest, &text)?;
         Ok(Arc::new(PackProject {
             pack: self.pack.clone(),
+            roots: self.roots.clone(),
             root: dir.to_path_buf(),
             manifest,
             nodes: nodes.into_iter().map(node).collect(),
@@ -309,6 +418,7 @@ impl build::External for PackBuildTool {
 /// What a pack's build tool read at one manifest.
 struct PackProject {
     pack: Shared,
+    roots: Roots,
     root: PathBuf,
     manifest: PathBuf,
     nodes: Vec<build::Node>,
@@ -342,7 +452,7 @@ impl build::Project for PackProject {
             .find(|a| a.id == action)?
             .kind
             == build::ActionKind::Debug;
-        let row = lock(&self.pack)
+        let row = lock_with(&self.pack, self.roots.for_path(&self.root))
             .launch(&self.manifest, node, action)
             .ok()??;
         Some(build::Launch {
@@ -404,17 +514,28 @@ pub fn node(n: crate::Node) -> build::Node {
 /// carries the manifest's text alone.
 pub struct PackHelper {
     pack: Shared,
+    roots: Roots,
 }
 
 impl PackHelper {
     pub fn new(pack: Shared) -> PackHelper {
-        PackHelper { pack }
+        PackHelper::with_roots(pack, Roots::default())
+    }
+
+    /// A helper whose calls read the workspace the manifest is in.
+    pub fn with_roots(pack: Shared, roots: Roots) -> PackHelper {
+        PackHelper { pack, roots }
     }
 
     /// The help of the build tool `<pack-id>:<name>`.
     pub fn help(pack: &Shared, name: &str) -> Help {
+        PackHelper::help_in(pack, name, &Roots::default())
+    }
+
+    fn help_in(pack: &Shared, name: &str, roots: &Roots) -> Help {
         let id = part_name(lock(pack).id(), name);
-        Help::external(&id, Arc::new(PackHelper::new(pack.clone())))
+        let helper = PackHelper::with_roots(pack.clone(), roots.clone());
+        Help::external(&id, Arc::new(helper))
     }
 }
 
@@ -448,7 +569,8 @@ impl Helper for PackHelper {
         _lock: Option<&str>,
         _network: Network,
     ) -> Survey {
-        let Ok(survey) = lock(&self.pack).survey(manifest, text) else {
+        let roots = self.roots.for_path(manifest);
+        let Ok(survey) = lock_with(&self.pack, roots).survey(manifest, text) else {
             return Survey::default();
         };
         Survey {
@@ -493,7 +615,8 @@ impl Helper for PackHelper {
         _network: Network,
         _search: bool,
     ) -> Completion {
-        let Ok(completion) = lock(&self.pack).complete(manifest, text, caret) else {
+        let roots = self.roots.for_path(manifest);
+        let Ok(completion) = lock_with(&self.pack, roots).complete(manifest, text, caret) else {
             return Completion::default();
         };
         Completion {
@@ -554,6 +677,16 @@ impl Registered {
 /// (`<pack-id>:<name>`), its build tool and its manifest help where it
 /// exports them. A row naming another pack's build tool is refused.
 pub fn register(pack: &Shared, build_tools: &[BuildToolRow]) -> Result<Registered, String> {
+    register_in(pack, build_tools, &Roots::default())
+}
+
+/// [`register`], each part's calls given the roots of the workspace (of
+/// `roots`) their place is in.
+pub fn register_in(
+    pack: &Shared,
+    build_tools: &[BuildToolRow],
+    roots: &Roots,
+) -> Result<Registered, String> {
     let (id, dialects, has_build, has_help) = {
         let p = lock(pack);
         (
@@ -566,7 +699,7 @@ pub fn register(pack: &Shared, build_tools: &[BuildToolRow]) -> Result<Registere
     let mut done = Registered::default();
     let result = (|| {
         for dialect in &dialects {
-            testing::register(PackRunner::runner(pack, dialect))?;
+            testing::register(PackRunner::runner_in(pack, dialect, roots))?;
             done.runners.push(part_name(&id, dialect));
         }
         for row in build_tools {
@@ -577,13 +710,13 @@ pub fn register(pack: &Shared, build_tools: &[BuildToolRow]) -> Result<Registere
                 .ok_or_else(|| format!("the build tool `{}` is not the pack {id}'s", row.name))?;
             let manifests: Vec<&str> = row.manifests.iter().map(String::as_str).collect();
             if has_build {
-                weep_cargo::register(PackBuildTool::build_tool(
-                    pack, name, &row.title, &manifests,
+                weep_cargo::register(PackBuildTool::build_tool_in(
+                    pack, name, &row.title, &manifests, roots,
                 ))?;
                 done.build_tools.push(row.name.clone());
             }
             if has_help {
-                weep_crates::help::register(PackHelper::help(pack, name))?;
+                weep_crates::help::register(PackHelper::help_in(pack, name, roots))?;
                 done.helps.push(row.name.clone());
             }
         }
@@ -595,5 +728,42 @@ pub fn register(pack: &Shared, build_tools: &[BuildToolRow]) -> Result<Registere
             done.unregister();
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_gets_the_roots_of_the_deepest_workspace_that_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().canonicalize().unwrap();
+        let inner = outer.join("inner");
+        let other = outer.join("other");
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = Roots::default();
+        assert!(roots.is_empty());
+        // A workspace of two roots, and one opened inside it.
+        roots.set(1, vec![outer.clone(), other.clone()]);
+        roots.set(2, vec![inner.clone()]);
+        assert_eq!(roots.for_path(&inner.join("src")), [inner.clone()]);
+        assert_eq!(roots.for_path(&other), [outer.clone(), other.clone()]);
+        assert_eq!(
+            roots.for_path(&outer.join("x.txt")),
+            [outer.clone(), other.clone()]
+        );
+        assert!(roots.for_path(Path::new("/nowhere/at/all")).is_empty());
+        assert!(roots.for_path(Path::new("")).is_empty());
+        // Set again: replaced, not added.
+        roots.set(2, vec![other.clone()]);
+        assert_eq!(
+            roots.for_path(&inner.join("src")),
+            [outer.clone(), other.clone()]
+        );
+        roots.remove(1);
+        roots.remove(2);
+        assert!(roots.is_empty() && roots.for_path(&inner).is_empty());
     }
 }

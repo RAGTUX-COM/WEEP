@@ -332,6 +332,12 @@ pub struct Runner {
 pub trait External: Send + Sync {
     /// A reader for one run's lines; the error is said in the console.
     fn reader(&self) -> Result<Box<dyn Reader>, String>;
+    /// A reader for one run's lines in the folder `cwd` (its row's
+    /// working folder): what a pack's runner reads the workspace from.
+    fn reader_in(&self, cwd: &std::path::Path) -> Result<Box<dyn Reader>, String> {
+        let _ = cwd;
+        self.reader()
+    }
     /// How its tests read.
     fn dialect(&self) -> Dialect {
         Dialect::PLAIN
@@ -386,7 +392,7 @@ impl Plan for ExternalPlan {
         &self.command
     }
     fn reader(&self) -> Box<dyn Reader> {
-        match self.external.reader() {
+        match self.external.reader_in(&self.command.cwd) {
             Ok(reader) => reader,
             Err(message) => Box::new(Refused(Some(message))),
         }
