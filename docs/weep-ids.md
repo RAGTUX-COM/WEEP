@@ -320,6 +320,20 @@ tool's, the debugger's and `reformat-code` carry the pack.
 | `pyproject` | build tool name | The Python row's `build_tool` (`weep-pyproject`): the build tool's tool ("Python") and Coverage. A manifest help registered under the same name is found by it |
 | `buildChoices.pyproject` | key in `layout.json`'s `buildChoices` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Under its own key because `buildChoices` is one value a workspace: a value without it (cargo's features) is not taken |
 
+## The C# and F# pack (`docs/csharp.md`)
+
+Rung 0 (text) adds no action and no setting: the rows' ids (`csharp`, `fsharp`, `razor`) are
+VS Code's and the servers', and Fleet's `dotnet/*` actions, `dotnet.*` keys and run.json types
+come with the rungs that do what they name. Names of WEEP's own it adds:
+
+| Id | Kind | What |
+|---|---|---|
+| `dotnet` | bundled pack id | The pack (decision 11), "C# and F#" in the Plugins tab, `packs/dotnet`; `weep.packs.disabled` takes it out whole |
+| `weep.named-children` | a tree-sitter injection property, `(#set! weep.named-children)` | WEEP's own, in `weep-syntax`'s injection queries (`layers.rs`): the content node's own tokens stay in the layer's ranges and only its named children are left out (Razor's elements: their `<`, `>`, `</` HTML's, their `@` expressions and Razor attributes the host's); a combined layer's ranges are put in the text's order. Not a setting or an action |
+| `type.value`, `function.static` | highlight capture names | `weep-syntax`'s capture table (`CAPTURES`): a C# struct's or enum's name where declared, painted `identifier.typeParameter` (the colour Fleet gives it), and an F# static member's, painted `identifier.method.static`. Capture names, not keys: the keys are Fleet's |
+| `fsharp_signature` | grammar name | The F# row's signature twin (`.fsi`), chosen by the file's extension (`weep_syntax::Language::from_path`); no row names it |
+| `weep/file-csharp`, `weep/file-fsharp`, `weep/file-razor` | icon names | WEEP's own outline drawings, a C and an F with a sharp and an `@` (`crates/weep/assets/icons/weep/`) |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file

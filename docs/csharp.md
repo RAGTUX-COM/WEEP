@@ -1,6 +1,7 @@
 # C# and F#: the pack, at its start
 
-Written on 2026-12-20 on the branch `lane/csharp`, before any code. This is the start of the
+Written on 2026-12-20 on the branch `lane/csharp`, before any code; rung 0 built the same day
+on `lane/dotnet0` ("Rungs"). This is the start of the
 C# and F# pack (`docs/roadmap.md`, "The packs", entry 4), which the roadmap says begins with a
 written list of what will be missing. It holds the decisions to take, that list, the rungs
 planned, what makes the tools show, the network and what the probe saw that matters to WEEP.
@@ -274,6 +275,9 @@ inside its unfree VS Code extension though they are built from MIT sources; csha
 `--features razor-support` (flag checked, behaviour not). **Recommended:** Razor and Blazor at
 rung 0 only, the route chosen after each is run on a `.razor` fixture. **Decided by the owner (2026-12-20), as recommended:** Razor and Blazor are in the
 pack at rung 0, the route chosen after the three are run on a fixture.
+**Rung 0 built (2026-12-20)**: tree-sitter-razor-modern 1.2.1 (MIT), the maintained fork of
+the grammar named above, builds cleanly on WEEP's tree-sitter; `.razor` and `.cshtml` are a
+row of the pack with C#'s colours and HTML's elements ("Rung 0: text").
 
 ### 11. One pack or two
 
@@ -470,19 +474,126 @@ evaluation and setting; coverage through coverlet; F# at near parity.
 Sizes as the roadmap's (S to XL); the pack as a whole is XL. C# and F# climb together; F#'s
 rung 1 is the cheapest of the pack.
 
-| Rung | What | Open tool (licence, version the probe ran) | Size |
-|---|---|---|---|
-| 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M |
-| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L |
-| 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M |
-| 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L |
-| 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M |
-| 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L |
-| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item |
+| Rung | What | Open tool (licence, version the probe ran) | Size | State |
+|---|---|---|---|---|
+| 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M | Built 2026-12-20 (`lane/dotnet0`, "Rung 0: text" below): tree-sitter-c-sharp 0.25.0, tree-sitter-fsharp 0.3.13, Razor too (tree-sitter-razor-modern 1.2.1); colours measured against Fleet; project files without a row until rung 5 |
+| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | Not started |
+| 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Not started |
+| 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Not started |
+| 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
+| 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Not started |
+| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Not started |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
 tested against the real tool, each id in `docs/weep-ids.md`, each constant an estimate in
 `docs/fleet-probe.md`, the surfaces seen in both skins, the quiet test.
+
+### Rung 0: text
+
+Built 2026-12-20 on `lane/dotnet0`. The bundled pack `dotnet` ("C# and F#", decision 11;
+`packs/dotnet`) with three rows and no tool: `csharp` (`.cs`, `.csx`), `fsharp` (`.fs`,
+`.fsi`, `.fsx`, `.fsscript`) and `razor` (`.razor`, `.cshtml`), each a grammar and comment
+marks (`//` and `/* */`, `//` and `(* *)`, Razor's `@* *@`). The ids are VS Code's and the
+servers'; snippets go by `csharp`, `fsharp`, `razor` (a `.razor`) and `aspnetcorerazor` (a
+`.cshtml`).
+
+**The grammars**, each vendored under `crates/` and put in through `[patch.crates-io]` with
+its `parser.c` gzipped and its large parse states written in tree-sitter's compact form at
+build time (tree-sitter-sequel's `compact.rs`; the same trees, checked on the fixtures):
+
+| Grammar | Licence | Its parser in the binary (the static library's size) |
+|---|---|---|
+| tree-sitter-c-sharp 0.25.0 (the latest; the plan named 0.23.1) | MIT | 2.7 MB, not 5.4 |
+| tree-sitter-fsharp 0.3.13 (two grammars: source files and `.fsi` signature files) | MIT | 7.4 MB, not 14.1 |
+| tree-sitter-razor-modern 1.2.1 (a fork of tris203/tree-sitter-razor, which extends tree-sitter-c-sharp; LICENSE and NOTICE kept) | MIT | 4.2 MB, not 9.4 |
+
+All three are ABI 15 on WEEP's tree-sitter 0.27.3 and build with `cc` alone (no build script
+needed mending; the vendoring is for the size). An `.fsi` file is parsed with F#'s signature
+grammar, the F# row's twin, by its extension (`weep_syntax::Language::from_path`).
+
+**Colours**: measured against Fleet 1.48 on a `.cs` and an `.fs` file with Smart Mode off
+(`docs/fleet-probe.md`, "C# and F#: the colours of a file"). The queries are WEEP's own on the
+grammars' nodes, not the grammars' stock (Neovim's) ones. Two capture rows are new: a C#
+struct's or enum's name where declared in Fleet's type-parameter colour (`type.value`), an F#
+static member's name as `identifier.method.static`. Fleet paints a C# method's declaration as a
+call, F#'s function declarations white and semi-bold, C#'s `this` as a keyword and F#'s self
+identifier as `identifier.this`, escapes and format specifiers as their string. What Fleet did
+not show is painted by analogy and listed there as estimates, Razor whole among them: C#'s
+query fitted to Razor's grammar (`dotnet::razor_highlights`), its directives and transitions
+as `metadata`, its elements one combined layer of HTML's grammar through WEEP's injection
+setting `weep.named-children` (the element's tokens stay in the layer, its Razor expressions
+and attributes are the host's).
+
+**Syntax errors**: C#'s are problems (the grammar parsed 160 files of a real project, some
+14,000 lines, without one, and an unparsed `#if` branch is one node, not an error). F#'s are
+not: the grammar misread 4 of 82 files of two real projects (some 21,000 lines that compile),
+a `#nowarn` between a union's cases among them (`tests/dotnet.rs`). Razor's are not (a young
+grammar, HTML inside). FsAutoComplete and roslyn-ls say what is wrong at rung 1.
+
+**Symbols** (every kind an estimate: Fleet's Symbols tool was not seen on .NET files): C#'s
+namespaces (block-scoped and file-scoped), classes and records with a primary constructor's
+parameters, structs, interfaces, enums with their members, delegates, methods, constructors,
+operators, properties, indexers, events, fields and constants, top-level functions, a local
+function listed and found but never declared; F#'s modules and namespaces, unions with their
+cases, records with their fields, classes with their members (methods, properties, abstract
+members with their signatures, static members), interfaces (a type of abstract members alone),
+exceptions, a module's `let` functions (with their arguments) and values (a `[<Literal>]` one a
+constant), a signature file's `val`s; a Razor component's `@code` members.
+
+**Folds**: braces, `/* */` and `(* *)` comments, C#'s `///` runs; F#'s offside declarations
+(a `let`, a type, a member, a module) from the end of their first line to their last code, a
+comment after them left out. **Brackets**, comment toggles and the comments and strings the
+spellchecker and the TODO tool read (F#'s `///` lines among them). **`complete-statement`** in
+C#'s form (IntelliJ's, an estimate): a statement gets its `;`, a head (`if`, `foreach`,
+`class`, a method among a class's members) a braced body, a list's item its `,`; an attribute
+line gets nothing, an interface's or an abstract method a `;`; F#'s and Razor's close brackets and strings and
+end nothing (F#'s blocks go by indentation). Enter in F# goes one level in after a line whose code ends in `=`, `->` or `<-` or in a word
+that opens a block (`then`, `else`, `do`, `with`, `try`, `finally`, `function`, `begin`,
+`lazy`), through the indent seam Python's took (`weep_syntax::indent`; an estimate of
+IntelliJ's F# editor, Fleet's unprobed); nothing steps out, F#'s bodies end by indentation
+alone.
+
+**Icons**: WEEP's own outlines, `weep/file-csharp` (a C with a sharp), `weep/file-fsharp` (an F
+with one) and `weep/file-razor` (an `@`); no Fleet or Rider drawing, and the expui set has none
+for these. The tui skin's `C` green, `F` blue, `@` green.
+
+**What makes the pack show** at this rung: nothing runs for it. A C#, F# or Razor file in the
+index makes its row present, which brings no tool, toolchain item, adapter or process (`pack.rs`'
+`a_dotnet_folder_brings_nothing_and_its_files_only_text`); a folder of solution and project
+files, `global.json`, `Directory.Build.props` and the rest makes nothing of the pack present
+(weep-lang's `csharp_and_fsharp_are_text_and_a_project_alone_is_nothing`). The project files
+get no row before rung 5: as plain text they need none, and their row is the build tool's
+(decision 6), as CMake's is C's and C++'s; a row now would make a project file a language
+present before the decision that it brings the build tool's tool applies.
+
+**Seen on screen** (2026-12-20, `xprobe.py` display 353, scale 2, this branch's release build):
+the probe's `.cs` and `.fs` files, an `.fsi` and a `.razor` page opened through Goto in the
+`fleet` skin and again in the `tui` skin. The `.cs` and `.fs` shots were read by the same
+script as Fleet's, token by token: every token the colour Fleet gives it but `side` in the base
+call (above); the tree's and the tabs' icons WEEP's own, the status bar's "C#" and "F#". The
+`.fsi` file on the signature grammar (its `val`s white and semi-bold, `Make` italic), the Razor
+page with its tags in HTML's colours, its `@` words green, its `@code` C#'s; in the tui skin the
+letters `C`, `F`, `@` in the tree and the tabs.
+
+**The quiet test** (2026-12-20): `tools/fleet-probe/quiet.py` on eight scenes of the Fleet
+fixture (`editor`, `goto`, `fold`, `panels`, `tabs`, `smart`, `search-tool`, `pack-index`),
+this branch's release build against `main`'s (`e5bcc7c`, built from an archive of it in a
+scratch folder with its own target folder), WEEP under `strace -f -e trace=execve`, displays
+355 to 364. The release binary grew from 142.2 MB to 156.8 MB (the three grammars).
+
+| What | Result |
+|---|---|
+| Programs | the same set from both builds, scene by scene: `git`, `cargo` (and `.cargo-wrapped`), `rustc`, `rust-analyzer` and its proc-macro server; nothing of .NET (no `dotnet`, server or adapter exists for the pack yet) |
+| Shots | 59 a build: 41 the same to the pixel in the first pair of runs. Of the 18 others, the three of `pack-index` show the pack in the Plugins tab ("Bundled 11", the row "C# and F# 0.1.0 · dotnet" after Python), as the tab lists every bundled pack whatever the workspace holds; three of `smart` differ by the caret's blink alone; the other twelve (`editor`, `fold`, `goto`, `panels`, `tabs`) by the moment rust-analyzer and `cargo check` answered (a `target` folder in the tree, code vision and semantic colours in one shot and not the other). `main`'s build played again on those five scenes gave shots equal to this branch's to the pixel in all but three of `tabs` (`hover`, `modified`, `tooltip`), which differ between `main`'s own two runs as much |
+
+**Left after rung 0**: the project and solution files as plain text until rung 5 gives them
+their row (an XML grammar, tree-sitter-xml, would colour them; not taken now); Razor's colours
+not seen in Fleet (a probe of a `.razor` file would settle them); C#'s `#region` and
+`#endregion` do not fold as a pair (each is a line of its own in the grammar); the symbol kinds
+and `complete-statement` unprobed in Fleet; F#'s grammar misreads some valid code (its errors
+are unsaid, but its colours there may be off until the grammar grows); the inheritance marks
+(`relations.rs`) wait for rung 1's type hierarchy, as do test calls (rung 3). Rung 1 next:
+roslyn-ls (else csharp-ls) and FsAutoComplete on a file of theirs with Smart Mode on.
 
 ## What makes the tools show
 
