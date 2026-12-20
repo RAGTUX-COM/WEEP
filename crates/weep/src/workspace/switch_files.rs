@@ -1,6 +1,8 @@
 //! Ctrl+Tab's "Switch Files" in the workspace (`switcher.rs` holds its
-//! rules): the order the files were shown in, the list over the active
-//! split, the file opened in its tab.
+//! rules): the order the tabs were shown in, the list over the active
+//! split, the tab opened. Every tab of the splits is listed: files by their
+//! document, and Settings, Keymap, diffs and tools dropped among the
+//! editor's tabs by themselves (`Tab::switch_key`).
 
 use super::*;
 use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
@@ -8,20 +10,25 @@ use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
 /// Ctrl+Tab's "Switch Files" while it shows.
 pub(super) struct SwitchFiles {
     pub(super) popup: Entity<ListPopup>,
-    /// Its rows' documents.
+    /// Its rows' keys (`Tab::switch_key`).
     targets: Vec<EntityId>,
 }
 
 impl Workspace {
-    /// The file shown is the first in the order of use (none while the
+    /// The tab shown is the first in the order of use (none while the
     /// list itself shows, as the order is what it lists).
     pub(super) fn follow_switch_order(&mut self, cx: &App) {
         if self.switcher.is_some() {
             return;
         }
-        if let Some(editor) = self.active_editor() {
-            let doc = editor.read(cx).document.entity_id();
-            crate::switcher::touch(&mut self.switch_used, doc);
+        // An editor tab docked in a panel counts while it has the focus.
+        let docked = self
+            .docked_active
+            .and_then(|id| self.docked_tab(id))
+            .filter(|t| t.editor().is_some());
+        let tab = docked.or_else(|| self.panes.get(self.active_pane).and_then(Pane::active_tab));
+        if let Some(key) = tab.map(|t| t.switch_key(cx)) {
+            crate::switcher::touch(&mut self.switch_used, key);
         }
     }
 
@@ -50,13 +57,13 @@ impl Workspace {
             popup.update(cx, |p, cx| p.step_selection(forward, cx));
             return;
         }
-        // Every editor tab of the splits, keyed by its document.
+        // Every tab of the splits, keyed by `Tab::switch_key`.
         let tabs: Vec<(usize, &Tab, EntityId)> = self
             .panes
             .iter()
             .enumerate()
             .flat_map(|(p, pane)| pane.tabs.iter().map(move |t| (p, t)))
-            .filter_map(|(p, t)| t.editor().map(|e| (p, t, e.read(cx).document.entity_id())))
+            .map(|(p, t)| (p, t, t.switch_key(cx)))
             .collect();
         if tabs.is_empty() {
             return;
@@ -96,7 +103,7 @@ impl Workspace {
                     }
                 };
                 this.switcher = None;
-                match target.and_then(|doc| this.tab_of_document(doc, cx)) {
+                match target.and_then(|key| this.tab_of_key(key, cx)) {
                     Some((p, ix)) => this.activate_tab(p, ix, window, cx),
                     None => this.focus_editor_now(window, cx),
                 }
@@ -110,12 +117,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Row `ix`'s × (or Delete): every tab of its file closes and the row
+    /// Row `ix`'s × (or Delete): every tab of its file (or the tab itself)
+    /// closes and the row
     /// goes, the list staying with the focus. A file with unsaved changes
     /// is asked about as any closed tab is, the list making way for the
     /// question.
     fn switcher_close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((popup, doc)) = self
+        let Some((popup, key)) = self
             .switcher
             .as_ref()
             .and_then(|s| Some((s.popup.clone(), *s.targets.get(ix)?)))
@@ -126,10 +134,7 @@ impl Workspace {
             .panes
             .iter()
             .flat_map(|pane| pane.tabs.iter())
-            .filter(|t| {
-                t.editor()
-                    .is_some_and(|e| e.read(cx).document.entity_id() == doc)
-            })
+            .filter(|t| t.switch_key(cx) == key)
             .collect();
         let dirty = tabs.iter().any(|t| t.is_dirty(cx));
         let ids: Vec<EntityId> = tabs.iter().map(|t| t.id()).collect();
@@ -140,8 +145,8 @@ impl Workspace {
             return;
         }
         self.close_tabs(ids, window, cx);
-        if self.tab_of_document(doc, cx).is_none() {
-            self.switch_used.retain(|d| *d != doc);
+        if self.tab_of_key(key, cx).is_none() {
+            self.switch_used.retain(|d| *d != key);
             if let Some(s) = &mut self.switcher {
                 s.targets.remove(ix);
             }
@@ -160,14 +165,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tab showing `doc`: the active split's if it has one, else the
-    /// first split's that does.
-    fn tab_of_document(&self, doc: EntityId, cx: &App) -> Option<(usize, usize)> {
+    /// The tab of `key` (`Tab::switch_key`): the active split's if it has
+    /// one, else the first split's that does.
+    fn tab_of_key(&self, key: EntityId, cx: &App) -> Option<(usize, usize)> {
         let in_pane = |p: usize| {
-            self.panes[p].tabs.iter().position(|t| {
-                t.editor()
-                    .is_some_and(|e| e.read(cx).document.entity_id() == doc)
-            })
+            self.panes[p]
+                .tabs
+                .iter()
+                .position(|t| t.switch_key(cx) == key)
         };
         if let Some(ix) = in_pane(self.active_pane) {
             return Some((self.active_pane, ix));

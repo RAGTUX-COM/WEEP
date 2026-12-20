@@ -787,6 +787,16 @@ impl Tab {
         }
     }
 
+    /// What Ctrl+Tab's "Switch Files" lists the tab as: an editor by its
+    /// document (a file in two tabs is one row), any other tab (Settings,
+    /// Keymap, a diff, a tool) by itself.
+    fn switch_key(&self, cx: &App) -> EntityId {
+        match self.editor() {
+            Some(e) => e.read(cx).document.entity_id(),
+            None => self.id(),
+        }
+    }
+
     fn is_dirty(&self, cx: &App) -> bool {
         self.editor().is_some_and(|e| e.read(cx).is_dirty(cx))
     }

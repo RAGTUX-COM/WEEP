@@ -413,7 +413,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<(effects::BufferRow, Entity<EditorView>)> {
         let current = editor.read(cx).document.entity_id();
-        let alternate = self.switch_used.iter().copied().find(|d| *d != current);
+        // The order of use holds other tabs too (Settings, Keymap…): the
+        // alternate is the last shown file's document.
+        let docs: Vec<EntityId> = self
+            .every_tab()
+            .filter_map(Tab::editor)
+            .map(|e| e.read(cx).document.entity_id())
+            .collect();
+        let alternate = self
+            .switch_used
+            .iter()
+            .copied()
+            .find(|d| *d != current && docs.contains(d));
         let shown: Vec<EntityId> = self
             .panes
             .iter()
