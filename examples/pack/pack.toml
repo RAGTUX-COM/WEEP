@@ -1,11 +1,11 @@
-# A sample pack: one action, a test runner's dialect, a tool, a status item and a
-# settings page. The manifest's form is weep-pack's (docs/plugins.md, "The pack format"):
+# A sample pack: one action, a test runner's dialect, a tool, a status item, code
+# vision with gutter marks, a Goto group and a settings page. The manifest's form is weep-pack's (docs/plugins.md, "The pack format"):
 # `parts` names what the component exports, and `weep --check-pack` compares the two.
 id = "sample"
 name = "Sample"
 version = "0.2.0"
 world = "weep:pack@0.2.0"
-parts = ["actions", "test-runner", "tool", "status", "settings"]
+parts = ["actions", "test-runner", "tool", "status", "settings", "code-vision", "goto"]
 
 [capabilities]
 readDocument = true

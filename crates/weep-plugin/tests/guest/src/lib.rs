@@ -18,8 +18,8 @@ use exports::weep::pack0_1_0::test_runner::{
     self, Assertion, Comparison, Failed, Failure, Finished, Location, Outcome, Output, Suite,
     SuiteFinished, SuiteInfo, SuiteStarted, Summary, Test, TestEvent, Text,
 };
-use std::cell::RefCell;
 use exports::weep::pack0_2_0::{code_vision, goto, settings_page, status, tool};
+use std::cell::RefCell;
 use weep::pack0_1_0::types::{Edit, Range, Stream};
 use weep::pack0_1_0::{data, document, notify::notify, processes, workspace};
 use weep::pack0_2_0::shown::{self, Surface};
@@ -183,14 +183,19 @@ impl actions::Guest for TestGuest {
                 Ok(())
             }
             "chosen" => {
-                notify(&format!("chosen {}", shown::chosen().unwrap_or("nothing".into())));
+                notify(&format!(
+                    "chosen {}",
+                    shown::chosen().unwrap_or("nothing".into())
+                ));
                 Ok(())
             }
             "setting" => {
                 notify(&format!(
-                    "greeting {} loud {} other {}",
+                    "greeting {} loud {} tags {} limits {} other {}",
                     settings::get("greeting").unwrap_or("none".into()),
                     settings::get("loud").unwrap_or("none".into()),
+                    settings::get("tags").unwrap_or("none".into()),
+                    settings::get("limits").unwrap_or("none".into()),
                     settings::get("other.key").unwrap_or("none".into()),
                 ));
                 Ok(())
@@ -581,8 +586,27 @@ impl tool::Guest for TestGuest {
             }),
         };
         let refreshes = REFRESHES.with(|r| *r.borrow());
+        // Fill, always; the chosen row's key said, once there are rows.
+        let buttons = vec![
+            tool::ToolbarButton {
+                icon: tool::ButtonIcon::Refresh,
+                tooltip: "Fill".into(),
+                action: "refresh".into(),
+                enabled: true,
+            },
+            tool::ToolbarButton {
+                icon: tool::ButtonIcon::Run,
+                tooltip: "Say the chosen row".into(),
+                action: "chosen".into(),
+                enabled: refreshes > 0,
+            },
+        ];
         if refreshes == 0 {
-            return Ok(tool::ToolModel { rows: Vec::new(), empty });
+            return Ok(tool::ToolModel {
+                rows: Vec::new(),
+                empty,
+                buttons,
+            });
         }
         let mut a = row(None, "a", tool::Kind::Folder);
         a.secondary = Some(format!("{refreshes} fills"));
@@ -597,6 +621,7 @@ impl tool::Guest for TestGuest {
         Ok(tool::ToolModel {
             rows: vec![a, file, run, row(None, "b", tool::Kind::Error)],
             empty,
+            buttons,
         })
     }
 }
@@ -623,7 +648,11 @@ impl settings_page::Guest for TestGuest {
     fn schema() -> String {
         r#"{"type": "object", "properties": {
             "greeting": {"type": "string", "title": "Greeting", "description": "What to say", "default": "hello"},
-            "loud": {"type": "boolean", "title": "Loud", "default": false}
+            "loud": {"type": "boolean", "title": "Loud", "default": false},
+            "tags": {"type": "array", "title": "Tags", "items": {"type": "string"}, "default": ["a"]},
+            "limits": {"type": "object", "title": "Limits", "properties": {
+                "lines": {"type": "integer", "minimum": 0}, "strict": {"type": "boolean"}
+            }, "default": {"lines": 3}}
         }}"#
         .into()
     }
@@ -646,12 +675,39 @@ impl code_vision::Guest for TestGuest {
             })
             .collect()
     }
+
+    /// A mark on each line that starts with `#`: a heading of the first
+    /// level is implemented, a deeper one implementing.
+    fn marks(_context: Context) -> Vec<code_vision::Mark> {
+        let Ok(text) = document::read() else {
+            return Vec::new();
+        };
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with('#'))
+            .map(|(ix, l)| {
+                let level = l.chars().take_while(|c| *c == '#').count();
+                code_vision::Mark {
+                    key: format!("mark {}", ix + 1),
+                    line: ix as u32 + 1,
+                    kind: if level == 1 {
+                        code_vision::MarkKind::Implemented
+                    } else {
+                        code_vision::MarkKind::Implementing
+                    },
+                    tooltip: format!("Heading of level {level}"),
+                    action: Some("chosen".into()),
+                }
+            })
+            .collect()
+    }
 }
 
 impl goto::Guest for TestGuest {
     fn group(_context: Context) -> goto::ItemGroup {
         goto::ItemGroup {
             title: "Test items".into(),
+            before_query: true,
             items: vec![
                 goto::Item {
                     key: "file".into(),

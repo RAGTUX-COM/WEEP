@@ -602,8 +602,8 @@ fn manifest_help_surveys_and_completes() {
 }
 
 /// The sample pack (`examples/pack`) exports actions, a test runner, a
-/// tool, status items and a settings page alone: the host loads the parts
-/// a pack has.
+/// tool, status items, a settings page, code vision and a Goto group alone:
+/// the host loads the parts a pack has.
 #[test]
 fn the_sample_pack_loads_with_only_its_parts() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack/pack.wasm");
@@ -631,6 +631,8 @@ fn the_sample_pack_loads_with_only_its_parts() {
             weep_plugin::CodePart::Tool,
             weep_plugin::CodePart::Status,
             weep_plugin::CodePart::Settings,
+            weep_plugin::CodePart::CodeVision,
+            weep_plugin::CodePart::Goto,
         ]
     );
     assert!(weep_pack::part_problems(&manifest.parts, &pack.parts()).is_empty());
@@ -667,9 +669,28 @@ fn the_sample_pack_loads_with_only_its_parts() {
     let items = pack.status(&call).unwrap();
     assert_eq!(items[0].text, "2 words");
     assert_eq!(items[0].action.as_deref(), Some("sample:word-count"));
+    assert_eq!(model.buttons[0].action, "sample:word-count");
     let page = pack.settings_page().unwrap();
     let keys: Vec<&str> = page.iter().map(|s| s.key.as_str()).collect();
-    assert_eq!(keys, ["minLength", "ignoreCase", "sort"]);
+    assert_eq!(keys, ["minLength", "ignoreCase", "sort", "watched"]);
+    // Code vision over the headings, a mark on each watched word's line,
+    // its words in Goto.
+    let notes = Context {
+        settings: vec![("watched".into(), serde_json::json!(["todo"]))],
+        ..document("/w/a.md", "# One\nsome words\n## Two\nTODO this\n")
+    };
+    let entries = pack.code_vision(&notes).unwrap();
+    let labels: Vec<(u32, &str)> = entries.iter().map(|e| (e.line, e.label.as_str())).collect();
+    assert_eq!(labels, [(1, "2 words"), (3, "2 words")]);
+    let marks = pack.code_marks(&notes).unwrap();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        (marks[0].line, marks[0].tooltip.as_str()),
+        (4, "Watched word: todo")
+    );
+    let group = pack.goto_group(&notes).unwrap();
+    assert!(group.before_query);
+    assert_eq!(group.title, "Words");
     let events = lines(
         &mut pack,
         "tap",
@@ -744,6 +765,19 @@ fn a_tool_is_a_model_the_pack_says_changed() {
     assert_eq!(tools, ["Items", "Never answers"]);
     let empty = pack.tool_model("items", &Context::default()).unwrap();
     assert!(empty.rows.is_empty());
+    // The toolbar: its buttons whether or not there are rows.
+    let buttons: Vec<(&str, &str, bool)> = empty
+        .buttons
+        .iter()
+        .map(|b| (b.tooltip.as_str(), b.action.as_str(), b.enabled))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            ("Fill", "test:refresh", true),
+            ("Say the chosen row", "test:chosen", false)
+        ]
+    );
     assert_eq!(empty.empty.title, "No items");
     assert_eq!(
         empty.empty.button,
@@ -760,6 +794,7 @@ fn a_tool_is_a_model_the_pack_says_changed() {
     assert!(pack.take_changed().is_empty());
     let model = pack.tool_model("items", &Context::default()).unwrap();
     assert_eq!(model.rows.len(), 2);
+    assert!(model.buttons[1].enabled);
     let a = &model.rows[0];
     assert_eq!(a.secondary.as_deref(), Some("1 fills"));
     assert_eq!(
@@ -805,14 +840,36 @@ fn status_items_code_vision_and_a_goto_group() {
     let lines: Vec<(u32, &str)> = entries.iter().map(|e| (e.line, e.label.as_str())).collect();
     assert_eq!(lines, [(1, "5 chars"), (3, "6 chars")]);
     assert_eq!(entries[0].action.as_deref(), Some("test:chosen"));
+    // Its gutter marks, the slot's other half.
+    let marks = pack
+        .code_marks(&document("/w/a.md", "# One\ntext\n## Two\n"))
+        .unwrap();
+    let kinds: Vec<(u32, weep_plugin::shown::MarkKind, &str)> = marks
+        .iter()
+        .map(|m| (m.line, m.kind, m.tooltip.as_str()))
+        .collect();
+    use weep_plugin::shown::MarkKind;
+    assert_eq!(
+        kinds,
+        [
+            (1, MarkKind::Implemented, "Heading of level 1"),
+            (3, MarkKind::Implementing, "Heading of level 2")
+        ]
+    );
+    assert_eq!(marks[1].action.as_deref(), Some("test:chosen"));
     // Without readDocument the pack cannot read the file: no entries.
     let mut blind = f.load(Capabilities::default());
     assert!(blind
         .code_vision(&document("/w/a.md", "# One\n"))
         .unwrap()
         .is_empty());
+    assert!(blind
+        .code_marks(&document("/w/a.md", "# One\n"))
+        .unwrap()
+        .is_empty());
     let group = pack.goto_group(&Context::default()).unwrap();
     assert_eq!(group.title, "Test items");
+    assert!(group.before_query);
     assert_eq!(group.items.len(), 2);
     assert!(group.items[0].location.is_some() && group.items[1].action.is_some());
 }
@@ -829,7 +886,13 @@ fn a_settings_page_and_the_values_its_pack_reads() {
     let values = weep_plugin::shown::values(
         "test",
         &page,
-        &[&|k: &str| (k == "test.loud").then(|| serde_json::json!(true))],
+        &[&|k: &str| match k {
+            "test.loud" => Some(serde_json::json!(true)),
+            "test.tags" => Some(serde_json::json!(["x", "y"])),
+            // Not one of its fields: passed over for the default.
+            "test.limits" => Some(serde_json::json!({"words": 1})),
+            _ => None,
+        }],
     );
     let call = Context {
         settings: values,
@@ -837,6 +900,6 @@ fn a_settings_page_and_the_values_its_pack_reads() {
     };
     assert_eq!(
         pack.run("test:setting", call).unwrap().notices,
-        ["greeting \"hello\" loud true other none"]
+        ["greeting \"hello\" loud true tags [\"x\",\"y\"] limits {\"lines\":3} other none"]
     );
 }

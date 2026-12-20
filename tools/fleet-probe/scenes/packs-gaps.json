@@ -1,0 +1,22 @@
+{
+  "name": "packs-gaps",
+  "about": "docs/plugins.md, step 5's gaps (WEEP only: Fleet has no packs). Set up as packs-shown.json (XPROBE_KEEP_CONFIG=1, a scratch WEEP_CONFIG_DIR holding packs/sample and packs/test with `weep.packs.enabled`), on a workspace whose notes.md has a `# Notes` heading, a TODO line, a `## More` heading and a line with `fixme`. The packs' gutter marks and code vision, a line typed at the end and the code vision asked again 250 ms after (no save), a mark's tooltip, the Words tool's toolbar button and type-to-find, Goto before a query (the packs' groups after Recent), the Settings tool's list row.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 5000,
+  "steps": {
+    "weep": [
+      ["wait", 3000],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.md"], ["wait", 1200], ["key", "enter"], ["wait", 3000],
+      ["shot", "editor"],
+      ["key", "ctrl+end"], ["type", "one two three four"], ["wait", 1500],
+      ["hover", 405, 193, 1500], ["shot", "edited-tip"],
+      ["move", 1000, 600], ["wait", 500], ["shot", "edited"],
+      ["key", "ctrl+t"], ["wait", 800], ["type", "Words"], ["wait", 1000], ["key", "enter"], ["wait", 2500],
+      ["type", "wor"], ["wait", 800], ["shot", "words-find"],
+      ["key", "escape"], ["key", "ctrl+k"], ["wait", 1500], ["shot", "goto-empty"],
+      ["key", "escape"], ["wait", 400],
+      ["key", "ctrl+comma"], ["wait", 2500], ["type", "Watched"], ["wait", 1500], ["shot", "settings-list"]
+    ]
+  }
+}

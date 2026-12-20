@@ -882,7 +882,7 @@ its own pieces. A pack never paints.
 ### The sample pack and the test guest
 
 `examples/pack` (world 0.2.0, `parts = ["actions", "test-runner", "tool", "status",
-"settings"]`): the tool "Words" (the active document's words by how often they come, each
+"settings"]`, with `"code-vision"` and `"goto"` since the gaps below): the tool "Words" (the active document's words by how often they come, each
 opening the line it first comes on; an empty state with a Count Words button), a status item
 ("37 words", a click counts again) and a settings page (`sample.minLength`,
 `sample.ignoreCase`, `sample.sort`). The test guest (`tests/guest`) exports every part and
@@ -917,11 +917,76 @@ and `packs/test` (the test guest under a manifest with every part), the scene
 Estimates (`docs/fleet-probe.md`, "What a pack shows"): a pack tool's panel (below), the
 secondary text's gap (the tree's icon gap), the status items' place (after WEEP's own).
 
-**Left:** gutter marks from a pack (the slot's other half); a pack's toolbar buttons on its
-tool (refresh, filters); a model's rows found by typing (the tree's speed search); code
-vision asked after an edit rests (only on activation and save now); a settings page's
-`array` and `object` types (a pack's page refuses them); a Goto group in the Goto list
-with no query.
+### Step 5's gaps, closed (branch `lane/pack-ui-gaps`, 2026-12-20)
+
+**The world: `weep:pack@0.2.0` grows in place.** No 0.2.0 pack has left the repository (the
+sample and the test guest are its only ones, both rebuilt with it), so the additions go into
+0.2.0 rather than a 0.3.0; 0.1.0 is untouched and loads as before
+(`a_0_1_0_pack_loads_unchanged`). Once a 0.2.0 pack ships from outside, the next change is a
+0.3.0 beside it, as 0.2.0 is beside 0.1.0. What changed:
+
+- `code-vision.marks(context)`: gutter marks, at most 200, each a key, a line, a
+  `mark-kind` (`implemented`, `implementing`, `recursive`: WEEP's own marks, an arrow down,
+  an arrow up, a loop), a tooltip and an optional action. Asked whenever `entries` is: a pack
+  that exports `code-vision` has both halves (an empty list is an answer).
+- `tool.tool-model.buttons`: at most 6 `toolbar-button`s (a `button-icon` of a fixed set:
+  refresh, run, rerun, stop, debug, filter, add, delete, settings, previous, next; a
+  tooltip; an action of the pack's own; enabled or not). In the model, not the tool's info,
+  so a pack can grey out Stop when nothing runs. A button of another's action is dropped.
+- `goto.item-group.before-query`: the group's first 5 items show when Goto opens.
+- `settings-page.schema`: `array` (its `items` one simple type: boolean, string, a string's
+  `enum`, number or integer with their bounds) and `object` one level deep (its `properties`
+  each a simple type, a key left out allowed, an unknown one not; or
+  `additionalProperties`, one simple type for any key). `weep_pack::shown::SettingKind::List`
+  and `Map`; `accepts` checks every item. Anything deeper still refuses the page.
+
+**The app:**
+
+- **Gutter marks** (`Document::set_pack_marks`, a `Layer` per pack moved through edits as the
+  server's marks are): drawn by the gutter's own pieces (`annotate::mark_look`, the tui
+  skin's `↓ ↑ ∞`), one a row, a server's mark first when a row has both, under
+  `weep.editor.showGutterMarks` as WEEP's own; the tooltip is the mark's words; a click runs
+  the pack's action with the mark's key chosen (`annotations::PackMark`).
+- **A tool's toolbar** (`pack_tool.rs`): the Tests tool's title row over the rows, only the
+  buttons, at its right; each runs its action with the selected row's key chosen (`shown.chosen`).
+  The tui skin: a first row of `[Refresh]`-style words and bracketed glyphs.
+- **Type-to-find in a tool's tree**, as the file tree's: a printable key starts or extends
+  the query (`pack_shown::find` over the shown rows' text with Goto's matcher), the field at
+  the top right (`file_tree::search_field`, now shared), the matched chars marked
+  (`file_tree::marked_text`), the selection kept on a match, Up and Down to the previous or
+  next match, Backspace, Escape (`TreeEscape` in the `PackTool` context) ends it, as does
+  losing the focus; with vim mode's lists `/` starts it.
+- **Code vision after an edit settles**: an edit in the active editor asks the packs' code
+  vision and marks again 250 ms after the last one (`Workspace::pack_edited`, an edit counter
+  as `request_code_vision`'s epoch), unsaved text included; also on activation and save.
+- **List and map settings**: a row with Fleet's "Edit in settings.json" link, as Fleet's own
+  list keys have (`files.exclude`, `terminal.profiles`: Fleet's Settings has no form for a
+  list's items or a map's pairs), its description under it. In the workspace scope the link
+  writes the key with the page's default (`pack_shown::default_of`) where a list key of
+  Fleet's gets `[]`.
+- **A Goto group before a query**: with an empty query the Goto tab lists "Recent", then each
+  pack group that asked, under its title, its first 5 items in its own order (no tier orders
+  them: nothing matched; with a query the groups follow WEEP's kinds as before).
+
+`examples/pack` now also exports `code-vision` (over each Markdown heading the words under
+it; a mark on each line holding a word of `sample.watched`, a list setting) and `goto` (the
+document's words, the five most frequent before a query), and its tool has a Count Again
+button. The test guest's model has two buttons (one disabled until filled), its code vision
+marks headings (level 1 implemented, deeper implementing), its group asks to show before a
+query, and its page has a list and a map, read back through `settings.get`.
+
+Seen headless (`xprobe.py` displays 200, Fleet skin, and 201, tui; scene
+`tools/fleet-probe/scenes/packs-gaps.json`, set up as `packs-shown.json`): the marks on
+`# Notes`, the TODO line, `## More` and the `fixme` line, "Watched word: todo" under the
+pointer; a line typed at the end turned "7 words" over `## More` into "11 words" with no save;
+the Words tool's refresh button at its top right, "wor" typed in its tree selecting "words"
+with "wor" marked and the field at the right; Goto opened on "Recent", "Words" (five rows) and
+"Test items"; Settings' "Watched words" with "Edit in settings.json" and its description. The
+tui skin drew the same (`[Refresh]`, `›wor`, `↓`/`↑` in the gutter).
+
+**Left:** a status item asked again after an edit (only on activation, save and
+`shown.changed(status)`); a tool's toolbar with words of its own beside the buttons (the
+Tests tool's counts); nested lists or maps in a settings page, which still refuse it.
 
 ## Step 6: status
 

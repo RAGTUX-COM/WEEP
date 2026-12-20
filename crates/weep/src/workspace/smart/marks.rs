@@ -389,6 +389,7 @@ fn gutter_mark(
         offset: index.offset(mark.selection.start, enc),
         kind,
         tooltip,
+        pack: None,
     }
 }
 
@@ -418,6 +419,7 @@ fn recursion_marks(
             offset: index.offset(site.start, enc),
             kind: MarkKind::Recursive,
             tooltip: RECURSIVE_TOOLTIP.into(),
+            pack: None,
         })
         .collect()
 }

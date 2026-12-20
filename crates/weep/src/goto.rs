@@ -1200,6 +1200,11 @@ impl GotoPanel {
                         rows.push(Row::Header("Recent".into()));
                         push_items(&mut rows, items);
                     }
+                    // A pack's group that asks shows its first items too
+                    // (`docs/plugins.md`, step 5).
+                    if self.mode == GotoMode::Everything {
+                        rows.extend(self.pack_rows_before_query());
+                    }
                 } else {
                     let mut items = Vec::new();
                     if files {

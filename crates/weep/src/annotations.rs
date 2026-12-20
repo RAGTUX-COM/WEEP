@@ -88,6 +88,18 @@ pub struct GutterMark {
     pub kind: MarkKind,
     /// The words of its tooltip.
     pub tooltip: String,
+    /// A pack's mark (`docs/plugins.md`, step 5): its click runs the
+    /// pack's action, not a server's request. None for a server's.
+    pub pack: Option<PackMark>,
+}
+
+/// What a pack's gutter mark runs on a click.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackMark {
+    /// `<pack>:<action>`; none: the click does nothing.
+    pub action: Option<String>,
+    /// Handed back as `shown.chosen`.
+    pub key: String,
 }
 
 impl Follow for GutterMark {
@@ -471,6 +483,7 @@ mod tests {
             offset,
             kind: MarkKind::Implemented,
             tooltip: "Has implementations".into(),
+            pack: None,
         }
     }
 
