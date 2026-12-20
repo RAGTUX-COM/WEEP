@@ -21,19 +21,25 @@
 //!   is in, the tables in scope with their aliases, the items.
 //! - [`inspect`]: the first inspections, only what the scope and the
 //!   catalog are sure of.
+//! - [`datafile`]: a CSV, Parquet or spreadsheet file as a table's pages;
+//!   [`import`], such a file into a table of a connection; [`export`], rows
+//!   written out as CSV, TSV, JSON, Markdown or SQL `INSERT`s.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod datafile;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]
 #[path = "duck_absent.rs"]
 mod duck;
 pub mod edit;
+pub mod export;
 pub mod grid;
+pub mod import;
 pub mod inspect;
 pub mod log;
 mod pg;

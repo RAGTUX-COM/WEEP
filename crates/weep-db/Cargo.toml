@@ -29,6 +29,13 @@ duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"], optio
 tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 futures.workspace = true
+# A Parquet file as a table (Apache-2.0): its row API alone, without Arrow, reading one row
+# group at a time. The codecs are the ones writers use: Snappy (most), Zstandard, gzip, LZ4.
+parquet = { version = "60", default-features = false, features = ["snap", "zstd", "flate2-rust_backend", "lz4"] }
+# A spreadsheet's sheets as tables (MIT): XLSX, XLSM, XLSB, XLS and ODS.
+calamine = "0.39"
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests' spreadsheet, zipped by hand (MIT; calamine reads through it already).
+zip = { version = "9", default-features = false }
