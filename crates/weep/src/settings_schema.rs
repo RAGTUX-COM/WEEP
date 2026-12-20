@@ -1163,8 +1163,12 @@ mod tests {
 
     #[test]
     fn the_workspace_scope_uses_the_global_keys() {
-        let global: Vec<&Item> = items(SECTIONS).collect();
-        for i in items(workspace_sections()) {
+        // Pack pages kept by other tests running at once (`pack_shown`'s)
+        // are in both scopes: the global scope is read after the workspace's
+        // so it has every page the workspace's has.
+        let workspace = workspace_sections();
+        let global: Vec<&Item> = items(global_sections()).collect();
+        for i in items(workspace) {
             // On reformat is the workspace scope's alone, as Fleet's.
             if formatting_key(i.key) {
                 assert!(!global.iter().any(|g| g.key == i.key), "{}", i.key);
@@ -1181,7 +1185,7 @@ mod tests {
         }
         // Fleet's order of sections in the workspace scope.
         let titles: Vec<&str> = workspace_sections().iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["General", "Toolchains", "Editor", "Tools"]);
+        assert_eq!(titles[..4], ["General", "Toolchains", "Editor", "Tools"]);
         // Fleet's Node.js group before WEEP's own Rust one.
         let groups: Vec<&str> = workspace_sections()[1]
             .groups
