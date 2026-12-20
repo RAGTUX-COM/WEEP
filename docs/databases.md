@@ -74,6 +74,41 @@ built beside them, straight after M10.
     database tools (WEEP's own, 2026-12-06)". No DataGrip size, colour, word or picture was
     taken.
 
+## The revisit: DataGrip for VS Code as the reference (2026-12-20)
+
+On 2026-12-20 the owner took JetBrains' DataGrip extension for VS Code (`JetBrains.datagrip-server`,
+0.0.247, a public preview) as the pack's reference in place of the DataGrip IDE. The extension runs
+a DataGrip of its own (a Java runtime and DataGrip's libraries, some 1 GB) as a language server
+behind VS Code's views; WEEP takes its behaviour, never that engine, and keeps its own Rust drivers.
+It was read from its manifest, readme and bundled skills as installed (no code decompiled); the
+same rule as the probe holds: behaviour, never its words, icons or sizes.
+
+What it adds over what WEEP had, each a step below:
+
+11. **The reference** is the extension. Where it and the DataGrip probe differ, the extension wins.
+12. **A connection form** (the owner's, 2026-12-20). Create and edit a connection in a form, not
+    only in the file. The form is an editor tab, never a modal dialog; it writes the same two
+    connection files (the shared one and its `.local` twin), so the file stays the truth and a
+    hand edit shows in the form. A password typed in it goes to the keyring, never to a file
+    (decision 2 holds).
+13. **An MCP server for agents** (the owner's, 2026-12-20). The database tools offered to an agent
+    (connections, schemas, objects, a table's preview, run, fetch and cancel, export, import),
+    each gated by one of four permissions: read schema, write schema, read data, write data, each
+    allowed, asked or denied, asked by default. A password never passes through it. Quiet as ever
+    (decision 4): off until the user turns it on.
+
+### Revisit steps, in the owner's order (small first)
+
+| # | Step | State |
+|---|---|---|
+| 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Planned |
+| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Planned |
+| 11 | Query history (what each connection ran, searchable, run again) | Planned |
+| 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
+| 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
+| 14 | The MCP server and its permissions (decision 13) | Planned |
+| 15 | MySQL and SQL Server | Planned |
+
 ## Steps and files
 
 | # | Step | Library (no gpui, `crates/weep-db`) | App side (`crates/weep/src`) | State |
