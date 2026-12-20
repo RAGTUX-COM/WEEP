@@ -533,6 +533,8 @@ actions!(
         DatabaseReveal,
         // Step 14, the MCP server for agents (`workspace/mcp.rs`).
         DatabaseMcpWriteConfig,
+        // The revisit's step 11, query history (`workspace/query_history.rs`).
+        DatabaseHistory,
     ]
 );
 

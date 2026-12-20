@@ -465,6 +465,8 @@ action_table! {
     "weep/database/reveal" => DatabaseReveal, WORKSPACE;
     // Step 14: the MCP server's entry in the workspace's `.mcp.json`.
     "weep/database/mcp/write-config" => DatabaseMcpWriteConfig, WORKSPACE;
+    // The revisit's step 11: the active SQL file's connection's history.
+    "weep/database/history" => DatabaseHistory, WORKSPACE;
     // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
     "select-toolchain" => SelectToolchain, WORKSPACE;
     // The databases pack, step 6: the data grid's own (`data_grid.rs`,
@@ -847,6 +849,7 @@ pub fn action_title(id: &str) -> String {
         "weep/database/open-ddl" => Some("Show Database Object's SQL Definition"),
         "weep/database/reveal" => Some("Select in Database Tool"),
         "weep/database/mcp/write-config" => Some("Add the Database Server for Agents to .mcp.json"),
+        "weep/database/history" => Some("Show Query History"),
         "weep/problems/jump-to-tool" => Some("Jump to Problems Tool"),
         "weep/grid/copy" => Some("Copy Cells"),
         "weep/grid/select-all" => Some("Select All Cells"),
@@ -1478,7 +1481,8 @@ mod tests {
         // vimrc, edited and reloaded; the gear's Configure Workspace....
         // The databases revisit's step 9: open-ddl and reveal; step 14,
         // `weep/database/mcp/write-config`.
-        assert_eq!(own.len(), 88);
+        // Step 11: `weep/database/history`.
+        assert_eq!(own.len(), 89);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

@@ -757,8 +757,9 @@ mod tests {
         let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
         // 37, and the revisit's step 9's open-ddl and reveal.
         // Step 14's `weep/database/mcp/write-config` is one of them.
-        assert_eq!(listed(true, true).len(), 40);
-        assert!(own.count() >= 40);
+        // Step 11's `weep/database/history` too.
+        assert_eq!(listed(true, true).len(), 41);
+        assert!(own.count() >= 41);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));

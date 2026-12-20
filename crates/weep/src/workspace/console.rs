@@ -379,6 +379,8 @@ pub(super) struct ConsoleState {
     /// The SQL files' editors, told their connection's driver for the
     /// gutter's run icons.
     editors: Vec<WeakEntity<EditorView>>,
+    /// The query history's list that is up (`query_history.rs`).
+    pub(super) history: super::query_history::HistoryList,
     _grids: Vec<Subscription>,
 }
 
@@ -400,6 +402,7 @@ impl ConsoleState {
             errors: HashMap::new(),
             close_confirmed: false,
             editors: Vec::new(),
+            history: None,
             _grids: Vec::new(),
         }
     }
@@ -413,6 +416,7 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_rollback))
         .on_action(cx.listener(Workspace::database_toggle_transaction_mode))
         .on_action(cx.listener(Workspace::query_output_jump_to_tool))
+        .on_action(cx.listener(Workspace::database_history))
 }
 
 /// The status bar's item for a SQL file.
@@ -599,6 +603,12 @@ impl Workspace {
             .popup
             .as_ref()
             .map(|p| p.0.clone().into_any_element())
+            .or_else(|| {
+                self.console
+                    .history
+                    .as_ref()
+                    .map(|h| h.0.clone().into_any_element())
+            })
     }
 
     // ---- the gutter's run icons ------------------------------------------------------
@@ -718,7 +728,7 @@ impl Workspace {
     }
 
     /// Starts a run: its first statement is sent, the next when it answers.
-    fn start_batch(
+    pub(super) fn start_batch(
         &mut self,
         connection: ConnectionId,
         path: Option<PathBuf>,
@@ -1169,6 +1179,17 @@ impl Workspace {
         self.console
             .log
             .ran(request.0, &pending.sent, result, took, SystemTime::now());
+        // A statement a SQL file (or the history) ran, not a table's rows.
+        if matches!(pending.purpose, Purpose::Statement { title: None, .. }) {
+            self.record_query(
+                connection,
+                &pending.sent.sql,
+                path.as_deref(),
+                result,
+                took,
+                cx,
+            );
+        }
         self.show_log_entry(path.as_deref(), after, cx);
         let output = self.console.output.clone();
         // What the database holds changed, or an `ATTACH` or `USE` changed

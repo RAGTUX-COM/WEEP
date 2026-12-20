@@ -285,6 +285,7 @@ by name.
 | `.weep/connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control. Read from `.fleet/weep.connections.local.json` while `.weep/` has none |
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
+| `db-history/` in WEEP's config folder | file location | The statements each connection ran from a SQL file (revisit step 11), as JSON lines: `db-history/<the workspace's path, flattened>/<the connection's id or name>.jsonl`, a header line then a run a line (the text, when it was sent, how long it took, rows fetched or changed, done, or the error's code, the SQL file, the connection's name). The newest 1,000 runs of the last 90 days; never a statement a password, a key or a token could be in; never in the workspace, and deleting it loses only the history |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
 
 ### The Database tool, the console, the grid and a CSV file as a table (steps 4 to 6)
@@ -310,6 +311,8 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/database/commit`, `weep/database/rollback` | actions | End the connection's open transaction |
 | `weep/database/toggle-transaction-mode` | action | Manual transactions on or off for the connection, until WEEP quits (the file's `transactions` is the start) |
 | `weep/database/output/jump-to-tool` | action | Opens the Query Output tool (the bottom panel): the log and the result tabs. Offered from the first run on |
+| `weep/database/history` | action | The active SQL file's connection's query history in the Goto frame, newest first: each run's statement, when, how long and what it gave; the field filters by words. Enter puts the statement into the file at the caret (with a `;`), Ctrl+Enter (Cmd+Return) runs it again on the connection |
+| `weep.database.queryHistory` | setting, bool, default `true` | Keeps each statement a SQL file runs in `db-history/` for `weep/database/history`; off, nothing more is kept and what was kept still lists. Not on a Settings page |
 | `sqlConnections` in `layout.json` | key | The connection each SQL file runs on, by the file's path in the workspace: `{ "scope": "workspace" or "user", "key": ... }` |
 | `weep/grid/copy` | action, `secondary-c` in a grid | Copies the selection: one cell as it is, several as tab-separated rows |
 | `weep/grid/select-all`, `weep/grid/select-row`, `weep/grid/select-column` | actions, `secondary-a`, `shift-space`, `ctrl-space` in a grid | Select all, the current row, the current column |

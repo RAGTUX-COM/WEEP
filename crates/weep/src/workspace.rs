@@ -36,6 +36,7 @@ mod markdown; // the Markdown preview and the markdown/* edits
 mod mcp; // the databases pack, step 14: the MCP server for agents, its asked calls
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod problems; // M12: the Problems tool's side (the common tools)
+mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors

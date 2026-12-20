@@ -14,7 +14,9 @@
 //! - [`catalog`]: what a database holds, read from its own catalog through
 //!   a session, and [`cache`], the file that keeps it between runs.
 //! - [`script`]: a `.sql` text as statements, the one at the caret and what
-//!   kind each is; [`log`], the console's output log.
+//!   kind each is; [`log`], the console's output log; [`history`], the
+//!   statements each connection ran, kept between runs (never one a
+//!   password could be in).
 //! - [`edit`]: editing a result's rows: whether it can be, the changes
 //!   pending, the statements they become and their submit.
 //! - [`complete`]: completion at a caret from the catalog: what the caret
@@ -40,6 +42,7 @@ mod duck;
 pub mod edit;
 pub mod grid;
 pub mod hints;
+pub mod history;
 pub mod inspect;
 pub mod log;
 mod pg;

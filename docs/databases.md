@@ -103,7 +103,7 @@ What it adds over what WEEP had, each a step below:
 |---|---|---|
 | 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Built 2026-12-20 |
 | 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20, but the joins' hints (left) |
-| 11 | Query history (what each connection ran, searchable, run again) | Planned |
+| 11 | Query history (what each connection ran, searchable, run again) | Built 2026-12-20 |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
 | 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`) |
@@ -675,6 +675,77 @@ editor menu's top row on `q.sql`, `orders` selected in the tool from the caret o
 o` with every row above it unfolded, `main.orders.sql` opened with the table, its index and
 its trigger, and the read-only card on a typed key; with the caret on `SELECT` the notification
 says there is no name at the caret.
+
+### Step 11: query history
+
+**Built** (2026-12-20; library `history`; app `history_popup.rs`, `workspace/query_history.rs`).
+
+- **What is kept.** Every statement a SQL file runs (the caret's, a selection's, a file's, a run
+  icon's) and every one run again from the history, when its answer comes: the text whole, when
+  it was sent (its end less its time), how long it took, rows fetched (and whether there were
+  more) or changed, done, cancelled, or failed with the error's code alone (the database's words
+  may quote the data), the SQL file by its path in the workspace, and the connection's name.
+  Not kept: a table's rows asked for in the Database tool, a statement never sent (its
+  connection closed first: the store's own error after no time), one over 100,000 chars, and
+  one a password, a key or a token could be in.
+- **Never a secret** (`history::secret`, tested per dialect). In every dialect: `password`,
+  `passwd`, `passphrase` or `pwd=` anywhere in the text (a name, a string, a comment: a column
+  called `password` keeps its statements out too, a `WHERE password = '...'` holding one), and
+  a URL with a password (`scheme://user:secret@host`). PostgreSQL: the roles' `PASSWORD`, user
+  mappings', subscriptions' and `dblink`'s connection strings are the words' cases; besides,
+  pgcrypto's calls taking a key (`crypt`, `pgp_sym_*`, `pgp_pub_decrypt*`, `encrypt`, `decrypt`,
+  `hmac`). SQLite: SQLCipher's and SEE's `PRAGMA key`, `rekey`, `hexkey`, `hexrekey`, `textkey`,
+  `textrekey`, `activate_extensions`, `ATTACH ... KEY`, a URI's `key=`. DuckDB: `CREATE SECRET`,
+  a setting with `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL` or `CONNECTION_STRING` in its name
+  (`SET s3_secret_access_key`, `motherduck_token`), `ENCRYPTION_KEY`, `add_parquet_key`, a
+  string holding `token` or `secret` (`ATTACH 'md:?motherduck_token=...'`). MySQL's forms are
+  written and tested for its lane (`history::mysql`: `IDENTIFIED BY`, `IDENTIFIED WITH ... BY`
+  or `AS`, `AES_ENCRYPT` and its kin; `SET PASSWORD`, `MASTER_PASSWORD`, `SOURCE_PASSWORD` being
+  the words'); `secret`'s match on the driver has no catch-all, so a driver added to
+  `Driver` must name its forms there, and `Driver::Other` is read with every dialect's.
+- **Where** (`history::path`): `db-history/` in WEEP's config folder, a file per workspace and
+  connection named as `db-cache/`'s, never in the workspace. JSON lines: a header naming the
+  root and the key (a file another's flattens to is not read), then a run a line, appended; a
+  line that does not parse (a crash mid-write) is passed over. The newest 1,000 runs of the
+  last 90 days: once a file is 10 % over the count, or its oldest run past the age, it is
+  written again whole, cut back. One file is written at a time in a process.
+  `weep.database.queryHistory` (on by default) off keeps nothing more.
+- **For an agent** (step 14): `history::recent(config, root, key, &Query)` gives a connection's
+  runs newest first, filtered by words (each word of the text in the statement, case aside),
+  at most a limit, each statement once if asked (`distinct`), with no gpui.
+- **`weep/database/history`** (Goto's Actions, under `weep/database/`'s visibility rule): the
+  active SQL file's connection's runs in the Goto frame under the toolbar, as the Keymap and
+  Theme selectors are: "Query History: <connection>", a search field filtering by words, a row
+  per run, newest first, the statement's first line at the left and at the right when it ran
+  (`14:02` today, the date before), how long, and what it gave (`3 rows`, `first 500 rows`,
+  `2 changed`, `done`, `failed 42P01`, `cancelled`; a failure in the error colour); under the
+  rows the selected statement's first six lines. Enter (or a click) puts the statement into the
+  file at the caret, ended with `;`; Ctrl+Enter (Cmd+Return) runs it again on the connection as
+  a run of its own (a result tab, the log; no marks in the file, which does not hold it);
+  Escape or a click outside closes. The tui skin has the same box as the selectors, the times
+  in the row's right column, the keys in the bottom edge, no preview. With no SQL file, or no
+  connection for it, a notification says so.
+- **Why a popup, not a Query Output tab**: the history is asked for from a SQL file and answered
+  with a key, as Goto's lists are; a popup keeps no state, takes no room from the result tabs,
+  and is not the modal dialog DataGrip's history window is (no dialog tree, rule 5 of
+  admission). It closes on Escape and leaves the focus in the file it came from.
+
+**Left.**
+- Each run is a row: a statement run five times shows five times (DataGrip's list merges them;
+  `Query::distinct` can, the list does not ask for it yet).
+- No way in the app to clear a connection's history or drop one run (`history::forget` exists;
+  the file can be deleted); a connection removed from its file keeps its history.
+- The setting is on no Settings page (the pack has none yet), and the limits are not settings.
+- Two WEEP processes writing one connection's file at once may lose a line at a rewrite.
+- A statement a file ran is kept with its text as sent: one with `password` in a column's name
+  is left out, and one with a secret in a form not listed above is kept.
+- Run again, the statement is not marked in the file it came from, and its record has no file.
+- Seen on screen (2026-12-20, `xprobe.py` display 190, a debug build, SQLite): a file run
+  keeps its four statements and leaves `PRAGMA key` out; the list over two sessions, its filter,
+  Ctrl+Enter and Enter, and the tui skin's box. Not seen: PostgreSQL and DuckDB on screen, a
+  history past its limits, the zoomed or narrow window. SQLite's error code shows as rusqlite
+  names it (`failed Unknown` for most errors). Enter at a line's start leaves the statement
+  and the line's old text on one line.
 
 ### SQL as a language (for the console)
 
