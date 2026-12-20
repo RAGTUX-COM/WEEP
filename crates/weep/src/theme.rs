@@ -3106,6 +3106,12 @@ fn ansi_palette(t: &weep_theme::Theme, keys: &[(&str, u32); 16]) -> [Hsla; 16] {
     })
 }
 
+/// How much of the focused selection's opacity another match of the selected
+/// text keeps (`Theme::selection_match_bg`). An estimate: VS Code's Dark 2026
+/// keeps 0x60 of the selection's 0xDD for its selection highlight, about
+/// 0.43 (`docs/fleet-probe.md`).
+pub const SELECTION_MATCH_ALPHA: f32 = 0.45;
+
 pub fn to_hsla(c: Color) -> Hsla {
     let (r, g, b, a) = c.to_f32();
     Rgba { r, g, b, a }.into()
@@ -3379,6 +3385,12 @@ pub struct Theme {
     /// other occurrences, and its scrollbar mark.
     pub occurrence_bg: Hsla,
     pub occurrence_mark: Hsla,
+    /// WEEP's own (`weep.editor.highlightStyle`, VS Code's selection
+    /// highlight): the box on another match of the selected text. Fleet has
+    /// no key for it, so it is `editor.selection.focused` made fainter
+    /// ([`SELECTION_MATCH_ALPHA`]): fainter than the selection, stronger than
+    /// the word at the caret's box.
+    pub selection_match_bg: Hsla,
     /// `editor.indentGuide` and `.current`.
     pub indent_guide: Hsla,
     pub indent_guide_current: Hsla,
@@ -4095,6 +4107,12 @@ impl Theme {
             selection_focused: selection_attr("editor.selection.focused")
                 .unwrap_or_else(|| to_hsla(Color::rgb(0x22, 0x50, 0x90))),
             search_match_bg: c("search.match.background", Color::rgb(0x6C, 0x4B, 0x18)),
+            selection_match_bg: {
+                let mut c = selection_attr("editor.selection.focused")
+                    .unwrap_or_else(|| to_hsla(Color::rgb(0x22, 0x50, 0x90)));
+                c.a *= SELECTION_MATCH_ALPHA;
+                c
+            },
             occurrence_bg: selection_attr("identifier.underCaret")
                 .unwrap_or_else(|| to_hsla(text_primary.with_alpha(0x21))),
             occurrence_mark: attr("identifier.underCaret")

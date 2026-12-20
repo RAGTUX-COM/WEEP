@@ -184,6 +184,8 @@ const fn guides() -> Item {
 }
 
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
+// WEEP's own (`weep.editor.highlightStyle`).
+const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
 // M9, WEEP's own (`weep.tests.runner`).
 const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
@@ -541,6 +543,15 @@ pub const SECTIONS: &[Section] = &[
                         "Name the author of most of a declaration's lines, from Git, in its code interline",
                     ),
                     check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
+                    // WEEP's own: the word at the caret, matches of the
+                    // selection and the current line as VS Code or Fleet draw them.
+                    item(
+                        "Highlight the word at the caret like",
+                        "weep.editor.highlightStyle",
+                        Kind::Dropdown(HIGHLIGHT_STYLES),
+                        "\"vscode\"",
+                    )
+                    .centred(),
                 ],
             },
             Group {

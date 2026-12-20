@@ -347,6 +347,9 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq)]
 struct ViewOptions {
     active_line: bool,
+    /// `weep.editor.highlightStyle` is `vscode`: the word at the caret in any
+    /// file, the selection's other matches, no line wash under a selection.
+    vscode_highlight: bool,
     indent_guides: bool,
     foldings: bool,
     scrollbar_marks: bool,
@@ -431,6 +434,7 @@ impl ViewOptions {
     fn from(settings: &Settings) -> ViewOptions {
         ViewOptions {
             active_line: settings.editor_active_line_highlight_enabled(),
+            vscode_highlight: settings.weep_editor_highlight_style() == "vscode",
             indent_guides: settings.editor_show_indent_guides(),
             foldings: settings.editor_show_foldings(),
             scrollbar_marks: settings.editor_show_scrollbar_marks(),
@@ -1142,6 +1146,9 @@ pub struct EditorView {
     /// The identifier at the caret and where else it occurs, for the buffer
     /// version and word it was computed for.
     occurrences: Option<(u64, String, Vec<Range<usize>>)>,
+    /// The selection's text and its other matches (VS Code's selection
+    /// highlight), for the buffer version and selections they were found for.
+    selection_matches: Option<(u64, Vec<Range<usize>>, Vec<Range<usize>>)>,
     map: DisplayMap,
     /// A view laid between two lines (`set_interline`): the buffer row it
     /// follows, the display rows it takes, and the view.
@@ -1368,6 +1375,7 @@ impl EditorView {
             search_generation: 0,
             search_marks: None,
             occurrences: None,
+            selection_matches: None,
             map: DisplayMap::default(),
             interline: None,
             line_wash: None,
@@ -2062,6 +2070,7 @@ impl EditorView {
     /// The whole-word occurrences of the identifier under the caret (its own
     /// included), cached per buffer version and word.
     fn occurrences(&mut self, cx: &App) -> Vec<Range<usize>> {
+        let vscode = self.options.vscode_highlight;
         let doc = self.document.read(cx);
         self.cursor.sync(&doc.buffer);
         if !self.cursor.selection.is_empty() || self.cursor.has_multiple() {
@@ -2072,11 +2081,14 @@ impl EditorView {
         };
         // Fleet boxes identifiers in code only: none in a plain-text file, none
         // on a keyword (M10 editor forms: `col015` in `wide.txt`, `use` in `main.rs`).
-        if doc.language.is_none() || {
-            let byte = doc.buffer.char_to_byte(range.start);
-            doc.attribute_at(byte)
-                .is_some_and(|a| a.starts_with("keyword"))
-        } {
+        // VS Code boxes any word, in any file (`weep.editor.highlightStyle`).
+        if !vscode
+            && (doc.language.is_none() || {
+                let byte = doc.buffer.char_to_byte(range.start);
+                doc.attribute_at(byte)
+                    .is_some_and(|a| a.starts_with("keyword"))
+            })
+        {
             return Vec::new();
         }
         let word = doc.buffer.slice(range);
@@ -2089,6 +2101,43 @@ impl EditorView {
                 found
             }
         }
+    }
+
+    /// VS Code's selection highlight (`weep.editor.highlightStyle` is
+    /// `vscode`): the other case-insensitive matches of the selected text
+    /// anywhere in the file, when every selection holds the same text on one
+    /// line (`analysis::selection_match_text`). Vim's visual selections are
+    /// the cursor's too. Cached per buffer version and selections.
+    fn selection_matches(&mut self, cx: &App) -> Vec<Range<usize>> {
+        if !self.options.vscode_highlight {
+            return Vec::new();
+        }
+        let doc = self.document.read(cx);
+        self.cursor.sync(&doc.buffer);
+        let ranges: Vec<Range<usize>> =
+            self.cursor.selections().iter().map(|s| s.range()).collect();
+        let version = doc.buffer.version();
+        if let Some((v, r, found)) = &self.selection_matches {
+            if *v == version && *r == ranges {
+                return found.clone();
+            }
+        }
+        let found = match ranges
+            .first()
+            .and_then(|r| analysis::selection_match_text(&doc.buffer, r.clone()))
+        {
+            Some(text)
+                if ranges[1..].iter().all(|r| {
+                    analysis::selection_match_text(&doc.buffer, r.clone()).as_deref()
+                        == Some(text.as_str())
+                }) =>
+            {
+                analysis::selection_matches(&doc.buffer, &text, &ranges)
+            }
+            _ => Vec::new(),
+        };
+        self.selection_matches = Some((version, ranges, found.clone()));
+        found
     }
 
     pub fn path(&self, cx: &App) -> Option<PathBuf> {
@@ -6008,6 +6057,9 @@ fn shown_byte_runs(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKind {
     Occurrence,
+    /// Another match of the selected text (VS Code's selection highlight,
+    /// `weep.editor.highlightStyle`).
+    SelectionMatch,
     /// Another occurrence of the symbol being renamed, as the server has it.
     RenameEntry,
     Bracket,
@@ -6430,6 +6482,13 @@ impl Element for EditorElement {
         let run_rows: Vec<(usize, usize)> = self.editor.update(cx, |e, cx| e.run_rows(cx));
         // Vim mode's search highlight (`hlsearch`, incsearch, `:s///c`).
         let vim_boxes = self.editor.update(cx, |e, cx| e.vim_boxes(cx));
+        // VS Code's selection highlight (`weep.editor.highlightStyle`).
+        let selection_matches = self.editor.update(cx, |e, cx| e.selection_matches(cx));
+        // VS Code draws no current-line wash while any selection is not
+        // empty, a vim visual selection included.
+        if options.vscode_highlight && selections.iter().any(|(s, _)| !s.is_empty()) {
+            options.active_line = false;
+        }
         // M10: a snippet session's tabstops.
         let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
         // M10: the marker lines' chips stand where a line-end note would.
@@ -6599,6 +6658,11 @@ impl Element for EditorElement {
                 }
             }
             boxes.extend(vim_boxes.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
+            boxes.extend(
+                selection_matches[in_view(&selection_matches)]
+                    .iter()
+                    .map(|m| (m.clone(), BoxKind::SelectionMatch)),
+            );
             mark_rows.extend(search_marks.iter().copied());
             // The web pack: the colours a server found in the text, each
             // underlined in itself (before the problems, whose underline
@@ -7544,6 +7608,11 @@ impl Element for EditorElement {
                                 px(tm.occurrence_inset),
                                 px(tm.occurrence_radius),
                             ),
+                            BoxKind::SelectionMatch => (
+                                theme.selection_match_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
                             // Fleet washes the other entries as it does the
                             // word under the caret (`#363739`, M10 pass), not
                             // in `editor.rename.entries`.
@@ -8392,6 +8461,7 @@ fn paint_tui(
             for (range, kind) in &laid.boxes {
                 let color = match kind {
                     BoxKind::Occurrence => theme.occurrence_bg,
+                    BoxKind::SelectionMatch => theme.selection_match_bg,
                     BoxKind::RenameEntry => theme.rename_entries_bg,
                     BoxKind::Bracket => theme.brace_match_bg,
                     BoxKind::SearchMatch => theme.search_result_bg,

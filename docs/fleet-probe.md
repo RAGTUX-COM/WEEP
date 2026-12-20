@@ -7141,3 +7141,14 @@ The same before this pass: the rows' wash, labels and chords, greyed text, the s
 (6 over its parent's edge, its first row level with the parent row) and its width rule, the
 keys' wrap and skipping of greyed rows. Not matched: text is drawn with sub-pixel anti-aliasing
 where Fleet's is greyscale (gpui's), and WEEP's File submenu is 3 px narrower.
+
+## The selection's other matches (`weep.editor.highlightStyle`, 2026-12-19)
+
+Not Fleet's: VS Code's behaviour, chosen by the user over Fleet's, read from VS Code 1.149's
+source and shipped bundle, not measured. Fleet draws nothing for a selection's matches and has
+no theme key for them.
+
+| Element | Source | Constant or key |
+| --- | --- | --- |
+| Another match of the selected text | `editor.selection.focused` at 0.45 of its opacity, with the occurrence box's inset and corners; fainter than the selection, stronger than `identifier.underCaret`'s box, the order VS Code keeps (its Dark 2026 theme: the word box 0x50, the matches 0x60 and the selection 0xDD alpha of one blue) | `SELECTION_MATCH_ALPHA` 0.45 (estimate) |
+| Longest selection matched | VS Code's `editor.selectionHighlightMaxLength` default | `analysis::SELECTION_MATCH_MAX_CHARS` 200 |

@@ -405,6 +405,21 @@ impl Settings {
         self.bool("weep.editor.showCodeAuthor").unwrap_or(false)
     }
 
+    /// `weep.editor.highlightStyle`: how the editor highlights the text the
+    /// caret is on, `vscode` (the default) or `fleet`. `vscode` is VS Code's:
+    /// the word at the caret boxed with its other whole-word, case-sensitive
+    /// occurrences in any file, the other case-insensitive matches of a
+    /// one-line selection boxed in a fainter selection colour, and no
+    /// current-line wash while a selection is not empty. `fleet` is Fleet's:
+    /// identifiers only, in code only, not on a keyword, and nothing for a
+    /// selection. An unknown value is `vscode`.
+    pub fn weep_editor_highlight_style(&self) -> &str {
+        match self.str("weep.editor.highlightStyle") {
+            Some(s @ ("vscode" | "fleet")) => s,
+            _ => "vscode",
+        }
+    }
+
     /// `animationEnabled` (Fleet's "Enable UI animations", on by default):
     /// a panel opened or closed slides to its size like a drawer.
     pub fn animation_enabled(&self) -> bool {
@@ -1556,6 +1571,19 @@ mod tests {
         assert!(Settings::parse("{}").unwrap().weep_show_frame_rate());
         let s = Settings::parse(r#"{"weep.showFrameRate": false}"#).unwrap();
         assert!(!s.weep_show_frame_rate());
+    }
+
+    #[test]
+    fn highlight_style_defaults_to_vscode() {
+        let style = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_editor_highlight_style()
+                .to_string()
+        };
+        assert_eq!(style("{}"), "vscode");
+        assert_eq!(style(r#"{"weep.editor.highlightStyle": "fleet"}"#), "fleet");
+        assert_eq!(style(r#"{"weep.editor.highlightStyle": "zed"}"#), "vscode");
     }
 
     #[test]

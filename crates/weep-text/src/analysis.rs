@@ -58,6 +58,75 @@ pub fn whole_word_occurrences(buffer: &Buffer, word: &str) -> Vec<Range<usize>> 
     out
 }
 
+/// The longest selection whose other matches are highlighted, in chars
+/// (VS Code's `editor.selectionHighlightMaxLength` default).
+pub const SELECTION_MATCH_MAX_CHARS: usize = 200;
+
+/// A char as case-insensitive matching compares it: its lower case when
+/// that is one char, else itself, so a folded text keeps its char offsets.
+fn fold(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+/// The selection's text as its other matches are searched for, or `None`
+/// when they are not highlighted (VS Code's selection highlight): an empty
+/// selection, one over more than one line (a single line break at its end,
+/// as a whole line selected has, is left off), only spaces and tabs, or
+/// longer than [`SELECTION_MATCH_MAX_CHARS`].
+pub fn selection_match_text(buffer: &Buffer, selection: Range<usize>) -> Option<String> {
+    if selection.is_empty() || selection.len() > SELECTION_MATCH_MAX_CHARS + 2 {
+        return None;
+    }
+    let text = buffer.slice(selection);
+    let line = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    if line.is_empty()
+        || line.contains(['\n', '\r'])
+        || line.chars().all(|c| c == ' ' || c == '\t')
+        || line.chars().count() > SELECTION_MATCH_MAX_CHARS
+    {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+/// Every match of `needle` in the text, case-insensitive and anywhere (not
+/// only whole words), as char ranges, those overlapping a selection in
+/// `selections` left out: VS Code's selection highlight. Matches do not
+/// overlap each other.
+pub fn selection_matches(
+    buffer: &Buffer,
+    needle: &str,
+    selections: &[Range<usize>],
+) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let text: String = buffer.text().chars().map(fold).collect();
+    let needle: String = needle.chars().map(fold).collect();
+    let needle_chars = needle.chars().count();
+    let (mut counted_to, mut chars) = (0, 0);
+    for (at, _) in text.match_indices(needle.as_str()) {
+        chars += text[counted_to..at].chars().count();
+        counted_to = at;
+        let found = chars..chars + needle_chars;
+        if selections
+            .iter()
+            .all(|s| found.end <= s.start || found.start >= s.end)
+        {
+            out.push(found);
+        }
+    }
+    out
+}
+
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// The bracket at the caret (the character at `offset`, else the one before
@@ -247,6 +316,45 @@ mod tests {
             vec![4..10, 37..43],
             "whole words only: not Record, not record_id"
         );
+    }
+
+    #[test]
+    fn selection_matches_ignore_case_and_word_ends() {
+        let b = Buffer::new("other others\nOther brother\nothe");
+        let text = selection_match_text(&b, 0..5).unwrap();
+        assert_eq!(text, "other");
+        assert_eq!(
+            selection_matches(&b, &text, &[0..5]),
+            vec![6..11, 13..18, 21..26],
+            "inside a word and in another case, the selection itself left out"
+        );
+    }
+
+    #[test]
+    fn selection_matches_keep_char_offsets() {
+        // Multi-byte chars before a match, and one whose lower case is longer.
+        let b = Buffer::new("éé İx ab AB");
+        assert_eq!(selection_matches(&b, "ab", &[6..8]), vec![9..11]);
+        assert_eq!(selection_matches(&b, "x", &[]), vec![4..5]);
+    }
+
+    #[test]
+    fn selection_match_text_skips_what_vs_code_does() {
+        let b = Buffer::new("  \tword\nnext line\n");
+        assert_eq!(selection_match_text(&b, 0..0), None, "empty");
+        assert_eq!(selection_match_text(&b, 0..3), None, "spaces and tabs");
+        assert_eq!(selection_match_text(&b, 3..12), None, "two lines");
+        assert_eq!(
+            selection_match_text(&b, 8..18).as_deref(),
+            Some("next line"),
+            "a whole line with its line break"
+        );
+        let long = Buffer::new(&"a".repeat(SELECTION_MATCH_MAX_CHARS + 1));
+        assert_eq!(
+            selection_match_text(&long, 0..SELECTION_MATCH_MAX_CHARS + 1),
+            None
+        );
+        assert!(selection_match_text(&long, 0..SELECTION_MATCH_MAX_CHARS).is_some());
     }
 
     #[test]
