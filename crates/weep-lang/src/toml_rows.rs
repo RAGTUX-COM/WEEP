@@ -707,8 +707,8 @@ mod tests {
         assert_eq!(clangd.root_markers.len(), 4);
         assert_eq!(clangd.arguments_key, Some("lsp.clangd.arguments"));
         // The order the table had: the packs' rows where theirs stood.
-        let order: Vec<&str> = crate::LANGUAGES.iter().take(7).map(|l| l.id).collect();
-        assert_eq!(order, ["rust", "c", "cpp", "json", "jsonc", "toml", "jig"]);
+        let order: Vec<&str> = crate::LANGUAGES.iter().take(6).map(|l| l.id).collect();
+        assert_eq!(order, ["rust", "c", "cpp", "toml", "jig", "typescript"]);
         let order: Vec<&str> = crate::SERVERS.iter().take(4).map(|s| s.id).collect();
         assert_eq!(order, ["rust-analyzer", "clangd", "jig", "typescript"]);
     }
@@ -773,7 +773,7 @@ mod tests {
         let rows = Rows::bundled(|id| id == "c-cpp");
         assert!(!rows.languages.iter().any(|l| l.id == "c" || l.id == "cpp"));
         assert!(!rows.servers.iter().any(|s| s.id == "clangd"));
-        assert_eq!(rows.languages[1].id, "json");
+        assert_eq!(rows.languages[1].id, "toml");
         assert_eq!(Rows::bundled(|_| false).languages, crate::LANGUAGES[..]);
     }
 
@@ -823,3 +823,4 @@ mod tests {
         );
     }
 }
+

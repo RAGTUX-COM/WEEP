@@ -38,9 +38,24 @@ pub static PARTS: &[Part] = &[
     },
     Part::Pack(&PACKS[1]),
     Part::Rust {
-        languages: REST,
-        servers: REST_SERVERS,
+        languages: WEB_LANGUAGES,
+        servers: WEB_SERVERS,
         formatters: crate::formatters::ROWS,
+    },
+    Part::Rust {
+        languages: JSON,
+        servers: &[JSON_SERVER],
+        formatters: &[],
+    },
+    Part::Rust {
+        languages: REST,
+        servers: &[],
+        formatters: &[],
+    },
+    Part::Rust {
+        languages: COMPONENTS,
+        servers: COMPONENT_SERVERS,
+        formatters: &[],
     },
 ];
 
@@ -83,8 +98,8 @@ static FIRST: &[Language] = &[Language {
     ..TEXT
 }];
 
-/// JSON, JSONC and TOML.
-static DATA: &[Language] = &[
+/// JSON and JSONC.
+static JSON: &[Language] = &[
     // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
     // that is opened. `jsonc` is JSON with comments, which the server
     // takes by the id; the configuration files TypeScript reads with
@@ -119,6 +134,10 @@ static DATA: &[Language] = &[
         servers: &["json"],
         ..TEXT
     },
+];
+
+/// TOML.
+static DATA: &[Language] = &[
     Language {
         id: "toml",
         name: "TOML",
@@ -129,8 +148,8 @@ static DATA: &[Language] = &[
     },
 ];
 
-/// The web pack's, the databases pack's and Markdown's.
-static REST: &[Language] = &[
+/// The web pack's languages.
+static WEB_LANGUAGES: &[Language] = &[
     Language {
         id: "typescript",
         name: "TypeScript",
@@ -179,44 +198,6 @@ static REST: &[Language] = &[
         grammar: Some("javascript"),
         ..WEB
     },
-    Language {
-        id: "markdown",
-        name: "Markdown",
-        extensions: &["md", "markdown"],
-        grammar: Some("markdown"),
-        block_comment: Some(("<!--", "-->")),
-        ..TEXT
-    },
-    // The databases pack's language (`docs/roadmap.md`): a script's
-    // highlighting, folds and outline, for `.sql` files and the database
-    // console. One grammar for every dialect; the console's connection,
-    // not the file, says which database runs it. `.ddl` is a schema
-    // script. No server, toolchain or adapter yet.
-    Language {
-        id: "sql",
-        name: "SQL",
-        extensions: &["sql", "ddl"],
-        grammar: Some("sql"),
-        line_comment: Some("-- "),
-        block_comment: Some(("/*", "*/")),
-        ..TEXT
-    },
-    // Tables as text: known by language so a result exported from the
-    // database tools, or a file a query reads (DuckDB's `FROM 'x.csv'`), is
-    // told from plain text. No grammar: the editor treats them as plain
-    // text.
-    Language {
-        id: "csv",
-        name: "CSV",
-        extensions: &["csv"],
-        ..TEXT
-    },
-    Language {
-        id: "tsv",
-        name: "TSV",
-        extensions: &["tsv"],
-        ..TEXT
-    },
     // The web pack's markup (`docs/web/markup.md`): HTML, with the CSS of
     // a `<style>` and the JavaScript of a `<script>` inside it by their
     // own grammars (`weep-syntax`'s layers), and the three style sheet
@@ -259,6 +240,52 @@ static REST: &[Language] = &[
         servers: &["css", "tailwind"],
         ..TEXT
     },
+];
+
+/// Markdown and the databases pack's.
+static REST: &[Language] = &[
+    Language {
+        id: "markdown",
+        name: "Markdown",
+        extensions: &["md", "markdown"],
+        grammar: Some("markdown"),
+        block_comment: Some(("<!--", "-->")),
+        ..TEXT
+    },
+    // The databases pack's language (`docs/roadmap.md`): a script's
+    // highlighting, folds and outline, for `.sql` files and the database
+    // console. One grammar for every dialect; the console's connection,
+    // not the file, says which database runs it. `.ddl` is a schema
+    // script. No server, toolchain or adapter yet.
+    Language {
+        id: "sql",
+        name: "SQL",
+        extensions: &["sql", "ddl"],
+        grammar: Some("sql"),
+        line_comment: Some("-- "),
+        block_comment: Some(("/*", "*/")),
+        ..TEXT
+    },
+    // Tables as text: known by language so a result exported from the
+    // database tools, or a file a query reads (DuckDB's `FROM 'x.csv'`), is
+    // told from plain text. No grammar: the editor treats them as plain
+    // text.
+    Language {
+        id: "csv",
+        name: "CSV",
+        extensions: &["csv"],
+        ..TEXT
+    },
+    Language {
+        id: "tsv",
+        name: "TSV",
+        extensions: &["tsv"],
+        ..TEXT
+    },
+];
+
+/// The frameworks' components.
+static COMPONENTS: &[Language] = &[
     // The web pack's step 7 (`docs/web/frameworks.md`): a single-file
     // component is a host grammar holding HTML, script and style layers,
     // with its framework's server, the TypeScript server (Vue's relays
@@ -330,8 +357,8 @@ const WEB: Language = Language {
     ..TEXT
 };
 
-/// The servers after rust-analyzer and the packs'.
-static REST_SERVERS: &[Server] = &[
+/// The web pack's servers.
+static WEB_SERVERS: &[Server] = &[
     // A TypeScript server, for JavaScript too. vtsls first (it wraps the
     // TypeScript extension's own server and reads its settings), else
     // typescript-language-server; both run the project's own TypeScript
@@ -449,15 +476,12 @@ static REST_SERVERS: &[Server] = &[
     },
     HTML_SERVER,
     CSS_SERVER,
-    JSON_SERVER,
-    // The web pack's step 7 (`docs/web/frameworks.md`): a server for each
-    // framework, each lane's own row; the shared fields are the base
-    // lane's.
-    VUE_SERVER,
-    SVELTE_SERVER,
-    ASTRO_SERVER,
     TAILWIND_SERVER,
 ];
+
+/// The web pack's step 7 (`docs/web/frameworks.md`): a server for each
+/// framework, each lane's own row; the shared fields are the base lane's.
+static COMPONENT_SERVERS: &[Server] = &[VUE_SERVER, SVELTE_SERVER, ASTRO_SERVER];
 
 const RUST_ANALYZER: Server = Server {
     id: "rust-analyzer",
