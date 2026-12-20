@@ -97,6 +97,12 @@ pub struct Language {
     pub build_tool: Option<&'static str>,
     /// The file names of the build tool's manifests.
     pub manifests: &'static [&'static str],
+    /// Whether a manifest alone makes the language present ([`present`]):
+    /// a `Cargo.toml` is Rust's even before a `.rs` file is there, a
+    /// `pyproject.toml` is not Python's until a `.py` file is (rule 4 of
+    /// admission: such a manifest is read only beside a file of the
+    /// language).
+    pub manifest_alone: bool,
     /// The `"type"`s of `run.json` rows that are this language's.
     pub run_types: &'static [&'static str],
 }
@@ -529,8 +535,9 @@ pub fn of_manifest(path: &Path) -> Option<&'static Language> {
 
 /// The languages present in a workspace that holds the files at `paths`
 /// (relative or not), in the table's order: those with a file of theirs
-/// or a manifest of their build tool among them. Rule 4 of admission:
-/// nothing of a language shows before.
+/// or a manifest of their build tool among them (where a manifest alone
+/// brings it, [`Language::manifest_alone`]). Rule 4 of admission: nothing
+/// of a language shows before.
 pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Language> {
     // One table for the whole pass: another may be made meanwhile.
     let table = languages();
@@ -543,7 +550,10 @@ pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Lan
         let of = of_path(path).map(|l| l.id);
         let name = path.file_name().and_then(|n| n.to_str());
         for (ix, l) in table.iter().enumerate() {
-            if !seen[ix] && (of == Some(l.id) || name.is_some_and(|n| l.manifests.contains(&n))) {
+            if !seen[ix]
+                && (of == Some(l.id)
+                    || (l.manifest_alone && name.is_some_and(|n| l.manifests.contains(&n))))
+            {
                 seen[ix] = true;
             }
         }
@@ -1314,11 +1324,17 @@ mod tests {
             "Makefile",
             "noext",
             "dir/",
+            "pyproject.toml",
+            "app/requirements.txt",
+            "main.py",
         ];
         for path in paths {
             let by_row: Vec<&str> = LANGUAGES
                 .iter()
-                .filter(|l| l.owns(Path::new(path)) || l.is_manifest(Path::new(path)))
+                .filter(|l| {
+                    let p = Path::new(path);
+                    l.owns(p) || (l.manifest_alone && l.is_manifest(p))
+                })
                 .map(|l| l.id)
                 .collect();
             let ids: Vec<&str> = present([path]).iter().map(|l| l.id).collect();
@@ -1504,8 +1520,22 @@ mod tests {
         assert_eq!(servers, ["pyright", "ruff"]);
         assert_eq!(
             (py.toolchain, py.adapter, py.build_tool),
-            (Some("python"), Some("debugpy"), None)
+            (Some("python"), Some("debugpy"), Some("pyproject"))
         );
+        // Its build tool's manifests, which bring nothing alone (rule 4).
+        assert_eq!(py.manifests, ["pyproject.toml", "requirements.txt"]);
+        assert!(!py.manifest_alone);
+        for path in ["pyproject.toml", "sub/requirements.txt"] {
+            assert_eq!(of_manifest(Path::new(path)), Some(py), "{path}");
+        }
+        for path in ["requirements-dev.txt", "requirements/base.txt", "uv.lock"] {
+            assert_eq!(of_manifest(Path::new(path)), None, "{path}");
+        }
+        // Every other row's manifest brings its language.
+        assert!(LANGUAGES
+            .iter()
+            .filter(|l| l.id != "python" && !l.manifests.is_empty())
+            .all(|l| l.manifest_alone));
         assert_eq!(of_run_type("python"), Some(py));
         assert_eq!(of_run_type("python-tests"), Some(py));
         assert_eq!(
@@ -1520,11 +1550,19 @@ mod tests {
             "setup.cfg",
             ".python-version",
             "uv.lock",
+            "requirements-dev.txt",
+            "requirements/base.txt",
         ])
         .iter()
         .map(|l| l.id)
         .collect();
         assert_eq!(none, ["toml"]);
+        // With a Python file beside them, Python and TOML.
+        let both: Vec<&str> = present(["pyproject.toml", "src/app/__init__.py"])
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(both, ["toml", "python"]);
         let pyright = server("pyright").unwrap();
         assert_eq!(pyright.programs[0].name, "basedpyright-langserver");
         assert_eq!(pyright.programs[1].name, "pyright-langserver");

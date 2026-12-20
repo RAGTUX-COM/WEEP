@@ -1,8 +1,14 @@
 # The Python pack (`docs/python.md`): a type checker and Ruff on every
 # file, the interpreter as the toolchain (a choice per workspace),
 # debugpy, Fleet's two run.json types, the second of which runs pytest or
-# unittest. No build tool: `pyproject.toml` alone makes nothing of Python
-# present (rule 4 of admission), as a `CMakeLists.txt` does not make C.
+# unittest, and `pyproject` as the build tool (`weep-pyproject`): a
+# folder's `pyproject.toml` or `requirements.txt` is a project of the
+# build tool's tool, and Coverage runs pytest under pytest-cov or unittest
+# under coverage.py. A manifest alone makes nothing of Python present
+# (`manifest_alone = false`, rule 4 of admission): it is read only beside
+# a Python file, as a `CMakeLists.txt` does not make C. Other requirements
+# files (`requirements-dev.txt`, `requirements/*.txt`) are read with the
+# project of their folder, never as manifests of their own.
 [[language]]
 id = "python"
 name = "Python"
@@ -14,6 +20,9 @@ toolchain = "python"
 adapter = "debugpy"
 test_runners = [{ run_type = "python-tests", runner = "python-tests" }]
 run_types = ["python", "python-tests"]
+build_tool = "pyproject"
+manifests = ["pyproject.toml", "requirements.txt"]
+manifest_alone = false
 
 # The type checker (`docs/python.md`, "The server"): basedpyright, else
 # Pyright, both MIT, the second the engine PyCharm offers and the first the
