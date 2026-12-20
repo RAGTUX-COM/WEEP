@@ -7245,6 +7245,16 @@ beside it whose menu is "Install from Disk..." (WEEP's own, as the Keymap tab's 
 | buttons, text | 16 under the head, 12 apart, 24 high; the text 16 under them on 18 px lines | `PLUGINS_BUTTONS_TOP` 16, `PLUGINS_BUTTON_GAP` 12, `PLUGINS_TEXT_TOP` 16, `PLUGINS_TEXT_LINE` 18 |
 | the detail's sections | none in Fleet | `PLUGINS_SECTION_GAP` 16 (estimate) |
 
+**The marketplace half** (`docs/plugins.md`, step 6, 2026-12-20): Fleet's probe runs offline,
+so its marketplace rows never showed and nothing of them is measured. WEEP's "Available"
+section takes the installed rows' measured form (the header, the 52 pitch, the picture, the
+two lines) for the pack index's entries. Estimates: the section after "Installed" under its
+own header; Install as the dialog's secondary button (24 high) at the row's end, `PLUGINS_CHECK_GAP`
+after the text and `PLUGINS_MORE_RIGHT` before the wash's end, where an installed row has its
+check box and "..."; the words in its place ("Installed", "Bundled") in secondary text; the
+section's lines (the index off, its link, being read, failed, an old copy) at the header's
+inset on `PLUGINS_TEXT_LINE`; the detail's Install as Remove's primary button.
+
 
 ## What a pack shows (`docs/plugins.md`, step 5, 2026-12-19)
 
