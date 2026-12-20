@@ -1922,7 +1922,8 @@ impl DebugTool {
                     .flex()
                     .flex_col()
                     .children(status)
-                    .children(list),
+                    .children(list)
+                    .child(crate::scrollbar::top_fade(&self.frames_scroll, theme, m)),
             )
             .into_any_element()
     }
@@ -1992,7 +1993,8 @@ impl DebugTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(None, at, cx));
                     })
-                    .children(tree_rows),
+                    .children(tree_rows)
+                    .child(crate::scrollbar::top_fade(&self.tree_scroll, theme, m)),
             )
             .into_any_element()
     }
