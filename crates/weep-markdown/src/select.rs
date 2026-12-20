@@ -187,7 +187,21 @@ impl<'a> Walk<'a> {
                 }
             }
             Kind::Rule => {}
-            Kind::Html(html) => self.push(Cow::Borrowed(html)),
+            // HTML's `align`: its blocks, painted in order.
+            Kind::Div { blocks, .. } => {
+                for b in blocks {
+                    self.block(b, Sep::Para);
+                }
+            }
+            // `<details>`: the summary's text, then its blocks.
+            Kind::Details {
+                summary, blocks, ..
+            } => {
+                self.text(summary);
+                for b in blocks {
+                    self.block(b, Sep::Para);
+                }
+            }
         }
     }
 }
@@ -411,6 +425,23 @@ mod tests {
         assert_eq!(t[4], [("    code".into(), Sep::Para)]);
         // A rule and a paragraph of images paint no text.
         assert!(t[5].is_empty() && t[6].is_empty());
+    }
+
+    #[test]
+    fn html_blocks_in_paint_order() {
+        // A centred div paints its blocks in order; a details its summary,
+        // then its blocks. A badge row (images alone) paints no text.
+        let md = parse(
+            "<p align=\"center\"><img alt=\"badge\" src=\"https://x/b.svg\"></p>\n\n\
+             <h1 align=\"center\">WEEP</h1>\n\n\
+             <p align=\"center\"><strong>Tag line</strong></p>\n\n\
+             <details><summary>More</summary>\n\nInside.\n\n</details>\n",
+        );
+        let all = select_all(&md.blocks).unwrap();
+        assert_eq!(
+            copy_text(&md.blocks, &all),
+            "WEEP\n\nTag line\n\nMore\n\nInside."
+        );
     }
 
     #[test]
