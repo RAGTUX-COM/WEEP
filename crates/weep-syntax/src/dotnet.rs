@@ -683,7 +683,11 @@ fn csharp_declaration<'t>(
         }
         // Statements of a top-level program, a method's body: local
         // functions inside are searched for.
-        "global_statement" | "block" | "declaration_list" | "enum_member_declaration_list" => {
+        "global_statement"
+        | "block"
+        | "declaration_list"
+        | "enum_member_declaration_list"
+        | "razor_block" => {
             csharp_members(child, text, *place, out, limit - 1);
             return;
         }
@@ -1152,4 +1156,155 @@ fn fsharp_member<'t>(member: Node<'_>, text: &'t str, place: Place<'t>, out: &mu
             _ => {}
         }
     }
+}
+
+/// Razor's injections: its markup's elements are HTML, one layer over
+/// all of them, their tags' tokens in it and their Razor expressions and
+/// attributes left out (the host's; `weep.named-children`).
+pub(crate) const RAZOR_INJECTIONS: &str = r#"
+((element) @injection.content
+ (#set! injection.language "html")
+ (#set! weep.named-children)
+ (#set! injection.combined))
+"#;
+
+/// Razor's own words over C#'s colours (estimates: Fleet's file was not
+/// shown a Razor file): a directive (`@page`, `@using`, `@inject`,
+/// `@code`) and a transition (`@if`, `@foreach`, `@`) as `metadata`,
+/// as the C# preprocessor's are; `@* *@` and `<!-- -->` comments; a
+/// Razor attribute (`@onclick="…"`) as an HTML attribute, its `@` a
+/// directive's, its value's quotes an HTML value's. The elements are
+/// HTML's own colours, from their layer.
+pub(crate) const RAZOR_HIGHLIGHTS: &str = r#"
+[
+  (razor_comment)
+  (html_comment)
+] @comment
+
+[
+  "at_page"
+  "at_using"
+  "at_model"
+  "at_rendermode"
+  "at_inject"
+  "at_implements"
+  "at_layout"
+  "at_inherits"
+  "at_attribute"
+  "at_typeparam"
+  "at_namespace"
+  "at_preservewhitespace"
+  "at_block"
+  "at_at_escape"
+  "at_colon_transition"
+  "at_addtaghelper"
+  "at_removetaghelper"
+  "at_taghelperprefix"
+  "at_lock"
+  "at_section"
+  "at_if"
+  "at_switch"
+  "at_for"
+  "at_foreach"
+  "at_while"
+  "at_do"
+  "at_try"
+  "at_implicit"
+  "at_explicit"
+] @attribute
+
+(razor_html_attribute (razor_attribute_name) @attribute.html)
+(razor_attribute_name "@" @attribute)
+(razor_attribute_value "\"" @string.html)
+"#;
+
+/// Razor's highlight query: C#'s patterns that Razor's grammar has the
+/// nodes for (it extends an earlier C# grammar: no documentation comments,
+/// fewer of the newest forms), each word of an alternation kept where the
+/// grammar has it, then Razor's own.
+pub(crate) fn razor_highlights() -> String {
+    let grammar: tree_sitter::Language = tree_sitter_razor_modern::LANGUAGE.into();
+    format!(
+        "{}\n{RAZOR_HIGHLIGHTS}",
+        fitted(CSHARP_HIGHLIGHTS, &grammar)
+    )
+}
+
+/// The top-level patterns of `query` that compile for `grammar`; an
+/// alternation that does not is kept with the items that do.
+fn fitted(query: &str, grammar: &tree_sitter::Language) -> String {
+    let compiles = |text: &str| tree_sitter::Query::new(grammar, text).is_ok();
+    let mut out = String::new();
+    for pattern in top_level(query) {
+        if compiles(pattern) {
+            out.push_str(pattern);
+            out.push('\n');
+            continue;
+        }
+        let Some((items, capture)) = pattern
+            .strip_prefix('[')
+            .and_then(|rest| rest.rsplit_once(']'))
+        else {
+            continue;
+        };
+        let kept: Vec<&str> = top_level(items)
+            .filter(|item| compiles(&format!("{item} @x")))
+            .collect();
+        if !kept.is_empty() {
+            out.push_str(&format!("[\n  {}\n]{capture}\n", kept.join("\n  ")));
+        }
+    }
+    out
+}
+
+/// The top-level items of a query's text: each parenthesised or bracketed
+/// group with what follows it on its line (captures, a quantifier), or a
+/// lone string; comments left out.
+fn top_level(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b';' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'"' => {
+                let start = i;
+                let mut depth = 0i32;
+                loop {
+                    match bytes[i] {
+                        b'"' => {
+                            i += 1;
+                            while i < bytes.len() && bytes[i] != b'"' {
+                                if bytes[i] == b'\\' {
+                                    i += 1;
+                                }
+                                i += 1;
+                            }
+                        }
+                        b'(' | b'[' => depth += 1,
+                        b')' | b']' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth <= 0 || i >= bytes.len() {
+                        break;
+                    }
+                }
+                // What follows on the line: `@capture`, `?`, `*`.
+                while i < bytes.len()
+                    && bytes[i] != b'\n'
+                    && !matches!(bytes[i], b'(' | b'[' | b'"')
+                {
+                    i += 1;
+                }
+                items.push(text[start..i].trim_end());
+            }
+            _ => i += 1,
+        }
+    }
+    items.into_iter()
 }

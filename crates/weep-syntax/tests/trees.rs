@@ -505,11 +505,27 @@ module Inner =
     val helper: unit -> unit
 "#;
 
+const RAZOR: &str = r#"@page "/counter"
+@using System.Linq
+@* A comment é *@
+<h1 class="t">Counter</h1>
+<p>Current count: @currentCount, @(a + b)</p>
+@if (currentCount > 3)
+{
+    <ul>@foreach (var x in xs) { <li>@x</li> }</ul>
+}
+<button @onclick="Add">Click</button>
+@code {
+    private int currentCount = 0;
+    private void Add() => currentCount++;
+}
+"#;
+
 /// C#'s and F#'s own: braces and the semicolon, interpolations, F#'s
 /// indentation and its block comment.
 const DOTNET_PIECES: &[&str] = &[
     ";", "{", "}", "$\"{", "\"\"\"", "@\"", "\n    ", "    ", "(*", "*)", "|> ", "let ", "| ",
-    "///", "#if X\n", "#endif\n",
+    "///", "#if X\n", "#endif\n", "@", "<p>", "</p>", "@{", "@*",
 ];
 
 /// The style sheets' own.
@@ -543,7 +559,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
         Language::Vue => pieces.extend_from_slice(VUE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         Language::Python => pieces.extend_from_slice(PYTHON_PIECES),
-        Language::CSharp | Language::FSharp | Language::FSharpSignature => {
+        Language::CSharp | Language::FSharp | Language::FSharpSignature | Language::Razor => {
             pieces.extend_from_slice(DOTNET_PIECES)
         }
         _ => {}
@@ -711,6 +727,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::CSharp, CSHARP),
         (Language::FSharp, FSHARP),
         (Language::FSharpSignature, FSHARP_SIGNATURE),
+        (Language::Razor, RAZOR),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -762,6 +779,9 @@ fn reference(
 /// tree-sitter-highlight paints the layer's first token in the host's
 /// colour and the gaps after it in the token's; the tree's spans lay the
 /// layer over the host there too (`tests/vue.rs` holds those colours).
+/// Nor Razor's: its elements' layer leaves out only their named children
+/// (`weep.named-children`), which tree-sitter-highlight does not know, so
+/// its reference paints no tag (`tests/dotnet.rs` holds those colours).
 #[test]
 fn spans_from_the_tree_equal_tree_sitter_highlights() {
     let mut h = Highlighter::new();

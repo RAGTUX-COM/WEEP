@@ -81,6 +81,9 @@ pub enum Language {
     CSharp,
     FSharp,
     FSharpSignature,
+    /// Razor and Blazor (`.razor`, `.cshtml`, decision 10): C# with HTML's
+    /// elements as a layer.
+    Razor,
     /// A grammar a pack brought (`docs/plugins.md`, step 2): colours and
     /// folds from its queries, the rest of what is written per grammar
     /// (symbols, completion's rules, relations) left out.
@@ -88,7 +91,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 22;
+pub(crate) const LANGUAGES: usize = 23;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -165,6 +168,7 @@ impl Language {
             Language::CSharp => "csharp",
             Language::FSharp => "fsharp",
             Language::FSharpSignature => "fsharp_signature",
+            Language::Razor => "razor",
             Language::Pack(grammar) => grammar.name(),
         }
     }
@@ -280,6 +284,7 @@ impl Language {
                 | Language::Jig
                 | Language::FSharp
                 | Language::FSharpSignature
+                | Language::Razor
         )
     }
 
@@ -307,6 +312,7 @@ impl Language {
             Language::CSharp,
             Language::FSharp,
             Language::FSharpSignature,
+            Language::Razor,
         ]
     }
 }
@@ -651,6 +657,13 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Razor => HighlightConfiguration::new(
+            tree_sitter_razor_modern::LANGUAGE.into(),
+            "razor",
+            &dotnet::razor_highlights(),
+            injections(language),
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -785,7 +798,7 @@ fn injections(language: Language) -> &'static str {
             tree_sitter_javascript::INJECTIONS_QUERY
         }
         // The injections WEEP follows into layers (`layers::embeds`).
-        Language::Html | Language::Vue | Language::Svelte | Language::Astro => {
+        Language::Html | Language::Vue | Language::Svelte | Language::Astro | Language::Razor => {
             layers::embeds(language)
         }
         Language::Json
@@ -1206,14 +1219,10 @@ mod tests {
             Some(("(*", "*)"))
         );
         assert_eq!(Language::CSharp.display_name(), "C#");
-        // Razor and the project files are plain text at rung 0.
-        for p in [
-            "Index.razor",
-            "Home.cshtml",
-            "App.csproj",
-            "App.sln",
-            "App.fsproj",
-        ] {
+        assert_eq!(of("Index.razor"), Some(Language::Razor));
+        assert_eq!(of("Home.cshtml"), Some(Language::Razor));
+        // The project files are plain text at rung 0.
+        for p in ["App.csproj", "App.sln", "App.fsproj"] {
             assert_eq!(of(p), None, "{p}");
         }
     }

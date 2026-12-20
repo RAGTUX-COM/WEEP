@@ -145,7 +145,7 @@ fn inside_string_or_comment(
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Jig => matches!(kind, "string" | "raw_string" | "backtick"),
             Language::Python => matches!(kind, "string" | "concatenated_string"),
-            Language::CSharp => matches!(
+            Language::CSharp | Language::Razor => matches!(
                 kind,
                 "string_literal"
                     | "verbatim_string_literal"
@@ -351,6 +351,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         | Language::Cpp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Razor
         | Language::Json
         | Language::Toml
         | Language::Markdown
@@ -421,6 +422,7 @@ fn statement_start(
             | Language::Cpp
             | Language::FSharp
             | Language::FSharpSignature
+            | Language::Razor
             | Language::Markdown
             | Language::Html
             | Language::Css
@@ -661,6 +663,7 @@ fn several_lines(
         | Language::Cpp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Razor
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -860,6 +863,7 @@ fn complete_line(
         | Language::Cpp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Razor
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -922,7 +926,8 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         // A bracket at a Python line's end is closed on it, as Rust's `(`;
         // F#'s too (its blocks go by indentation).
         Language::Python | Language::FSharp | Language::FSharpSignature => false,
-        Language::Markdown
+        Language::Razor
+        | Language::Markdown
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -1005,6 +1010,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
         | Language::Cpp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Razor
         | Language::Json
         | Language::Toml
         | Language::Markdown
@@ -1237,7 +1243,8 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Less
             | Language::Vue
             | Language::Svelte
-            | Language::Astro => false,
+            | Language::Astro
+            | Language::Razor => false,
         };
         if comment {
             code_end = i;

@@ -1044,3 +1044,93 @@ fn complete_statement_ends_csharp_with_a_semicolon_or_a_body() {
         assert_eq!(complete(Language::FSharp, before), after, "{before:?}");
     }
 }
+
+/// Razor and Blazor (decision 10): C#'s colours, HTML's for the elements
+/// (a layer of HTML's grammar), Razor's words as `metadata`; all by
+/// analogy (estimates: Fleet's probe showed no Razor file).
+#[test]
+fn razor_is_csharp_with_html_elements() {
+    let source = r#"@page "/counter"
+@using System.Linq
+@inject ILogger<Counter> Logger
+@* A comment *@
+
+<h1>Counter</h1>
+<p role="status">Current count: @currentCount</p>
+@if (currentCount > 3)
+{
+    <p>Many</p>
+}
+<button class="btn" @onclick="IncrementCount">Click me</button>
+<div class="a">
+  <p>Hi @Name</p>
+  <!-- c -->
+</div>
+
+@code {
+    private int currentCount = 0;
+    private void IncrementCount() => currentCount++;
+}
+"#;
+    assert_eq!(
+        Language::from_path(Path::new("Pages/Counter.razor")),
+        Some(Language::Razor)
+    );
+    assert_eq!(
+        Language::from_path(Path::new("Views/Home.cshtml")),
+        Some(Language::Razor)
+    );
+    assert_eq!(Language::Razor.display_name(), "Razor");
+    assert_eq!(Language::Razor.block_comment(), Some(("@*", "*@")));
+    assert!(!Language::Razor.reports_syntax_errors());
+    check(
+        Language::Razor,
+        source,
+        &[
+            ("@page", "@", 0, META),
+            ("@page", "page", 0, META),
+            ("\"/counter\"", "\"/counter\"", 0, STR),
+            ("@using", "using", 0, META),
+            ("System.Linq", "Linq", 0, TYPE),
+            ("@inject", "ILogger", 0, TYPE),
+            ("@* A", "@* A comment *@", 0, Some("comment")),
+            ("<h1>", "<", 0, Some("tag.html")),
+            ("<h1>", "h1", 0, Some("tagName.html")),
+            ("<h1>Counter", "Counter", 0, None),
+            ("role=", "role", 0, Some("attributeName.html")),
+            ("\"status\"", "status", 0, Some("attributeValue.html")),
+            ("count: @", "@", 0, META),
+            ("count: @", "currentCount", 0, None),
+            ("@if", "if", 0, META),
+            ("> 3", "3", 0, NUM),
+            ("<p>Many", "p", 0, Some("tagName.html")),
+            ("@onclick", "@", 0, META),
+            ("@onclick", "onclick", 0, Some("attributeName.html")),
+            ("<!-- c", "<!-- c -->", 0, Some("comment")),
+            ("@code", "code", 0, META),
+            ("private int", "private", 0, KW),
+            ("int currentCount", "currentCount", 0, FIELD),
+            ("void IncrementCount", "IncrementCount", 0, CALL),
+        ],
+    );
+    let tree = SyntaxTree::parse(Language::Razor, source).unwrap();
+    assert!(!tree.tree().root_node().has_error());
+    // A component's members are its symbols, with its markup's elements.
+    let names: Vec<(String, SymbolKind)> = tree
+        .symbols(source)
+        .into_iter()
+        .filter(|s| s.kind != SymbolKind::Tag)
+        .map(|s| (s.signature, s.kind))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("currentCount: int".to_string(), SymbolKind::Field),
+            ("IncrementCount(): void".to_string(), SymbolKind::Method),
+        ]
+    );
+    assert!(tree
+        .comments(source)
+        .iter()
+        .any(|r| &source[r.clone()] == "@* A comment *@"));
+}

@@ -1636,8 +1636,6 @@ mod tests {
             "NuGet.Config",
             "src/App/Properties/launchSettings.json",
             ".config/dotnet-tools.json",
-            "src/App/Pages/Index.razor",
-            "src/App/Views/Home.cshtml",
             "src/App/obj/project.assets.json",
         ];
         let ids: Vec<&str> = present(folder).iter().map(|l| l.id).collect();
@@ -1647,6 +1645,19 @@ mod tests {
             .map(|l| l.id)
             .collect();
         assert_eq!(ids, ["json", "csharp"]);
+        // Razor and Blazor: a row of their own, text alike.
+        let razor = language("razor").unwrap();
+        assert_eq!(razor.grammar, Some("razor"));
+        assert_eq!(
+            (razor.line_comment, razor.block_comment),
+            (None, Some(("@*", "*@")))
+        );
+        for path in ["Pages/Index.razor", "Views/Home.cshtml"] {
+            assert_eq!(present([path]), [razor], "{path}");
+        }
+        assert!(
+            razor.servers.is_empty() && razor.toolchain.is_none() && razor.build_tool.is_none()
+        );
     }
 
     const MARKED: Server = Server {

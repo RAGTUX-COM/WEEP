@@ -40,6 +40,7 @@ tree-sitter-python.workspace = true
 # The C# and F# pack's grammars.
 tree-sitter-c-sharp.workspace = true
 tree-sitter-fsharp.workspace = true
+tree-sitter-razor-modern.workspace = true
 ropey.workspace = true
 
 [dev-dependencies]

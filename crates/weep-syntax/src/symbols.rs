@@ -1079,7 +1079,9 @@ impl SyntaxTree {
             }
             Language::C | Language::Cpp => crate::cc::walk(root, text, &mut out),
             Language::Python => crate::python::walk(root, text, &mut out),
-            Language::CSharp => crate::dotnet::walk_csharp(root, text, &mut out),
+            // Razor's `@code` and `@functions` blocks hold a component's
+            // members, read as C#'s.
+            Language::CSharp | Language::Razor => crate::dotnet::walk_csharp(root, text, &mut out),
             Language::FSharp | Language::FSharpSignature => {
                 crate::dotnet::walk_fsharp(root, text, &mut out)
             }

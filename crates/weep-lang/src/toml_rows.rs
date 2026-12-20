@@ -880,6 +880,7 @@ mod tests {
                 "python",
                 "csharp",
                 "fsharp",
+                "razor",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();

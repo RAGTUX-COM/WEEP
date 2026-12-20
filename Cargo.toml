@@ -38,6 +38,7 @@ exclude = [
     "crates/tree-sitter-sequel",
     "crates/tree-sitter-c-sharp",
     "crates/tree-sitter-fsharp",
+    "crates/tree-sitter-razor-modern",
 ]
 
 [workspace.package]
@@ -122,6 +123,8 @@ tree-sitter-python = "0.25"
 # The C# and F# pack's grammars (MIT; tree-sitter/tree-sitter-c-sharp, ionide/tree-sitter-fsharp).
 tree-sitter-c-sharp = "0.25"
 tree-sitter-fsharp = "0.3"
+# Razor's (MIT; alfpricot/tree-sitter-razor-modern, a fork of tris203/tree-sitter-razor).
+tree-sitter-razor-modern = "1.2"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
@@ -188,6 +191,8 @@ tree-sitter-sequel = { path = "crates/tree-sitter-sequel" }
 # some 2.7 MB of the binary, not 5.4; F#'s two in some 7.4 MB, not 14.1.
 tree-sitter-c-sharp = { path = "crates/tree-sitter-c-sharp" }
 tree-sitter-fsharp = { path = "crates/tree-sitter-fsharp" }
+# crates/tree-sitter-razor-modern is tree-sitter-razor-modern 1.2.1's grammar written compact.
+tree-sitter-razor-modern = { path = "crates/tree-sitter-razor-modern" }
 
 [profile.dev]
 opt-level = 0

@@ -84,6 +84,7 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
         Language::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
         Language::FSharpSignature => tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
+        Language::Razor => tree_sitter_razor_modern::LANGUAGE.into(),
         Language::Pack(grammar) => grammar.language().clone(),
     })
 }

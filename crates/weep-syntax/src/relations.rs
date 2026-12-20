@@ -70,6 +70,7 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
         | Language::CSharp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Razor
         | Language::Pack(_)
         | Language::Sql => None,
     }
@@ -121,6 +122,7 @@ impl SyntaxTree {
             | Language::CSharp
             | Language::FSharp
             | Language::FSharpSignature
+            | Language::Razor
             | Language::Pack(_)
             | Language::Sql => {}
         }
