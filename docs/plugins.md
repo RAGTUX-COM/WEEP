@@ -1,0 +1,197 @@
+# Packs and plugins
+
+Decided 2026-12-19 with the owner. Nothing here is built yet. Rule 8 of admission
+(`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
+packs are plugins, the built-in ones included, under the rules below. This document is the
+plan and the record. Each step says what it builds and how it is checked, and keeps its
+status current here.
+
+## The decisions
+
+1. **WEEP has plugins.** Rule 8 is changed (roadmap, "Rules of admission").
+2. **The plugin host is on by default** in release builds, behind a cargo feature `plugins`
+   (on in `weep`'s default features, off with `--no-default-features`), as scoria did. It adds
+   about 14 MB (scoria's measurement: 13.7 MB for wasmtime with Cranelift and the component
+   model, stripped).
+3. **The built-in packs move onto the pack format.** Rust, the web pack, C and C++, jig, the
+   databases' rows: each becomes a pack in the same format a third party writes, bundled in
+   the binary. As JetBrains does, the IDE is a platform plus bundled packs, and that keeps the
+   format complete. A pack that WEEP can only load because it is built in is a bug in the format.
+4. **A plugin may start processes**, through a capability that names its programs. The user
+   sees the list before enabling the plugin.
+
+## What JetBrains does, and what WEEP takes
+
+The probe of eight IDEs (`../jetbrains-probe/platform/reports/00-platform-diff.md`) found 306
+bundled plugin ids and 3,154 extension points in use, 1,342 of them in all eight. An IDE is the
+IntelliJ Platform plus bundled plugins. RustRover is the platform plus one customization
+plugin. Fleet 1.48 is built the same way (88 plugins in `tools/fleet-probe/out/plugins.txt`,
+`fleet.plugins.*` jars), with an `open-plugins` action and a marketplace behind it.
+
+| IntelliJ Platform | WEEP |
+| --- | --- |
+| Bundled plugins make the IDE | Bundled packs make WEEP (decision 3) |
+| `plugin.xml`: extensions registered as data into named extension points, code loaded lazily | `pack.toml`: rows into the slots WEEP already has (below); a component's code compiled only when one of its parts is first wanted |
+| `depends`, required and optional, with a config file per optional dependency | A part's `when`: the languages present in the workspace (rule 4), or another pack enabled |
+| `since-build` / `until-build` | The WIT world's version (`weep:pack@0.1.0`); the host keeps the worlds it has shipped and says why it refuses a newer one |
+| Dynamic plugins: loaded and unloaded without a restart, under rules | Every pack: data is read again, a component instantiated again |
+| The Plugin Verifier, against many IDE builds | `weep --check-pack <folder>`: the manifest, the rows, the queries against their grammar, the component against every world this WEEP speaks |
+| Plugins run in the IDE's JVM with full trust | **Not taken.** A component runs in wasmtime with only the capabilities its manifest asks for and the user granted |
+| The Marketplace: moderation, JetBrains' co-signature, paid plugins, accounts | **Not taken** (still under "never" in the roadmap). An index of SHA-256 pins at most (step 6) |
+| A project's required plugins (`externalDependencies.xml`) | A workspace may *recommend* packs; only the user's own settings enable one |
+
+## What scoria settled, and what WEEP takes from it
+
+`../../11.11-scoria.cc/scoria/docs/scoria/Plugin SDK.md` compared the ways to run third-party
+code and measured two routes in a spike (`tools/plugin-spike` there). WEEP takes its
+conclusions without measuring again:
+
+- **WIT components on wasmtime, not extism.** extism is 4.4 MB larger, its calls are 13 times
+  slower (JSON both ways), it ties the host to its own wasmtime version, and it writes a disk
+  cache under the home folder unless told not to.
+- **Cranelift with `parallel-compilation`.** A component's compiled form is kept with
+  `Component::serialize` in WEEP's cache folder, keyed by the wasmtime version, so a second
+  start deserializes it (0.2 ms in the spike).
+- **Guests for `wasm32-unknown-unknown`**, wrapped by `wasm-tools component new`. Then the
+  component imports exactly the world's interfaces and no WASI.
+- **Budgets by epoch.** A ticker advances the engine's epoch every 5 ms. A check has two
+  ticks, everything else twenty unless its slot says otherwise. A call that runs over or
+  traps is reported once, and the instance is started again.
+- **A wasmtime long-term-support release, pinned exactly** and moved by itself, one LTS at a
+  time, as the gpui pin is moved. Scoria's `crates/scoria-plugin` is on 48.
+- **Changes applied when a call returns.** A failed command changes nothing. An open
+  document is changed through its editor, as one undo step.
+
+One thing WEEP does differently: scoria keeps its list of enabled plugins inside the vault,
+so a synced vault brings its plugins with it. In WEEP a workspace never enables anything
+(below), as rule 4 already has it for the network.
+
+## The pack format
+
+A pack is a folder:
+
+```
+<id>/pack.toml           the manifest: id, name, version, world, capabilities, parts
+<id>/languages.toml      weep-lang rows: languages, servers, formatters
+<id>/grammars/<name>/    a tree-sitter grammar as .wasm and its queries on Fleet's keys
+<id>/snippets/           Fleet's snippets.json or VS Code's .code-snippets
+<id>/themes/ keymaps/    Fleet's theme and keymap files, as WEEP loads them today
+<id>/pack.wasm           the component, if the pack has code
+<id>/data/               the pack's own data (the `data` capability)
+```
+
+- **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
+  in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
+- **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's
+  own settings only (`USER_ONLY`, as `weep.vtsls.tsserver.globalPlugins`). A bundled pack is
+  enabled unless listed in `weep.packs.disabled`. A workspace's `.weep/settings.json` may
+  list `weep.packs.recommended`, which shows a notification once per workspace and enables
+  nothing.
+- **Ids.** A pack's id is ASCII letters, digits and `-`, and the name of its folder. Its
+  actions are `<id>:<action>` (no Fleet id has a `:`; `tools/fleet-probe/out/actions.txt`, 385
+  ids). Its settings are under `<id>.`, a prefix no Fleet key and no `weep.` key uses,
+  checked when the pack loads. A pack that claims a taken id, action, language, run.json
+  type, test runner or build tool is not loaded, and the notification says which and why.
+  The bundled packs keep their ids and keys as they are today: Fleet's where Fleet has one,
+  `weep.` and `weep/` for WEEP's own.
+- **Quiet until needed** (rule 4) holds for every pack. Its rows show nothing until a file of
+  their language is present. Its component is compiled and instantiated only when one of its
+  parts is first wanted: a pack the workspace does not need costs a manifest's read and no more.
+
+## The slots
+
+These are the seams M11 and M12 already cut. A pack fills them, and adds no new kind of
+surface.
+
+| Slot | Today | In a pack |
+| --- | --- | --- |
+| Language, server, formatter rows | `weep-lang`'s tables in Rust | `languages.toml`, the same fields |
+| Grammar | `weep-syntax`, compiled in | A `.wasm` grammar with its queries (step 2) |
+| Snippets, themes, keymaps | Files in Fleet's formats | The same files in the pack's folder |
+| Toolchain kind | `weep-toolchain::kinds()` | Discovery as data (folders, PATH, pin files); a probe through the component |
+| Test runner | `weep-run`'s `testing::runner` seam: Plan, Reader, Dialect | The component's dialect: a runner's lines read into the neutral events |
+| Build tool | `weep-cargo`'s `build::Project` | The component's project tree, read from the tool's metadata |
+| Manifest help | `weep_crates::Helper` | The component's survey and completion |
+| Debug adapter | `weep-dap`'s adapters by name | A row: program, arguments, the launch fields of a run.json type |
+| run.json types | Fleet's types per row | Rows, the command each resolves to |
+| Actions | The keymap's table | `<id>:<action>`, a check and a run, in Goto's action list and bindable |
+| Code vision, gutter marks | `annotations.rs` | Entries handed back for a file's rows |
+| Goto groups | `goto/kinds.rs` | Items in a group of the pack's own |
+| Status bar items | The toolchain's and checker's slots | Text, a tooltip, an action on click |
+| A tool in a panel | | A tree or a list as data, with Fleet's empty state (step 5) |
+| A settings page | `settings_schema.rs` | A JSON schema, drawn as Fleet's Settings rows |
+
+**A pack never paints.** Everything it shows is data that WEEP draws with pieces already
+measured against Fleet, in both skins (rules 5, 6 and 7). Zed draws the same line. So a pack
+cannot break Fleet's look, and the tui skin needs no work per pack.
+
+## Capabilities
+
+Each is off unless the manifest says `true`. A key the host does not know stops the pack from
+loading. A user enables a pack in the Plugins page (step 4), seeing what it asks for. A new
+version of a pack that asks for more is left disabled until the user enables it again.
+
+| Capability | What it allows |
+| --- | --- |
+| `readDocument` | Read the document a call is about |
+| `editDocument` | Edit it, through the editor, as one undo step |
+| `readWorkspace` | Read any file under the workspace's roots, list them, read the language table's answers about them |
+| `writeWorkspace` | Change files under the roots that exist; a change to a file open in an editor goes through that editor |
+| `data` | Its own `data/` folder |
+| `processes` | Start the programs the manifest names, through the toolchain's resolver (`weep-toolchain`'s `command`), with the arguments the component gives, in a process group killed whole on a timeout or when the workspace closes; their output comes back through `poll` |
+| `network` | Never, for now. The rows' servers reach the network as they do today, under the `weep.` keys that already govern them |
+
+`processes` names programs, never a shell. Bare names are found as WEEP finds a server
+(the toolchain, the project's `node_modules/.bin`, WEEP's `servers/` folder, `PATH`). Listing
+`sh`, `bash`, `cmd`, `powershell`, `node`, `python` or the like is allowed but shown in the
+Plugins page as "may run any program". A program a pack lists that is not installed is said
+once, as a missing server is now (`workspace/smart/install.rs`). A pack may carry an install
+line, which runs only on the user's click (rule 4).
+
+## Steps
+
+Each step ends as a phase 2 milestone does (roadmap, "When a phase 2 milestone ends"), with
+the quiet test run with every bundled pack enabled and with a third-party pack installed that
+the fixture does not need.
+
+1. **The format, data only.** `weep-pack` (no gpui): the manifest, the folder, rows read from
+   TOML into `weep-lang`'s types, ids and namespaces checked, enabled and disabled lists, the
+   `--check-pack` command. Move jig's rows first (one language, one optional server, no
+   toolchain), then C and C++, as the proof that a pack needs no app code. Test: the table
+   built from the files equals the table built from Rust, row by row, then delete the Rust.
+2. **Grammars as Wasm.** tree-sitter loads a grammar compiled to `.wasm` through its `wasm`
+   feature. **To settle first:** tree-sitter 0.25 (WEEP's) builds that feature on
+   `wasmtime-c-api` 29, a second wasmtime beside the host's. Either a tree-sitter release whose
+   wasmtime matches the pinned LTS, or bundled grammars stay compiled in while third-party
+   ones load as Wasm. Measure parse time against the native grammar on the web pack's corpus
+   before deciding. Bundled grammars may stay native whatever is decided: the format is
+   what must be complete, not the loading.
+3. **Components.** `weep-plugin` (no gpui): the host on wasmtime, `wit/pack.wit` (package
+   `weep:pack@0.1.0`), capabilities, budgets, the compiled-form cache, restart on a trap. Its
+   first world: actions, the test runner's dialect, the build tool's project, manifest help,
+   with the imports above. A sample pack outside the workspace (`examples/pack`), as scoria's
+   `examples/community-plugin`. Then move the Rust pack's libtest dialect and cargo's
+   project onto the seam in its native form. Moving them into Wasm is not needed: the
+   check is that the world can express them.
+4. **The Plugins page.** Fleet's `open-plugins` and the Settings tool's Plugins page
+   (left out until now, roadmap "Deliberate departures"): the installed packs, bundled first,
+   each with its version, what it asks for, an on/off switch, the reason one failed to load.
+   Install from a folder or a `.zip` by a path prompt, as `open` is. The form comes from Fleet's
+   page as far as it shows installed plugins. Its marketplace half is not built.
+5. **Tools and pages as data.** A tool in a panel as a tree or list model, status items,
+   code vision and Goto groups, a settings page from a JSON schema.
+6. **An index, if wanted.** A file on weep.cc listing packs with their version, address, size
+   and SHA-256, fetched only with `weep.packs.index.enable` in the user's own settings. A pack
+   from it is checked against its pin before it is unpacked, as js-debug's archive is
+   (`weep-dap`'s `install`), and never updated unasked. No accounts, no ranking, no payments.
+   Written in `weep-site`, which also gets a manual page for writing a pack.
+
+## Left open
+
+- The world's first version is guesswork until a pack from outside is written against it.
+  Mark it experimental in the manual, as scoria does, until two packs not written by WEEP's
+  authors use it.
+- Languages other than Rust for components: a component toolchain works, unmeasured here.
+- Whether `processes` should also cover a debug adapter's or a server's start, or whether those
+  stay rows the host starts. Rows for now: they need no code.
+- macOS signing: a `.wasm` is data, so nothing to sign. Checked against nothing yet.

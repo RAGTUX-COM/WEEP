@@ -960,8 +960,14 @@ A feature from an IDE comes in when it passes all of these.
    of pieces already measured against Fleet, and each new constant is listed
    as an estimate in `docs/fleet-probe.md`.
 7. **Both skins**, as now.
-8. **No plugin system.** Packs are built in. A pack is data wherever it can
-   be, so a language is not a milestone of new app code.
+8. **Packs are plugins.** A pack is data wherever it can be, so a language
+   is not a milestone of new app code, and where it needs code, that code is
+   a WebAssembly component with only the capabilities its manifest names.
+   The built-in packs are bundled packs in the same format a third party
+   writes; a pack fills the slots the common tools already have and never
+   paints. Only the user's own settings enable a pack, never a workspace's.
+   (Until 2026-12-19 this rule read "No plugin system. Packs are built in";
+   the owner changed it that day. The plan and its steps: `docs/plugins.md`.)
 
 ### What the IDEs share, and its form in WEEP
 
@@ -1172,7 +1178,8 @@ prefix is New File (Fleet does nothing); closing a tab with unsaved changes
 asks (Fleet closes and lets autosave write); the toolchain choice is written
 to settings; "Open..." (and `open`, Ctrl+O, in a workspace too) and "Add Rust
 Toolchain..." are path prompts (no file chooser; `open`'s completes the path);
-the Plugins tab is left out (Fleet's is a marketplace); Goto's
+the Plugins tab is left out (Fleet's is a marketplace; WEEP's will list the
+installed packs with no marketplace, `docs/plugins.md`, step 4); Goto's
 `file:line:column` goes to that line and column (Fleet takes the last number
 as the line); a `dependsOn` chain ends at a step that exits non-zero,
 cannot start or is ended by a signal, and the run tab says which step, how,
