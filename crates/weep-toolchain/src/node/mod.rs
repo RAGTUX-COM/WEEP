@@ -579,7 +579,8 @@ const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// real mise).
 pub fn version_of_program(node: &Path, dir: &Path) -> Option<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(node)
+    let mut command = std::process::Command::new(node);
+    command
         .arg("--version")
         .current_dir(if dir.is_dir() { dir } else { Path::new(".") })
         .env("MISE_AUTO_INSTALL", "false")
@@ -587,9 +588,9 @@ pub fn version_of_program(node: &Path, dir: &Path) -> Option<String> {
         .env("MISE_NOT_FOUND_AUTO_INSTALL", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    crate::no_window(&mut command);
+    let mut child = command.spawn().ok()?;
     let deadline = std::time::Instant::now() + VERSION_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().ok()? {
