@@ -1,0 +1,25 @@
+[package]
+name = "weep-plugin"
+description = "The pack host for WEEP (no gpui): a pack's WebAssembly component on wasmtime, with its capabilities, time budgets, restart after a trap, and the compiled-form cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+# The compiled-form cache's names and checks.
+sha2.workspace = true
+# The long-term-support release, pinned exactly (docs/plugins.md, step 3): moved by itself,
+# one LTS at a time, as the gpui pin is.
+wasmtime = { version = "=48.0.12", default-features = false, features = ["std", "runtime", "component-model", "cranelift", "parallel-compilation"] }
+
+[target.'cfg(unix)'.dependencies]
+# A process's group, killed whole.
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# The manifest's capabilities table, as pack.toml carries it.
+toml = "0.8"

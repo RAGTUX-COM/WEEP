@@ -1,0 +1,21 @@
+# The guest tests/host.rs loads, built into ../guest.wasm by `jig pack-guest`.
+# Outside the workspace: it compiles for wasm32 only.
+[workspace]
+
+[package]
+name = "weep-plugin-test-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
