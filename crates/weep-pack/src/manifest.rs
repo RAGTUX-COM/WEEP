@@ -3,6 +3,7 @@
 //! refuses the pack, a capability's included: a pack never gets less than
 //! it thinks it asked for without being told.
 
+use crate::capabilities::{valid_id, Capabilities};
 use serde::Deserialize;
 
 /// A pack's manifest.
@@ -21,79 +22,64 @@ pub struct Manifest {
     /// (`weep:pack@0.1.0`), for a pack with code (step 3).
     #[serde(default)]
     pub world: Option<String>,
+    /// The parts its component exports, for a pack with code: each must
+    /// be one of the component's exports, and each export one of these
+    /// (`weep --check-pack` compares them; the app does at load).
+    #[serde(default)]
+    pub parts: Vec<CodePart>,
     #[serde(default)]
     pub capabilities: Capabilities,
 }
 
-/// What a pack's code may do. Each is off unless the manifest says so.
-/// Nothing runs a pack's code yet (step 3); they are read and checked now
-/// so that a pack written today keeps its meaning.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Capabilities {
-    #[serde(default)]
-    pub read_document: bool,
-    #[serde(default)]
-    pub edit_document: bool,
-    #[serde(default)]
-    pub read_workspace: bool,
-    #[serde(default)]
-    pub write_workspace: bool,
-    /// Its own `data/` folder.
-    #[serde(default)]
-    pub data: bool,
-    /// The programs it may start, by name (decision 4); never a shell line.
-    #[serde(default)]
-    pub processes: Vec<String>,
-    /// Never granted, for now: `true` refuses the pack.
-    #[serde(default)]
-    pub network: bool,
+/// A part of the world a component exports (`wit/pack.wit`'s interfaces).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodePart {
+    Actions,
+    TestRunner,
+    BuildTool,
+    ManifestHelp,
 }
 
-/// Programs that run whatever they are handed: a pack listing one is shown
-/// as one that "may run any program" (`docs/plugins.md`).
-const ANY_PROGRAM: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "cmd",
-    "powershell",
-    "pwsh",
-    "node",
-    "deno",
-    "bun",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "env",
-];
+impl CodePart {
+    pub const ALL: [CodePart; 4] = [
+        CodePart::Actions,
+        CodePart::TestRunner,
+        CodePart::BuildTool,
+        CodePart::ManifestHelp,
+    ];
 
-impl Capabilities {
-    /// Whether it asks for nothing.
-    pub fn none(&self) -> bool {
-        *self == Capabilities::default()
-    }
-
-    /// Whether one of [`Capabilities::processes`] runs any program it is
-    /// handed (a shell, an interpreter).
-    pub fn may_run_any_program(&self) -> bool {
-        self.processes.iter().any(|p| {
-            let p = p.strip_suffix(".exe").unwrap_or(p);
-            ANY_PROGRAM.contains(&p)
-        })
+    /// The name the manifest and the world give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CodePart::Actions => "actions",
+            CodePart::TestRunner => "test-runner",
+            CodePart::BuildTool => "build-tool",
+            CodePart::ManifestHelp => "manifest-help",
+        }
     }
 }
 
-/// Whether `id` is a pack id: ASCII letters, digits and `-`, not empty.
-pub fn is_pack_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+/// What is wrong between the parts a manifest declares and those its
+/// component exports: an export it does not declare, a part it declares
+/// that the component lacks.
+pub fn part_problems(declared: &[CodePart], exported: &[CodePart]) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in CodePart::ALL {
+        match (declared.contains(&part), exported.contains(&part)) {
+            (true, false) => out.push(format!(
+                "`parts` declares {} but the component does not export it",
+                part.name()
+            )),
+            (false, true) => out.push(format!(
+                "the component exports {} but `parts` does not declare it",
+                part.name()
+            )),
+            _ => {}
+        }
+    }
+    out
 }
-
-/// The worlds this WEEP speaks. None yet: no pack code runs before step 3.
-pub const WORLDS: &[&str] = &[];
 
 impl Manifest {
     /// The manifest in `text`, or what is wrong with it.
@@ -102,10 +88,11 @@ impl Manifest {
     }
 
     /// What is wrong with a manifest that parsed: each a reason it is
-    /// refused.
-    pub fn problems(&self) -> Vec<String> {
+    /// refused. `worlds` are the worlds this build's host speaks, none
+    /// without the `plugins` feature.
+    pub fn problems(&self, worlds: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
-        if !is_pack_id(&self.id) {
+        if !valid_id(&self.id) {
             out.push(format!(
                 "the id {:?} is not ASCII letters, digits and `-`",
                 self.id
@@ -120,27 +107,42 @@ impl Manifest {
                 self.version
             ));
         }
-        if let Some(world) = &self.world {
-            let shape = world.strip_prefix("weep:pack@").is_some_and(is_version);
-            if !shape {
-                out.push(format!(
-                    "the world {world:?} is not weep:pack@major.minor.patch"
-                ));
-            } else if !WORLDS.contains(&world.as_str()) {
-                out.push(format!(
-                    "the world {world} is not one this WEEP speaks (it runs no pack code yet)"
-                ));
+        match &self.world {
+            Some(world) => {
+                let shape = world.strip_prefix("weep:pack@").is_some_and(is_version);
+                if !shape {
+                    out.push(format!(
+                        "the world {world:?} is not weep:pack@major.minor.patch"
+                    ));
+                } else if worlds.is_empty() {
+                    out.push(format!(
+                        "it has code (world {world}), and this build of WEEP runs no pack code \
+                         (built without the `plugins` feature)"
+                    ));
+                } else if !worlds.contains(&world.as_str()) {
+                    out.push(format!(
+                        "the world {world} is not one this WEEP speaks ({})",
+                        worlds.join(", ")
+                    ));
+                }
+                if self.parts.is_empty() {
+                    out.push("it has a world but `parts` declares nothing".to_string());
+                }
             }
-        }
-        if self.capabilities.network {
-            out.push("`network` is never granted".to_string());
-        }
-        for program in &self.capabilities.processes {
-            if program.trim().is_empty() || program.chars().any(char::is_whitespace) {
-                out.push(format!(
-                    "`processes` names {program:?}: a program's name, not a command line"
-                ));
+            None if !self.parts.is_empty() => {
+                out.push("`parts` declares code but there is no `world`".to_string());
             }
+            None => {}
+        }
+        let mut seen = Vec::new();
+        for part in &self.parts {
+            if seen.contains(part) {
+                out.push(format!("`parts` lists {} twice", part.name()));
+            }
+            seen.push(*part);
+        }
+        if let Err(e) = self.capabilities.check() {
+            out.push(e);
         }
         out
     }
@@ -162,6 +164,8 @@ fn is_version(v: &str) -> bool {
 mod tests {
     use super::*;
 
+    const HOST: &[&str] = &["weep:pack@0.1.0"];
+
     #[test]
     fn a_manifest_is_read_and_checked() {
         let m = Manifest::parse(
@@ -170,8 +174,8 @@ mod tests {
         .unwrap();
         assert_eq!(m.id, "zig");
         assert!(m.capabilities.read_document && !m.capabilities.edit_document);
-        assert!(!m.capabilities.may_run_any_program());
-        assert!(m.problems().is_empty(), "{:?}", m.problems());
+        assert!(!m.capabilities.runs_anything());
+        assert!(m.problems(&[]).is_empty(), "{:?}", m.problems(&[]));
     }
 
     #[test]
@@ -185,6 +189,16 @@ mod tests {
             Manifest::parse("id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nauthor = \"me\"\n")
                 .unwrap_err();
         assert!(err.contains("author"), "{err}");
+        let err = Manifest::parse(
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\n[capabilities]\nnetwork = true\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("network"), "{err}");
+        let err = Manifest::parse(
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nworld = \"weep:pack@0.1.0\"\nparts = [\"painting\"]\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("painting"), "{err}");
         assert!(
             Manifest::parse("id = \"a\"\nname = \"A\"\n").is_err(),
             "no version"
@@ -193,30 +207,42 @@ mod tests {
 
     #[test]
     fn what_a_manifest_may_not_say() {
-        let m = |extra: &str| {
+        let m = |extra: &str, worlds: &[&str]| {
             Manifest::parse(&format!(
                 "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\n{extra}"
             ))
             .unwrap()
-            .problems()
+            .problems(worlds)
         };
-        assert_eq!(
-            m("world = \"weep:pack@0.1.0\"").len(),
-            1,
-            "no world spoken yet"
+        let code = "world = \"weep:pack@0.1.0\"\nparts = [\"actions\"]";
+        assert!(m(code, HOST).is_empty(), "{:?}", m(code, HOST));
+        let without = m(code, &[]);
+        assert_eq!(without.len(), 1);
+        assert!(without[0].contains("`plugins` feature"), "{without:?}");
+        let newer = m("world = \"weep:pack@0.2.0\"\nparts = [\"actions\"]", HOST);
+        assert!(newer[0].contains("not one this WEEP speaks"), "{newer:?}");
+        assert!(
+            m("world = \"wasi:cli@0.2.0\"\nparts = [\"actions\"]", HOST)[0]
+                .contains("not weep:pack")
         );
-        assert!(m("world = \"wasi:cli@0.2.0\"")[0].contains("not weep:pack"));
-        assert!(m("[capabilities]\nnetwork = true")[0].contains("never"));
-        assert!(m("[capabilities]\nprocesses = [\"rm -rf\"]")[0].contains("command line"));
+        assert!(m("world = \"weep:pack@0.1.0\"", HOST)[0].contains("declares nothing"));
+        assert!(m("parts = [\"actions\"]", HOST)[0].contains("no `world`"));
+        assert!(m(
+            "world = \"weep:pack@0.1.0\"\nparts = [\"actions\", \"actions\"]",
+            HOST
+        )[0]
+        .contains("twice"));
+        assert!(m("[capabilities]\nprocesses = [\"rm -rf\"]", HOST)[0].contains("command line"));
+        assert!(m("[capabilities]\nprocesses = [\"/opt/my tools/x\"]", HOST).is_empty());
         let shell = Manifest::parse(
             "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\n[capabilities]\nprocesses = [\"bash.exe\"]\n",
         )
         .unwrap();
-        assert!(shell.capabilities.may_run_any_program());
-        for bad in ["My Pack", "a_b", "", "é"] {
-            assert!(!is_pack_id(bad), "{bad}");
+        assert!(shell.capabilities.runs_anything());
+        for bad in ["My Pack", "a_b", "", "é", "a:b", &"x".repeat(65)] {
+            assert!(!valid_id(bad), "{bad}");
         }
-        assert!(is_pack_id("c-cpp"));
+        assert!(valid_id("c-cpp"));
         for (v, ok) in [
             ("1.2.3", true),
             ("1.2.3-rc1", true),
@@ -226,5 +252,15 @@ mod tests {
         ] {
             assert_eq!(is_version(v), ok, "{v}");
         }
+    }
+
+    #[test]
+    fn declared_parts_against_exports() {
+        use CodePart::*;
+        assert!(part_problems(&[Actions, TestRunner], &[TestRunner, Actions]).is_empty());
+        let p = part_problems(&[Actions, BuildTool], &[Actions, TestRunner]);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("test-runner") && p[0].contains("does not declare"));
+        assert!(p[1].contains("build-tool") && p[1].contains("does not export"));
     }
 }

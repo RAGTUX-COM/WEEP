@@ -67,34 +67,15 @@ pub struct PackRow {
 /// `processes` lists its programs; a shell or an interpreter among them
 /// says it may run any program.
 pub fn capability_words(caps: &Capabilities) -> Vec<Ask> {
-    let mut out = Vec::new();
-    let mut ask = |words: String, warn: bool| out.push(Ask { words, warn });
-    if caps.read_document {
-        ask("Read the document it is asked about".into(), false);
-    }
-    if caps.edit_document {
-        ask("Edit that document, as one undo step".into(), false);
-    }
-    if caps.read_workspace {
-        ask("Read the files of the workspace".into(), false);
-    }
-    if caps.write_workspace {
-        ask("Change the files of the workspace".into(), false);
-    }
-    if caps.data {
-        ask("Keep data in its own folder".into(), false);
-    }
-    if !caps.processes.is_empty() {
-        let list = caps.processes.join(", ");
-        if caps.may_run_any_program() {
-            ask(format!("Run programs: {list}; may run any program"), true);
-        } else {
-            ask(format!("Run programs: {list}"), false);
-        }
-    }
-    if caps.network {
-        ask("Reach the network (never granted)".into(), true);
-    }
+    // The words are weep-pack's (`Capabilities::grants`), `--check-pack`'s too.
+    let mut out: Vec<Ask> = caps
+        .grants()
+        .into_iter()
+        .map(|g| Ask {
+            words: g.words,
+            warn: g.warn,
+        })
+        .collect();
     if out.is_empty() {
         out.push(Ask {
             words: "Nothing: it is data only".into(),
@@ -171,7 +152,7 @@ fn bundled_row(b: &weep_lang::Bundled, now: &Selection, start: &AtStart) -> Pack
 
 fn user_row(id: &str, folder: Option<PathBuf>, now: &Selection, start: &AtStart) -> PackRow {
     let loaded = start.loaded_user.iter().any(|u| u == id);
-    let checked = folder.as_deref().map(weep_pack::check_folder);
+    let checked = folder.as_deref().map(crate::pack_host::check_full);
     let pack = checked.as_ref().and_then(|c| c.pack.as_ref());
     let manifest = pack.map(|p| p.manifest.clone()).or_else(|| {
         let text = std::fs::read_to_string(folder.as_ref()?.join("pack.toml")).ok()?;

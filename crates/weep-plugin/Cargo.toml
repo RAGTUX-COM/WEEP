@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The manifest's capabilities, the id rule and the parts a pack declares: one type each, for
+# the manifest and the host.
+weep-pack.workspace = true
 serde.workspace = true
 # The seams a pack's parts go behind (`seams.rs`): the Tests tool's runners, the build tool's
 # tool, manifest help. A launch's run.json row is JSON.

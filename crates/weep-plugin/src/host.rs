@@ -3,7 +3,6 @@
 //! [`commit`], once an action returned `ok`.
 
 use crate::bindings::weep::pack::{data, document, notify, processes, types, workspace};
-use crate::capabilities::Capabilities;
 use crate::confine::{confine, inside};
 use crate::process::{self, Processes};
 use crate::{Context, Document, Edit, Outcome, Setup};
@@ -11,6 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
+use weep_pack::Capabilities;
 
 /// The largest text a pack reads or writes in one piece.
 pub const MAX_TEXT: usize = 8 * 1024 * 1024;

@@ -4,7 +4,7 @@
 //! its own first, and an entry that would land outside it refuses the whole
 //! archive. Nothing is enabled here: the Plugins page leaves a new pack off.
 
-use crate::{check_folder, is_pack_id, layout, Manifest};
+use crate::{check_folder, layout, valid_id, Checked, Manifest};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -146,19 +146,37 @@ pub fn user_folders(user_dir: &Path) -> Vec<String> {
 /// Installs the pack in `source` (a folder, or a `.zip`) into
 /// `user_dir/<id>/`: unpacked and copied into a hidden folder of
 /// `user_dir` first, checked there, then moved into place. `Err` holds
-/// every reason it was not; nothing is left behind either way.
+/// every reason it was not; nothing is left behind either way. Checked as
+/// a data pack ([`check_folder`] with no world spoken): the app passes its
+/// own check to [`install_checked`], which compiles a component too.
 pub fn install(source: &Path, user_dir: &Path) -> Result<Installed, Vec<String>> {
+    install_checked(source, user_dir, &|folder| check_folder(folder, &[]))
+}
+
+/// [`install`] with `check` deciding whether the staged folder may go in
+/// (the app's: the worlds its host speaks, the component compiled and
+/// compared with the manifest's `parts`).
+pub fn install_checked(
+    source: &Path,
+    user_dir: &Path,
+    check: &dyn Fn(&Path) -> Checked,
+) -> Result<Installed, Vec<String>> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let staging = user_dir.join(format!(".installing-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&staging).map_err(|e| vec![format!("{}: {e}", staging.display())])?;
-    let out = install_in(source, user_dir, &staging);
+    let out = install_in(source, user_dir, &staging, check);
     let _ = std::fs::remove_dir_all(&staging);
     out
 }
 
-fn install_in(source: &Path, user_dir: &Path, staging: &Path) -> Result<Installed, Vec<String>> {
+fn install_in(
+    source: &Path,
+    user_dir: &Path,
+    staging: &Path,
+    check: &dyn Fn(&Path) -> Checked,
+) -> Result<Installed, Vec<String>> {
     let one = |s: String| vec![s];
     let root = if source.is_dir() {
         let user = user_dir.canonicalize().ok();
@@ -184,7 +202,7 @@ fn install_in(source: &Path, user_dir: &Path, staging: &Path) -> Result<Installe
     let manifest = Manifest::parse(&text)
         .map_err(|e| one(format!("{}: {}", layout::MANIFEST, e.trim_end())))?;
     let id = manifest.id;
-    if !is_pack_id(&id) {
+    if !valid_id(&id) {
         return Err(one(format!(
             "the id {id:?} is not ASCII letters, digits and `-`"
         )));
@@ -197,7 +215,7 @@ fn install_in(source: &Path, user_dir: &Path, staging: &Path) -> Result<Installe
     }
     let staged = staging.join("pack").join(&id);
     copy_folder(&root, &staged).map_err(one)?;
-    let checked = check_folder(&staged);
+    let checked = check(&staged);
     if !checked.problems.is_empty() {
         return Err(checked.problems);
     }
@@ -218,7 +236,7 @@ pub fn is_zip(path: &Path) -> bool {
 /// Removes the user's pack `id` from `user_dir`: its folder, or the link
 /// that stands for it (never what the link points to).
 pub fn remove(user_dir: &Path, id: &str) -> Result<(), String> {
-    if !is_pack_id(id) {
+    if !valid_id(id) {
         return Err(format!("{id:?} is not a pack id"));
     }
     let path = user_dir.join(id);

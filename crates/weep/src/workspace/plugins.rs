@@ -245,7 +245,9 @@ impl Workspace {
             });
             return;
         };
-        let job = cx.background_spawn(async move { weep_pack::install::install(&source, &dir) });
+        let job = cx.background_spawn(async move {
+            weep_pack::install::install_checked(&source, &dir, &crate::pack_host::check_full)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| match result {

@@ -790,6 +790,7 @@ pub fn init(cx: &mut App) {
             // empty pane lists them at the next opening).
             workspace.read(cx).save_layout();
             workspace.read(cx).stop_runs(cx);
+            workspace.update(cx, |w, _| w.stop_packs());
         }
         cx.global::<OpenWindows>().left_runs.stop();
         async {}
@@ -913,6 +914,8 @@ fn window_closed(cx: &mut App, id: WindowId) {
             // Whatever still runs for it writes nothing more.
             this.window_closed = true;
             this.stop_servers(cx);
+            this.stop_packs();
+            this.leave_pack_seams(cx);
         });
     }
     let quit = &cx.global::<OpenWindows>().quit;

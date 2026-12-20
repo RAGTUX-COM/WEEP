@@ -380,6 +380,11 @@ pub struct GotoSources {
     /// The actions nothing would take where the focus was when the panel
     /// opened: the Actions list greys them and lists them last.
     pub unavailable_actions: std::collections::HashSet<&'static str>,
+    /// Packs' actions whose check passed for this opening, as
+    /// (`<pack>:<action>`, name): `None` until the Actions list first
+    /// shows, when the panel asks ([`GotoEvent::WantPackActions`]), so a
+    /// pack is started only when its actions are wanted.
+    pub pack_actions: Option<Vec<(String, String)>>,
     /// M12: the recent locations, newest first, and whether the list
     /// shows only the changed ones; where the caret is (file, line).
     pub locations: Vec<LocationRow>,
@@ -412,6 +417,9 @@ pub enum GotoEvent {
         range: Range<usize>,
         replacement: String,
     },
+    /// The Actions list shows and the packs' actions were not asked for
+    /// yet: the workspace answers with [`GotoPanel::set_pack_actions`].
+    WantPackActions,
     /// M12: Delete on a recent location's row: the workspace forgets it.
     RemoveLocation {
         path: PathBuf,
@@ -646,6 +654,9 @@ impl GotoPanel {
     pub fn set_mode(&mut self, mode: GotoMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            if mode == GotoMode::Actions && self.sources.pack_actions.is_none() {
+                cx.emit(GotoEvent::WantPackActions);
+            }
             self.input
                 .update(cx, |i, cx| i.set_placeholder(mode.placeholder(), cx));
             self.refilter(cx);
@@ -654,6 +665,13 @@ impl GotoPanel {
 
     pub fn mode(&self) -> GotoMode {
         self.mode
+    }
+
+    /// The packs' actions for this opening (asked for by
+    /// [`GotoEvent::WantPackActions`]).
+    pub fn set_pack_actions(&mut self, rows: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.sources.pack_actions = Some(rows);
+        self.refilter(cx);
     }
 
     pub fn replace_mode(&self) -> bool {
@@ -1011,6 +1029,17 @@ impl GotoPanel {
     }
 
     fn action_items(&self, query: &str, cx: &App) -> Vec<GotoItem> {
+        let packs = self.sources.pack_actions.iter().flatten();
+        let pack_items: Vec<GotoItem> = packs
+            .filter_map(|(id, title)| {
+                let m = fuzzy_match(query, title)?;
+                let mut item = Self::item(title.clone(), &m, GotoTarget::Action(id.clone()));
+                if self.sources.show_shortcuts {
+                    item.right = hint_for(cx, id).map(Into::into);
+                }
+                Some(item)
+            })
+            .collect();
         ACTION_IDS
             .iter()
             .filter(|id| !is_plain_key(id))
@@ -1034,6 +1063,7 @@ impl GotoPanel {
                 }
                 Some(item)
             })
+            .chain(pack_items)
             .collect()
     }
 

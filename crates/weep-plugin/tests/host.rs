@@ -101,11 +101,15 @@ fn capabilities_are_off_unless_true() {
 #[test]
 fn capabilities_say_what_they_grant() {
     let c = caps("readWorkspace = true\nprocesses = [\"cargo\"]");
-    assert_eq!(c.grants(), vec!["read files in the workspace", "run cargo"]);
+    let words: Vec<String> = c.grants().into_iter().map(|g| g.words).collect();
+    assert_eq!(
+        words,
+        ["Read the files of the workspace", "Run programs: cargo"]
+    );
     assert!(!c.runs_anything());
     let shell = caps("processes = [\"cargo\", \"/usr/bin/bash\"]");
     assert!(shell.runs_anything());
-    assert!(shell.grants()[0].contains("may run any program"));
+    assert!(shell.grants()[0].words.contains("may run any program") && shell.grants()[0].warn);
     assert!(shell.widens(&c));
     assert!(!c.widens(&caps(
         "readWorkspace = true\nprocesses = [\"cargo\", \"git\"]"
@@ -609,6 +613,21 @@ fn the_sample_pack_loads_with_only_its_parts() {
     assert!(pack.project(Path::new("/x"), "").is_err());
     assert_eq!(pack.dialects(), ["tap"]);
     assert_eq!(pack.actions()[0].id, "sample:word-count");
+    // Its manifest declares exactly what its component exports.
+    let manifest = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack/pack.toml"),
+    )
+    .unwrap();
+    let manifest = weep_pack::Manifest::parse(&manifest).unwrap();
+    assert!(manifest.problems(weep_plugin::WORLDS).is_empty());
+    assert_eq!(
+        pack.parts(),
+        [
+            weep_plugin::CodePart::Actions,
+            weep_plugin::CodePart::TestRunner
+        ]
+    );
+    assert!(weep_pack::part_problems(&manifest.parts, &pack.parts()).is_empty());
     let caps = Capabilities {
         read_document: true,
         ..Capabilities::default()

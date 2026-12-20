@@ -11,6 +11,9 @@ fn write(dir: &Path, id: &str, manifest: &str, languages: &str) -> PathBuf {
     folder
 }
 
+/// The worlds a host with the `plugins` feature speaks.
+const HOST: &[&str] = &["weep:pack@0.1.0"];
+
 fn manifest(id: &str) -> String {
     format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n")
 }
@@ -47,7 +50,7 @@ fn ids(rows: &Rows) -> Vec<&'static str> {
 #[test]
 fn without_packs_the_table_is_the_bundled_one() {
     let dir = tempfile::tempdir().unwrap();
-    let loaded = load(&Selection::default(), Some(dir.path()));
+    let loaded = load(&Selection::default(), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     assert!(loaded.user.is_empty());
     assert_eq!(loaded.rows, Rows::bundled(|_| false));
@@ -68,21 +71,26 @@ fn the_bundled_packs_pass_their_own_checks() {
     for pack in weep_lang::bundled_packs() {
         let m = Manifest::parse(pack.manifest).unwrap();
         assert_eq!(m.id, pack.id);
-        assert!(m.problems().is_empty(), "{}: {:?}", pack.id, m.problems());
+        assert!(
+            m.problems(&[]).is_empty(),
+            "{}: {:?}",
+            pack.id,
+            m.problems(&[])
+        );
         assert!(m.capabilities.none() && m.world.is_none());
         let folder = root.join(pack.id);
         assert_eq!(
             fs::read_to_string(folder.join(layout::LANGUAGES)).unwrap(),
             pack.languages
         );
-        let read = read_folder(&folder).unwrap();
+        let read = read_folder(&folder, &[]).unwrap();
         let (owned, refused) = bundled_owned(|b| b != pack.id);
         assert!(refused.is_empty());
         let problems = claims::problems(pack.id, &read.rows, &owned, true, &[]);
         assert!(problems.is_empty(), "{}: {problems:?}", pack.id);
         // `weep --check-pack packs/jig` says it would load (beside a note
         // that the bundled one must be disabled first).
-        let checked = check_folder(&folder);
+        let checked = check_folder(&folder, &[]);
         if pack.id == "jig" {
             assert!(checked.problems.is_empty(), "{:?}", checked.problems);
         }
@@ -95,7 +103,7 @@ fn the_bundled_packs_pass_their_own_checks() {
 
 #[test]
 fn a_disabled_bundled_pack_leaves_the_table() {
-    let loaded = load(&on(&[], &["c-cpp"]), None);
+    let loaded = load(&on(&[], &["c-cpp"]), None, &[]);
     assert!(!ids(&loaded.rows).contains(&"c"));
     assert!(!loaded.rows.servers.iter().any(|s| s.id == "clangd"));
     assert!(ids(&loaded.rows).contains(&"jig"));
@@ -105,9 +113,9 @@ fn a_disabled_bundled_pack_leaves_the_table() {
 fn a_user_pack_loads_only_when_enabled() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "zig", &manifest("zig"), ZIG);
-    let off = load(&Selection::default(), Some(dir.path()));
+    let off = load(&Selection::default(), Some(dir.path()), &[]);
     assert!(!ids(&off.rows).contains(&"zig"));
-    let loaded = load(&on(&["zig"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     assert_eq!(ids(&loaded.rows).last(), Some(&"zig"));
     assert_eq!(loaded.rows.servers.last().unwrap().id, "zls");
@@ -123,7 +131,7 @@ fn a_pack_that_claims_what_is_taken_is_refused_with_the_reason() {
         &manifest("rusty"),
         "[[language]]\nid = \"rust\"\nname = \"Rust 2\"\nextensions = [\"rs\"]\nrun_types = [\"cargo\"]\ntest_runners = [{ run_type = \"cargo\", runner = \"libtest\" }]\nbuild_tool = \"cargo\"\n",
     );
-    let loaded = load(&on(&["rusty"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["rusty"], &[]), Some(dir.path()), &[]);
     assert_eq!(loaded.rows, Rows::bundled(|_| false));
     let reasons = &loaded.refused[0].reasons;
     for what in [
@@ -145,13 +153,13 @@ fn a_pack_that_claims_what_is_taken_is_refused_with_the_reason() {
         &manifest("hdr"),
         "[[language]]\nid = \"hdr\"\nname = \"Header\"\nextensions = [\"h\"]\n",
     );
-    let loaded = load(&on(&["hdr"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["hdr"], &[]), Some(dir.path()), &[]);
     assert_eq!(
         loaded.refused[0].reasons,
         ["the extension `h` is taken by the bundled pack c-cpp"]
     );
     // With C and C++ disabled, `.h` is free.
-    let loaded = load(&on(&["hdr"], &["c-cpp"]), Some(dir.path()));
+    let loaded = load(&on(&["hdr"], &["c-cpp"]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty());
     // Two user packs: the first enabled has it.
     write(dir.path(), "zig", &manifest("zig"), ZIG);
@@ -164,7 +172,7 @@ fn a_pack_that_claims_what_is_taken_is_refused_with_the_reason() {
         &manifest("zag"),
         &zig2.replace("zig.zls", "zag.zls"),
     );
-    let loaded = load(&on(&["zig", "zag"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["zig", "zag"], &[]), Some(dir.path()), &[]);
     assert_eq!(
         loaded.refused[0].reasons,
         ["the server `zls` is taken by the pack zig"]
@@ -176,7 +184,7 @@ fn a_pack_keeps_its_settings_under_its_id() {
     let dir = tempfile::tempdir().unwrap();
     let outside = ZIG.replace("zig.zls", "lsp.zls") + "program_key = \"weep.zls.path\"\n";
     write(dir.path(), "zig", &manifest("zig"), &outside);
-    let loaded = load(&on(&["zig"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
     assert_eq!(
         loaded.refused[0].reasons,
         [
@@ -187,7 +195,7 @@ fn a_pack_keeps_its_settings_under_its_id() {
     // Nor may its id be the first part of WEEP's keys.
     for id in ["weep", "lsp", "prettier"] {
         write(dir.path(), id, &manifest(id), "");
-        let loaded = load(&on(&[id], &[]), Some(dir.path()));
+        let loaded = load(&on(&[id], &[]), Some(dir.path()), &[]);
         assert!(
             loaded.refused[0].reasons[0].contains("settings keys"),
             "{id}"
@@ -200,7 +208,7 @@ fn what_a_folder_may_not_be() {
     let dir = tempfile::tempdir().unwrap();
     // The id is not the folder's name.
     write(dir.path(), "a", &manifest("b"), "");
-    // Code: no pack code runs yet.
+    // A component without a world.
     let code = write(dir.path(), "c", &manifest("c"), "");
     fs::write(code.join(layout::COMPONENT), b"\0asm").unwrap();
     // A grammar WEEP does not have, a server no language names.
@@ -213,6 +221,7 @@ fn what_a_folder_may_not_be() {
     let loaded = load(
         &on(&["a", "c", "d", "missing", "no way"], &[]),
         Some(dir.path()),
+        HOST,
     );
     let reasons = |id: &str| {
         loaded
@@ -224,7 +233,7 @@ fn what_a_folder_may_not_be() {
             .join("; ")
     };
     assert!(reasons("a").contains("is not the folder's name"));
-    assert!(reasons("c").contains("runs no pack code"));
+    assert!(reasons("c").contains("names no world"));
     assert!(reasons("d").contains("grammar `d`"));
     assert!(reasons("d").contains("no language of the pack names the server `serve-d`"));
     assert!(reasons("missing").contains("no folder"));
@@ -245,9 +254,9 @@ fn a_user_pack_may_replace_a_disabled_bundled_one() {
         .languages
         .replace("[\"jig\"]\nfile_names", "[\"jig\", \"jg\"]\nfile_names");
     write(dir.path(), "jig", &manifest("jig"), &newer);
-    let loaded = load(&on(&["jig"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["jig"], &[]), Some(dir.path()), &[]);
     assert!(loaded.refused[0].reasons[0].contains("weep.packs.disabled"));
-    let loaded = load(&on(&["jig"], &["jig"]), Some(dir.path()));
+    let loaded = load(&on(&["jig"], &["jig"]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     let row = loaded
         .rows
@@ -284,7 +293,7 @@ fn a_workspace_recommends_and_enables_nothing() {
         &manifest("odin"),
         "",
     );
-    let loaded = load(&selection, None);
+    let loaded = load(&selection, None, &[]);
     assert!(loaded.user.is_empty());
 }
 
@@ -294,7 +303,7 @@ fn check_folder_says_what_is_wrong_and_what_is_not_read() {
     let folder = write(dir.path(), "zig", &manifest("zig"), ZIG);
     fs::create_dir(folder.join(layout::GRAMMARS)).unwrap();
     fs::write(folder.join("README.md"), "zig").unwrap();
-    let ok = check_folder(&folder);
+    let ok = check_folder(&folder, &[]);
     assert!(ok.problems.is_empty(), "{:?}", ok.problems);
     assert_eq!(
         ok.notes,
@@ -306,11 +315,48 @@ fn check_folder_says_what_is_wrong_and_what_is_not_read() {
         "id = \"c\"\nname = \"C again\"\nversion = \"1\"\n[capabilities]\nnetwork = true\n",
         "[[language]]\nid = \"c\"\nname = \"C\"\n",
     );
-    let checked = check_folder(&bad);
+    let checked = check_folder(&bad, &[]);
     assert!(checked.pack.is_none());
-    assert_eq!(checked.problems.len(), 2, "{:?}", checked.problems);
-    let checked = check_folder(&dir.path().join("nothing"));
+    assert_eq!(checked.problems.len(), 1, "{:?}", checked.problems);
+    assert!(
+        checked.problems[0].contains("network"),
+        "{:?}",
+        checked.problems
+    );
+    let checked = check_folder(&dir.path().join("nothing"), &[]);
     assert!(checked.problems[0].starts_with("no pack.toml"));
+}
+
+/// A pack with code loads when the host speaks its world, and is refused
+/// with the reason when this build has no host.
+#[test]
+fn a_pack_with_code_loads_where_its_world_is_spoken() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = manifest("words")
+        + "world = \"weep:pack@0.1.0\"\nparts = [\"actions\"]\n[capabilities]\nreadDocument = true\n";
+    let folder = write(dir.path(), "words", &text, "");
+    fs::write(folder.join(layout::COMPONENT), b"\0asm").unwrap();
+    let loaded = load(&on(&["words"], &[]), Some(dir.path()), HOST);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    let pack = &loaded.user[0];
+    assert_eq!(pack.component(), Some(folder.join("pack.wasm")));
+    assert_eq!(pack.data_dir(), Some(folder.join("data")));
+    assert_eq!(pack.manifest.parts, [CodePart::Actions]);
+    let without = load(&on(&["words"], &[]), Some(dir.path()), &[]);
+    assert!(without.user.is_empty());
+    assert!(
+        without.refused[0].reasons[0].contains("without the `plugins` feature"),
+        "{:?}",
+        without.refused
+    );
+    // A world with no component.
+    fs::remove_file(folder.join(layout::COMPONENT)).unwrap();
+    let loaded = load(&on(&["words"], &[]), Some(dir.path()), HOST);
+    assert!(loaded.refused[0].reasons[0].contains("no pack.wasm"));
+    // The repository's sample pack reads as one with code.
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack");
+    let m = Manifest::parse(&fs::read_to_string(sample.join("pack.toml")).unwrap()).unwrap();
+    assert!(m.problems(HOST).is_empty(), "{:?}", m.problems(HOST));
 }
 
 #[test]
@@ -362,7 +408,7 @@ fn jsonw() -> weep_syntax::Language {
 
 #[test]
 fn a_packs_wasm_grammar_loads_and_check_pack_says_so() {
-    let checked = check_folder(&wasm_json());
+    let checked = check_folder(&wasm_json(), &[]);
     assert!(checked.problems.is_empty(), "{:?}", checked.problems);
     assert_eq!(
         checked.notes,
@@ -372,7 +418,7 @@ fn a_packs_wasm_grammar_loads_and_check_pack_says_so() {
     // As a user's pack: its row joins the table, its grammar is compiled.
     let dir = tempfile::tempdir().unwrap();
     copy(&wasm_json(), &dir.path().join("wasm-json"));
-    let loaded = load(&on(&["wasm-json"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["wasm-json"], &[]), Some(dir.path()), &[]);
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     assert_eq!(loaded.grammars.len(), 1);
     assert_eq!(loaded.grammars[0].name(), "jsonw");
@@ -469,7 +515,7 @@ fn a_broken_grammar_is_refused_with_its_file_and_place() {
     let pack = dir.path().join("wasm-json");
     copy(&wasm_json(), &pack);
     let grammar = pack.join("grammars/jsonw");
-    let problems = || check_folder(&pack).problems.join("; ");
+    let problems = || check_folder(&pack, &[]).problems.join("; ");
 
     fs::write(grammar.join("jsonw.wasm"), b"not wasm").unwrap();
     let said = problems();
@@ -523,7 +569,7 @@ fn a_broken_grammar_is_refused_with_its_file_and_place() {
     fs::remove_file(grammar.join("highlights.scm")).unwrap();
     assert!(problems().contains("highlights.scm: "));
     copy(&wasm_json(), &pack);
-    assert!(check_folder(&pack).problems.is_empty());
+    assert!(check_folder(&pack, &[]).problems.is_empty());
 }
 
 /// A grammar's name is neither a bundled grammar's nor another pack's.
@@ -548,7 +594,7 @@ fn a_taken_grammar_name_is_refused() {
         "[[language]]\nid = \"json-again\"\nname = \"J\"\nextensions = [\"jj\"]\ngrammar = \"json\"\n",
     )
     .unwrap();
-    let said = check_folder(&json).problems.join("; ");
+    let said = check_folder(&json, &[]).problems.join("; ");
     assert!(
         said.contains("the grammar `json` is taken by a grammar WEEP has"),
         "{said}"
@@ -563,7 +609,7 @@ fn a_taken_grammar_name_is_refused() {
         "[[language]]\nid = \"second\"\nname = \"S\"\nextensions = [\"sj\"]\ngrammar = \"jsonw\"\n",
     )
     .unwrap();
-    let loaded = load(&on(&["wasm-json", "second"], &[]), Some(dir.path()));
+    let loaded = load(&on(&["wasm-json", "second"], &[]), Some(dir.path()), &[]);
     assert_eq!(loaded.refused.len(), 1, "{:?}", loaded.refused);
     assert_eq!(loaded.refused[0].id, "second");
     assert_eq!(
@@ -576,7 +622,7 @@ fn a_taken_grammar_name_is_refused() {
         "[[language]]\nid = \"second\"\nname = \"S\"\nextensions = [\"sj\"]\ngrammar = \"nope\"\n",
     )
     .unwrap();
-    let said = check_folder(&second).problems.join("; ");
+    let said = check_folder(&second, &[]).problems.join("; ");
     assert!(said.contains("neither WEEP nor the pack has"), "{said}");
 }
 
@@ -618,4 +664,58 @@ fn the_bundled_grammars_are_unchanged() {
     )
     .unwrap_err()
     .contains("taken by another pack"));
+}
+
+/// A pack from outside names its test runners and build tool
+/// `<id>:<name>`, the seams' form; its component must have them.
+#[test]
+fn a_packs_runners_and_build_tool_are_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = |runner: &str, tool: &str| {
+        ZIG.replace(
+            "servers = [\"zls\"]",
+            &format!(
+                "servers = [\"zls\"]\ntest_runners = [{{ run_type = \"zig\", runner = \"{runner}\" }}]\nbuild_tool = \"{tool}\"\nmanifests = [\"build.zig\"]"
+            ),
+        )
+    };
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("ztest", "zig:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert_eq!(
+        loaded.refused[0].reasons,
+        ["the test runner `ztest` is not named `zig:<name>`"]
+    );
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("zig:ztest", "other:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert_eq!(
+        loaded.refused[0].reasons,
+        ["the build tool `other:build` is not named `zig:<name>`"]
+    );
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("zig:ztest", "zig:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    let pack = &loaded.user[0];
+    assert!(own_part("zig", "zig:ztest") && !own_part("zig", "zig:") && !own_part("zig", "zag:x"));
+    // Against what the component has.
+    let ztest = vec!["ztest".to_string()];
+    assert!(code_problems("zig", &pack.rows, &ztest, true).is_empty());
+    let p = code_problems("zig", &pack.rows, &["tap".to_string()], false);
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p[0].contains("`zig:ztest` is not one the component reads (tap)"));
+    assert!(p[1].contains("`zig:build` is named but the component exports none"));
 }

@@ -14,6 +14,58 @@ pub struct Owned {
     pub rows: Rows,
 }
 
+/// Whether `name` is `<id>:<name>`, a part of the pack `id`'s own: the
+/// form the seams' registries take a pack's runners and build tools in
+/// (`weep_plugin::seams`), so a pack never takes or shadows a native one.
+pub fn own_part(id: &str, name: &str) -> bool {
+    name.split_once(':')
+        .is_some_and(|(pack, part)| pack == id && crate::valid_id(part))
+}
+
+/// What the pack `id`'s rows name that its component does not have, once
+/// the component is loaded (`weep --check-pack`, the app's load): a test
+/// runner `<id>:<name>` whose `<name>` is not one of the component's
+/// `dialects`, a build tool `<id>:<name>` with no `build-tool` export.
+pub fn code_problems(
+    id: &str,
+    rows: &Rows,
+    dialects: &[String],
+    has_build_tool: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let own = |name: &str| {
+        name.strip_prefix(id)
+            .and_then(|n| n.strip_prefix(':'))
+            .map(str::to_string)
+    };
+    for l in &rows.languages {
+        for (_, runner) in l.test_runners {
+            if let Some(name) = own(runner) {
+                if !dialects.contains(&name) {
+                    out.push(format!(
+                        "the test runner `{runner}` is not one the component reads ({})",
+                        if dialects.is_empty() {
+                            "it reads none".to_string()
+                        } else {
+                            dialects.join(", ")
+                        }
+                    ));
+                }
+            }
+        }
+        if let Some(tool) = l.build_tool.filter(|t| own(t).is_some()) {
+            if !has_build_tool {
+                let said =
+                    format!("the build tool `{tool}` is named but the component exports none");
+                if !out.contains(&said) {
+                    out.push(said);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The reasons `rows`, of the pack `id`, cannot join `table`. `bundled`:
 /// the pack is WEEP's own, whose keys stay as they were (Fleet's where
 /// Fleet has one, `weep.` for WEEP's). `grammars`: the names of the
@@ -69,6 +121,11 @@ pub fn problems(
         }
         for (_, runner) in l.test_runners {
             once("the test runner", runner, &mut out);
+            if !bundled && !own_part(id, runner) {
+                out.push(format!(
+                    "the test runner `{runner}` is not named `{id}:<name>`"
+                ));
+            }
             out.extend(taken("the test runner", runner, &|r| {
                 r.languages
                     .iter()
@@ -77,6 +134,11 @@ pub fn problems(
         }
         if let Some(tool) = l.build_tool {
             once("the build tool", tool, &mut out);
+            if !bundled && !own_part(id, tool) {
+                out.push(format!(
+                    "the build tool `{tool}` is not named `{id}:<name>`"
+                ));
+            }
             out.extend(taken("the build tool", tool, &|r| {
                 r.languages.iter().any(|x| x.build_tool == Some(tool))
             }));

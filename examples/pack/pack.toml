@@ -1,10 +1,11 @@
 # A sample pack: one action and a test runner's dialect. The manifest's form is
-# weep-pack's (docs/plugins.md, "The pack format"); the host reads the
-# `capabilities` table.
+# weep-pack's (docs/plugins.md, "The pack format"): `parts` names what the
+# component exports, and `weep --check-pack` compares the two.
 id = "sample"
 name = "Sample"
 version = "0.1.0"
 world = "weep:pack@0.1.0"
+parts = ["actions", "test-runner"]
 
 [capabilities]
 readDocument = true

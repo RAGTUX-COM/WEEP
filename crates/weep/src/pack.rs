@@ -516,6 +516,13 @@ impl Present {
         }
     }
 
+    /// Whether a file of the language `id` is here (a pack's parts behind
+    /// the seams wait for one, `workspace/packs.rs`).
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn has_language(&self, id: &str) -> bool {
+        self.0.iter().any(|row| row.id == id)
+    }
+
     /// Whether a language present has this rung.
     pub fn has(&self, rung: Rung) -> bool {
         self.0.iter().any(|row| match rung {

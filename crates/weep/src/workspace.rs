@@ -33,6 +33,7 @@ mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, 
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod packs; // packs with code: their instances, actions, outcomes and processes
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
@@ -1206,6 +1207,10 @@ pub struct Workspace {
     asking: Option<closing::Asking>,
     /// The window is gone; something may still keep the workspace.
     window_closed: bool,
+    /// The packs with code started here (`workspace/packs.rs`); empty
+    /// without the `plugins` feature.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    packs: packs::PackState,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
     /// M12: the places the caret has been (`workspace/recent_locations.rs`),
@@ -1516,6 +1521,7 @@ impl Workspace {
             unwritten: Default::default(),
             asking: None,
             window_closed: false,
+            packs: Default::default(),
             recent: layout.recent.clone(),
             locations,
             locations_left: None,
@@ -7086,6 +7092,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::change_line_endings))
             .on_action(cx.listener(Self::paste_from_history))
             .on_action(cx.listener(Self::goto_everything))
+            .on_action(cx.listener(Self::run_pack_action_bound))
             .on_action(cx.listener(Self::goto_file))
             .on_action(cx.listener(Self::goto_symbol))
             .on_action(cx.listener(Self::goto_action))

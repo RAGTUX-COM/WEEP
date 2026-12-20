@@ -7507,6 +7507,7 @@ dependencies = [
  "wasmtime",
  "weep-cargo",
  "weep-crates",
+ "weep-pack",
  "weep-run",
 ]
 

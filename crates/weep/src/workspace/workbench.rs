@@ -234,6 +234,8 @@ impl Workspace {
                 this.folders_walked(stamps, took);
                 // M11: the languages present, for the tools that wait for one.
                 this.present = found.present;
+                // A pack's runners and build tool, once its language is here.
+                this.pack_seams_present(cx);
                 // Web pack: what only a native debugger has is not listed
                 // where the languages present are debugged by another.
                 let native = this.present.has(crate::pack::Rung::NativeDebug);
@@ -2347,6 +2349,8 @@ impl Workspace {
             hidden_actions: [self.goto_hidden_actions(), self.hidden_test_actions()].concat(),
             // Filled by `open_goto`, which has the window to ask.
             unavailable_actions: Default::default(),
+            // Filled by `open_goto` for the Actions list alone.
+            pack_actions: None,
             // M12: filled by `open_recent_locations` for its list alone.
             locations: Vec::new(),
             changed_only: false,
@@ -2420,6 +2424,7 @@ impl Workspace {
         };
         let mut sources = self.goto_sources(cx);
         sources.unavailable_actions = self.unavailable_actions(window, cx);
+        sources.pack_actions = self.goto_pack_actions(mode == GotoMode::Actions, cx);
         let open_document = self.open_document_fn(cx);
         let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
@@ -2504,6 +2509,10 @@ impl Workspace {
                 self.leave_goto(window, cx);
             }
             GotoEvent::RemoveLocation { path, line } => self.forget_location(path, *line),
+            GotoEvent::WantPackActions => {
+                let rows = self.goto_pack_actions(true, cx).unwrap_or_default();
+                goto.update(cx, |g, cx| g.set_pack_actions(rows, cx));
+            }
             GotoEvent::PreviewToggled(hidden) => {
                 self.goto_preview_hidden = *hidden;
                 self.save_layout();
@@ -2581,6 +2590,11 @@ impl Workspace {
                     });
                 }
                 self.focus_editor_now(window, cx);
+            }
+            GotoTarget::Action(id) if crate::pack_host::is_pack_action(&id) => {
+                // A pack's: on the document Goto was opened over.
+                self.leave_goto(window, cx);
+                self.run_pack_action(&id, cx);
             }
             GotoTarget::Action(id) => {
                 // An editor's action runs in the editor; any other where

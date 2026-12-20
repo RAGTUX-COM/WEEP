@@ -16,17 +16,17 @@
 //!   behind the native tools' seams, by `<pack-id>:<name>`.
 //!
 //! Scoria's `scoria-plugin` is the model: the same engine settings,
-//! budgets and cache.
+//! budgets and cache. The manifest's types ([`Capabilities`], the id rule
+//! [`valid_id`], the parts [`CodePart`]) are `weep-pack`'s, re-exported.
 
-mod capabilities;
 mod confine;
 mod host;
 mod process;
 pub mod seams;
 
-pub use capabilities::Capabilities;
 pub use confine::{confine, inside};
 pub use process::{plain_resolver, Resolver, Wake};
+pub use weep_pack::{valid_id, Capabilities, CodePart};
 
 use host::{Call, Host, Kind};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,9 @@ pub mod world {
 
 /// The world's version this host speaks.
 pub const WORLD: &str = "weep:pack@0.1.0";
+/// Every world this host speaks, for `weep_pack::load`: a pack naming
+/// another is refused with the list.
+pub const WORLDS: &[&str] = &[WORLD];
 
 /// The time between two of the engine's epochs.
 const EPOCH_TICK: Duration = Duration::from_millis(5);
@@ -178,11 +181,6 @@ impl Setup {
             process_timeout: Duration::from_secs(600),
         }
     }
-}
-
-/// A pack's id: ASCII letters, digits and `-` (`docs/plugins.md`, "Ids").
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// One ticker per host, shared by its packs: dropping the last stops it.
@@ -404,6 +402,21 @@ impl Pack {
 
     pub fn has_manifest_help(&self) -> bool {
         self.exports.help.is_some()
+    }
+
+    /// The parts its component exports, to compare with the manifest's
+    /// `parts` (`weep_pack::part_problems`).
+    pub fn parts(&self) -> Vec<CodePart> {
+        let e = &self.exports;
+        [
+            (e.actions.is_some(), CodePart::Actions),
+            (e.tests.is_some(), CodePart::TestRunner),
+            (e.build.is_some(), CodePart::BuildTool),
+            (e.help.is_some(), CodePart::ManifestHelp),
+        ]
+        .into_iter()
+        .filter_map(|(has, part)| has.then_some(part))
+        .collect()
     }
 
     /// The workspace's roots changed.
