@@ -2712,7 +2712,12 @@ mod tests {
         let row = rows.iter().find(|row| row.node == orders).unwrap();
         assert_eq!(
             verbs(row, &closed),
-            [Verb::OpenDdl, Verb::CopyName, Verb::CopyQualifiedName]
+            [
+                Verb::OpenDdl,
+                Verb::CopyName,
+                Verb::CopyQualifiedName,
+                Verb::ImportData
+            ]
         );
     }
 
