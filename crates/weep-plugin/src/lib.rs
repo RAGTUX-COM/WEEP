@@ -851,6 +851,9 @@ impl Pack {
     /// time the wake ran.
     pub fn take_changed(&mut self) -> Vec<shown::Surface> {
         std::mem::take(&mut self.store.data_mut().changed)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// What tool `id` shows now.

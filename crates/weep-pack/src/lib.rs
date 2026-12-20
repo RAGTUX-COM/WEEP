@@ -30,6 +30,7 @@ mod capabilities;
 mod claims;
 pub mod install;
 mod manifest;
+pub mod shown;
 
 use std::path::{Path, PathBuf};
 
