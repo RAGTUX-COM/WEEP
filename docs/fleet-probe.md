@@ -4155,6 +4155,21 @@ caret, selection, click, hint, guide and scrollbar code each reads a row's x fro
 properly it is the map carrying an x offset per segment and every one of those reading it, with
 the wrap width reduced by the indent. Left (estimate of size: the map and the element's row code).
 
+### Selecting the Markdown preview's text (lane md-select, 2026-12-20)
+
+Fleet's page (Chromium) selects as a browser does; it was not probed (its preview still only
+spins under the probe). WEEP's preview now selects with the mouse as Zed's does
+(`markdown_preview/select.rs` on `weep_markdown::select`): a press puts the caret at the text
+nearest the pointer, a drag selects across runs and blocks, Shift extends, a double press takes
+a word, a triple one the whole paragraph, heading, cell or code block; `copy` and `select-all`
+(Fleet's ids, bound in the preview's `MarkdownPreview` context too) copy plain text, cells
+joined by a tab, a table's rows, a paragraph's lines and a tight list's items by a line break,
+other blocks by a blank line; a link opens only on a press and release with no drag between.
+The selection is the runs' background in `editor.selection.focused` (focused) or
+`editor.selection` (not). New constants, all estimates: a press becomes a drag past 3 px
+(`DRAG_THRESHOLD`); a drag past the view's top or bottom scrolls a quarter of the distance past
+the edge each frame, at most 48 px (`AUTOSCROLL_RATE`, `AUTOSCROLL_MAX`).
+
 ### `complete-statement` over several lines
 
 Fleet's action does nothing visible here in any language ("Ported leftovers: smart-port"), so

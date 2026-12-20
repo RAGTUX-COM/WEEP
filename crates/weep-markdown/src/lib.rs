@@ -9,9 +9,12 @@
 //! - [`edit`]: Fleet's `markdown/*` actions (toggle bold, italic and
 //!   strikethrough, create code and link) as plain edits on the text, as
 //!   Fleet 1.48 makes them.
+//! - [`select`]: the preview's text selection: places in its painted text,
+//!   words, and the plain text a selection copies.
 
 pub mod blocks;
 pub mod edit;
+pub mod select;
 
 pub use blocks::{
     changed_blocks, parse, slug, Align, Block, Image, Inline, Item, Kind, Markdown, Run, Style,
