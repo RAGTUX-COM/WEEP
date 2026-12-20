@@ -2,7 +2,9 @@
 
 Decided 2026-12-19 with the owner. Steps 1 (the format), 2 (a pack's grammar as Wasm), 3 (the
 host, joined to the format and to the app), 4 (the Plugins page), 5 (what a pack shows,
-`weep:pack@0.2.0`) and 6 (the pack index on weep.cc) are built. Rule 8 of admission
+`weep:pack@0.2.0`) and 6 (the pack index on weep.cc) are built. Since 2026-12-20 a pack
+enabled, disabled, installed, updated or removed takes effect while WEEP runs ("What is live"
+below). Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -90,7 +92,8 @@ A pack is a folder:
   with the keys below (`processes` a list of program names). A key the format does not know
   refuses the pack, at the top level as in `[capabilities]`. `network = true` refuses it. A
   `world` without a `pack.wasm` or `parts`, a `pack.wasm` without a `world`, a world the host
-  does not speak, and any code in a build without the `plugins` feature refuse it too.
+  does not speak, and any code in a build without the `plugins` feature refuse it too. An
+  optional `[install]` says how to get the programs `processes` lists ("Capabilities").
 - **The rows.** `languages.toml` holds `[[language]]`, `[[server]]` and `[[formatter]]`
   tables with `weep-lang`'s field names (`file_names`, `line_comment`, `root_markers`). A row
   leaves out what it does not set: rung 0's value for a language (`auto_pairs` on), and
@@ -167,8 +170,30 @@ version of a pack that asks for more is left disabled until the user enables it 
 (the toolchain, the project's `node_modules/.bin`, WEEP's `servers/` folder, `PATH`). Listing
 `sh`, `bash`, `cmd`, `powershell`, `node`, `python` or the like is allowed but shown in the
 Plugins page as "may run any program". A program a pack lists that is not installed is said
-once, as a missing server is now (`workspace/smart/install.rs`). A pack may carry an install
-line, which runs only on the user's click (rule 4).
+once a run, as a missing server is (`workspace/smart/install.rs`): where it was looked for, and
+the pack's install line. A pack may carry one in `pack.toml`:
+
+```toml
+[install]
+line = "npm install -g some-tool"          # shown as it is, never run as a line
+into_folder = { manager = "npm", packages = ["some-tool"] }   # optional
+```
+
+With `into_folder`, the notice has a link that runs the manager (`npm`, the one WEEP knows to
+install into a folder; found on `PATH`) as `npm install --prefix <folder> --no-audit --no-fund
+<packages>` into `pack-tools/<id>/` in WEEP's config folder, only on that click (rule 4). A
+package named like an option (`-x`) or with a space is refused with the manifest, and so is an
+`[install]` on a pack that lists no `processes`. The pack's bare program names are looked for
+in that folder's `node_modules/.bin` first, then through the toolchain's resolver and `PATH`.
+The folder is apart from `packs/<id>/`, so an update of the pack keeps what was installed.
+
+**What was granted** is kept in `packs-granted.json` in WEEP's config folder: the capabilities
+of each user pack when it was turned on (the Plugins tab's switch records them; a pack enabled
+by hand in the settings file, with no record, is recorded as it asks now). A pack whose
+manifest asks for more than its record (`Capabilities::widens`) is refused, turned off (its id
+taken out of `weep.packs.enabled`) and said, at start, on an install over it and whenever the
+packs are loaded again; its new asks are recorded as seen, so turning it on again, in the tab
+or by hand, is the user's grant.
 
 ## Steps
 
@@ -259,7 +284,8 @@ the fixture does not need.
      web rows" below), and with them `TEXT` and the shared constants.
 
    **How the table is loaded.** The lookups (`weep_lang::language`, `of_path`, `server`,
-   `of_run_type`, `of_manifest`, `present`) read a process-wide table in a `OnceLock`.
+   `of_run_type`, `of_manifest`, `present`) read a process-wide table (since 2026-12-20 one
+   that is swapped while WEEP runs, "What is live" below; at first it was a `OnceLock`).
    `weep_lang::install` sets it once at start. Without that call, the first read builds the
    bundled table with every bundled pack on, which is the table WEEP had before packs. So a
    library's tests, and any tool that never calls `install`, see the same rows as before. The
@@ -481,9 +507,9 @@ the fixture does not need.
      name, id and description ("Results N"). Fleet's marketplace half is not built.
    - The switch writes `weep.packs.enabled` (a user's pack, appended or taken out) or
      `weep.packs.disabled` (a bundled pack) into the user's own settings file through
-     `settings::set_value`, never a workspace's (`Selection::switched`, tested). The table is
-     still made once a run (`weep_pack::start`, unchanged), so the row says "On at the next
-     start of WEEP" or "Off at the next start of WEEP" and a toast says it too.
+     `settings::set_value`, never a workspace's (`Selection::switched`, tested). Until
+     2026-12-20 the table was made once a run and the row said "On at the next start of
+     WEEP"; now the change is made at once ("What is live") and the toast says "Zig is on".
    - `open-plugins` is bound: the Settings tool's "Plugins" link (inert until now), the gear's
      Plugins row (Fleet's place: after Theme), File › Settings › Plugins... and Go to Action.
    - Install from Disk... (the gear beside the field, the link under an empty "Installed",
@@ -493,21 +519,28 @@ the fixture does not need.
      it (absolute, `..`, a drive, a NUL) or a link refusing the whole archive, at most 256 MB;
      the pack is found at the archive's top or in its one folder, copied under its id, checked
      with `check_folder`, and only then moved to `packs/<id>/`. A pack whose id is installed
-     already is refused (remove it first). It is left off, its id taken out of
+     already was refused (remove it first) until 2026-12-20. It is left off, its id taken out of
      `weep.packs.enabled` should an old entry name it. A failure keeps the prompt open with
      the reasons. Remove asks with Fleet's confirm dialog, then takes the id out of
      `weep.packs.enabled` and deletes the folder (a link is removed, not what it points to).
+     Since 2026-12-20 a pack whose id is installed already is **updated in place** (the new
+     folder checked first, the old one replaced whole; a link in its place is refused): it
+     keeps its on or off, unless the new version asks for more, which leaves it off.
    - Notifications, each with a "Plugins" link: a pack refused at start (in the first window,
      once a run; standard error still has it), and a workspace's `weep.packs.recommended`
      naming packs that are not on, once a workspace and list (`packs-recommended-said` in
      WEEP's config folder).
    - Both skins: the tui form is the Settings tab's (`docs/tui-skin.md`, "Plugins").
-   - **Left:** the row's Fleet entry Mark as Required for Workspace (it would write the
-     workspace's `weep.packs.recommended`); pictures of a pack's own (every row has the
+   - **Mark as Required for Workspace** (2026-12-20): the row's "..." menu has it first, as
+     Fleet's, and the detail has it as a secondary button after Remove and the switch; it
+     writes the pack's id into the workspace's own `weep.packs.recommended`
+     (`.weep/settings.json`, through `weep-folder`'s rules: read over `.fleet`'s, written to
+     `.weep`'s), and "Unmark as Required for Workspace" takes it out (the key goes with the
+     last id). It enables nothing; the detail says "Required for this workspace". Fleet's
+     wording of the unmark was not seen (an estimate).
+   - **Left:** pictures of a pack's own (every row has the
      generic puzzle); the keyboard's Tab stops through the page (Up, Down and Enter work from
-     the field); a new version that asks for more being left off (installing over an
-     installed pack is refused for now; `weep_plugin::Capabilities::widens` is there for it);
-     updating a pack in place. The page's capability words are `plugins_view/rows.rs`'
+     the field). The page's capability words are `plugins_view/rows.rs`'
      `capability_words` over `weep-pack`'s `Capabilities`; step 3's `weep_plugin::Capabilities::grants`
      words the same table its own way. Once one type serves both crates (`lane/pack-wire`), one
      list of words should go. The page calls nothing of the host.
@@ -768,7 +801,7 @@ thing, and the app runs a pack's actions.
 - **Behind the seams** (after `packs` brought steps 2 and 4 and the seams lane). Once the
   workspace's languages present include one of a pack's rows' languages (the index walked,
   `workspace/workbench.rs`), a pack with a test runner, build tool or manifest help is
-  started once a process (no roots: the seams hand it the texts) and registered with
+  started once a process (each call given its workspace's roots, "What is live") and registered with
   `weep_plugin::seams::register` (its rows' build tools as `BuildToolRow`s); each workspace
   using it is counted, and when the last closes `Registered::unregister` takes it away and
   the instance goes. A pack whose component lacks what its rows name is refused with a
@@ -783,11 +816,10 @@ thing, and the app runs a pack's actions.
   capability, `Grant { words, warn }`, a shell or interpreter warned); the tab's
   `capability_words` maps it (adding "Nothing: it is data only"), `--check-pack` prints it.
 
-Left of the join: a pack's roots beyond the workspace's one root; `widens` read at start
-(nothing remembers a pack's last granted capabilities yet); a pack's process's missing
-program said as a missing server is; a seams instance shared by workspaces gets no roots,
-so a pack's runner or build tool cannot read the workspace's files itself; the sample
-pack's `tap` is not behind the seams in the app (it has no `languages.toml` naming it).
+Left of the join: the sample pack's `tap` is not behind the seams in the app (it has no
+`languages.toml` naming it). Built since (2026-12-20, "What is live"): every root of a
+workspace given to its packs, the seams' calls given their workspace's roots, `widens` applied
+through `packs-granted.json`, a missing program said as a missing server is.
 
 ## Step 5: status
 
@@ -958,7 +990,8 @@ sample and the test guest are its only ones, both rebuilt with it), so the addit
   losing the focus; with vim mode's lists `/` starts it.
 - **Code vision after an edit settles**: an edit in the active editor asks the packs' code
   vision and marks again 250 ms after the last one (`Workspace::pack_edited`, an edit counter
-  as `request_code_vision`'s epoch), unsaved text included; also on activation and save.
+  as `request_code_vision`'s epoch), unsaved text included; also on activation and save. The
+  status items are asked again on the same settle (lane `pack-runtime`, after the merge).
 - **List and map settings**: a row with Fleet's "Edit in settings.json" link, as Fleet's own
   list keys have (`files.exclude`, `terminal.profiles`: Fleet's Settings has no form for a
   list's items or a map's pairs), its description under it. In the workspace scope the link
@@ -984,9 +1017,100 @@ with "wor" marked and the field at the right; Goto opened on "Recent", "Words" (
 "Test items"; Settings' "Watched words" with "Edit in settings.json" and its description. The
 tui skin drew the same (`[Refresh]`, `›wor`, `↓`/`↑` in the gutter).
 
-**Left:** a status item asked again after an edit (only on activation, save and
-`shown.changed(status)`); a tool's toolbar with words of its own beside the buttons (the
+**Left:** a tool's toolbar with words of its own beside the buttons (the
 Tests tool's counts); nested lists or maps in a settings page, which still refuse it.
+
+## What is live
+
+Built on branch `lane/pack-runtime` (2026-12-20). A pack enabled, disabled, installed, updated
+or removed changes the run at once; nothing waits for the next start.
+
+- **The table is swapped, never changed** (`weep-lang`'s `registry.rs`). A table is immutable
+  once made and its rows leaked to `'static`, as before. `weep_lang::replace` makes a new one
+  the current one, with the next `generation()`; the old one stays in memory for the run, so a
+  `&'static` row anything kept is still whole (a snapshot of its table), and
+  `language_ever(id)` finds a row the current table dropped in the newest table that had it
+  (`weep-syntax`'s `Language::row` uses it, so a document still open in a disabled pack's
+  language draws until it is detected again). What compares rows compares them by id or by
+  value, never by address: the one `ptr::eq` there was (`smart/frameworks.rs`' languages
+  present) compares ids now, and `present` reads one table for its whole pass. A bundled
+  pack's `languages.toml` is read once a run (`bundled_rows`), so a swap leaks only the new
+  table's slices: a few tens of KB once per change the user makes.
+- **Grammars.** `weep_pack::reload` registers a new grammar, or a changed one in place of
+  its old self (`grammars::register_again`: `find` gives the newest; the old one stays for the
+  trees that hold it), and compiles nothing for a grammar whose files did not change
+  (`grammars::is_current`, by the folder and its files' sizes and times). A disabled pack's
+  grammar is given to no file, as its rows are gone.
+- **What follows a change** (`crates/weep/src/pack_live.rs`). Each time the settings are
+  applied (a switch, the settings file edited by hand) `follow` compares the user's own
+  selection and each enabled pack's folder on disk (every file but `data/`, size and time)
+  with what the table was made with; when they differ `weep_pack::reload` makes the table
+  again, `pack_host::set_loaded` the packs with code, the Plugins tab its rows, and the
+  keymap is bound again (a pack's `<id>:<action>` chords). An install or a removal asks at
+  once (`reload_now`). Then every workspace (`workspace/packs_live.rs`):
+  - a pack with code that went or changed: its instance dropped with its processes, its
+    tools' tabs and views, status items, code vision and settings page taken away, and its
+    parts leave the seams (`packs_gone_globally`, once for the process); a changed one starts
+    again as it is now on its next need, its failures said again;
+  - when the rows changed: each document's language detected again
+    (`Document::detect_language_again`, which drops what was computed with the old grammar
+    as a rename does); every running server whose row went or changed stopped as Smart
+    Mode's toggle stops one (`servers_of_rows_gone`), and what was said missing of a row that
+    went forgotten; the documents offered to the servers of the new rows; and the index read
+    again, which says which languages are here and starts what they bring: the tools that
+    wait for a language, the build tools' manifests, toolchains, the frameworks' markers, and
+    the packs whose parts are behind the seams or shown (rule 4 holds: a pack enabled live
+    shows nothing until a file of its language is here);
+  - otherwise the packs with code that now may start do.
+  - Said once, in the first window: a pack refused by the new load that was not before, and a
+    pack turned off because its new version asks for more ("What was granted" under
+    "Capabilities").
+- **What is not live:** nothing of the packs. What stays as it was is memory: the old tables,
+  grammars and packs-with-code lists stay leaked by design (above), so a long session of many
+  switches grows by their size each time; and a process a removed pack's action started is
+  killed with its instance, so a switch off stops what it was doing.
+- **Seams get the workspace's roots** (`weep_plugin::seams::Roots`). One instance behind the
+  seams serves every workspace using the pack (the registries are the process's, by name), so
+  the roots go with each call rather than with the instance: each workspace sets its roots
+  under its key when it starts using the pack and takes them away when it closes; a runner's
+  reader (weep-run's `External::reader_in`, given the run's folder), a build tool's load and
+  launch and manifest help's survey and completion each set, under the pack's lock and for
+  that call alone, the roots of the workspace whose root holds the call's place (the deepest
+  one). A place in no workspace gets none, so `readWorkspace` reads nothing there; budgets
+  and confinement are the host's as for any call. A workspace's every root goes to its packs
+  (`Workspace::pack_roots`); a workspace has one root today (Fleet's Add Folder to Workspace
+  is not built), and the instances and the seams take the list whole.
+- **A missing program** a pack lists is looked for when the pack starts (its instance in a
+  workspace, or behind the seams): a path as itself, a bare name in its `pack-tools/<id>`
+  folder, the toolchain chosen for the workspace and `PATH`. One not found is said once a run
+  for the pack, an error notification: "Zig cannot start its programs: no zls in WEEP's
+  pack-tools folder, in the chosen toolchain or on PATH", then "Install it with: <line>"; with
+  an `into_folder` whose manager is on `PATH`, the link "Install into WEEP's folder" (the
+  servers' words) runs it off the main thread, once at a time, and says what it did; the
+  pack's processes find the program there from then on (`pack_host.rs`: `missing_programs`,
+  `missing_text`, `program_found`, `install_command`, all tested).
+- **Seen headless** (2026-12-20, `xprobe.py` on display 211, a debug build through
+  `WEEP_EXE`, `XPROBE_KEEP_CONFIG=1` over a scratch `WEEP_CONFIG_DIR` holding `packs/sample`
+  and `packs/needs` (the sample's component under a manifest listing `weep-missing-tool` with
+  an `[install]`), neither enabled; the scene `tools/fleet-probe/scenes/packs-live.json` on a
+  workspace with `notes.md` and `a.zigx`): `a.zigx` opens as "Plain text"; in Plugins,
+  "Sample" and Enter: the toast "Sample is on", and back in `notes.md` the status bar ends
+  "Markdown  10 words" with no restart; Enter again: the item is gone. "Needs" and Enter: "Needs
+  is on" and the error "Needs cannot start its programs: no weep-missing-tool in WEEP's
+  pack-tools folder, in the chosen toolchain or on PATH / Install it with: npm install -g
+  weep-missing-tool" with the link "Install into WEEP's folder" (not clicked: nothing was
+  downloaded). Install from Disk... with the `zigx` data pack's folder: "Installed Zig X 0.1.0 /
+  It is off"; "zigx" and Enter: the open `a.zigx`, already open, is detected again and the status
+  bar says "JSON" (the row's grammar), coloured, with no restart. `packs-granted.json` held the
+  three grants; the settings file `weep.packs.enabled: ["needs", "zigx"]`.
+- **Tests.** `weep-lang/tests/swap.rs` (a table swapped and swapped back, old rows whole,
+  `language_ever`, `install` refused after), `weep-pack/tests/reload.rs` (a pack with a Wasm
+  grammar enabled, loaded again unchanged with nothing compiled, a bundled pack disabled, the
+  user's pack disabled, its grammar changed and compiled again, a new version that asks for
+  more refused and recorded, enabled again), `granted.rs`, `install.rs`' update in place,
+  `manifest.rs`' `[install]`, `weep-plugin`'s `each_seam_call_gets_the_roots_of_its_workspace`
+  and `seams::tests`, `pack_live.rs`' key, change and words, `pack_host.rs`' missing
+  programs, `plugins_view/rows.rs`' `required_after`.
 
 ## Step 6: status
 
@@ -1053,10 +1177,12 @@ know a pack asks for.
   a 10 s limit (`INDEX_TIMEOUT`) and at most 4 MB read; a good answer is kept, a failure
   (the network, a status, a bad index) answers with the kept copy of the same address and
   why (`Origin::Stale`), else fails with why. A copy of another address is never used.
-- **Installed.** `install(gate, entry, packs_dir, check, timeout)`, on the user's click: a pack
-  of the id installed is refused before anything is downloaded ("installed already (0.2.0);
-  remove it first"; **the seam** for an update in place: once `weep_pack::install` replaces a
-  pack under the `widens` rule, that branch hands it the checked archive). The archive is
+- **Installed.** `install(gate, entry, packs_dir, check, timeout)`, on the user's click: the
+  same version of the id installed is refused before anything is downloaded ("the pack zig
+  0.2.0 is installed already"). Another version installed is **updated in place** (since the
+  merge with `lane/pack-runtime`): the checked archive goes through `weep_pack::install`'s
+  update, which replaces the old folder only once the new one passed; the app keeps it on or
+  off as it was, or off when the new version asks for more ("What is live"). The archive is
   downloaded (at most its pinned size plus one byte read), its size and then its SHA-256
   compared with the entry's, written as a hidden `.download-*.zip` in `packs/`, and put
   through `install_checked` with the app's check (`pack_host::check_full`) plus one more:
@@ -1077,7 +1203,8 @@ know a pack asks for.
   how old and why.
 - A row: the generic puzzle, the name over "version · id · size", and at its end Install (a
   secondary button) or what stands in its place: "Installing...", "Installed", "Bundled", or
-  "Not for this WEEP" (its world is not one this build speaks). The search field filters both
+  "Not for this WEEP" (its world is not one this build speaks); with another version
+  installed, Update (since the merge with `lane/pack-runtime`). The search field filters both
   halves by name, id and description; the arrows and Enter go through both (Enter on an
   available row installs it).
 - The detail: the head ("version · id · from the index"), Install (primary), what Install
@@ -1086,8 +1213,9 @@ know a pack asks for.
   description, "Asks for" in the installed rows' words (a shell or interpreter warned), "Code"
   (the world, or data only), "Archive" (size, SHA-256, address), "Licence", "Source".
 - Install: the workspace downloads and installs off the main thread, leaves the pack off
-  (`weep.packs.enabled` cleaned of it), says "Installed the pack Sample / It is off: turn it on
-  in Plugins, then start WEEP again", and the row moves to Installed; a refusal is an error
+  (`weep.packs.enabled` cleaned of it), says "Installed Sample 0.2.0 / It is off: turn it on
+  in Plugins." (the words were "..., then start WEEP again" before packs went live), and the
+  row moves to Installed; Update says "Updated Sample to 0.3.0" and whether it is on; a refusal is an error
   notification with every reason.
 - The tui skin: the same rows on one line each, `[ Install ]` as its buttons.
 - Fleet's marketplace half could not be measured (Fleet runs offline in the probe), so the
@@ -1135,8 +1263,7 @@ turned to that server, plus a data-only `zig` entry asking for `zig` and `sh`; n
   check box and the address field under it). No request reached the server and no
   `weep/pack-index` folder was made.
 
-**Left:** updating a pack in place from the index (the seam above, after lane
-`pack-runtime`'s update); a pack's picture of its own (every row the puzzle); signatures
+**Left:** a pack's picture of its own (every row the puzzle); signatures
 beyond the SHA-256 pin (the index is served over HTTPS from weep.cc, and an entry is reviewed
 by pull request); an index of another format.
 

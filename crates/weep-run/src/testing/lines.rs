@@ -527,7 +527,13 @@ exit $failed
         let (console, code) = run(plan.as_ref(), &mut tree, Rerun::All);
         assert_eq!(code, Some(1));
         // The console: the configuration's own command and what was no event.
-        assert_eq!(console, ["sh checks.sh", "checking", "a warning"]);
+        // Standard output and standard error come through two pipes, read
+        // by two threads, so a line of one may come before or after a line
+        // of the other: each stream's lines are checked in their order.
+        assert_eq!(console[0], "sh checks.sh");
+        let mut rest = console[1..].to_vec();
+        rest.sort();
+        assert_eq!(rest, ["a warning", "checking"]);
         // Files as suites right under the run, names split at `/`.
         assert_eq!(
             rows(&tree),

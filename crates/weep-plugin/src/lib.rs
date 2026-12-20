@@ -481,7 +481,13 @@ impl Pack {
         .collect()
     }
 
-    /// The workspace's roots changed.
+    /// The roots its calls read and write under now.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.setup.roots
+    }
+
+    /// The workspace's roots changed (or, behind the seams, the call's
+    /// workspace is another).
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         self.setup.roots = roots.clone();
         self.store.data_mut().roots = roots;

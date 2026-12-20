@@ -118,17 +118,15 @@ pub fn unlike_entry(folder: &Path, entry: &Entry) -> Vec<String> {
 }
 
 /// Installs `entry` into `user_dir` (`packs/` in WEEP's config folder):
-/// refused with the gate off, and when a pack of its id is installed
-/// already, before anything is downloaded. `check` decides whether the
-/// staged folder may go in (the app's `pack_host::check_full`). Blocking:
-/// call it off the main thread. `Err` holds every reason; nothing is left
-/// behind either way.
-///
-/// The seam for an update in place: a pack of the id installed is refused
-/// here ("remove it first"). Once `weep_pack::install` can replace an
-/// installed pack (keeping it off when the new version's capabilities
-/// `widen` the old's), this branch hands the downloaded, checked archive to
-/// it instead; the rest stays as it is.
+/// refused with the gate off, and when the same version of its id is
+/// installed already, before anything is downloaded. Another version
+/// installed is updated in place by `weep_pack::install` once the download
+/// is checked ([`Installed::updated`], `replaced`, `widens`: the caller
+/// keeps it on or off, or off when it asks for more). `check` decides
+/// whether the staged folder may go in (the app's `pack_host::check_full`).
+/// Blocking: call it off the main thread. `Err` holds every reason; nothing
+/// is left behind either way, and a failed update leaves the installed
+/// version as it was.
 pub fn install(
     gate: &Gate,
     entry: &Entry,
@@ -142,15 +140,13 @@ pub fn install(
             crate::ENABLE_KEY
         )]);
     }
-    if let Some(version) = installed_version(user_dir, &entry.id) {
-        let have = if version.is_empty() {
-            String::new()
-        } else {
-            format!(" ({version})")
-        };
+    // Another version installed is updated in place (`weep_pack::install`:
+    // the new one checked first; the caller keeps it on or off unless it
+    // asks for more); the same version is not downloaded again.
+    if installed_version(user_dir, &entry.id).is_some_and(|v| v == entry.version) {
         return Err(vec![format!(
-            "the pack {} is installed already{have}; remove it first",
-            entry.id
+            "the pack {} {} is installed already",
+            entry.id, entry.version
         )]);
     }
     let bytes = download(entry, timeout).map_err(|e| vec![e])?;

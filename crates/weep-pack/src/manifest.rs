@@ -29,7 +29,40 @@ pub struct Manifest {
     pub parts: Vec<CodePart>,
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// How to get the programs its `processes` lists when one is missing:
+    /// said beside the notice that one was not found, and run only on the
+    /// user's click (rule 4 of admission).
+    #[serde(default)]
+    pub install: Option<Install>,
 }
+
+/// A pack's install line (`[install]` in `pack.toml`), as a language
+/// server row has one: the line shown, and optionally the package manager
+/// that can put the programs into a folder of WEEP's own
+/// (`pack-tools/<id>/` in WEEP's config folder), which the pack's
+/// processes are then looked for in first.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    /// What a user would type, shown as it is; never run as a line.
+    pub line: String,
+    #[serde(default)]
+    pub into_folder: Option<IntoFolder>,
+}
+
+/// What a package manager installs into WEEP's folder for a pack.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IntoFolder {
+    /// The manager: `npm`, the one WEEP knows to install into a folder
+    /// (`npm install --prefix <folder> <packages>`).
+    pub manager: String,
+    /// The packages, as the manager names them.
+    pub packages: Vec<String>,
+}
+
+/// The package managers an `[install]` may name.
+pub const MANAGERS: &[&str] = &["npm"];
 
 /// A part of the world a component exports (`wit/pack.wit`'s interfaces).
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,8 +229,48 @@ impl Manifest {
         if let Err(e) = self.capabilities.check() {
             out.push(e);
         }
+        if let Some(install) = &self.install {
+            out.extend(install_problems(install, &self.capabilities));
+        }
         out
     }
+}
+
+/// What is wrong with an `[install]`: a line on one line, a manager WEEP
+/// knows, packages that are names (never an option of the manager's).
+fn install_problems(install: &Install, caps: &Capabilities) -> Vec<String> {
+    let mut out = Vec::new();
+    if caps.processes.is_empty() {
+        out.push("`[install]` is for the programs `processes` lists, and it lists none".into());
+    }
+    let line = install.line.trim();
+    if line.is_empty() || line.contains(['\n', '\r', '\0']) || line.len() > 1000 {
+        out.push("`[install]`'s `line` is not one line of text".into());
+    }
+    if let Some(folder) = &install.into_folder {
+        if !MANAGERS.contains(&folder.manager.as_str()) {
+            out.push(format!(
+                "`[install]` names the manager {:?}; WEEP installs into its folder with {}",
+                folder.manager,
+                MANAGERS.join(", ")
+            ));
+        }
+        if folder.packages.is_empty() {
+            out.push("`[install]`'s `into_folder` names no package".into());
+        }
+        for p in &folder.packages {
+            if p.is_empty()
+                || p.starts_with('-')
+                || p.chars().any(|c| c.is_whitespace() || c.is_control())
+                || p.len() > 214
+            {
+                out.push(format!(
+                    "`[install]` names the package {p:?}, which is not a name"
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// `major.minor.patch`, each a number, with an optional `-pre` after.
@@ -228,6 +301,42 @@ mod tests {
         assert!(m.capabilities.read_document && !m.capabilities.edit_document);
         assert!(!m.capabilities.runs_anything());
         assert!(m.problems(&[]).is_empty(), "{:?}", m.problems(&[]));
+    }
+
+    #[test]
+    fn an_install_line_is_read_and_checked() {
+        let head = "id = \"zig\"\nname = \"Zig\"\nversion = \"0.2.0\"\n";
+        let caps = "[capabilities]\nprocesses = [\"zls\"]\n";
+        let m = Manifest::parse(&format!(
+            "{head}{caps}[install]\nline = \"npm install -g zls\"\ninto_folder = {{ manager = \"npm\", packages = [\"zls\"] }}\n"
+        ))
+        .unwrap();
+        let install = m.install.as_ref().unwrap();
+        assert_eq!(install.line, "npm install -g zls");
+        assert_eq!(install.into_folder.as_ref().unwrap().packages, ["zls"]);
+        assert!(m.problems(&[]).is_empty(), "{:?}", m.problems(&[]));
+        // A line alone is shown and never run.
+        let m = Manifest::parse(&format!(
+            "{head}{caps}[install]\nline = \"brew install zls\"\n"
+        ))
+        .unwrap();
+        assert!(m.problems(&[]).is_empty());
+        let problems = |text: &str| {
+            Manifest::parse(&format!("{head}{text}"))
+                .unwrap()
+                .problems(&[])
+        };
+        assert!(problems("[install]\nline = \"x\"\n")[0].contains("lists none"));
+        let bad = problems(&format!(
+            "{caps}[install]\nline = \"\"\ninto_folder = {{ manager = \"sh\", packages = [\"--global\", \"a b\"] }}\n"
+        ));
+        assert_eq!(bad.len(), 4, "{bad:?}");
+        assert!(bad[0].contains("one line") && bad[1].contains("\"sh\""));
+        assert!(bad[2].contains("--global") && bad[3].contains("a b"));
+        assert!(Manifest::parse(&format!(
+            "{head}{caps}[install]\nline = \"x\"\nrun = \"x\"\n"
+        ))
+        .is_err());
     }
 
     #[test]

@@ -68,6 +68,7 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod pack_host; // packs with code: the host, `<id>:<action>`, outcomes as editor operations
+mod pack_live; // packs taking effect while WEEP runs: loaded again when the settings or the packs' folders change
 mod pack_shown; // what a pack shows (`weep:pack@0.2.0`): its tool, status items, settings page, code vision, Goto group as WEEP's rows (plain)
 mod pack_tool; // a pack's tool in a panel, drawn from its model
 mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, step 4)
@@ -590,6 +591,8 @@ fn main() {
                 weep_pack::Selection::from_user(&user),
                 &loaded,
             ));
+            // What a change while WEEP runs is compared with.
+            pack_live::started(weep_pack::Selection::from_user(&user), &loaded);
         }
         Err(weep_lang::AlreadyInUse) => {
             eprintln!("weep: the language table was read before the packs were loaded")
@@ -622,6 +625,8 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             settings::init(overrides, cx);
+            // A pack refused at start for asking more than was granted: off.
+            pack_live::turn_off_widened(cx);
             settings::watch(cx);
             // Vim mode: the vimrc, then the last run's state, before a key.
             vim_rc::init(cx);

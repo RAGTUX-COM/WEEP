@@ -1,17 +1,17 @@
 //! The Plugins page's rows as plain data (`docs/plugins.md`, step 4): the
 //! bundled packs first, then the user's, each with what it gives, what it
 //! asks for in plain words, whether it is on in the user's settings now and
-//! whether it is in this run's table, and why one failed. Also the words of
-//! the start's notifications and when a workspace's recommendation was
-//! said. Tested here; `plugins_view.rs` draws them.
+//! whether it is in the table as last made, and why one failed. Also the
+//! words of the notifications, when a workspace's recommendation was said
+//! and what Mark as Required for Workspace writes. Tested here;
+//! `plugins_view.rs` draws them.
 
 use std::path::{Path, PathBuf};
 use weep_pack::{Capabilities, Manifest, Refusal, Selection};
 
-/// What the packs were at start: the selection the table was made with,
-/// the user's packs it loaded and the ones it refused. The table is made
-/// once a run (`weep_pack::start`), so a switch changes the settings and
-/// shows here as "at the next start".
+/// What the packs are as the table was last made (at start, and again
+/// each time they change while WEEP runs, `pack_live.rs`): the selection
+/// it was made with, the user's packs it loaded and the ones it refused.
 #[derive(Clone, Debug, Default)]
 pub struct AtStart {
     pub selection: Selection,
@@ -215,13 +215,15 @@ pub fn subtitle(row: &PackRow) -> String {
     }
 }
 
-/// What a switched pack waits for: the table is made once a run.
-pub fn pending(row: &PackRow) -> Option<&'static str> {
-    match (row.on, row.loaded) {
-        (true, false) if row.problems.is_empty() => Some("On at the next start of WEEP"),
-        (false, true) => Some("Off at the next start of WEEP"),
-        _ => None,
+/// The workspace's `weep.packs.recommended` with pack `id` marked as
+/// required (appended) or not (taken out): the value to write, `None` to
+/// take the key out when no id is left. Each other id keeps its place.
+pub fn required_after(list: &[String], id: &str, required: bool) -> Option<serde_json::Value> {
+    let mut out: Vec<String> = list.iter().filter(|x| *x != id).cloned().collect();
+    if required {
+        out.push(id.to_string());
     }
+    (!out.is_empty()).then(|| serde_json::json!(out))
 }
 
 /// The notification for a pack refused at start: title and text.
@@ -347,21 +349,16 @@ mod tests {
             cpp.gives
         );
         assert_eq!(cpp.gives[1], "Servers: clangd");
-        // Disabled now, loaded at start: off at the next start.
-        assert_eq!(
-            pending(&all[at("jig")]),
-            Some("Off at the next start of WEEP")
-        );
+        let jig = &all[at("jig")];
+        assert!(!jig.on && jig.loaded, "off now, in the table as last made");
         let zig = &all[at("zig")];
         assert!(!zig.bundled && zig.on && !zig.loaded && zig.problems.is_empty());
         assert_eq!(zig.gives, ["Languages: Zig"]);
         assert_eq!(zig.asks[0].words, "Run programs: zig");
-        assert_eq!(pending(zig), Some("On at the next start of WEEP"));
         assert_eq!(subtitle(zig), "0.2.0 · zig");
         let gone = &all[at("gone")];
         assert!(gone.problems[0].contains("no folder"));
         assert_eq!(subtitle(gone), "Not loaded");
-        assert_eq!(pending(gone), None);
         assert_eq!(filter(&all, "ZI"), [at("zig")]);
         assert_eq!(filter(&all, "clang"), [at("c-cpp")], "the description");
         assert_eq!(filter(&all, "nothing"), Vec::<usize>::new());
@@ -382,10 +379,33 @@ mod tests {
         let jig = all.iter().find(|r| r.id == "jig").unwrap();
         assert!(!jig.loaded && jig.on);
         assert_eq!(jig.problems, ["it claims jig", "and more"]);
-        assert_eq!(pending(jig), None, "the reason says it");
         let (title, text) = refusal_words(&start.refused[0]);
         assert_eq!(title, "The pack jig is not loaded");
         assert_eq!(text, "it claims jig\nand more");
+    }
+
+    #[test]
+    fn mark_as_required_writes_the_workspaces_list() {
+        let list = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            required_after(&[], "zig", true),
+            Some(serde_json::json!(["zig"]))
+        );
+        assert_eq!(
+            required_after(&list(&["a", "b"]), "zig", true),
+            Some(serde_json::json!(["a", "b", "zig"]))
+        );
+        assert_eq!(
+            required_after(&list(&["zig", "a"]), "zig", true),
+            Some(serde_json::json!(["a", "zig"])),
+            "once"
+        );
+        assert_eq!(
+            required_after(&list(&["a", "zig", "b"]), "zig", false),
+            Some(serde_json::json!(["a", "b"]))
+        );
+        assert_eq!(required_after(&list(&["zig"]), "zig", false), None);
+        assert_eq!(required_after(&[], "zig", false), None);
     }
 
     #[test]

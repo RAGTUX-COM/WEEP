@@ -90,8 +90,8 @@ impl Workspace {
         }
     }
 
-    /// An editor's text changed: the packs' code vision and gutter marks
-    /// of the active document are asked again once the edits settle, 250
+    /// An editor's text changed: the packs' code vision, gutter marks and
+    /// status items of the active document are asked again once the edits settle, 250
     /// ms after the last (the servers' code lenses' wait,
     /// `request_code_vision`).
     pub(super) fn pack_edited(
@@ -99,9 +99,10 @@ impl Workspace {
         editor: &Entity<crate::editor::EditorView>,
         cx: &mut Context<Self>,
     ) {
-        let any = crate::pack_host::code_packs()
-            .iter()
-            .any(|p| p.parts.contains(&weep_pack::CodePart::CodeVision));
+        use weep_pack::CodePart;
+        let any = crate::pack_host::code_packs().iter().any(|p| {
+            p.parts.contains(&CodePart::CodeVision) || p.parts.contains(&CodePart::Status)
+        });
         if !any || self.active_editor() != Some(editor) {
             return;
         }
@@ -113,7 +114,9 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.packs.edits == edits {
-                    this.packs_shown_changed(false, false, true, cx);
+                    // The status items answer for the text as it is now
+                    // too (a word count), on the same settle.
+                    this.packs_shown_changed(false, true, true, cx);
                 }
             });
         })
@@ -194,10 +197,45 @@ impl Workspace {
     }
 }
 
+/// Packs with code that went or changed while WEEP runs leave the seams,
+/// which are the process's (`pack_live.rs`); each workspace then drops
+/// what it had of them (`Workspace::packs_gone`).
+#[cfg(not(feature = "plugins"))]
+pub(crate) fn packs_gone_globally(_: &[String], _: &mut gpui::App) {}
+
+#[cfg(feature = "plugins")]
+pub(crate) use host::packs_gone_globally;
+
+impl Workspace {
+    /// The roots a pack's calls read and write under: the workspace's
+    /// folders. A workspace has one today (Fleet's Add Folder to Workspace
+    /// is not built), so the list has one; every pack instance and the
+    /// seams take the list whole.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub(super) fn pack_roots(&self) -> Vec<std::path::PathBuf> {
+        vec![self.root.clone()]
+    }
+
+    /// The panels' tabs of the pack tools `gone` names taken away (their
+    /// pack went while WEEP runs), each half's active tab kept in range.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub(super) fn close_pack_tools(&mut self, gone: &dyn Fn(u16) -> bool) {
+        for panel in &mut self.panels {
+            for half in &mut panel.halves {
+                half.tools
+                    .retain(|t| !matches!(t.tool, Tool::Pack(ix) if gone(ix)));
+                half.active = half.active.min(half.tools.len().saturating_sub(1));
+            }
+        }
+    }
+}
+
 #[cfg(not(feature = "plugins"))]
 impl Workspace {
     /// Without the host there is nothing behind the seams of a pack's.
     pub(super) fn pack_seams_present(&mut self, _: &mut Context<Self>) {}
+
+    pub(super) fn packs_gone(&mut self, _: &[String], _: &mut Context<Self>) {}
 
     pub(super) fn leave_pack_seams(&mut self, _: &mut Context<Self>) {}
 
@@ -262,14 +300,60 @@ mod host {
         /// tool, manifest help): one instance a process, the workspaces
         /// using it; or why it could not be put there.
         seams: std::collections::HashMap<String, Result<Seam, String>>,
+        /// The packs whose missing programs were said this run.
+        said_missing: Vec<String>,
+        /// The packs whose programs an install is running for.
+        installing: Vec<String>,
     }
 
     struct Seam {
         registered: weep_plugin::seams::Registered,
         users: Vec<gpui::EntityId>,
+        /// Each using workspace's roots, which its calls get.
+        roots: weep_plugin::seams::Roots,
+    }
+
+    /// Packs with code that went or changed while WEEP runs: their parts
+    /// leave the seams once for the process, their instance there dropped.
+    pub(crate) fn packs_gone_globally(ids: &[String], cx: &mut App) {
+        if ids.is_empty() || !cx.has_global::<Host>() {
+            return;
+        }
+        let host = cx.global_mut::<Host>();
+        for id in ids {
+            if let Some(Ok(seam)) = host.seams.remove(id) {
+                seam.registered.unregister();
+            }
+            // Its failures are said again for a new version.
+            host.reported.forget(id);
+            host.said_missing.retain(|p| p != id);
+        }
     }
 
     impl Global for Host {}
+
+    /// Pack `id`'s tools folder (`pack_host::tools_dir`), in WEEP's config
+    /// folder.
+    fn tools_folder(id: &str) -> Option<PathBuf> {
+        Some(crate::pack_host::tools_dir(
+            &weep_settings::weep_config_dir()?,
+            id,
+        ))
+    }
+
+    /// How pack `id`'s processes start: a bare name its tools folder has
+    /// from there, else through the toolchain's resolver
+    /// (`weep_toolchain::command`), which the host gives the folder and the
+    /// pipes.
+    fn pack_resolver(id: &str) -> Arc<weep_plugin::Resolver> {
+        let tools = tools_folder(id);
+        Arc::new(move |program: &str, args: &[String], dir: &Path| {
+            match crate::pack_host::own_program(program, tools.as_deref()) {
+                Some(own) => Ok(weep_toolchain::command(own, args, dir)),
+                None => Ok(weep_toolchain::command(program, args, dir)),
+            }
+        })
+    }
 
     fn host(cx: &mut App) -> Result<Arc<PackHost>, String> {
         if cx.try_global::<Host>().is_none() {
@@ -309,20 +393,28 @@ mod host {
                 if cx.try_global::<Host>().is_none() {
                     cx.set_global(Host::default());
                 }
+                let key = me.as_u64();
+                let roots = self.pack_roots();
                 match cx.global_mut::<Host>().seams.get_mut(&code.id) {
                     Some(Ok(seam)) => {
                         if !seam.users.contains(&me) {
                             seam.users.push(me);
                         }
+                        seam.roots.set(key, roots);
                         continue;
                     }
                     Some(Err(_)) => continue,
                     None => {}
                 }
-                let seam = self.start_seam(code, cx).map(|registered| Seam {
-                    registered,
-                    users: vec![me],
-                });
+                let shared_roots = weep_plugin::seams::Roots::default();
+                shared_roots.set(key, roots);
+                let seam = self
+                    .start_seam(code, &shared_roots, cx)
+                    .map(|registered| Seam {
+                        registered,
+                        users: vec![me],
+                        roots: shared_roots,
+                    });
                 if let Err(e) = &seam {
                     eprintln!("weep: the pack {}'s parts cannot be used: {e}", code.id);
                     self.notify(
@@ -630,19 +722,23 @@ mod host {
             (call, active)
         }
 
-        /// A process-wide instance of `code` behind the seams; it holds no
-        /// workspace's roots (the seams hand it the texts it reads).
+        /// A process-wide instance of `code` behind the seams. It has no
+        /// roots of its own: each call is given those of the workspace its
+        /// place is in (`roots`, each using workspace's).
         fn start_seam(
             &mut self,
             code: &CodePack,
+            roots: &weep_plugin::seams::Roots,
             cx: &mut Context<Self>,
         ) -> Result<weep_plugin::seams::Registered, String> {
             let host = host(cx)?;
             let bytes = std::fs::read(&code.component)
                 .map_err(|e| format!("{}: {e}", code.component.display()))?;
+            self.pack_programs(code, cx);
             let setup = Setup {
                 capabilities: code.capabilities.clone(),
                 data_dir: code.data_dir.clone(),
+                resolver: pack_resolver(&code.id),
                 ..Setup::new(&code.id)
             };
             let pack = host.load(&bytes, setup)?;
@@ -666,7 +762,7 @@ mod host {
                 })
                 .collect();
             let shared: weep_plugin::seams::Shared = Arc::new(std::sync::Mutex::new(pack));
-            weep_plugin::seams::register(&shared, &rows)
+            weep_plugin::seams::register_in(&shared, &rows, roots)
         }
 
         /// The workspace closed: it no longer uses the packs behind the
@@ -680,6 +776,7 @@ mod host {
             cx.global_mut::<Host>().seams.retain(|_, seam| {
                 let Ok(seam) = seam else { return true };
                 seam.users.retain(|u| *u != me);
+                seam.roots.remove(me.as_u64());
                 if seam.users.is_empty() {
                     seam.registered.unregister();
                     false
@@ -761,14 +858,12 @@ mod host {
             let host = host(cx)?;
             let bytes = std::fs::read(&code.component)
                 .map_err(|e| format!("{}: {e}", code.component.display()))?;
+            self.pack_programs(code, cx);
             let setup = Setup {
                 capabilities: code.capabilities.clone(),
-                roots: vec![self.root.clone()],
+                roots: self.pack_roots(),
                 data_dir: code.data_dir.clone(),
-                // The host sets the folder and the pipes.
-                resolver: Arc::new(|program: &str, args: &[String], dir: &Path| {
-                    Ok(weep_toolchain::command(program, args, dir))
-                }),
+                resolver: pack_resolver(&code.id),
                 wake: Some(self.pack_wake(&code.id, cx)),
                 ..Setup::new(&code.id)
             };
@@ -1026,6 +1121,163 @@ mod host {
                     Step::Notify(level, title, message) => self.notify(level, title, message, cx),
                 }
             }
+        }
+
+        /// Packs with code that went or changed while WEEP runs: their
+        /// instance here dropped (its processes killed with it), their
+        /// tools, status items and code vision taken away, their settings
+        /// pages forgotten. A changed one starts again as it is now, on
+        /// its next need.
+        pub(in crate::workspace) fn packs_gone(&mut self, ids: &[String], cx: &mut Context<Self>) {
+            if ids.is_empty() {
+                return;
+            }
+            for id in ids {
+                if let Some(Ok(mut pack)) = self.packs.live.packs.remove(id) {
+                    pack.stop_processes();
+                }
+                pack_shown::forget_page(id);
+                for doc in self.documents.clone() {
+                    let version = doc.read(cx).buffer.version();
+                    doc.update(cx, |d, cx| d.set_pack_vision(id, version, Vec::new(), cx));
+                }
+            }
+            let gone = |ix: u16| pack_shown::tool_at(ix).is_some_and(|(p, _)| ids.contains(&p));
+            self.packs
+                .tools
+                .retain(|(t, _, _)| !matches!(t, Tool::Pack(ix) if gone(*ix)));
+            self.packs.views.retain(|(ix, _)| !gone(*ix));
+            self.close_pack_tools(&gone);
+            self.refresh_pack_status(cx);
+            cx.refresh_windows();
+        }
+
+        /// A pack's programs that are not on this machine, said once a run
+        /// for the pack (as a missing server is, `smart/install.rs`): where
+        /// they were looked for, and its install line; with an
+        /// `into_folder`, a link that installs them into WEEP's folder on
+        /// the click alone.
+        fn pack_programs(&mut self, code: &CodePack, cx: &mut Context<Self>) {
+            if code.capabilities.processes.is_empty() {
+                return;
+            }
+            if cx.try_global::<Host>().is_none() {
+                cx.set_global(Host::default());
+            }
+            if cx.global::<Host>().said_missing.contains(&code.id) {
+                return;
+            }
+            let tools = tools_folder(&code.id);
+            let root = self.root.clone();
+            let missing = crate::pack_host::missing_programs(&code.capabilities, |p| {
+                crate::pack_host::program_found(p, &root, tools.as_deref())
+            });
+            if missing.is_empty() {
+                return;
+            }
+            cx.global_mut::<Host>().said_missing.push(code.id.clone());
+            let install = crate::pack_host::install_of(&code.id);
+            let text = crate::pack_host::missing_text(&code.name, &missing, install.as_ref());
+            eprintln!("weep: {text}");
+            let offer = install.as_ref().zip(tools.as_deref()).and_then(|(i, t)| {
+                let manager = weep_lsp::servers::find_on_path(&i.into_folder.as_ref()?.manager)?;
+                crate::pack_host::install_command(i, &manager, t)
+            });
+            let title = format!("{} cannot start its programs", code.name);
+            let Some((program, args)) = offer else {
+                self.notify(Level::Error, title, Some(text), cx);
+                return;
+            };
+            let weak = cx.weak_entity();
+            let (id, name) = (code.id.clone(), code.name.clone());
+            let folder = tools.unwrap_or_default();
+            let install: crate::notifications::LinkFn = std::rc::Rc::new(move |_, cx| {
+                let (program, args) = (program.clone(), args.clone());
+                let (id, name, folder) = (id.clone(), name.clone(), folder.clone());
+                let _ = weak.update(cx, |this, cx| {
+                    this.install_pack_programs(id, name, folder, program, args, cx)
+                });
+            });
+            self.notifications.update(cx, |n, cx| {
+                let link = (super::super::smart::install::INSTALL_LINK.into(), install);
+                n.push_linked(Level::Error, title, Some(text), link, cx)
+            });
+        }
+
+        /// The link's click: the pack's programs installed into its tools
+        /// folder, off the main thread, once at a time; then found there.
+        fn install_pack_programs(
+            &mut self,
+            id: String,
+            name: String,
+            folder: PathBuf,
+            program: PathBuf,
+            args: Vec<String>,
+            cx: &mut Context<Self>,
+        ) {
+            if cx.try_global::<Host>().is_none() {
+                cx.set_global(Host::default());
+            }
+            if cx.global::<Host>().installing.contains(&id) {
+                return;
+            }
+            cx.global_mut::<Host>().installing.push(id.clone());
+            self.notify(
+                Level::Info,
+                format!("Installing {name}'s programs..."),
+                None,
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                let shown = program.display().to_string();
+                let done = cx
+                    .background_spawn(async move {
+                        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                        let mut command = std::process::Command::new(&program);
+                        command.args(&args).stdin(std::process::Stdio::null());
+                        command.output().map_err(|e| e.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    cx.global_mut::<Host>().installing.retain(|p| *p != id);
+                    match done {
+                        Ok(output) if output.status.success() => {
+                            // Looked for again at its next start.
+                            cx.global_mut::<Host>().said_missing.retain(|p| *p != id);
+                            let text = "Its programs are found there from now on.".to_string();
+                            this.notify(
+                                Level::Success,
+                                format!("Installed {name}'s programs"),
+                                Some(text),
+                                cx,
+                            );
+                        }
+                        Ok(output) => {
+                            let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+                            text.push_str(&String::from_utf8_lossy(&output.stdout));
+                            let text = super::super::smart::install::failure_text(
+                                &shown,
+                                output.status.code(),
+                                &text,
+                            );
+                            this.notify_error(
+                                &format!("{name}'s programs were not installed"),
+                                text,
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            let text = format!("{shown}: {e}");
+                            this.notify_error(
+                                &format!("{name}'s programs were not installed"),
+                                text,
+                                cx,
+                            );
+                        }
+                    }
+                });
+            })
+            .detach();
         }
     }
 }

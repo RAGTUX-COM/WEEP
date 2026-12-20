@@ -174,11 +174,28 @@ fn a_good_index_is_fetched_kept_and_installed_from() {
     );
     let hidden: Vec<_> = std::fs::read_dir(user.path()).unwrap().flatten().collect();
     assert_eq!(hidden.len(), 1, "no download or staging left behind");
-    // Installed already: refused before anything is downloaded.
+    assert!(!done.updated);
+    // The same version installed already: refused before anything is
+    // downloaded.
     let asked = server.asked();
     let why = install(&gate, entry, user.path(), &check, T).unwrap_err();
-    assert!(why[0].contains("installed already (0.2.0)"), "{why:?}");
+    assert!(why[0].contains("zig 0.2.0 is installed already"), "{why:?}");
     assert_eq!(server.asked(), asked);
+    // An older version installed: updated in place from the download.
+    let manifest = user.path().join("zig/pack.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("0.2.0", "0.1.0")).unwrap();
+    let done = install(&gate, entry, user.path(), &check, T).unwrap();
+    assert!(done.updated && !done.widens());
+    assert_eq!(done.replaced.unwrap().version, "0.1.0");
+    assert!(std::fs::read_to_string(&manifest)
+        .unwrap()
+        .contains("0.2.0"));
+    assert_eq!(server.asked(), asked + 1);
+    assert_eq!(
+        weep_pack::install::user_folders(user.path()),
+        vec!["zig".to_string()]
+    );
 }
 
 #[test]

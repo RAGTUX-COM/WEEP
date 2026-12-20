@@ -1,21 +1,27 @@
 //! The table as a run holds it (`docs/plugins.md`, step 1): the bundled
 //! rows, those still written in Rust and those of the bundled packs'
-//! `languages.toml`, and the rows of the user's packs, put together once
-//! at start and read by every lookup.
+//! `languages.toml`, and the rows of the user's packs, put together at
+//! start and read by every lookup.
 //!
 //! `weep_pack` puts it together and hands it to [`install`] before
 //! anything reads it. Whatever reads it first without that (a library's
 //! tests, a tool that never calls `install`) gets the bundled table with
 //! every bundled pack enabled, which is the table WEEP had before packs.
-//! Once read or installed it stays for the run: a change of the packs
-//! takes effect at the next start.
 //!
-//! The rows are leaked to `'static` (`Vec::leak`): the table is made once
-//! a run, and every lookup hands out `&'static` rows as it did when they
-//! were Rust's statics.
+//! **Swapped, never changed.** A table is immutable once made, and its
+//! rows are leaked to `'static` (`Vec::leak`): every lookup hands out
+//! `&'static` rows as it did when they were Rust's statics. A change of
+//! the packs while WEEP runs ([`replace`]) makes a new table and makes it
+//! the current one, with the next [`generation`]; the old one stays in
+//! memory for the run, so a row a caller kept is still a whole row (a
+//! snapshot of the table it came from), and [`language_ever`] still finds
+//! a row by id that the current table dropped. What compares rows
+//! compares them by id or by value, never by address. The cost is the
+//! old tables' memory, a few tens of KB each, once per change the user
+//! makes; a bundled pack's rows are read once a run ([`bundled_rows`]).
 
 use std::ops::Deref;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::formatters::Formatter;
 use crate::{parse_rows, Language, Rows, Server};
@@ -55,6 +61,20 @@ pub fn bundled_packs() -> &'static [Bundled] {
     crate::table::PACKS
 }
 
+/// The rows of the bundled pack `id`, read from its `languages.toml` once a
+/// run (each read leaks its strings); `None` for no bundled pack of that id.
+pub fn bundled_rows(id: &str) -> Option<Result<Rows, String>> {
+    static READ: OnceLock<Vec<Result<Rows, String>>> = OnceLock::new();
+    let read = READ.get_or_init(|| {
+        crate::table::PACKS
+            .iter()
+            .map(|p| parse_rows(p.languages))
+            .collect()
+    });
+    let ix = crate::table::PACKS.iter().position(|p| p.id == id)?;
+    Some(read[ix].clone())
+}
+
 impl Rows {
     /// The bundled table without the bundled packs `skip` names (the
     /// user's `weep.packs.disabled`), in its order.
@@ -75,7 +95,8 @@ impl Rows {
                     rows.formatters.extend(formatters.iter().cloned());
                 }
                 Part::Pack(pack) if !skip(pack.id) => {
-                    let read = parse_rows(pack.languages)
+                    let read = bundled_rows(pack.id)
+                        .expect("a bundled pack")
                         .unwrap_or_else(|e| panic!("the bundled pack {}: {e}", pack.id));
                     rows.extend(read);
                 }
@@ -109,23 +130,87 @@ impl Table {
     }
 }
 
-static TABLE: OnceLock<Table> = OnceLock::new();
+/// The current table, `None` until first read or installed.
+static CURRENT: RwLock<Option<&'static Table>> = RwLock::new(None);
+/// Every table of the run, oldest first, and the current one's generation
+/// (its place in the list); the writers' lock.
+static ALL: Mutex<Vec<&'static Table>> = Mutex::new(Vec::new());
 
 fn table() -> &'static Table {
-    TABLE.get_or_init(|| Table::leak(Rows::bundled(|_| false)))
+    if let Some(t) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
+        return t;
+    }
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = *current {
+        return t;
+    }
+    let t: &'static Table = Box::leak(Box::new(Table::leak(Rows::bundled(|_| false))));
+    all.push(t);
+    *current = Some(t);
+    t
 }
 
 /// The table was read or installed already; it stays as it is for the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlreadyInUse;
 
-/// Makes `rows` the table for the rest of the run: once, at start, before
-/// anything reads it.
+/// Makes `rows` the table: once, at start, before anything reads it.
 pub fn install(rows: Rows) -> Result<(), AlreadyInUse> {
-    if TABLE.get().is_some() {
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    if current.is_some() {
         return Err(AlreadyInUse);
     }
-    TABLE.set(Table::leak(rows)).map_err(|_| AlreadyInUse)
+    let t: &'static Table = Box::leak(Box::new(Table::leak(rows)));
+    all.push(t);
+    *current = Some(t);
+    Ok(())
+}
+
+/// Makes `rows` the table from now on, while WEEP runs (a pack enabled,
+/// disabled, installed or removed), and returns its [`generation`]. The
+/// table before stays in memory: rows handed out from it stay valid.
+pub fn replace(rows: Rows) -> u64 {
+    let t: &'static Table = Box::leak(Box::new(Table::leak(rows)));
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    all.push(t);
+    *current = Some(t);
+    all.len() as u64 - 1
+}
+
+/// The current table's generation: 0 for the first table of the run, one
+/// more for each [`replace`]. A holder of rows that reads this again and
+/// finds it changed reads the rows again.
+pub fn generation() -> u64 {
+    table();
+    (ALL.lock().unwrap_or_else(|e| e.into_inner()).len() as u64).saturating_sub(1)
+}
+
+/// The language with this id in the current table, else in the newest
+/// earlier table that had it: for what holds a language the table has
+/// since dropped (a document still open in a disabled pack's language,
+/// until it is detected again).
+pub fn language_ever(id: &str) -> Option<&'static Language> {
+    if let Some(l) = crate::language(id) {
+        return Some(l);
+    }
+    let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .rev()
+        .find_map(|t| t.languages.iter().find(|l| l.id == id))
+}
+
+/// [`language_ever`] by a test: the first language that `test` takes.
+pub fn language_ever_by(test: impl Fn(&Language) -> bool) -> Option<&'static Language> {
+    if let Some(l) = crate::LANGUAGES.iter().find(|l| test(l)) {
+        return Some(l);
+    }
+    let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .rev()
+        .find_map(|t| t.languages.iter().find(|l| test(l)))
 }
 
 /// Every language WEEP knows, in the table's order.

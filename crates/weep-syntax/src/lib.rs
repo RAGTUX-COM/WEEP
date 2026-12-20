@@ -158,15 +158,17 @@ impl Language {
 
     /// The table's row of the language this grammar is named after; for a
     /// pack's grammar, the first row that names it ([`Language::from_grammar`]
-    /// gives one only when a row does).
+    /// gives one only when a row does). The table may have been made again
+    /// since this grammar was given to a file (a pack disabled while WEEP
+    /// runs): then the row of an earlier table, until the file's language
+    /// is detected again (`weep_lang::language_ever`).
     pub fn row(self) -> &'static weep_lang::Language {
         if let Language::Pack(grammar) = self {
-            return weep_lang::LANGUAGES
-                .iter()
-                .find(|r| r.grammar == Some(grammar.name()))
+            let name = grammar.name();
+            return weep_lang::language_ever_by(|r| r.grammar == Some(name))
                 .expect("a row names the pack's grammar");
         }
-        weep_lang::language(self.row_id()).expect("a row for every grammar")
+        weep_lang::language_ever(self.row_id()).expect("a row for every grammar")
     }
 
     /// The name the status bar shows, Fleet's spelling.

@@ -29,8 +29,12 @@ pub enum IndexState {
 pub enum Offer {
     Install,
     Installing,
-    /// A pack of this id is installed (its version).
+    /// A pack of this id is installed (its version), this version.
     Installed(String),
+    /// Another version of it is installed (that version): Update installs
+    /// over it in place (`weep_pack::install`), keeping it on or off unless
+    /// the new one asks for more.
+    Update(String),
     /// A bundled pack has the id.
     Bundled,
     /// Its component's world is one this WEEP does not speak.
@@ -70,8 +74,10 @@ pub fn available_rows(
             } else if let Some(r) = have {
                 if r.bundled {
                     Offer::Bundled
-                } else {
+                } else if r.version.is_empty() || r.version == e.version {
                     Offer::Installed(r.version.clone())
+                } else {
+                    Offer::Update(r.version.clone())
                 }
             } else if let Some(w) = e.world.as_ref().filter(|w| !worlds.contains(&w.as_str())) {
                 Offer::Unspoken(w.clone())
@@ -132,6 +138,7 @@ pub fn offer_words(offer: &Offer) -> (&'static str, bool) {
         Offer::Install => ("Install", true),
         Offer::Installing => ("Installing...", false),
         Offer::Installed(_) => ("Installed", false),
+        Offer::Update(_) => ("Update", true),
         Offer::Bundled => ("Bundled", false),
         Offer::Unspoken(_) => ("Not for this WEEP", false),
     }
@@ -152,6 +159,11 @@ pub fn offer_note(row: &AvailableRow) -> Option<String> {
         }
         Offer::Installed(v) => Some(format!(
             "Version {v} is installed; remove it first to install {}",
+            e.version
+        )),
+        Offer::Update(v) => Some(format!(
+            "Version {v} is installed. Update downloads {}, checks it, and puts it in its \
+             place: on or off as it was, off if it asks for more",
             e.version
         )),
         Offer::Bundled => Some("A bundled pack has this id".into()),
@@ -271,11 +283,13 @@ mod tests {
             &["sample".to_string()],
         );
         assert_eq!(rows[0].offer, Offer::Installing);
-        assert_eq!(rows[1].offer, Offer::Installed("0.2.0".into()));
-        assert_eq!(
-            offer_note(&rows[1]).unwrap(),
-            "Version 0.2.0 is installed; remove it first to install 0.3.0"
-        );
+        assert_eq!(rows[1].offer, Offer::Update("0.2.0".into()));
+        assert_eq!(offer_words(&rows[1].offer), ("Update", true));
+        assert!(offer_note(&rows[1])
+            .unwrap()
+            .starts_with("Version 0.2.0 is installed. Update downloads 0.3.0"));
+        let same = available_rows(&index(), &[installed("zig", "0.3.0", false)], &[], &[]);
+        assert_eq!(same[1].offer, Offer::Installed("0.3.0".into()));
         assert_eq!(rows[2].offer, Offer::Unspoken("weep:pack@9.0.0".into()));
         assert_eq!(offer_words(&rows[2].offer), ("Not for this WEEP", false));
         assert_eq!(offer_words(&Offer::Install), ("Install", true));

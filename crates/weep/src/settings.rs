@@ -283,6 +283,9 @@ pub fn apply(cx: &mut App) {
     if Skin::current(cx) != skin {
         cx.set_global(skin);
     }
+    // The packs follow the user's selection and their folders, at once
+    // (`pack_live.rs`).
+    crate::pack_live::follow(cx);
     // The `keymap` preset bound again when it changed.
     crate::keymap::refresh(cx);
     cx.refresh_windows();

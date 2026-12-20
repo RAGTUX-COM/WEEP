@@ -18,7 +18,7 @@
 use crate::notifications::Level;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use weep_pack::{Capabilities, CodePart};
 
 /// A user's pack with code, as `weep_pack::load` accepted it.
@@ -99,7 +99,10 @@ pub fn build_tools(rows: &weep_lang::Rows) -> Vec<SeamBuildTool> {
     out
 }
 
-static CODE_PACKS: OnceLock<Vec<CodePack>> = OnceLock::new();
+/// The packs with code as the table was last made with them: leaked once
+/// a load (at start, and each time the packs change while WEEP runs, a
+/// few hundred bytes), so what holds the slice keeps a whole one.
+static CODE_PACKS: RwLock<&'static [CodePack]> = RwLock::new(&[]);
 
 /// The worlds this build's host speaks, for `weep_pack::start`: none
 /// without the `plugins` feature, which refuses every pack with code.
@@ -114,14 +117,149 @@ pub fn worlds() -> &'static [&'static str] {
     }
 }
 
-/// At start, after `weep_pack::start`: the packs with code of the run.
+/// After `weep_pack::start`, and after each `weep_pack::reload`: the packs
+/// with code from now on.
 pub fn set_loaded(loaded: &weep_pack::Loaded) {
-    let _ = CODE_PACKS.set(loaded.user.iter().filter_map(CodePack::of).collect());
+    let packs: Vec<CodePack> = loaded.user.iter().filter_map(CodePack::of).collect();
+    *CODE_PACKS.write().unwrap_or_else(|e| e.into_inner()) = packs.leak();
+    let installs: Vec<(String, weep_pack::Install)> = loaded
+        .user
+        .iter()
+        .filter_map(|p| Some((p.manifest.id.clone(), p.manifest.install.clone()?)))
+        .collect();
+    *INSTALLS.write().unwrap_or_else(|e| e.into_inner()) = installs;
 }
 
-/// The run's packs with code, in the order the user enabled them.
+/// The `[install]` of each loaded pack that has one.
+static INSTALLS: RwLock<Vec<(String, weep_pack::Install)>> = RwLock::new(Vec::new());
+
+/// Pack `id`'s `[install]`, if it has one.
+pub fn install_of(id: &str) -> Option<weep_pack::Install> {
+    let all = INSTALLS.read().unwrap_or_else(|e| e.into_inner());
+    all.iter().find(|(p, _)| p == id).map(|(_, i)| i.clone())
+}
+
+// ---- a pack's programs ---------------------------------------------------------------
+
+/// The folder a pack's programs are installed into on the user's click
+/// (its `[install]`'s `into_folder`): `pack-tools/<id>` in WEEP's config
+/// folder, apart from the pack's own folder, which an update replaces.
+pub fn tools_dir(config: &Path, id: &str) -> PathBuf {
+    config.join("pack-tools").join(id)
+}
+
+/// Where the package manager puts the programs it installs there.
+pub fn tools_bin(tools: &Path) -> PathBuf {
+    tools.join("node_modules").join(".bin")
+}
+
+/// A bare program name found in the pack's tools folder (`tools`, its
+/// `node_modules/.bin`), with the platform's executable suffixes.
+pub fn own_program(program: &str, tools: Option<&Path>) -> Option<PathBuf> {
+    let bare = !program.contains(['/', '\\']);
+    let bin = tools_bin(tools?);
+    bare.then(|| weep_toolchain::find_on(program, Some(bin.as_os_str())))
+        .flatten()
+}
+
+/// The places a program a pack lists is looked for, as the notice names
+/// them: the pack's tools folder (when its `[install]` can fill it), the
+/// chosen toolchain, `PATH`; a path where it is.
+pub const IN_TOOLS: &str = "in WEEP's pack-tools folder";
+pub const IN_TOOLCHAIN: &str = "in the chosen toolchain";
+pub const ON_PATH: &str = "on PATH";
+
+/// Whether `program` (as the manifest lists it) can be started from
+/// `dir`: a path that is a file; a bare name in the pack's tools folder,
+/// the toolchain chosen for `dir`, or on `PATH`.
+pub fn program_found(program: &str, dir: &Path, tools: Option<&Path>) -> bool {
+    if program.contains(['/', '\\']) {
+        return Path::new(program).is_file();
+    }
+    if own_program(program, tools).is_some() {
+        return true;
+    }
+    let resolved = weep_toolchain::resolve(Path::new(program), &[] as &[&str], dir);
+    if resolved.program.is_absolute() && resolved.program.is_file() {
+        return true;
+    }
+    let path = resolved
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var_os("PATH"));
+    weep_toolchain::find_on(program, path.as_deref()).is_some()
+}
+
+/// The programs of `caps.processes` that `found` does not find, in order.
+pub fn missing_programs(caps: &Capabilities, found: impl Fn(&str) -> bool) -> Vec<String> {
+    caps.processes
+        .iter()
+        .filter(|p| !found(p))
+        .cloned()
+        .collect()
+}
+
+/// The notice of a pack's missing programs: what was looked for and
+/// where, then the pack's install line, as a missing server's
+/// (`workspace/smart/install.rs`).
+pub fn missing_text(
+    name: &str,
+    missing: &[String],
+    install: Option<&weep_pack::Install>,
+) -> String {
+    let (bare, paths): (Vec<&String>, Vec<&String>) =
+        missing.iter().partition(|p| !p.contains(['/', '\\']));
+    let mut places: Vec<&str> = Vec::new();
+    if install.is_some_and(|i| i.into_folder.is_some()) {
+        places.push(IN_TOOLS);
+    }
+    places.extend([IN_TOOLCHAIN, ON_PATH]);
+    let places = match places.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => places.join(""),
+    };
+    let mut parts = Vec::new();
+    if !bare.is_empty() {
+        let names: Vec<&str> = bare.iter().map(|p| p.as_str()).collect();
+        parts.push(format!("no {} {places}", names.join(" or ")));
+    }
+    for p in paths {
+        parts.push(format!("no {p}"));
+    }
+    let mut text = format!("{name} cannot start its programs: {}", parts.join("; "));
+    if let Some(install) = install {
+        text.push_str(&format!("\nInstall it with: {}", install.line));
+    }
+    text
+}
+
+/// The command that installs a pack's programs into its tools folder, on
+/// the user's click: the manager found on `PATH` (`manager`) with the
+/// folder as its prefix; nothing of it touches a project or asks a
+/// question. `None` without an `into_folder`.
+pub fn install_command(
+    install: &weep_pack::Install,
+    manager: &Path,
+    tools: &Path,
+) -> Option<(PathBuf, Vec<String>)> {
+    let folder = install.into_folder.as_ref()?;
+    let mut args = vec![
+        "install".to_string(),
+        "--prefix".to_string(),
+        tools.display().to_string(),
+        "--no-audit".to_string(),
+        "--no-fund".to_string(),
+    ];
+    args.extend(folder.packages.iter().cloned());
+    Some((manager.to_path_buf(), args))
+}
+
+/// The packs with code now, in the order the user enabled them.
 pub fn code_packs() -> &'static [CodePack] {
-    CODE_PACKS.get().map_or(&[], Vec::as_slice)
+    *CODE_PACKS.read().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn code_pack(id: &str) -> Option<&'static CodePack> {
@@ -250,6 +388,11 @@ impl Reported {
     pub fn first(&mut self, pack: &str, before: u32, after: u32) -> bool {
         after > before && self.0.insert(pack.to_string())
     }
+
+    /// Pack `pack` went or changed: a failure of its new version is said.
+    pub fn forget(&mut self, pack: &str) {
+        self.0.remove(pack);
+    }
 }
 
 /// WEEP's cache folder for compiled packs: `weep/packs` under
@@ -351,6 +494,83 @@ pub fn check_component(_pack: &weep_pack::Pack) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn install(into: bool) -> weep_pack::Install {
+        weep_pack::Install {
+            line: "npm install -g zls".into(),
+            into_folder: into.then(|| weep_pack::IntoFolder {
+                manager: "npm".into(),
+                packages: vec!["zls".into()],
+            }),
+        }
+    }
+
+    #[test]
+    fn a_missing_program_says_where_it_was_looked_for_and_how_to_get_it() {
+        let caps = Capabilities {
+            processes: vec!["zig".into(), "zls".into(), "/opt/x/run".into()],
+            ..Capabilities::default()
+        };
+        let missing = missing_programs(&caps, |p| p == "zig");
+        assert_eq!(missing, ["zls", "/opt/x/run"]);
+        assert_eq!(
+            missing_text("Zig", &missing, Some(&install(true))),
+            "Zig cannot start its programs: no zls in WEEP's pack-tools folder, in the chosen \
+             toolchain or on PATH; no /opt/x/run\nInstall it with: npm install -g zls"
+        );
+        assert_eq!(
+            missing_text("Zig", &missing[..1], None),
+            "Zig cannot start its programs: no zls in the chosen toolchain or on PATH"
+        );
+        assert_eq!(
+            missing_text("Zig", &missing[..1], Some(&install(false))),
+            "Zig cannot start its programs: no zls in the chosen toolchain or on PATH\n\
+             Install it with: npm install -g zls"
+        );
+    }
+
+    #[test]
+    fn a_packs_programs_are_found_in_its_tools_folder_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tools_dir(dir.path(), "zig");
+        assert_eq!(tools, dir.path().join("pack-tools/zig"));
+        assert_eq!(own_program("zls", Some(&tools)), None);
+        let bin = tools_bin(&tools);
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = if cfg!(windows) { "zls.cmd" } else { "zls" };
+        std::fs::write(bin.join(name), "").unwrap();
+        assert_eq!(own_program("zls", Some(&tools)), Some(bin.join(name)));
+        assert_eq!(
+            own_program("sub/zls", Some(&tools)),
+            None,
+            "a path is itself"
+        );
+        assert!(program_found("zls", dir.path(), Some(&tools)));
+        assert!(!program_found(
+            "weep-no-such-program-at-all",
+            dir.path(),
+            Some(&tools)
+        ));
+        assert!(!program_found("/no/such/file", dir.path(), None));
+        let file = dir.path().join("prog");
+        std::fs::write(&file, "").unwrap();
+        assert!(program_found(file.to_str().unwrap(), dir.path(), None));
+        let (program, args) =
+            install_command(&install(true), Path::new("/usr/bin/npm"), &tools).unwrap();
+        assert_eq!(program, Path::new("/usr/bin/npm"));
+        assert_eq!(
+            args,
+            [
+                "install",
+                "--prefix",
+                &tools.display().to_string(),
+                "--no-audit",
+                "--no-fund",
+                "zls"
+            ]
+        );
+        assert!(install_command(&install(false), Path::new("npm"), &tools).is_none());
+    }
 
     fn pack(id: &str, parts: &[CodePart]) -> CodePack {
         CodePack {
