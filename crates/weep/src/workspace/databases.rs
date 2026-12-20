@@ -171,7 +171,7 @@ pub fn shows<'a>(files: impl IntoIterator<Item = &'a str>, connections_file: boo
 const SKELETON_ROWS: usize = 8;
 
 /// What the first row's `comment` says in a file WEEP writes.
-const SKELETON_COMMENT: &str = "`driver` is sqlite, duckdb or postgresql. A file database has `file` (a path, relative to the workspace, or :memory:), a server `host`, `port` and `database`; either may be one `url` instead. No password goes in this file: WEEP asks for it and keeps it in the system's keyring.";
+const SKELETON_COMMENT: &str = "`driver` is sqlite, duckdb, postgresql, mysql.8 or mariadb. A file database has `file` (a path, relative to the workspace, or :memory:), a server `host`, `port` and `database`; either may be one `url` instead. No password goes in this file: WEEP asks for it and keeps it in the system's keyring.";
 
 /// The text of a new connections file for a workspace with these files
 /// (paths relative to `root`): a connection per database file among them,

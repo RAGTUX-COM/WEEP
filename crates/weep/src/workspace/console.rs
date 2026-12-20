@@ -64,7 +64,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::time::SystemTime;
-use weep_db::catalog::{quote, Schema};
+use weep_db::catalog::Schema;
 use weep_db::grid::PAGE_ROWS;
 use weep_db::log::{self, Entry, Log, Sent, What};
 use weep_db::script;
@@ -159,16 +159,17 @@ pub fn follow(mut range: Range<usize>, edits: &[weep_text::Edit]) -> (Range<usiz
     (range, touched)
 }
 
-/// The statement that shows a table's rows: its name quoted, with its
+/// The statement that shows a table's rows: its name quoted (in MySQL's
+/// backticks there), with its
 /// schema (and for DuckDB its database) before it. PostgreSQL's database
 /// is the connection's, so it is left out there.
 pub fn table_select(driver: &Driver, schema: &Schema, table: &str) -> String {
     let mut parts = Vec::new();
     if *driver == Driver::Duckdb {
-        parts.extend(schema.database.as_deref().map(quote));
+        parts.extend(schema.database.as_deref().map(|name| driver.quote(name)));
     }
-    parts.push(quote(&schema.name));
-    parts.push(quote(table));
+    parts.push(driver.quote(&schema.name));
+    parts.push(driver.quote(table));
     format!("SELECT * FROM {}", parts.join("."))
 }
 
@@ -1755,6 +1756,15 @@ mod tests {
         assert_eq!(
             table_select(&Driver::Postgresql, &public, "Orders"),
             r#"SELECT * FROM "public"."Orders""#
+        );
+        // MySQL's database is the schema, its names in backticks.
+        let shop = Schema {
+            name: "shop".into(),
+            ..Schema::default()
+        };
+        assert_eq!(
+            table_select(&Driver::Mysql, &shop, "or`ders"),
+            "SELECT * FROM `shop`.`or``ders`"
         );
     }
 
