@@ -320,74 +320,9 @@ pub fn interpreter(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The folders an interpreter imports installed packages from, as far as
-/// its files say (no process run): `site-packages` (and Debian's
-/// `dist-packages`) under its prefix (the folder above `bin` or
-/// `Scripts`, or the one holding `python.exe`), and, for an interpreter
-/// that is a link to another (a virtual environment's) the base's own when
-/// the environment includes them (`pyvenv.cfg`'s
-/// `include-system-site-packages`, or no `pyvenv.cfg`).
-pub fn site_packages(interpreter: &Path) -> Vec<PathBuf> {
-    let mut prefixes = Vec::new();
-    let prefix = prefix_of(interpreter);
-    let isolated = prefix
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p.join("pyvenv.cfg")).ok())
-        .is_some_and(|cfg| !includes_system_packages(&cfg));
-    prefixes.extend(prefix);
-    if !isolated {
-        if let Ok(real) = interpreter.canonicalize() {
-            if let Some(base) = prefix_of(&real) {
-                if !prefixes.contains(&base) {
-                    prefixes.push(base);
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for prefix in prefixes {
-        // Windows' layout.
-        out.push(prefix.join("Lib").join("site-packages"));
-        let lib = prefix.join("lib");
-        let Ok(entries) = std::fs::read_dir(&lib) else {
-            continue;
-        };
-        let mut versions: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("python"))
-            .map(|e| e.path())
-            .collect();
-        versions.sort();
-        for dir in versions {
-            out.push(dir.join("site-packages"));
-            out.push(dir.join("dist-packages"));
-        }
-    }
-    out.retain(|p| p.is_dir());
-    out
-}
-
-/// The folder above the interpreter's own (`<prefix>/bin/python`,
-/// `<prefix>\Scripts\python.exe`), or the one holding it where that is
-/// the prefix (Windows' `<prefix>\python.exe`).
-fn prefix_of(interpreter: &Path) -> Option<PathBuf> {
-    let folder = interpreter.parent()?;
-    let name = folder.file_name()?.to_string_lossy().to_ascii_lowercase();
-    if name == "bin" || name == "scripts" {
-        folder.parent().map(Path::to_path_buf)
-    } else {
-        Some(folder.to_path_buf())
-    }
-}
-
-/// `include-system-site-packages = true` in a `pyvenv.cfg`.
-fn includes_system_packages(cfg: &str) -> bool {
-    cfg.lines().any(|line| {
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        key.trim() == "include-system-site-packages" && value.trim().eq_ignore_ascii_case("true")
-    })
-}
+/// its files say: `weep_toolchain::python::site_packages`, which the
+/// manifest help (`weep-pyproject`) reads too.
+pub use weep_toolchain::python::site_packages;
 
 /// Whether `interpreter` can import debugpy: its package found among the
 /// interpreter's [`site_packages`] without running anything, else (a
