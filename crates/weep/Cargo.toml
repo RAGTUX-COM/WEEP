@@ -12,10 +12,11 @@ name = "weep"
 path = "src/main.rs"
 
 [features]
-# The pack host (docs/plugins.md, step 3): packs' Wasm components on wasmtime. On by default;
-# `--no-default-features` builds without it.
+# Packs' code and grammars (docs/plugins.md, steps 2 and 3): the pack host's Wasm components
+# and a pack's tree-sitter grammar as Wasm, on one wasmtime. On by default;
+# `--no-default-features` builds without them.
 default = ["plugins"]
-plugins = ["dep:weep-plugin"]
+plugins = ["dep:weep-plugin", "weep-pack/wasm-grammars"]
 # Both off for now, for the binary's size (some 49 MB and 13 MB of it):
 #   cargo build --release -p weep --features duckdb,sql
 # DuckDB compiled in. Without it a DuckDB connection says on connecting that this build has none.

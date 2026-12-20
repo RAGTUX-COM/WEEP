@@ -11,12 +11,16 @@ publish.workspace = true
 # SQL's grammar compiled in. Without it `Language::Sql` is still a name, but no file or
 # embedded range is given it (`Language::bundled`), so a `.sql` file is plain text.
 sql = ["dep:tree-sitter-sequel"]
+# A pack's grammar loaded as Wasm (`docs/plugins.md`, step 2): tree-sitter's `wasm` feature,
+# wasmtime's C API built with cmake. Without it [`grammars::load`] refuses every pack grammar.
+wasm-grammars = ["tree-sitter/wasm", "dep:wasmtime"]
 
 [dependencies]
 # The language table (M11): which files a grammar parses, its name and comment marks.
 weep-lang.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
+wasmtime = { workspace = true, optional = true }
 tree-sitter-rust.workspace = true
 tree-sitter-c.workspace = true
 tree-sitter-cpp.workspace = true

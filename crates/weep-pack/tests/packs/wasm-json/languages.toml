@@ -1,0 +1,6 @@
+# Its own extension, so the bundled JSON row keeps `.json`.
+[[language]]
+id = "wasm-json"
+name = "JSON (Wasm)"
+extensions = ["wjson"]
+grammar = "jsonw"
