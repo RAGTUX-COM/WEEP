@@ -1,0 +1,12 @@
+[package]
+name = "weep-pyproject"
+description = "pyproject.toml and requirements files for WEEP's common tools, free of gpui: the project as a build tool's project, coverage, version help over PyPI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
