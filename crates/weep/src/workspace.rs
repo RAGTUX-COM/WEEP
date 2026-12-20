@@ -173,6 +173,12 @@ pub enum Tool {
     /// panel tab (`Workspace::docked`, by the tab's `instance`). Never
     /// offered by the chooser (it is not in `ALL`).
     Docked,
+    /// A pack's tool (`docs/plugins.md`, step 5; `pack_tool.rs`), by its
+    /// index among the run's pack tools (`pack_shown::tool_index`). Not in
+    /// `ALL`: the chooser offers it while its pack shows it
+    /// (`Workspace::offered_tools`), named and drawn by `tool_titles`.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    Pack(u16),
 }
 
 impl Tool {
@@ -240,6 +246,8 @@ impl Tool {
             Tool::Tests => "Tests",
             // Its tab shows the file's name (`tool_tab_label`).
             Tool::Docked => "Tab",
+            // Named by the pack (`tool_titles`).
+            Tool::Pack(_) => "Tool",
         }
     }
 
@@ -273,6 +281,7 @@ impl Tool {
             Tool::Terminal => "weep/terminal",
             Tool::Tests => "weep/tests",
             Tool::Docked => "expui/fileTypes/text",
+            Tool::Pack(_) => "expui/fileTypes/text",
         }
     }
 }
@@ -1797,7 +1806,11 @@ impl Workspace {
                     path,
                     line,
                 } => this.gutter_bookmark_menu(&editor, *position, path, *line, cx),
-                EditorEvent::Saved => this.refresh_git(cx),
+                EditorEvent::Saved => {
+                    this.refresh_git(cx);
+                    // A pack's code vision is asked again (`packs.rs`).
+                    this.pack_saved(cx);
+                }
                 EditorEvent::ShowDiff => {
                     let path = editor.read(cx).path(cx);
                     this.open_changed_files(path, cx);
@@ -3443,6 +3456,8 @@ impl Workspace {
             .filter(|t| *t != Tool::Database || self.offers_databases())
             // The console's output is offered once something ran.
             .filter(|t| *t != Tool::QueryOutput || self.offers_query_output())
+            // The packs' tools that show here (`workspace/packs.rs`).
+            .chain(self.offered_pack_tools())
             .collect();
         by_title(tools, &self.tool_titles())
     }
@@ -4846,6 +4861,11 @@ impl Workspace {
                 .into_any_element(),
             Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
             Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
+            // A pack's tool (`pack_tool.rs`).
+            Tool::Pack(ix) => match self.pack_tool_view(ix) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
             // An editor tab dropped on a panel: what it showed in its split.
             Tool::Docked => match self.docked_tab(tab.instance) {
                 Some(tab) => self
@@ -5374,6 +5394,9 @@ impl Workspace {
             Some(Tool::Database) => Some(self.databases.tool.read(cx).shell().tui_bars()),
             Some(Tool::Structure) => Some(self.structure.read(cx).shell().tui_bars()),
             Some(Tool::QueryOutput) => Some(self.console.output.read(cx).shell().tui_bars()),
+            Some(Tool::Pack(ix)) => self
+                .pack_tool_view(ix)
+                .map(|v| v.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
                 .map(|v| v.read(cx).tui_bars()),
@@ -6496,6 +6519,28 @@ impl Workspace {
                                     .update(cx, |this, cx| this.console_status_clicked(window, cx))
                             })
                             .child(status.text)
+                    }))
+                    // Packs' items after WEEP's own (`workspace/packs.rs`):
+                    // the text, its tooltip, its action on a click, as the
+                    // toolchain's item.
+                    .children(self.pack_status_items().iter().enumerate().map(|(i, s)| {
+                        let entity = entity.clone();
+                        let action = s.item.action.clone();
+                        let key = s.item.key.clone();
+                        div()
+                            .id(ElementId::NamedInteger("status-pack".into(), i as u64))
+                            .when_some(s.item.tooltip.clone(), |d, tip| {
+                                d.tooltip(Tooltip::text(tip))
+                            })
+                            .when_some(action, |d, action| {
+                                d.cursor_pointer().on_click(move |_, _, cx| {
+                                    let (action, key) = (action.clone(), key.clone());
+                                    entity.update(cx, |this, cx| {
+                                        this.run_pack_action_with(&action, Some(key), cx)
+                                    })
+                                })
+                            })
+                            .child(SharedString::from(s.item.text.clone()))
                     })),
             )
             .children(vim.as_ref().map(|v| v.pill(theme, m)))
@@ -6659,6 +6704,32 @@ impl Workspace {
                     .child(seg(format!(" {} ", status.text)));
                 [rule("│").into_any_element(), item.into_any_element()]
             }))
+            // Packs' items as the last segments (`workspace/packs.rs`).
+            .children(
+                self.pack_status_items()
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, s)| {
+                        let entity = entity.clone();
+                        let action = s.item.action.clone();
+                        let key = s.item.key.clone();
+                        let item = div()
+                            .id(ElementId::NamedInteger("status-pack".into(), i as u64))
+                            .flex_shrink_0()
+                            .when_some(action, |d, action| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_bg_hovered))
+                                    .on_click(move |_, _, cx| {
+                                        let (action, key) = (action.clone(), key.clone());
+                                        entity.update(cx, |this, cx| {
+                                            this.run_pack_action_with(&action, Some(key), cx)
+                                        })
+                                    })
+                            })
+                            .child(seg(format!(" {} ", s.item.text)));
+                        [rule("│").into_any_element(), item.into_any_element()]
+                    }),
+            )
             .when_some(vim, |d, vim| {
                 d.child(div().w(cells(1)).flex_shrink_0())
                     .children(vim.pill_tui(cell, theme))
@@ -6887,6 +6958,8 @@ impl Render for Workspace {
         }
         // M12: the Symbols in File tool follows the active editor.
         self.follow_structure(cx);
+        // The packs answer for the active editor (`workspace/packs.rs`).
+        self.packs_follow_editor(cx);
         // Ctrl+Tab's order of use follows it too.
         self.follow_switch_order(cx);
         let root_name = self.file_tree.read(cx).root_name();

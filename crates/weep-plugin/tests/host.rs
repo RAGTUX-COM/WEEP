@@ -73,7 +73,7 @@ fn document(path: &str, text: &str) -> Context {
             path: PathBuf::from(path),
             text: text.into(),
         }),
-        open: Vec::new(),
+        ..Context::default()
     }
 }
 
@@ -191,6 +191,7 @@ fn the_workspace_is_read_under_its_roots_only() {
             path: f.root().join("src/a.txt"),
             text: "unsaved\n".into(),
         }],
+        ..Context::default()
     };
     let out = pack.run("test:read-file", open).unwrap();
     assert_eq!(out.notices, ["unsaved\n"]);
@@ -227,6 +228,7 @@ fn a_write_is_made_only_when_the_action_succeeds() {
             path: f.root().join("src/a.txt"),
             text: "open\n".into(),
         }],
+        ..Context::default()
     };
     let out = pack.run("test:write-file", open).unwrap();
     assert_eq!(
@@ -599,8 +601,9 @@ fn manifest_help_surveys_and_completes() {
     );
 }
 
-/// The sample pack (`examples/pack`) exports actions and a test runner
-/// alone: the host loads the parts a pack has.
+/// The sample pack (`examples/pack`) exports actions, a test runner, a
+/// tool, status items and a settings page alone: the host loads the parts
+/// a pack has.
 #[test]
 fn the_sample_pack_loads_with_only_its_parts() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack/pack.wasm");
@@ -624,7 +627,10 @@ fn the_sample_pack_loads_with_only_its_parts() {
         pack.parts(),
         [
             weep_plugin::CodePart::Actions,
-            weep_plugin::CodePart::TestRunner
+            weep_plugin::CodePart::TestRunner,
+            weep_plugin::CodePart::Tool,
+            weep_plugin::CodePart::Status,
+            weep_plugin::CodePart::Settings,
         ]
     );
     assert!(weep_pack::part_problems(&manifest.parts, &pack.parts()).is_empty());
@@ -646,6 +652,24 @@ fn the_sample_pack_loads_with_only_its_parts() {
         .run("sample:word-count", document("/w/a.md", "one two three"))
         .unwrap();
     assert_eq!(out.notices, ["3 words"]);
+    // What it shows: the words by count, each opening its first line.
+    let call = Context {
+        settings: vec![("minLength".into(), serde_json::json!(4))],
+        ..document("/w/a.md", "one three\nthree two")
+    };
+    let model = pack.tool_model("words", &call).unwrap();
+    let rows: Vec<(&str, Option<&str>)> = model
+        .rows
+        .iter()
+        .map(|r| (r.text.as_str(), r.secondary.as_deref()))
+        .collect();
+    assert_eq!(rows, [("three", Some("2 times"))]);
+    let items = pack.status(&call).unwrap();
+    assert_eq!(items[0].text, "2 words");
+    assert_eq!(items[0].action.as_deref(), Some("sample:word-count"));
+    let page = pack.settings_page().unwrap();
+    let keys: Vec<&str> = page.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["minLength", "ignoreCase", "sort"]);
     let events = lines(
         &mut pack,
         "tap",
@@ -657,5 +681,162 @@ fn the_sample_pack_loads_with_only_its_parts() {
             .filter(|e| matches!(e, TestEvent::Finished(_)))
             .count(),
         2
+    );
+}
+
+/// The test guest as `weep:pack@0.1.0` built it (`tests/guest-0.1.0.wasm`,
+/// the guest before the world's second version): it loads and runs as it
+/// did, and has none of 0.2.0's parts.
+#[test]
+fn a_0_1_0_pack_loads_unchanged() {
+    let old = include_bytes!("guest-0.1.0.wasm");
+    let f = Fixture::new();
+    let mut pack = PackHost::new(None)
+        .unwrap()
+        .load(old, f.setup(all()))
+        .unwrap();
+    assert_eq!(
+        pack.parts(),
+        [
+            weep_plugin::CodePart::Actions,
+            weep_plugin::CodePart::TestRunner,
+            weep_plugin::CodePart::BuildTool,
+            weep_plugin::CodePart::ManifestHelp,
+        ]
+    );
+    let out = pack
+        .run("test:count", document("/w/a.txt", "one two"))
+        .unwrap();
+    assert_eq!(out.notices, ["2 words"]);
+    assert!(pack.tools().is_empty());
+    assert!(pack.status(&Context::default()).is_err());
+    assert!(pack.settings_page().is_err());
+    assert!(!lines(
+        &mut pack,
+        "lines",
+        &["suite\ta.rs\t1", "ok\tx\t1", "end\t2"]
+    )
+    .is_empty());
+    assert!(weep_plugin::WORLDS.contains(&"weep:pack@0.1.0"));
+}
+
+/// A tool's model: empty with its button until an action fills it, which
+/// says so through the wake; rows as a tree, locations under the roots,
+/// actions of the pack's own, the row's key handed back as `chosen`.
+#[test]
+fn a_tool_is_a_model_the_pack_says_changed() {
+    let f = Fixture::new();
+    let woke = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let w = woke.clone();
+    let mut pack = PackHost::new(None)
+        .unwrap()
+        .load(
+            GUEST,
+            Setup {
+                wake: Some(Arc::new(move || {
+                    w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })),
+                ..f.setup(all())
+            },
+        )
+        .unwrap();
+    let tools: Vec<&str> = pack.tools().iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(tools, ["Items", "Never answers"]);
+    let empty = pack.tool_model("items", &Context::default()).unwrap();
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.empty.title, "No items");
+    assert_eq!(
+        empty.empty.button,
+        Some(("Fill".to_string(), "test:refresh".to_string()))
+    );
+    // A check cannot say a change; an action can, once per surface.
+    assert!(pack.check("test:say-changed", &Context::default()));
+    assert!(pack.take_changed().is_empty());
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0);
+    pack.run("test:refresh", Context::default()).unwrap();
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 1);
+    use weep_plugin::shown::Surface;
+    assert_eq!(pack.take_changed(), [Surface::Tool, Surface::Status]);
+    assert!(pack.take_changed().is_empty());
+    let model = pack.tool_model("items", &Context::default()).unwrap();
+    assert_eq!(model.rows.len(), 2);
+    let a = &model.rows[0];
+    assert_eq!(a.secondary.as_deref(), Some("1 fills"));
+    assert_eq!(
+        a.children[0].location.as_ref().unwrap().path,
+        f.root().canonicalize().unwrap().join("src/a.txt")
+    );
+    assert_eq!(a.children[1].action.as_deref(), Some("test:chosen"));
+    let chosen = Context {
+        chosen: Some("a/run".into()),
+        ..Context::default()
+    };
+    assert_eq!(
+        pack.run("test:chosen", chosen).unwrap().notices,
+        ["chosen a/run"]
+    );
+    assert_eq!(
+        pack.run("test:chosen", Context::default()).unwrap().notices,
+        ["chosen nothing"]
+    );
+    assert!(pack.tool_model("nope", &Context::default()).is_err());
+    // A model past its budget: said, and the instance starts again.
+    let err = pack.tool_model("slow", &Context::default()).unwrap_err();
+    assert!(err.contains("time limit"), "{err}");
+    assert_eq!(pack.restarts(), 1);
+    assert!(pack
+        .tool_model("items", &Context::default())
+        .unwrap()
+        .rows
+        .is_empty());
+}
+
+#[test]
+fn status_items_code_vision_and_a_goto_group() {
+    let f = Fixture::new();
+    let mut pack = f.load(all());
+    let items = pack.status(&document("/w/notes.md", "")).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].text, "notes.md (0)");
+    assert_eq!(items[0].tooltip.as_deref(), Some("The document"));
+    let entries = pack
+        .code_vision(&document("/w/a.md", "# One\ntext\n## Two\n"))
+        .unwrap();
+    let lines: Vec<(u32, &str)> = entries.iter().map(|e| (e.line, e.label.as_str())).collect();
+    assert_eq!(lines, [(1, "5 chars"), (3, "6 chars")]);
+    assert_eq!(entries[0].action.as_deref(), Some("test:chosen"));
+    // Without readDocument the pack cannot read the file: no entries.
+    let mut blind = f.load(Capabilities::default());
+    assert!(blind
+        .code_vision(&document("/w/a.md", "# One\n"))
+        .unwrap()
+        .is_empty());
+    let group = pack.goto_group(&Context::default()).unwrap();
+    assert_eq!(group.title, "Test items");
+    assert_eq!(group.items.len(), 2);
+    assert!(group.items[0].location.is_some() && group.items[1].action.is_some());
+}
+
+/// The settings page as data; `settings.get` reads only the pack's keys
+/// the app put in the call, as JSON.
+#[test]
+fn a_settings_page_and_the_values_its_pack_reads() {
+    let f = Fixture::new();
+    let mut pack = f.load(Capabilities::default());
+    let page = pack.settings_page().unwrap();
+    assert_eq!(page[0].key, "greeting");
+    assert_eq!(page[0].default, serde_json::json!("hello"));
+    let values = weep_plugin::shown::values(
+        "test",
+        &page,
+        &[&|k: &str| (k == "test.loud").then(|| serde_json::json!(true))],
+    );
+    let call = Context {
+        settings: values,
+        ..Context::default()
+    };
+    assert_eq!(
+        pack.run("test:setting", call).unwrap().notices,
+        ["greeting \"hello\" loud true other none"]
     );
 }

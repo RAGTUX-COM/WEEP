@@ -1,0 +1,23 @@
+{
+  "name": "packs-shown",
+  "about": "docs/plugins.md, step 5 (WEEP only: Fleet has no packs): what a pack shows, drawn by WEEP. Run with XPROBE_KEEP_CONFIG=1 over a scratch WEEP_CONFIG_DIR (the run's `d<N>/weep-config`) holding packs/sample (examples/pack's pack.toml and pack.wasm) and packs/test (crates/weep-plugin/tests/guest.wasm under a manifest with every part), `weep.packs.enabled: [\"sample\", \"test\"]`, `weep.showFrameRate: false` and `weep.skin` as wanted; a workspace with notes.md (a `# Heading`, some words). The status bar's items, the sample's Words tool and the test guest's Items tool (empty state, then filled), its code vision over the heading, its Goto group, the Settings tool's pack pages.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 5000,
+  "steps": {
+    "weep": [
+      ["wait", 3000],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.md"], ["wait", 1200], ["key", "enter"], ["wait", 2500],
+      ["shot", "editor"],
+      ["key", "ctrl+t"], ["wait", 800], ["type", "Words"], ["wait", 1000], ["shot", "tools"],
+      ["key", "enter"], ["wait", 2000], ["shot", "words"],
+      ["key", "ctrl+t"], ["wait", 800], ["type", "Items"], ["wait", 1000], ["key", "enter"], ["wait", 2000], ["shot", "items-empty"],
+      ["key", "ctrl+shift+k"], ["wait", 1000], ["type", "Fill the tool"], ["wait", 1200], ["key", "enter"], ["wait", 2500], ["shot", "items"],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "alpha"], ["wait", 2000], ["shot", "goto"],
+      ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+comma"], ["wait", 2500], ["shot", "settings"],
+      ["type", "Shortest"], ["wait", 1500], ["shot", "settings-search"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  }
+}

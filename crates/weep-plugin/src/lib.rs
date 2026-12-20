@@ -23,6 +23,7 @@ mod confine;
 mod host;
 mod process;
 pub mod seams;
+pub mod shown;
 
 pub use confine::{confine, inside};
 pub use process::{plain_resolver, Resolver, Wake};
@@ -44,28 +45,32 @@ mod bindings {
     });
 }
 
-use bindings::exports::weep::pack::{actions, build_tool, manifest_help, test_runner};
+use bindings::exports::weep::pack0_1_0::{actions, build_tool, manifest_help, test_runner};
+use bindings::exports::weep::pack0_2_0::{code_vision, goto, settings_page, status, tool};
 
 /// The world's shapes, as the guest hands them back.
 pub mod world {
-    pub use super::bindings::exports::weep::pack::build_tool::{
+    pub use super::bindings::exports::weep::pack0_1_0::build_tool::{
         Action as NodeAction, ActionKind, Check, Icon, Node as FlatNode,
     };
-    pub use super::bindings::exports::weep::pack::manifest_help::{
+    pub use super::bindings::exports::weep::pack0_1_0::manifest_help::{
         Completion, Finding, Fix, Hint, Item, Severity, SurveyResult as Survey,
     };
-    pub use super::bindings::exports::weep::pack::test_runner::{
+    pub use super::bindings::exports::weep::pack0_1_0::test_runner::{
         Assertion, Bench, Comparison, Discovered, Failed, Failure, Finished, Location, Outcome,
         Output, Suite, SuiteFinished, SuiteInfo, SuiteStarted, Summary, Test, TestEvent, Text,
     };
-    pub use super::bindings::weep::pack::types::{Edit, Range, Stream};
+    pub use super::bindings::weep::pack0_1_0::types::{Edit, Range, Stream};
 }
 
-/// The world's version this host speaks.
-pub const WORLD: &str = "weep:pack@0.1.0";
+/// The newest world this host speaks: `weep:pack@0.2.0`, which holds
+/// 0.1.0's interfaces unchanged and adds what a pack shows (step 5).
+pub const WORLD: &str = "weep:pack@0.2.0";
 /// Every world this host speaks, for `weep_pack::load`: a pack naming
-/// another is refused with the list.
-pub const WORLDS: &[&str] = &[WORLD];
+/// another is refused with the list. A 0.1.0 component imports and
+/// exports only 0.1.0's interfaces, which the linker has, so it loads as
+/// it did.
+pub const WORLDS: &[&str] = &["weep:pack@0.1.0", WORLD];
 
 /// The time between two of the engine's epochs.
 const EPOCH_TICK: Duration = Duration::from_millis(5);
@@ -98,6 +103,12 @@ pub struct Context {
     /// editors hold them, and a write to one comes back as an editor's
     /// change ([`Outcome::open_writes`]).
     pub open: Vec<Document>,
+    /// The key of the row, item or entry whose action runs
+    /// (`shown.chosen`).
+    pub chosen: Option<String>,
+    /// The pack's own settings, by their key after `<pack-id>.`, as
+    /// `settings.get` reads them ([`shown::values`]).
+    pub settings: Vec<(String, serde_json::Value)>,
 }
 
 /// An edit of the call's document, in chars of its text before any edit.
@@ -261,6 +272,11 @@ impl PackHost {
             tests: test_runner::GuestIndices::new(&pre).ok(),
             build: build_tool::GuestIndices::new(&pre).ok(),
             help: manifest_help::GuestIndices::new(&pre).ok(),
+            tool: tool::GuestIndices::new(&pre).ok(),
+            status: status::GuestIndices::new(&pre).ok(),
+            settings: settings_page::GuestIndices::new(&pre).ok(),
+            vision: code_vision::GuestIndices::new(&pre).ok(),
+            goto: goto::GuestIndices::new(&pre).ok(),
         };
         let (store, exports) = instantiate(&self.engine, &pre, &indices, &setup)?;
         let mut pack = Pack {
@@ -271,6 +287,8 @@ impl PackHost {
             exports,
             actions: Vec::new(),
             dialects: Vec::new(),
+            tools: Vec::new(),
+            guest_actions: Vec::new(),
             from_cache,
             restarts: 0,
             generation: 0,
@@ -286,6 +304,11 @@ struct Indices {
     tests: Option<test_runner::GuestIndices>,
     build: Option<build_tool::GuestIndices>,
     help: Option<manifest_help::GuestIndices>,
+    tool: Option<tool::GuestIndices>,
+    status: Option<status::GuestIndices>,
+    settings: Option<settings_page::GuestIndices>,
+    vision: Option<code_vision::GuestIndices>,
+    goto: Option<goto::GuestIndices>,
 }
 
 /// The exports a pack's instance has.
@@ -294,6 +317,11 @@ struct Exports {
     tests: Option<test_runner::Guest>,
     build: Option<build_tool::Guest>,
     help: Option<manifest_help::Guest>,
+    tool: Option<tool::Guest>,
+    status: Option<status::Guest>,
+    settings: Option<settings_page::Guest>,
+    vision: Option<code_vision::Guest>,
+    goto: Option<goto::Guest>,
 }
 
 /// A store and an instance, new: what loading makes and what a trap is
@@ -336,6 +364,32 @@ fn instantiate(
             ),
             None => None,
         },
+        tool: match &indices.tool {
+            Some(i) => Some(i.load(&mut store, &instance).map_err(|_| load("tool"))?),
+            None => None,
+        },
+        status: match &indices.status {
+            Some(i) => Some(i.load(&mut store, &instance).map_err(|_| load("status"))?),
+            None => None,
+        },
+        settings: match &indices.settings {
+            Some(i) => Some(
+                i.load(&mut store, &instance)
+                    .map_err(|_| load("settings page"))?,
+            ),
+            None => None,
+        },
+        vision: match &indices.vision {
+            Some(i) => Some(
+                i.load(&mut store, &instance)
+                    .map_err(|_| load("code vision"))?,
+            ),
+            None => None,
+        },
+        goto: match &indices.goto {
+            Some(i) => Some(i.load(&mut store, &instance).map_err(|_| load("goto"))?),
+            None => None,
+        },
     };
     Ok((store, exports))
 }
@@ -365,6 +419,9 @@ pub struct Pack {
     exports: Exports,
     actions: Vec<Action>,
     dialects: Vec<String>,
+    tools: Vec<shown::ToolInfo>,
+    /// Its actions' ids in the pack, for what a row may run.
+    guest_actions: Vec<String>,
     from_cache: bool,
     restarts: u32,
     /// Counts the instances: a reader of an older one is refused.
@@ -413,6 +470,11 @@ impl Pack {
             (e.tests.is_some(), CodePart::TestRunner),
             (e.build.is_some(), CodePart::BuildTool),
             (e.help.is_some(), CodePart::ManifestHelp),
+            (e.tool.is_some(), CodePart::Tool),
+            (e.status.is_some(), CodePart::Status),
+            (e.settings.is_some(), CodePart::Settings),
+            (e.vision.is_some(), CodePart::CodeVision),
+            (e.goto.is_some(), CodePart::Goto),
         ]
         .into_iter()
         .filter_map(|(has, part)| has.then_some(part))
@@ -454,6 +516,7 @@ impl Pack {
                     guest_id: a.id,
                 });
             }
+            self.guest_actions = out.iter().map(|a| a.guest_id.clone()).collect();
             self.actions = out;
         }
         let tests_export = self.exports.tests.clone();
@@ -467,7 +530,23 @@ impl Pack {
             }
             self.dialects = dialects;
         }
+        let tool_export = self.exports.tool.clone();
+        if let Some(t) = tool_export {
+            let (listed, _, _) = self.call(CALL_EPOCHS, Kind::Query, Context::default(), |s| {
+                t.call_tools(s)
+            })?;
+            self.tools = self.checks().tools(listed)?;
+        }
         Ok(())
+    }
+
+    /// What checks a guest's answer about what it shows.
+    fn checks(&self) -> shown::Checks<'_> {
+        shown::Checks {
+            pack: &self.setup.id,
+            actions: &self.guest_actions,
+            roots: &self.setup.roots,
+        }
     }
 
     /// Starts the instance again: whatever it held is gone, its processes
@@ -499,6 +578,13 @@ impl Pack {
         let host = self.store.data_mut();
         let call = host.call.take();
         let notices = std::mem::take(&mut host.notices);
+        // What an action said changed reaches the app as a process's news
+        // does: through the wake, then `take_changed`.
+        if !host.changed.is_empty() && result.is_ok() {
+            if let Some(wake) = &self.setup.wake {
+                wake();
+            }
+        }
         match (result, call) {
             (Ok(r), Some(call)) => Ok((r, call, notices)),
             (Ok(_), None) => Err("the call was lost".into()),
@@ -754,6 +840,91 @@ impl Pack {
             h.call_complete(s, &manifest, text, offset)
         })
         .map(|(completion, _, _)| completion)
+    }
+
+    /// Its tools, as listed when it loaded.
+    pub fn tools(&self) -> &[shown::ToolInfo] {
+        &self.tools
+    }
+
+    /// What its actions said changed since the last ask; asked once each
+    /// time the wake ran.
+    pub fn take_changed(&mut self) -> Vec<shown::Surface> {
+        std::mem::take(&mut self.store.data_mut().changed)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// What tool `id` shows now.
+    pub fn tool_model(&mut self, id: &str, context: &Context) -> Result<shown::ToolModel, String> {
+        let t = self.exports.tool.clone().ok_or("the pack has no tool")?;
+        if !self.tools.iter().any(|t| t.id == id) {
+            return Err(format!("the pack has no tool {id}"));
+        }
+        let wit = Self::wit_context(context);
+        let (model, _, _) = self.call(CALL_EPOCHS, Kind::Query, context.clone(), |s| {
+            t.call_model(s, id, &wit)
+        })?;
+        self.checks().model(model?)
+    }
+
+    /// Its status items for the context's document.
+    pub fn status(&mut self, context: &Context) -> Result<Vec<shown::StatusItem>, String> {
+        let st = self
+            .exports
+            .status
+            .clone()
+            .ok_or("the pack has no status items")?;
+        let wit = Self::wit_context(context);
+        let (items, _, _) = self.call(CALL_EPOCHS, Kind::Query, context.clone(), |s| {
+            st.call_items(s, &wit)
+        })?;
+        Ok(self.checks().status(items))
+    }
+
+    /// Its settings page ([`shown::parse_schema`]).
+    pub fn settings_page(&mut self) -> Result<Vec<shown::Setting>, String> {
+        let p = self
+            .exports
+            .settings
+            .clone()
+            .ok_or("the pack has no settings page")?;
+        let (text, _, _) = self.call(CALL_EPOCHS, Kind::Query, Context::default(), |s| {
+            p.call_schema(s)
+        })?;
+        if text.len() > 256 * 1024 {
+            return Err("the settings schema is larger than 256 KiB".into());
+        }
+        shown::parse_schema(&text)
+    }
+
+    /// The code vision entries of the context's document.
+    pub fn code_vision(&mut self, context: &Context) -> Result<Vec<shown::VisionEntry>, String> {
+        let v = self
+            .exports
+            .vision
+            .clone()
+            .ok_or("the pack has no code vision")?;
+        let wit = Self::wit_context(context);
+        let (entries, _, _) = self.call(CALL_EPOCHS, Kind::Query, context.clone(), |s| {
+            v.call_entries(s, &wit)
+        })?;
+        Ok(self.checks().vision(entries))
+    }
+
+    /// Its Goto group, once per opening of Goto.
+    pub fn goto_group(&mut self, context: &Context) -> Result<shown::GotoGroup, String> {
+        let g = self
+            .exports
+            .goto
+            .clone()
+            .ok_or("the pack has no Goto group")?;
+        let wit = Self::wit_context(context);
+        let (group, _, _) = self.call(CALL_EPOCHS, Kind::Query, context.clone(), |s| {
+            g.call_group(s, &wit)
+        })?;
+        Ok(self.checks().goto(group))
     }
 }
 

@@ -68,6 +68,8 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod pack_host; // packs with code: the host, `<id>:<action>`, outcomes as editor operations
+mod pack_shown; // what a pack shows (`weep:pack@0.2.0`): its tool, status items, settings page, code vision, Goto group as WEEP's rows (plain)
+mod pack_tool; // a pack's tool in a panel, drawn from its model
 mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, step 4)
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)

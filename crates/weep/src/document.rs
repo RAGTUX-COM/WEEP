@@ -234,6 +234,9 @@ pub struct Document {
     /// M12: the blame the code vision's author entries are counted from
     /// (`code_author.rs`), while `weep.editor.showCodeAuthor` is on.
     author_blame: Option<AuthorBlame>,
+    /// Step 5 of `docs/plugins.md`: each pack's code vision entries, as
+    /// lenses at their lines' starts in the text of a buffer version.
+    pack_vision: Vec<(String, u64, Vec<Lens>)>,
     /// The server's inlay hints (M7) in the current text (`edit` moves
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
@@ -338,6 +341,7 @@ impl Document {
             code_vision_rows: RefCell::new(None),
             code_vision_generation: 0,
             author_blame: None,
+            pack_vision: Vec::new(),
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
@@ -1304,9 +1308,70 @@ impl Document {
         }
         let mut rows = self.moved_code_vision();
         self.add_authors(&mut rows);
+        self.add_pack_vision(&mut rows);
         let rows = Rc::new(rows);
         *self.code_vision_rows.borrow_mut() = Some((key, rows.clone()));
         rows
+    }
+
+    /// A pack's code vision entries for buffer `version` (`workspace/
+    /// packs.rs`): each a lens at its line's start whose command is the
+    /// pack's action, `<pack>:<action>`, the entry's key its argument;
+    /// an entry with no action a lens that does nothing.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn set_pack_vision(
+        &mut self,
+        pack: &str,
+        version: u64,
+        entries: Vec<weep_pack::shown::VisionEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if version != self.buffer.version() {
+            return;
+        }
+        let lines = self.buffer.line_count();
+        let lenses: Vec<Lens> = crate::pack_shown::vision_rows(&entries, lines)
+            .into_iter()
+            .map(|(row, e)| Lens {
+                offset: self.buffer.line_to_char(row),
+                title: e.label.clone(),
+                command: std::sync::Arc::new(weep_lsp::lsp_types::Command {
+                    title: e.label.clone(),
+                    command: e.action.clone().unwrap_or_default(),
+                    arguments: Some(vec![serde_json::Value::String(e.key.clone())]),
+                }),
+            })
+            .collect();
+        self.pack_vision.retain(|(p, _, _)| p != pack);
+        if !lenses.is_empty() {
+            self.pack_vision.push((pack.to_string(), version, lenses));
+        }
+        self.code_vision_generation += 1;
+        cx.notify();
+    }
+
+    /// The packs' entries laid into the rows, after the server's lenses
+    /// and the author, moved through the edits since.
+    fn add_pack_vision(&self, rows: &mut CodeVisionRows) {
+        let len = self.buffer.len_chars();
+        for (_, at, lenses) in &self.pack_vision {
+            let Some(edits) = self.buffer.edits_since(*at) else {
+                continue;
+            };
+            for lens in lenses {
+                let offset = edits.iter().fold(lens.offset, |o, e| e.adjust(o)).min(len);
+                let row = self.buffer.offset_to_point(offset).row;
+                let moved = Lens {
+                    offset,
+                    ..lens.clone()
+                };
+                match rows.iter_mut().find(|(r, _)| *r == row) {
+                    Some((_, l)) => l.push(moved),
+                    None => rows.push((row, vec![moved])),
+                }
+            }
+        }
+        rows.sort_by_key(|(r, _)| *r);
     }
 
     /// M12: what the file's blame was last read against, if it was.

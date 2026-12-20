@@ -658,12 +658,14 @@ impl Workspace {
     /// the build tool's tool, by the build tools present
     /// (`pack::build_tool_title`: "npm" in a web workspace, "Cargo and
     /// npm" where both are), for its tab, the `+` chooser and Goto's
-    /// Tools.
+    /// Tools; and each pack tool here by its own title and icon.
     pub(super) fn tool_titles(&self) -> ToolTitles {
         self.present
             .build_tool_title()
             .map(|(name, icon)| (Tool::Cargo, name.into(), icon))
             .into_iter()
+            // A pack's tool, by the title and icon it gives (`packs.rs`).
+            .chain(self.packs.tools.iter().cloned())
             .collect()
     }
 

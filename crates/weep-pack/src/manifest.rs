@@ -39,15 +39,53 @@ pub enum CodePart {
     TestRunner,
     BuildTool,
     ManifestHelp,
+    /// `weep:pack@0.2.0` on (step 5): what a pack shows, as data.
+    Tool,
+    Status,
+    Settings,
+    CodeVision,
+    Goto,
 }
 
 impl CodePart {
-    pub const ALL: [CodePart; 4] = [
+    pub const ALL: [CodePart; 9] = [
         CodePart::Actions,
         CodePart::TestRunner,
         CodePart::BuildTool,
         CodePart::ManifestHelp,
+        CodePart::Tool,
+        CodePart::Status,
+        CodePart::Settings,
+        CodePart::CodeVision,
+        CodePart::Goto,
     ];
+
+    /// The first world that has it: `weep:pack@0.1.0`'s four, the rest
+    /// `0.2.0`'s.
+    pub fn since(self) -> &'static str {
+        match self {
+            CodePart::Actions
+            | CodePart::TestRunner
+            | CodePart::BuildTool
+            | CodePart::ManifestHelp => "weep:pack@0.1.0",
+            _ => "weep:pack@0.2.0",
+        }
+    }
+
+    /// Whether a component written against `world` can export it. Worlds
+    /// compare by their version's numbers.
+    pub fn in_world(self, world: &str) -> bool {
+        let version = |w: &str| -> Option<Vec<u64>> {
+            w.strip_prefix("weep:pack@")?
+                .split('.')
+                .map(|n| n.parse().ok())
+                .collect()
+        };
+        match (version(world), version(self.since())) {
+            (Some(w), Some(since)) => w >= since,
+            _ => false,
+        }
+    }
 
     /// The name the manifest and the world give it.
     pub fn name(self) -> &'static str {
@@ -56,6 +94,11 @@ impl CodePart {
             CodePart::TestRunner => "test-runner",
             CodePart::BuildTool => "build-tool",
             CodePart::ManifestHelp => "manifest-help",
+            CodePart::Tool => "tool",
+            CodePart::Status => "status",
+            CodePart::Settings => "settings",
+            CodePart::CodeVision => "code-vision",
+            CodePart::Goto => "goto",
         }
     }
 }
@@ -127,6 +170,15 @@ impl Manifest {
                 }
                 if self.parts.is_empty() {
                     out.push("it has a world but `parts` declares nothing".to_string());
+                }
+                if shape {
+                    for part in self.parts.iter().filter(|p| !p.in_world(world)) {
+                        out.push(format!(
+                            "`parts` declares {}, which {world} does not have (it is {}'s)",
+                            part.name(),
+                            part.since()
+                        ));
+                    }
                 }
             }
             None if !self.parts.is_empty() => {

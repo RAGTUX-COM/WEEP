@@ -1,8 +1,8 @@
 # Packs and plugins
 
 Decided 2026-12-19 with the owner. Steps 1 (the format), 2 (a pack's grammar as Wasm), 3 (the
-host, joined to the format and to the app) and 4 (the Plugins page) are built; the rest is
-not yet. Rule 8 of admission
+host, joined to the format and to the app), 4 (the Plugins page) and 5 (what a pack shows,
+`weep:pack@0.2.0`) are built; the rest is not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -84,7 +84,9 @@ A pack is a folder:
 
 - **The manifest.** `pack.toml` holds `id`, `name`, `version` (`major.minor.patch`), an
   optional `description`, for a pack with code `world` and `parts` (the world's exports it
-  has: `actions`, `test-runner`, `build-tool`, `manifest-help`), and a `[capabilities]` table
+  has: `actions`, `test-runner`, `build-tool`, `manifest-help`, and from `weep:pack@0.2.0`
+  on `tool`, `status`, `settings`, `code-vision`, `goto`; a 0.2.0 part under a 0.1.0 world
+  refuses the pack), and a `[capabilities]` table
   with the keys below (`processes` a list of program names). A key the format does not know
   refuses the pack, at the top level as in `[capabilities]`. `network = true` refuses it. A
   `world` without a `pack.wasm` or `parts`, a `pack.wasm` without a `world`, a world the host
@@ -510,7 +512,8 @@ the fixture does not need.
      words the same table its own way. Once one type serves both crates (`lane/pack-wire`), one
      list of words should go. The page calls nothing of the host.
 5. **Tools and pages as data.** A tool in a panel as a tree or list model, status items,
-   code vision and Goto groups, a settings page from a JSON schema.
+   code vision and Goto groups, a settings page from a JSON schema. **Built** (2026-12-19,
+   branch `lane/pack-ui`; "Step 5: status" below).
 6. **An index, if wanted.** A file on weep.cc listing packs with their version, address, size
    and SHA-256, fetched only with `weep.packs.index.enable` in the user's own settings. A pack
    from it is checked against its pin before it is unpacked, as js-debug's archive is
@@ -783,6 +786,140 @@ Left of the join: a pack's roots beyond the workspace's one root; `widens` read 
 program said as a missing server is; a seams instance shared by workspaces gets no roots,
 so a pack's runner or build tool cannot read the workspace's files itself; the sample
 pack's `tap` is not behind the seams in the app (it has no `languages.toml` naming it).
+
+## Step 5: status
+
+Built on branch `lane/pack-ui` (2026-12-19): what a pack shows, as data that WEEP draws with
+its own pieces. A pack never paints.
+
+### The world's second version, `weep:pack@0.2.0`
+
+- **Beside 0.1.0, not over it.** `crates/weep-plugin/wit/pack.wit` is now package
+  `weep:pack@0.2.0`; 0.1.0's file moved unchanged to `wit/deps/pack-0.1.0/pack.wit`. The
+  0.2.0 world `include`s 0.1.0's, so its old interfaces keep their 0.1.0 names
+  (`weep:pack/actions@0.1.0`, ...): a 0.2.0 pack imports and exports those as a 0.1.0 one
+  does, and adds the new ones under 0.2.0. The host's linker holds both, so a 0.1.0
+  component loads as it did (`tests/guest-0.1.0.wasm`, the test guest as 0.1.0 built it, is
+  loaded and run by `a_0_1_0_pack_loads_unchanged`). `weep_plugin::WORLDS` is both;
+  `WORLD` the newest. With two versions of the package in one resolve, wit-bindgen names the
+  modules `pack0_1_0` and `pack0_2_0` (a guest's `use exports::weep::pack0_1_0::actions`).
+- **New imports.** `settings.get(key)`: the value of `<pack-id>.<key>` as JSON text, the
+  workspace's settings over the user's, else the page's default; none for a key its page
+  does not have. `shown.changed(surface)` (`tool`, `status`, `code-vision`): heard from an
+  action's `run` or `resume` alone (a call that answers what is shown cannot ask to be
+  asked again); `shown.chosen()`: the key of the row, item or entry whose action runs.
+- **New exports**, each a `parts` entry (`CodePart::{Tool, Status, Settings, CodeVision,
+  Goto}`, `CodePart::since` and `in_world`):
+  - `tool`: `tools()` (at most 4: id, title, an icon of a fixed set of WEEP's) and
+    `model(id, context)`: rows in tree order, each naming its parent's index (text,
+    secondary text, a kind of a fixed set, an optional location, an optional action of the
+    pack's own, a key), and Fleet's empty state (title, text, one button running an action).
+  - `status.items(context)`: at most 3, text (64 chars), tooltip, an action on a click.
+  - `settings-page.schema()`: a JSON schema's subset (an object's `properties`, each a
+    boolean, a string, a string with an `enum`, a number or an integer with `minimum` and
+    `maximum`, each with `title`, `description` and a `default` it accepts); a key the
+    subset does not know refuses the page, as a manifest's does.
+  - `code-vision.entries(context)`: at most 200 for the context's document (line, label,
+    action, key).
+  - `goto.group(context)`: a title and at most 1000 items (text, secondary text, a location
+    or an action, a key).
+- **Checked by the host** (`weep_plugin::shown`, over `weep_pack::shown`'s plain types, so
+  the app draws them with or without the host): texts are cut to one line and a bound, an
+  action must be one of the pack's own (`<pack>:<action>` after; another is dropped), a
+  location must lie under the workspace's roots once resolved (else it is dropped: no
+  capability is needed to open a place, and none can be reached outside), lists capped.
+  Every call has the existing budget (20 epochs); an overrun or a trap restarts the instance
+  and is said once a session per pack, as an action's (`pack_host::Reported`).
+- **Nothing here grants a capability.** A code vision entry or a model about the document
+  reads it with `readDocument` as before (without it, `document.read` refuses and the test
+  guest's entries are none).
+
+### The app
+
+- **Rule 4** (`pack_shown::shows`): a pack's part shows while the pack is on (enabled by the
+  user's own settings), declares the part, and, when its rows add languages, one of them is
+  in the workspace; a pack whose rows add no language shows wherever it is on. A pack with a
+  tool, status items or code vision that shows is started once the workspace's languages are
+  known (`workspace/packs.rs`, beside the seams); a Goto group's pack when Goto opens; a
+  settings page's when the pack starts, or when Settings opens.
+- **A tool** (`pack_tool.rs`): `Tool::Pack(ix)`, its index among the run's pack tools
+  (`pack_shown::tool_index`), in the `+` chooser and Goto's Tools under the pack's title
+  (`tool_titles`), below by default (estimate, as TODO and Problems). The view asks for its
+  model when first drawn; the workspace asks again on `shown.changed(tool)` and when another
+  editor becomes active, for the tools shown once. Rows are the Symbols tool's (chevron box,
+  icon box, text at its indents), the secondary text after the text in
+  `list.text.secondary` a tree gap on, as the Search tool's file row has its folder. A row's
+  icon is one WEEP already draws (`pack_shown::row_icon`): the Problems tool's outlined
+  severities, the Tests tool's states, the file tree's folder and file icons. No rows:
+  Fleet's empty tool with the pack's words (`EmptyState`, its strings kept once per
+  distinct text for the run, at most 4096, `pack_shown::kept`). Enter or a double click runs
+  the row's action (its key chosen), else opens its place, else folds it; Fleet's list keys.
+  The tui skin: the Symbols tool's tui rows, the kind's glyph (a folder only its chevron).
+- **Status items**: after WEEP's own at the status bar's right end, the text, its tooltip,
+  a click running its action; as segments after a `│` in the tui skin. Asked again when
+  another editor becomes active and on `shown.changed(status)`.
+- **A settings page** (`pack_shown::setting_rows`, `section`): a section titled with the
+  pack's name after Fleet's pages in both scopes (`settings_schema::global_sections`,
+  `workspace_sections`), a boolean a checkbox with its description, a string a text field, a
+  choice a dropdown, a number a number field, each key `<pack-id>.<key>`; the rows, their
+  writing and Reset to default are the Settings tool's own. **A workspace may set a pack's
+  keys** (its `.weep/settings.json` is read over the user's for them): that is safe because
+  no capability is read from settings, a pack's keys reach only that pack (the host hands a
+  call only its own page's keys, typed as the page says, a value of the wrong type passed
+  over), and enabling a pack stays the user's own settings' alone (`weep.packs.enabled`).
+- **Code vision**: the active document's entries, asked when it becomes active, when it is
+  saved and on `shown.changed(code-vision)`, laid as lenses at their lines' starts after the
+  server's lenses and the author (`Document::set_pack_vision`), moved through edits; a click
+  runs the entry's action with its key chosen (`code_vision_clicked`).
+- **A Goto group**: asked once each time the Goto list opens; with a query, after WEEP's own
+  groups under the pack's title, its items matched as the snapshots' are (by text, else by
+  secondary text, `pack_shown::goto_matches`), at most five; Enter runs the item's action,
+  else opens its place (Shift in a split).
+- `--check-pack` also lists a pack's tools.
+
+### The sample pack and the test guest
+
+`examples/pack` (world 0.2.0, `parts = ["actions", "test-runner", "tool", "status",
+"settings"]`): the tool "Words" (the active document's words by how often they come, each
+opening the line it first comes on; an empty state with a Count Words button), a status item
+("37 words", a click counts again) and a settings page (`sample.minLength`,
+`sample.ignoreCase`, `sample.sort`). The test guest (`tests/guest`) exports every part and
+imports both new interfaces: a tool that is empty until its action fills it and says so,
+one whose model never answers, a status item, a page, code vision over Markdown headings, a
+Goto group, and checks for `changed` heard only from an action.
+
+### Seen headless (2026-12-19)
+
+`xprobe.py` on displays 190 (Fleet skin) and 191 (tui skin), a debug build through
+`WEEP_EXE`, `XPROBE_KEEP_CONFIG=1` over a scratch `WEEP_CONFIG_DIR` holding `packs/sample`
+and `packs/test` (the test guest under a manifest with every part), the scene
+`tools/fleet-probe/scenes/packs-shown.json` on a workspace with one `notes.md`:
+
+- The editor shows "20 chars" and "17 chars" over the two headings (the test guest's code
+  vision, in the lenses' row), the status bar ends "Markdown  37 words  notes.md (0)".
+- Ctrl+T, "Words": the bottom panel opens a "Words" tab, its rows "the 4 times", "words 3
+  times", ... with the secondary text dimmer, the first selected.
+- "Items": Fleet's empty tool, the rows icon, "No items", "Fill the tool to see some", a
+  Fill button; in the tui skin `≡`, the words and `[ Fill ]`.
+- Its action from Goto's Actions: the rows "a 1 fills" (folder, open), "a/file" (the text
+  file's icon), "a/run" (the green check), "b" (the red error outline); the status item now
+  "notes.md (1)". Goto's Actions list asked the test guest's never-answering check, and the
+  toast "Test guest stopped / the pack ran past its time limit or stopped" showed once.
+- Goto, "alpha": a "Test items" group, "alpha file  src" with the text file's icon and
+  "alpha action", the query's letters filled.
+- Settings, "Shortest": a "Sample" page, "Shortest word" with a number field holding 1 and
+  "Words with fewer letters are not counted" under it, counted in both scopes.
+- The tui skin drew the same: the Words rows with their secondary text, the tree's
+  `▾`, `✓` and `✗`, the status segments, the Goto group, the Sample page's dotted row.
+
+Estimates (`docs/fleet-probe.md`, "What a pack shows"): a pack tool's panel (below), the
+secondary text's gap (the tree's icon gap), the status items' place (after WEEP's own).
+
+**Left:** gutter marks from a pack (the slot's other half); a pack's toolbar buttons on its
+tool (refresh, filters); a model's rows found by typing (the tree's speed search); code
+vision asked after an edit rests (only on activation and save now); a settings page's
+`array` and `object` types (a pack's page refuses them); a Goto group in the Goto list
+with no query.
 
 ## Left open
 

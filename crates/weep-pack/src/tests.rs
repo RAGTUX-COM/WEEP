@@ -12,7 +12,7 @@ fn write(dir: &Path, id: &str, manifest: &str, languages: &str) -> PathBuf {
 }
 
 /// The worlds a host with the `plugins` feature speaks.
-const HOST: &[&str] = &["weep:pack@0.1.0"];
+const HOST: &[&str] = &["weep:pack@0.1.0", "weep:pack@0.2.0"];
 
 fn manifest(id: &str) -> String {
     format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n")
@@ -453,6 +453,28 @@ fn a_pack_with_code_loads_where_its_world_is_spoken() {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pack");
     let m = Manifest::parse(&fs::read_to_string(sample.join("pack.toml")).unwrap()).unwrap();
     assert!(m.problems(HOST).is_empty(), "{:?}", m.problems(HOST));
+}
+
+/// A 0.2.0 part needs a 0.2.0 world: a 0.1.0 pack declaring one is refused.
+#[test]
+fn a_part_needs_the_world_that_has_it() {
+    let host = &["weep:pack@0.1.0", "weep:pack@0.2.0"];
+    let m = |world: &str, parts: &str| {
+        Manifest::parse(&(manifest("p") + &format!("world = \"{world}\"\nparts = [{parts}]\n")))
+            .unwrap()
+            .problems(host)
+    };
+    assert!(m(
+        "weep:pack@0.2.0",
+        "\"actions\", \"tool\", \"status\", \"settings\", \"code-vision\", \"goto\""
+    )
+    .is_empty());
+    assert!(m("weep:pack@0.1.0", "\"actions\", \"test-runner\"").is_empty());
+    let refused = m("weep:pack@0.1.0", "\"actions\", \"tool\"");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("tool") && refused[0].contains("weep:pack@0.2.0"));
+    assert!(CodePart::Goto.in_world("weep:pack@0.10.0"));
+    assert!(!CodePart::Actions.in_world("weep:pack@0.0.9"));
 }
 
 #[test]

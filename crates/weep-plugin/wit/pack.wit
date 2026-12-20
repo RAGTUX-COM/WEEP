@@ -1,264 +1,171 @@
-/// A WEEP pack's component (`docs/plugins.md`, step 3). Experimental: the
-/// first version, until packs written outside WEEP use it.
+/// A WEEP pack's component, second version (`docs/plugins.md`, step 5):
+/// everything of `weep:pack@0.1.0` (`deps/pack-0.1.0/pack.wit`), whose
+/// interfaces stay 0.1.0's unchanged, and what a pack shows, as data WEEP
+/// draws with its own pieces: a tool in a panel, status bar items, a
+/// settings page, code vision entries and a Goto group. A pack never
+/// paints. Experimental, as 0.1.0.
 ///
-/// Offsets and ranges are in chars of the text they are about, as WEEP's
-/// editor counts. Paths are absolute, as the host hands them out. Every
-/// import is refused unless the pack's manifest asked for its capability
-/// (`readDocument`, `editDocument`, `readWorkspace`, `writeWorkspace`,
-/// `data`, `processes`); `notify` needs none.
-package weep:pack@0.1.0;
+/// Lines and columns here count from 1, as an editor's gutter does. A
+/// path is absolute, or relative to the workspace's first root. An
+/// `action` is one of the pack's own actions (`actions.list`), by its id
+/// in the pack: WEEP runs it as Goto would, and while it runs `shown.chosen`
+/// says which row, item or entry asked for it. Nothing here grants a
+/// capability: reading the document an entry is about still needs
+/// `readDocument`.
+package weep:pack@0.2.0;
 
 interface types {
-  /// The chars `start..end` of a text.
-  record range { start: u32, end: u32 }
-
-  /// The chars of `range` replaced by `text`.
-  record edit { range: range, text: string }
-
-  /// What an action's call is about.
-  record context {
-    /// The active document's path, if any.
-    document: option<string>,
-  }
-
-  enum %stream { stdout, stderr }
-}
-
-/// The document a call is about. Needs `readDocument`, and `editDocument`
-/// to edit.
-interface document {
-  use types.{edit as text-edit};
-
-  /// The document's text as its editor holds it, saved or not.
-  read: func() -> result<string, string>;
-
-  /// Edits of the document, in offsets of its text before any of them,
-  /// none overlapping. The host makes them one undo step when the action
-  /// returns `ok`, and drops them otherwise. Only an action may edit.
-  edit: func(edits: list<text-edit>) -> result<_, string>;
-}
-
-/// Files under the workspace's roots. A path that leaves the roots, through
-/// `..` or a symbolic link, is refused. Needs `readWorkspace`, and
-/// `writeWorkspace` to write.
-interface workspace {
-  record entry { name: string, is-dir: bool }
-
-  /// The workspace's root folders.
-  roots: func() -> result<list<string>, string>;
-
-  /// A text file, as an open editor holds it where one does.
-  read: func(path: string) -> result<string, string>;
-
-  /// A folder's entries, sorted by name.
-  %list: func(path: string) -> result<list<entry>, string>;
-
-  /// New text for a file that exists. Kept until the action returns `ok`,
-  /// then written, unless the file changed meanwhile. Only an action may
-  /// write.
-  write: func(path: string, text: string) -> result<_, string>;
-}
-
-/// The pack's own data folder. `name` is a path inside it. Needs `data`.
-interface data {
-  /// The file's text, or none when there is no such file.
-  read: func(name: string) -> result<option<string>, string>;
-
-  /// Kept until the action returns `ok`, then written. Only an action may
-  /// write.
-  write: func(name: string, text: string) -> result<_, string>;
-}
-
-interface notify {
-  /// A message for the user, shown when the call returns.
-  notify: func(message: string);
-}
-
-/// Programs the manifest names, never a shell line. A process runs in a
-/// process group of its own, killed whole on its time limit, on `stop`, and
-/// when the pack is closed. Its output waits in the host until polled, so a
-/// call never waits on it: an action starts it and returns, and its
-/// `resume` is called when there is output or an exit. Needs `processes`.
-interface processes {
-  use types.{%stream};
-
-  record line { %stream: %stream, text: string }
-
-  variant exit {
-    /// The program ended with this code.
-    code(s32),
-    /// A signal ended it (Unix).
-    signal(s32),
-    /// It ran past its time limit and was killed.
-    timed-out,
-    /// `stop` or the host ended it.
-    stopped,
-  }
-
-  record news {
-    /// The lines since the last poll, without their newlines.
-    lines: list<line>,
-    /// Set once it has ended and every line was handed out.
-    exit: option<exit>,
-  }
-
-  /// Starts `program`, which must be one the manifest lists, with `args`,
-  /// in `cwd` (a folder under the roots; the first root by default). Only
-  /// an action may start one. Returns its id.
-  start: func(program: string, args: list<string>, cwd: option<string>) -> result<u32, string>;
-
-  poll: func(id: u32) -> result<news, string>;
-
-  /// Kills its process group.
-  stop: func(id: u32);
-}
-
-/// Commands: in Goto's action list as `<pack>:<id>`, bindable.
-interface actions {
-  use types.{context};
-
-  record action { id: string, name: string, has-check: bool }
-
-  %list: func() -> list<action>;
-  /// Whether the action can run now; asked only of one with `has-check`,
-  /// with a shorter budget than a run.
-  check: func(id: string, context: context) -> bool;
-  run: func(id: string, context: context) -> result<_, string>;
-  /// A process this action started has news (`processes.poll`).
-  resume: func(id: string, process: u32, context: context) -> result<_, string>;
-}
-
-/// A test runner's output read as WEEP's neutral test events (weep-run's
-/// `testing::TestEvent`).
-interface test-runner {
-  use types.{%stream};
-
+  /// A place in a file.
   record location { path: string, line: u32, column: u32 }
-  enum assertion { eq, ne }
-  record comparison { kind: assertion, left: string, right: string, message: option<string> }
-  record failure { location: option<location>, message: string, comparison: option<comparison> }
-  record suite {
-    above: list<string>,
-    name: string,
-    kind: string,
-    label: string,
-    dir: option<string>,
-  }
-  enum outcome { passed, failed, ignored }
-  record summary {
-    passed: u32,
-    failed: u32,
-    ignored: u32,
-    measured: u32,
-    filtered-out: u32,
-    duration-ms: option<u64>,
-  }
-  record suite-info { suite: u32, info: suite }
-  record suite-started { suite: u32, test-count: u32 }
-  record discovered { suite: u32, name: string, ignored: bool, message: option<string>, location: option<location> }
-  record test { suite: u32, name: string }
-  record finished {
-    suite: u32,
-    name: string,
-    outcome: outcome,
-    duration-ms: option<u64>,
-    output: option<string>,
-    message: option<string>,
-  }
-  record output { suite: u32, name: string, text: string }
-  record failed { suite: u32, name: string, failure: failure }
-  record bench { suite: u32, name: string, median: f64, deviation: f64, mib-per-second: option<f64> }
-  record suite-finished { suite: u32, summary: summary, listed: bool }
-  record text { %stream: %stream, line: string }
-
-  variant test-event {
-    build-finished(bool),
-    suite(suite-info),
-    suite-started(suite-started),
-    discovered(discovered),
-    started(test),
-    finished(finished),
-    output(output),
-    failure(failed),
-    timeout(test),
-    bench(bench),
-    suite-finished(suite-finished),
-    unreadable,
-    text(text),
-  }
-
-  /// The names of the runners the pack reads (the language table's
-  /// `test_runners`).
-  dialects: func() -> list<string>;
-
-  /// One run's reader.
-  resource reader {
-    constructor(dialect: string);
-    /// The events of one line, without its newline.
-    feed: func(%stream: %stream, line: string) -> list<test-event>;
-    /// The process ended: what was still waiting.
-    finish: func() -> list<test-event>;
-  }
 }
 
-/// A build tool's project as a tree (weep-cargo's `build::Project`).
-interface build-tool {
-  enum icon { unit, library, macro, program, example, test, bench, build-step, script, options, group }
-  enum action-kind { run, debug }
-  record action { id: string, kind: action-kind, label: string }
-  record check { on: bool, can-toggle: bool }
+/// The pack's own settings (its `settings-page`): keys under
+/// `<pack-id>.`, from the workspace's settings over the user's, else the
+/// page's default. No capability: a pack reads only its own keys.
+interface settings {
+  /// The value of `<pack-id>.<key>` as JSON text; none for a key its page
+  /// does not have.
+  get: func(key: string) -> option<string>;
+}
+
+/// What a pack's call says of what it shows.
+interface shown {
+  enum surface { tool, status, code-vision }
+
+  /// What `surface` shows changed: WEEP asks for it again once the call
+  /// returns (a process's news comes in through `actions.resume`).
+  changed: func(surface: surface);
+
+  /// The `key` of the row, item, entry or status item whose action this
+  /// call runs; none when it was run from Goto's actions or a chord.
+  chosen: func() -> option<string>;
+}
+
+/// A tool in a panel: offered in the panels' `+` chooser while the pack is
+/// on (and, when its rows add languages, one of them is in the workspace).
+interface tool {
+  use weep:pack/types@0.1.0.{context};
+  use types.{location};
+
+  /// The tab's icon, one of WEEP's.
+  enum icon {
+    rows, tree, build, run, debug, tests, problems, todo, search, folder,
+    database, terminal, history, bookmark, hierarchy, console, coverage, vcs,
+  }
+
+  /// A row's icon, one of WEEP's.
+  enum kind {
+    plain, error, warning, info, passed, failed, ignored, running, file, folder,
+  }
+
+  record button { label: string, action: string }
+
+  /// Fleet's empty tool, shown while there are no rows.
+  record empty { title: string, text: string, button: option<button> }
+
   /// A row; the rows come in tree order, each after its parent.
-  record node {
+  record row {
     /// The index of its parent in the list, none at the top.
     parent: option<u32>,
-    id: string,
-    label: string,
-    note: string,
-    icon: option<icon>,
-    tip: option<string>,
-    file: option<string>,
-    actions: list<action>,
-    check: option<check>,
+    /// Names it across models: the selection and what is folded stay on
+    /// it, and `shown.chosen` hands it back.
+    key: string,
+    text: string,
+    /// Drawn after the text, dimmer.
+    secondary: option<string>,
+    kind: kind,
+    /// Opened on Enter or a double click, when there is no action.
+    location: option<location>,
+    /// Run on Enter or a double click.
+    action: option<string>,
   }
 
-  /// The project at `manifest`, from `text`: the manifest's own text, or
-  /// what the program the manifest names for the build tool printed.
-  project: func(manifest: string, text: string) -> result<list<node>, string>;
-  /// The run.json row (JSON) the action `action` of node `node` starts.
-  launch: func(manifest: string, node: string, action: string) -> option<string>;
+  record tool-model { rows: list<row>, empty: empty }
+
+  record info { id: string, title: string, icon: icon }
+
+  /// The pack's tools (at most 4).
+  tools: func() -> list<info>;
+
+  /// What tool `id` shows now, about the active document. Asked when the
+  /// tool is shown and after `shown.changed(tool)`.
+  model: func(id: string, context: context) -> result<tool-model, string>;
 }
 
-/// Help in a manifest's text (weep-crates' `Helper`).
-interface manifest-help {
-  use types.{range, edit};
+/// Items in the status bar, after WEEP's own.
+interface status {
+  use weep:pack/types@0.1.0.{context};
 
-  record hint { offset: u32, label: string }
-  enum severity { error, warning }
-  record fix { title: string, edit: edit }
-  record finding { range: range, message: string, severity: severity, fix: option<fix> }
-  record survey-result { hints: list<hint>, findings: list<finding> }
-  record item { label: string, insert: string, detail: option<string>, replace: range }
-  record completion { typed: string, items: list<item> }
+  record item {
+    key: string,
+    /// At most 64 chars.
+    text: string,
+    tooltip: option<string>,
+    /// Run on a click.
+    action: option<string>,
+  }
 
-  survey: func(manifest: string, text: string) -> survey-result;
-  complete: func(manifest: string, text: string, offset: u32) -> completion;
+  /// The items for the active document (at most 3). Asked when another
+  /// document becomes active and after `shown.changed(status)`.
+  items: func(context: context) -> list<item>;
+}
+
+/// A settings page, in Settings under the pack's name.
+interface settings-page {
+  /// A JSON schema's subset: an object whose `properties` are each
+  /// `{"type": "boolean" | "string" | "number" | "integer", "title",
+  /// "description", "default"}`, a string's `enum` its choices, a
+  /// number's `minimum` and `maximum`. A property's name is the key
+  /// after `<pack-id>.`. Anything else refuses the page.
+  schema: func() -> string;
+}
+
+/// Entries above a file's lines, as code vision.
+interface code-vision {
+  use weep:pack/types@0.1.0.{context};
+
+  record entry { key: string, line: u32, label: string, action: option<string> }
+
+  /// The entries of the context's document (at most 200). Asked when it
+  /// becomes active, when it is saved, and after `shown.changed(code-vision)`.
+  entries: func(context: context) -> list<entry>;
+}
+
+/// A group of Goto's own, listed when a query matches its items.
+interface goto {
+  use weep:pack/types@0.1.0.{context};
+  use types.{location};
+
+  record item {
+    key: string,
+    text: string,
+    secondary: option<string>,
+    location: option<location>,
+    action: option<string>,
+  }
+
+  record item-group { title: string, items: list<item> }
+
+  /// The group (at most 1000 items), asked once each time Goto opens.
+  group: func(context: context) -> item-group;
 }
 
 /// The imports, for a pack's own world.
 world imports {
-  import document;
-  import workspace;
-  import data;
-  import notify;
-  import processes;
+  include weep:pack/imports@0.1.0;
+  import settings;
+  import shown;
 }
 
 /// The world a pack's component is built against. The host loads each
 /// export it finds: a pack exports only the parts it has.
 world pack {
-  include imports;
-  export actions;
-  export test-runner;
-  export build-tool;
-  export manifest-help;
+  include weep:pack/pack@0.1.0;
+  import settings;
+  import shown;
+  export tool;
+  export status;
+  export settings-page;
+  export code-vision;
+  export goto;
 }

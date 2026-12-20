@@ -1,24 +1,29 @@
 //! The guest of `tests/host.rs`: actions that behave, one for each thing a
 //! pack should not do, every import, a test runner dialect, a build tool
-//! and manifest help.
+//! and manifest help; and of `weep:pack@0.2.0` a tool, status items, a
+//! settings page, code vision and a Goto group, with its two imports.
 
 wit_bindgen::generate!({
     world: "pack",
     path: "../../wit",
+    generate_all,
 });
 
-use exports::weep::pack::actions::{self, Action, Context};
-use exports::weep::pack::build_tool::{self, Node};
-use exports::weep::pack::manifest_help::{
+use exports::weep::pack0_1_0::actions::{self, Action, Context};
+use exports::weep::pack0_1_0::build_tool::{self, Node};
+use exports::weep::pack0_1_0::manifest_help::{
     self, Completion, Finding, Fix, Hint, Item, Severity, SurveyResult,
 };
-use exports::weep::pack::test_runner::{
+use exports::weep::pack0_1_0::test_runner::{
     self, Assertion, Comparison, Failed, Failure, Finished, Location, Outcome, Output, Suite,
     SuiteFinished, SuiteInfo, SuiteStarted, Summary, Test, TestEvent, Text,
 };
 use std::cell::RefCell;
-use weep::pack::types::{Edit, Range, Stream};
-use weep::pack::{data, document, notify::notify, processes, workspace};
+use exports::weep::pack0_2_0::{code_vision, goto, settings_page, status, tool};
+use weep::pack0_1_0::types::{Edit, Range, Stream};
+use weep::pack0_1_0::{data, document, notify::notify, processes, workspace};
+use weep::pack0_2_0::shown::{self, Surface};
+use weep::pack0_2_0::{settings, types::Location as Place};
 
 struct TestGuest;
 
@@ -38,6 +43,8 @@ fn spin() -> ! {
 thread_local! {
     /// Runs of `memo` since the instance started.
     static MEMO: RefCell<u32> = const { RefCell::new(0) };
+    /// Runs of `refresh` since the instance started.
+    static REFRESHES: RefCell<u32> = const { RefCell::new(0) };
     /// Lines of each process so far.
     static LINES: RefCell<Vec<(u32, String)>> = const { RefCell::new(Vec::new()) };
 }
@@ -69,6 +76,10 @@ impl actions::Guest for TestGuest {
             action("sleep", "Sleep", false),
             action("group", "A shell with a child", false),
             action("undeclared", "Start cat", false),
+            action("refresh", "Fill the tool", false),
+            action("chosen", "Say what was chosen", false),
+            action("setting", "Say the greeting", false),
+            action("say-changed", "Say a change from a check", true),
         ]
     }
 
@@ -78,6 +89,11 @@ impl actions::Guest for TestGuest {
             "slow-check" => spin(),
             // True only if the check was refused the process.
             "start-in-check" => processes::start("echo", &[], None).is_err(),
+            // Heard nowhere: only an action's run or resume may say so.
+            "say-changed" => {
+                shown::changed(Surface::Tool);
+                true
+            }
             _ => false,
         }
     }
@@ -160,6 +176,26 @@ impl actions::Guest for TestGuest {
                     Ok(())
                 }
             },
+            "refresh" => {
+                REFRESHES.with(|r| *r.borrow_mut() += 1);
+                shown::changed(Surface::Tool);
+                shown::changed(Surface::Status);
+                Ok(())
+            }
+            "chosen" => {
+                notify(&format!("chosen {}", shown::chosen().unwrap_or("nothing".into())));
+                Ok(())
+            }
+            "setting" => {
+                notify(&format!(
+                    "greeting {} loud {} other {}",
+                    settings::get("greeting").unwrap_or("none".into()),
+                    settings::get("loud").unwrap_or("none".into()),
+                    settings::get("other.key").unwrap_or("none".into()),
+                ));
+                Ok(())
+            }
+            "say-changed" => Ok(()),
             other => Err(format!("unknown action {other}")),
         }
     }
@@ -501,6 +537,142 @@ impl manifest_help::Guest for TestGuest {
             })
             .collect();
         Completion { typed, items }
+    }
+}
+
+fn row(parent: Option<u32>, key: &str, kind: tool::Kind) -> tool::Row {
+    tool::Row {
+        parent,
+        key: key.into(),
+        text: key.into(),
+        secondary: None,
+        kind,
+        location: None,
+        action: None,
+    }
+}
+
+impl tool::Guest for TestGuest {
+    fn tools() -> Vec<tool::Info> {
+        vec![
+            tool::Info {
+                id: "items".into(),
+                title: "Items".into(),
+                icon: tool::Icon::Rows,
+            },
+            tool::Info {
+                id: "slow".into(),
+                title: "Never answers".into(),
+                icon: tool::Icon::Tree,
+            },
+        ]
+    }
+
+    fn model(id: String, _context: Context) -> Result<tool::ToolModel, String> {
+        if id == "slow" {
+            spin();
+        }
+        let empty = tool::Empty {
+            title: "No items".into(),
+            text: "Fill the tool to see some".into(),
+            button: Some(tool::Button {
+                label: "Fill".into(),
+                action: "refresh".into(),
+            }),
+        };
+        let refreshes = REFRESHES.with(|r| *r.borrow());
+        if refreshes == 0 {
+            return Ok(tool::ToolModel { rows: Vec::new(), empty });
+        }
+        let mut a = row(None, "a", tool::Kind::Folder);
+        a.secondary = Some(format!("{refreshes} fills"));
+        let mut file = row(Some(0), "a/file", tool::Kind::File);
+        file.location = Some(Place {
+            path: "src/a.txt".into(),
+            line: 1,
+            column: 1,
+        });
+        let mut run = row(Some(0), "a/run", tool::Kind::Passed);
+        run.action = Some("chosen".into());
+        Ok(tool::ToolModel {
+            rows: vec![a, file, run, row(None, "b", tool::Kind::Error)],
+            empty,
+        })
+    }
+}
+
+impl status::Guest for TestGuest {
+    fn items(context: Context) -> Vec<status::Item> {
+        let name = context
+            .document
+            .as_deref()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or("no document")
+            .to_string();
+        let fills = REFRESHES.with(|r| *r.borrow());
+        vec![status::Item {
+            key: "doc".into(),
+            text: format!("{name} ({fills})"),
+            tooltip: Some("The document".into()),
+            action: Some("chosen".into()),
+        }]
+    }
+}
+
+impl settings_page::Guest for TestGuest {
+    fn schema() -> String {
+        r#"{"type": "object", "properties": {
+            "greeting": {"type": "string", "title": "Greeting", "description": "What to say", "default": "hello"},
+            "loud": {"type": "boolean", "title": "Loud", "default": false}
+        }}"#
+        .into()
+    }
+}
+
+impl code_vision::Guest for TestGuest {
+    /// An entry over each line that starts with `#`.
+    fn entries(_context: Context) -> Vec<code_vision::Entry> {
+        let Ok(text) = document::read() else {
+            return Vec::new();
+        };
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with('#'))
+            .map(|(ix, l)| code_vision::Entry {
+                key: format!("line {}", ix + 1),
+                line: ix as u32 + 1,
+                label: format!("{} chars", l.chars().count()),
+                action: Some("chosen".into()),
+            })
+            .collect()
+    }
+}
+
+impl goto::Guest for TestGuest {
+    fn group(_context: Context) -> goto::ItemGroup {
+        goto::ItemGroup {
+            title: "Test items".into(),
+            items: vec![
+                goto::Item {
+                    key: "file".into(),
+                    text: "alpha file".into(),
+                    secondary: Some("src".into()),
+                    location: Some(Place {
+                        path: "src/a.txt".into(),
+                        line: 1,
+                        column: 1,
+                    }),
+                    action: None,
+                },
+                goto::Item {
+                    key: "run".into(),
+                    text: "alpha action".into(),
+                    secondary: None,
+                    location: None,
+                    action: Some("chosen".into()),
+                },
+            ],
+        }
     }
 }
 

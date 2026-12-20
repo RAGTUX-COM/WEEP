@@ -77,6 +77,7 @@ fn target_key(target: &GotoTarget) -> Option<String> {
         GotoTarget::Commit { id, .. } => format!("c{id}"),
         GotoTarget::Snapshot(id) => format!("n{id}"),
         GotoTarget::Snippet(s) => format!("p{}", s.name()),
+        GotoTarget::Pack { key, .. } => format!("k{key}"),
         _ => return None,
     })
 }
@@ -109,7 +110,45 @@ impl GotoPanel {
         groups.extend(self.snapshot_group(q));
         groups.extend(self.snippet_group(q));
         groups.extend(self.commit_group(q, ev::GROUP_ROWS));
-        (Self::grouped(lead), Self::grouped(groups))
+        let mut after = Self::grouped(groups);
+        after.extend(self.pack_rows(q));
+        (Self::grouped(lead), after)
+    }
+
+    /// The packs' groups (`docs/plugins.md`, step 5), after WEEP's own,
+    /// each under the header its pack gives, its items matched as the
+    /// snapshots' are (`pack_shown::goto_matches`), at most
+    /// [`ev::GROUP_ROWS`] each.
+    fn pack_rows(&self, q: &str) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for group in &self.sources.pack_groups {
+            let found = crate::pack_shown::goto_matches(group, q, ev::GROUP_ROWS);
+            if found.is_empty() {
+                continue;
+            }
+            rows.push(Row::Header(group.title.clone().into()));
+            for (ix, m) in found {
+                let it = &group.items[ix];
+                let mut item = Self::item(
+                    it.text.clone(),
+                    &m,
+                    GotoTarget::Pack {
+                        action: it.action.clone(),
+                        key: it.key.clone(),
+                        location: it.location.clone(),
+                    },
+                );
+                // A place shows its file's icon, as a file row does.
+                item.icon = it.location.as_ref().map(|l| {
+                    crate::assets::file_icon(
+                        &l.path.file_name().unwrap_or_default().to_string_lossy(),
+                    )
+                });
+                item.detail = it.secondary.clone().map(Into::into);
+                rows.push(Row::Item(item));
+            }
+        }
+        rows
     }
 
     /// `weep/goto/git`: the branches, then the commits; with no query the
@@ -376,7 +415,8 @@ impl GotoPanel {
                     | GotoTarget::Branch(_)
                     | GotoTarget::Commit { .. }
                     | GotoTarget::Snapshot(_)
-                    | GotoTarget::Snippet(_),
+                    | GotoTarget::Snippet(_)
+                    | GotoTarget::Pack { location: None, .. },
                 ..
             }))
         )
