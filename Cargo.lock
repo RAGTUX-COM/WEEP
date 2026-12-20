@@ -7886,8 +7886,11 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml 1.1.8+spec-1.1.0",
  "ureq",
+ "weep-cargo",
  "weep-crates",
+ "weep-run",
  "weep-toolchain",
 ]
 

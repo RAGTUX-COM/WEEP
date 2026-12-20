@@ -49,6 +49,10 @@ fn yes() -> bool {
     true
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LanguageDoc {
@@ -73,6 +77,8 @@ struct LanguageDoc {
     build_tool: Option<String>,
     #[serde(default)]
     manifests: Vec<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    manifest_alone: bool,
     #[serde(default)]
     run_types: Vec<String>,
 }
@@ -339,6 +345,7 @@ impl LanguageDoc {
             test_runners: all(self.test_runners, |t| (text(t.run_type), text(t.runner))),
             build_tool: opt(self.build_tool),
             manifests: texts(self.manifests),
+            manifest_alone: self.manifest_alone,
             run_types: texts(self.run_types),
         }
     }
@@ -555,6 +562,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                     .collect(),
                 build_tool: o(l.build_tool),
                 manifests: v(l.manifests),
+                manifest_alone: l.manifest_alone,
                 run_types: v(l.run_types),
             })
             .collect(),

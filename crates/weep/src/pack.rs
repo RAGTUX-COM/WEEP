@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -68,11 +68,13 @@ pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
 
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
-/// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`).
+/// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
+/// `pyproject` in `weep-pyproject`).
 pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name)
         .or_else(|| weep_npm::build_tool(name))
         .or_else(|| weep_cmake::build_tool(name))
+        .or_else(|| weep_pyproject::build_tool(name))
 }
 
 /// C and C++: the reader of a run step's compiler messages where its
@@ -256,10 +258,23 @@ pub fn manifests_among<'a, T: Clone + PartialEq>(
 }
 
 /// The build tools with a manifest among a workspace's files, at its root
-/// or below it, in the table's order.
+/// or below it, in the table's order. A row whose manifest alone does not
+/// make its language present (`manifest_alone`: Python's
+/// `pyproject.toml`) has its manifests read only where a file of the
+/// language is among `files` (rule 4 of admission).
 pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
+    let waits = LANGUAGES
+        .iter()
+        .any(|row| row.build_tool.is_some() && !row.manifest_alone);
+    // One more pass over the files, only where a row waits.
+    let present = if waits {
+        weep_lang::present(files.iter().copied())
+    } else {
+        Vec::new()
+    };
     let tools = LANGUAGES
         .iter()
+        .filter(|row| row.manifest_alone || present.iter().any(|p| p.id == row.id))
         .filter_map(|row| Some((ById(build_tool(row)?), row.manifests)));
     manifests_among(files, tools)
         .into_iter()
@@ -643,6 +658,15 @@ impl Present {
                     .map(|(id, _)| *id),
             )
             .collect()
+    }
+
+    /// Whether the manifest at `path` is read here: one whose row's
+    /// manifest alone brings its language, or whose language is present
+    /// (rule 4 of admission: a `pyproject.toml` waits for a `.py` file).
+    /// A file that is no build tool's manifest is not.
+    pub fn reads_manifest(&self, path: &Path) -> bool {
+        weep_lang::of_manifest(path)
+            .is_some_and(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
     }
 
     /// The build tools of the languages present, each once, in the
@@ -1344,20 +1368,85 @@ mod tests {
             }
         }
         // Without a Rust file, a Python project's files bring no tool on a
-        // rung but the native debugger's (no language with an adapter).
+        // rung but the native debugger's (no language with an adapter), and
+        // its manifests are neither read nor helped in.
         let quiet = present(&project);
         assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
-        assert!(!quiet.offers(Tool::Tests));
-        // One Python file: its runner, its kind, its types, debugpy; no
-        // build tool, coverage or checker, and no native tools of its own.
+        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
+        assert!(!quiet.has(Rung::Coverage) && !quiet.offers(Tool::Coverage));
+        assert!(quiet.build_tools().is_empty() && quiet.build_tool_title().is_none());
+        assert!(build_tools_among(&project).is_empty());
+        for manifest in ["pyproject.toml", "requirements.txt"] {
+            assert!(!quiet.reads_manifest(&root.join(manifest)), "{manifest}");
+        }
+        // Beside a Rust project, Cargo's tool reads Cargo's manifests alone.
+        let rust_too = [
+            "Cargo.toml",
+            "src/main.rs",
+            "pyproject.toml",
+            "py/requirements.txt",
+        ];
+        let found: Vec<String> = build_tools_among(&rust_too)
+            .iter()
+            .map(|m| m.tool.id.to_string())
+            .collect();
+        assert_eq!(found, ["cargo"]);
+        let here = present(&rust_too);
+        assert!(here.reads_manifest(&root.join("Cargo.toml")));
+        assert!(!here.reads_manifest(&root.join("pyproject.toml")));
+        assert_eq!(
+            here.build_tool_title().map(|t| t.0).as_deref(),
+            Some("Cargo")
+        );
+        // One Python file: its runner, its kind, its types, debugpy, the
+        // `pyproject` build tool with Coverage; no checker, and no native
+        // tools of its own.
         let here = present(&["app/main.py"]);
         assert!(here.has(Rung::TestRunner) && here.offers(Tool::Tests));
-        assert!(!here.has(Rung::BuildTool) && !here.has(Rung::Coverage));
+        assert!(here.has(Rung::BuildTool) && here.has(Rung::Coverage));
+        assert!(here.offers(Tool::Cargo) && here.offers(Tool::Coverage));
         assert!(!here.has(Rung::Checker) && !here.has(Rung::NativeDebug));
+        assert_eq!(
+            here.build_tool_title(),
+            Some(("Python".to_string(), "weep/file-python"))
+        );
         assert_eq!(here.debug_types(), "'python', 'python-tests' and 'command'");
         for path in ["app/main.py", "stubs/x.pyi", "gui.pyw"] {
             assert!(kind_owns(kind, path), "{path}");
         }
+        // With it, its manifests at the root and below are read, and the
+        // help may open on them.
+        let with: Vec<&str> = project
+            .iter()
+            .copied()
+            .chain(["app/main.py", "tools/requirements.txt"])
+            .collect();
+        let found: Vec<(String, Vec<String>)> = build_tools_among(&with)
+            .iter()
+            .map(|m| {
+                let paths = m.paths.iter().map(|p| p.display().to_string()).collect();
+                (m.tool.id.to_string(), paths)
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(
+                "pyproject".to_string(),
+                vec![
+                    "pyproject.toml".to_string(),
+                    "requirements.txt".to_string(),
+                    "tools/requirements.txt".to_string()
+                ]
+            )]
+        );
+        assert!(present(&with).reads_manifest(&root.join("pyproject.toml")));
+        assert!(!present(&with).reads_manifest(&root.join("setup.cfg")));
+        assert_eq!(
+            build_tool_of_manifest(Path::new("/w/requirements.txt")).map(|t| t.id.clone()),
+            Some("pyproject".into())
+        );
+        assert!(build_tool_of_run_type("python-tests").is_some_and(|t| t.coverage.is_some()));
+        assert!(debug_build("python").is_none());
         assert_eq!(adapter_name("python"), Some(weep_dap::DEBUGPY));
         assert_eq!(adapter_name("python-tests"), Some(weep_dap::DEBUGPY));
         for kind in ["python", "python-tests"] {

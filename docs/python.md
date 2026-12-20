@@ -108,9 +108,9 @@ what is out. Keep it current: a rung that gains or drops something says so in it
 | 0 Text | Highlighting on Fleet's keys, folds, brackets, symbols and outline, inheritance marks, `complete-statement`, the indent after `:`, comment marks, the icon, snippets | `weep-syntax` (`python.rs`, `indent.rs`), `weep-text` (`LineStep`) | `assets.rs`, `skin.rs`, `list_popup.rs`, `editor.rs` (Enter) | Built; colours measured against Fleet |
 | 1 Smart | basedpyright or Pyright and Ruff on one file, under the interpreter | `weep-lang` (rows), `weep-lsp` (`servers.rs`' toolchain rows with an install, uv; `client.rs`' dotted own section; `python.rs` against the real servers) | none (`workspace/smart.rs` takes the rows) | Built and tested against the real servers |
 | 2 Run | The interpreter as the toolchain, `python` rows, the main guard's icon | `weep-toolchain` (`python/`), `weep-run` (`python.rs`), `weep-settings` (`python.interpreters`, `python.extraPaths`) | `workspace/runs.rs` (`PYTHONPATH`) | Built |
-| 3 Test | pytest and unittest in the Tests tool, the gutter's test icons | `weep-run` (`testing/python.rs`, `testing/python/`) | none (the seam's) | Built and tested against the real pytest and unittest; coverage left |
+| 3 Test | pytest and unittest in the Tests tool, the gutter's test icons | `weep-run` (`testing/python.rs`, `testing/python/`) | none (the seam's) | Built and tested against the real pytest and unittest; coverage through rung 5's build tool |
 | 4 Debug | debugpy: a file, a module, a test, children, attach | `weep-dap` (`python.rs`, `tree.rs`' children over TCP) | `py_debug.rs`, `pack.rs` (`debug_start`, adapters found under the root) | Built and tested against the real debugpy |
-| 5 Build | `pyproject.toml`, `requirements.txt` help (and the build tool's row, its tool, Coverage: `lane/py-build`) | `weep-pyproject` (`manifest`, `spec`, `installed`, `registry`, `help`), `weep-crates` (`toml` public), `weep-toolchain` (`python::site_packages`) | `pack.rs` (the help by its name, the lookups row), `settings_schema.rs` | Manifest help built (below); the build tool `lane/py-build`'s |
+| 5 Build | The project in the build tool's tool, Coverage; `pyproject.toml`, `requirements.txt` help | `weep-pyproject` (`project`, `cover`, `manifest`, `spec`, `installed`, `registry`, `help`), `weep-lang` (`manifest_alone`), `weep-crates` (`toml` public), `weep-toolchain` (`python::site_packages`) | `pack.rs` (`build_tool_named`, `build_tools_among`, `Present::reads_manifest`, the help by its name, the lookups row), `workspace/manifest.rs` and `workspace/cargo.rs` (help and places wait for presence), `settings_schema.rs` | Built; the project and Coverage tested against the real pytest, pytest-cov and coverage, the help against a local index |
 
 ### Rung 0: text
 
@@ -162,10 +162,26 @@ file pytest could not collect is a row of its own, rerun whole. `debug_one` make
 row of the one test, debugged by debugpy. Not followed: `uv run pytest`, `poetry run pytest`,
 pytest-xdist's workers (no places or sides there).
 
-**Coverage** stands behind the build tool seam (`weep_cargo::build::BuildTool::coverage`), and
-Python has no build tool, so it is not built. What it would take: pytest-cov's
-`--cov-report=lcov:<out>` added to a plan (unittest under `python -m coverage run`, then
-`coverage lcov`), read by the lcov reader that exists, as the web runners' coverage is.
+**Coverage** stands behind the build tool seam (`weep_cargo::build::BuildTool::coverage`), on
+the `pyproject` build tool (rung 5, `weep-pyproject/src/cover.rs`). A `python-tests` row (the
+one at the caret's run icon, else the last run) is covered as its run resolves: pytest gets
+`--cov=. --cov-branch --cov-report=lcov:<scratch>` after `-m pytest`; unittest's `-m unittest`
+becomes `-m coverage run --branch --source=. -m unittest`, then `python -m coverage lcov -o
+<scratch>`. What is measured is the folder the tests run in, unless the project's coverage
+settings name a `source` or `source_pkgs` (`.coveragerc`, `[tool.coverage.run]`,
+`[coverage:run]`), in which case bare `--cov` (and no `--source`) leaves it to them. (Seen on
+screen first with bare `--cov`: coverage.py took a Nix Python's standard library for the
+project's and the table listed hundreds of its files.)
+Without a row, every test of the project: pytest where the project configures it or the
+interpreter has it, else unittest's discovery. Both run under the workspace's interpreter with
+coverage.py's data file in the scratch folder (`COVERAGE_FILE`), so nothing is left in the
+project, and the project's own `[tool.coverage]` or `.coveragerc` applies (its omissions).
+The report goes through the lcov reader that exists (paths against the folder
+it ran in), as the web runners' coverage does; branches give the gutter's partial lines; failed
+tests still cover, said under the table. A missing pytest-cov or coverage.py is found first
+(`importlib.util.find_spec` by the interpreter, `-I`) and said with its install line
+(`python -m pip install pytest-cov (or: uv add --dev pytest-cov)`); nothing is installed.
+`python.extraPaths` does not reach a coverage run (only runs and debugging get it).
 
 ### Rung 4: debugging
 
@@ -184,15 +200,79 @@ small: `Client.many` (a session that may have children, not only a server's), a 
 that is a TCP link with no process, a first session with threads of its own keeping its
 routing, the adapter's stdin closed after `disconnect` (debugpy waits for it).
 
-### Rung 5: manifest help
+### Rung 5: the project and its manifests
 
-Built on 2026-12-20 on `lane/py-help` (the build tool's row, its tool and Coverage are
-`lane/py-build`'s, beside it). `pyproject.toml` and requirements files get what `Cargo.toml` and
-`package.json` have, behind the same seam (`weep_crates::Helper`), in `crates/weep-pyproject`:
-`manifest`, `spec`, `installed`, `registry`, `help`. The help is found by the build tool's name
-`pyproject` (`weep_pyproject::manifest_help`, asked by `pack.rs` after cargo's and npm's), so it
-shows on the files Python's row lists as `manifests` once that row names `build_tool =
-"pyproject"`; nothing else in the app knows Python's manifests.
+Built in two lanes from `python-close`: `lane/py-build` (2026-12-20: the build tool
+row, the project and Coverage) and `lane/py-help` (the manifests' version help over PyPI on the
+`weep_crates::Helper` seam, registered under the same build tool name, `pyproject`), merged on
+`python-close`.
+
+#### The project
+
+**The row.** `python` has `build_tool = "pyproject"` and `manifests = ["pyproject.toml",
+"requirements.txt"]`, with `manifest_alone = false`: a new field of the language row (and of
+the pack format) saying that a manifest alone does not make the language present. Every other
+row keeps it on (a `Cargo.toml` is Rust's before any `.rs` file). With it off,
+`weep_lang::present` takes no Python from a manifest, `pack::build_tools_among` reads the row's
+manifests only where a Python file is among the workspace's files, and
+`Present::reads_manifest` keeps the manifest help and a manifest's run icons away from a
+`pyproject.toml` in a workspace without one (`workspace/manifest.rs`, `workspace/cargo.rs`).
+
+**Which requirements files count.** Only `requirements.txt` is a manifest. The seam's manifest
+finding (`weep_cargo::build::discover`) matches whole file names, and a folder holding only
+`requirements-dev.txt` or `requirements/base.txt` is a set of pins for some other project's
+folder far more often than a project of its own. So `requirements-*.txt`, `requirements_*.txt`
+and the `.txt` files of a `requirements/` folder are read as part of the project of their
+folder (rows that install them), never as manifests: such a folder without a `pyproject.toml`
+or `requirements.txt` shows nothing. (Decision; the seam would need globs to do otherwise.)
+
+**The forms.** Fleet has no Python project tool (its data names only `python.*`,
+`poetry.executable`, `pipenv.executable`) and PyCharm was not run, so each form below is the
+plainest on the common tool's shapes, WEEP's own (words listed in `docs/fleet-probe.md`,
+"Python: the project and Coverage"):
+
+- A package's row: `[project] name` (else its folder's), its version (or `dynamic`), the
+  build tool's icon (Python's file icon; `▽` in the tui skin).
+- **Entry points** (`[project.scripts]`, `gui-scripts`): a row each with Run and Debug. Both
+  start Fleet's `python` row on the console script the project's install put into the
+  workspace's environment (the chosen toolchain's program of that name), so it runs, and is
+  debugged by debugpy, as typing its name in the activated environment does. Where the
+  project is not installed there, Run calls the entry point through `python -c "import sys;
+  from m import f; sys.exit(f())"` in the package's folder (a `src` layout's `src` first on
+  `PYTHONPATH`, as an editable install would make it importable), and Debug says it cannot
+  debug that (the existing notification); an entry that names a module alone is `python -m`.
+- **Install** (a row, Run only, never started by itself): `uv sync` where the project uses uv
+  (`uv.lock`, else a `[tool.uv]` table), with `--package <name>` for a uv workspace's
+  member, else `python -m pip install -e .` (Fleet's `python` row on pip's module). It reaches
+  the network: only the user's click starts it.
+- **Optional dependencies** and **dependency groups** (PEP 735): check boxes under a group row
+  each (the seam's form fits: they are choices of what the install adds). They change the
+  install's line: `--extra <name>`, and for uv `--no-default-groups --group <name>` when the
+  groups differ from uv's defaults (`dev`, or `[tool.uv] default-groups`, whose boxes start
+  on); for pip `.[a,b]` and `--group <name>` (pip 25.1 and later). Two presets in the "⋯" menu:
+  everything, and the defaults. The choices are kept in `layout.json`'s `buildChoices` under
+  the key `pyproject` (`docs/weep-ids.md`).
+- **Requirements files**: a row each ("N packages"), whose Run installs it: `python -m pip
+  install -r <file>` where the environment has pip, else `uv pip install -r <file>` where uv is
+  on `PATH` (an environment uv made has no pip); never by itself.
+- **Several projects**: every `pyproject.toml` and `requirements.txt` below the root is read,
+  shallowest first (the seam's); a uv workspace's members (`[tool.uv.workspace] members`, less
+  `exclude`) are nested under its root and not read again. Nothing under `.venv`, `venv`,
+  `site-packages`, `.tox`, `.nox`, `__pypackages__` or `node_modules` is a project.
+
+Reading starts no process (the `toml` crate on the files); a file TOML refuses is the tool's
+error with its line. Poetry's and PDM's own tables (`[tool.poetry]`) are not read: such a
+project shows by its folder's name, and its install is pip's (PEP 517 through its backend).
+Coverage is under rung 3.
+
+#### Manifest help
+
+`pyproject.toml` and requirements files get what `Cargo.toml` and `package.json` have, behind the
+same seam (`weep_crates::Helper`), in `crates/weep-pyproject`: `manifest`, `spec`, `installed`,
+`registry`, `help`. The help is found by the build tool's name `pyproject`
+(`weep_pyproject::manifest_help`, asked by `pack.rs` after cargo's and npm's), so it shows on the
+files Python's row lists as `manifests`, and only where a Python file is present
+(`Present::reads_manifest`); nothing else in the app knows Python's manifests.
 
 Decisions:
 
@@ -268,7 +348,8 @@ simple API); a hint for a requirement whose marker excludes the interpreter.
 Rule 4, as built. Nothing of Python shows, runs or is read until a `.py`, `.pyi` or `.pyw`
 file is in the workspace's index or root folder. A `pyproject.toml`, `requirements.txt`,
 `setup.cfg`, `.python-version`, `uv.lock` or a `.venv` alone brings nothing (tested in
-`pack.rs`, `nothing_of_python_waits_without_a_python_file`, and in `weep-lang`).
+`pack.rs`, `nothing_of_python_waits_without_a_python_file`: no build tool's tool, Coverage,
+manifest reading or help, beside a Rust project too; and in `weep-lang`).
 
 | Thing | Shows or runs when |
 |---|---|
@@ -279,6 +360,8 @@ file is in the workspace's index or root folder. A `pyproject.toml`, `requiremen
 | Run icons on tests and the main guard | A Python file opened; the project's configuration files read when it opens or is saved, nothing started |
 | pytest, unittest, the reporters written to the cache | The user runs a test row or icon |
 | debugpy, gdb | The user debugs a row or attaches to a Python process |
+| The build tool's tool (named "Python") and Coverage; `pyproject.toml` and `requirements.txt` read as projects (at the root and below), their help | A Python file is in the index; a manifest alone shows nothing (`manifest_alone = false`) |
+| `uv sync`, `pip install -e .`, `pip install -r`, a script, a coverage run (pytest-cov, coverage.py) | The user clicks the row (or runs Coverage); a coverage run first asks the interpreter whether pytest-cov or coverage is there |
 | Memory, Disassembly, data breakpoints | Not in a Python-only folder (debugpy is no native debugger) |
 
 **The quiet test** as scenes (`quiet.py` over every Fleet scene against the commit before the
@@ -293,7 +376,8 @@ functions are held by tests (above).
 ## The network
 
 Nothing of the pack reaches the network by itself. The manifest help asks PyPI only while the user's own `weep.pypi.registryLookups` is on, and never for a project that names another index (rung 5, "The network"). The installs on a click do (npm's registry
-for basedpyright, PyPI through uv for Ruff), as the web servers' do; uv is told to download no
+for basedpyright, PyPI through uv for Ruff; the project's install and a requirements file's,
+rung 5), as the web servers' do; uv is told to download no
 Python. The probe and discovery run nothing that installs (no pyenv, asdf or mise shim). No
 test reaches the network.
 
@@ -326,6 +410,25 @@ basedpyright, Ruff and gdb on `PATH`, 2026-12-13 and 14.
 | The Symbols tool, `complete-statement`, Enter's indent, a `python` row's Debug, a child process's session, the attach dialog, a missing server's or debugpy's words, the installs' clicks | Tested | Not seen |
 | macOS, Windows | Not seen | Not seen |
 
+Rung 5's first half, 2026-12-20 (`lane/py-build`), the release build under `xprobe.py` (displays
+281 and 282, scale 2, scratch config and home) on a fixture `pycalc` (`pyproject.toml` with a
+script, a GUI script, two extras, two dependency groups and `[tool.pytest.ini_options]`
+`pythonpath = ["src"]`; `requirements-dev.txt`; `src/calc/core.py`; `tests/test_core.py`; no
+`.venv`), with Python 3.13 holding pytest, pytest-cov and coverage, basedpyright and Ruff on
+`PATH`:
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| "Jump to Python Tool" in Goto's Actions; the tool's tab named "Python" | Seen | Seen |
+| The tree: `calc 0.3.0`, the two scripts with their entries ("(GUI)"), "Install pip install -e .", "requirements-dev.txt 2 packages", the two group rows "0 of 2" | Seen | Seen (run and debug marks on the scripts, run marks on the installs) |
+| A group unfolded with its check boxes (`dev`, `docs`, off: no uv) | Seen | Seen (`[ ]`) |
+| "Run with Coverage": the table "7/9 77.8%", "the project's tests, through pytest --cov", only the project's files; the gutter's stripes on `core.py` (the `if` partial, `return -1` and `unused`'s body red) | Seen | Seen |
+| A check box clicked, a preset, Install run, a script run or debugged, a uv project, a requirements-only folder, a missing pytest-cov's words | Tested, not seen | Not seen |
+
+The first coverage run on screen listed hundreds of the Nix Python's own library files (bare
+`--cov`); fixed the same day (rung 3, Coverage). pytest leaves `.pytest_cache` and
+`__pycache__` in the project, as the user's own run does.
+
 Found there: the fixture's first `.venv` broke while WEEP ran (the Nix store collected the
 interpreter it linked to), and a test run said "Could not start: No such file or directory"
 for the environment discovery had found when the workspace opened; discovery is not run again
@@ -337,6 +440,14 @@ told apart only by their paths.
 ## Left
 
 - Rung 5's manifest help: what is left is listed in its part (above).
+- The project: run icons on `[project.scripts]` in `pyproject.toml`'s text (`BuildTool::places`;
+  none now), Poetry's, PDM's and Hatch's own tables and their installers, the tree read again
+  after an install ends (Refresh does it; an entry point's launch looks for the console script
+  at the click, so a new install is used without it), a member's install in a pip project.
+  `buildChoices` is one value a workspace, so a workspace with a Rust and a Python project keeps
+  only the last build tool's choices between runs (cargo's fall back to its settings keys).
+- Coverage: `python.extraPaths` on its `PYTHONPATH`; `uv run`'s environment where none is
+  chosen; Windows (an entry point's `.exe` launcher run as a zip by the interpreter is untried).
 - Fleet's Python REPL (`python/console/*`), `python.useCommonExtraPaths`,
   `python.terminal.activateVirtualEnv`, `conda.executable`, `pipenv.executable`,
   `poetry.executable` (Poetry's and pipenv's environments are not found).

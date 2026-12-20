@@ -102,7 +102,10 @@ A pack is a folder:
   snake_case name (`roots = "marker"`) or a one-key table (`marker = { files = ["*.x"] }`,
   `tsdk = { arg = "--tsdk=" }`). A server's `defaults` and `init_options` stay JSON text in a
   string. A key the format does not know refuses the file. A test writes every row of the
-  table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust.
+  table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust. A
+  language's `manifest_alone` (on unless set) says whether one of its `manifests` alone makes
+  the language present; Python's is off (`pyproject.toml` is read only beside a `.py` file,
+  rule 4), added on branch `lane/py-build`.
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's
