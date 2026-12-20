@@ -8,9 +8,6 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# SQL's grammar compiled in. Without it `Language::Sql` is still a name, but no file or
-# embedded range is given it (`Language::bundled`), so a `.sql` file is plain text.
-sql = ["dep:tree-sitter-sequel"]
 # A pack's grammar loaded as Wasm (`docs/plugins.md`, step 2): tree-sitter's `wasm` feature,
 # wasmtime's C API built with cmake. Without it [`grammars::load`] refuses every pack grammar.
 wasm-grammars = ["tree-sitter/wasm", "dep:wasmtime"]
@@ -29,8 +26,7 @@ tree-sitter-toml-ng.workspace = true
 tree-sitter-md.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
-# Behind the `sql` feature, off by default: its parse tables are some 13 MB of the binary.
-tree-sitter-sequel = { workspace = true, optional = true }
+tree-sitter-sequel.workspace = true
 tree-sitter-html.workspace = true
 tree-sitter-css.workspace = true
 tree-sitter-scss.workspace = true

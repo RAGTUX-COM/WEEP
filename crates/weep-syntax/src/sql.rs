@@ -363,8 +363,7 @@ mod tests {
     }
 }
 
-// The grammar's own reading: only where it is compiled in.
-#[cfg(all(test, feature = "sql"))]
+#[cfg(test)]
 mod corpus {
     use crate::{Language, SyntaxTree};
 
@@ -460,8 +459,9 @@ mod corpus {
                     | Language::Vue
                     | Language::Svelte
                     | Language::Astro
+                    | Language::Jig
             );
-            assert_eq!(language.reports_syntax_errors(), !silent);
+            assert_eq!(language.reports_syntax_errors(), !silent, "{language:?}");
         }
     }
 }

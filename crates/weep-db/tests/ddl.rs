@@ -3,6 +3,8 @@
 //! definition is run again in a fresh database, which must then hold the
 //! same catalog: the text makes the object again.
 
+mod common;
+
 use weep_db::ddl::{Kind, Object};
 use weep_db::{Credentials, Driver, Options, Session, Target};
 
@@ -152,9 +154,11 @@ fn a_ddl_read_goes_through_the_worker() {
     }
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_prints_each_statement_and_puts_a_macro_together() {
+    if !common::duckdb() {
+        return;
+    }
     let driver = Driver::Duckdb;
     let mut a = open(&driver);
     for sql in [

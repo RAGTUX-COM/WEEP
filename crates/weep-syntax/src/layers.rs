@@ -181,7 +181,7 @@ impl Language {
             "c" => Language::C,
             "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
-            "sql" if Language::Sql.bundled() => Language::Sql,
+            "sql" => Language::Sql,
             _ => return None,
         })
         // A disabled pack's language (`weep.packs.disabled`) is no layer:

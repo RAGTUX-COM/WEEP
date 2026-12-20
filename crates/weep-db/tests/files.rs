@@ -3,6 +3,8 @@
 //! spreadsheet zipped here by hand, a CSV file; imported into SQLite (and
 //! DuckDB with the `duckdb` feature) through a session and a worker.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -453,9 +455,11 @@ fn a_csv_file_is_imported_into_sqlite() {
     import_into(&Driver::Sqlite);
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn a_csv_file_is_imported_into_duckdb() {
+    if !common::duckdb() {
+        return;
+    }
     import_into(&Driver::Duckdb);
 }
 

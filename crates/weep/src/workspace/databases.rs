@@ -28,6 +28,12 @@
 //!   no comment of its own).
 //! - **Test Connection** answers in a notification: the database, its
 //!   version and the time of one small query, or the database's error.
+//! - **DuckDB's library** (`weep_db::library`) is not in WEEP's binary: a
+//!   connect that finds none on the machine is answered with what was
+//!   looked for and where, and a notification whose link installs DuckDB's
+//!   pinned release into WEEP's own `libraries` folder, on that click only
+//!   (rule 4 of admission, as a debug adapter's); then the user connects
+//!   again. The words are estimates.
 //!
 //! [`DatabaseToolEvent::OpenTable`] (a double click or Enter on a table)
 //! shows the table's rows through the console (`workspace/console.rs`),
@@ -40,6 +46,17 @@ use crate::database_tool::{DatabaseTool, DatabaseToolEvent, Verb};
 use crate::dialog::DialogEvent;
 use weep_db::secrets::Keep;
 use weep_db::{Connection, Connections, Driver, Files, Local};
+
+/// The notification's title when DuckDB's library is missing.
+const DUCKDB_MISSING: &str = "DuckDB is not installed";
+
+/// The link's words (a language server's and a debug adapter's).
+const DUCKDB_INSTALL_LINK: &str = "Install into WEEP's folder";
+
+/// What an install under way says.
+fn duckdb_installing() -> String {
+    format!("Installing DuckDB {}...", weep_db::library::VERSION)
+}
 
 /// The store, the tool's view and whether the workspace shows them.
 pub(super) struct DatabasesState {
@@ -54,6 +71,8 @@ pub(super) struct DatabasesState {
     pub(super) files: DatabaseFiles,
     /// The password dialog that is up, and whose it is.
     asking: Option<(ConnectionId, Entity<ConfirmDialog>)>,
+    /// DuckDB's library is being installed from the notification's link.
+    installing: bool,
 }
 
 /// What a workspace's files hold for the database tools: a SQL or
@@ -92,6 +111,7 @@ impl DatabasesState {
             tables: false,
             files: DatabaseFiles::default(),
             asking: None,
+            installing: false,
         }
     }
 }
@@ -356,9 +376,70 @@ impl Workspace {
                 };
                 self.notify(level, title, Some(text), cx);
             }
+            StoreEvent::Missing(_) => self.offer_duckdb(cx),
             // The console's (`workspace/console.rs`).
             _ => {}
         }
+    }
+
+    /// DuckDB's library is not on this machine: the connect's error says
+    /// where it was looked for; this says it can be installed, with the
+    /// link that does it where DuckDB publishes one for this system.
+    fn offer_duckdb(&mut self, cx: &mut Context<Self>) {
+        if self.databases.installing {
+            self.notify(Level::Info, duckdb_installing(), None, cx);
+            return;
+        }
+        let own = crate::database_store::libraries_dir();
+        let Some(own) = own.filter(|_| weep_db::library::release().is_some()) else {
+            let text = "DuckDB publishes no library for this system: install DuckDB 2.x where \
+                        the system's loader finds it";
+            self.notify_error(DUCKDB_MISSING, text.to_string(), cx);
+            return;
+        };
+        let weak = cx.weak_entity();
+        let install: crate::notifications::LinkFn = Rc::new(move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.install_duckdb(own.clone(), cx));
+        });
+        let text = format!(
+            "WEEP can download DuckDB {} (some {} MB) into its own folder",
+            weep_db::library::VERSION,
+            weep_db::library::release().map_or(0, |r| r.size.div_ceil(1_000_000)),
+        );
+        self.notifications.update(cx, |n, cx| {
+            let link = (DUCKDB_INSTALL_LINK.into(), install);
+            n.push_linked(Level::Error, DUCKDB_MISSING, Some(text), link, cx)
+        });
+    }
+
+    /// The link's click: DuckDB's release downloaded, checked and unpacked
+    /// into WEEP's folder off the main thread; the next connect loads it.
+    fn install_duckdb(&mut self, own: PathBuf, cx: &mut Context<Self>) {
+        if self.databases.installing {
+            return;
+        }
+        self.databases.installing = true;
+        self.notify(Level::Info, duckdb_installing(), None, cx);
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { weep_db::library::install(&own) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.databases.installing = false;
+                let name = format!("DuckDB {}", weep_db::library::VERSION);
+                match done {
+                    Ok(_) => this.notify(
+                        Level::Success,
+                        format!("Installed {name}"),
+                        Some("Connect again to use it".into()),
+                        cx,
+                    ),
+                    Err(e) => this.notify_error(&format!("{name} was not installed"), e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn on_database_tool_event(

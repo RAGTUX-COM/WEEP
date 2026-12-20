@@ -2,12 +2,14 @@
 //! names the column the engine itself gives or fills. SQLite is compiled in,
 //! DuckDB with the `duckdb` feature.
 
+mod common;
+
 use weep_db::hints::{self, Kind, Kinds, Side};
 use weep_db::{Credentials, Driver, Options, Outcome, Session, Target, Value};
 
 fn drivers() -> Vec<Driver> {
     let mut drivers = vec![Driver::Sqlite];
-    if cfg!(feature = "duckdb") {
+    if common::duckdb() {
         drivers.push(Driver::Duckdb);
     }
     drivers

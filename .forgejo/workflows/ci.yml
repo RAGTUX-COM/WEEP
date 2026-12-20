@@ -95,13 +95,13 @@ jobs:
         shell: bash
         run: cargo test --workspace --locked --no-fail-fast
 
-      # DuckDB and SQL's grammar are behind features that are off by default, and their
-      # tests run only with them: once, here (DuckDB's first build takes minutes).
-      - name: Test, with the duckdb and sql features
+      # DuckDB is loaded at run time, and its tests skip without its library: here they
+      # run against the pinned release, downloaded and installed through weep-db's own
+      # `library::install` into a folder under the temporary one (some 30 MB). Once, on
+      # Linux: the other two runners are somebody's own machines.
+      - name: Test, against DuckDB's library
         shell: bash
-        run: |
-          cargo test -p weep-db --features duckdb --locked --no-fail-fast
-          cargo test -p weep-syntax --features sql --locked --no-fail-fast
+        run: WEEP_TEST_DUCKDB_INSTALL=1 cargo test -p weep-db --locked --no-fail-fast
 
   windows:
     name: test, windows-x64

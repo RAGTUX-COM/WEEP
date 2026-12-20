@@ -1,9 +1,11 @@
 //! Editing a result against the real engines (`weep_db::edit`): whether a
 //! result is editable, the statements its changes become, and their submit
-//! in either transaction mode. SQLite is compiled in, DuckDB with the `duckdb` feature; PostgreSQL
-//! runs on a scratch cluster this test makes, skipped without `initdb` and
-//! `postgres` on `PATH`
+//! in either transaction mode. SQLite is compiled in, DuckDB runs where its
+//! library is (`common::duckdb`); PostgreSQL runs on a scratch cluster this
+//! test makes, skipped without `initdb` and `postgres` on `PATH`
 //! (`nix-shell -p postgresql --run 'target/debug/deps/edit-<hash>'`).
+
+mod common;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -331,9 +333,11 @@ fn sqlite_edits() {
     );
 }
 
-#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_edits() {
+    if !common::duckdb() {
+        return;
+    }
     let mut session = Session::open(
         &Driver::Duckdb,
         &Target::Memory,

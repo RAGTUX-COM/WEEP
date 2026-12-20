@@ -191,6 +191,9 @@ pub enum StoreEvent {
         /// The server's words when it refused the last password.
         refused: Option<String>,
     },
+    /// A connect found the engine's library missing (DuckDB's,
+    /// `weep_db::library`), after which it is refused as any other.
+    Missing(ConnectionId),
     /// A connect's result, for the log.
     Opened {
         connection: ConnectionId,
@@ -512,6 +515,13 @@ pub fn problems(connections: &Connections) -> Vec<String> {
     out
 }
 
+/// WEEP's own folder for the libraries a database engine needs (rule 4 of
+/// admission: where DuckDB's goes when installed on the user's click):
+/// `libraries` in WEEP's config folder.
+pub fn libraries_dir() -> Option<PathBuf> {
+    Some(weep_settings::weep_config_dir()?.join("libraries"))
+}
+
 fn error(message: &str) -> weep_db::Error {
     weep_db::Error::new(message)
 }
@@ -584,9 +594,14 @@ impl DatabaseStore {
                 break;
             }
         });
+        let config_dir = weep_settings::weep_config_dir();
+        // Where DuckDB's library is installed, and looked for last.
+        if let Some(own) = libraries_dir() {
+            weep_db::library::set_folder(own);
+        }
         let mut this = DatabaseStore {
             root,
-            config_dir: weep_settings::weep_config_dir(),
+            config_dir,
             entries: Vec::new(),
             problems: Default::default(),
             stamps: Vec::new(),
@@ -1565,6 +1580,9 @@ impl DatabaseStore {
                     }
                     self.begin(id, purpose, refused, cx);
                 } else {
+                    if e.kind == ErrorKind::Missing {
+                        cx.emit(StoreEvent::Missing(id.clone()));
+                    }
                     self.refused(id, purpose, e.to_string(), cx);
                 }
             }

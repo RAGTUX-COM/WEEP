@@ -16,7 +16,7 @@ crates := `cd crates && ls -d weep*`
 # rustfmt and the tests, as CI runs them on Linux
 [group("check")]
 [example("nix-shell --run 'jig ci'")]
-ci: (fmt --check) test test-features
+ci: (fmt --check) test test-duckdb
 
 # Format the workspace
 [group("check")]
@@ -68,13 +68,13 @@ test(
     fi
     cargo test "${scope[@]}" {{--package}} --locked --no-fail-fast -- {{--nocapture}} {{filter}}
 
-# The tests behind the features a default build leaves out: DuckDB and SQL's grammar
+# weep-db's tests against DuckDB's library, loaded at run time
 #
-# DuckDB's first build takes minutes.
+# Downloads the pinned release (some 30 MB) into a folder under the temporary one through
+# weep-db's own install, as CI does. On NixOS its libstdc++ must be on LD_LIBRARY_PATH.
 [group("check")]
-test-features:
-    cargo test -p weep-db --features duckdb --locked --no-fail-fast
-    cargo test -p weep-syntax --features sql --locked --no-fail-fast
+test-duckdb:
+    WEEP_TEST_DUCKDB_INSTALL=1 cargo test -p weep-db --locked --no-fail-fast
 
 # Run the tests that need real tools, each in a nix-shell that supplies them
 #
@@ -146,12 +146,10 @@ live(
 
 # Build the app
 [group("build")]
-[example("jig build --release --features duckdb,sql", "With DuckDB and SQL's grammar compiled in")]
 build(
     --release,                                # Optimised build, as shipped
-    --features: string = "",                  # Cargo features: duckdb, sql
 ): gpui-env
-    cargo build -p weep --locked {{--release}} ${features:+--features "$features"}
+    cargo build -p weep --locked {{--release}}
 
 # Open a folder or a file in WEEP
 #
