@@ -314,7 +314,9 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/grid/copy` | action, `secondary-c` in a grid | Copies the selection: one cell as it is, several as tab-separated rows |
 | `weep/grid/select-all`, `weep/grid/select-row`, `weep/grid/select-column` | actions, `secondary-a`, `shift-space`, `ctrl-space` in a grid | Select all, the current row, the current column |
 | `weep/grid/sort` | action | Sorts the loaded page by the current column: ascending, descending, off |
-| `weep/grid/export-csv` | action | Writes the selection, or the loaded page, as CSV (RFC 4180) to a file named in a prompt; never over an existing file |
+| `weep/grid/export-csv` | action | Writes the selection, or the loaded page, as CSV (RFC 4180) to a file named in a prompt; never over an existing file. A file's table (revisit step 13) writes every row of the file unless cells are selected |
+| `weep/grid/export` | action | The export formats' menu (the footer's Export button): CSV, TSV, JSON, Markdown, SQL `INSERT` statements (revisit step 13) |
+| `weep/grid/export-tsv`, `weep/grid/export-json`, `weep/grid/export-markdown`, `weep/grid/export-sql-inserts` | actions | As `weep/grid/export-csv`, in TSV, JSON (an array of objects by column name), a Markdown table, or one `INSERT` a row into the result's own table (a file's: its name) in the connection's dialect |
 | `weep/grid/next-page`, `weep/grid/previous-page`, `weep/grid/first-page`, `weep/grid/last-page` | actions, `alt-pagedown`, `alt-pageup`, `alt-home`, `alt-end` in a grid | The pages of 500 rows |
 | `weep/grid/edit-cell` | action, `enter`, `f2` in a grid | Edits the current cell in place (a double click and typing on a cell do too); Enter or Tab keep the value, Escape drops it |
 | `weep/grid/set-null`, `weep/grid/set-default` | actions, `secondary-alt-n`, `secondary-alt-d` in a grid | Sets the selection's editable cells to `NULL`, or to their column's default |
@@ -323,7 +325,9 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/grid/submit` | action, `secondary-enter` in a grid | Runs the pending changes as statements in one transaction: committed with `transactions: auto`, left open with `manual`; any failure takes all back and the changes stay pending |
 | `weep/grid/preview` | action | Shows, under the grid, the statements the pending changes become, as they will run |
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
-| `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
+| `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first); a spreadsheet's sheet's too |
+| `weep/csv/import` | action | Imports the file the Files tree has selected, or the active tab's (CSV, TSV, Parquet, a spreadsheet), into a table: the import form opens beside the file's table (revisit step 13; the tree's menu row "Import into Database Table...") |
+| `weep/database/import-data` | action | On the Database tool's selected table or schema: asks for a file in the prompt, then opens the import form aimed at that table, or at a new table of that schema (revisit step 13) |
 
 
 ## The common tools (M12)

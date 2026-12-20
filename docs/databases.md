@@ -105,7 +105,7 @@ What it adds over what WEEP had, each a step below:
 | 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Planned |
 | 11 | Query history (what each connection ran, searchable, run again) | Planned |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
-| 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
+| 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Built 2026-12-20 |
 | 14 | The MCP server and its permissions (decision 13) | Planned |
 | 15 | MySQL and SQL Server | Planned |
 
@@ -635,6 +635,102 @@ the grammar does not know are only partly right. No SQL inside dollar quotes or 
 strings. An index without a name has no outline row. In 1 of 1,750 rounds a broken SQL text
 parsed again from its old tree differed from a fresh parse (accepted in the test only when both
 have errors).
+
+### Step 13: data files as tables, a file's import, export in more formats
+
+**Built** (2026-12-20; `datafile`, `import`, `export`, the CSV reader's quote; `import_form.rs`,
+`workspace/tables.rs`; the reference is the DataGrip extension's Data File Viewer and its
+import and export skills, behaviour only).
+
+- **Files as tables** (`datafile`): a `.parquet` file and a spreadsheet (`.xlsx`, `.xlsm`,
+  `.xlsb`, `.xls`, `.ods`) open in an editor tab as a table only, the same grid as a CSV
+  file's: pages of 500, sort of the page, copy, export. Their document is never read as text
+  (it is made as a file too big to read is), so nothing is read before the tab opens, and the
+  table is read off the main thread. A Parquet page reads only the row groups it lies in
+  (`parquet`'s row API, no Arrow, the Snappy, Zstandard, gzip and LZ4 codecs); Parquet's types
+  show as portable names (`BIGINT`, `DOUBLE`, `DECIMAL(p,s)`, `DATE`, `TIMESTAMP`, `TEXT`,
+  `LIST`...), its values as the grid's (dates and timestamps as ISO text, nested values as
+  their text). A spreadsheet (calamine) shows one sheet at a time, its sheets a row of
+  choices above the grid; the sheet is read whole at the open (one compressed XML part that
+  has to be read through to reach any row), its header guessed as a CSV file's is and
+  overridden by `weep/csv/toggle-header`, a column with no header named by its letters, a
+  column's type from its cells, a date cell as `YYYY-MM-DD`. A CSV file past
+  `localBigFileMinimumThreshold`, which had no table, is now read from the disk a page at a
+  time as these are (step 6's `CsvFile`). The quiet rule holds: the tools' visibility counts
+  these files as it counts a CSV file.
+- **Import** (`import`, `import_form.rs`): from the Files tree's menu on a CSV, TSV, Parquet or
+  spreadsheet file ("Import into Database Table...", `weep/csv/import`, also from the file's
+  own tab), or from a table's or a schema's menu in the Database tool ("Import Data from
+  File...", `weep/database/import-data`, which asks for the file in the prompt under the
+  toolbar, completed as `open`'s path). The file's tab shows its table with the form at its
+  right: no dialog. The form holds the source's reading (a CSV file's delimiter, quote and
+  header, a sheet's header; the table beside it shows the file read so, and the sheet is the
+  one shown), the target (connection, schema, an existing table or a new one named after the
+  file), the columns (each source column with its inferred type mapped to a target column or
+  skipped; for a new table its name and its type in the connection's dialect, both
+  changeable), every problem at once before anything is written (nothing mapped, an unknown
+  or generated target, a target claimed twice, a NOT NULL column without default left out, a
+  new table's empty or repeated names, a name an existing table has), and Import with its
+  progress and Cancel. Columns map by name: the same, then any case, then the same letters
+  and digits. Types are inferred per column from what the file names (Parquet, a sheet's
+  cells) or from a CSV file's first 10,000 rows, and given per dialect with the driver as the
+  parameter (SQLite, PostgreSQL, DuckDB; any other gets the standard's names, so MySQL's lane
+  adds its arms in one function). The rows go in batches of 500 as multi-row `INSERT`s with
+  the dialect's literals, in one transaction with the `CREATE TABLE` first; a value that does
+  not fit its column is found before it is sent, a refused batch is run again row by row in a
+  second transaction to name the row (the same on DuckDB, which has no savepoint), and any
+  failure or a cancel rolls everything back and says "Row N: the database's words. Nothing
+  was imported". The import runs on the connection's worker (`Worker::import`, progress at
+  most ten times a second), refuses to start inside a transaction the user has open, and
+  commits its own whatever the connection's mode. The catalog is read again after it.
+- **Export** (`export`): the grid's footer button is now a menu of five formats
+  (`weep/grid/export`), each its own action: CSV (as before), TSV (what a spreadsheet pastes
+  and `cut` splits), JSON (an array of objects by column name, numbers as numbers, NULL as
+  `null`, a repeated name made unique: what scripts read), Markdown (a GFM table for an issue
+  or a document), SQL `INSERT` statements (one a row, the columns named, the values in the
+  connection's dialect, into the result's own table when every column comes from one, a file
+  table's name after the file, else `result`). Each is a few lines over what the grid had,
+  with no crate added; XLSX and Parquet writing were left out (a writer crate each in the
+  binary, and those files read back as tables already), HTML and XML too (nothing reads them
+  that does not read one of the five). The prompt offers the name with the format's
+  extension. A file's table exports every row of the file (written off the main thread, a
+  row at a time), the selection only when cells are selected; a result exports its loaded
+  page or selection, as before.
+- **Size**: the Linux release binary went from 103,788,840 to 107,338,504 bytes (+3.4 MiB, the
+  two crates with their codecs and the step's own code; measured 2026-12-20 with
+  `cargo build --release -p weep`, unstripped as before). That is small beside DuckDB's 49 MB,
+  so neither `parquet` (Apache-2.0) nor `calamine` (MIT) is behind a feature; neither brings a
+  GPL crate.
+- **Seen** (`xprobe.py` headless, display 210, both skins): a Parquet file of 2,500 rows in
+  three row groups as a table with its types; the export menu, a JSON export of the whole file
+  (2,500 rows) from page 1; a spreadsheet's two sheets switched; the Files tree's row on a CSV
+  file, the form beside its table, Connect from the form, the schema chosen when the catalog
+  came, an existing table chosen and its columns mapped by name, 3 rows imported into SQLite,
+  the same import again refused with "Row 1: UNIQUE constraint failed: people.id. Nothing was
+  imported" and nothing written; the form and the sheets in the tui skin.
+- Tested: `weep-db`'s unit tests (the type inference, the mapping and its check, the
+  statements, the conversions, the five formats, the quote) and `tests/files.rs` against real
+  files and engines: a Parquet file of three row groups paged across them, a spreadsheet of
+  two sheets zipped by hand, a CSV file imported into SQLite (and DuckDB with the feature) with
+  a refused row named, a value that does not fit, a cancel and a transaction left open, a
+  Parquet file through a worker into a SQLite file, a sheet exported as `INSERT`s and read
+  back.
+
+**Left.** A CSV file's import reads the file on disk, not unsaved text in its editor. A
+spreadsheet is read whole (memory: the sheet's cells), and a sheet's formulas show their last
+computed values; merged cells, hidden rows and several tables on one sheet are not told apart.
+A Parquet or spreadsheet file changed on disk is read again only when its tab opens again. No
+`nullText`, trim, charset or first-column-is-header option; no import of a JSON file or of a
+query's result (the extension has both); no "insert inconvertible as NULL", no disabling of
+constraints, no partial import (any failure rolls all back, as the owner's step asked; the
+extension keeps the rows that went in). A table's columns are mapped once the catalog is read;
+a table made outside WEEP needs a Refresh first. Export of a result is of its loaded page
+(every row only for a file's table); no export options (header, transpose, a `CREATE TABLE`
+before the `INSERT`s), no copy as Markdown or `INSERT`s to the clipboard. A decimal column of
+a CSV file is inferred as a float type. Not seen in the app: the Database tool's "Import Data
+from File..." and its prompt, a new table made from the form, Cancel during a long import, a
+CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (both tested in
+`weep-db`, DuckDB with its feature), the light theme.
 
 ### Across the steps
 

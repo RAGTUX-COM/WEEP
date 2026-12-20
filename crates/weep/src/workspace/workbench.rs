@@ -2141,7 +2141,9 @@ impl Workspace {
     pub(super) fn on_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
             FileTreeEvent::ContextMenu { is_dir, position } => {
-                let entries = self.file_menu(*is_dir, cx);
+                let mut entries = self.file_menu(*is_dir, cx);
+                // Revisit step 13: a table file's import (`workspace/tables.rs`).
+                self.add_import_row(&mut entries, cx);
                 let focus = self.file_tree.read(cx).focus_handle(cx);
                 self.open_menu(entries, *position, Some(focus), cx);
             }

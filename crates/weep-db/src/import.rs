@@ -86,6 +86,21 @@ impl Kind {
         })
     }
 
+    /// The portable name, as `datafile` spells a file's types.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Integer => "BIGINT",
+            Kind::Float => "DOUBLE",
+            Kind::Decimal(_) => "DECIMAL",
+            Kind::Boolean => "BOOLEAN",
+            Kind::Date => "DATE",
+            Kind::Time => "TIME",
+            Kind::Timestamp => "TIMESTAMP",
+            Kind::Text => "TEXT",
+            Kind::Bytes => "BLOB",
+        }
+    }
+
     /// The type a new table's column gets in `driver`'s dialect.
     pub fn sql(self, driver: &Driver) -> String {
         let pg = *driver == Driver::Postgresql;
@@ -834,6 +849,15 @@ mod tests {
         assert_eq!(Kind::of_name("TIMESTAMP"), Some(Kind::Timestamp));
         assert_eq!(Kind::of_name("STRUCT"), Some(Kind::Text));
         assert_eq!(Kind::of_name(""), None);
+        for kind in [
+            Kind::Integer,
+            Kind::Float,
+            Kind::Date,
+            Kind::Text,
+            Kind::Bytes,
+        ] {
+            assert_eq!(Kind::of_name(kind.name()), Some(kind));
+        }
         let t = |v: &[&str]| {
             let values: Vec<Value> = v.iter().map(|s| Value::Text(s.to_string())).collect();
             Kind::of_values(values.iter())

@@ -49,10 +49,18 @@ pub enum PromptKind {
     /// (`open_path.rs`); a relative path starts at `base`. Fleet opens its
     /// own file dialog, WEEP has none.
     OpenPath { base: PathBuf },
-    /// `weep/grid/export-csv`: the file a data grid's CSV text is written
-    /// to (`workspace/tables.rs`, which holds the text); a relative path
-    /// starts at `base`. The prompt stays open over a file that exists.
-    ExportPath { base: PathBuf },
+    /// `weep/grid/export-*`: the file a data grid's export is written to
+    /// (`workspace/tables.rs`, which holds the text), `extension` added to
+    /// a name with none; a relative path starts at `base`. The prompt stays
+    /// open over a file that exists.
+    ExportPath {
+        base: PathBuf,
+        title: &'static str,
+        extension: &'static str,
+    },
+    /// `weep/database/import-data`: the file imported into a table
+    /// (`workspace/tables.rs`), completed as `open`'s path is.
+    ImportPath { base: PathBuf },
 }
 
 /// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
@@ -81,7 +89,8 @@ impl PromptKind {
             PromptKind::NewBranch { .. } => "Create branch and checkout",
             PromptKind::ToolchainFolder { .. } => "Add Toolchain",
             PromptKind::OpenPath { .. } => "Open",
-            PromptKind::ExportPath { .. } => "Export to CSV",
+            PromptKind::ExportPath { title, .. } => title,
+            PromptKind::ImportPath { .. } => "Import Data from File",
         }
     }
 
@@ -94,6 +103,7 @@ impl PromptKind {
             PromptKind::ToolchainFolder { .. } => "The toolchain's folder",
             PromptKind::OpenPath { .. } => "Path to a folder or a file",
             PromptKind::ExportPath { .. } => "File name or path",
+            PromptKind::ImportPath { .. } => "Path to a CSV, Parquet or spreadsheet file",
             _ => "",
         }
     }
@@ -108,6 +118,15 @@ impl PromptKind {
                 | PromptKind::ToolchainFolder { .. }
                 | PromptKind::OpenPath { .. }
                 | PromptKind::ExportPath { .. }
+                | PromptKind::ImportPath { .. }
+        )
+    }
+
+    /// A path completed from its folder's entries (`open_path`).
+    fn completes_paths(&self) -> bool {
+        matches!(
+            self,
+            PromptKind::OpenPath { .. } | PromptKind::ImportPath { .. }
         )
     }
 }
@@ -162,7 +181,7 @@ impl Prompt {
                 input.tui_prompt = false;
                 input
             });
-            if matches!(kind, PromptKind::OpenPath { .. }) {
+            if kind.completes_paths() {
                 // The caret after the folder, its entries as the rows.
                 input.update(cx, |i, cx| i.set_text_at_end(initial, cx));
             } else if !initial.is_empty() {
@@ -188,7 +207,7 @@ impl Prompt {
     /// `open`'s rows: the typed folder's entries that the name typed starts
     /// (`open_path::completions`).
     fn refresh_completions(&mut self, cx: &App) {
-        let PromptKind::OpenPath { base } = &self.kind else {
+        let (PromptKind::OpenPath { base } | PromptKind::ImportPath { base }) = &self.kind else {
             return;
         };
         let home = crate::open_path::home();
@@ -236,12 +255,12 @@ impl Prompt {
         match event {
             InputEvent::Submit { .. } => self.confirm(cx),
             InputEvent::Cancel => cx.emit(PromptEvent::Cancel),
-            InputEvent::Changed if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+            InputEvent::Changed if self.kind.completes_paths() => {
                 self.error = None;
                 self.refresh_completions(cx);
                 cx.notify();
             }
-            InputEvent::Tab { .. } if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+            InputEvent::Tab { .. } if self.kind.completes_paths() => {
                 self.take_row(self.selected, false, cx)
             }
             InputEvent::Changed | InputEvent::Tab { .. } => {}
@@ -266,7 +285,7 @@ impl Prompt {
 
     fn click_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected = ix;
-        if matches!(self.kind, PromptKind::OpenPath { .. }) {
+        if self.kind.completes_paths() {
             self.take_row(ix, true, cx);
         } else {
             self.confirm(cx);
@@ -597,7 +616,7 @@ impl Prompt {
                     .children(items),
             )
             .into_any_element();
-        let hints: &[(&str, &str)] = if matches!(self.kind, PromptKind::OpenPath { .. }) {
+        let hints: &[(&str, &str)] = if self.kind.completes_paths() {
             &[("⏎", "open"), ("⇥", "complete"), ("esc", "cancel")]
         } else if self.kind.has_field() {
             &[("⏎", "ok"), ("esc", "cancel")]

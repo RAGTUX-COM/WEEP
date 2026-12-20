@@ -449,6 +449,7 @@ action_table! {
     "weep/database/copy-name" => DatabaseCopyName, WORKSPACE;
     "weep/database/copy-qualified-name" => DatabaseCopyQualifiedName, WORKSPACE;
     "weep/database/open-connections" => DatabaseOpenConnections, WORKSPACE;
+    "weep/database/import-data" => DatabaseImportData, WORKSPACE;
     // Step 5, the SQL console. `run` is Ctrl+Enter in the bundled keymap,
     // bound in the editor's context so it goes before Fleet's
     // `editor/insert-new-line-below` there; outside a SQL file the
@@ -487,6 +488,12 @@ action_table! {
     "weep/grid/preview" => GridPreview, DATA_GRID;
     "weep/csv/toggle-table" => CsvToggleTable, WORKSPACE;
     "weep/csv/toggle-header" => CsvToggleHeader, WORKSPACE;
+    "weep/grid/export" => GridExport, DATA_GRID;
+    "weep/grid/export-tsv" => GridExportTsv, DATA_GRID;
+    "weep/grid/export-json" => GridExportJson, DATA_GRID;
+    "weep/grid/export-markdown" => GridExportMarkdown, DATA_GRID;
+    "weep/grid/export-sql-inserts" => GridExportSqlInserts, DATA_GRID;
+    "weep/csv/import" => CsvImport, WORKSPACE;
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
@@ -832,6 +839,7 @@ pub fn action_title(id: &str) -> String {
         "weep/database/copy-name" => Some("Copy Database Object's Name"),
         "weep/database/copy-qualified-name" => Some("Copy Database Object's Qualified Name"),
         "weep/database/open-connections" => Some("Open Connections File"),
+        "weep/database/import-data" => Some("Import Data from File..."),
         "weep/database/run" => Some("Run Statement"),
         "weep/database/run-file" => Some("Run SQL File"),
         "weep/database/attach" => Some("Choose Connection for SQL File"),
@@ -861,6 +869,12 @@ pub fn action_title(id: &str) -> String {
         "weep/grid/preview" => Some("Preview Pending Statements"),
         "weep/csv/toggle-table" => Some("Show as Table"),
         "weep/csv/toggle-header" => Some("First Row Is Header"),
+        "weep/grid/export" => Some("Export..."),
+        "weep/grid/export-tsv" => Some("Export to TSV..."),
+        "weep/grid/export-json" => Some("Export to JSON..."),
+        "weep/grid/export-markdown" => Some("Export to Markdown..."),
+        "weep/grid/export-sql-inserts" => Some("Export to SQL INSERT Statements..."),
+        "weep/csv/import" => Some("Import File into Database Table..."),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -1468,7 +1482,9 @@ mod tests {
         // panel's tool tabs); Linux's desktop entry, installed and removed;
         // the tab row's menu's move and copy into a new window; vim mode's
         // vimrc, edited and reloaded; the gear's Configure Workspace....
-        assert_eq!(own.len(), 85);
+        // The databases revisit's step 13: the export menu and its four new
+        // formats, a file's import from the tree and from the Database tool.
+        assert_eq!(own.len(), 92);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

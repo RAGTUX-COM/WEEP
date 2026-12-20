@@ -157,6 +157,14 @@ impl Source {
         }
     }
 
+    /// A CSV file's delimiter, as given or found.
+    pub fn delimiter(&self) -> Option<char> {
+        match &self.inner {
+            Inner::Csv(file) => Some(file.csv.delimiter),
+            _ => None,
+        }
+    }
+
     /// A spreadsheet's sheets, in its order; none for the other formats.
     pub fn sheets(&self) -> &[String] {
         match &self.inner {

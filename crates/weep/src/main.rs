@@ -49,6 +49,7 @@ mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history
 mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
+mod import_form; // the databases revisit, step 13: a file into a table
 mod input;
 mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;

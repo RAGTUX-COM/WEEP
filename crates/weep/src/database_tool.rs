@@ -242,6 +242,8 @@ pub enum Verb {
     CopyName,
     CopyQualifiedName,
     OpenConnections,
+    /// Revisit step 13: a file into a table, or a new table of a schema.
+    ImportData,
 }
 
 impl Verb {
@@ -256,6 +258,7 @@ impl Verb {
             Verb::CopyName => "weep/database/copy-name",
             Verb::CopyQualifiedName => "weep/database/copy-qualified-name",
             Verb::OpenConnections => "weep/database/open-connections",
+            Verb::ImportData => "weep/database/import-data",
         }
     }
 
@@ -271,6 +274,7 @@ impl Verb {
             Verb::CopyName => "Copy Name",
             Verb::CopyQualifiedName => "Copy Qualified Name",
             Verb::OpenConnections => "Open Connections File",
+            Verb::ImportData => "Import Data from File...",
         }
     }
 }
@@ -911,6 +915,11 @@ pub fn verbs(row: &Row, info: &ConnectionInfo) -> Vec<Verb> {
     if row.node.is_connection() {
         out.push(Verb::OpenConnections);
     }
+    // A table's own row, or a schema's: the import's target.
+    let schema_row = matches!(row.node.path.last(), Some(Step::Schema(_)));
+    if (row.node.is_table() && row.mark == Mark::Table) || schema_row {
+        out.push(Verb::ImportData);
+    }
     out
 }
 
@@ -945,6 +954,14 @@ pub enum DatabaseToolEvent {
         /// `Schema::key`.
         schema: String,
         table: String,
+    },
+    /// "Import Data from File..." on a table or a schema (revisit step
+    /// 13): the workspace asks for the file and opens the import form.
+    ImportData {
+        connection: ConnectionId,
+        /// `Schema::key`.
+        schema: Option<String>,
+        table: Option<String>,
     },
 }
 
@@ -1242,6 +1259,20 @@ impl DatabaseTool {
             }
             // The workspace's: it has the editor.
             Verb::OpenConnections => return false,
+            Verb::ImportData => {
+                let schema = row.node.schema().map(str::to_string);
+                let is_table = row.node.is_table() && row.mark == Mark::Table;
+                if schema.is_none() && !is_table {
+                    return false;
+                }
+                cx.emit(DatabaseToolEvent::ImportData {
+                    connection: id,
+                    schema,
+                    table: is_table
+                        .then(|| row.node.table().map(str::to_string))
+                        .flatten(),
+                });
+            }
         }
         true
     }
@@ -1254,7 +1285,7 @@ impl DatabaseTool {
         };
         let mut entries = Vec::new();
         for verb in verbs(row, &info) {
-            if verb == Verb::CopyName && !entries.is_empty() {
+            if matches!(verb, Verb::CopyName | Verb::ImportData) && !entries.is_empty() {
                 entries.push(MenuEntry::Separator);
             }
             entries.extend(MenuEntry::labelled(verb.label(), verb.id(), cx));
@@ -2239,10 +2270,11 @@ mod tests {
                 Verb::OpenConnections
             ]
         );
-        // A cached schema of a closed connection: its names alone.
+        // A cached schema of a closed connection: its names alone, and an
+        // import into it (the form connects).
         assert_eq!(
             verbs(&rows[1], &closed),
-            [Verb::CopyName, Verb::CopyQualifiedName]
+            [Verb::CopyName, Verb::CopyQualifiedName, Verb::ImportData]
         );
         let mut live = info("shop", ConnectionState::Connected, Some(shop()));
         live.busy = Busy::Reading;
@@ -2260,7 +2292,12 @@ mod tests {
         );
         assert_eq!(
             verbs(&rows[1], &live),
-            [Verb::Refresh, Verb::CopyName, Verb::CopyQualifiedName]
+            [
+                Verb::Refresh,
+                Verb::CopyName,
+                Verb::CopyQualifiedName,
+                Verb::ImportData
+            ]
         );
         // A group has no name to copy; a line that only says something
         // offers nothing.

@@ -32,8 +32,9 @@
 //!     //   grid.update(cx, |g, cx| g.set_page(result, page, None, cx));
 //!     GridEvent::Page(request) => { /* request.target(current page, last) */ }
 //!     // The workspace asks for a file name in the prompt under the
-//!     // toolbar and writes the text there:
-//!     GridEvent::Export { csv, name } => this.export_grid(csv.clone(), name, window, cx),
+//!     // toolbar and writes the text there; `ExportMenu` opens the
+//!     // formats' menu (`Workspace::grid_export_menu`):
+//!     GridEvent::Export(export) => this.export_grid(export.clone(), window, cx),
 //! })
 //! .detach();
 //! ```
@@ -57,7 +58,8 @@
 //! are filled cells, and scrolling lands on whole cells.
 
 use crate::actions::{
-    GridAddRow, GridCopy, GridDeleteRows, GridEditCell, GridExportCsv, GridFirstPage, GridLastPage,
+    GridAddRow, GridCopy, GridDeleteRows, GridEditCell, GridExport, GridExportCsv, GridExportJson,
+    GridExportMarkdown, GridExportSqlInserts, GridExportTsv, GridFirstPage, GridLastPage,
     GridNextPage, GridPreview, GridPreviousPage, GridRevert, GridRevertAll, GridSelectAll,
     GridSelectColumn, GridSelectRow, GridSetDefault, GridSetNull, GridSort, GridSubmit,
 };
@@ -79,8 +81,9 @@ use gpui::{
 use std::cell::Cell as StdCell;
 use std::ops::Range;
 use weep_db::edit::{self, Applied, Changes, Failed, NewValue, RowState, Statement, Target, Verb};
+use weep_db::export::Format as ExportFormat;
 use weep_db::grid::{self, Cell, Direction, Grid, Kind, Move, Rect, Selection, Span};
-use weep_db::{ResultSet, Value};
+use weep_db::{Driver, ResultSet, Value};
 
 // Estimates, in Fleet-skin pixels at zoom 1 (`docs/fleet-probe.md`).
 /// A cell's text from its column's edges.
@@ -107,9 +110,13 @@ pub const GRID_PREVIEW_LINES: usize = 6;
 pub enum GridEvent {
     /// Another page is wanted.
     Page(PageRequest),
-    /// CSV text to be written to a file the user names; `name` is the file
-    /// name offered.
-    Export { csv: String, name: String },
+    /// Text to be written to a file the user names (revisit step 13: in
+    /// one of the export formats).
+    Export(ExportText),
+    /// The export formats' menu is asked for at this place (the footer's
+    /// button, `weep/grid/export`): the host opens it, its rows the
+    /// `weep/grid/export-*` actions, answered by the grid.
+    ExportMenu(Point<Pixels>),
     /// The count of pending changes changed (step 7): the host shows it and
     /// keeps the grid from being reused while it is not 0.
     Pending(usize),
@@ -119,6 +126,23 @@ pub enum GridEvent {
     /// Another page is wanted while changes are pending: the host asks
     /// whether to drop them, then calls [`DataGrid::discard_and_page`].
     DiscardFor(PageRequest),
+}
+
+/// An export the grid hands its host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportText {
+    pub format: ExportFormat,
+    /// The page's or the selection's rows in the format.
+    pub text: String,
+    /// The file name offered, with the format's extension.
+    pub name: String,
+    /// Of the selection: a host that can export every row (a file's
+    /// table) writes `text` then; otherwise it may write them all.
+    pub part: bool,
+    /// What an `INSERT` goes into and its dialect, for a host writing
+    /// every row.
+    pub table: Option<(Option<String>, String)>,
+    pub dialect: Driver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,9 +374,9 @@ fn detail_lines(text: &str, cols: usize, max: usize) -> Vec<String> {
     lines
 }
 
-/// The file name offered for an export: the host's name with `.csv`,
-/// characters a file name cannot hold replaced.
-fn export_file_name(name: &str) -> String {
+/// The file name offered for an export: the host's name with the
+/// format's extension, characters a file name cannot hold replaced.
+fn export_file_name(name: &str, extension: &str) -> String {
     let stem: String = name
         .trim()
         .chars()
@@ -363,8 +387,8 @@ fn export_file_name(name: &str) -> String {
         })
         .collect();
     match stem.is_empty() {
-        true => "result.csv".into(),
-        false => format!("{stem}.csv"),
+        true => format!("result.{extension}"),
+        false => format!("{stem}.{extension}"),
     }
 }
 
@@ -482,8 +506,12 @@ pub fn failure_words(failed: &Failed, statements: &[Statement]) -> String {
 pub struct DataGrid {
     grid: Grid,
     selection: Selection,
-    /// The export's file name without `.csv`.
+    /// The export's file name without its extension.
     export_name: String,
+    /// The dialect of an `INSERT` export's literals, and the table it goes
+    /// into where the host knows better than the columns' origin (a file).
+    dialect: Driver,
+    insert_table: Option<(Option<String>, String)>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     /// The last frame's layout.
@@ -521,6 +549,8 @@ impl DataGrid {
             grid: Grid::new(result, 0, None),
             selection: Selection::default(),
             export_name: String::new(),
+            dialect: Driver::Sqlite,
+            insert_table: None,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             laid: None,
@@ -579,9 +609,20 @@ impl DataGrid {
         cx.notify();
     }
 
-    /// The name an export is offered under, without `.csv`.
+    /// The name an export is offered under, without its extension.
     pub fn set_export_name(&mut self, name: impl Into<String>) {
         self.export_name = name.into();
+    }
+
+    /// The dialect an `INSERT` export writes its literals in (the
+    /// connection's; SQLite's plain literals until told).
+    pub fn set_dialect(&mut self, dialect: Driver) {
+        self.dialect = dialect;
+    }
+
+    /// The table an `INSERT` export goes into, over the columns' own.
+    pub fn set_insert_table(&mut self, table: Option<(Option<String>, String)>) {
+        self.insert_table = table;
     }
 
     #[allow(dead_code)] // for a host (the console's result tab)
@@ -879,20 +920,38 @@ impl DataGrid {
         }
     }
 
-    /// `weep/grid/export-csv`: the selection when it is more than a cell,
-    /// else the page.
-    fn export(&mut self, _: &GridExportCsv, _: &mut Window, cx: &mut Context<Self>) {
+    /// `weep/grid/export-csv` and the other formats': the selection when it
+    /// is more than a cell, else the page.
+    fn export_as(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
         if self.grid.column_count() == 0 {
             return;
         }
         let rect = self.rect();
-        let part =
-            (!rect.is_one_cell() || self.selection.span != Span::Cells) && !rect.rows.is_empty();
-        let csv = self.grid.export_csv(part.then_some(&self.selection));
-        cx.emit(GridEvent::Export {
-            csv,
-            name: export_file_name(&self.export_name),
-        });
+        let part = (!rect.is_one_cell() || self.selection.span != Span::Cells)
+            && !rect.rows.is_empty()
+            && self.selection.span != Span::All;
+        let table = self.insert_table.clone();
+        let text = self.grid.export(
+            format,
+            part.then_some(&self.selection),
+            table.clone(),
+            &self.dialect,
+        );
+        cx.emit(GridEvent::Export(ExportText {
+            format,
+            text,
+            name: export_file_name(&self.export_name, format.extension()),
+            part,
+            table,
+            dialect: self.dialect.clone(),
+        }));
+    }
+
+    /// `weep/grid/export`: the formats' menu, at the pointer.
+    fn export_menu(&mut self, _: &GridExport, window: &mut Window, cx: &mut Context<Self>) {
+        if self.grid.column_count() > 0 {
+            cx.emit(GridEvent::ExportMenu(window.mouse_position()));
+        }
     }
 
     /// What the canvas paints of this frame in `bounds`.
@@ -1311,9 +1370,13 @@ impl DataGrid {
             "grid-export",
             "export",
             "expui/general/export",
-            "Export to CSV...",
+            "Export...",
             self.grid.column_count() > 0,
-            |this, window, cx| this.export(&GridExportCsv, window, cx),
+            |this, window, cx| {
+                // The menu takes its rows' actions back to the grid.
+                this.focus_handle.focus(window, cx);
+                this.export_menu(&GridExport, window, cx)
+            },
         );
         if geo.tui {
             // Two groups on whole rows: the paging at the left, the edits
@@ -2679,7 +2742,24 @@ impl Render for DataGrid {
             .on_action(cx.listener(Self::select_row))
             .on_action(cx.listener(Self::select_column))
             .on_action(cx.listener(Self::sort))
-            .on_action(cx.listener(Self::export))
+            .on_action(cx.listener(Self::export_menu))
+            .on_action(
+                cx.listener(|this, _: &GridExportCsv, _, cx| this.export_as(ExportFormat::Csv, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GridExportTsv, _, cx| this.export_as(ExportFormat::Tsv, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GridExportJson, _, cx| {
+                    this.export_as(ExportFormat::Json, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GridExportMarkdown, _, cx| {
+                this.export_as(ExportFormat::Markdown, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GridExportSqlInserts, _, cx| {
+                this.export_as(ExportFormat::SqlInserts, cx)
+            }))
             // A host's own Up and Down (the Query Output tool binds them for
             // its log) are the grid's moves while it has the focus.
             .on_action(cx.listener(|this, _: &PopupUp, _, cx| this.move_by(Move::Up, false, cx)))
@@ -2841,10 +2921,10 @@ mod tests {
 
     #[test]
     fn an_export_is_offered_a_file_name() {
-        assert_eq!(export_file_name("orders"), "orders.csv");
-        assert_eq!(export_file_name(""), "result.csv");
-        assert_eq!(export_file_name("  "), "result.csv");
-        assert_eq!(export_file_name("a/b: c?"), "a_b_ c_.csv");
+        assert_eq!(export_file_name("orders", "csv"), "orders.csv");
+        assert_eq!(export_file_name("", "csv"), "result.csv");
+        assert_eq!(export_file_name("  ", "json"), "result.json");
+        assert_eq!(export_file_name("a/b: c?", "md"), "a_b_ c_.md");
     }
 
     #[test]

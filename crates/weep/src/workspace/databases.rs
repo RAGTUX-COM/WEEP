@@ -106,6 +106,7 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_copy_name))
         .on_action(cx.listener(Workspace::database_copy_qualified_name))
         .on_action(cx.listener(Workspace::database_open_connections))
+        .on_action(cx.listener(Workspace::database_import_data))
 }
 
 /// The starts of the pack's action ids, for Goto to leave them out of a
@@ -137,7 +138,7 @@ pub fn hidden(databases: bool, tables: bool) -> Vec<&'static str> {
 pub fn has_table_file<'a>(files: impl IntoIterator<Item = &'a str>) -> bool {
     files
         .into_iter()
-        .any(|name| weep_db::csv::is_table_file(Path::new(name)))
+        .any(|name| weep_db::datafile::Format::of(Path::new(name)).is_some())
 }
 
 /// The driver of a database file, by its name: `.sqlite`, `.sqlite3` and
@@ -359,6 +360,12 @@ impl Workspace {
                 schema,
                 table,
             } => self.open_table(connection, schema, table, cx),
+            // Revisit step 13: the file is asked for (`workspace/tables.rs`).
+            DatabaseToolEvent::ImportData {
+                connection,
+                schema,
+                table,
+            } => self.ask_import_file(connection.clone(), schema.clone(), table.clone(), cx),
         }
     }
 
@@ -518,6 +525,17 @@ impl Workspace {
         self.database_verb(Verb::CopyQualifiedName, window, cx);
     }
 
+    /// `weep/database/import-data`: a file imported into the selected table,
+    /// or a new table of the selected schema (revisit step 13).
+    fn database_import_data(
+        &mut self,
+        _: &DatabaseImportData,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.database_verb(Verb::ImportData, window, cx);
+    }
+
     /// `weep/database/open-connections`: the connections file in the
     /// editor, written first where the workspace has none.
     fn database_open_connections(
@@ -631,9 +649,13 @@ mod tests {
         assert!(!db.iter().any(|id| id.starts_with(TABLE_ACTIONS)));
         // Every id of the pack is under one of the three starts.
         let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
-        assert_eq!(listed(true, true).len(), 37);
-        assert!(own.count() >= 37);
+        // 37, and the revisit's step 13's 7 (the export menu and its four
+        // new formats, the two imports).
+        assert_eq!(listed(true, true).len(), 44);
+        assert!(own.count() >= 44);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
+        assert!(has_table_file(["data/rows.parquet"]));
+        assert!(has_table_file(["book.xlsx"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));
     }
