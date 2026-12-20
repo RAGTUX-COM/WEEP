@@ -60,6 +60,32 @@ fn kind(k: tool::Kind) -> RowKind {
     }
 }
 
+fn button_icon(i: tool::ButtonIcon) -> ButtonIcon {
+    use tool::ButtonIcon as W;
+    match i {
+        W::Refresh => ButtonIcon::Refresh,
+        W::Run => ButtonIcon::Run,
+        W::Rerun => ButtonIcon::Rerun,
+        W::Stop => ButtonIcon::Stop,
+        W::Debug => ButtonIcon::Debug,
+        W::Filter => ButtonIcon::Filter,
+        W::Add => ButtonIcon::Add,
+        W::Delete => ButtonIcon::Delete,
+        W::Settings => ButtonIcon::Settings,
+        W::Previous => ButtonIcon::Previous,
+        W::Next => ButtonIcon::Next,
+    }
+}
+
+fn mark_kind(k: code_vision::MarkKind) -> MarkKind {
+    use code_vision::MarkKind as W;
+    match k {
+        W::Implemented => MarkKind::Implemented,
+        W::Implementing => MarkKind::Implementing,
+        W::Recursive => MarkKind::Recursive,
+    }
+}
+
 /// What checks a guest's answer: the pack's id, its actions, the roots.
 pub(crate) struct Checks<'a> {
     pub pack: &'a str,
@@ -146,8 +172,24 @@ impl Checks<'_> {
             }
         }
         let e = model.empty;
+        // A button that runs nothing of the pack's is dropped, as a row's
+        // action is.
+        let buttons = model
+            .buttons
+            .into_iter()
+            .filter_map(|b| {
+                Some(ToolButton {
+                    icon: button_icon(b.icon),
+                    tooltip: cut(&b.tooltip, MAX_TITLE),
+                    action: self.action(Some(b.action))?,
+                    enabled: b.enabled,
+                })
+            })
+            .take(MAX_BUTTONS)
+            .collect();
         Ok(ToolModel {
             rows: top,
+            buttons,
             empty: Empty {
                 title: cut(&e.title, MAX_TITLE),
                 text: cut(&e.text, MAX_TEXT),
@@ -186,8 +228,24 @@ impl Checks<'_> {
             .collect()
     }
 
+    pub(crate) fn marks(&self, marks: Vec<code_vision::Mark>) -> Vec<Mark> {
+        marks
+            .into_iter()
+            .filter(|m| m.line >= 1)
+            .take(MAX_MARKS)
+            .map(|m| Mark {
+                key: cut(&m.key, MAX_KEY),
+                line: m.line,
+                kind: mark_kind(m.kind),
+                tooltip: cut(&m.tooltip, MAX_TEXT),
+                action: self.action(m.action),
+            })
+            .collect()
+    }
+
     pub(crate) fn goto(&self, group: goto::ItemGroup) -> GotoGroup {
         GotoGroup {
+            before_query: group.before_query,
             title: cut(&group.title, MAX_TITLE),
             items: group
                 .items
@@ -251,8 +309,30 @@ mod tests {
                         action: "go".into(),
                     }),
                 },
+                buttons: [("go", true), ("other", true), ("go", false)]
+                    .into_iter()
+                    .map(|(action, enabled)| tool::ToolbarButton {
+                        icon: tool::ButtonIcon::Refresh,
+                        tooltip: "Refresh\nnow".into(),
+                        action: action.into(),
+                        enabled,
+                    })
+                    .collect(),
             })
             .unwrap();
+        let tips: Vec<(&str, &str, bool)> = m
+            .buttons
+            .iter()
+            .map(|b| (b.tooltip.as_str(), b.action.as_str(), b.enabled))
+            .collect();
+        assert_eq!(
+            tips,
+            [
+                ("Refresh now", "p:go", true),
+                ("Refresh now", "p:go", false)
+            ],
+            "a button of another's action is dropped"
+        );
         assert_eq!(m.rows.len(), 2);
         assert_eq!(m.rows[0].text, "a more");
         assert_eq!(m.rows[0].action.as_deref(), Some("p:go"));
@@ -266,6 +346,7 @@ mod tests {
             .model(tool::ToolModel {
                 rows: vec![row(Some(0), "self", None, None)],
                 empty: m_empty(),
+                buttons: Vec::new(),
             })
             .is_err());
         let items = c.status(
@@ -282,6 +363,7 @@ mod tests {
         assert_eq!(items[0].text.chars().count(), MAX_STATUS_TEXT);
         let g = c.goto(goto::ItemGroup {
             title: "G".into(),
+            before_query: true,
             items: vec![
                 goto::Item {
                     key: "k".into(),
@@ -304,6 +386,35 @@ mod tests {
             ],
         });
         assert_eq!(g.items.len(), 1);
+        assert!(g.before_query);
+        let marks = c.marks(vec![
+            code_vision::Mark {
+                key: "m".into(),
+                line: 0,
+                kind: code_vision::MarkKind::Recursive,
+                tooltip: "no line".into(),
+                action: None,
+            },
+            code_vision::Mark {
+                key: "m".into(),
+                line: 4,
+                kind: code_vision::MarkKind::Implemented,
+                tooltip: "Implemented in\n2 places".into(),
+                action: Some("go".into()),
+            },
+            code_vision::Mark {
+                key: "x".into(),
+                line: 5,
+                kind: code_vision::MarkKind::Implementing,
+                tooltip: String::new(),
+                action: Some("not-ours".into()),
+            },
+        ]);
+        assert_eq!(marks.len(), 2, "a mark on no line is dropped");
+        assert_eq!(marks[0].kind, MarkKind::Implemented);
+        assert_eq!(marks[0].tooltip, "Implemented in 2 places");
+        assert_eq!(marks[0].action.as_deref(), Some("p:go"));
+        assert_eq!(marks[1].action, None, "not the pack's");
         let v = c.vision(vec![
             code_vision::Entry {
                 key: "k".into(),

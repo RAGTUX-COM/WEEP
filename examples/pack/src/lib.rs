@@ -1,8 +1,12 @@
 //! A sample pack: the action "Count words", a reader of TAP, the Test
 //! Anything Protocol, as the test runner `tap`, and what it shows
 //! (`weep:pack@0.2.0`): the tool "Words" (the active document's words by
-//! how often they come), a status item with the document's word count, and
-//! a settings page for both. Its world below names only what it uses.
+//! how often they come, with a toolbar button that counts again), a status
+//! item with the document's word count, code vision over Markdown headings
+//! (the words under each) with a gutter mark on each line holding a watched
+//! word, a Goto group of the document's words (its five most frequent shown
+//! before a query is typed), and a settings page for them all, a list among
+//! its keys. Its world below names only what it uses.
 
 wit_bindgen::generate!({
     inline: r#"
@@ -18,6 +22,8 @@ wit_bindgen::generate!({
             export weep:pack/tool@0.2.0;
             export weep:pack/status@0.2.0;
             export weep:pack/settings-page@0.2.0;
+            export weep:pack/code-vision@0.2.0;
+            export weep:pack/goto@0.2.0;
         }
     "#,
     path: "../../crates/weep-plugin/wit",
@@ -29,7 +35,7 @@ use exports::weep::pack0_1_0::actions::{self, Action, Context};
 use exports::weep::pack0_1_0::test_runner::{
     self, Finished, Outcome, Suite, SuiteFinished, SuiteInfo, Summary, TestEvent, Text,
 };
-use exports::weep::pack0_2_0::{settings_page, status, tool};
+use exports::weep::pack0_2_0::{code_vision, goto, settings_page, status, tool};
 use std::cell::RefCell;
 use weep::pack0_1_0::types::Stream;
 use weep::pack0_1_0::{document, notify::notify};
@@ -59,6 +65,7 @@ impl actions::Guest for Sample {
                 // The tool and the status item count again.
                 shown::changed(Surface::Tool);
                 shown::changed(Surface::Status);
+                shown::changed(Surface::CodeVision);
                 Ok(())
             }
             other => Err(format!("no action {other}")),
@@ -177,6 +184,28 @@ fn setting(key: &str) -> Option<String> {
     settings::get(key)
 }
 
+/// The strings of a JSON list of strings (`sample.watched`), lower-cased;
+/// a backslash takes the next char as it is.
+fn string_list(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = json.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => s.extend(chars.next()),
+                c => s.push(c),
+            }
+        }
+        out.push(s.to_lowercase());
+    }
+    out
+}
+
 /// The words of `text` the settings count: at least `minLength` chars,
 /// folded to lower case unless `ignoreCase` is off; each with the line
 /// (from 1) it first comes on.
@@ -189,7 +218,11 @@ fn words(text: &str) -> Vec<(String, u32)> {
     for (ix, line) in text.lines().enumerate() {
         for word in line.split(|c: char| !c.is_alphanumeric()) {
             if word.chars().count() >= min.max(1) {
-                let word = if fold { word.to_lowercase() } else { word.to_string() };
+                let word = if fold {
+                    word.to_lowercase()
+                } else {
+                    word.to_string()
+                };
                 out.push((word, ix as u32 + 1));
             }
         }
@@ -218,19 +251,15 @@ impl tool::Guest for Sample {
             }),
         };
         let (Some(path), Ok(text)) = (context.document, document::read()) else {
-            return Ok(tool::ToolModel { rows: Vec::new(), empty });
+            return Ok(tool::ToolModel {
+                rows: Vec::new(),
+                empty,
+                buttons: buttons(),
+            });
         };
-        let mut counted: Vec<(String, u32, u32)> = Vec::new();
-        for (word, line) in words(&text) {
-            match counted.iter_mut().find(|(w, _, _)| *w == word) {
-                Some(entry) => entry.1 += 1,
-                None => counted.push((word, 1, line)),
-            }
-        }
+        let mut counted = counted(&text);
         if setting("sort").as_deref() == Some("\"name\"") {
             counted.sort_by(|a, b| a.0.cmp(&b.0));
-        } else {
-            counted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         }
         let rows = counted
             .into_iter()
@@ -239,7 +268,11 @@ impl tool::Guest for Sample {
                 parent: None,
                 key: word.clone(),
                 text: word,
-                secondary: Some(if count == 1 { "once".into() } else { format!("{count} times") }),
+                secondary: Some(if count == 1 {
+                    "once".into()
+                } else {
+                    format!("{count} times")
+                }),
                 kind: tool::Kind::Plain,
                 location: Some(Location {
                     path: path.clone(),
@@ -249,7 +282,133 @@ impl tool::Guest for Sample {
                 action: None,
             })
             .collect();
-        Ok(tool::ToolModel { rows, empty })
+        Ok(tool::ToolModel {
+            rows,
+            empty,
+            buttons: buttons(),
+        })
+    }
+}
+
+/// The Words tool's toolbar: count again.
+fn buttons() -> Vec<tool::ToolbarButton> {
+    vec![tool::ToolbarButton {
+        icon: tool::ButtonIcon::Refresh,
+        tooltip: "Count Again".into(),
+        action: "word-count".into(),
+        enabled: true,
+    }]
+}
+
+/// The document's words, each once with how often it comes and the line
+/// it first comes on, the most frequent first.
+fn counted(text: &str) -> Vec<(String, u32, u32)> {
+    let mut counted: Vec<(String, u32, u32)> = Vec::new();
+    for (word, line) in words(text) {
+        match counted.iter_mut().find(|(w, _, _)| *w == word) {
+            Some(entry) => entry.1 += 1,
+            None => counted.push((word, 1, line)),
+        }
+    }
+    counted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    counted
+}
+
+impl code_vision::Guest for Sample {
+    /// Over each Markdown heading, the words under it up to the next.
+    fn entries(_context: Context) -> Vec<code_vision::Entry> {
+        let Ok(text) = document::read() else {
+            return Vec::new();
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        for (ix, line) in lines.iter().enumerate() {
+            if !line.starts_with('#') {
+                continue;
+            }
+            let section: String = lines[ix + 1..]
+                .iter()
+                .take_while(|l| !l.starts_with('#'))
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let n = words(&section).len();
+            out.push(code_vision::Entry {
+                key: format!("section {}", ix + 1),
+                line: ix as u32 + 1,
+                label: if n == 1 {
+                    "1 word".into()
+                } else {
+                    format!("{n} words")
+                },
+                action: Some("word-count".into()),
+            });
+        }
+        out
+    }
+
+    /// A mark on each line holding one of `sample.watched`'s words.
+    fn marks(_context: Context) -> Vec<code_vision::Mark> {
+        let watched = setting("watched").map_or_else(Vec::new, |v| string_list(&v));
+        let Ok(text) = document::read() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (ix, line) in text.lines().enumerate() {
+            let lower = line.to_lowercase();
+            let found: Vec<&String> = watched
+                .iter()
+                .filter(|w| {
+                    lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word == w.as_str())
+                })
+                .collect();
+            if let Some(first) = found.first() {
+                out.push(code_vision::Mark {
+                    key: (*first).clone(),
+                    line: ix as u32 + 1,
+                    kind: code_vision::MarkKind::Implemented,
+                    tooltip: format!("Watched word: {first}"),
+                    action: Some("word-count".into()),
+                });
+            }
+        }
+        out
+    }
+}
+
+impl goto::Guest for Sample {
+    /// The document's words, each opening where it first comes; the five
+    /// most frequent show before a query is typed.
+    fn group(context: Context) -> goto::ItemGroup {
+        let items = match (context.document, document::read()) {
+            (Some(path), Ok(text)) => counted(&text)
+                .into_iter()
+                .take(1000)
+                .map(|(word, count, line)| goto::Item {
+                    key: word.clone(),
+                    text: word,
+                    secondary: Some(if count == 1 {
+                        "once".into()
+                    } else {
+                        format!("{count} times")
+                    }),
+                    location: Some(Location {
+                        path: path.clone(),
+                        line,
+                        column: 1,
+                    }),
+                    action: None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        goto::ItemGroup {
+            title: "Words".into(),
+            items,
+            before_query: true,
+        }
     }
 }
 
@@ -264,7 +423,11 @@ impl status::Guest for Sample {
         let n = words(&text).len();
         vec![status::Item {
             key: "words".into(),
-            text: if n == 1 { "1 word".into() } else { format!("{n} words") },
+            text: if n == 1 {
+                "1 word".into()
+            } else {
+                format!("{n} words")
+            },
             tooltip: Some("Words in this file (Sample)".into()),
             action: Some("word-count".into()),
         }]
@@ -295,6 +458,13 @@ impl settings_page::Guest for Sample {
       "title": "Sort the Words tool",
       "enum": ["count", "name"],
       "default": "count"
+    },
+    "watched": {
+      "type": "array",
+      "title": "Watched words",
+      "description": "Lines holding one of these words get a mark in the gutter",
+      "items": {"type": "string"},
+      "default": ["todo", "fixme"]
     }
   }
 }"#

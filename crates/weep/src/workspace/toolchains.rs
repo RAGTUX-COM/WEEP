@@ -528,7 +528,12 @@ impl Workspace {
             self.edit_toolchains_setting(cx);
             return;
         }
-        let empty = key.map(|k| (k, serde_json::Value::Array(Vec::new())));
+        // A list key starts as `[]`; a pack's list or map as its default.
+        let empty = key.map(|k| {
+            let value = crate::pack_shown::default_of(k)
+                .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+            (k, value)
+        });
         match weep_settings::workspace::prepare_edit(&self.root, empty) {
             Ok((path, at)) => {
                 self.open_path(path, false, cx);

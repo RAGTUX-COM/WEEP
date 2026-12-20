@@ -913,6 +913,21 @@ impl Pack {
         Ok(self.checks().vision(entries))
     }
 
+    /// The gutter marks of the context's document (the code vision's
+    /// other half, asked whenever its entries are).
+    pub fn code_marks(&mut self, context: &Context) -> Result<Vec<shown::Mark>, String> {
+        let v = self
+            .exports
+            .vision
+            .clone()
+            .ok_or("the pack has no code vision")?;
+        let wit = Self::wit_context(context);
+        let (marks, _, _) = self.call(CALL_EPOCHS, Kind::Query, context.clone(), |s| {
+            v.call_marks(s, &wit)
+        })?;
+        Ok(self.checks().marks(marks))
+    }
+
     /// Its Goto group, once per opening of Goto.
     pub fn goto_group(&mut self, context: &Context) -> Result<shown::GotoGroup, String> {
         let g = self

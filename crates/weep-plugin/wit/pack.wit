@@ -1,9 +1,10 @@
 /// A WEEP pack's component, second version (`docs/plugins.md`, step 5):
 /// everything of `weep:pack@0.1.0` (`deps/pack-0.1.0/pack.wit`), whose
 /// interfaces stay 0.1.0's unchanged, and what a pack shows, as data WEEP
-/// draws with its own pieces: a tool in a panel, status bar items, a
-/// settings page, code vision entries and a Goto group. A pack never
-/// paints. Experimental, as 0.1.0.
+/// draws with its own pieces: a tool in a panel (with its toolbar's
+/// buttons), status bar items, a settings page, code vision entries and
+/// gutter marks, and a Goto group. A pack never paints. Experimental, as
+/// 0.1.0.
 ///
 /// Lines and columns here count from 1, as an editor's gutter does. A
 /// path is absolute, or relative to the workspace's first root. An
@@ -80,7 +81,25 @@ interface tool {
     action: option<string>,
   }
 
-  record tool-model { rows: list<row>, empty: empty }
+  /// A toolbar button's icon, one of WEEP's.
+  enum button-icon {
+    refresh, run, rerun, stop, debug, filter, add, delete, settings, previous, next,
+  }
+
+  /// A button on the tool's toolbar, at its top right.
+  record toolbar-button {
+    icon: button-icon,
+    /// Its tooltip (in the tui skin, its word).
+    tooltip: string,
+    /// Run on a click, the selected row's key chosen.
+    action: string,
+    /// Greyed out and not clicked when false.
+    enabled: bool,
+  }
+
+  /// The rows, Fleet's empty tool while there are none, and the toolbar's
+  /// buttons (at most 6; none: no toolbar).
+  record tool-model { rows: list<row>, empty: empty, buttons: list<toolbar-button> }
 
   record info { id: string, title: string, icon: icon }
 
@@ -115,20 +134,46 @@ interface settings-page {
   /// A JSON schema's subset: an object whose `properties` are each
   /// `{"type": "boolean" | "string" | "number" | "integer", "title",
   /// "description", "default"}`, a string's `enum` its choices, a
-  /// number's `minimum` and `maximum`. A property's name is the key
-  /// after `<pack-id>.`. Anything else refuses the page.
+  /// number's `minimum` and `maximum`; or a list (`"type": "array"`,
+  /// `items` one of those simple types) or a map (`"type": "object"`,
+  /// its `properties` each a simple type, or `additionalProperties` one
+  /// simple type for every key), shown as Fleet shows its own lists:
+  /// "Edit in settings.json". A property's name is the key after
+  /// `<pack-id>.`. Anything else refuses the page.
   schema: func() -> string;
 }
 
-/// Entries above a file's lines, as code vision.
+/// Entries above a file's lines, as code vision, and marks in its gutter.
 interface code-vision {
   use weep:pack/types@0.1.0.{context};
 
   record entry { key: string, line: u32, label: string, action: option<string> }
 
+  /// A gutter mark's icon, one of WEEP's gutter marks: an arrow down (an
+  /// item others implement), an arrow up (one that implements another's),
+  /// a loop (a recursive call).
+  enum mark-kind { implemented, implementing, recursive }
+
+  /// A mark in the gutter on `line`, one a row (a run icon or a
+  /// breakpoint on the row hides it, as WEEP's own marks).
+  record mark {
+    key: string,
+    line: u32,
+    kind: mark-kind,
+    /// Said under the pointer.
+    tooltip: string,
+    /// Run on a click, the mark's key chosen.
+    action: option<string>,
+  }
+
   /// The entries of the context's document (at most 200). Asked when it
-  /// becomes active, when it is saved, and after `shown.changed(code-vision)`.
+  /// becomes active, when it is saved, after an edit settles (250 ms after
+  /// the last), and after `shown.changed(code-vision)`.
   entries: func(context: context) -> list<entry>;
+
+  /// The gutter marks of the context's document (at most 200), asked
+  /// whenever `entries` is.
+  marks: func(context: context) -> list<mark>;
 }
 
 /// A group of Goto's own, listed when a query matches its items.
@@ -144,7 +189,13 @@ interface goto {
     action: option<string>,
   }
 
-  record item-group { title: string, items: list<item> }
+  record item-group {
+    title: string,
+    items: list<item>,
+    /// Whether its first items (at most 5, in its order) also show before
+    /// a query is typed, after the recent files.
+    before-query: bool,
+  }
 
   /// The group (at most 1000 items), asked once each time Goto opens.
   group: func(context: context) -> item-group;
