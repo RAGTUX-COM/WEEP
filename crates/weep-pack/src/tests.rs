@@ -12,7 +12,7 @@ fn write(dir: &Path, id: &str, manifest: &str, languages: &str) -> PathBuf {
 }
 
 /// The worlds a host with the `plugins` feature speaks.
-const HOST: &[&str] = &["weep:pack@0.1.0"];
+const HOST: &[&str] = &["weep:pack@0.1.0", "weep:pack@0.2.0"];
 
 fn manifest(id: &str) -> String {
     format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\n")
