@@ -12,8 +12,12 @@
 //!   and `weep.packs.disabled` from the user's own settings; a workspace's
 //!   `weep.packs.recommended` is only reported ([`recommended`]).
 //! - **Data only.** A pack with code (`pack.wasm`, a `world`) is refused:
-//!   no pack code runs before step 3. Grammars, snippets, themes and
-//!   keymaps in a pack's folder are not read yet; [`check_folder`] says so.
+//!   no pack code runs before step 3. Snippets, themes and keymaps in a
+//!   pack's folder are not read yet; [`check_folder`] says so.
+//! - **Grammars** (step 2): each `grammars/<name>/` is a tree-sitter grammar
+//!   as Wasm with its queries (`weep_syntax::grammars`), compiled when the
+//!   pack loads and registered at [`start`]. Its name may be neither a
+//!   bundled grammar's nor another pack's.
 
 mod claims;
 pub mod install;
@@ -31,7 +35,8 @@ pub mod layout {
     pub const MANIFEST: &str = "pack.toml";
     /// The rows: languages, servers, formatters.
     pub const LANGUAGES: &str = "languages.toml";
-    /// `grammars/<name>/`: a grammar as `.wasm` with its queries (step 2).
+    /// `grammars/<name>/`: a grammar as `<name>.wasm` with its queries
+    /// (step 2, `weep_syntax::grammars`).
     pub const GRAMMARS: &str = "grammars";
     pub const SNIPPETS: &str = "snippets";
     pub const THEMES: &str = "themes";
@@ -51,6 +56,8 @@ pub mod layout {
 pub struct Pack {
     pub manifest: Manifest,
     pub rows: Rows,
+    /// The names of its grammars' folders (`grammars/<name>/`), sorted.
+    pub grammars: Vec<String>,
     /// Its folder; `None` for a bundled pack.
     pub folder: Option<PathBuf>,
 }
@@ -202,13 +209,80 @@ pub fn read_folder(folder: &Path) -> Result<Pack, Vec<String>> {
             Rows::default()
         }
     };
+    let grammars = grammar_names(folder, &mut reasons);
     match manifest {
         Some(manifest) if reasons.is_empty() => Ok(Pack {
             manifest,
             rows,
+            grammars,
             folder: Some(folder.to_path_buf()),
         }),
         _ => Err(reasons),
+    }
+}
+
+/// The folders in `grammars/`, sorted; what else is there is a reason.
+fn grammar_names(folder: &Path, reasons: &mut Vec<String>) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder.join(layout::GRAMMARS)) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.path().is_dir() {
+            reasons.push(format!(
+                "{}/{name}: not a grammar's folder",
+                layout::GRAMMARS
+            ));
+        } else if !weep_syntax::grammars::is_grammar_name(&name) {
+            reasons.push(format!(
+                "{}/{name}: a grammar's name is ASCII letters, digits, `_` and `-`",
+                layout::GRAMMARS
+            ));
+        } else {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Compiles `pack`'s grammars with their queries. `taken`: the grammars
+/// other packs brought, by name, with their pack's id. `Err` holds every
+/// reason one did not load.
+pub fn load_grammars(
+    pack: &Pack,
+    taken: &[(String, String)],
+) -> Result<Vec<weep_syntax::grammars::Loaded>, Vec<String>> {
+    let Some(folder) = &pack.folder else {
+        return Ok(Vec::new());
+    };
+    let mut loaded = Vec::new();
+    let mut reasons = Vec::new();
+    for name in &pack.grammars {
+        if weep_syntax::Language::all()
+            .iter()
+            .any(|l| l.grammar() == name)
+        {
+            reasons.push(format!(
+                "the grammar `{name}` is taken by a grammar WEEP has"
+            ));
+            continue;
+        }
+        if let Some((_, owner)) = taken.iter().find(|(n, _)| n == name) {
+            reasons.push(format!("the grammar `{name}` is taken by the pack {owner}"));
+            continue;
+        }
+        let dir = folder.join(layout::GRAMMARS).join(name);
+        match weep_syntax::grammars::load(name, &dir) {
+            Ok(grammar) => loaded.push(grammar),
+            Err(e) => reasons.push(format!("the grammar `{name}` does not load: {e}")),
+        }
+    }
+    if reasons.is_empty() {
+        Ok(loaded)
+    } else {
+        Err(reasons)
     }
 }
 
@@ -225,12 +299,58 @@ pub fn notes(folder: &Path) -> Vec<String> {
     for name in names {
         let why = match name.as_str() {
             layout::MANIFEST | layout::LANGUAGES | layout::COMPONENT => continue,
-            layout::GRAMMARS => "not read yet: a pack's own grammars come with step 2",
+            layout::GRAMMARS => continue,
             layout::SNIPPETS | layout::THEMES | layout::KEYMAPS => "not read from a pack yet",
             layout::DATA => "the pack's own data, for its code",
             _ => "not part of a pack's folder; left alone",
         };
         out.push(format!("{name}: {why}"));
+    }
+    out
+}
+
+/// What `--check-pack` says of a pack's grammars that loaded: what each
+/// holds that is not read, its captures that paint nothing, one no row
+/// names.
+fn grammar_notes(pack: &Pack, grammars: &[weep_syntax::grammars::Loaded]) -> Vec<String> {
+    use weep_syntax::grammars as g;
+    let mut out = Vec::new();
+    let Some(folder) = &pack.folder else {
+        return out;
+    };
+    for grammar in grammars {
+        let name = grammar.name();
+        let dir = folder.join(layout::GRAMMARS).join(name);
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        for file in files {
+            let read = file == g::wasm_file(name) || file == g::HIGHLIGHTS || file == g::FOLDS;
+            if g::UNREAD.contains(&file.as_str()) {
+                out.push(format!("grammars/{name}/{file}: not read by WEEP"));
+            } else if !read && !file.starts_with("LICENSE") && !file.starts_with("README") {
+                out.push(format!(
+                    "grammars/{name}/{file}: not part of a grammar's folder; left alone"
+                ));
+            }
+        }
+        let unmapped = grammar.unmapped_captures();
+        if !unmapped.is_empty() {
+            out.push(format!(
+                "grammars/{name}/{}: captures with no Fleet key paint nothing: @{}",
+                g::HIGHLIGHTS,
+                unmapped.join(", @")
+            ));
+        }
+        if !pack.rows.languages.iter().any(|l| l.grammar == Some(name)) {
+            out.push(format!(
+                "the grammar `{name}` is named by no language of the pack"
+            ));
+        }
     }
     out
 }
@@ -292,6 +412,9 @@ fn bundled_owned(on: impl Fn(&str) -> bool) -> (Vec<Owned>, Vec<Refusal>) {
 pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
     let (mut owned, mut refused) = bundled_owned(|id| on.bundled_on(id));
     let mut user = Vec::new();
+    let mut grammars = Vec::new();
+    // The grammars the user's packs brought so far, with their pack's id.
+    let mut taken: Vec<(String, String)> = Vec::new();
     let reserved = reserved_ids();
     let mut done: Vec<&str> = Vec::new();
     for id in &on.enabled {
@@ -341,11 +464,19 @@ pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
                 continue;
             }
         };
-        let problems = claims::problems(id, &pack.rows, &owned, false);
+        let problems = claims::problems(id, &pack.rows, &owned, false, &pack.grammars);
         if !problems.is_empty() {
             refused.push(refuse(problems));
             continue;
         }
+        match load_grammars(&pack, &taken) {
+            Ok(loaded) => grammars.extend(loaded),
+            Err(reasons) => {
+                refused.push(refuse(reasons));
+                continue;
+            }
+        }
+        taken.extend(pack.grammars.iter().map(|g| (g.clone(), id.clone())));
         owned.push(Owned {
             owner: format!("the pack {id}"),
             rows: pack.rows.clone(),
@@ -359,28 +490,42 @@ pub fn load(on: &Selection, user_dir: Option<&Path>) -> Loaded {
     Loaded {
         rows,
         user,
+        grammars,
         refused,
     }
 }
 
 /// The table [`load`] put together.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Loaded {
     /// The whole table, bundled rows first.
     pub rows: Rows,
     /// The user's packs that are loaded.
     pub user: Vec<Pack>,
+    /// Their grammars, compiled, for [`start`] to register.
+    pub grammars: Vec<weep_syntax::grammars::Loaded>,
     /// The packs that are not, and why.
     pub refused: Vec<Refusal>,
 }
 
 /// At start, before anything reads the language table: the packs the
 /// user's own settings select, from WEEP's config folder, made the table
-/// for the run (`weep_lang::install`). A change takes effect at the next
-/// start.
+/// for the run (`weep_lang::install`), their grammars registered
+/// (`weep_syntax::grammars::register`; [`Loaded::grammars`] is left empty).
+/// A change takes effect at the next start.
 pub fn start(user: &weep_settings::Settings) -> Result<Loaded, weep_lang::AlreadyInUse> {
-    let loaded = load(&Selection::from_user(user), user_packs_dir().as_deref());
+    let mut loaded = load(&Selection::from_user(user), user_packs_dir().as_deref());
     weep_lang::install(loaded.rows.clone())?;
+    for grammar in std::mem::take(&mut loaded.grammars) {
+        let name = grammar.name().to_string();
+        if let Err(reason) = weep_syntax::grammars::register(grammar) {
+            // `load` refused a taken name already: not reached.
+            loaded.refused.push(Refusal {
+                id: format!("of the grammar {name}"),
+                reasons: vec![reason],
+            });
+        }
+    }
     Ok(loaded)
 }
 
@@ -424,7 +569,17 @@ pub fn check_folder(folder: &Path) -> Checked {
         ));
     }
     let (owned, _) = bundled_owned(|b| b != id);
-    problems.extend(claims::problems(&id, &pack.rows, &owned, false));
+    problems.extend(claims::problems(
+        &id,
+        &pack.rows,
+        &owned,
+        false,
+        &pack.grammars,
+    ));
+    match load_grammars(&pack, &[]) {
+        Ok(grammars) => notes.extend(grammar_notes(&pack, &grammars)),
+        Err(reasons) => problems.extend(reasons),
+    }
     let caps = &pack.manifest.capabilities;
     if !caps.none() {
         notes.push(format!("asks for {caps:?}; no pack code runs yet"));

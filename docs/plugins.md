@@ -1,7 +1,7 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Step 1 (the format, data only) and step 4 (the Plugins
-page) are built; the rest is not yet. Rule 8 of admission
+Decided 2026-12-19 with the owner. Steps 1 (the format, data only), 2 (a pack's grammar as
+Wasm), 3 (the host) and 4 (the Plugins page) are built; the rest is not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -74,7 +74,7 @@ A pack is a folder:
 ```
 <id>/pack.toml           the manifest: id, name, version, world, capabilities, parts
 <id>/languages.toml      weep-lang rows: languages, servers, formatters
-<id>/grammars/<name>/    a tree-sitter grammar as .wasm and its queries on Fleet's keys
+<id>/grammars/<name>/    a tree-sitter grammar as <name>.wasm, highlights.scm, folds.scm
 <id>/snippets/           Fleet's snippets.json or VS Code's .code-snippets
 <id>/themes/ keymaps/    Fleet's theme and keymap files, as WEEP loads them today
 <id>/pack.wasm           the component, if the pack has code
@@ -261,6 +261,64 @@ the fixture does not need.
    - Decision: **bundled grammars stay native; a pack's grammar loads as Wasm.**
      `weep_syntax::Language` is a closed enum with its highlight configurations fixed in code,
      so the step's real work is an open, data-driven grammar entry beside it.
+
+   **Built** (2026-12-19, branch `lane/pack-grammars`):
+   - tree-sitter and tree-sitter-highlight are 0.27.3 across the workspace, the spike's three
+     edits in `weep-syntax`. Its tests give what they gave on 0.25 (with `sql`, the one test
+     that failed before, `sql::corpus::broken_sql_has_errors_in_the_tree_but_no_problems`,
+     still fails the same way). `wasmtime` is pinned `=48.0.12` in the workspace.
+   - `weep-syntax`'s feature `wasm-grammars` turns on tree-sitter's `wasm`; `weep-pack`'s
+     feature of the same name passes it on, and `weep`'s `plugins` feature (in its defaults)
+     turns it on beside the host, both on one wasmtime crate. cmake is in `shell.nix`, in GitHub's Linux jobs
+     (its macOS and Windows images have CMake) and checked on Forgejo's Windows machine and
+     Mac, which must have it on `PATH`.
+   - **A grammar's folder**, `grammars/<name>/` in a pack:
+     - `<name>.wasm`, built with `tree-sitter build --wasm` (0.27.x). It must export one
+       `tree_sitter_<x>` function; `<x>`, its `grammar.js` name, may differ from the
+       folder's name, which is the name the pack's rows use (`grammar = "<name>"`).
+     - `highlights.scm`, with tree-sitter's usual capture names, mapped onto Fleet's
+       textAttributes keys by the table the bundled grammars use (`CAPTURES`). A capture
+       with no key paints nothing; `--check-pack` lists them.
+     - `folds.scm`, optional: each `@fold` capture over several rows folds from the end of
+       its first row, as a TOML table does. Bracket pairs fold in every grammar already.
+     - Nothing else is read: `injections.scm`, `locals.scm`, `tags.scm`, `indents.scm` are
+       noted by `--check-pack`. A `LICENSE` or `README` beside them is left alone.
+   - **The open entry.** `Language::Pack(PackGrammar)` is one more variant of the enum, so
+     `Language` stays `Copy` and every caller compiles unchanged; `PackGrammar` is an index
+     into `weep_syntax::grammars`' table. `grammars::load` compiles the Wasm on an `Engine`
+     of its own (plain, no epoch interruption) and the queries against it, and reports a
+     failure with the file and, for a query, its row and column. `grammars::register` adds
+     it for the run (leaked to `'static`, as the rows are), refusing a name a bundled
+     grammar or another pack has. `Language::from_grammar` finds it when a row names it.
+     Highlighting (`Highlighter::highlight`, `highlight_tree`), parsing (`SyntaxTree`'s
+     parse, fork, reparse), folds, brackets, selections, errors, comments and strings take
+     either kind. A Wasm grammar needs a store per parser (2.2 ms to make), so a
+     `SyntaxTree` and a `Highlighter` keep theirs and give it back when dropped; the next
+     parser takes a kept one (up to 16 are kept).
+   - **What degrades for a pack's grammar:** symbols (Goto symbol, the Symbols tool,
+     breadcrumbs), `complete-statement`'s rules, relations' gutter marks
+     and the test calls are code written per grammar, and give nothing. Its syntax errors are
+     problems. It hosts no embedded language and is never embedded. A runaway external
+     scanner is not stopped by a budget yet (tree-sitter's progress callback would).
+   - `weep-pack`: a pack's `grammars/<name>/` folders are its grammars (`Pack::grammars`);
+     its rows may name them. `load` compiles them (`load_grammars`) and refuses the pack when
+     one fails or its name is a bundled grammar's or an earlier pack's; `start` registers
+     them. `--check-pack` loads them the same way and prints what failed, `<file>:<row>:<col>:
+     <what>`, and notes what is not read.
+   - Tests: `crates/weep-pack/tests/packs/wasm-json/`, a pack for tests only with
+     tree-sitter-json 0.24.8 built by the 0.27.3 CLI (its `README.md` says how). The Wasm
+     grammar's tree, spans (both highlighters) and folds are the native JSON grammar's on a
+     sample, an edit is parsed again from the old tree; a broken `.wasm`, a module without
+     the grammar's function, broken highlight and fold queries and a missing file are refused
+     with the file and place; a taken name is refused; the bundled grammars are unchanged.
+
+   - Size: `weep`'s stripped release binary (Linux x64) went from 83,209,600 to 94,581,464
+     bytes, 11.4 MB, which is wasmtime with Cranelift alone until the host shares it (then
+     about 0.4 MB, the spike's measurement).
+
+   **Left:** a progress callback to stop a runaway grammar; symbols from a `tags.scm`, which
+   would give a pack's grammar an outline; injections; reading a grammar from a bundled pack
+   (all bundled grammars are native).
 3. **Components.** `weep-plugin` (no gpui): the host on wasmtime, `wit/pack.wit` (package
    `weep:pack@0.1.0`), capabilities, budgets, the compiled-form cache, restart on a trap. Its
    first world: actions, the test runner's dialect, the build tool's project, manifest help,
@@ -318,7 +376,11 @@ the fixture does not need.
      workspace's `weep.packs.recommended`); pictures of a pack's own (every row has the
      generic puzzle); the keyboard's Tab stops through the page (Up, Down and Enter work from
      the field); a new version that asks for more being left off (installing over an
-     installed pack is refused for now); updating a pack in place.
+     installed pack is refused for now; `weep_plugin::Capabilities::widens` is there for it);
+     updating a pack in place. The page's capability words are `plugins_view/rows.rs`'
+     `capability_words` over `weep-pack`'s `Capabilities`; step 3's `weep_plugin::Capabilities::grants`
+     words the same table its own way. Once one type serves both crates (`lane/pack-wire`), one
+     list of words should go. The page calls nothing of the host.
 5. **Tools and pages as data.** A tool in a panel as a tree or list model, status items,
    code vision and Goto groups, a settings page from a JSON schema.
 6. **An index, if wanted.** A file on weep.cc listing packs with their version, address, size
@@ -326,6 +388,119 @@ the fixture does not need.
    from it is checked against its pin before it is unpacked, as js-debug's archive is
    (`weep-dap`'s `install`), and never updated unasked. No accounts, no ranking, no payments.
    Written in `weep-site`, which also gets a manual page for writing a pack.
+
+## Step 3: status
+
+Built on branch `lane/pack-host`: the host, its world, its tests, a sample pack. No app code
+uses it yet.
+
+- **`crates/weep-plugin`** (no gpui). `PackHost` holds the engine, the epoch ticker and the
+  compiled-form cache; `PackHost::load` makes a `Pack` from a component's bytes and a
+  `Setup` (the pack's id, its capabilities, the workspace's roots, its data folder, the
+  process resolver, a wake callback, a process's time limit). A `Pack` lists its actions
+  (`<id>:<action>`) and test runners and answers `check`, `run`, `pump`, `reader`/`feed`/
+  `finish`, `project`/`launch`, `survey`/`complete`.
+- **wasmtime 48.0.12, pinned exactly** (`=48.0.12`), with `default-features = false` and
+  `std`, `runtime`, `component-model`, `cranelift`, `parallel-compilation`, as scoria. 48 is
+  the newest long-term-support release (an LTS is every major divisible by 12): crates.io
+  offers 52.0.0-rc.1 at most on 2026-12-19, so the next LTS, 60, is months away. 48 asks for
+  Rust 1.95, below the workspace's 1.100. Step 2 needs this exact pin as well: tree-sitter
+  0.27.3, the planned release for Wasm grammars, depends on `wasmtime-c-api-impl` ^48.0.11,
+  which shares the Rust `wasmtime` 48 crate, so the host stays on the 48 LTS line at 48.0.11
+  or later (not 49 to 51) and the two resolve to one wasmtime. No GPL crate comes in with it (`cargo metadata`:
+  Apache-2.0 WITH LLVM-exception, MIT, Apache-2.0, Zlib, Unicode-3.0, BSD-3-Clause).
+- **The world, `wit/pack.wit`** (`weep:pack@0.1.0`). Exports, each loaded only when the
+  component has it, so a pack exports the parts it has: `actions` (`list`, `check`, `run`,
+  and `resume`, called when a process the action started has output or ended), `test-runner`
+  (the names of the runners it reads and a `reader` resource: `feed` a line, `finish`; the
+  events are weep-run's `TestEvent` field for field, durations in milliseconds),
+  `build-tool` (`project`: the manifest's text or its program's output to rows of a tree,
+  each naming its parent's index, since WIT has no recursive types; `launch`: the run.json
+  row an action starts, as JSON), `manifest-help` (`survey`: hints and findings with ranges
+  and a fix's edit; `complete` at a char offset). Imports: `document` (`read`, `edit`),
+  `workspace` (`roots`, `read`, `list`, `write`), `data` (`read`, `write`), `notify`,
+  `processes` (`start`, `poll`, `stop`). Offsets and ranges are chars, as weep-text counts.
+- **Capabilities** (`Capabilities`): a serde type for the manifest's `capabilities` table,
+  camelCase keys, unknown keys refused, `network = true` refused, `processes` a list of
+  programs; `check` refuses a blank or padded program. `grants` gives the Plugins page's
+  words ("may run any program" for a shell or an interpreter), `widens` says whether a new
+  version asks for more. Without its capability an import answers an error naming it.
+- **Changes.** Only an action changes anything: `document.edit` collects edits (sorted, none
+  overlapping, in the text's chars) for the app to make as one undo step; `workspace.write`
+  of an existing file and `data.write` are held and made when the action returns `ok`, a
+  workspace file only over the bytes it was read as; a write to a file open in an editor
+  comes back as that editor's change (`Outcome::open_writes`). A check, a reader, a project
+  read or manifest help that tries is refused.
+- **Paths.** A workspace path is resolved (symbolic links and `..`) before it is checked
+  against the resolved roots; a relative one is taken from the first root. A data name is
+  plain parts only, and a link in the data folder that leaves it is refused.
+- **Processes.** `start` takes a program exactly as the manifest lists it, never a shell
+  line, with its arguments and a folder under the roots. The caller injects the resolver
+  (`Setup::resolver`; the app passes `weep_toolchain::command`). Each process runs in a
+  process group of its own (`taskkill /T` on Windows, as weep-format), killed whole on its
+  time limit, on `stop`, on `Pack::stop_processes` (the workspace closed) and when the store
+  is dropped: the pack dropped, or its instance started again. Output is read into the host
+  by threads and waits there; `Setup::wake` runs when there is news, the app calls
+  `Pack::pump`, which calls the action's `resume`, which polls. No call waits on a process.
+  At most 8 run at once; 4 MiB of unpolled output is kept, the oldest lines dropped past it.
+- **Budgets, restart, cache.** As scoria: a ticker advances the epoch every 5 ms, a check
+  has 2 epochs, every other call 20. A call that runs over or traps is reported once and
+  the instance is started again (its memory, its readers and its processes gone). The
+  compiled form is kept with `Component::serialize` in the folder the caller gives, named by
+  the SHA-256 of wasmtime's compatibility hash and the component, checked by a digest before
+  `deserialize`, at most 64 entries; without a folder nothing is written.
+- **One engine per host, not per process.** `PackHost::new` makes its own `Engine` with
+  `epoch_interruption` on, and nothing in the crate is global, so other engines can exist
+  beside it. Grammars (step 2) need a plain `Engine` of their own: tree-sitter's
+  `WasmStore` traps on an engine with `epoch_interruption`. The app keeps the two apart.
+- **Tests** (`cargo test -p weep-plugin`, no wasm toolchain needed: they load the committed
+  `tests/guest.wasm`, 85 KB): capabilities refused and granted, every import without its
+  capability, paths and links out of the roots, a write made only on `ok` and through an
+  open editor, the data folder, a run and a check past their budgets then a fresh instance,
+  a trap then a fresh instance, a cache hit and a damaged entry compiled again, a process's
+  output through `resume`, an undeclared program refused, a check refused a process, a
+  shell and its child killed together on a stop, on the pack's drop and on the time limit,
+  the test runner's reader, a reader refused after a restart, the build tool's tree and
+  launch, manifest help, and the sample pack loaded with its two parts alone.
+- **`examples/pack`**: `pack.toml` and a Rust component with one action (Count words) and
+  the test runner `tap`. Its own world imports `document` and `notify` and exports
+  `actions` and `test-runner` only. `jig pack-guest` builds it and the test guest
+  (`nix-shell -p lld wasm-tools` on NixOS).
+- **The feature.** `crates/weep` has `plugins = ["dep:weep-plugin"]` in its default
+  features; `cargo check -p weep` builds with and without it.
+
+Measured on Linux x86-64, 2026-12-19, release builds, stripped:
+
+- `weep` with and without `plugins`: 82,353,344 and 82,332,864 bytes, 20 KB apart. That is
+  only because no app code calls the host yet, so the linker drops wasmtime whole.
+- What the host costs once it is called: a small program that loads a pack through
+  `PackHost::load` is 14,394,464 bytes, against 385,984 for the same program without it,
+  so 14.0 MB (13.4 MiB). Scoria's 13.7 MB holds. Expect the app to grow by about that much
+  once step 4 uses the host.
+- The 85 KB test guest compiles in 21 ms with a cache to write, and loads from the cache in
+  0.56 ms.
+
+What is left of step 3:
+
+- The app: a `PackHost` per process with the cache under WEEP's cache folder, packs loaded
+  from `weep-pack`'s folders, actions in Goto and the keymap, `Outcome` applied (edits as
+  one undo step, writes through open editors), `pump` on `wake`, notices as notifications,
+  processes stopped when a workspace closes.
+- Where it meets `weep-pack`: the manifest's `capabilities` table deserializes into
+  `weep_plugin::Capabilities` (then `check`), and the pack's id and folder give `Setup`'s
+  `id` and `data_dir`. Which parts a pack has (its actions, runners, build tool, manifest
+  help) the host learns from the component; the manifest's parts and the component's
+  exports should be checked against each other by `--check-pack`.
+- Moving libtest's dialect and cargo's project onto the seam. The world can carry their
+  shapes, but the native seams cannot take a pack's answers as they are: weep-run's
+  `Suite::kind` and `Dialect`'s sides and unit are `&'static str`, `Dialect` is function
+  pointers, weep-cargo's `Action::id`, `Preset` and `Words` are `&'static str`, and
+  weep-crates' `Help` is a static row. They need owned strings before a pack fills them.
+- The world covers a runner's reader, not the rest of weep-run's `Runner` (which command is
+  a test run, the plan's command, rerun of the failed, debug of one, a source file's tests)
+  nor `Dialect`'s name splitting and failure reading; weep-cargo's choices (check boxes,
+  presets, settings); weep-crates' `plan` and the network. Each is added when a pack needs
+  it.
 
 ## Left open
 

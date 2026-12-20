@@ -42,6 +42,15 @@ pub struct SyntaxTree {
     layers: Vec<Layer>,
 }
 
+impl Drop for SyntaxTree {
+    /// A pack's grammar parses in a Wasm store, kept for the next tree.
+    fn drop(&mut self) {
+        if self.language.is_pack() {
+            crate::grammars::give_back(&mut self.parser);
+        }
+    }
+}
+
 impl std::fmt::Debug for SyntaxTree {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyntaxTree")
@@ -76,6 +85,7 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
         Language::Jig => tree_sitter_jig::LANGUAGE.into(),
+        Language::Pack(grammar) => grammar.language().clone(),
     })
 }
 
@@ -138,8 +148,7 @@ impl SyntaxTree {
     /// Parses `text` with the language's grammar; None when none is bundled or
     /// parsing fails.
     pub fn parse(language: Language, text: &str) -> Option<SyntaxTree> {
-        let mut parser = Parser::new();
-        parser.set_language(&grammar(language)?).ok()?;
+        let mut parser = crate::grammars::parser(language)?;
         let tree = parser.parse(text, None)?;
         let layers = layers::parse(language, &tree, text, Vec::new());
         Some(SyntaxTree {
@@ -169,8 +178,7 @@ impl SyntaxTree {
 
     /// [`SyntaxTree::parse`] reading `source` in pieces (the editor's rope).
     pub fn parse_source<S: Source + ?Sized>(language: Language, source: &S) -> Option<SyntaxTree> {
-        let mut parser = Parser::new();
-        parser.set_language(&grammar(language)?).ok()?;
+        let mut parser = crate::grammars::parser(language)?;
         let tree = parser.parse_with_options(&mut |byte, _| source.piece_at(byte), None, None)?;
         let layers = layers::parse(language, &tree, source, Vec::new());
         Some(SyntaxTree {
@@ -185,8 +193,7 @@ impl SyntaxTree {
     /// another thread (a tree's copy shares its nodes; either may then be
     /// edited on its own).
     pub fn fork(&self) -> Option<SyntaxTree> {
-        let mut parser = Parser::new();
-        parser.set_language(&grammar(self.language)?).ok()?;
+        let parser = crate::grammars::parser(self.language)?;
         Some(SyntaxTree {
             language: self.language,
             parser,
@@ -331,6 +338,9 @@ impl SyntaxTree {
             }
             true
         });
+        if let Language::Pack(grammar) = language {
+            folds.extend(grammar.folds(tree, text));
+        }
         sort_folds(&mut folds);
         if language == Language::Sql {
             // A statement whose rows are a bracket's (`CREATE TABLE t (`
@@ -751,7 +761,7 @@ fn delimited_fold(node: Node<'_>, text: &str, open: &str, close: &str) -> Option
 
 /// A fold from the end of the node's first line to the end of its last
 /// non-blank line.
-fn line_region_fold(node: Node<'_>, text: &str) -> Option<Fold> {
+pub(crate) fn line_region_fold(node: Node<'_>, text: &str) -> Option<Fold> {
     let range = byte_range(node);
     let body = text.get(range.clone())?;
     let first_line_end = range.start + body.find('\n')?;

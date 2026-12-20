@@ -2,7 +2,8 @@
 #
 # gpui links against libxcb and libxkbcommon at build time and dlopens
 # wayland, libvulkan and libGL at run time; `nix-shell` puts them on the path
-# so `cargo test --workspace` and `cargo run -p weep` work.
+# so `cargo test --workspace` and `cargo run -p weep` work. cmake builds wasmtime's C API,
+# which tree-sitter's `wasm` feature (a pack's grammar as Wasm) compiles.
 {
   pkgs ? import <nixpkgs> { },
 }:
@@ -18,7 +19,10 @@ let
   ];
 in
 pkgs.mkShell {
-  nativeBuildInputs = with pkgs; [ pkg-config ];
+  nativeBuildInputs = with pkgs; [
+    pkg-config
+    cmake
+  ];
   buildInputs = runtimeLibs;
   shellHook = ''
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

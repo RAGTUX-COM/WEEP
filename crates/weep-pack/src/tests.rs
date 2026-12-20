@@ -78,7 +78,7 @@ fn the_bundled_packs_pass_their_own_checks() {
         let read = read_folder(&folder).unwrap();
         let (owned, refused) = bundled_owned(|b| b != pack.id);
         assert!(refused.is_empty());
-        let problems = claims::problems(pack.id, &read.rows, &owned, true);
+        let problems = claims::problems(pack.id, &read.rows, &owned, true, &[]);
         assert!(problems.is_empty(), "{}: {problems:?}", pack.id);
         // `weep --check-pack packs/jig` says it would load (beside a note
         // that the bundled one must be disabled first).
@@ -298,10 +298,7 @@ fn check_folder_says_what_is_wrong_and_what_is_not_read() {
     assert!(ok.problems.is_empty(), "{:?}", ok.problems);
     assert_eq!(
         ok.notes,
-        [
-            "README.md: not part of a pack's folder; left alone",
-            "grammars: not read yet: a pack's own grammars come with step 2",
-        ]
+        ["README.md: not part of a pack's folder; left alone"]
     );
     let bad = write(
         dir.path(),
@@ -332,4 +329,293 @@ fn a_switch_writes_one_list() {
     assert_eq!(s.switched("jig", true, false), s);
     assert!(s.on("a", false) && !s.on("c", false));
     assert!(!s.on("jig", true) && s.on("c-cpp", true));
+}
+
+/// The test pack with JSON's grammar as Wasm (`tests/packs/wasm-json`).
+fn wasm_json() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs/wasm-json")
+}
+
+/// A copy of `from` in `to`, folders and all.
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The test pack's grammar registered once for the process.
+fn jsonw() -> weep_syntax::Language {
+    use std::sync::OnceLock;
+    static LANGUAGE: OnceLock<weep_syntax::Language> = OnceLock::new();
+    *LANGUAGE.get_or_init(|| {
+        let loaded =
+            weep_syntax::grammars::load("jsonw", &wasm_json().join("grammars/jsonw")).unwrap();
+        weep_syntax::grammars::register(loaded).unwrap()
+    })
+}
+
+#[test]
+fn a_packs_wasm_grammar_loads_and_check_pack_says_so() {
+    let checked = check_folder(&wasm_json());
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    assert_eq!(
+        checked.notes,
+        ["README.md: not part of a pack's folder; left alone"]
+    );
+    assert_eq!(checked.pack.unwrap().grammars, ["jsonw"]);
+    // As a user's pack: its row joins the table, its grammar is compiled.
+    let dir = tempfile::tempdir().unwrap();
+    copy(&wasm_json(), &dir.path().join("wasm-json"));
+    let loaded = load(&on(&["wasm-json"], &[]), Some(dir.path()));
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    assert_eq!(loaded.grammars.len(), 1);
+    assert_eq!(loaded.grammars[0].name(), "jsonw");
+    assert!(loaded.grammars[0].has_folds());
+    let row = loaded.rows.languages.last().unwrap();
+    assert_eq!((row.id, row.grammar), ("wasm-json", Some("jsonw")));
+}
+
+/// The Wasm grammar parses, highlights and folds as the native one does.
+#[test]
+fn the_wasm_grammar_parses_and_highlights_as_the_native_one() {
+    use weep_syntax::{Highlighter, Language, SyntaxTree};
+    let wasm = jsonw();
+    assert!(wasm.is_pack());
+    assert_eq!(wasm.grammar(), "jsonw");
+    let sample = r#"{
+  "name": "weep",
+  "version": 7,
+  "ok": true,
+  "none": null,
+  "list": [1, 2.5, -3e4, "a\n\"b\""],
+  "nested": {
+    "deep": [
+      {"k": false}
+    ]
+  }
+}
+"#;
+    let native = SyntaxTree::parse(Language::Json, sample).unwrap();
+    let packed = SyntaxTree::parse(wasm, sample).unwrap();
+    assert_eq!(
+        packed.tree().root_node().to_sexp(),
+        native.tree().root_node().to_sexp()
+    );
+    let mut h = Highlighter::new();
+    let spans = h.highlight(Language::Json, sample.as_bytes());
+    assert!(spans.iter().any(|s| s.attribute == "key.json"));
+    assert_eq!(h.highlight(wasm, sample.as_bytes()), spans);
+    assert_eq!(
+        h.highlight_tree(&packed, sample, 0..sample.len()),
+        h.highlight_tree(&native, sample, 0..sample.len())
+    );
+    assert_eq!(h.highlight_tree(&packed, sample, 0..sample.len()), spans);
+    // The brackets' folds, and `folds.scm`'s pairs over several rows.
+    let native_folds = native.folds(sample);
+    let folds = packed.folds(sample);
+    for f in &native_folds {
+        assert!(folds.contains(f), "{f:?}");
+    }
+    let rows: Vec<_> = folds
+        .iter()
+        .filter(|f| !native_folds.contains(f))
+        .map(|f| (f.start_row, f.end_row))
+        .collect();
+    assert_eq!(rows, [(6, 10), (7, 9)]);
+    // An edit, parsed again from the old tree, in another parser kept with
+    // the tree; a fork parses on its own.
+    let mut edited = packed.fork().unwrap();
+    let text = sample.replace("\"weep\"", "\"WEEP!\"");
+    let at = sample.find("\"weep\"").unwrap();
+    edited.reparse_edited(
+        &weep_syntax::InputEdit {
+            start_byte: at,
+            old_end_byte: at + 6,
+            new_end_byte: at + 7,
+            start_position: weep_syntax::Point::new(1, 10),
+            old_end_position: weep_syntax::Point::new(1, 16),
+            new_end_position: weep_syntax::Point::new(1, 17),
+        },
+        &text,
+    );
+    assert_eq!(
+        edited.tree().root_node().to_sexp(),
+        SyntaxTree::parse(Language::Json, &text)
+            .unwrap()
+            .tree()
+            .root_node()
+            .to_sexp()
+    );
+    assert!(packed.errors().is_empty());
+    assert!(!SyntaxTree::parse(wasm, "{ \"a\": }")
+        .unwrap()
+        .errors()
+        .is_empty());
+    // What is written per grammar is left out: no symbols.
+    assert!(packed.symbols(sample).is_empty());
+}
+
+/// A broken `.wasm` and broken queries are refused, the file and the place
+/// said.
+#[test]
+fn a_broken_grammar_is_refused_with_its_file_and_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("wasm-json");
+    copy(&wasm_json(), &pack);
+    let grammar = pack.join("grammars/jsonw");
+    let problems = || check_folder(&pack).problems.join("; ");
+
+    fs::write(grammar.join("jsonw.wasm"), b"not wasm").unwrap();
+    let said = problems();
+    assert!(
+        said.contains("the grammar `jsonw` does not load:"),
+        "{said}"
+    );
+    assert!(
+        said.contains("jsonw.wasm: not a WebAssembly module"),
+        "{said}"
+    );
+    // A module that names the grammar's function but has none: wasmtime's
+    // own words.
+    fs::write(
+        grammar.join("jsonw.wasm"),
+        b"\0asm\x01\0\0\0\x07\x14\x01\x10tree_sitter_json\x00\x00",
+    )
+    .unwrap();
+    let said = problems();
+    assert!(said.contains("jsonw.wasm: "), "{said}");
+    assert!(said.contains("dylink"), "{said}");
+    fs::write(grammar.join("jsonw.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    assert!(problems().contains("exports no `tree_sitter_<name>` function"));
+    copy(&wasm_json(), &pack);
+
+    fs::write(
+        grammar.join("highlights.scm"),
+        "(string) @string\n(pair key: (no_such_node) @property)\n",
+    )
+    .unwrap();
+    let said = problems();
+    assert!(said.contains("highlights.scm:2:"), "{said}");
+    assert!(said.contains("no node type \"no_such_node\""), "{said}");
+    fs::write(grammar.join("highlights.scm"), "(string @string\n").unwrap();
+    assert!(
+        problems().contains("highlights.scm:1:9: a syntax error"),
+        "{}",
+        problems()
+    );
+    copy(&wasm_json(), &pack);
+
+    fs::write(grammar.join("folds.scm"), "(object) @region\n").unwrap();
+    assert!(problems().contains("folds.scm: no `@fold` capture"));
+    fs::write(grammar.join("folds.scm"), "(objekt) @fold\n").unwrap();
+    assert!(
+        problems().contains("folds.scm:1:2: no node type \"objekt\""),
+        "{}",
+        problems()
+    );
+    copy(&wasm_json(), &pack);
+    fs::remove_file(grammar.join("highlights.scm")).unwrap();
+    assert!(problems().contains("highlights.scm: "));
+    copy(&wasm_json(), &pack);
+    assert!(check_folder(&pack).problems.is_empty());
+}
+
+/// A grammar's name is neither a bundled grammar's nor another pack's.
+#[test]
+fn a_taken_grammar_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = dir.path().join("json-again");
+    copy(&wasm_json(), &json);
+    fs::write(
+        json.join("pack.toml"),
+        manifest("json-again").replace("1.0.0", "0.1.0"),
+    )
+    .unwrap();
+    fs::rename(json.join("grammars/jsonw"), json.join("grammars/json")).unwrap();
+    fs::rename(
+        json.join("grammars/json/jsonw.wasm"),
+        json.join("grammars/json/json.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        json.join("languages.toml"),
+        "[[language]]\nid = \"json-again\"\nname = \"J\"\nextensions = [\"jj\"]\ngrammar = \"json\"\n",
+    )
+    .unwrap();
+    let said = check_folder(&json).problems.join("; ");
+    assert!(
+        said.contains("the grammar `json` is taken by a grammar WEEP has"),
+        "{said}"
+    );
+    // Two packs with one grammar's name: the second is refused.
+    copy(&wasm_json(), &dir.path().join("wasm-json"));
+    let second = dir.path().join("second");
+    copy(&wasm_json(), &second);
+    fs::write(second.join("pack.toml"), manifest("second")).unwrap();
+    fs::write(
+        second.join("languages.toml"),
+        "[[language]]\nid = \"second\"\nname = \"S\"\nextensions = [\"sj\"]\ngrammar = \"jsonw\"\n",
+    )
+    .unwrap();
+    let loaded = load(&on(&["wasm-json", "second"], &[]), Some(dir.path()));
+    assert_eq!(loaded.refused.len(), 1, "{:?}", loaded.refused);
+    assert_eq!(loaded.refused[0].id, "second");
+    assert_eq!(
+        loaded.refused[0].reasons,
+        ["the grammar `jsonw` is taken by the pack wasm-json"]
+    );
+    // A language naming a grammar no one has.
+    fs::write(
+        second.join("languages.toml"),
+        "[[language]]\nid = \"second\"\nname = \"S\"\nextensions = [\"sj\"]\ngrammar = \"nope\"\n",
+    )
+    .unwrap();
+    let said = check_folder(&second).problems.join("; ");
+    assert!(said.contains("neither WEEP nor the pack has"), "{said}");
+}
+
+/// The bundled grammars are as they were, whatever packs bring.
+#[test]
+fn the_bundled_grammars_are_unchanged() {
+    use weep_syntax::Language;
+    let names: Vec<&str> = Language::all().iter().map(|l| l.grammar()).collect();
+    assert_eq!(
+        names,
+        [
+            "rust",
+            "c",
+            "cpp",
+            "json",
+            "toml",
+            "markdown",
+            "javascript",
+            "typescript",
+            "tsx",
+            "sql",
+            "html",
+            "css",
+            "scss",
+            "less",
+            "vue",
+            "svelte",
+            "astro",
+            "jig"
+        ]
+    );
+    let _ = jsonw();
+    assert_eq!(Language::from_grammar("json"), Some(Language::Json));
+    assert!(Language::all().iter().all(|l| !l.is_pack()));
+    // A registered grammar no row of the table names is given to no file.
+    assert_eq!(Language::from_grammar("jsonw"), None);
+    assert!(weep_syntax::grammars::register(
+        weep_syntax::grammars::load("jsonw", &wasm_json().join("grammars/jsonw")).unwrap()
+    )
+    .unwrap_err()
+    .contains("taken by another pack"));
 }

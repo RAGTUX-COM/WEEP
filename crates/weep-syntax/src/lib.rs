@@ -13,6 +13,7 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 
 mod cc;
 pub mod complete;
+pub mod grammars;
 mod highlight;
 pub mod layers;
 mod markup;
@@ -29,6 +30,7 @@ mod astro;
 mod svelte;
 mod vue;
 pub use complete::{complete_statement, StatementEdit};
+pub use grammars::{GrammarError, PackGrammar};
 pub use layers::Layer;
 pub use source::Source;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
@@ -37,7 +39,8 @@ pub use symbols::{
 };
 pub use tree_sitter::{InputEdit, Point, Tree};
 
-/// The languages WEEP ships grammars for.
+/// The languages WEEP ships grammars for, and a pack's grammar
+/// ([`Language::Pack`], loaded as Wasm by [`grammars`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,
@@ -66,9 +69,13 @@ pub enum Language {
     Astro,
     /// jig's command files (`jigfile`, `*.jig`).
     Jig,
+    /// A grammar a pack brought (`docs/plugins.md`, step 2): colours and
+    /// folds from its queries, the rest of what is written per grammar
+    /// (symbols, completion's rules, relations) left out.
+    Pack(PackGrammar),
 }
 
-/// How many grammars there are ([`Language::all`]).
+/// How many grammars WEEP ships ([`Language::all`]).
 pub(crate) const LANGUAGES: usize = 18;
 
 impl Language {
@@ -78,19 +85,32 @@ impl Language {
         Language::from_grammar(weep_lang::of_path(path)?.grammar?)
     }
 
-    /// The grammar the language table calls `name`.
+    /// The grammar the language table calls `name`: a bundled one, else a
+    /// pack's that [`grammars::register`] took and a row of the table names.
     pub fn from_grammar(name: &str) -> Option<Language> {
         Language::all()
             .into_iter()
             .find(|l| l.grammar() == name && l.bundled())
+            .or_else(|| {
+                let pack = grammars::find(name)?;
+                weep_lang::LANGUAGES
+                    .iter()
+                    .any(|r| r.grammar == Some(name))
+                    .then_some(Language::Pack(pack))
+            })
     }
 
     /// Whether this build has the grammar: all but SQL's always, SQL's with
     /// the `sql` feature (its parse tables are some 13 MB of the binary).
     /// One that is not bundled is given to no file and no embedded range,
-    /// parses nothing and paints nothing.
+    /// parses nothing and paints nothing. A pack's grammar is loaded.
     pub fn bundled(self) -> bool {
         self != Language::Sql || cfg!(feature = "sql")
+    }
+
+    /// Whether this is a pack's grammar (Wasm), not one WEEP ships.
+    pub fn is_pack(self) -> bool {
+        matches!(self, Language::Pack(_))
     }
 
     /// The table's name for this grammar, which is also the id of the
@@ -115,10 +135,11 @@ impl Language {
             Language::Svelte => "svelte",
             Language::Astro => "astro",
             Language::Jig => "jig",
+            Language::Pack(grammar) => grammar.name(),
         }
     }
 
-    /// Its place in [`Language::all`].
+    /// Its place in [`Language::all`]; a pack's grammar has none.
     pub(crate) fn slot(self) -> usize {
         Language::all()
             .iter()
@@ -135,8 +156,16 @@ impl Language {
         }
     }
 
-    /// The table's row of the language this grammar is named after.
+    /// The table's row of the language this grammar is named after; for a
+    /// pack's grammar, the first row that names it ([`Language::from_grammar`]
+    /// gives one only when a row does).
     pub fn row(self) -> &'static weep_lang::Language {
+        if let Language::Pack(grammar) = self {
+            return weep_lang::LANGUAGES
+                .iter()
+                .find(|r| r.grammar == Some(grammar.name()))
+                .expect("a row names the pack's grammar");
+        }
         weep_lang::language(self.row_id()).expect("a row for every grammar")
     }
 
@@ -309,6 +338,17 @@ pub struct Span {
 
 pub struct Highlighter {
     inner: TsHighlighter,
+    /// Whether `inner`'s parser holds a Wasm store, which a pack's grammar
+    /// parses in ([`grammars`]); given back when the highlighter goes.
+    store: bool,
+}
+
+impl Drop for Highlighter {
+    fn drop(&mut self) {
+        if self.store {
+            grammars::give_back(self.inner.parser());
+        }
+    }
 }
 
 impl Default for Highlighter {
@@ -319,7 +359,7 @@ impl Default for Highlighter {
 
 /// A grammar's highlighting, compiled: tree-sitter-highlight's
 /// configuration and what [`highlight::highlight_tree`] needs beside it.
-type Compiled = (HighlightConfiguration, highlight::TreeQuery);
+pub(crate) type Compiled = (HighlightConfiguration, highlight::TreeQuery);
 
 /// `language`'s highlighting, compiled the first time it is asked for and
 /// kept for the process: compiling a grammar's queries takes milliseconds
@@ -327,6 +367,10 @@ type Compiled = (HighlightConfiguration, highlight::TreeQuery);
 /// [`Highlighter::new`], so every document opened or previewed, once paid).
 /// None when the grammar's queries do not compile.
 fn compiled(language: Language) -> Option<&'static Compiled> {
+    if let Language::Pack(grammar) = language {
+        // Compiled when the pack's grammar was loaded.
+        return Some(grammar.compiled());
+    }
     static SLOTS: [OnceLock<Option<Compiled>>; LANGUAGES] = [const { OnceLock::new() }; LANGUAGES];
     SLOTS[language.slot()]
         .get_or_init(|| compile(language))
@@ -513,19 +557,25 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Pack(_) => return None,
     };
     match config {
-        Ok(mut config) => {
-            let names: Vec<&str> = CAPTURES.iter().map(|(n, _)| *n).collect();
-            config.configure(&names);
-            let query = highlight::TreeQuery::new(&config, injections(language), &names);
-            Some((config, query))
-        }
+        Ok(config) => Some(configure(config, injections(language))),
         Err(e) => {
             eprintln!("weep-syntax: {language:?} grammar failed to load: {e}");
             None
         }
     }
+}
+
+/// `config` given [`CAPTURES`]' names, with what the tree's highlighter
+/// needs beside it (`injections` is the query's head before its highlight
+/// patterns).
+pub(crate) fn configure(mut config: HighlightConfiguration, injections: &str) -> Compiled {
+    let names: Vec<&str> = CAPTURES.iter().map(|(n, _)| *n).collect();
+    config.configure(&names);
+    let query = highlight::TreeQuery::new(&config, injections, &names);
+    (config, query)
 }
 
 impl Highlighter {
@@ -534,6 +584,7 @@ impl Highlighter {
     pub fn new() -> Self {
         Highlighter {
             inner: TsHighlighter::new(),
+            store: false,
         }
     }
 
@@ -566,12 +617,15 @@ impl Highlighter {
         let Some((config, _)) = compiled(language) else {
             return Vec::new();
         };
+        if language.is_pack() && !self.store {
+            self.store = grammars::lend(self.inner.parser());
+        }
         let host = !layers::embeds(language).is_empty();
         let injected = |name: &str| {
             let embedded = Language::from_injection(name).filter(|_| host)?;
             compiled(embedded).map(|(config, _)| config)
         };
-        let Ok(events) = self.inner.highlight(config, source, None, injected) else {
+        let Ok(events) = self.inner.highlight(config, source, None, None, injected) else {
             return Vec::new();
         };
         let mut spans = Vec::new();
@@ -648,7 +702,8 @@ fn injections(language: Language) -> &'static str {
         | Language::Css
         | Language::Scss
         | Language::Less
-        | Language::Jig => "",
+        | Language::Jig
+        | Language::Pack(_) => "",
     }
 }
 

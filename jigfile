@@ -186,6 +186,34 @@ run(
 doc(--open):    # Open them in a browser
     cargo doc --workspace --exclude weep --no-deps --locked {{--open}}
 
+# Build the pack host's test guest and the sample pack into their committed .wasm files
+#
+# crates/weep-plugin/tests/guest.wasm (which `cargo test -p weep-plugin` loads) and
+# examples/pack/pack.wasm, each a component wrapped by `wasm-tools component new`. Needs
+# Rust's wasm32-unknown-unknown target (rustup adds it; nixpkgs' rustc ships it), lld and
+# wasm-tools; on NixOS without them they come from `nix-shell -p lld wasm-tools`.
+[group("build")]
+pack-guest:
+    if command -v rustup >/dev/null; then rustup target add wasm32-unknown-unknown; fi
+    build='
+        set -euo pipefail
+        for dir in crates/weep-plugin/tests/guest examples/pack; do
+            (cd "$dir" && CARGO_TARGET_DIR=target cargo build --release --locked --target wasm32-unknown-unknown)
+        done
+        wasm-tools component new \
+            crates/weep-plugin/tests/guest/target/wasm32-unknown-unknown/release/weep_plugin_test_guest.wasm \
+            -o crates/weep-plugin/tests/guest.wasm
+        wasm-tools component new \
+            examples/pack/target/wasm32-unknown-unknown/release/weep_sample_pack.wasm \
+            -o examples/pack/pack.wasm
+        ls -l crates/weep-plugin/tests/guest.wasm examples/pack/pack.wasm
+    '
+    if command -v wasm-tools >/dev/null || ! command -v nix-shell >/dev/null; then
+        bash -c "$build"
+    else
+        nix-shell -p lld wasm-tools --run "bash -c '$build'"
+    fi
+
 # Build the release archive for this machine's system into dist/
 #
 # Linux: dist/weep-<version>-linux-<arch>.tar.gz; macOS: both arches, WEEP.app and

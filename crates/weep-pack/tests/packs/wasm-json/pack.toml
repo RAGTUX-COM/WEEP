@@ -1,0 +1,5 @@
+# A pack for weep-pack's tests only (`README.md`): JSON's grammar as Wasm.
+id = "wasm-json"
+name = "JSON as Wasm"
+version = "0.1.0"
+description = "tree-sitter-json 0.24.8 built to WebAssembly, for the tests of a pack's grammar"

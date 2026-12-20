@@ -1098,6 +1098,9 @@ impl SyntaxTree {
                 crate::markup::walk_css(root, text, 0, None, &mut out)
             }
             Language::Jig => walk_jig(root, text, &mut out),
+            // Symbols are read by code written for each grammar; a pack's
+            // has none yet (`docs/plugins.md`, step 2).
+            Language::Pack(_) => {}
         }
         out
     }

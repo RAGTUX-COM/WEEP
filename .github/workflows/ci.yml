@@ -61,13 +61,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # gpui links libxcb and libxkbcommon, and font-kit freetype and fontconfig.
+      # gpui links libxcb and libxkbcommon, and font-kit freetype and fontconfig. cmake
+      # builds wasmtime's C API for tree-sitter's `wasm` feature (a pack's grammar as
+      # Wasm); GitHub's macOS and Windows images have CMake already.
       - name: Install the build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
+            build-essential pkg-config cmake \
             libfontconfig-dev libfreetype6-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
