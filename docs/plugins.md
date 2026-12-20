@@ -107,6 +107,8 @@ A pack is a folder:
   ids). Its settings are under `<id>.`, a prefix no Fleet key and no `weep.` key uses,
   checked when the pack loads. A pack that claims a taken id, action, language, run.json
   type, test runner or build tool is not loaded, and the notification says which and why.
+  A test runner or build tool a pack's component supplies is named `<id>:<name>` in its rows
+  ("Seams" below); a bare name is a native one's.
   The bundled packs keep their ids and keys as they are today: Fleet's where Fleet has one,
   `weep.` and `weep/` for WEEP's own.
 - **Quiet until needed** (rule 4) holds for every pack. Its rows show nothing until a file of
@@ -491,16 +493,86 @@ What is left of step 3:
   `id` and `data_dir`. Which parts a pack has (its actions, runners, build tool, manifest
   help) the host learns from the component; the manifest's parts and the component's
   exports should be checked against each other by `--check-pack`.
-- Moving libtest's dialect and cargo's project onto the seam. The world can carry their
-  shapes, but the native seams cannot take a pack's answers as they are: weep-run's
-  `Suite::kind` and `Dialect`'s sides and unit are `&'static str`, `Dialect` is function
-  pointers, weep-cargo's `Action::id`, `Preset` and `Words` are `&'static str`, and
-  weep-crates' `Help` is a static row. They need owned strings before a pack fills them.
-- The world covers a runner's reader, not the rest of weep-run's `Runner` (which command is
-  a test run, the plan's command, rerun of the failed, debug of one, a source file's tests)
-  nor `Dialect`'s name splitting and failure reading; weep-cargo's choices (check boxes,
-  presets, settings); weep-crates' `plan` and the network. Each is added when a pack needs
-  it.
+- The seams take a pack's answers now (branch `lane/pack-seams`, "Seams" below); the app
+  registers a loaded pack's parts with `weep_plugin::seams::register` (the wire lane's).
+
+## Seams
+
+Built on branch `lane/pack-seams`: the three seams a pack's code fills take owned or shared
+data, and each finds a name among its native implementations and those supplied at run time.
+
+- **weep-run** (`testing::runner`). `Suite::kind`, `Runner::id` and `Dialect`'s sides and
+  unit are `Cow<'static, str>`; `Dialect`'s three rules and `Runner::plan` are `Func`s (a
+  native `&'static` function or an `Arc`'d one that holds what it calls), called as before,
+  `(dialect.path)(name)`. The supplying side is the trait `External` (a reader for a run, a
+  dialect, plain by default); `Runner::external(id, external)` makes it a `Runner` that runs
+  its row's command as it resolves, with none of a native runner's extras, and
+  `own_rows_only`: it says yes to every command, so only rows of its own run.json type go to
+  it, never a `command` row (`pack::test_runner_of` skips it). A reader that cannot be made
+  says why in the console and leaves the lines there.
+- **weep-cargo**. `Action::id`, `Preset` and every field of `Words` are `Cow<'static, str>`
+  (`Project::presets` hands back a `Cow` of a slice); `BuildTool::id` is too, and its
+  `loader` is a native function or a `build::External` (`BuildTool::load(dir)`).
+  `BuildTool::external(id, words, external)` makes one with no messages, coverage or places;
+  `Words::named(name, manifest)` gives one known by its name alone WEEP's sentences and the
+  build tool's tool's own icon. The app keeps the words it draws as `&'static str`
+  (`cargo_tool::fixed`: a native word as it is, another kept once per distinct text).
+- **weep-crates** (`help`). `Help::build_tool` is `Cow<'static, str>` and its `opener` a
+  native function or a ready `Helper` (`Help::open(cache)`). `Help::external(name, helper)`
+  has no lock file, cache or settings key: no network.
+- **Registries.** Each crate has `register`, `unregister` and the lookups it had
+  (`testing::runner`, `weep_cargo::build_tool`, `weep_crates::help`), which return an `Arc`
+  where they returned a `&'static`: the native ones first, then those supplied. A supplied
+  name must be `<pack-id>:<name>`, both parts present: one without a `:` is refused, so a
+  pack never takes or shadows a native name (`cargo`, `npm`, `libtest`, `vitest`). npm's
+  build tool and help stay in `weep-npm`, beside cargo's in the lookup of `pack.rs`.
+- **The naming decision.** A pack's rows name its runners and its build tool
+  `<pack-id>:<name>`, never by a bare name: a runner's `<name>` is one of the dialects its
+  component lists (`test-runner.dialects`), and a build tool's `<name>` is the rows' choice
+  (the component exports one build tool and one manifest help; the help is found by the
+  build tool's name, as a native help is). So names from two packs never meet, the
+  registry knows whose part a name is, and the form is the one a pack's actions already
+  have (`<id>:<action>`).
+- **The adapter** (`weep_plugin::seams`, no feature). `PackRunner` (an `External`: a
+  `Pack::reader` per run, each line through `feed`, `finish` at the end, the world's events
+  turned into weep-run's; a call that fails says so in the console once and leaves the rest
+  of the run's lines there), `PackBuildTool` (the first of the row's manifests in the
+  folder, its text to `Pack::project`, the rows as `build::Node`s, an action's launch
+  through `Pack::launch` as the run.json row), `PackHelper` (`survey_at` and `complete_at`
+  through the pack, `plan` answering "cut short, typing asks again"). The pack is held as
+  `Arc<Mutex<Pack>>` (`seams::Shared`). `seams::register(pack, rows)` registers every
+  dialect as `<pack-id>:<dialect>` and, for each build tool the pack's rows name, its build
+  tool and help where it exports them, refusing a row that names another pack's; what it
+  returns (`Registered`) takes them away again.
+- **What weep-pack's claims need** (the wire lane's crate, not changed here). Today a pack's
+  rows may name a test runner or build tool by any name not taken. For a pack from outside,
+  `claims::problems` should also refuse a `test_runners` name or a `build_tool` that is not
+  `<id>:<name>` with its own `id` and a non-empty `<name>` ("the test runner `x` is not named
+  `<id>:<name>`"), as the registries do; a bundled pack keeps native names. Whether a
+  runner's `<name>` is one of the component's dialects, and whether a row naming a build
+  tool has a component exporting one, is known only once the component loads: `--check-pack`
+  and the load should check them there (`Pack::dialects`, `has_build_tool`).
+- **Tests.** Each seam with a runtime-supplied double (`runner::tests`, `weep-cargo`'s
+  `lib.rs`, `help::tests`: found by name, read, gone after `unregister`, a native name
+  refused); `crates/weep-plugin/tests/seams.rs` end to end: the sample pack's TAP lines in,
+  the Tests tool's events and tree out (`sample:tap`), a reader lost to a restart, the test
+  guest's project, launch, survey and completion found as `tasks:tasks`, another pack's
+  build tool refused.
+
+What the first world still lacks against the native traits, none of it added here (each is
+added with a pack that needs it, and its tests):
+
+- weep-run's `Runner`: which command is a test run (a pack's runner takes its own rows'
+  commands as they are), `weep.tests.runner`'s variants, the machine's setup, the plan's own
+  command (a reporter's flags), rerun of the failed, the fallback form, a listing, debug of
+  one test, a source file's tests in the gutter.
+- `Dialect`: name splitting (a pack's names are each one row), failure reading from output
+  (a pack says a failure itself with the `failure` event), the comparison's texts, the
+  sides' words and a benchmark's unit (plain: `left`, `right`, `ns/iter`).
+- weep-cargo: choices (check boxes, `toggle`, `retain`), presets, settings and notes, the
+  build tool's own words and icon, machine-read messages, coverage, places in the manifest.
+- weep-crates: `Helper::plan` (answered "cut short"), the lock file, the registry's cache
+  and the network (refused by the capabilities anyway), `filter_text`.
 
 ## Left open
 

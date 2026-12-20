@@ -89,7 +89,7 @@ pub(super) fn tool_side(tool: Tool) -> Side {
 /// main thread: each is a pass over every file of the workspace.
 struct Indexed {
     present: crate::pack::Present,
-    manifests: Vec<crate::pack::Manifests<&'static weep_cargo::BuildTool>>,
+    manifests: Vec<crate::pack::Manifests<std::sync::Arc<weep_cargo::BuildTool>>>,
     databases: super::databases::DatabaseFiles,
     languages: Vec<&'static weep_lang::Language>,
 }

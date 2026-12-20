@@ -18,6 +18,7 @@
 
 use crate::manifest::Manifest;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weep_cargo::build::{
@@ -37,17 +38,17 @@ const GLOB_DEPTH: usize = 6;
 /// What the tool says for npm's kind of project. WEEP's own words
 /// (estimates).
 pub const WORDS: Words = Words {
-    name: "npm",
-    icon: "weep/npm",
+    name: Cow::Borrowed("npm"),
+    icon: Cow::Borrowed("weep/npm"),
     // In the bundled JetBrains Mono (checked against its `cmap`), beside
     // cargo's filled one.
-    glyph: "◇",
-    units: "Packages",
-    options: "More",
-    empty: "Open a folder with a package.json to see its scripts",
-    failed: "package.json was not read",
-    loading: "Reading package.json…",
-    refused: "Not changed",
+    glyph: Cow::Borrowed("◇"),
+    units: Cow::Borrowed("Packages"),
+    options: Cow::Borrowed("More"),
+    empty: Cow::Borrowed("Open a folder with a package.json to see its scripts"),
+    failed: Cow::Borrowed("package.json was not read"),
+    loading: Cow::Borrowed("Reading package.json…"),
+    refused: Cow::Borrowed("Not changed"),
 };
 
 /// One package: its folder, name, version and scripts.
@@ -179,12 +180,12 @@ impl NpmProject {
                 file: Some(package.file()),
                 actions: vec![
                     Action {
-                        id: "run",
+                        id: "run".into(),
                         kind: ActionKind::Run,
                         label: format!("Run '{name}'"),
                     },
                     Action {
-                        id: "debug",
+                        id: "debug".into(),
                         kind: ActionKind::Debug,
                         label: format!("Debug '{name}'"),
                     },

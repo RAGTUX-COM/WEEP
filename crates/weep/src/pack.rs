@@ -38,6 +38,7 @@
 
 use crate::workspace::Tool;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use weep_cargo::BuildTool;
 use weep_dap::AdapterCommand;
 use weep_lang::{Language, LANGUAGES};
@@ -49,32 +50,32 @@ pub const COMMAND: &str = "command";
 
 /// The test runners of a language, in its row's order: one for each
 /// run.json type that has one.
-pub fn test_runners(row: &Language) -> impl Iterator<Item = &'static Runner> {
+pub fn test_runners(row: &Language) -> impl Iterator<Item = Arc<Runner>> {
     row.test_runners
         .iter()
         .filter_map(|(_, name)| weep_run::testing::runner(name))
 }
 
 /// The test runner of the rows of a run.json `"type"`.
-pub fn test_runner_of_run_type(kind: &str) -> Option<&'static Runner> {
+pub fn test_runner_of_run_type(kind: &str) -> Option<Arc<Runner>> {
     weep_lang::test_runner_of_run_type(kind).and_then(weep_run::testing::runner)
 }
 
 /// The build tool of a language.
-pub fn build_tool(row: &Language) -> Option<&'static BuildTool> {
+pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
     row.build_tool.and_then(build_tool_named)
 }
 
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
 /// pack's in `weep-npm`).
-pub fn build_tool_named(name: &str) -> Option<&'static BuildTool> {
+pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name).or_else(|| weep_npm::build_tool(name))
 }
 
 /// The manifest help of the build tool with this name, in whichever
 /// crate implements it.
-fn manifest_help_named(name: &str) -> Option<&'static weep_crates::Help> {
+fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
     weep_crates::help(name).or_else(|| weep_npm::manifest_help(name))
 }
 
@@ -90,7 +91,7 @@ pub fn is_lookups_key(key: &str) -> bool {
 }
 
 /// The build tool that reads the file at `path` as its manifest.
-pub fn build_tool_of_manifest(path: &Path) -> Option<&'static BuildTool> {
+pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
     weep_lang::of_manifest(path).and_then(build_tool)
 }
 
@@ -103,14 +104,14 @@ pub fn checker(row: &Language) -> Option<&'static weep_lsp::checker::Checker> {
 fn runner_claiming(
     rows: impl IntoIterator<Item = &'static Language>,
     command: &Command,
-) -> Option<&'static Runner> {
+) -> Option<Arc<Runner>> {
     rows.into_iter()
         .flat_map(test_runners)
-        .find(|r| (r.is_test)(command))
+        .find(|r| !r.own_rows_only && (r.is_test)(command))
 }
 
 /// The runner whose tests `command` runs, whichever language's it is.
-pub fn test_runner_of(command: &Command) -> Option<&'static Runner> {
+pub fn test_runner_of(command: &Command) -> Option<Arc<Runner>> {
     runner_claiming(LANGUAGES, command)
 }
 
@@ -120,7 +121,7 @@ pub fn test_runner_of(command: &Command) -> Option<&'static Runner> {
 /// runner for each of several types); one that is no language's
 /// (`command`) of each runner in the table's order. `None`: the
 /// configuration runs in a run tab.
-pub fn test_runner_for(kind: &str, command: &Command) -> Option<&'static Runner> {
+pub fn test_runner_for(kind: &str, command: &Command) -> Option<Arc<Runner>> {
     match weep_lang::of_run_type(kind) {
         Some(_) => test_runner_of_run_type(kind).filter(|r| (r.is_test)(command)),
         None => test_runner_of(command),
@@ -134,7 +135,7 @@ pub fn test_runner_for(kind: &str, command: &Command) -> Option<&'static Runner>
 pub fn test_runner_variants() -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
     for runner in LANGUAGES.iter().flat_map(test_runners) {
-        for variant in runner.variants {
+        for variant in runner.variants.iter() {
             if !out.contains(variant) {
                 out.push(*variant);
             }
@@ -144,7 +145,7 @@ pub fn test_runner_variants() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The build tool whose rows a run.json `"type"` is.
-pub fn build_tool_of_run_type(kind: &str) -> Option<&'static BuildTool> {
+pub fn build_tool_of_run_type(kind: &str) -> Option<Arc<BuildTool>> {
     weep_lang::of_run_type(kind).and_then(build_tool)
 }
 
@@ -184,7 +185,7 @@ pub fn manifests_among<'a, T: Clone + PartialEq>(
 
 /// The build tools with a manifest among a workspace's files, at its root
 /// or below it, in the table's order.
-pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<&'static BuildTool>> {
+pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     let tools = LANGUAGES
         .iter()
         .filter_map(|row| Some((ById(build_tool(row)?), row.manifests)));
@@ -201,13 +202,13 @@ pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<&'static BuildTool>> {
 /// the build tools present: the one's own name and icon ("npm"), several
 /// by all their names ("Cargo and npm") under the first's icon. `None`
 /// where there is none: the tool keeps the name it has always had.
-pub fn build_tool_title(tools: &[&'static BuildTool]) -> Option<(String, &'static str)> {
-    let names: Vec<&str> = tools.iter().map(|t| t.words.name).collect();
+pub fn build_tool_title(tools: &[Arc<BuildTool>]) -> Option<(String, &'static str)> {
+    let names: Vec<&str> = tools.iter().map(|t| &*t.words.name).collect();
     let name = match names.split_last()? {
         (one, []) => one.to_string(),
         (last, rest) => format!("{} and {last}", rest.join(", ")),
     };
-    Some((name, tools.first()?.words.icon))
+    Some((name, crate::cargo_tool::fixed(&tools.first()?.words.icon)))
 }
 
 /// The titles of the build tool's tool's actions under that name, by
@@ -220,8 +221,8 @@ pub fn build_tool_action_titles(name: &str) -> Vec<(&'static str, String)> {
 }
 
 /// A build tool compared by its name.
-#[derive(Clone, Copy)]
-struct ById(&'static BuildTool);
+#[derive(Clone)]
+struct ById(Arc<BuildTool>);
 
 impl PartialEq for ById {
     fn eq(&self, other: &Self) -> bool {
@@ -243,7 +244,7 @@ pub fn root_files(root: &Path) -> Vec<String> {
 
 /// The manifest help for the file at `path`: of the build tool whose
 /// manifest it is.
-pub fn manifest_help(path: &Path) -> Option<&'static weep_crates::Help> {
+pub fn manifest_help(path: &Path) -> Option<Arc<weep_crates::Help>> {
     weep_lang::of_manifest(path)?
         .build_tool
         .and_then(manifest_help_named)
@@ -545,8 +546,8 @@ impl Present {
 
     /// The build tools of the languages present, each once, in the
     /// table's order.
-    pub fn build_tools(&self) -> Vec<&'static BuildTool> {
-        let mut tools: Vec<&'static BuildTool> = Vec::new();
+    pub fn build_tools(&self) -> Vec<Arc<BuildTool>> {
+        let mut tools: Vec<Arc<BuildTool>> = Vec::new();
         for tool in self.0.iter().filter_map(|row| build_tool(row)) {
             if !tools.iter().any(|t| t.id == tool.id) {
                 tools.push(tool);
@@ -632,20 +633,27 @@ mod tests {
 
     #[test]
     fn rusts_row_reaches_todays_tools() {
-        let runners: Vec<&str> = test_runners(rust()).map(|r| r.id).collect();
+        let runners: Vec<String> = test_runners(rust()).map(|r| r.id.to_string()).collect();
         assert_eq!(runners, ["libtest"]);
         assert_eq!(
-            test_runner_of_run_type("cargo").map(|r| r.id),
+            test_runner_of_run_type("cargo")
+                .map(|r| r.id.to_string())
+                .as_deref(),
             Some("libtest")
         );
-        assert_eq!(build_tool(rust()).map(|t| t.id), Some("cargo"));
+        assert_eq!(
+            build_tool(rust()).map(|t| t.id.to_string()).as_deref(),
+            Some("cargo")
+        );
         assert_eq!(adapter_name("cargo"), Some(weep_dap::LLDB_DAP));
         assert!(debug_build("cargo").is_some());
         assert_eq!(
-            manifest_help(Path::new("/w/a/Cargo.toml")).map(|h| h.build_tool),
+            manifest_help(Path::new("/w/a/Cargo.toml"))
+                .map(|h| h.build_tool.to_string())
+                .as_deref(),
             Some("cargo")
         );
-        let kinds: Vec<&str> = toolchain_kinds().iter().map(|k| k.id).collect();
+        let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
         assert_eq!(kinds, ["rust", "node"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
@@ -698,9 +706,14 @@ mod tests {
         assert!(test_runner_of_run_type("gradle").is_none());
         assert!(test_runner_of_run_type(COMMAND).is_none());
         // The web rows have a runner for each of their test types.
-        let runners: Vec<&str> = test_runners(web()).map(|r| r.id).collect();
+        let runners: Vec<String> = test_runners(web()).map(|r| r.id.to_string()).collect();
         assert_eq!(runners, ["vitest", "jest", "mocha", "node-test"]);
-        assert_eq!(test_runner_of_run_type("jest").map(|r| r.id), Some("jest"));
+        assert_eq!(
+            test_runner_of_run_type("jest")
+                .map(|r| r.id.to_string())
+                .as_deref(),
+            Some("jest")
+        );
         assert!(build_tool(web()).is_none());
         assert!(checker(web()).is_none());
         assert!(manifest_help(Path::new("/w/tsconfig.json")).is_none());
@@ -721,19 +734,44 @@ mod tests {
     #[test]
     fn package_json_reaches_the_second_build_tool() {
         let js = weep_lang::language("javascript").unwrap();
-        assert_eq!(build_tool(js).map(|t| t.id), Some("npm"));
-        assert_eq!(build_tool_named("npm").map(|t| t.words.name), Some("npm"));
-        assert_eq!(build_tool_named("cargo").map(|t| t.id), Some("cargo"));
+        assert_eq!(
+            build_tool(js).map(|t| t.id.to_string()).as_deref(),
+            Some("npm")
+        );
+        assert_eq!(
+            build_tool_named("npm")
+                .map(|t| t.words.name.to_string())
+                .as_deref(),
+            Some("npm")
+        );
+        assert_eq!(
+            build_tool_named("cargo")
+                .map(|t| t.id.to_string())
+                .as_deref(),
+            Some("cargo")
+        );
         assert!(build_tool_named("gradle").is_none());
         let file = Path::new("/w/web/package.json");
-        assert_eq!(manifest_help(file).map(|h| h.build_tool), Some("npm"));
+        assert_eq!(
+            manifest_help(file)
+                .map(|h| h.build_tool.to_string())
+                .as_deref(),
+            Some("npm")
+        );
         assert_eq!(
             manifest_help(file).map(|h| h.lookups_key),
             Some("weep.npm.registryLookups")
         );
-        assert_eq!(build_tool_of_manifest(file).map(|t| t.id), Some("npm"));
         assert_eq!(
-            build_tool_of_manifest(Path::new("/w/Cargo.toml")).map(|t| t.id),
+            build_tool_of_manifest(file)
+                .map(|t| t.id.to_string())
+                .as_deref(),
+            Some("npm")
+        );
+        assert_eq!(
+            build_tool_of_manifest(Path::new("/w/Cargo.toml"))
+                .map(|t| t.id.to_string())
+                .as_deref(),
             Some("cargo")
         );
         assert!(build_tool_of_manifest(Path::new("/w/package-lock.json")).is_none());
@@ -741,13 +779,22 @@ mod tests {
         // and debugged by the web languages' adapter, nothing built
         // first, JavaScript's icon.
         for kind in ["npm", "node"] {
-            assert_eq!(build_tool_of_run_type(kind).map(|t| t.id), Some("npm"));
+            assert_eq!(
+                build_tool_of_run_type(kind)
+                    .map(|t| t.id.to_string())
+                    .as_deref(),
+                Some("npm")
+            );
             assert_eq!(adapter_name(kind), Some(weep_dap::JS_DEBUG), "{kind}");
             assert!(debug_build(kind).is_none());
             assert_eq!(file_of_run_type(kind).as_deref(), Some("a.js"));
             // A `node` row may be Node's own test runner's (`--test`).
-            let runner = test_runner_of_run_type(kind).map(|r| r.id);
-            assert_eq!(runner, (kind == "node").then_some("node-test"), "{kind}");
+            let runner = test_runner_of_run_type(kind).map(|r| r.id.to_string());
+            assert_eq!(
+                runner.as_deref(),
+                (kind == "node").then_some("node-test"),
+                "{kind}"
+            );
         }
         // Coverage through the project's test runner (the web pack's
         // merge); no checker of its own, so that tool stays away.
@@ -800,11 +847,15 @@ mod tests {
         let build = command("cargo", &["build"]);
         // A `cargo` row, and a `command` row that starts cargo itself.
         assert_eq!(
-            test_runner_for("cargo", &test).map(|r| r.id),
+            test_runner_for("cargo", &test)
+                .map(|r| r.id.to_string())
+                .as_deref(),
             Some("libtest")
         );
         assert_eq!(
-            test_runner_for(COMMAND, &test).map(|r| r.id),
+            test_runner_for(COMMAND, &test)
+                .map(|r| r.id.to_string())
+                .as_deref(),
             Some("libtest")
         );
         assert!(test_runner_for("cargo", &build).is_none());
@@ -817,24 +868,32 @@ mod tests {
         // A language with several: each type's rows go to its own runner,
         // which says whether the command is a test run.
         let vitest = command("node", &["node_modules/vitest/vitest.mjs", "--run"]);
-        let by = |kind: &str, command: &Command| test_runner_for(kind, command).map(|r| r.id);
-        assert_eq!(by("vitest", &vitest), Some("vitest"));
+        let by = |kind: &str, command: &Command| {
+            test_runner_for(kind, command).map(|r| r.id.to_string())
+        };
+        assert_eq!(by("vitest", &vitest).as_deref(), Some("vitest"));
         assert_eq!(by("jest", &vitest), None);
-        assert_eq!(by(COMMAND, &vitest), Some("vitest"));
-        assert_eq!(by("node", &command("node", &["--test"])), Some("node-test"));
+        assert_eq!(by(COMMAND, &vitest).as_deref(), Some("vitest"));
+        assert_eq!(
+            by("node", &command("node", &["--test"])).as_deref(),
+            Some("node-test")
+        );
         assert_eq!(by("node", &command("node", &["main.js"])), None);
-        assert_eq!(test_runner_of(&test).map(|r| r.id), Some("libtest"));
+        assert_eq!(
+            test_runner_of(&test).map(|r| r.id.to_string()).as_deref(),
+            Some("libtest")
+        );
         assert!(test_runner_of(&build).is_none());
     }
 
     #[test]
     fn manifests_are_found_at_the_root_and_below_it() {
-        let found = |files: &[&str]| -> Vec<(&str, Vec<String>)> {
+        let found = |files: &[&str]| -> Vec<(&'static str, Vec<String>)> {
             build_tools_among(files)
                 .into_iter()
                 .map(|m| {
                     let paths = m.paths.iter().map(|p| p.display().to_string()).collect();
-                    (m.tool.id, paths)
+                    (crate::cargo_tool::fixed(&m.tool.id), paths)
                 })
                 .collect()
         };
@@ -980,7 +1039,11 @@ mod tests {
                 assert!(here.offers(tool), "{tool:?}");
             }
             assert!(here.hidden_actions().is_empty());
-            let tools: Vec<&str> = here.build_tools().iter().map(|t| t.id).collect();
+            let tools: Vec<String> = here
+                .build_tools()
+                .iter()
+                .map(|t| t.id.to_string())
+                .collect();
             assert_eq!(tools, ["cargo"]);
             let checkers: Vec<(&str, &str)> =
                 here.checkers().map(|(row, c)| (row.id, c.id)).collect();

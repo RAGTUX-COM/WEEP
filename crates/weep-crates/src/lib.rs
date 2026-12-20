@@ -37,4 +37,4 @@ pub use names::{name_candidates, NameCandidate, NameSource};
 pub use registry::{Config, Failure, Found, Network, Origin, Registry, SearchHit};
 pub use versions::{bump, check, Check, Edit, Problem};
 
-pub use help::{help, helps, Completion, CratesIo, Help, Helper, Plan};
+pub use help::{help, helps, Completion, CratesIo, Help, Helper, Opener, Plan};
