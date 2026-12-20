@@ -7,9 +7,10 @@ planned, what makes the tools show, the network and what the probe saw that matt
 Keep it current: as rungs are built it becomes the pack's record, in the form of
 `docs/python.md`.
 
-**Nothing in it is decided yet** except what the roadmap's rules already decide. Each point is
-marked: **Decided (rule N)** where a rule of admission settles it, **Recommended** where it is
-this document's proposal for the owner, **Not determined** where a check must come first.
+**The owner took every recommendation on 2026-12-20**: the eleven decisions below and what
+makes the tools show. Each point is marked: **Decided (rule N)** where a rule of admission
+settles it, **Decided by the owner** where it was this document's recommendation and is now
+taken (the reasoning is kept as written), **Not determined** where a check must come first.
 
 ## Sources
 
@@ -74,7 +75,7 @@ The probe's tiers after reconciling its two lanes (`00-synthesis.md`): of 187 fe
 - **Decided (rule 8).** The pack is a bundled pack in `packs/<id>/` (rows as data), with code
   only where a seam needs it, by a native name as `weep-cmake` is.
 
-## Decisions to take
+## Decisions (taken by the owner, 2026-12-20)
 
 ### 1. The C# server: roslyn-ls, csharp-ls as the fallback
 
@@ -95,8 +96,8 @@ when roslyn-ls is not found** (programs `roslyn-language-server`, then
 `Microsoft.CodeAnalysis.LanguageServer` as nixpkgs names it, then `csharp-ls`). roslyn-ls
 starts with `--stdio --autoLoadProjects --clientProcessId <WEEP's pid>`, so no notification of
 its own is needed to load a folder; the chosen solution (decision 6) is sent as `solution/open`
-only where a workspace holds more than one. **The owner decides**: whether csharp-ls is in the
-rule at all (it gives far fewer diagnostics), and whether its single-maintainer state matters.
+only where a workspace holds more than one. **Decided by the owner (2026-12-20), as recommended:** csharp-ls stays in the rule as the
+fallback, despite its fewer diagnostics and its single maintainer.
 
 To check at rung 1: roslyn-ls's settings sections (recalled: pipe-separated names such as
 `csharp|inlay_hints`, which WEEP's `workspace/configuration` answer must map from
@@ -118,8 +119,8 @@ standing exists.
 **Recommended:** FsAutoComplete as F#'s only server, started with `--state-directory` set to a
 folder in WEEP's cache (its default is the working folder, so it would write into the project;
 the flag checked, the writes not). Its `fsharp/testDetected` feeds the Tests tool's gutter
-beside tree-sitter (decision 4). **The owner decides** nothing here unless he wants FSharpLint
-on by default (FsAutoComplete's linter setting; recalled).
+beside tree-sitter (decision 4). **Decided by the owner (2026-12-20), as recommended:** FsAutoComplete alone, FSharpLint left at
+FsAutoComplete's own default (recalled).
 
 ### 3. The debugger: netcoredbg, and what it lacks
 
@@ -144,8 +145,9 @@ emulated by WEEP where the adapter has none (count the stops, evaluate the messa
 if the debugger's common layer does not already. A .NET-only folder hides Memory, Disassembly
 and data breakpoints (`Rung::NativeDebug`, as for Python). No startup hook and no
 `DOTNET_MODIFIABLE_ASSEMBLIES` on a debuggee: nothing armed unasked (Rider arms Hot Reload on
-every debug start). **The owner decides**: whether macOS on Apple silicon without a .NET
-debugger is acceptable for now (the alternative is building netcoredbg from source).
+every debug start). **Decided by the owner (2026-12-20), as recommended:** netcoredbg as above; macOS on Apple silicon
+without a .NET debugger is accepted for now (that netcoredbg has no release there is recalled,
+to check; building it from source is the later way).
 
 ### 4. Tests: `dotnet test`, and which protocol
 
@@ -177,7 +179,7 @@ icons from the syntax tree (`[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[Test
 `--filter "FullyQualifiedName=..."`; a test debugged by `VSTEST_HOST_DEBUG=1` (the host prints
 its pid and waits; recalled) and netcoredbg's attach. Microsoft.Testing.Platform projects:
 their own console output first, TRX only where the project has the extension (recalled), to
-check. **The owner decides**: the protocol (1, 2 or 3).
+check. **Decided by the owner (2026-12-20), as recommended:** option 1, option 2 kept in reserve.
 
 ### 5. The formatters
 
@@ -189,13 +191,13 @@ installed by WEEP; F# by FsAutoComplete, which calls Fantomas (Apache-2.0; the p
 `fantomas` tool, else a global one; recalled), a missing Fantomas said with its install line.
 `dotnet format` is no formatter here: it is the "cleanup" that rewrites files on disk, a run row
 or an action, never on save. Both on Fleet's "On reformat" model, off on save by default.
-**The owner decides**: whether CSharpier's `Auto` follows Prettier's (on where the project has
-it, the departure the owner confirmed for Prettier on 2026-12-09).
+**Decided by the owner (2026-12-20), as recommended:** the formatters as above; CSharpier's `Auto`
+follows Prettier's (on where the project has it).
 
 ### 6. The solution without a project model
 
 **Decided (rule 5):** no wizard, no per-language project tree. **Recommended:** the solution
-and project files are a fourth build tool behind the seam cargo, npm and CMake already fill
+and project files are a fifth build tool behind the seam cargo, npm, CMake and `pyproject` already fill
 (`weep_cargo::BuildTool`), in a crate of its own (`weep-dotnet`, as `weep-cmake`), with:
 
 - **A row of its own for the project files** (as CMake's): `.sln`, `.slnx`, `.slnf`,
@@ -223,8 +225,8 @@ and project files are a fourth build tool behind the seam cargo, npm and CMake a
 - **Build output**: MSBuild's canonical lines (`file(line,col): error CODE: message
   [project]`, the form CMake's reader already takes for MSVC) into Problems.
 
-**The owner decides**: the build tool as described; and whether Fleet's `dotnet/solution/*`
-ids are aliases of `weep/build/*` (recommended) or the .NET row's own.
+**Decided by the owner (2026-12-20), as recommended:** the build tool as described, and Fleet's
+`dotnet/solution/*` ids as aliases of `weep/build/*`.
 
 ### 7. The .NET SDK as a toolchain kind
 
@@ -237,7 +239,7 @@ whose choice is the install root, whose item shows the SDK version the host reso
 workspace (`dotnet --version` in the root, on Smart Mode or the selector, with the
 environment of "The network"), a `global.json` that no install satisfies said with its line
 (`dotnet-install.sh --version <v>`, recalled form), never downloaded (Rider offers an automatic
-SDK download; WEEP does not, rule 4). **The owner decides**: kind or no kind.
+SDK download; WEEP does not, rule 4). **Decided by the owner (2026-12-20), as recommended:** the .NET SDK is the fourth toolchain kind.
 
 ### 8. NuGet help in project files
 
@@ -250,7 +252,7 @@ from the user's own settings), with the web pack's rules: only the public feed, 
 the `NuGet.Config` chain names another source or clears the defaults, nothing for a package a
 `packageSourceMapping` sends elsewhere, no credential sent. Vulnerable and deprecated packages
 from `dotnet list package --vulnerable --deprecated --format json` on the user's act (it
-reaches the feeds). **The owner decides**: the key and the rules (they copy npm's).
+reaches the feeds). **Decided by the owner (2026-12-20), as recommended:** `weep.nuget.registryLookups` with npm's rules.
 
 ### 9. Installs on a click
 
@@ -259,8 +261,8 @@ reaches the feeds). **The owner decides**: the key and the rules (they copy npm'
 `dotnet tool install --tool-path <WEEP's folder> <id>`, on the click, under the environment
 of "The network". roslyn-ls: its usage line names it `roslyn-language-server`, consistent with
 a .NET tool of that name (recalled, to check before offering it); until checked, its install
-line only. netcoredbg: the pinned archive (decision 3). **The owner decides**: the third
-manager.
+line only. netcoredbg: the pinned archive (decision 3). **Decided by the owner (2026-12-20), as recommended:** `dotnet` is the third manager (roslyn-ls's
+package still to check before it is offered).
 
 ### 10. Razor: the route left open
 
@@ -270,14 +272,13 @@ may stop publishing it); roslyn-ls's Razor "cohosting" through `--razorSourceGen
 `--razorDesignTimePath` and `--extension` (flags checked), whose assemblies Microsoft ships
 inside its unfree VS Code extension though they are built from MIT sources; csharp-ls's
 `--features razor-support` (flag checked, behaviour not). **Recommended:** Razor and Blazor at
-rung 0 only, the route chosen after each is run on a `.razor` fixture. **The owner decides**:
-whether Razor is in the pack at all.
+rung 0 only, the route chosen after each is run on a `.razor` fixture. **Decided by the owner (2026-12-20), as recommended:** Razor and Blazor are in the
+pack at rung 0, the route chosen after the three are run on a fixture.
 
 ### 11. One pack or two
 
 **Recommended:** one bundled pack (`packs/dotnet/`, "C# and F#"): C#, F# and the project files
-share the toolchain, the build tool, the debugger and the test runner. **The owner decides**
-the id and name.
+share the toolchain, the build tool, the debugger and the test runner. **Decided by the owner (2026-12-20), as recommended:** one pack, id `dotnet`, name "C# and F#".
 
 ## The list of what will be missing
 
@@ -505,9 +506,9 @@ CMake's and no clangd), while a configuration file with no build tool brings not
 
 A `global.json`, `Directory.Build.props`, `Directory.Packages.props`, `NuGet.Config`,
 `.editorconfig`, `launchSettings.json`, `dotnet-tools.json`, `bin/` or `obj/` alone brings
-nothing. **The owner decides**: whether a project or solution file alone brings the build
-tool's tool (recommended, as `package.json` and `CMakeLists.txt` do), since a repository of
-another language often holds a small .NET project.
+nothing. **Decided by the owner (2026-12-20), as recommended:** a project or solution file alone brings the
+build tool's tool and nothing else, as `package.json` and `CMakeLists.txt` do, though a
+repository of another language often holds a small .NET project.
 
 ## The network
 
