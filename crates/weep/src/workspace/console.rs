@@ -436,7 +436,7 @@ impl Workspace {
     // ---- which connection -------------------------------------------------------
 
     /// The active editor's file, when it is a console.
-    fn console_file(&self, cx: &App) -> Option<(Entity<EditorView>, PathBuf)> {
+    pub(super) fn console_file(&self, cx: &App) -> Option<(Entity<EditorView>, PathBuf)> {
         let editor = self.active_editor()?.clone();
         let path = editor.read(cx).path(cx)?;
         is_sql(&path).then_some((editor, path))
@@ -562,6 +562,19 @@ impl Workspace {
         self.console.popup = Some((popup, path, ids, then));
         self.focus_later(handle, cx);
         cx.notify();
+    }
+
+    /// Attaches a file WEEP wrote (an object's definition) to `id`. It is
+    /// written to `layout.json` with the next choice made in the list, as
+    /// any file's.
+    pub(super) fn attach_sql_file(
+        &mut self,
+        path: PathBuf,
+        id: ConnectionId,
+        cx: &mut Context<Self>,
+    ) {
+        self.console.attached.insert(path, id);
+        self.sync_sql_editors(cx);
     }
 
     pub(super) fn console_overlays(&self) -> Option<AnyElement> {

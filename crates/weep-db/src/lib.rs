@@ -21,12 +21,15 @@
 //!   is in, the tables in scope with their aliases, the items.
 //! - [`inspect`]: the first inspections, only what the scope and the
 //!   catalog are sure of.
+//! - [`ddl`]: an object's definition as SQL, read when asked; [`reveal`],
+//!   the catalog object a name in a statement stands for.
 
 pub mod cache;
 pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+pub mod ddl;
 #[cfg(feature = "duckdb")]
 mod duck;
 #[cfg(not(feature = "duckdb"))]
@@ -37,6 +40,7 @@ pub mod grid;
 pub mod inspect;
 pub mod log;
 mod pg;
+pub mod reveal;
 pub mod script;
 pub mod secrets;
 pub mod session;

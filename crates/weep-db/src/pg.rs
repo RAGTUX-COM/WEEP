@@ -767,7 +767,7 @@ impl Postgres {
     }
 
     /// A catalog query's rows, every value in the server's text form.
-    fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
+    pub(crate) fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
         let messages = self
             .runtime
             .block_on(self.client.simple_query(sql))

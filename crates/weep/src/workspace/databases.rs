@@ -35,7 +35,7 @@
 //! an open transaction.
 
 use super::*;
-use crate::database_store::{ConnectionId, DatabaseStore, Scope, StoreEvent};
+use crate::database_store::{ConnectionId, DatabaseStore, DdlEvent, Scope, StoreEvent};
 use crate::database_tool::{DatabaseTool, DatabaseToolEvent, Verb};
 use crate::dialog::DialogEvent;
 use weep_db::secrets::Keep;
@@ -106,6 +106,8 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_copy_name))
         .on_action(cx.listener(Workspace::database_copy_qualified_name))
         .on_action(cx.listener(Workspace::database_open_connections))
+        .on_action(cx.listener(Workspace::database_open_ddl))
+        .on_action(cx.listener(Workspace::database_reveal))
 }
 
 /// The starts of the pack's action ids, for Goto to leave them out of a
@@ -262,6 +264,10 @@ impl Workspace {
             this.on_database_store_event(event, cx)
         })
         .detach();
+        cx.subscribe(&store, |this, _, event: &DdlEvent, cx| {
+            this.show_ddl(event, cx)
+        })
+        .detach();
         let tool = self.databases.tool.clone();
         cx.subscribe_in(&tool, window, Self::on_debug_view_event)
             .detach();
@@ -353,6 +359,11 @@ impl Workspace {
     fn on_database_tool_event(&mut self, event: &DatabaseToolEvent, cx: &mut Context<Self>) {
         match event {
             DatabaseToolEvent::Disconnect(id) => self.disconnect_asking(id, cx),
+            DatabaseToolEvent::OpenDdl { connection, object } => {
+                self.databases
+                    .store
+                    .update(cx, |store, cx| store.ddl(connection, object.clone(), cx));
+            }
             // Its rows in a result tab (`workspace/console.rs`).
             DatabaseToolEvent::OpenTable {
                 connection,
@@ -518,6 +529,119 @@ impl Workspace {
         self.database_verb(Verb::CopyQualifiedName, window, cx);
     }
 
+    /// `weep/database/open-ddl`: the selected object's definition, read
+    /// from the database and shown read-only ([`Workspace::show_ddl`]).
+    fn database_open_ddl(
+        &mut self,
+        _: &DatabaseOpenDdl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.database_verb(Verb::OpenDdl, window, cx);
+    }
+
+    /// A definition read (Open DDL): written read-only beside the
+    /// connection's catalog cache, attached to the connection and opened,
+    /// or the database's words in a notification.
+    fn show_ddl(&mut self, event: &DdlEvent, cx: &mut Context<Self>) {
+        let title = format!("Cannot show the definition of {}", event.object.name);
+        let text = match &event.result {
+            Ok(text) => text,
+            Err(e) => {
+                self.notify_error(&title, e.to_string(), cx);
+                return;
+            }
+        };
+        let path = self
+            .databases
+            .store
+            .read(cx)
+            .ddl_path(&event.connection, &event.object);
+        let Some(path) = path else {
+            self.notify_error(
+                &title,
+                "WEEP has no config folder to write it in".into(),
+                cx,
+            );
+            return;
+        };
+        if let Err(e) = weep_db::ddl::write_read_only(&path, text) {
+            self.notify_error(&title, format!("{}: {e}", path.display()), cx);
+            return;
+        }
+        // Its own connection, for completion and Reveal.
+        self.attach_sql_file(path.clone(), event.connection.clone(), cx);
+        let open = self
+            .documents
+            .iter()
+            .find(|d| d.read(cx).path.as_deref() == Some(path.as_path()))
+            .cloned();
+        if let Some(doc) = open {
+            doc.update(cx, |doc, cx| {
+                let _ = doc.reload_from_disk(cx);
+                doc.check_file(cx);
+            });
+        }
+        self.open_path(path, false, cx);
+        self.focus_active_editor(cx);
+    }
+
+    /// `weep/database/reveal`: the object named at the active SQL file's
+    /// caret selected in the Database tool, every row above it unfolded.
+    /// It reads only the catalog the store has (the last read, or the
+    /// cache's): nothing connects.
+    fn database_reveal(&mut self, _: &DatabaseReveal, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((editor, path)) = self.console_file(cx) else {
+            self.notify(
+                Level::Info,
+                "No SQL file",
+                Some(
+                    "Put the caret on a name in a .sql file to find it in the Database tool".into(),
+                ),
+                cx,
+            );
+            return;
+        };
+        let Some(info) = self.console_connection(&path, cx) else {
+            self.notify(
+                Level::Info,
+                "No connection",
+                Some("Choose the connection this file runs on first".into()),
+                cx,
+            );
+            return;
+        };
+        let (text, caret) =
+            editor.update(cx, |e, cx| (e.document.read(cx).buffer.text(), e.caret(cx)));
+        let catalog = info.catalog.clone();
+        let cx_complete = weep_db::complete::Context {
+            driver: &info.driver,
+            catalog: catalog.as_deref(),
+        };
+        let found = match weep_db::reveal::named_at(&text, caret, cx_complete) {
+            None => Err("There is no name at the caret".to_string()),
+            Some(Err(words)) => Err(words),
+            Some(Ok(named)) => catalog
+                .as_deref()
+                .and_then(|c| crate::database_tool::node_of(&info.id, c, &named))
+                .ok_or_else(|| "The Database tool has no row for it".to_string()),
+        };
+        match found {
+            Ok(node) => {
+                self.jump_to_tool(Tool::Database, window, cx);
+                self.databases
+                    .tool
+                    .update(cx, |tool, cx| tool.reveal(node, cx));
+            }
+            Err(words) => self.notify(
+                Level::Info,
+                format!("Not found in {}", info.name),
+                Some(words),
+                cx,
+            ),
+        }
+    }
+
     /// `weep/database/open-connections`: the connections file in the
     /// editor, written first where the workspace has none.
     fn database_open_connections(
@@ -631,8 +755,9 @@ mod tests {
         assert!(!db.iter().any(|id| id.starts_with(TABLE_ACTIONS)));
         // Every id of the pack is under one of the three starts.
         let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
-        assert_eq!(listed(true, true).len(), 37);
-        assert!(own.count() >= 37);
+        // 37, and the revisit's step 9's open-ddl and reveal.
+        assert_eq!(listed(true, true).len(), 39);
+        assert!(own.count() >= 39);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));

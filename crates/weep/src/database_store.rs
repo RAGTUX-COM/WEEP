@@ -35,6 +35,7 @@
 //! fetch(&mut self, &ConnectionId, key, from, limit, cx) -> Option<RequestId>   answered by `Fetched`
 //! count(&mut self, &ConnectionId, key, cx) -> Option<RequestId>        answered by `Counted`
 //! discard(&mut self, &ConnectionId, key)                              closes a kept result
+//! ddl(&mut self, &ConnectionId, ddl::Object, cx) -> Option<RequestId>   answered by `DdlEvent`
 //! ```
 //!
 //! A result tab keeps its result open on the connection (`weep_db::session`,
@@ -310,6 +311,8 @@ struct Live {
     counts: HashMap<u64, RequestId>,
     /// Commits (true) and rollbacks in flight.
     ends: HashMap<u64, (RequestId, bool)>,
+    /// Definitions asked (Open DDL), by the worker's id.
+    ddls: HashMap<u64, (RequestId, weep_db::ddl::Object)>,
     /// A ping asked by Test Connection on an open connection.
     pinging: bool,
     _pump: Task<()>,
@@ -333,6 +336,8 @@ struct Entry {
     keyring_works: bool,
     /// Statements asked before the connection opened.
     queued: Vec<(RequestId, String, usize, Option<u64>)>,
+    /// Definitions asked before the connection opened (Open DDL).
+    queued_ddls: Vec<(RequestId, weep_db::ddl::Object)>,
     mode: Transactions,
     transaction: TransactionState,
 }
@@ -354,6 +359,7 @@ impl Entry {
             asking: None,
             keyring_works: false,
             queued: Vec::new(),
+            queued_ddls: Vec::new(),
             mode: connection_mode,
             transaction: TransactionState::Idle,
         }
@@ -366,7 +372,8 @@ impl Entry {
                 if !live.runs.is_empty()
                     || !live.ends.is_empty()
                     || !live.fetches.is_empty()
-                    || !live.counts.is_empty() =>
+                    || !live.counts.is_empty()
+                    || !live.ddls.is_empty() =>
             {
                 Busy::Running
             }
@@ -537,6 +544,21 @@ pub struct AppliedEvent {
 }
 
 impl EventEmitter<AppliedEvent> for DatabaseStore {}
+
+/// A [`DatabaseStore::ddl`]'s answer (Open DDL, the revisit's step 9): the
+/// object's definition as SQL, or why there is none. An event of its own,
+/// as [`AppliedEvent`] is.
+pub struct DdlEvent {
+    /// What [`DatabaseStore::ddl`] returned; the workspace shows every
+    /// answer as it comes and needs none.
+    #[allow(dead_code)]
+    pub request: RequestId,
+    pub connection: ConnectionId,
+    pub object: weep_db::ddl::Object,
+    pub result: Result<String, weep_db::Error>,
+}
+
+impl EventEmitter<DdlEvent> for DatabaseStore {}
 
 impl DatabaseStore {
     /// The store of the workspace at `root`. It reads the files at once
@@ -1036,6 +1058,7 @@ impl DatabaseStore {
             fetches: HashMap::new(),
             counts: HashMap::new(),
             ends: HashMap::new(),
+            ddls: HashMap::new(),
             pinging: false,
             _pump: Self::pump(rx, id.clone(), serial, cx),
         };
@@ -1319,6 +1342,26 @@ impl DatabaseStore {
                     }
                     cx.emit(StoreEvent::Connection(id.clone()));
                 }
+                (
+                    _,
+                    Event::Ddl {
+                        id: ddl, result, ..
+                    },
+                ) => {
+                    let asked = self
+                        .entry_mut(id)
+                        .and_then(|e| e.live.as_mut())
+                        .and_then(|live| live.ddls.remove(&ddl));
+                    if let Some((request, object)) = asked {
+                        cx.emit(DdlEvent {
+                            request,
+                            connection: id.clone(),
+                            object,
+                            result,
+                        });
+                    }
+                    cx.emit(StoreEvent::Connection(id.clone()));
+                }
                 // What a later step of the pack adds to a worker's events.
                 #[allow(unreachable_patterns)]
                 _ => {}
@@ -1387,6 +1430,7 @@ impl DatabaseStore {
                         entry.server = Some(info.clone());
                         let schemas = entry.local.schemas.clone();
                         let queued = std::mem::take(&mut entry.queued);
+                        let queued_ddls = std::mem::take(&mut entry.queued_ddls);
                         if let Some(live) = &mut entry.live {
                             live.opened = true;
                             live.password = None;
@@ -1404,6 +1448,10 @@ impl DatabaseStore {
                                     None => live.worker.run(&sql, limit),
                                 };
                                 live.runs.insert(run, request);
+                            }
+                            for (request, object) in queued_ddls {
+                                let ddl = live.worker.ddl(object.clone());
+                                live.ddls.insert(ddl, (request, object));
                             }
                         }
                         // What the server said it is, for the tree before
@@ -1580,6 +1628,18 @@ impl DatabaseStore {
         cx: &mut Context<Self>,
     ) {
         let mut pages: Vec<(RequestId, bool)> = Vec::new();
+        let ddls: Vec<(RequestId, weep_db::ddl::Object)> = live
+            .as_ref()
+            .map(|live| live.ddls.values().cloned().collect())
+            .unwrap_or_default();
+        for (request, object) in ddls {
+            cx.emit(DdlEvent {
+                request,
+                connection: id.clone(),
+                object,
+                result: Err(error(message)),
+            });
+        }
         let (mut requests, mut ends): (Vec<RequestId>, Vec<(RequestId, bool)>) = live
             .map(|live| {
                 pages.extend(live.fetches.into_values().map(|r| (r, true)));
@@ -1632,6 +1692,18 @@ impl DatabaseStore {
     }
 
     fn fail_queued(&mut self, id: &ConnectionId, message: &str, cx: &mut Context<Self>) {
+        let ddls = self
+            .entry_mut(id)
+            .map(|e| std::mem::take(&mut e.queued_ddls))
+            .unwrap_or_default();
+        for (request, object) in ddls {
+            cx.emit(DdlEvent {
+                request,
+                connection: id.clone(),
+                object,
+                result: Err(error(message)),
+            });
+        }
         let queued = self
             .entry_mut(id)
             .map(|e| std::mem::take(&mut e.queued))
@@ -1732,6 +1804,42 @@ impl DatabaseStore {
             }
             _ => {
                 entry.queued.push((request, sql.to_string(), limit, key));
+                self.connect(id, cx);
+            }
+        }
+        Some(request)
+    }
+
+    /// Where an object's definition is shown (`weep_db::ddl::path`): beside
+    /// the connection's catalog cache in WEEP's config folder.
+    pub fn ddl_path(&self, id: &ConnectionId, object: &weep_db::ddl::Object) -> Option<PathBuf> {
+        let config = self.config_dir.as_deref()?;
+        let root = self.files(id.scope)?.root;
+        Some(weep_db::ddl::path(config, &root, &id.key, object))
+    }
+
+    /// Reads an object's definition from the database's catalog (Open DDL);
+    /// the answer is a [`DdlEvent`]. Asked by the user, so a connection
+    /// that is not open is opened first, as for a statement. `None`: there
+    /// is no such connection.
+    pub fn ddl(
+        &mut self,
+        id: &ConnectionId,
+        object: weep_db::ddl::Object,
+        cx: &mut Context<Self>,
+    ) -> Option<RequestId> {
+        self.next_request += 1;
+        let request = RequestId(self.next_request);
+        let entry = self.entry_mut(id)?;
+        match &mut entry.live {
+            Some(live) if live.opened => {
+                let ddl = live.worker.ddl(object.clone());
+                live.ddls.insert(ddl, (request, object));
+                cx.emit(StoreEvent::Connection(id.clone()));
+                cx.notify();
+            }
+            _ => {
+                entry.queued_ddls.push((request, object));
                 self.connect(id, cx);
             }
         }

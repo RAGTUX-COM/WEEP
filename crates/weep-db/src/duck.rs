@@ -494,7 +494,7 @@ impl DuckDb {
         }))
     }
 
-    fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
+    pub(crate) fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {
         self.run(sql, usize::MAX).map(catalog::rows)
     }
 

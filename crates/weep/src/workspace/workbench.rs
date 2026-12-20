@@ -2253,6 +2253,20 @@ impl Workspace {
             }
             entries.push(MenuEntry::Separator);
         }
+        // A SQL file with a connection: the name at the caret in the
+        // Database tool (the databases revisit's step 9).
+        let sql = editor
+            .read(cx)
+            .path(cx)
+            .filter(|p| super::console::is_sql(p));
+        if sql.is_some_and(|path| self.console_connection(&path, cx).is_some()) {
+            entries.extend(MenuEntry::labelled(
+                "Select in Database Tool",
+                "weep/database/reveal",
+                cx,
+            ));
+            entries.push(MenuEntry::Separator);
+        }
         entries.extend(Self::editor_menu(cx));
         self.open_menu(entries, position, Some(focus), cx);
     }

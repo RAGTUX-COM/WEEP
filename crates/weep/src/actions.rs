@@ -527,6 +527,10 @@ actions!(
         QueryOutputJumpToTool,
         // The Query Output tool's own: the selected log entry.
         QueryOutputCopy,
+        // The revisit's step 9: the selected object's definition, and the
+        // name at a SQL file's caret selected in the tool.
+        DatabaseOpenDdl,
+        DatabaseReveal,
     ]
 );
 
