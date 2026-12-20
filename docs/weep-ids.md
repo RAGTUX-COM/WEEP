@@ -325,6 +325,21 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
 | `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
 
+### The connection form, and connections in and out (the revisit's step 12)
+
+The form is an editor tab (`docs/databases.md`, decision 12); its values go to the two connection
+files above and its password to the keyring under the name above. Shown with the tool's actions.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/database/new-connection` | action | Opens the connection form for a new connection (also the tool's `+` and its empty state's quick add per driver) |
+| `weep/database/edit-connection` | action | Opens the form on the tool's selected connection; one tab per connection |
+| `weep/database/rename-connection` | action | Asks for the selected connection's new name and writes it to its file |
+| `weep/database/delete-connection` | action | Asks, then takes the selected connection out of its file with the user's part of it; its saved password goes when the files are read again |
+| `weep/database/copy-connection` | action, `secondary-c` in the Database tool | Copies the selected row's connection as WEEP's JSON row, without its id and without a password |
+| `weep/database/paste-connections` | action, `secondary-v` in the Database tool | Adds the clipboard's connections (WEEP's JSON row, a list of rows, a connections file, or DataGrip's data source XML) to the selected connection's file, the workspace's where none is selected |
+| `weep/database/import-datagrip` | action | Adds the data sources of the workspace's `.idea/dataSources.xml` (with `dataSources.local.xml`), or of a project folder chosen where it has none; never a password, and a data source imported before is not added again |
+
 
 ## The common tools (M12)
 

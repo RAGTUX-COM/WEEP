@@ -19,6 +19,7 @@ mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
 mod cargo; // M9: the cargo lane
 pub mod closing;
+mod connection_forms; // the databases pack's revisit, step 12: the connection form, copy, paste, import
 mod console; // the databases pack: the SQL console (a .sql file run on a connection)
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
@@ -711,6 +712,9 @@ enum TabView {
     Settings(Entity<SettingsView>),
     /// The Keymap tab (`open-keymap`, `keymap_view.rs`).
     Keymap(Entity<crate::keymap_view::KeymapView>),
+    /// The connection form (`connection_form.rs`, the databases pack's
+    /// revisit, step 12).
+    Connection(Entity<crate::connection_form::ConnectionForm>),
     Diff(Entity<DiffView>),
     Tool(HostedTool),
 }
@@ -741,7 +745,11 @@ impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
             TabView::Editor(e) => Some(e),
-            TabView::Settings(_) | TabView::Keymap(_) | TabView::Diff(_) | TabView::Tool(_) => None,
+            TabView::Settings(_)
+            | TabView::Keymap(_)
+            | TabView::Connection(_)
+            | TabView::Diff(_)
+            | TabView::Tool(_) => None,
         }
     }
 
@@ -750,6 +758,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).focus_handle(cx),
             TabView::Settings(s) => s.read(cx).focus_handle(cx),
             TabView::Keymap(k) => k.read(cx).focus_handle(cx),
+            TabView::Connection(f) => f.read(cx).focus_handle(cx),
             TabView::Diff(d) => d.read(cx).focus_handle(cx),
             TabView::Tool(t) => t.focus.clone(),
         }
@@ -760,6 +769,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).title(cx),
             TabView::Settings(_) => "Settings".into(),
             TabView::Keymap(_) => "Keymap".into(),
+            TabView::Connection(f) => f.read(cx).title(),
             TabView::Diff(d) => d.read(cx).title(),
             TabView::Tool(t) => t.title.to_string(),
         }
@@ -771,6 +781,7 @@ impl Tab {
             TabView::Editor(e) => Some(file_icon(&e.read(cx).title(cx))),
             TabView::Settings(_) => Some(SETTINGS_TAB_ICON),
             TabView::Keymap(_) => Some("weep/keyboard"),
+            TabView::Connection(_) => Some("weep/database"),
             // A tool's tab is its name alone, as in its panel.
             TabView::Diff(_) | TabView::Tool(_) => None,
         }
@@ -782,6 +793,7 @@ impl Tab {
             TabView::Editor(e) => e.entity_id(),
             TabView::Settings(s) => s.entity_id(),
             TabView::Keymap(k) => k.entity_id(),
+            TabView::Connection(f) => f.entity_id(),
             TabView::Diff(d) => d.entity_id(),
             TabView::Tool(t) => t.key.entity_id(),
         }
@@ -3679,6 +3691,7 @@ impl Workspace {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
                         TabView::Keymap(_) => ("⌨", theme.text_secondary),
+                        TabView::Connection(_) => ("◆", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
                         TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
                     };
@@ -4033,6 +4046,7 @@ impl Workspace {
                 div().flex_1().min_h_0().relative().child(settings.clone())
             }
             TabView::Keymap(keymap) => div().flex_1().min_h_0().relative().child(keymap.clone()),
+            TabView::Connection(form) => div().flex_1().min_h_0().relative().child(form.clone()),
             TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
             // A tool among the editor's tabs: its own view, as in a panel.
             TabView::Tool(tool) => div()
@@ -4151,7 +4165,7 @@ impl Workspace {
                             },
                             ..Default::default()
                         },
-                        None => crate::skin::Edges::default(),
+                        Some(TabView::Connection(_)) | None => crate::skin::Edges::default(),
                     },
                     body.size_full().into_any_element(),
                     theme,
@@ -7156,6 +7170,7 @@ impl Render for Workspace {
             .map(|d| bookmarks::actions(d, cx))
             // The databases pack.
             .map(|d| databases::actions(d, cx))
+            .map(|d| connection_forms::actions(d, cx))
             .map(|d| console::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {

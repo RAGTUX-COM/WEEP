@@ -5207,6 +5207,10 @@ estimate, and every size and colour that could be is an existing metric or token
 | SQL in the editor | the names "SQL", "CSV", "TSV", `.ddl`, which key each construct takes, the outline's kinds, `complete-statement`'s form | not probed against Fleet |
 | SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
 | SQL inspections (step 8) | `INSPECT_DELAY` 500 ms after the last edit; unknown table, unknown column and ambiguous column as Error problems, UPDATE or DELETE without WHERE as Weak | estimate |
+| The connection form (revisit step 12) | the Settings tab's row pitch (`settings_row`), label gap, 24 px controls (`settings_control_height`) and top margin (`settings_field_top`); the dialog's fields (`input_*` tokens, `focus_ring`), check boxes, buttons and title line; chips in the Settings scope chip's colours (`tab.*.selectedFocused`) framed in `input_border` when off; the browse button `weep/folder-outline` in a 24 px box | existing metrics and tokens |
+| `FORM_WIDTH`, `LABEL_WIDTH` | 560, 150 (x zoom): the form's column and its label column | estimate |
+| `LABEL_COLS`, `FIELD_COLS` | 22 and 48 cells: the tui skin's label column and fields | estimate |
+| The tool's `+` and empty state (revisit step 12) | `expui/general/add` in the header's `run_tool_button` box, `[ + ]` in the tui skin; the quick adds the empty tool's button form, wrapped, `empty_tool_gap_text` apart; in the tui skin a row each | existing metrics |
 | Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)

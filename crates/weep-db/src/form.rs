@@ -44,6 +44,8 @@ pub enum Shape {
 pub struct DriverRow {
     /// `Driver::id`, DataGrip's driver id.
     pub id: &'static str,
+    /// `Driver::name`, the database's own spelling.
+    pub name: &'static str,
     pub shape: Shape,
     /// The scheme of the URL the form writes (`url` reads it back).
     pub scheme: &'static str,
@@ -59,6 +61,7 @@ pub struct DriverRow {
 pub const DRIVERS: &[DriverRow] = &[
     DriverRow {
         id: "sqlite",
+        name: "SQLite",
         shape: Shape::File,
         scheme: "sqlite",
         port: None,
@@ -67,6 +70,7 @@ pub const DRIVERS: &[DriverRow] = &[
     },
     DriverRow {
         id: "duckdb",
+        name: "DuckDB",
         shape: Shape::File,
         scheme: "duckdb",
         port: None,
@@ -75,6 +79,7 @@ pub const DRIVERS: &[DriverRow] = &[
     },
     DriverRow {
         id: "postgresql",
+        name: "PostgreSQL",
         shape: Shape::Server,
         scheme: "postgresql",
         port: Some(5432),
@@ -700,6 +705,7 @@ mod tests {
             let row = row(&driver).unwrap_or_else(|| panic!("{} has no row", driver.id()));
             assert_eq!(row.shape == Shape::File, driver.is_file(), "{}", row.id);
             assert_eq!(row.port, driver.default_port(), "{}", row.id);
+            assert_eq!(row.name, driver.name());
             assert_eq!(Driver::of_scheme(row.scheme), Some(driver.clone()));
         }
         // Each row once, and no row of a driver WEEP lacks.

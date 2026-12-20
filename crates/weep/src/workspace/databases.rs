@@ -265,9 +265,13 @@ impl Workspace {
         let tool = self.databases.tool.clone();
         cx.subscribe_in(&tool, window, Self::on_debug_view_event)
             .detach();
-        cx.subscribe(&tool, |this, _, event: &DatabaseToolEvent, cx| {
-            this.on_database_tool_event(event, cx)
-        })
+        cx.subscribe_in(
+            &tool,
+            window,
+            |this, _, event: &DatabaseToolEvent, window, cx| {
+                this.on_database_tool_event(event, window, cx)
+            },
+        )
         .detach();
         // A password dialog that another dialog took the place of was
         // closed without an answer.
@@ -350,7 +354,12 @@ impl Workspace {
         }
     }
 
-    fn on_database_tool_event(&mut self, event: &DatabaseToolEvent, cx: &mut Context<Self>) {
+    fn on_database_tool_event(
+        &mut self,
+        event: &DatabaseToolEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             DatabaseToolEvent::Disconnect(id) => self.disconnect_asking(id, cx),
             // Its rows in a result tab (`workspace/console.rs`).
@@ -359,6 +368,17 @@ impl Workspace {
                 schema,
                 table,
             } => self.open_table(connection, schema, table, cx),
+            // The revisit's step 12 (`workspace/connection_forms.rs`).
+            DatabaseToolEvent::NewConnection(driver) => {
+                self.open_connection_form(None, driver.clone(), window, cx)
+            }
+            DatabaseToolEvent::Edit(id) => {
+                self.open_connection_form(Some(id.clone()), None, window, cx)
+            }
+            DatabaseToolEvent::Rename(id) => self.ask_rename_connection(id.clone(), cx),
+            DatabaseToolEvent::Delete(id) => self.ask_delete_connection(id.clone(), cx),
+            DatabaseToolEvent::Paste(scope) => self.paste_connections(*scope, cx),
+            DatabaseToolEvent::Import => self.import_datagrip(cx),
         }
     }
 
@@ -430,7 +450,12 @@ impl Workspace {
         }
     }
 
-    fn database_verb(&mut self, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn database_verb(
+        &mut self,
+        verb: Verb,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.jump_to_tool(Tool::Database, window, cx);
         self.databases.tool.update(cx, |tool, cx| {
             tool.act(verb, cx);
@@ -631,8 +656,8 @@ mod tests {
         assert!(!db.iter().any(|id| id.starts_with(TABLE_ACTIONS)));
         // Every id of the pack is under one of the three starts.
         let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
-        assert_eq!(listed(true, true).len(), 37);
-        assert!(own.count() >= 37);
+        assert_eq!(listed(true, true).len(), 44);
+        assert!(own.count() >= 44);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["rows.TSV"]));
         assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));

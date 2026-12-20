@@ -104,7 +104,7 @@ What it adds over what WEEP had, each a step below:
 | 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Planned |
 | 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Planned |
 | 11 | Query history (what each connection ran, searchable, run again) | Planned |
-| 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Planned |
+| 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Built 2026-12-20 (below, "Step 12") |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
 | 14 | The MCP server and its permissions (decision 13) | Planned |
 | 15 | MySQL and SQL Server | Planned |
@@ -319,12 +319,11 @@ WEEP's.
   `forever`; otherwise ask), and after it (a typed password kept where `savePassword` says only
   after the server took it; with no keyring, `forever` asks each time and keeps nothing).
 
-**Left.** No form or completion inside the connections file and no prompt that writes a row
-(SQLTools ships a form; within rule 5 the form is completion and checking in the file, or a
-prompt). `folder` and `color` are read and ignored; so are `switchSchema` (no schema is set on a
+**Left.** No completion inside the connections file (the connection form of step 12 writes
+it, decision 12). `folder` and `color` are read and ignored; so are `switchSchema` (no schema is set on a
 session) and `autoSync` (the catalog is read again after every definition whatever it says,
 `workspace/console.rs`). The local file is not put into `.gitignore` by WEEP. DataGrip's
-`dataSources.xml` is not imported, although the driver names were chosen for it.
+`dataSources.xml` is imported since step 12.
 
 ### Step 2: drivers and connecting
 
@@ -636,6 +635,71 @@ strings. An index without a name has no outline row. In 1 of 1,750 rounds a brok
 parsed again from its old tree differed from a fresh parse (accepted in the test only when both
 have errors).
 
+### Step 12: the connection form, and connections in and out
+
+**Built** (2026-12-20; library `form`, `transfer`, `datagrip`; app `connection_form.rs`,
+`workspace/connection_forms.rs`, `database_tool.rs`).
+
+- **The form is an editor tab** (decision 12), one per connection, in both skins: the name;
+  the driver as a row of chips, one per row of `form::DRIVERS` (SQLite, DuckDB, PostgreSQL; a
+  new driver is one row there, and a test fails until every driver WEEP has is a row); "Fields"
+  or "URL", each following the other where it parses (a URL's parameters are kept while the
+  fields agree with it); a file database's file with a browse button (the platform's file
+  picker; a file inside the workspace written relative to it) or "In memory"; a server's host,
+  port (the row's port as the placeholder), database, user, authentication (password, none,
+  `~/.pgpass` where the row has it), the password (masked) and how it is kept (the keyring,
+  until WEEP quits, ask each time); transactions, read-only, the idle disconnect in seconds;
+  and where the connection is kept (this workspace, or every workspace through WEEP's config
+  folder).
+- **Save** writes the shared file and its `.local` twin through `Connections::save` (only what
+  differs from the default; every key the form does not show kept as the file had it, tested);
+  a connection moved to the other folder keeps its id and the user's part. The typed password
+  goes to the keyring under `weep://connection/<id>` for its account, to WEEP's memory, or
+  nowhere, by the chosen `savePassword`, once the row is in its file; never to a file. A
+  password typed into the URL is cut out of it into the password field, and said.
+  **Test Connection** opens the form's values on the side, saved or not (the typed password,
+  else the one kept for the connection), and says under the buttons what answered and how fast,
+  or the database's error. **Delete** asks first, then closes the connection, takes the row and
+  the user's part out of the file and closes its form; the store forgets its password when it
+  reads the files again. Enter in a field saves.
+- **A hand edit shows**: when the store reads the files again, each value the user left as it
+  was loaded takes the file's (`Draft::rebase`, tested); a connection gone from its file says
+  so, and Save adds it again.
+- **The entry points**: a `+` in the tool's header (`[ + ]` in the tui skin); Edit Connection,
+  Rename…, Copy Connection, Paste Connections and Delete… on a connection's menu; and in the
+  empty tool, as the extension's welcome view, a quick add per driver (the form with it chosen)
+  and Import from DataGrip…, beside Open Connections File. Rename asks for the name in the
+  confirm dialog with a field; a connection known by its name keeps the user's part and an open
+  form under its new name.
+- **Copy and paste.** Copy (`secondary-c` in the tool) puts WEEP's JSON row on the clipboard,
+  without its id and without a password: it is the file's own format, so it keeps every key a
+  row can have (DataGrip's XML has no place for most of them), it pastes into a connections file
+  by hand as it is, and it never holds a password, as the file never does. Paste
+  (`secondary-v`) takes that row, a list of rows, a whole connections file, or DataGrip's data
+  source XML (its clipboard's form too, `#` lines first), into the selected connection's file
+  (the workspace's where none is selected), and says in a notification what was added, what
+  was left out and why (a driver WEEP lacks, no file, host or URL), and that a password found
+  was not taken.
+- **Import from DataGrip** reads the workspace's own `.idea/dataSources.xml` with
+  `dataSources.local.xml`, or asks for a project folder where it has none. By driver id
+  (`sqlite.xerial` is SQLite's: the part before the first dot when the whole id is not a
+  driver's); the URL becomes the fields where they say all of it, else stays as `url`;
+  `$PROJECT_DIR$` and `$USER_HOME$` resolved; read-only, `auto-commit` false as manual
+  transactions, the user's name and `no-auth` or `pgpass` from the per-user file. The data
+  source's uuid is the connection's id, so a second import adds nothing. No password is read
+  from anywhere; one found in a URL is cut out and counted. Tested on WEEP's own fixtures in
+  DataGrip's shape (no real `dataSources.xml` was on the machine).
+
+**Left.** No speed search or drag of connections in the tree, and no cut. The schema choice of
+DataGrip's `dataSources.local.xml` (`introspection-scope`) is not imported, nor its SSH and SSL
+settings, nor a global data source of DataGrip's config folder. The form has no control for
+`ssl`, `ssh`, `properties`, `isolation`, `switchSchema`, `timeZone`, `keepAliveSeconds`,
+`startupScript`, `folder`, `color` or `comment` (kept as the file has them). A URL's parameters
+are lost when the fields are edited away from it. A typed password is kept on Save without the
+server having taken it (the password prompt keeps one only after a connect). Delete asks rather
+than offering an undo. The import's folder picker and the browse button are the platform's
+dialogs and were not driven in a test.
+
 ### Across the steps
 
 **Left.**
@@ -808,7 +872,8 @@ takes no password, so the password rows are PostgreSQL's alone.
   compatibility with DataGrip's Groovy extractor scripts, the AI and MCP tools.
 - **The geo viewer, cloud explorers and the big-data tools** (DataGrip's own; the roadmap's
   table of IDEs lists cloud explorers and big-data tools as out).
-- **DataGrip's tree of modal dialogs** (rule 5): connections are a JSON file, not the Data
+- **DataGrip's tree of modal dialogs** (rule 5): connections are a JSON file, made and edited
+  by hand or in the connection form, an editor tab (step 12, decision 12), never in a Data
   Sources dialog; WEEP keeps no console of its own and opens none.
 
 ## Not taken yet
@@ -839,9 +904,9 @@ tools away by showing them on a condition (Database Output opens on the first ru
 - Step 7: show the statements pending changes become before the submit (DataGrip's DML
   preview). Built (`weep/grid/preview`).
 - Step 7: what Submit means, to be decided first. Decided 2026-12-06 (decision 8).
-- Step 1: SQLTools keeps its connections as JSON too, but ships a form that writes it. Within
-  rule 5 that is completion and checking inside the connections file, or a prompt that writes a
-  row. Left (step 1); the Database tool shows the files' problems.
+- Step 1: SQLTools keeps its connections as JSON too, but ships a form that writes it. Built in
+  the revisit's step 12 as an editor tab that writes the file (decision 12); the Database tool
+  shows the files' problems.
 - Join results became editable in DataGrip only in 2025.2, and a union, a self-join and a
   computed column still are not: step 7's "only where the row's key is known" is the order
   DataGrip took.

@@ -32,7 +32,7 @@
 use crate::cargo_tool::CargoTool;
 use crate::coverage::CoverageTool;
 use crate::disassembly_tool::DisassemblyTool;
-use crate::empty_state::EmptyState;
+use crate::empty_state::{EmptyButton, EmptyState};
 use crate::hierarchy_tool::HierarchyTool;
 use crate::memory_tool::MemoryTool;
 use crate::skin::{self, Cell, FrameBars, Skin};
@@ -122,12 +122,18 @@ impl ToolShell {
 
     /// Fleet's empty tool in the current skin, for [`ToolShell::root`].
     pub fn empty(&self, state: EmptyState, cx: &App) -> AnyElement {
+        self.empty_with(state, Vec::new(), cx)
+    }
+
+    /// `empty` with more buttons under the first (the Database tool's
+    /// quick adds).
+    pub fn empty_with(&self, state: EmptyState, more: Vec<EmptyButton>, cx: &App) -> AnyElement {
         let theme = cx.global::<Theme>();
         if Skin::current(cx) == Skin::Tui {
             let (cols, rows) = self.tui_grid.get();
-            state.tui(Cell::current(cx), cols, rows, theme)
+            state.tui_with(more, Cell::current(cx), cols, rows, theme)
         } else {
-            state.fleet(theme, cx.global::<Metrics>())
+            state.fleet_with(more, theme, cx.global::<Metrics>())
         }
     }
 }

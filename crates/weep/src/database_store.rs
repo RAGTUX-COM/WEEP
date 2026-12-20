@@ -802,6 +802,24 @@ impl DatabaseStore {
         self.entry(id).map(|e| &e.connection)
     }
 
+    /// The user's part of the connection, as its per-user file has it
+    /// (the connection form, step 12).
+    pub fn local(&self, id: &ConnectionId) -> Option<&Local> {
+        self.entry(id).map(|e| &e.local)
+    }
+
+    /// The password typed for `key` earlier in this run and kept until WEEP
+    /// quits (the form's Test Connection).
+    pub fn remembered(&self, key: &str) -> Option<String> {
+        self.memory.get(key).map(str::to_string)
+    }
+
+    /// Keeps a password typed in the connection form until WEEP quits (its
+    /// `savePassword` is `untilRestart`).
+    pub fn remember_password(&mut self, key: &str, password: &str) {
+        self.memory.remember(key, password);
+    }
+
     // ---- connecting -----------------------------------------------------
 
     /// Opens a connection (nothing where it is open or opening), then
