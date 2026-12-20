@@ -7234,7 +7234,7 @@ beside it whose menu is "Install from Disk..." (WEEP's own, as the Keymap tab's 
 | Element | Measured | Constant |
 | --- | --- | --- |
 | list column, line | 320 wide, 2 px `background.primary` | `PLUGINS_LIST_WIDTH` 320, `PLUGINS_SEPARATOR` 2 |
-| field | 24 high at 96 (as the Keymap tab's field), 12 in | `PLUGINS_FIELD_TOP` 21 (WEEP's field sat at 101.5 with the Keymap tab's 26, every row 5 low; so the Keymap tab's own estimate of 26 is likely 5 too much, not changed here), `KEYMAP_FIELD_HEIGHT`, `PLUGINS_FIELD_PAD_LEFT` 12; `PLUGINS_FIELD_PAD_RIGHT` 8 with the gear (estimate: Fleet's field ends 14 before the line and has no gear) |
+| field | 24 high at 96 (as the Keymap tab's field), 12 in | `PLUGINS_FIELD_TOP` 21 (WEEP's field sat at 101.5 with the Keymap tab's 26, every row 5 low; so the Keymap tab's own estimate of 26 is likely 5 too much, not changed here; measured on 2026-12-20 as 6 too much and set to 20: "The Keymap tab's field top"), `KEYMAP_FIELD_HEIGHT`, `PLUGINS_FIELD_PAD_LEFT` 12; `PLUGINS_FIELD_PAD_RIGHT` 8 with the gear (estimate: Fleet's field ends 14 before the line and has no gear) |
 | header | 28 under the field, 28 high, 12 in, the count 6 after | `PLUGINS_HEADER_TOP` 28, `PLUGINS_HEADER_HEIGHT` 28, `PLUGINS_HEADER_PAD_X` 12, `PLUGINS_COUNT_GAP` 6 |
 | row | 52 pitch, 50 wash inset 6, radius about 4 | `PLUGINS_ROW_HEIGHT` 52, `PLUGINS_ROW_WASH` 50, `PLUGINS_ROW_INSET` 6, `PLUGINS_ROW_RADIUS` 4 (estimate) |
 | picture, text | 32 at 10 in, the text 6 after | `PLUGINS_ICON` 32, `PLUGINS_ICON_X` 10, `PLUGINS_TEXT_GAP` 6; the name's 18 px line over the second line's 16 at 12 px (`PLUGINS_NAME_LINE`, `PLUGINS_SUB_LINE`, `PLUGINS_SUB_SIZE`: estimates) |
@@ -7259,3 +7259,40 @@ Settings rows, Goto's groups). What is new is where things go, each an estimate:
 - **Status items**: after WEEP's own at the bar's right end, `status_gap` apart as theirs.
 - **A pack's settings page**: a section titled with the pack's name after Fleet's pages, one
   untitled group; a Goto group after WEEP's own groups under the pack's title.
+
+Added on 2026-12-20 (step 5's gaps, `docs/plugins.md`), each from pieces already measured or
+estimated:
+
+- **A pack tool's toolbar**: the Tests tool's title row (`breakpoints_top`,
+  `breakpoints_header`, `debug_row_pad`) with only its buttons, right-aligned
+  (`debug_toolbar_button`, `debug_toolbar_gap`, the icons the Tests, Debug and panel tools
+  draw); the row is there only while the model has buttons. Its place over the rows is an
+  estimate, as the Tests tool's.
+- **Type-to-find in a pack tool**: the file tree's search field (`tree_search_*`) at the top
+  right of the rows, the matched chars in `search.match.*`.
+- **A pack's gutter marks**: WEEP's own marks (`annotate::mark_look`), a server's mark first on
+  a row that has both.
+- **A pack's list or map setting**: Fleet's own list rows' "Edit in settings.json" link
+  (`files.exclude`, `terminal.profiles`), its description under it.
+- **A Goto group before a query**: under its header after "Recent", its first 5 items.
+
+## The Keymap tab's field top (Linux, `xprobe.py` displays 202 to 204, scale 2, 2026-12-20)
+
+Fleet 1.48.261 headless and offline on the probe fixture, the Keymap tab opened through the
+gear's Keymap row and the selector's "Edit Keymap..." (scene: the first steps of
+`keymap.json`), against WEEP's tab opened by "Edit Keymap..." from Goto's Actions in both
+of its styles (`weep.keymap.style` `fleet` and `table`). A column through the field
+(x = 650) in each shot:
+
+| | island top | tab pill | field ring | first row's wash |
+| --- | --- | --- | --- | --- |
+| Fleet | 36 | 42–70 | **96–120** (halo 94–122) | 132 |
+| WEEP, `KEYMAP_FIELD_TOP` 26, either style | 36 | 42–70 | 102–126 | 139 (fleet style) |
+| WEEP, `KEYMAP_FIELD_TOP` **20**, either style | 36 | 42–70 | **96–120** | 133 (fleet style) |
+
+So the Plugins tab lane's reading holds: the Keymap tab's estimate was 6 too large (the
+Plugins tab's `PLUGINS_FIELD_TOP` 21 was set from its own field at 101.5, before this
+measurement). `KEYMAP_FIELD_TOP` is now **20**, measured; nothing else changed. The fleet
+style's first row then sits at 133 against Fleet's 132 (`KEYMAP_LIST_GAP`, still an
+estimate, not changed here). Shots: `keymap-field-fleet-keymap-tab-panel.png`,
+`keymap-weep-{fleet,table}.png` and `keymap-weep-{fleet,table}-20.png` in the lane's scratch.
