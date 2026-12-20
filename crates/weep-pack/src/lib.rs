@@ -28,6 +28,7 @@
 
 mod capabilities;
 mod claims;
+pub mod granted;
 pub mod install;
 mod manifest;
 pub mod shown;
@@ -36,7 +37,8 @@ use std::path::{Path, PathBuf};
 
 pub use capabilities::{valid_id, Capabilities, Grant};
 pub use claims::{code_problems, own_part, reserved_ids, Owned};
-pub use manifest::{part_problems, CodePart, Manifest};
+pub use granted::Granted;
+pub use manifest::{part_problems, CodePart, Install, IntoFolder, Manifest, MANAGERS};
 use weep_lang::{parse_rows, Part, Rows};
 
 /// A pack's folder (`docs/plugins.md`, "The pack format").
@@ -283,6 +285,16 @@ pub fn load_grammars(
     pack: &Pack,
     taken: &[(String, String)],
 ) -> Result<Vec<weep_syntax::grammars::Loaded>, Vec<String>> {
+    load_grammars_with(pack, taken, false)
+}
+
+/// [`load_grammars`]; with `reuse`, a grammar registered already from the
+/// same files is left out (nothing to compile or register again).
+fn load_grammars_with(
+    pack: &Pack,
+    taken: &[(String, String)],
+    reuse: bool,
+) -> Result<Vec<weep_syntax::grammars::Loaded>, Vec<String>> {
     let Some(folder) = &pack.folder else {
         return Ok(Vec::new());
     };
@@ -303,6 +315,11 @@ pub fn load_grammars(
             continue;
         }
         let dir = folder.join(layout::GRAMMARS).join(name);
+        if reuse && weep_syntax::grammars::is_current(name, &dir) {
+            // Registered already, from these files (a pack loaded again
+            // while WEEP runs): nothing to compile or register.
+            continue;
+        }
         match weep_syntax::grammars::load(name, &dir) {
             Ok(grammar) => loaded.push(grammar),
             Err(e) => reasons.push(format!("the grammar `{name}` does not load: {e}")),
@@ -418,7 +435,7 @@ fn bundled_owned(on: impl Fn(&str) -> bool) -> (Vec<Owned>, Vec<Refusal>) {
                     });
                     continue;
                 }
-                let rows = match parse_rows(pack.languages) {
+                let rows = match weep_lang::bundled_rows(pack.id).expect("a bundled pack") {
                     Ok(rows) => rows,
                     Err(e) => {
                         refused.push(Refusal {
@@ -475,7 +492,9 @@ fn needs(rows: &Rows, owned: &[Owned], on: &impl Fn(&str) -> bool) -> Vec<String
     weep_lang::bundled_packs()
         .iter()
         .filter(|p| {
-            parse_rows(p.languages).is_ok_and(|r| r.servers.iter().any(|s| named.contains(&s.id)))
+            weep_lang::bundled_rows(p.id)
+                .and_then(Result::ok)
+                .is_some_and(|r| r.servers.iter().any(|s| named.contains(&s.id)))
         })
         .map(|p| {
             if on(p.id) {
@@ -496,6 +515,21 @@ fn needs(rows: &Rows, owned: &[Owned], on: &impl Fn(&str) -> bool) -> Vec<String
 /// world is one of `worlds`. A pack that fails is left out and said in
 /// [`Loaded::refused`].
 pub fn load(on: &Selection, user_dir: Option<&Path>, worlds: &[&str]) -> Loaded {
+    load_granted(on, user_dir, worlds, None)
+}
+
+/// [`load`], with what the user granted each pack (`granted`): an
+/// enabled pack that asks for more than its record is refused and said in
+/// [`Loaded::widened`] (the caller turns it off); one with no record is
+/// said in [`Loaded::to_grant`] (the caller records it).
+pub fn load_granted(
+    on: &Selection,
+    user_dir: Option<&Path>,
+    worlds: &[&str],
+    granted: Option<&Granted>,
+) -> Loaded {
+    let mut widened = Vec::new();
+    let mut to_grant = Vec::new();
     let (mut owned, mut refused) = bundled_owned(|id| on.bundled_on(id));
     let mut user = Vec::new();
     let mut grammars = Vec::new();
@@ -550,12 +584,28 @@ pub fn load(on: &Selection, user_dir: Option<&Path>, worlds: &[&str]) -> Loaded 
                 continue;
             }
         };
+        if let Some(granted) = granted {
+            let caps = &pack.manifest.capabilities;
+            let more = granted.more(id, caps);
+            if !more.is_empty() {
+                refused.push(refuse(vec![format!(
+                    "this version asks for more than when it was enabled ({}); \
+                     it stays off until it is enabled again",
+                    more.join("; ")
+                )]));
+                widened.push((id.clone(), caps.clone()));
+                continue;
+            }
+            if granted.of(id).is_none() {
+                to_grant.push((id.clone(), caps.clone()));
+            }
+        }
         let problems = claims::problems(id, &pack.rows, &owned, false, &pack.grammars);
         if !problems.is_empty() {
             refused.push(refuse(problems));
             continue;
         }
-        match load_grammars(&pack, &taken) {
+        match load_grammars_with(&pack, &taken, true) {
             Ok(loaded) => grammars.extend(loaded),
             Err(reasons) => {
                 refused.push(refuse(reasons));
@@ -578,6 +628,8 @@ pub fn load(on: &Selection, user_dir: Option<&Path>, worlds: &[&str]) -> Loaded 
         user,
         grammars,
         refused,
+        widened,
+        to_grant,
     }
 }
 
@@ -592,27 +644,75 @@ pub struct Loaded {
     pub grammars: Vec<weep_syntax::grammars::Loaded>,
     /// The packs that are not, and why.
     pub refused: Vec<Refusal>,
+    /// Enabled packs refused because this version asks for more than the
+    /// user granted ([`load_granted`]), with what it asks for now: they
+    /// are turned off, and what they ask for recorded as seen.
+    pub widened: Vec<(String, Capabilities)>,
+    /// Enabled packs with no record, with what they ask for: recorded.
+    pub to_grant: Vec<(String, Capabilities)>,
 }
 
 /// At start, before anything reads the language table: the packs the
 /// user's own settings select, from WEEP's config folder, made the table
 /// for the run (`weep_lang::install`), their grammars registered
 /// (`weep_syntax::grammars::register`; [`Loaded::grammars`] is left empty).
-/// `worlds` are those the app's host speaks. A change takes effect at the
-/// next start.
+/// `worlds` are those the app's host speaks. What the user granted each
+/// pack is read from, and written to, [`Granted::file`].
 pub fn start(
     user: &weep_settings::Settings,
     worlds: &[&str],
 ) -> Result<Loaded, weep_lang::AlreadyInUse> {
-    let mut loaded = load(
+    let mut loaded = select(user, worlds);
+    weep_lang::install(loaded.rows.clone())?;
+    register_grammars(&mut loaded, weep_syntax::grammars::register);
+    Ok(loaded)
+}
+
+/// While WEEP runs (a pack enabled, disabled, installed, updated or
+/// removed): the packs loaded again as [`start`] loads them, the table made
+/// again (`weep_lang::replace`, a new generation; the old rows stay valid
+/// for what holds them), new grammars registered and a changed one
+/// replacing its old self (`register_again`). A grammar whose files did
+/// not change is kept as it was, compiled once.
+pub fn reload(user: &weep_settings::Settings, worlds: &[&str]) -> Loaded {
+    let mut loaded = select(user, worlds);
+    weep_lang::replace(loaded.rows.clone());
+    register_grammars(&mut loaded, weep_syntax::grammars::register_again);
+    loaded
+}
+
+/// The packs the user's own settings select, with the records of what was
+/// granted brought up to date.
+fn select(user: &weep_settings::Settings, worlds: &[&str]) -> Loaded {
+    let file = Granted::file();
+    let mut granted = file.as_deref().map(Granted::read).unwrap_or_default();
+    let loaded = load_granted(
         &Selection::from_user(user),
         user_packs_dir().as_deref(),
         worlds,
+        Some(&granted),
     );
-    weep_lang::install(loaded.rows.clone())?;
+    if let Some(file) = file.filter(|_| !loaded.to_grant.is_empty() || !loaded.widened.is_empty()) {
+        // A widened pack's new asks are recorded as seen: it is turned off
+        // now, and enabling it again (by hand or in the Plugins tab) is
+        // the user's grant.
+        for (id, caps) in loaded.to_grant.iter().chain(&loaded.widened) {
+            granted.grant(id, caps);
+        }
+        if let Err(e) = granted.write(&file) {
+            eprintln!("weep: {}: {e}", file.display());
+        }
+    }
+    loaded
+}
+
+fn register_grammars(
+    loaded: &mut Loaded,
+    register: fn(weep_syntax::grammars::Loaded) -> Result<weep_syntax::Language, String>,
+) {
     for grammar in std::mem::take(&mut loaded.grammars) {
         let name = grammar.name().to_string();
-        if let Err(reason) = weep_syntax::grammars::register(grammar) {
+        if let Err(reason) = register(grammar) {
             // `load` refused a taken name already: not reached.
             loaded.refused.push(Refusal {
                 id: format!("of the grammar {name}"),
@@ -620,7 +720,6 @@ pub fn start(
             });
         }
     }
-    Ok(loaded)
 }
 
 /// What `weep --check-pack <folder>` finds: the pack as it would load

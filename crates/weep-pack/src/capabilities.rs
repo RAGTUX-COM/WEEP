@@ -8,11 +8,11 @@
 //! runs under, and neither crate pulls in the other's dependencies
 //! (wasmtime stays out of this one).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The capabilities table, deserialized with the manifest (its
 /// `capabilities` field), then [`Capabilities::check`]ed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capabilities {
     /// Read the document a call is about.

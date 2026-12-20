@@ -127,9 +127,26 @@ pub struct Loaded {
     folds: Option<Query>,
     /// Capture names of `highlights.scm` that map onto no Fleet key.
     unmapped: Vec<String>,
+    /// Its files as they were when it was loaded ([`is_current`]).
+    stamp: Stamp,
     /// The store the module was loaded in, kept with it.
     #[cfg(feature = "wasm-grammars")]
     _store: tree_sitter::WasmStore,
+}
+
+/// A grammar folder and its files as they are on disk: each one's size
+/// and time.
+type Stamp = (PathBuf, Vec<Option<(u64, std::time::SystemTime)>>);
+
+fn stamp(name: &str, folder: &Path) -> Stamp {
+    let files = [wasm_file(name), HIGHLIGHTS.to_string(), FOLDS.to_string()]
+        .iter()
+        .map(|f| {
+            let m = std::fs::metadata(folder.join(f)).ok()?;
+            Some((m.len(), m.modified().ok()?))
+        })
+        .collect();
+    (folder.to_path_buf(), files)
 }
 
 impl fmt::Debug for Loaded {
@@ -194,6 +211,7 @@ pub fn load(name: &str, folder: &Path) -> Result<Loaded, GrammarError> {
         ));
     }
     let read = |path: &Path| std::fs::read(path).map_err(|e| error(path, e.to_string()));
+    let stamp = stamp(name, folder);
     let bytes = read(&wasm_path)?;
     let highlights_path = folder.join(HIGHLIGHTS);
     let highlights = String::from_utf8(read(&highlights_path)?)
@@ -235,6 +253,7 @@ pub fn load(name: &str, folder: &Path) -> Result<Loaded, GrammarError> {
         compiled,
         folds,
         unmapped,
+        stamp,
         #[cfg(feature = "wasm-grammars")]
         _store: store,
     })
@@ -441,11 +460,23 @@ pub fn taken(name: &str) -> bool {
     Language::all().iter().any(|l| l.grammar() == name) || find(name).is_some()
 }
 
-/// The registered grammar called `name`.
+/// The registered grammar called `name`: the newest of that name
+/// ([`register_again`]).
 pub fn find(name: &str) -> Option<PackGrammar> {
     let table = TABLE.read().ok()?;
-    let index = table.iter().position(|l| l.name == name)?;
+    let index = table.iter().rposition(|l| l.name == name)?;
     Some(PackGrammar(index as u16))
+}
+
+/// Whether the grammar registered as `name` was loaded from `folder` as
+/// its files are now (their sizes and times): a pack loaded again while
+/// WEEP runs keeps it, with nothing compiled again.
+pub fn is_current(name: &str, folder: &Path) -> bool {
+    let Some(found) = find(name) else {
+        return false;
+    };
+    let now = stamp(name, folder);
+    now.1.first().is_some_and(Option::is_some) && found.get().stamp == now
 }
 
 /// Registers `loaded` for the run; [`Language::from_grammar`] finds it
@@ -461,6 +492,24 @@ pub fn register(loaded: Loaded) -> Result<Language, String> {
     if table.iter().any(|l| l.name == loaded.name) {
         return Err(format!(
             "the grammar `{}` is taken by another pack",
+            loaded.name
+        ));
+    }
+    let index = u16::try_from(table.len()).map_err(|_| "too many grammars")?;
+    table.push(Box::leak(Box::new(loaded)));
+    Ok(Language::Pack(PackGrammar(index)))
+}
+
+/// Registers `loaded` while WEEP runs (a pack installed, updated or
+/// enabled again): as [`register`], but a pack's grammar of the same name
+/// is replaced from now on ([`find`] gives the newest). The one before
+/// stays in memory, so what holds it (a document's tree) still works; the
+/// caller has checked that no other pack has the name.
+pub fn register_again(loaded: Loaded) -> Result<Language, String> {
+    let mut table = TABLE.write().map_err(|_| "the grammar table is poisoned")?;
+    if Language::all().iter().any(|l| l.grammar() == loaded.name) {
+        return Err(format!(
+            "the grammar `{}` is taken by a grammar WEEP has",
             loaded.name
         ));
     }

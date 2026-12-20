@@ -3,6 +3,10 @@
 //! before anything lands in `packs/`; a `.zip` is unpacked into a folder of
 //! its own first, and an entry that would land outside it refuses the whole
 //! archive. Nothing is enabled here: the Plugins page leaves a new pack off.
+//! A pack installed over one of the same id updates it in place (the old
+//! folder is replaced whole only once the new one passed its check); the
+//! caller keeps it on or off as it was, unless the new version asks for
+//! more ([`Installed::widens`]).
 
 use crate::{check_folder, layout, valid_id, Checked, Manifest};
 use std::io::Read;
@@ -17,6 +21,23 @@ pub const MAX_UNPACKED: u64 = 256 << 20;
 pub struct Installed {
     pub id: String,
     pub notes: Vec<String>,
+    /// Its manifest.
+    pub manifest: Manifest,
+    /// The manifest of the version it replaced, for an update in place
+    /// (`None`: a new pack, or an old folder with no readable manifest).
+    pub replaced: Option<Manifest>,
+    /// Whether a pack of that id was there before.
+    pub updated: bool,
+}
+
+impl Installed {
+    /// Whether this version asks for more than the one it replaced: then
+    /// it stays off until the user enables it again.
+    pub fn widens(&self) -> bool {
+        self.replaced
+            .as_ref()
+            .is_some_and(|old| self.manifest.capabilities.widens(&old.capabilities))
+    }
 }
 
 /// A `.zip` entry's name as a path inside the folder it unpacks into, or
@@ -201,28 +222,48 @@ fn install_in(
         .map_err(|e| one(format!("no {} ({e})", layout::MANIFEST)))?;
     let manifest = Manifest::parse(&text)
         .map_err(|e| one(format!("{}: {}", layout::MANIFEST, e.trim_end())))?;
-    let id = manifest.id;
+    let id = manifest.id.clone();
     if !valid_id(&id) {
         return Err(one(format!(
             "the id {id:?} is not ASCII letters, digits and `-`"
         )));
     }
     let target = user_dir.join(&id);
-    if target.exists() {
+    let old = std::fs::symlink_metadata(&target).ok();
+    if old.as_ref().is_some_and(|m| !m.is_dir()) {
         return Err(one(format!(
-            "a pack with the id {id} is installed already; remove it first"
+            "packs/{id} is a link or a file, not a folder WEEP installed; remove it first"
         )));
     }
+    let replaced = old
+        .is_some()
+        .then(|| std::fs::read_to_string(target.join(layout::MANIFEST)).ok())
+        .flatten()
+        .and_then(|text| Manifest::parse(&text).ok());
     let staged = staging.join("pack").join(&id);
     copy_folder(&root, &staged).map_err(one)?;
     let checked = check(&staged);
     if !checked.problems.is_empty() {
         return Err(checked.problems);
     }
-    std::fs::rename(&staged, &target).map_err(|e| one(format!("{}: {e}", target.display())))?;
+    if old.is_some() {
+        // The old version goes aside first, into the staging folder that
+        // is removed after, so a failed move leaves it where it was.
+        let aside = staging.join("replaced");
+        std::fs::rename(&target, &aside).map_err(|e| one(format!("{}: {e}", target.display())))?;
+        if let Err(e) = std::fs::rename(&staged, &target) {
+            let _ = std::fs::rename(&aside, &target);
+            return Err(one(format!("{}: {e}", target.display())));
+        }
+    } else {
+        std::fs::rename(&staged, &target).map_err(|e| one(format!("{}: {e}", target.display())))?;
+    }
     Ok(Installed {
         id,
         notes: checked.notes,
+        manifest,
+        replaced,
+        updated: old.is_some(),
     })
 }
 
@@ -316,11 +357,59 @@ mod tests {
             vec!["zig".to_string()],
             "no staging left"
         );
-        let again = install(&src, &user).unwrap_err();
-        assert!(again[0].contains("installed already"), "{again:?}");
+        assert!(!done.updated && done.replaced.is_none() && !done.widens());
         remove(&user, "zig").unwrap();
         assert!(!user.join("zig").exists());
         assert!(remove(&user, "../x").is_err());
+    }
+
+    #[test]
+    fn a_pack_installed_over_itself_is_updated_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("packs");
+        let src = tmp.path().join("v1");
+        write_pack(&src, MANIFEST);
+        std::fs::write(src.join("old-only.txt"), "x").unwrap();
+        install(&src, &user).unwrap();
+        // The same capabilities: an update, nothing more asked for.
+        let v2 = tmp.path().join("v2");
+        write_pack(&v2, &MANIFEST.replace("0.2.0", "0.3.0"));
+        let done = install(&v2, &user).unwrap();
+        assert!(done.updated);
+        assert_eq!(done.replaced.as_ref().unwrap().version, "0.2.0");
+        assert_eq!(done.manifest.version, "0.3.0");
+        assert!(!done.widens());
+        let text = std::fs::read_to_string(user.join("zig/pack.toml")).unwrap();
+        assert!(text.contains("0.3.0"));
+        assert!(!user.join("zig/old-only.txt").exists(), "replaced whole");
+        assert_eq!(user_folders(&user), vec!["zig".to_string()]);
+        // One that asks for more widens.
+        let v3 = tmp.path().join("v3");
+        write_pack(
+            &v3,
+            &format!(
+                "{}[capabilities]\nreadDocument = true\n",
+                MANIFEST.replace("0.2.0", "0.4.0")
+            ),
+        );
+        let done = install(&v3, &user).unwrap();
+        assert!(done.updated && done.widens());
+        // One that fails its check leaves the installed one as it was.
+        let bad = tmp.path().join("bad");
+        write_pack(&bad, "id = \"zig\"\nname = \"Zig\"\nversion = \"1\"\n");
+        assert!(install(&bad, &user).is_err());
+        let text = std::fs::read_to_string(user.join("zig/pack.toml")).unwrap();
+        assert!(text.contains("0.4.0"), "{text}");
+        assert_eq!(user_folders(&user), vec!["zig".to_string()]);
+        // A link in its place is not replaced.
+        #[cfg(unix)]
+        {
+            remove(&user, "zig").unwrap();
+            std::os::unix::fs::symlink(&src, user.join("zig")).unwrap();
+            let why = install(&v2, &user).unwrap_err();
+            assert!(why[0].contains("link"), "{why:?}");
+            assert!(src.join("old-only.txt").exists());
+        }
     }
 
     #[test]

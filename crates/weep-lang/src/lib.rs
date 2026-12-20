@@ -37,7 +37,8 @@ mod toml_rows;
 mod registry;
 
 pub use registry::{
-    bundled_packs, bundled_parts, install, languages, servers, AlreadyInUse, Bundled, Every, Part,
+    bundled_packs, bundled_parts, bundled_rows, generation, install, language_ever,
+    language_ever_by, languages, replace, servers, AlreadyInUse, Bundled, Every, Part,
 };
 pub use toml_rows::parse_rows;
 
@@ -471,7 +472,9 @@ pub fn of_manifest(path: &Path) -> Option<&'static Language> {
 /// or a manifest of their build tool among them. Rule 4 of admission:
 /// nothing of a language shows before.
 pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Language> {
-    let mut seen = vec![false; LANGUAGES.len()];
+    // One table for the whole pass: another may be made meanwhile.
+    let table = languages();
+    let mut seen = vec![false; table.len()];
     for path in paths {
         // [`Language::owns`] and [`Language::is_manifest`] of every row,
         // with the path's language looked up once rather than once a row:
@@ -479,13 +482,13 @@ pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Lan
         let path = Path::new(path);
         let of = of_path(path).map(|l| l.id);
         let name = path.file_name().and_then(|n| n.to_str());
-        for (ix, l) in LANGUAGES.iter().enumerate() {
+        for (ix, l) in table.iter().enumerate() {
             if !seen[ix] && (of == Some(l.id) || name.is_some_and(|n| l.manifests.contains(&n))) {
                 seen[ix] = true;
             }
         }
     }
-    LANGUAGES
+    table
         .iter()
         .zip(seen)
         .filter_map(|(l, seen)| seen.then_some(l))
