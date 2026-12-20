@@ -12,6 +12,9 @@
 //! Without the `plugins` feature `weep_pack` refuses every pack with code,
 //! so the list here is empty and nothing below runs.
 
+// Without the host the plain logic is kept, tested, and unused.
+#![cfg_attr(not(feature = "plugins"), allow(dead_code))]
+
 use crate::notifications::Level;
 use std::ops::Range;
 use std::path::{Path, PathBuf};

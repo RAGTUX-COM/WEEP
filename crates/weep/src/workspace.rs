@@ -1196,7 +1196,9 @@ pub struct Workspace {
     asking: Option<closing::Asking>,
     /// The window is gone; something may still keep the workspace.
     window_closed: bool,
-    /// The packs with code started here (`workspace/packs.rs`).
+    /// The packs with code started here (`workspace/packs.rs`); empty
+    /// without the `plugins` feature.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     packs: packs::PackState,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,

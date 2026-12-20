@@ -446,8 +446,16 @@ thing, and the app runs a pack's actions.
   (`pack_host::Reported`), and always on standard error.
 - **Processes** are stopped (`Pack::stop_processes`) when the workspace's window closes and
   when the app quits (`workspace/closing.rs`); dropping the pack does the same.
-- **Seen headless** (`xprobe.py`, a scratch `WEEP_CONFIG_DIR` holding `packs/sample` from
-  `examples/pack` and `weep.packs.enabled: ["sample"]`): see the record below.
+- **Seen headless** (2026-12-19, `xprobe.py` on display 180, a debug build through
+  `WEEP_EXE`, `XPROBE_KEEP_CONFIG=1` over a scratch `WEEP_CONFIG_DIR` holding
+  `packs/sample/` (`examples/pack`'s `pack.toml` and `pack.wasm`), `weep.packs.enabled:
+  ["sample"]` and a `keymap.json` binding `ctrl-alt-w` to `sample:word-count`; a workspace
+  with one `notes.txt` of seven words): Ctrl+Shift+K, "Count" lists "Count words" first with
+  its chord Ctrl+Alt+W; Enter shows the toast "Sample / 7 words" and the bell's count 1;
+  Ctrl+Alt+W shows it again, the count 2. The compiled form was written to the run's
+  `XDG_CACHE_HOME/weep/packs/` (127 KB), nothing under the real home. `weep --check-pack` on
+  a copy of the sample says its action and test runner and "ok"; with `parts` changed to
+  `["actions", "build-tool"]` it says both mismatches and exits 1.
 
 Left of the join: the Plugins page and the refusals' notifications (step 4, lane
 `pack-page`); a pack's test runner, build tool and manifest help in the app (the native
