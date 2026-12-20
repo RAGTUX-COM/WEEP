@@ -74,7 +74,10 @@ WEEP builds where the project says, and decides by reading files:
    with the `Debug` build type.
 
 Every configure turns `CMAKE_EXPORT_COMPILE_COMMANDS` on, so clangd finds the
-project's flags. WEEP writes its own file API query into the build folder
+project's flags. CMake honours it only with the Makefile and Ninja generators: on
+Windows outside a developer prompt (Visual Studio's generator) no
+`compile_commands.json` is written, so clangd likely lacks the project's flags
+there (not seen yet). WEEP writes its own file API query into the build folder
 (`.cmake/api/v1/query/client-weep/`) and reads CMake's reply for the
 targets; a folder another IDE configured is read as well.
 
@@ -160,4 +163,4 @@ tool too, and so does a `weep.ctest` row (CTest's tests, by name).
 Coverage of C and C++ tests; a CMake grammar (`CMakeLists.txt` is plain text
 with `#` comments); clangd's AST view; Fleet's
 `lsp.clangd.compilation.databases`; an install of clangd. On macOS and Windows
-none of this has been run yet.
+none of this has been run yet (for Windows it compiles, and its unit tests pass under Wine).
