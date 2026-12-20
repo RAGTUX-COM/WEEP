@@ -102,10 +102,11 @@ pub fn row_icon(kind: RowKind, file_name: Option<&str>) -> Option<(&'static str,
 }
 
 /// The tui skin's glyph for a row: the Problems tool's and the Tests
-/// tool's; a file's and a folder's are the file tree's.
+/// tool's; a file's is the file tree's (`skin::file_glyph`), and a folder,
+/// as the file tree's tui rows, has its chevron alone.
 pub fn row_glyph(kind: RowKind) -> Option<(&'static str, Tint)> {
     Some(match kind {
-        RowKind::Plain | RowKind::File => return None,
+        RowKind::Plain | RowKind::File | RowKind::Folder => return None,
         RowKind::Error => ("✗", Tint::Red),
         RowKind::Warning => ("▲", Tint::Yellow),
         RowKind::Info => ("●", Tint::Blue),
@@ -113,7 +114,6 @@ pub fn row_glyph(kind: RowKind) -> Option<(&'static str, Tint)> {
         RowKind::Failed => ("×", Tint::Red),
         RowKind::Ignored => ("○", Tint::Secondary),
         RowKind::Running => ("●", Tint::Blue),
-        RowKind::Folder => ("▸", Tint::Secondary),
     })
 }
 
@@ -515,6 +515,7 @@ mod tests {
             Some("weep/file-rust")
         );
         assert_eq!(row_glyph(RowKind::Passed), Some(("✓", Tint::Green)));
+        assert_eq!(row_glyph(RowKind::Folder), None, "its chevron says it");
     }
 
     #[test]

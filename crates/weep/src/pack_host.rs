@@ -328,6 +328,12 @@ pub fn check_component(pack: &weep_pack::Pack) -> (Vec<String>, Vec<String>) {
                 .map(|a| format!("action {} ({})", a.id, a.name))
                 .collect();
             notes.extend(loaded.dialects().iter().map(|d| format!("test runner {d}")));
+            notes.extend(
+                loaded
+                    .tools()
+                    .iter()
+                    .map(|t| format!("tool {} ({})", t.id, t.title)),
+            );
             (problems, notes)
         }
         Err(e) => (
