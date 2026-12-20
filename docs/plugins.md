@@ -1,7 +1,7 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Steps 1 (the format, data only) and 3 (the host) are
-built, step 2 is settled; the rest is not yet. Rule 8 of admission
+Decided 2026-12-19 with the owner. Steps 1 (the format, data only), 2 (a pack's grammar as
+Wasm) and 3 (the host) are built; the rest is not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -74,7 +74,7 @@ A pack is a folder:
 ```
 <id>/pack.toml           the manifest: id, name, version, world, capabilities, parts
 <id>/languages.toml      weep-lang rows: languages, servers, formatters
-<id>/grammars/<name>/    a tree-sitter grammar as .wasm and its queries on Fleet's keys
+<id>/grammars/<name>/    a tree-sitter grammar as <name>.wasm, highlights.scm, folds.scm
 <id>/snippets/           Fleet's snippets.json or VS Code's .code-snippets
 <id>/themes/ keymaps/    Fleet's theme and keymap files, as WEEP loads them today
 <id>/pack.wasm           the component, if the pack has code
@@ -264,6 +264,64 @@ the fixture does not need.
    - Decision: **bundled grammars stay native; a pack's grammar loads as Wasm.**
      `weep_syntax::Language` is a closed enum with its highlight configurations fixed in code,
      so the step's real work is an open, data-driven grammar entry beside it.
+
+   **Built** (2026-12-19, branch `lane/pack-grammars`):
+   - tree-sitter and tree-sitter-highlight are 0.27.3 across the workspace, the spike's three
+     edits in `weep-syntax`. Its tests give what they gave on 0.25 (with `sql`, the one test
+     that failed before, `sql::corpus::broken_sql_has_errors_in_the_tree_but_no_problems`,
+     still fails the same way). `wasmtime` is pinned `=48.0.12` in the workspace.
+   - `weep-syntax`'s feature `wasm-grammars` turns on tree-sitter's `wasm`; `weep-pack`'s
+     feature of the same name passes it on, and `weep`'s `plugins` feature (in its defaults)
+     turns it on beside the host, both on one wasmtime crate. cmake is in `shell.nix`, in GitHub's Linux jobs
+     (its macOS and Windows images have CMake) and checked on Forgejo's Windows machine and
+     Mac, which must have it on `PATH`.
+   - **A grammar's folder**, `grammars/<name>/` in a pack:
+     - `<name>.wasm`, built with `tree-sitter build --wasm` (0.27.x). It must export one
+       `tree_sitter_<x>` function; `<x>`, its `grammar.js` name, may differ from the
+       folder's name, which is the name the pack's rows use (`grammar = "<name>"`).
+     - `highlights.scm`, with tree-sitter's usual capture names, mapped onto Fleet's
+       textAttributes keys by the table the bundled grammars use (`CAPTURES`). A capture
+       with no key paints nothing; `--check-pack` lists them.
+     - `folds.scm`, optional: each `@fold` capture over several rows folds from the end of
+       its first row, as a TOML table does. Bracket pairs fold in every grammar already.
+     - Nothing else is read: `injections.scm`, `locals.scm`, `tags.scm`, `indents.scm` are
+       noted by `--check-pack`. A `LICENSE` or `README` beside them is left alone.
+   - **The open entry.** `Language::Pack(PackGrammar)` is one more variant of the enum, so
+     `Language` stays `Copy` and every caller compiles unchanged; `PackGrammar` is an index
+     into `weep_syntax::grammars`' table. `grammars::load` compiles the Wasm on an `Engine`
+     of its own (plain, no epoch interruption) and the queries against it, and reports a
+     failure with the file and, for a query, its row and column. `grammars::register` adds
+     it for the run (leaked to `'static`, as the rows are), refusing a name a bundled
+     grammar or another pack has. `Language::from_grammar` finds it when a row names it.
+     Highlighting (`Highlighter::highlight`, `highlight_tree`), parsing (`SyntaxTree`'s
+     parse, fork, reparse), folds, brackets, selections, errors, comments and strings take
+     either kind. A Wasm grammar needs a store per parser (2.2 ms to make), so a
+     `SyntaxTree` and a `Highlighter` keep theirs and give it back when dropped; the next
+     parser takes a kept one (up to 16 are kept).
+   - **What degrades for a pack's grammar:** symbols (Goto symbol, the Symbols tool,
+     breadcrumbs), `complete-statement`'s rules, relations' gutter marks
+     and the test calls are code written per grammar, and give nothing. Its syntax errors are
+     problems. It hosts no embedded language and is never embedded. A runaway external
+     scanner is not stopped by a budget yet (tree-sitter's progress callback would).
+   - `weep-pack`: a pack's `grammars/<name>/` folders are its grammars (`Pack::grammars`);
+     its rows may name them. `load` compiles them (`load_grammars`) and refuses the pack when
+     one fails or its name is a bundled grammar's or an earlier pack's; `start` registers
+     them. `--check-pack` loads them the same way and prints what failed, `<file>:<row>:<col>:
+     <what>`, and notes what is not read.
+   - Tests: `crates/weep-pack/tests/packs/wasm-json/`, a pack for tests only with
+     tree-sitter-json 0.24.8 built by the 0.27.3 CLI (its `README.md` says how). The Wasm
+     grammar's tree, spans (both highlighters) and folds are the native JSON grammar's on a
+     sample, an edit is parsed again from the old tree; a broken `.wasm`, a module without
+     the grammar's function, broken highlight and fold queries and a missing file are refused
+     with the file and place; a taken name is refused; the bundled grammars are unchanged.
+
+   - Size: `weep`'s stripped release binary (Linux x64) went from 83,209,600 to 94,581,464
+     bytes, 11.4 MB, which is wasmtime with Cranelift alone until the host shares it (then
+     about 0.4 MB, the spike's measurement).
+
+   **Left:** a progress callback to stop a runaway grammar; symbols from a `tags.scm`, which
+   would give a pack's grammar an outline; injections; reading a grammar from a bundled pack
+   (all bundled grammars are native).
 3. **Components.** `weep-plugin` (no gpui): the host on wasmtime, `wit/pack.wit` (package
    `weep:pack@0.1.0`), capabilities, budgets, the compiled-form cache, restart on a trap. Its
    first world: actions, the test runner's dialect, the build tool's project, manifest help,

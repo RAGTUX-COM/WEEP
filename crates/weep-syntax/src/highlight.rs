@@ -101,8 +101,8 @@ pub(crate) fn highlight_tree<'t, S: Source + ?Sized>(
         if peeked.is_none() {
             captures.advance();
             *peeked = Some(captures.get().map(|(m, i)| Capture {
-                node: m.captures[*i].node,
-                index: m.captures[*i].index,
+                node: m.captures()[*i].node,
+                index: m.captures()[*i].index,
                 pattern: m.pattern_index,
                 id: m.id(),
             }));
