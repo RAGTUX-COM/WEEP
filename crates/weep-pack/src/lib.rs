@@ -417,21 +417,76 @@ fn bundled_owned(on: impl Fn(&str) -> bool) -> (Vec<Owned>, Vec<Refusal>) {
                     });
                     continue;
                 }
-                match parse_rows(pack.languages) {
-                    Ok(rows) => owned.push(Owned {
-                        owner: format!("the bundled pack {}", pack.id),
-                        rows,
-                    }),
-                    Err(e) => refused.push(Refusal {
+                let rows = match parse_rows(pack.languages) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        refused.push(Refusal {
+                            id: pack.id.to_string(),
+                            reasons: vec![e],
+                        });
+                        continue;
+                    }
+                };
+                // Checked as any pack, but for its keys and native names:
+                // a pack that names a disabled pack's rows (the
+                // frameworks' the web pack's servers) is refused, saying
+                // which pack it needs.
+                let mut problems = claims::problems(pack.id, &rows, &owned, true, &[]);
+                if !problems.is_empty() {
+                    problems.extend(needs(&rows, &owned, &on));
+                    refused.push(Refusal {
                         id: pack.id.to_string(),
-                        reasons: vec![e],
-                    }),
+                        reasons: problems,
+                    });
+                    continue;
                 }
+                owned.push(Owned {
+                    owner: format!("the bundled pack {}", pack.id),
+                    rows,
+                });
             }
             Part::Pack(_) => {}
         }
     }
     (owned, refused)
+}
+
+/// The bundled packs left out (by `on`, or refused) whose servers `rows`
+/// name and `owned` lacks, as reasons: "it needs the bundled pack web,
+/// which is not loaded".
+fn needs(rows: &Rows, owned: &[Owned], on: &impl Fn(&str) -> bool) -> Vec<String> {
+    let known = |s: &str| {
+        rows.servers.iter().any(|x| x.id == s)
+            || owned
+                .iter()
+                .any(|o| o.rows.servers.iter().any(|x| x.id == s))
+    };
+    let named: Vec<&str> = rows
+        .languages
+        .iter()
+        .flat_map(|l| l.servers.iter().copied())
+        .chain(rows.formatters.iter().filter_map(|f| match f.runs {
+            weep_lang::formatters::Runs::Server { server, .. } => Some(server),
+            weep_lang::formatters::Runs::Cli(_) => None,
+        }))
+        .filter(|s| !known(s))
+        .collect();
+    weep_lang::bundled_packs()
+        .iter()
+        .filter(|p| {
+            parse_rows(p.languages).is_ok_and(|r| r.servers.iter().any(|s| named.contains(&s.id)))
+        })
+        .map(|p| {
+            if on(p.id) {
+                format!("it needs the bundled pack {}, which is not loaded", p.id)
+            } else {
+                format!(
+                    "it needs the bundled pack {}, which is disabled (weep.packs.disabled)",
+                    p.id
+                )
+            }
+        })
+        .collect()
 }
 
 /// The table with the packs `on` selects: the bundled ones it keeps, then

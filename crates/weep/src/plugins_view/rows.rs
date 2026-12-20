@@ -322,7 +322,18 @@ mod tests {
         let start = AtStart::default();
         let all = rows(&now, &start, Some(user));
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["c-cpp", "jig", "zig", "gone"]);
+        assert_eq!(
+            ids,
+            [
+                "c-cpp",
+                "jig",
+                "web",
+                "json",
+                "web-frameworks",
+                "zig",
+                "gone"
+            ]
+        );
         let cpp = &all[0];
         assert!(cpp.bundled && cpp.on && cpp.loaded && cpp.problems.is_empty());
         assert!(
@@ -333,20 +344,20 @@ mod tests {
         assert_eq!(cpp.gives[1], "Servers: clangd");
         // Disabled now, loaded at start: off at the next start.
         assert_eq!(pending(&all[1]), Some("Off at the next start of WEEP"));
-        let zig = &all[2];
+        let zig = &all[5];
         assert!(!zig.bundled && zig.on && !zig.loaded && zig.problems.is_empty());
         assert_eq!(zig.gives, ["Languages: Zig"]);
         assert_eq!(zig.asks[0].words, "Run programs: zig");
         assert_eq!(pending(zig), Some("On at the next start of WEEP"));
         assert_eq!(subtitle(zig), "0.2.0 · zig");
-        let gone = &all[3];
+        let gone = &all[6];
         assert!(gone.problems[0].contains("no folder"));
         assert_eq!(subtitle(gone), "Not loaded");
         assert_eq!(pending(gone), None);
-        assert_eq!(filter(&all, "ZI"), [2]);
+        assert_eq!(filter(&all, "ZI"), [5]);
         assert_eq!(filter(&all, "clang"), [0], "the description");
         assert_eq!(filter(&all, "nothing"), Vec::<usize>::new());
-        assert_eq!(filter(&all, " ").len(), 4);
+        assert_eq!(filter(&all, " ").len(), 7);
     }
 
     #[test]

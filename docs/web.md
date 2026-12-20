@@ -201,7 +201,9 @@ New crates:
 
 In the existing crates:
 
-- `weep-lang`: the rows `html`, `css`, `scss`, `less`; the JSON server on `json` and `jsonc`,
+- `weep-lang`: the rows (since the packs' step 1 they are the bundled packs `packs/web`,
+  `packs/json` and `packs/web-frameworks`, each a `languages.toml`; `docs/plugins.md`, "The
+  web rows") `html`, `css`, `scss`, `less`; the JSON server on `json` and `jsonc`,
   `tsconfig.json` and its kin as `jsonc`; the server rows `html`, `css`, `json`, with the
   fields `push_settings` and `optional` and `Server::install_folder` (rows of one package share
   a folder); on the four script rows the test runners (`vitest`, `jest`, `mocha`, `node-test`),
