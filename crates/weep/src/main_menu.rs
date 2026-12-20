@@ -18,7 +18,7 @@
 //!
 //! Left out, outside WEEP's scope (remote and shared workspaces, Fleet's AI
 //! and its account, plugins, the IDE backends' tools, JetBrains' support):
-//! File › Settings › Keyboard Shortcuts PDF and Plugins..., File › Connect
+//! File › Settings › Keyboard Shortcuts PDF, File › Connect
 //! To › and Collaboration ›, Code › AI Actions ›, View's AI Assistant,
 //! Docker and Solution rows, and Help's Check for Updates, Ask AI...,
 //! Keyboard Shortcuts PDF, Diagnostic Tools ›, Contact Support... and Send
@@ -190,6 +190,7 @@ fn file(s: &MenuState) -> Vec<Row> {
             "Settings...=open-settings",
             "Select Keymap...=select-keymap",
             "Edit Keymap...=open-keymap",
+            "Plugins...=open-plugins",
         ]),
     )];
     rows.extend(live(&["-", "New File...=new-file"]));
@@ -690,6 +691,7 @@ mod tests {
                 "  Settings...",
                 "  Select Keymap...",
                 "  Edit Keymap...",
+                "  Plugins...",
                 "-",
                 "New File...",
                 "[New Folder...]",

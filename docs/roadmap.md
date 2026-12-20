@@ -261,7 +261,8 @@ row bound to its key with the default read off the page, and the
 Notifications popup under the bell replaced the panel tool; the same pass
 added the inline rename, "Open in Split", the changed-on-disk pill, the
 find bar's push-down and the gutter's breakpoint hint. Left for later:
-the Settings tool's Plugins and AI pages and the
+the Settings tool's AI page (the Plugins tab is built, `docs/plugins.md`
+step 4) and the
 workspace scope (the ninth pass settled `autoSave`'s three values, the
 modified-value mark, the shortcut overlay and the dialog-less Delete, all
 built), the `showShortcuts`
@@ -340,7 +341,7 @@ audit of the old leftovers branch.)
 - Windows: recent workspaces / empty state (`show-recent-workspaces`,
   `restoreWorkspacesOnStartup`, `showEmptyStateOnLastClosedWindow`),
   `toggle-full-screen`, `minimize-window`, multiple windows.
-- Settings tool, the rest: the Plugins and AI pages, the modified-value
+- Settings tool, the rest: the AI page (Plugins: built, `docs/plugins.md` step 4), the modified-value
   mark (`settings.modified.indicator`), the workspace scope, `tileButton`
   and `pillButton` states, the rows whose keys the documentation does not
   name.
@@ -1178,8 +1179,9 @@ prefix is New File (Fleet does nothing); closing a tab with unsaved changes
 asks (Fleet closes and lets autosave write); the toolchain choice is written
 to settings; "Open..." (and `open`, Ctrl+O, in a workspace too) and "Add Rust
 Toolchain..." are path prompts (no file chooser; `open`'s completes the path);
-the Plugins tab is left out (Fleet's is a marketplace; WEEP's will list the
-installed packs with no marketplace, `docs/plugins.md`, step 4); Goto's
+the Plugins tab lists the installed packs only (Fleet's is also a marketplace,
+which WEEP does not build; its switch, Install from Disk... and a change that
+waits for the next start are WEEP's, `docs/plugins.md`, step 4); Goto's
 `file:line:column` goes to that line and column (Fleet takes the last number
 as the line); a `dependsOn` chain ends at a step that exits non-zero,
 cannot start or is ended by a signal, and the run tab says which step, how,

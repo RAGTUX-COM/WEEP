@@ -20,6 +20,7 @@
 //!   bundled grammar's nor another pack's.
 
 mod claims;
+pub mod install;
 mod manifest;
 
 use std::path::{Path, PathBuf};
@@ -107,6 +108,34 @@ impl Selection {
     /// Whether the bundled pack `id` is on: unless the user disabled it.
     pub fn bundled_on(&self, id: &str) -> bool {
         !self.disabled.iter().any(|d| d == id)
+    }
+
+    /// Whether pack `id` is on: a bundled one unless disabled, a user's
+    /// one when enabled.
+    pub fn on(&self, id: &str, bundled: bool) -> bool {
+        if bundled {
+            self.bundled_on(id)
+        } else {
+            self.enabled.iter().any(|e| e == id)
+        }
+    }
+
+    /// The selection with pack `id` switched `on` or off (the Plugins
+    /// page's switch): a bundled pack leaves or joins `disabled`, a user's
+    /// pack joins `enabled` at its end or leaves it. Each list keeps its
+    /// other ids in their order.
+    pub fn switched(&self, id: &str, bundled: bool, on: bool) -> Selection {
+        let mut out = self.clone();
+        let list = if bundled {
+            &mut out.disabled
+        } else {
+            &mut out.enabled
+        };
+        list.retain(|x| x != id);
+        if on != bundled {
+            list.push(id.to_string());
+        }
+        out
     }
 }
 

@@ -313,6 +313,24 @@ fn check_folder_says_what_is_wrong_and_what_is_not_read() {
     assert!(checked.problems[0].starts_with("no pack.toml"));
 }
 
+#[test]
+fn a_switch_writes_one_list() {
+    let s = on(&["a", "b"], &["jig"]);
+    // A user's pack: joins `enabled` at its end, or leaves it.
+    assert_eq!(s.switched("c", false, true), on(&["a", "b", "c"], &["jig"]));
+    assert_eq!(s.switched("a", false, false), on(&["b"], &["jig"]));
+    assert_eq!(s.switched("a", false, true), on(&["b", "a"], &["jig"]));
+    // A bundled pack: leaves `disabled`, or joins it once.
+    assert_eq!(s.switched("jig", true, true), on(&["a", "b"], &[]));
+    assert_eq!(
+        s.switched("c-cpp", true, false),
+        on(&["a", "b"], &["jig", "c-cpp"])
+    );
+    assert_eq!(s.switched("jig", true, false), s);
+    assert!(s.on("a", false) && !s.on("c", false));
+    assert!(!s.on("jig", true) && s.on("c-cpp", true));
+}
+
 /// The test pack with JSON's grammar as Wasm (`tests/packs/wasm-json`).
 fn wasm_json() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs/wasm-json")

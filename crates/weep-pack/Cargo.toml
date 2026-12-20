@@ -20,6 +20,9 @@ weep-syntax.workspace = true
 weep-settings.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Installing a pack from a `.zip` (`install.rs`): deflate through flate2.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2.workspace = true
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]

@@ -1773,6 +1773,54 @@ pub mod metrics {
     pub const KEYMAP_CHORD_RADIUS: f32 = 2.;
     pub const KEYMAP_BUTTON: f32 = 20.;
     pub const KEYMAP_SIDE_WIDTH: f32 = 32.;
+    /// The Plugins tab (`plugins_view.rs`; `docs/fleet-probe.md`, "The
+    /// Plugins tab", Fleet 1.48.261 on Linux at scale 2, 2026-12-19): a list
+    /// column 320 wide at the island's left, a 2 px line in the window's
+    /// colour, the detail beside it. The field 24 high, 12 in; the section's header ("Bundled 69") on a
+    /// 28 px line 28 under the field, its count 6 after; rows on a 52 pitch
+    /// with a 50 px wash inset 6 (radius 4), the icon 32 at 10 in, the name
+    /// 6 after it over the line under it, the "..." 20 px button 16 from the
+    /// wash's end. The detail: 20 in, a 64 px head (a 56 px icon, the title
+    /// 26 px on a 32 line 32 after it, its second line 7 under), the
+    /// buttons 16 under the head and 12 apart, the text 16 under them on
+    /// 18 px lines. Estimates: the radius, the line heights, the check box
+    /// left of the "..." and its gap, the gear beside the field, the
+    /// sections' gaps.
+    pub const PLUGINS_LIST_WIDTH: f32 = 320.;
+    /// The field's top under the tab row: Fleet's field at 96 to 120, WEEP's
+    /// at 101.5 with the Keymap tab's 26 (`plugins-weep-tab.png`).
+    pub const PLUGINS_FIELD_TOP: f32 = 21.;
+    pub const PLUGINS_FIELD_PAD_LEFT: f32 = 12.;
+    pub const PLUGINS_FIELD_PAD_RIGHT: f32 = 8.;
+    pub const PLUGINS_HEADER_TOP: f32 = 28.;
+    pub const PLUGINS_HEADER_HEIGHT: f32 = 28.;
+    pub const PLUGINS_HEADER_PAD_X: f32 = 12.;
+    pub const PLUGINS_COUNT_GAP: f32 = 6.;
+    pub const PLUGINS_ROW_HEIGHT: f32 = 52.;
+    pub const PLUGINS_ROW_WASH: f32 = 50.;
+    pub const PLUGINS_ROW_INSET: f32 = 6.;
+    pub const PLUGINS_ROW_RADIUS: f32 = 4.;
+    pub const PLUGINS_ICON: f32 = 32.;
+    pub const PLUGINS_ICON_X: f32 = 10.;
+    pub const PLUGINS_TEXT_GAP: f32 = 6.;
+    pub const PLUGINS_NAME_LINE: f32 = 18.;
+    pub const PLUGINS_SUB_LINE: f32 = 16.;
+    pub const PLUGINS_SUB_SIZE: f32 = 12.;
+    pub const PLUGINS_MORE_RIGHT: f32 = 16.;
+    pub const PLUGINS_CHECK_GAP: f32 = 12.;
+    pub const PLUGINS_SEPARATOR: f32 = 2.;
+    pub const PLUGINS_DETAIL_PAD_X: f32 = 20.;
+    pub const PLUGINS_DETAIL_HEAD: f32 = 64.;
+    pub const PLUGINS_DETAIL_ICON: f32 = 56.;
+    pub const PLUGINS_DETAIL_ICON_GAP: f32 = 32.;
+    pub const PLUGINS_TITLE_SIZE: f32 = 26.;
+    pub const PLUGINS_TITLE_LINE: f32 = 32.;
+    pub const PLUGINS_SUB_TOP: f32 = 7.;
+    pub const PLUGINS_BUTTONS_TOP: f32 = 16.;
+    pub const PLUGINS_BUTTON_GAP: f32 = 12.;
+    pub const PLUGINS_TEXT_TOP: f32 = 16.;
+    pub const PLUGINS_TEXT_LINE: f32 = 18.;
+    pub const PLUGINS_SECTION_GAP: f32 = 16.;
     /// The Keymap tab's shortcut dialog: 416 wide (the probe).
     pub const SHORTCUT_DIALOG_WIDTH: f32 = 416.;
     /// The page's rhythm on Linux (Fleet 1.48.261 at scale 2, 2026-12-18,
@@ -2868,6 +2916,39 @@ scaled_metrics!(
     keymap_chord_radius = KEYMAP_CHORD_RADIUS,
     keymap_button = KEYMAP_BUTTON,
     keymap_side_width = KEYMAP_SIDE_WIDTH,
+    plugins_list_width = PLUGINS_LIST_WIDTH,
+    plugins_field_top = PLUGINS_FIELD_TOP,
+    plugins_field_pad_left = PLUGINS_FIELD_PAD_LEFT,
+    plugins_field_pad_right = PLUGINS_FIELD_PAD_RIGHT,
+    plugins_header_top = PLUGINS_HEADER_TOP,
+    plugins_header_height = PLUGINS_HEADER_HEIGHT,
+    plugins_header_pad_x = PLUGINS_HEADER_PAD_X,
+    plugins_count_gap = PLUGINS_COUNT_GAP,
+    plugins_row_height = PLUGINS_ROW_HEIGHT,
+    plugins_row_wash = PLUGINS_ROW_WASH,
+    plugins_row_inset = PLUGINS_ROW_INSET,
+    plugins_row_radius = PLUGINS_ROW_RADIUS,
+    plugins_icon = PLUGINS_ICON,
+    plugins_icon_x = PLUGINS_ICON_X,
+    plugins_text_gap = PLUGINS_TEXT_GAP,
+    plugins_name_line = PLUGINS_NAME_LINE,
+    plugins_sub_line = PLUGINS_SUB_LINE,
+    plugins_sub_size = PLUGINS_SUB_SIZE,
+    plugins_more_right = PLUGINS_MORE_RIGHT,
+    plugins_check_gap = PLUGINS_CHECK_GAP,
+    plugins_separator = PLUGINS_SEPARATOR,
+    plugins_detail_pad_x = PLUGINS_DETAIL_PAD_X,
+    plugins_detail_head = PLUGINS_DETAIL_HEAD,
+    plugins_detail_icon = PLUGINS_DETAIL_ICON,
+    plugins_detail_icon_gap = PLUGINS_DETAIL_ICON_GAP,
+    plugins_title_size = PLUGINS_TITLE_SIZE,
+    plugins_title_line = PLUGINS_TITLE_LINE,
+    plugins_sub_top = PLUGINS_SUB_TOP,
+    plugins_buttons_top = PLUGINS_BUTTONS_TOP,
+    plugins_button_gap = PLUGINS_BUTTON_GAP,
+    plugins_text_top = PLUGINS_TEXT_TOP,
+    plugins_text_line = PLUGINS_TEXT_LINE,
+    plugins_section_gap = PLUGINS_SECTION_GAP,
     shortcut_dialog_width = SHORTCUT_DIALOG_WIDTH,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,

@@ -64,3 +64,6 @@ gpui_platform.workspace = true
 [build-dependencies]
 # The Windows icon and version resource (build.rs); the same crate gpui embeds its manifest with.
 embed-resource = "3"
+
+[dev-dependencies]
+tempfile.workspace = true
