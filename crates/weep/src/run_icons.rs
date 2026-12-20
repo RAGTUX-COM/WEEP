@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use weep_lsp::edits::LineIndex;
 use weep_lsp::runnables::{Runnable, RunnableCommand};
 use weep_lsp::Encoding;
@@ -312,14 +313,14 @@ pub fn generated(runnable: &Runnable, path: &Path) -> Generated {
 /// the file's project.
 #[derive(Clone, Debug)]
 pub struct SourceOwner {
-    pub runner: &'static Runner,
+    pub runner: Arc<Runner>,
     pub dir: PathBuf,
 }
 
 /// The first of `runners` (a language's, in its row's order) that claims
 /// the tests in `file`. Reads the project's files.
 pub fn source_owner(
-    runners: impl IntoIterator<Item = &'static Runner>,
+    runners: impl IntoIterator<Item = Arc<Runner>>,
     file: &SourceFile,
 ) -> Option<SourceOwner> {
     runners.into_iter().find_map(|runner| {

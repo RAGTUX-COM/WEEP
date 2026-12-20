@@ -271,7 +271,7 @@ impl TestTree {
 
     /// How the runner's tests read.
     pub fn dialect(&self) -> Dialect {
-        self.dialect
+        self.dialect.clone()
     }
 
     pub fn root(&self) -> NodeId {

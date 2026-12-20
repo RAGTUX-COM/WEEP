@@ -40,36 +40,38 @@ pub use manifest::{Context, Manifest, Section};
 pub use spec::Spec;
 pub use weep_toolchain::node::range::{Range, Version};
 
-use weep_cargo::BuildTool;
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
+use weep_cargo::{BuildTool, Loader};
 use weep_crates::Help;
 
 /// npm's kind of project as a build tool of the common tool: a
 /// `package.json`'s scripts, with no compiler messages to read; its
 /// coverage is the project's test runner's own ([`cover`]).
 pub const NPM: BuildTool = BuildTool {
-    id: "npm",
+    id: Cow::Borrowed("npm"),
     words: project::WORDS,
-    load: project::load,
+    loader: Loader::Native(project::load),
     with_messages: |_| None,
     coverage: Some(cover::COVERER),
     places: Some(project::places),
 };
 
 /// The build tools this crate has.
-pub fn build_tools() -> &'static [BuildTool] {
-    static TOOLS: [BuildTool; 1] = [NPM];
-    &TOOLS
+pub fn build_tools() -> &'static [Arc<BuildTool>] {
+    static TOOLS: LazyLock<[Arc<BuildTool>; 1]> = LazyLock::new(|| [Arc::new(NPM)]);
+    &*TOOLS
 }
 
 /// The build tool with this name, of this crate's.
-pub fn build_tool(id: &str) -> Option<&'static BuildTool> {
-    build_tools().iter().find(|t| t.id == id)
+pub fn build_tool(id: &str) -> Option<Arc<BuildTool>> {
+    build_tools().iter().find(|t| t.id == id).cloned()
 }
 
 /// The manifest help of the build tool with this name, of this crate's.
-pub fn manifest_help(build_tool: &str) -> Option<&'static Help> {
-    static HELPS: [Help; 1] = [help::HELP];
-    HELPS.iter().find(|h| h.build_tool == build_tool)
+pub fn manifest_help(build_tool: &str) -> Option<Arc<Help>> {
+    static HELPS: LazyLock<[Arc<Help>; 1]> = LazyLock::new(|| [Arc::new(help::HELP)]);
+    HELPS.iter().find(|h| h.build_tool == build_tool).cloned()
 }
 
 #[cfg(test)]

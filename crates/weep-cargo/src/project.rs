@@ -15,6 +15,7 @@ use crate::coverage::{self, LineStatus};
 use crate::features::{self, resolve, FeatureRow, FeatureState};
 use crate::metadata::{self, Package, Target, TargetKind, Workspace};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,29 +25,31 @@ pub const NO_DEFAULT_KEY: &str = "rust-analyzer.cargo.noDefaultFeatures";
 
 /// What the tool says for cargo (WEEP's own words, as M9 wrote them).
 pub const WORDS: Words = Words {
-    name: "Cargo",
-    icon: "weep/cargo",
-    glyph: "◆",
-    units: "Packages",
-    options: "Features",
-    empty: "Open a folder with a Cargo.toml to see its packages, targets and features",
-    failed: "cargo metadata failed",
-    loading: "Reading the workspace…",
-    refused: "Feature not changed",
+    name: Cow::Borrowed("Cargo"),
+    icon: Cow::Borrowed("weep/cargo"),
+    glyph: Cow::Borrowed("◆"),
+    units: Cow::Borrowed("Packages"),
+    options: Cow::Borrowed("Features"),
+    empty: Cow::Borrowed(
+        "Open a folder with a Cargo.toml to see its packages, targets and features",
+    ),
+    failed: Cow::Borrowed("cargo metadata failed"),
+    loading: Cow::Borrowed("Reading the workspace…"),
+    refused: Cow::Borrowed("Feature not changed"),
 };
 
 pub const PRESETS: &[Preset] = &[
     Preset {
-        id: "all",
-        label: "Enable All Features",
+        id: Cow::Borrowed("all"),
+        label: Cow::Borrowed("Enable All Features"),
     },
     Preset {
-        id: "no-default",
-        label: "Disable Default Features",
+        id: Cow::Borrowed("no-default"),
+        label: Cow::Borrowed("Disable Default Features"),
     },
     Preset {
-        id: "reset",
-        label: "Reset Features to Cargo's Defaults",
+        id: Cow::Borrowed("reset"),
+        label: Cow::Borrowed("Reset Features to Cargo's Defaults"),
     },
 ];
 
@@ -133,14 +136,14 @@ impl CargoProject {
                 _ => "Run",
             };
             actions.push(Action {
-                id: "run",
+                id: Cow::Borrowed("run"),
                 kind: ActionKind::Run,
                 label: format!("{verb} '{name}'"),
             });
         }
         if debugs(t.kind) {
             actions.push(Action {
-                id: "debug",
+                id: Cow::Borrowed("debug"),
                 kind: ActionKind::Debug,
                 label: format!("Debug '{name}'"),
             });
@@ -152,7 +155,7 @@ impl CargoProject {
             );
         if unit_tests {
             actions.push(Action {
-                id: "test",
+                id: Cow::Borrowed("test"),
                 kind: ActionKind::Run,
                 label: "Run Unit Tests".into(),
             });
@@ -290,8 +293,8 @@ impl Project for CargoProject {
         Ok(())
     }
 
-    fn presets(&self) -> &'static [Preset] {
-        PRESETS
+    fn presets(&self) -> Cow<'static, [Preset]> {
+        Cow::Borrowed(PRESETS)
     }
 
     fn preset(&self, choices: &mut Choices, id: &str) {

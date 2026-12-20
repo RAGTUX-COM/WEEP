@@ -50,7 +50,7 @@ fn packages_below_the_root_are_read_as_projects() {
         .iter()
         .map(|m| root.join(m))
         .collect();
-    let (read, unread) = build::load_all(&manifests, 8, &CARGO.load);
+    let (read, unread) = build::load_all(&manifests, 8, &|dir: &std::path::Path| CARGO.load(dir));
     assert_eq!(unread, 0);
     // The workspace once, its members covered; the lone package beside it.
     let roots: Vec<PathBuf> = read
@@ -120,7 +120,7 @@ fn packages_below_the_root_are_read_as_projects() {
     write(&root.join("broken/Cargo.toml"), "[package\n");
     let mut all = manifests.clone();
     all.insert(0, root.join("broken/Cargo.toml"));
-    let (read, _) = build::load_all(&all, 8, &CARGO.load);
+    let (read, _) = build::load_all(&all, 8, &|dir: &std::path::Path| CARGO.load(dir));
     assert!(read[0].1.is_err());
     assert_eq!(read.len(), 3);
 }

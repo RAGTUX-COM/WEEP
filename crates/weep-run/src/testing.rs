@@ -83,8 +83,8 @@ pub use command::{
 pub use event::{Binary, BinaryKind, Outcome, Parser, Stream, Suite, Summary, TestEvent};
 pub use failure::{Assertion, Comparison, Failure, Location, Panic};
 pub use runner::{
-    runner, runners, Dialect, Plan, Prepared, Reader, Runner, SourceFile, SourceTest, SourceTitle,
-    TestId, TestPath,
+    register, runner, runners, unregister, Dialect, External, Func, Plan, Prepared, Reader, Runner,
+    SourceFile, SourceTest, SourceTitle, TestId, TestPath,
 };
 pub use tree::{
     BenchResult, Counts, Node, NodeId, NodeKind, Rerun, State, SuiteData, TestData, TestTree,

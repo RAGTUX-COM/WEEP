@@ -77,6 +77,7 @@ use crate::run_tool::FixRequest;
 use gpui::Subscription;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use weep_cargo::build::{self, Choices, Coverer, FileHits, Loaded, Setting};
 use weep_cargo::messages::{self as cargo_messages, Fix};
 use weep_cargo::BuildTool;
@@ -92,9 +93,9 @@ pub(super) const PROJECT_LIMIT: usize = 8;
 pub(super) struct CargoState {
     model: BuildModel,
     /// The build tool of each project of the model, in its order.
-    tools: Vec<&'static BuildTool>,
+    tools: Vec<Arc<BuildTool>>,
     /// The manifests last read (relative to the root, per build tool).
-    read: Vec<(&'static str, Vec<PathBuf>)>,
+    read: Vec<(String, Vec<PathBuf>)>,
     /// What the last read said beside its projects (what it left unread).
     read_notes: Vec<String>,
     /// The read in flight; a later one wins.
@@ -242,7 +243,7 @@ pub(super) fn project_title(workspace: &Path, project: &Path) -> String {
 /// What one build tool read: each manifest with its project or the error,
 /// and how many manifests the limit left unread.
 pub(super) struct Read {
-    tool: &'static BuildTool,
+    tool: Arc<BuildTool>,
     projects: Vec<(PathBuf, Loaded)>,
     unread: usize,
 }
@@ -278,7 +279,7 @@ fn leak(text: String) -> &'static str {
 pub(super) fn build_manifests_at(
     root: &Path,
     entries: &[String],
-) -> Vec<crate::pack::Manifests<&'static BuildTool>> {
+) -> Vec<crate::pack::Manifests<Arc<BuildTool>>> {
     let top = crate::pack::root_files(root);
     let files: Vec<&str> = top.iter().chain(entries).map(String::as_str).collect();
     crate::pack::build_tools_among(&files)
@@ -380,7 +381,7 @@ impl Workspace {
 
     /// The manifests of the build tools in the workspace: among the root
     /// folder's own files and the file index.
-    fn build_manifests(&self) -> Vec<crate::pack::Manifests<&'static BuildTool>> {
+    fn build_manifests(&self) -> Vec<crate::pack::Manifests<Arc<BuildTool>>> {
         build_manifests_at(&self.root, self.file_index.entries())
     }
 
@@ -390,11 +391,13 @@ impl Workspace {
     /// new index, read with the walk off the main thread.
     pub(super) fn build_tools_indexed(
         &mut self,
-        found: Vec<crate::pack::Manifests<&'static BuildTool>>,
+        found: Vec<crate::pack::Manifests<Arc<BuildTool>>>,
         cx: &mut Context<Self>,
     ) {
-        let found: Vec<(&'static str, Vec<PathBuf>)> =
-            found.into_iter().map(|m| (m.tool.id, m.paths)).collect();
+        let found: Vec<(String, Vec<PathBuf>)> = found
+            .into_iter()
+            .map(|m| (m.tool.id.to_string(), m.paths))
+            .collect();
         if found != self.cargo.read {
             self.load_build_projects(cx);
         }
@@ -404,7 +407,10 @@ impl Workspace {
     /// tool's manifest has none).
     fn load_build_projects(&mut self, cx: &mut Context<Self>) {
         let found = self.build_manifests();
-        self.cargo.read = found.iter().map(|m| (m.tool.id, m.paths.clone())).collect();
+        self.cargo.read = found
+            .iter()
+            .map(|m| (m.tool.id.to_string(), m.paths.clone()))
+            .collect();
         self.cargo.loading += 1;
         if found.is_empty() {
             self.cargo.model.status = BuildStatus::NoManifest;
@@ -427,9 +433,7 @@ impl Workspace {
                             let manifests: Vec<PathBuf> =
                                 m.paths.iter().map(|p| root.join(p)).collect();
                             let (projects, unread) =
-                                build::load_all(&manifests, PROJECT_LIMIT, &|dir| {
-                                    (m.tool.load)(dir)
-                                });
+                                build::load_all(&manifests, PROJECT_LIMIT, &|dir| m.tool.load(dir));
                             Read {
                                 tool: m.tool,
                                 projects,
@@ -449,11 +453,10 @@ impl Workspace {
     }
 
     fn build_projects_loaded(&mut self, read: Vec<Read>, cx: &mut Context<Self>) {
-        let before: Vec<(Shown, &'static BuildTool)> =
-            std::mem::take(&mut self.cargo.model.projects)
-                .into_iter()
-                .zip(std::mem::take(&mut self.cargo.tools))
-                .collect();
+        let before: Vec<(Shown, Arc<BuildTool>)> = std::mem::take(&mut self.cargo.model.projects)
+            .into_iter()
+            .zip(std::mem::take(&mut self.cargo.tools))
+            .collect();
         let mut errors = Vec::new();
         let mut unread = 0;
         for one in read {
@@ -472,7 +475,7 @@ impl Workspace {
                             .find(|(old, tool)| tool.id == one.tool.id && old.project.root() == dir)
                         {
                             self.cargo.model.projects.push(old.clone());
-                            self.cargo.tools.push(tool);
+                            self.cargo.tools.push(tool.clone());
                             first = false;
                         }
                         continue;
@@ -503,12 +506,12 @@ impl Workspace {
                 };
                 first = false;
                 self.cargo.model.projects.push(Shown {
-                    words: one.tool.words,
+                    words: one.tool.words.clone(),
                     title: project_title(&self.root, project.root()),
                     project,
                     choices,
                 });
-                self.cargo.tools.push(one.tool);
+                self.cargo.tools.push(one.tool.clone());
             }
         }
         let (error, notes) = read_status(&self.root, &errors, unread);
@@ -523,7 +526,7 @@ impl Workspace {
     /// Hands the tool the model, with what the projects say under the tree
     /// (cargo: the caveats of the features' rust-analyzer form).
     fn push_build_model(&mut self, cx: &mut Context<Self>) {
-        self.cargo.model.words = self.present.build_tools().first().map(|t| t.words);
+        self.cargo.model.words = self.present.build_tools().first().map(|t| t.words.clone());
         let mut notes: Vec<String> = self
             .cargo
             .model
@@ -599,7 +602,7 @@ impl Workspace {
                 match shown.project.toggle(&mut choices, &node) {
                     Ok(()) => self.set_choices(project, choices, cx),
                     Err(e) => {
-                        let title = shown.words.refused;
+                        let title = crate::cargo_tool::fixed(&shown.words.refused);
                         self.notify_error(title, e, cx)
                     }
                 }
@@ -609,7 +612,7 @@ impl Workspace {
                     return;
                 };
                 let mut choices = shown.choices.clone();
-                shown.project.preset(&mut choices, id);
+                shown.project.preset(&mut choices, &id);
                 self.set_choices(project, choices, cx);
             }
             BuildEvent::Launch {
@@ -625,7 +628,7 @@ impl Workspace {
                     .model
                     .projects
                     .get(project)
-                    .and_then(|shown| shown.project.launch(&shown.choices, &node, action));
+                    .and_then(|shown| shown.project.launch(&shown.choices, &node, &action));
                 let Some(launch) = launch else { return };
                 let Some(config) = run_config(&launch.row) else {
                     return;
@@ -722,14 +725,14 @@ impl Workspace {
         &self,
         anchor: Option<PathBuf>,
         cx: &App,
-    ) -> Option<(&'static BuildTool, Coverer, PathBuf, Option<PathBuf>)> {
-        let covering: Vec<(&Shown, &'static BuildTool, Coverer)> = self
+    ) -> Option<(Arc<BuildTool>, Coverer, PathBuf, Option<PathBuf>)> {
+        let covering: Vec<(&Shown, Arc<BuildTool>, Coverer)> = self
             .cargo
             .model
             .projects
             .iter()
             .zip(&self.cargo.tools)
-            .filter_map(|(shown, tool)| Some((shown, *tool, tool.coverage?)))
+            .filter_map(|(shown, tool)| Some((shown, tool.clone(), tool.coverage?)))
             .collect();
         let roots: Vec<&Path> = covering.iter().map(|(s, ..)| s.project.root()).collect();
         let active = || self.active_editor().and_then(|e| e.read(cx).path(cx));
@@ -740,7 +743,7 @@ impl Workspace {
         if let Some((shown, tool, coverer)) = covering.get(ix) {
             let project = &shown.project;
             return Some((
-                tool,
+                tool.clone(),
                 *coverer,
                 project.root().to_path_buf(),
                 project.output_dir(),
@@ -751,7 +754,8 @@ impl Workspace {
             .build_tools()
             .into_iter()
             .find(|t| t.coverage.is_some())?;
-        Some((tool, tool.coverage?, self.root.clone(), None))
+        let coverer = tool.coverage?;
+        Some((tool, coverer, self.root.clone(), None))
     }
 
     /// `weep/coverage/run`: the tests under coverage, its result into the
@@ -775,7 +779,7 @@ impl Workspace {
             self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
             return;
         };
-        let (what, args) = coverage_args(tool.id, &coverer, &candidates);
+        let (what, args) = coverage_args(&tool.id, &coverer, &candidates);
         self.cargo.coverage_running = true;
         self.set_coverage_status(CoverageStatus::Running(what.clone()), cx);
         cx.spawn(async move |this, cx| {
@@ -1050,14 +1054,14 @@ mod tests {
         let cargo = &weep_cargo::CARGO;
         let coverer = cargo.coverage.unwrap();
         assert_eq!(
-            coverage_args(cargo.id, &coverer, &[run.clone(), shell, test.clone()]),
+            coverage_args(&cargo.id, &coverer, &[run.clone(), shell, test.clone()]),
             (
                 "'test adds'".to_string(),
                 vec!["--lib".into(), "--".into(), "adds".into()]
             )
         );
         assert_eq!(
-            coverage_args(cargo.id, &coverer, &[run]),
+            coverage_args(&cargo.id, &coverer, &[run]),
             (
                 "cargo test --workspace".to_string(),
                 vec!["--workspace".to_string()]

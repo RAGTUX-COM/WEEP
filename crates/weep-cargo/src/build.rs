@@ -19,6 +19,7 @@
 //! read: every one a project read before does not already cover.
 
 use serde_json::Value;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ pub enum ActionKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     /// The action's name within its node (`run`, `debug`, `test`).
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     pub kind: ActionKind,
     /// The menu row's words (`Run 'app'`).
     pub label: String,
@@ -148,10 +149,10 @@ pub struct Place {
 pub type Places = fn(&Path, &Path, &str) -> Vec<Place>;
 
 /// A bulk change of the choices (the tool's "⋯" menu).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
-    pub id: &'static str,
-    pub label: &'static str,
+    pub id: Cow<'static, str>,
+    pub label: Cow<'static, str>,
 }
 
 /// A settings key the choices are written to, for whoever else reads them
@@ -163,6 +164,15 @@ pub struct Setting {
     pub value: Value,
     /// What an absent key means.
     pub default: Value,
+}
+
+/// A build tool supplied at run time: what reads its projects. The
+/// supplying side of the seam, free of how it is supplied (`weep-plugin`
+/// adapts a pack's component to it); [`crate::BuildTool::external`] makes
+/// it a build tool.
+pub trait External: Send + Sync {
+    /// The project of the manifest in the folder `dir`. Blocking.
+    fn load(&self, dir: &Path) -> Loaded;
 }
 
 /// What a build tool read at one manifest.
@@ -198,8 +208,8 @@ pub trait Project: Send + Sync + std::fmt::Debug {
         Err("Nothing to choose here".into())
     }
 
-    fn presets(&self) -> &'static [Preset] {
-        &[]
+    fn presets(&self) -> Cow<'static, [Preset]> {
+        Cow::Borrowed(&[])
     }
 
     /// The preset `id` applied.
@@ -221,26 +231,47 @@ pub trait Project: Send + Sync + std::fmt::Debug {
 }
 
 /// What the tool says and shows for one build tool. The words are WEEP's
-/// own (estimates, `docs/fleet-probe.md`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// own (estimates, `docs/fleet-probe.md`); a build tool supplied at run
+/// time has its own ([`Words::named`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Words {
     /// The build tool's name (`Cargo`).
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// The asset of its icon and its glyph in the tui skin.
-    pub icon: &'static str,
-    pub glyph: &'static str,
+    pub icon: Cow<'static, str>,
+    pub glyph: Cow<'static, str>,
     /// The header over the tree: what its top rows are (`Packages`).
-    pub units: &'static str,
+    pub units: Cow<'static, str>,
     /// The tooltip of the "⋯" button (`Features`).
-    pub options: &'static str,
+    pub options: Cow<'static, str>,
     /// The empty tool's text where no manifest was found.
-    pub empty: &'static str,
+    pub empty: Cow<'static, str>,
     /// The empty tool's title where reading failed.
-    pub failed: &'static str,
+    pub failed: Cow<'static, str>,
     /// While it reads.
-    pub loading: &'static str,
+    pub loading: Cow<'static, str>,
     /// The notification's title when a check box is refused.
-    pub refused: &'static str,
+    pub refused: Cow<'static, str>,
+}
+
+impl Words {
+    /// The words of a build tool known by its name alone (one supplied at
+    /// run time): the build tool's tool's own icon, WEEP's sentences.
+    pub fn named(name: &str, manifest: &str) -> Words {
+        Words {
+            name: Cow::Owned(name.to_string()),
+            icon: Cow::Borrowed("expui/toolwindows/build"),
+            glyph: Cow::Borrowed("◆"),
+            units: Cow::Borrowed("Projects"),
+            options: Cow::Borrowed("More"),
+            empty: Cow::Owned(format!(
+                "Open a folder with a {manifest} to see its projects"
+            )),
+            failed: Cow::Owned(format!("{manifest} was not read")),
+            loading: Cow::Owned(format!("Reading {manifest}…")),
+            refused: Cow::Borrowed("Not changed"),
+        }
+    }
 }
 
 /// One line of one file in a coverage run.
@@ -437,7 +468,7 @@ pub(crate) mod scripts {
                         note: line.clone(),
                         icon: Some(Icon::Script),
                         actions: vec![Action {
-                            id: "run",
+                            id: "run".into(),
                             kind: ActionKind::Run,
                             label: format!("Run '{name}'"),
                         }],
@@ -465,15 +496,15 @@ pub(crate) mod scripts {
     }
 
     pub const WORDS: Words = Words {
-        name: "Scripts",
-        icon: "weep/console",
-        glyph: "$",
-        units: "Projects",
-        options: "More",
-        empty: "Open a folder with a scripts.json to see its scripts",
-        failed: "scripts.json was not read",
-        loading: "Reading the scripts…",
-        refused: "Not changed",
+        name: Cow::Borrowed("Scripts"),
+        icon: Cow::Borrowed("weep/console"),
+        glyph: Cow::Borrowed("$"),
+        units: Cow::Borrowed("Projects"),
+        options: Cow::Borrowed("More"),
+        empty: Cow::Borrowed("Open a folder with a scripts.json to see its scripts"),
+        failed: Cow::Borrowed("scripts.json was not read"),
+        loading: Cow::Borrowed("Reading the scripts…"),
+        refused: Cow::Borrowed("Not changed"),
     };
 }
 

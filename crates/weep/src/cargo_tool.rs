@@ -39,6 +39,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
     Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Window,
 };
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -92,7 +93,7 @@ pub enum BuildEvent {
     Launch {
         project: usize,
         node: String,
-        action: &'static str,
+        action: String,
         debug: bool,
     },
     /// A click on a node's check box.
@@ -103,7 +104,7 @@ pub enum BuildEvent {
     /// A bulk change of a project's choices (the tool's "⋯" menu).
     Preset {
         project: usize,
-        id: &'static str,
+        id: String,
     },
 }
 
@@ -229,7 +230,7 @@ pub fn all_folds(projects: &[(PathBuf, &[Node])], open: bool) -> BTreeSet<Fold> 
 /// example its source file's.
 pub fn node_icon(node: &Node, words: &Words) -> (&'static str, &'static str) {
     match node.icon {
-        Some(Icon::Unit) => (words.icon, words.glyph),
+        Some(Icon::Unit) => (fixed(&words.icon), fixed(&words.glyph)),
         Some(Icon::Library) => ("expui/nodes/module", "□"),
         Some(Icon::Macro) => ("expui/nodes/function", "□"),
         Some(Icon::Program) => ("weep/console", "■"),
@@ -252,33 +253,57 @@ pub fn node_icon(node: &Node, words: &Words) -> (&'static str, &'static str) {
 /// The words of the tool where no build tool speaks (a tab kept from
 /// another workspace): WEEP's own, estimates.
 const NO_TOOL: Words = Words {
-    name: "Build",
-    icon: "expui/toolwindows/build",
-    glyph: "◆",
-    units: "Projects",
-    options: "More",
-    empty: "Nothing in this workspace has a build tool WEEP reads",
-    failed: "The build tool's manifest was not read",
-    loading: "Reading…",
-    refused: "Not changed",
+    name: Cow::Borrowed("Build"),
+    icon: Cow::Borrowed("expui/toolwindows/build"),
+    glyph: Cow::Borrowed("◆"),
+    units: Cow::Borrowed("Projects"),
+    options: Cow::Borrowed("More"),
+    empty: Cow::Borrowed("Nothing in this workspace has a build tool WEEP reads"),
+    failed: Cow::Borrowed("The build tool's manifest was not read"),
+    loading: Cow::Borrowed("Reading…"),
+    refused: Cow::Borrowed("Not changed"),
 };
+
+/// A build tool's word for a view that keeps `&'static str` (the empty
+/// tool's, an icon's): a native one's as it is, one supplied at run time
+/// kept once per distinct text.
+pub fn fixed(text: &Cow<'static, str>) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static KEPT: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    match text {
+        Cow::Borrowed(text) => text,
+        Cow::Owned(text) => {
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = kept.get_or_insert_with(HashSet::new);
+            match kept.get(text.as_str()) {
+                Some(text) => text,
+                None => {
+                    let text: &'static str = Box::leak(text.clone().into_boxed_str());
+                    kept.insert(text);
+                    text
+                }
+            }
+        }
+    }
+}
 
 /// The tool with nothing to show.
 fn nothing(words: &Words) -> EmptyState {
     EmptyState {
-        icon: words.icon,
-        glyph: words.glyph,
-        title: words.name,
-        description: words.empty,
+        icon: fixed(&words.icon),
+        glyph: fixed(&words.glyph),
+        title: fixed(&words.name),
+        description: fixed(&words.empty),
         button: None,
     }
 }
 
 fn failed(words: &Words, error: &'static str) -> EmptyState {
     EmptyState {
-        icon: words.icon,
-        glyph: words.glyph,
-        title: words.failed,
+        icon: fixed(&words.icon),
+        glyph: fixed(&words.glyph),
+        title: fixed(&words.failed),
         description: error,
         button: Some(EmptyButton {
             id: "cargo-refresh-empty",
@@ -359,8 +384,8 @@ impl CargoTool {
         self.model
             .projects
             .first()
-            .map(|p| p.words)
-            .or(self.model.words)
+            .map(|p| p.words.clone())
+            .or_else(|| self.model.words.clone())
             .unwrap_or(NO_TOOL)
     }
 
@@ -458,7 +483,7 @@ impl CargoTool {
             cx.emit(BuildEvent::Launch {
                 project: row.project,
                 node: row.node.id.clone(),
-                action: action.id,
+                action: action.id.to_string(),
                 debug: kind == ActionKind::Debug,
             });
         }
@@ -503,7 +528,7 @@ impl CargoTool {
             let event = BuildEvent::Launch {
                 project: row.project,
                 node: row.node.id.clone(),
-                action: action.id,
+                action: action.id.to_string(),
                 debug: action.kind == ActionKind::Debug,
             };
             entries.push(MenuEntry::custom(action.label.clone(), move |_, cx| {
@@ -539,10 +564,11 @@ impl CargoTool {
             .unwrap_or(0);
         let mut entries = Vec::new();
         if let Some(p) = self.model.projects.get(project) {
-            for preset in p.project.presets() {
+            for preset in p.project.presets().iter() {
                 let e = entity.clone();
-                let id = preset.id;
-                entries.push(MenuEntry::custom(preset.label, move |_, cx| {
+                let id = preset.id.to_string();
+                entries.push(MenuEntry::custom(preset.label.to_string(), move |_, cx| {
+                    let id = id.clone();
                     e.update(cx, |_, cx| cx.emit(BuildEvent::Preset { project, id }));
                 }));
             }
@@ -695,7 +721,7 @@ impl CargoTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title(words.units, &theme, &m))
+            .child(section_title(fixed(&words.units), &theme, &m))
             .child(
                 div()
                     .ml(px(m.breakpoints_count_gap))
@@ -708,12 +734,19 @@ impl CargoTool {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(BuildEvent::Refresh))),
             )
             .child(
-                tool_button("cargo-more", "expui/general/moreHorizontal", words.options)
-                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                tool_button(
+                    "cargo-more",
+                    "expui/general/moreHorizontal",
+                    fixed(&words.options),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         let at = e.position;
                         more.update(cx, |this, cx| this.more_menu(at, cx));
-                    }),
+                    },
+                ),
             );
         let status = self.status_line().map(|(text, bad)| {
             div()
@@ -740,8 +773,8 @@ impl CargoTool {
                 .model
                 .projects
                 .get(row.project)
-                .map(|p| p.words)
-                .unwrap_or(words);
+                .map(|p| p.words.clone())
+                .unwrap_or_else(|| words.clone());
             let chevron = |open: bool| {
                 div().size(px(m.icon_size)).flex_shrink_0().child(icon(
                     if open {
@@ -1043,8 +1076,8 @@ impl CargoTool {
                     .model
                     .projects
                     .get(row.project)
-                    .map(|p| p.words)
-                    .unwrap_or(words);
+                    .map(|p| p.words.clone())
+                    .unwrap_or_else(|| words.clone());
                 // A fold's chevron, else the check box, else the node's
                 // glyph.
                 let (mark, mark_color): (&str, Hsla) = match (row.open, row.node.check) {
@@ -1254,7 +1287,7 @@ mod tests {
                         note: line.to_string(),
                         icon: Some(Icon::Script),
                         actions: vec![Action {
-                            id: "run",
+                            id: "run".into(),
                             kind: ActionKind::Run,
                             label: format!("Run '{name}'"),
                         }],
@@ -1271,9 +1304,9 @@ mod tests {
     }
 
     const SCRIPTS: Words = Words {
-        name: "Scripts",
-        icon: "weep/console",
-        glyph: "$",
+        name: Cow::Borrowed("Scripts"),
+        icon: Cow::Borrowed("weep/console"),
+        glyph: Cow::Borrowed("$"),
         ..NO_TOOL
     };
 
@@ -1425,7 +1458,7 @@ mod tests {
         assert_eq!(projects_of, [0, 0, 0, 1, 1, 1, 1]);
         // A script runs and has nothing to debug or tick.
         let build = &rows[5];
-        assert_eq!(build.node.primary().map(|a| a.id), Some("run"));
+        assert_eq!(build.node.primary().map(|a| &*a.id), Some("run"));
         assert!(build.node.action(ActionKind::Debug).is_none() && build.node.check.is_none());
         assert_eq!(node_icon(&build.node, &SCRIPTS), ("weep/console", "$"));
         // A unit shows its own build tool's icon.
