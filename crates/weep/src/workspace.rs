@@ -35,6 +35,7 @@ mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
 mod packs; // packs with code: their instances, actions, outcomes and processes
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
+mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
@@ -712,6 +713,8 @@ enum TabView {
     Settings(Entity<SettingsView>),
     /// The Keymap tab (`open-keymap`, `keymap_view.rs`).
     Keymap(Entity<crate::keymap_view::KeymapView>),
+    /// The Plugins tab (`open-plugins`, `plugins_view.rs`).
+    Plugins(Entity<crate::plugins_view::PluginsView>),
     Diff(Entity<DiffView>),
     Tool(HostedTool),
 }
@@ -742,7 +745,11 @@ impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
             TabView::Editor(e) => Some(e),
-            TabView::Settings(_) | TabView::Keymap(_) | TabView::Diff(_) | TabView::Tool(_) => None,
+            TabView::Settings(_)
+            | TabView::Keymap(_)
+            | TabView::Plugins(_)
+            | TabView::Diff(_)
+            | TabView::Tool(_) => None,
         }
     }
 
@@ -751,6 +758,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).focus_handle(cx),
             TabView::Settings(s) => s.read(cx).focus_handle(cx),
             TabView::Keymap(k) => k.read(cx).focus_handle(cx),
+            TabView::Plugins(v) => v.read(cx).focus_handle(cx),
             TabView::Diff(d) => d.read(cx).focus_handle(cx),
             TabView::Tool(t) => t.focus.clone(),
         }
@@ -761,6 +769,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).title(cx),
             TabView::Settings(_) => "Settings".into(),
             TabView::Keymap(_) => "Keymap".into(),
+            TabView::Plugins(_) => "Plugins".into(),
             TabView::Diff(d) => d.read(cx).title(),
             TabView::Tool(t) => t.title.to_string(),
         }
@@ -772,6 +781,7 @@ impl Tab {
             TabView::Editor(e) => Some(file_icon(&e.read(cx).title(cx))),
             TabView::Settings(_) => Some(SETTINGS_TAB_ICON),
             TabView::Keymap(_) => Some("weep/keyboard"),
+            TabView::Plugins(_) => Some("expui/nodes/plugin"),
             // A tool's tab is its name alone, as in its panel.
             TabView::Diff(_) | TabView::Tool(_) => None,
         }
@@ -783,6 +793,7 @@ impl Tab {
             TabView::Editor(e) => e.entity_id(),
             TabView::Settings(s) => s.entity_id(),
             TabView::Keymap(k) => k.entity_id(),
+            TabView::Plugins(v) => v.entity_id(),
             TabView::Diff(d) => d.entity_id(),
             TabView::Tool(t) => t.key.entity_id(),
         }
@@ -1590,6 +1601,8 @@ impl Workspace {
         this.watch_disk(cx);
         // Linux: the desktop entry offered once, when none is found.
         this.offer_desktop_entry(cx);
+        // The packs refused at start, a recommendation (`workspace/plugins.rs`).
+        this.tell_packs(cx);
         this.watch_shortcuts(cx);
         this.watch_vim_keys(cx);
         this.watch_drag_escape(cx);
@@ -2509,6 +2522,11 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
+                    // A pack to install: the prompt stays until it is.
+                    if let PromptKind::InstallPack { base } = &kind {
+                        this.install_entered(prompt.clone(), base.clone(), text.clone(), cx);
+                        return;
+                    }
                     if let PromptKind::OpenPath { base } = &kind {
                         if !this.open_entered_path(&base.clone(), text, cx) {
                             prompt.update(cx, |p, cx| p.set_error(crate::open_path::NOT_FOUND, cx));
@@ -2611,7 +2629,9 @@ impl Workspace {
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
             // Handled as it is entered (`open_entered_path`).
-            PromptKind::OpenPath { .. } | PromptKind::ExportPath { .. } => {}
+            PromptKind::OpenPath { .. }
+            | PromptKind::ExportPath { .. }
+            | PromptKind::InstallPack { .. } => {}
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),
@@ -3685,6 +3705,7 @@ impl Workspace {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
                         TabView::Keymap(_) => ("⌨", theme.text_secondary),
+                        TabView::Plugins(_) => ("◆", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
                         TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
                     };
@@ -4039,6 +4060,7 @@ impl Workspace {
                 div().flex_1().min_h_0().relative().child(settings.clone())
             }
             TabView::Keymap(keymap) => div().flex_1().min_h_0().relative().child(keymap.clone()),
+            TabView::Plugins(plugins) => div().flex_1().min_h_0().relative().child(plugins.clone()),
             TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
             // A tool among the editor's tabs: its own view, as in a panel.
             TabView::Tool(tool) => div()
@@ -4153,6 +4175,7 @@ impl Workspace {
                             rules_from_top: vec![2],
                             ..Default::default()
                         },
+                        Some(TabView::Plugins(_)) => crate::plugins_view::PluginsView::tui_edges(),
                         None => crate::skin::Edges::default(),
                     },
                     body.size_full().into_any_element(),

@@ -71,6 +71,11 @@ impl Workspace {
 
 #[cfg(not(feature = "plugins"))]
 impl Workspace {
+    /// Without the host there is nothing behind the seams of a pack's.
+    pub(super) fn pack_seams_present(&mut self, _: &mut Context<Self>) {}
+
+    pub(super) fn leave_pack_seams(&mut self, _: &mut Context<Self>) {}
+
     /// Without the host no pack with code loads, so there is none to ask.
     pub(super) fn pack_actions_offered(&mut self, _: &mut Context<Self>) -> Vec<(String, String)> {
         Vec::new()
@@ -102,6 +107,15 @@ mod host {
     struct Host {
         host: Option<Result<Arc<PackHost>, String>>,
         reported: Reported,
+        /// Each pack whose parts are behind the seams (runners, build
+        /// tool, manifest help): one instance a process, the workspaces
+        /// using it; or why it could not be put there.
+        seams: std::collections::HashMap<String, Result<Seam, String>>,
+    }
+
+    struct Seam {
+        registered: weep_plugin::seams::Registered,
+        users: Vec<gpui::EntityId>,
     }
 
     impl Global for Host {}
@@ -129,6 +143,107 @@ mod host {
     }
 
     impl Workspace {
+        /// The languages present changed: each pack with parts behind the
+        /// seams whose languages have a file here is started (once a
+        /// process) and registered, its runners as `<id>:<dialect>`, its
+        /// build tool and help by the name its rows give (rule 4: not
+        /// before a file of its language is here).
+        pub(in crate::workspace) fn pack_seams_present(&mut self, cx: &mut Context<Self>) {
+            let me = cx.entity_id();
+            for code in crate::pack_host::code_packs() {
+                if !code.has_seams() || !code.languages.iter().any(|l| self.present.has_language(l))
+                {
+                    continue;
+                }
+                if cx.try_global::<Host>().is_none() {
+                    cx.set_global(Host::default());
+                }
+                match cx.global_mut::<Host>().seams.get_mut(&code.id) {
+                    Some(Ok(seam)) => {
+                        if !seam.users.contains(&me) {
+                            seam.users.push(me);
+                        }
+                        continue;
+                    }
+                    Some(Err(_)) => continue,
+                    None => {}
+                }
+                let seam = self.start_seam(code, cx).map(|registered| Seam {
+                    registered,
+                    users: vec![me],
+                });
+                if let Err(e) = &seam {
+                    eprintln!("weep: the pack {}'s parts cannot be used: {e}", code.id);
+                    self.notify(
+                        Level::Error,
+                        format!("{} cannot start", code.name),
+                        Some(e.clone()),
+                        cx,
+                    );
+                }
+                cx.global_mut::<Host>().seams.insert(code.id.clone(), seam);
+            }
+        }
+
+        /// A process-wide instance of `code` behind the seams; it holds no
+        /// workspace's roots (the seams hand it the texts it reads).
+        fn start_seam(
+            &mut self,
+            code: &CodePack,
+            cx: &mut Context<Self>,
+        ) -> Result<weep_plugin::seams::Registered, String> {
+            let host = host(cx)?;
+            let bytes = std::fs::read(&code.component)
+                .map_err(|e| format!("{}: {e}", code.component.display()))?;
+            let setup = Setup {
+                capabilities: code.capabilities.clone(),
+                data_dir: code.data_dir.clone(),
+                ..Setup::new(&code.id)
+            };
+            let pack = host.load(&bytes, setup)?;
+            let mut problems = weep_pack::part_problems(&code.parts, &pack.parts());
+            problems.extend(weep_pack::code_problems(
+                &code.id,
+                &code.rows,
+                pack.dialects(),
+                pack.has_build_tool(),
+            ));
+            if !problems.is_empty() {
+                return Err(problems.join("; "));
+            }
+            let rows: Vec<weep_plugin::seams::BuildToolRow> = code
+                .build_tools
+                .iter()
+                .map(|t| weep_plugin::seams::BuildToolRow {
+                    name: t.name.clone(),
+                    title: t.title.clone(),
+                    manifests: t.manifests.clone(),
+                })
+                .collect();
+            let shared: weep_plugin::seams::Shared = Arc::new(std::sync::Mutex::new(pack));
+            weep_plugin::seams::register(&shared, &rows)
+        }
+
+        /// The workspace closed: it no longer uses the packs behind the
+        /// seams; one no workspace uses is taken away and its instance
+        /// dropped (its processes with it).
+        pub(in crate::workspace) fn leave_pack_seams(&mut self, cx: &mut Context<Self>) {
+            let me = cx.entity_id();
+            if !cx.has_global::<Host>() {
+                return;
+            }
+            cx.global_mut::<Host>().seams.retain(|_, seam| {
+                let Ok(seam) = seam else { return true };
+                seam.users.retain(|u| *u != me);
+                if seam.users.is_empty() {
+                    seam.registered.unregister();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
         /// The editors' open files, each once (the active one first): what
         /// a pack reads as they are held and writes through.
         fn open_editors(&self, cx: &App) -> Vec<(PathBuf, Entity<EditorView>)> {

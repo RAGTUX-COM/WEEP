@@ -499,6 +499,17 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   fills its selected row with `list_bg_focused`. Space and Enter press, Up and Down set a
   drop-down's option.
 
+### Plugins
+- The Settings tab's form (`plugins_view.rs`, `docs/plugins.md` step 4): row 0 the search field
+  with `≡` (the gear: Install from Disk...) at its end, a rule under it, then the list (30 cells)
+  and the detail split by a vertical rule. Headers `Bundled 2` and `Installed 3` (`Results 1`
+  while searching), the count in `text_secondary`; a pack is one row, `[x] Name  0.2.0 · id`,
+  the second part in `text_secondary` or `Not loaded` in `text_dangerous`, the selected row
+  filled, `⋯` at its end on the selected or hovered row (its menu: Enable or Disable, Remove).
+  The detail is rows a cell in: the name in bold, its version and id, a blank row, `[ Remove ]`
+  filled (a user's pack) and `[ Disable ]`, then the text, each section's title in bold over its
+  lines with a blank row before it. The list and the detail scroll by the pixel for now.
+
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
 - `open` (Ctrl+O): ` Open ` in the top edge, the path as the `›` row (a long one shifted to show

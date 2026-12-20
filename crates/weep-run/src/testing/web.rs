@@ -40,10 +40,11 @@ pub mod protocol;
 
 use super::event::Suite;
 use super::runner::{
-    Dialect, Plan, Prepared, Reader, Runner, SourceFile, SourceTest, TestId, TestPath,
+    Dialect, Func, Plan, Prepared, Reader, Runner, SourceFile, SourceTest, TestId, TestPath,
 };
 use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 pub use detect::{detect, project_dir};
@@ -803,10 +804,9 @@ impl Plan for WebPlan {
 /// ([`super::TestEvent::Failure`]), `expected` on the left as the IDEs'
 /// comparison has it.
 pub const DIALECT: Dialect = Dialect {
-    path: |name| TestPath::split(name, SEPARATOR),
-    failure: |_, _| None,
-    sides: ("expected", "actual"),
-    bench_unit: "ms",
+    path: Func::Static(&|name: &str| TestPath::split(name, SEPARATOR)),
+    sides: (Cow::Borrowed("expected"), Cow::Borrowed("actual")),
+    bench_unit: Cow::Borrowed("ms"),
     ..Dialect::PLAIN
 };
 
@@ -948,25 +948,23 @@ macro_rules! runner {
     ($name:ident, $kind:expr, $doc:literal) => {
         #[doc = $doc]
         pub const $name: Runner = Runner {
-            id: $kind.id(),
+            id: Cow::Borrowed($kind.id()),
             is_test: |command| is_test($kind, command),
+            own_rows_only: false,
             variants: &[],
             prepare: |command, _| command.clone(),
             setup: |cache, _, _| Prepared::new(setup(cache)),
             reruns_failed: true,
-            plan: |command, prepared| {
+            plan: Func::Static(&|command: &Command, prepared: &Prepared| {
                 let none = Setup {
                     reporters: None,
                     scratch: std::env::temp_dir(),
                 };
                 let setup = prepared.get::<Setup>().unwrap_or(&none);
-                Some(Box::new(WebPlan::new(
-                    $kind,
-                    command,
-                    setup,
-                    Form::Reporter,
-                )?))
-            },
+                Some(
+                    Box::new(WebPlan::new($kind, command, setup, Form::Reporter)?) as Box<dyn Plan>,
+                )
+            }),
             debug_one: |origin, test| debug_one($kind, origin, test),
             claims_source: |file| claims_source($kind, file),
             from_source: |file, dir, tests| from_source($kind, file, dir, tests),

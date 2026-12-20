@@ -89,7 +89,7 @@ pub(super) fn tool_side(tool: Tool) -> Side {
 /// main thread: each is a pass over every file of the workspace.
 struct Indexed {
     present: crate::pack::Present,
-    manifests: Vec<crate::pack::Manifests<&'static weep_cargo::BuildTool>>,
+    manifests: Vec<crate::pack::Manifests<std::sync::Arc<weep_cargo::BuildTool>>>,
     databases: super::databases::DatabaseFiles,
     languages: Vec<&'static weep_lang::Language>,
 }
@@ -234,6 +234,8 @@ impl Workspace {
                 this.folders_walked(stamps, took);
                 // M11: the languages present, for the tools that wait for one.
                 this.present = found.present;
+                // A pack's runners and build tool, once its language is here.
+                this.pack_seams_present(cx);
                 // Web pack: what only a native debugger has is not listed
                 // where the languages present are debugged by another.
                 let native = this.present.has(crate::pack::Rung::NativeDebug);

@@ -59,6 +59,7 @@ use gpui::{
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weep_run::testing::{
     Comparison, Counts, Dialect, NodeId, NodeKind, Plan, Reader, Rerun, Runner, State, Stream,
@@ -360,7 +361,7 @@ struct Session {
     /// The configuration's name: the run's row.
     name: String,
     /// The runner that follows it.
-    runner: &'static Runner,
+    runner: Arc<Runner>,
     /// The configuration's own command, before `weep.tests.runner`.
     origin: Command,
     /// The whole configuration's run.
@@ -502,7 +503,7 @@ impl TestTool {
     pub fn start(
         &mut self,
         name: String,
-        runner: &'static Runner,
+        runner: Arc<Runner>,
         origin: Command,
         plan: Box<dyn Plan>,
         chained: Option<RunConfig>,
@@ -614,7 +615,7 @@ impl TestTool {
     fn debug_selected(&self) -> Option<RunConfig> {
         let test = self.tree.test_id(self.selected?)?;
         let session = self.session.as_ref()?;
-        debug_config(session.runner, &session.origin, &test)
+        debug_config(&session.runner, &session.origin, &test)
     }
 
     fn begin(&mut self, rerun: Rerun, cx: &mut Context<Self>) {
@@ -2119,7 +2120,7 @@ mod tests {
         );
         // Another runner's words and values, as they are.
         let other = Dialect {
-            sides: ("expected", "actual"),
+            sides: ("expected".into(), "actual".into()),
             ..Dialect::PLAIN
         };
         assert_eq!(
@@ -2137,8 +2138,10 @@ mod tests {
     /// protocol has them.
     fn files() -> TestTree {
         let dialect = Dialect {
-            path: |name| weep_run::testing::TestPath::split(name, "/"),
-            bench_unit: "ops/s",
+            path: weep_run::testing::Func::Static(&|name: &str| {
+                weep_run::testing::TestPath::split(name, "/")
+            }),
+            bench_unit: "ops/s".into(),
             ..Dialect::PLAIN
         };
         let mut tree = TestTree::new(dialect);
@@ -2274,7 +2277,7 @@ mod tests {
         };
         // The runner is the one the run's command is a test run of.
         let runner = crate::pack::test_runner_of(&origin).unwrap();
-        let debug = |origin: &Command, test: &TestId| debug_config(runner, origin, test);
+        let debug = |origin: &Command, test: &TestId| debug_config(&runner, origin, test);
         let config = debug(&origin, &test(BinaryKind::Lib, "fx_a")).unwrap();
         assert_eq!(config.kind, "cargo");
         assert_eq!(config.name, "test tests::fails");

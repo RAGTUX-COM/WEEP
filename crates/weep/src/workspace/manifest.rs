@@ -65,7 +65,7 @@ const SEARCH_DELAY: Duration = Duration::from_millis(300);
 pub(super) struct ManifestState {
     /// Each build tool's helper, made on first use with its registry's
     /// cache under WEEP's cache folder.
-    helpers: Vec<(&'static str, Arc<dyn Helper>)>,
+    helpers: Vec<(String, Arc<dyn Helper>)>,
     docs: Vec<Watched>,
     editors: Vec<(WeakEntity<EditorView>, Subscription)>,
     /// Bumped by each completion request; a slower answer to an older one
@@ -231,7 +231,7 @@ fn moved(edits: &[weep_text::Edit], offset: usize) -> usize {
 impl Workspace {
     /// The help of the manifest at `path` and its helper, opened on first
     /// use.
-    fn manifest_helper(&mut self, path: &Path) -> Option<(&'static Help, Arc<dyn Helper>)> {
+    fn manifest_helper(&mut self, path: &Path) -> Option<(Arc<Help>, Arc<dyn Helper>)> {
         let help = crate::pack::manifest_help(path)?;
         if let Some((_, helper)) = self
             .manifest
@@ -242,10 +242,10 @@ impl Workspace {
             return Some((help, helper.clone()));
         }
         let dir = cache_dir(help.cache, |k| std::env::var_os(k))?;
-        let helper = (help.open)(&dir);
+        let helper = help.open(&dir);
         self.manifest
             .helpers
-            .push((help.build_tool, helper.clone()));
+            .push((help.build_tool.to_string(), helper.clone()));
         Some((help, helper))
     }
 
@@ -342,7 +342,7 @@ impl Workspace {
             let Ok(Some((text, version, path, net))) = this.update(cx, |_, cx| {
                 let d = doc.read(cx);
                 let path = d.path.clone()?;
-                let net = network(help, Self::settings(cx));
+                let net = network(&help, Self::settings(cx));
                 Some((d.buffer.text(), d.buffer.version(), path, net))
             }) else {
                 return;
@@ -620,7 +620,7 @@ impl Workspace {
         };
         // Names come from lists cut short: typing on asks again.
         let incomplete = plan.incomplete;
-        let net = network(help, Self::settings(cx));
+        let net = network(&help, Self::settings(cx));
         let latest = self.manifest.completion_epoch.clone();
         let editor = editor.clone();
         let root = self.root.clone();
@@ -689,20 +689,20 @@ mod tests {
         assert!(!is_manifest(Path::new("/w/src")));
     }
 
-    fn cargo() -> &'static Help {
+    fn cargo() -> Arc<Help> {
         crate::pack::manifest_help(Path::new("/w/Cargo.toml")).unwrap()
     }
 
     #[test]
     fn lookups_follow_the_setting() {
         let off = weep_settings::Settings::parse("{}").unwrap();
-        assert_eq!(network(cargo(), &off), Network::Off);
+        assert_eq!(network(&cargo(), &off), Network::Off);
         let on = weep_settings::Settings::parse(r#"{"weep.cargo.registryLookups": true}"#).unwrap();
-        assert_eq!(network(cargo(), &on), Network::On);
+        assert_eq!(network(&cargo(), &on), Network::On);
         // Each help has its own key: cargo's turns no other registry on.
         let other = Help {
             lookups_key: "weep.other.registryLookups",
-            ..*cargo()
+            ..(*cargo()).clone()
         };
         assert_eq!(network(&other, &on), Network::Off);
         // The typed accessor and the help name the same key.
@@ -730,7 +730,7 @@ mod tests {
             timeout: Duration::from_secs(2),
             search_interval: Duration::ZERO,
         });
-        let net = network(cargo(), &weep_settings::Settings::parse("{}").unwrap());
+        let net = network(&cargo(), &weep_settings::Settings::parse("{}").unwrap());
         let text =
             "[dependencies]\nserde = \"1\"\ntokio = { version = \"1\", features = [\"rt\"] }\nser";
         let helper: Arc<dyn Helper> = Arc::new(CratesIo::new(registry.clone()));

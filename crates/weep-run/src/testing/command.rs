@@ -36,9 +36,10 @@
 
 use super::event::{BinaryKind, Parser, BINARY_MARKER, DOC_MARKER};
 use super::failure::{self, Location};
-use super::runner::{Dialect, Plan, Prepared, Reader, Runner, TestId, TestPath};
+use super::runner::{Dialect, Func, Plan, Prepared, Reader, Runner, TestId, TestPath};
 use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -88,7 +89,7 @@ impl FailedTest {
         FailedTest {
             package: test.suite.above.first().cloned(),
             binary: test.suite.name.clone(),
-            kind: BinaryKind::of_word(test.suite.kind),
+            kind: BinaryKind::of_word(&test.suite.kind),
             name: test.name.clone(),
         }
     }
@@ -150,11 +151,11 @@ pub fn test_path(name: &str) -> TestPath {
 /// How libtest's tests read: `::` paths and doctests' names, Rust's
 /// panics and `assert_eq!`'s two sides.
 pub const DIALECT: Dialect = Dialect {
-    path: test_path,
-    failure: failure::failure,
-    texts: failure::texts,
-    sides: ("left", "right"),
-    bench_unit: "ns/iter",
+    path: Func::Static(&test_path),
+    failure: Func::Static(&failure::failure),
+    texts: Func::Static(&failure::texts),
+    sides: (Cow::Borrowed("left"), Cow::Borrowed("right")),
+    bench_unit: Cow::Borrowed("ns/iter"),
 };
 
 /// What the machine offers a run.
@@ -844,17 +845,18 @@ impl Plan for TestPlan {
 /// Rust's: `cargo test`, `cargo bench` and `cargo nextest run`, read as
 /// libtest's JSON or text, or nextest's JSON.
 pub const LIBTEST: Runner = Runner {
-    id: "libtest",
+    id: Cow::Borrowed("libtest"),
     is_test,
+    own_rows_only: false,
     variants: &[("cargo", "cargo test"), ("nextest", "cargo nextest")],
     prepare,
     setup: |cache, own, command| Prepared::new(setup(cache, own, command)),
     reruns_failed: true,
-    plan: |command, prepared| {
+    plan: Func::Static(&|command: &Command, prepared: &Prepared| {
         let none = Setup::default();
         let plan = TestPlan::new(command, prepared.get::<Setup>().unwrap_or(&none))?;
-        Some(Box::new(plan))
-    },
+        Some(Box::new(plan) as Box<dyn Plan>)
+    }),
     debug_one: |origin, test| debug_one(origin, &FailedTest::of(test)),
     // rust-analyzer names a file's tests (its runnables).
     claims_source: |_| None,
@@ -1173,7 +1175,10 @@ mod tests {
 
     #[test]
     fn a_runner_is_found_by_the_tables_name() {
-        assert_eq!(runner("libtest").map(|r| r.id), Some("libtest"));
+        assert_eq!(
+            runner("libtest").map(|r| r.id.clone()),
+            Some("libtest".into())
+        );
         assert!(runner("pytest").is_none());
         let libtest = runner("libtest").unwrap();
         assert!((libtest.is_test)(&cargo(&["test", "-p", "x"])));
@@ -1190,8 +1195,8 @@ mod tests {
         assert_eq!(plan.source(), &cargo(&["test"]));
         assert!((libtest.plan)(&cargo(&["run"]), &setup).is_none());
         // Every name is one runner's.
-        for r in runners() {
-            assert_eq!(runner(r.id).map(|x| x.id), Some(r.id));
+        for r in runners().iter().filter(|r| !r.own_rows_only) {
+            assert_eq!(runner(&r.id).map(|x| x.id.clone()), Some(r.id.clone()));
         }
     }
 

@@ -68,6 +68,7 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod pack_host; // packs with code: the host, `<id>:<action>`, outcomes as editor operations
+mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, step 4)
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
 mod problems_tool; // M12: the Problems tool
@@ -523,13 +524,8 @@ impl Drop for ParentConsole {
 /// `weep --check-pack <folder>`: what is wrong with the pack, or that it
 /// would load; the exit code is 1 when something is wrong.
 fn check_pack(folder: &std::path::Path) -> i32 {
-    let mut checked = weep_pack::check_folder(folder, pack_host::worlds());
-    // A component is compiled and its exports compared with `parts`.
-    if let Some(pack) = &checked.pack {
-        let (problems, notes) = pack_host::check_component(pack);
-        checked.problems.extend(problems);
-        checked.notes.extend(notes);
-    }
+    // A component is compiled too, its exports compared with `parts`.
+    let checked = pack_host::check_full(folder);
     for note in &checked.notes {
         println!("note: {note}");
     }
@@ -583,9 +579,15 @@ fn main() {
     match weep_pack::start(&user, pack_host::worlds()) {
         Ok(loaded) => {
             pack_host::set_loaded(&loaded);
+            // Said in the first window too, with a link to the Plugins tab
+            // (`workspace/plugins.rs`).
             for refused in &loaded.refused {
                 eprintln!("weep: {refused}");
             }
+            plugins_view::set_at_start(plugins_view::AtStart::from_loaded(
+                weep_pack::Selection::from_user(&user),
+                &loaded,
+            ));
         }
         Err(weep_lang::AlreadyInUse) => {
             eprintln!("weep: the language table was read before the packs were loaded")
@@ -668,6 +670,16 @@ fn main() {
                     Some(keymap_view::CONTEXT),
                 ),
                 KeyBinding::new("enter", actions::PopupConfirm, Some(keymap_view::CONTEXT)),
+                // The Plugins tab's rows (`plugins_view.rs`; Enter is the
+                // field's, which switches the selected pack).
+                KeyBinding::new("up", actions::PopupUp, Some(plugins_view::CONTEXT)),
+                KeyBinding::new("down", actions::PopupDown, Some(plugins_view::CONTEXT)),
+                KeyBinding::new("pageup", actions::PopupPageUp, Some(plugins_view::CONTEXT)),
+                KeyBinding::new(
+                    "pagedown",
+                    actions::PopupPageDown,
+                    Some(plugins_view::CONTEXT),
+                ),
                 KeyBinding::new("pageup", actions::PopupPageUp, Some("SettingsTool")),
                 KeyBinding::new("pagedown", actions::PopupPageDown, Some("SettingsTool")),
                 KeyBinding::new("tab", actions::PopupTab, Some("Popup")),

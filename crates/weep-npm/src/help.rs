@@ -44,14 +44,14 @@ use weep_toolchain::node::range::{Range, Version};
 
 /// The row `weep_crates::help` has no entry for: `package.json`'s.
 pub const HELP: Help = Help {
-    build_tool: "npm",
+    build_tool: std::borrow::Cow::Borrowed("npm"),
     // The helper finds the lock itself: which file it is depends on the
     // package manager.
     lock_file: "",
     cache: "npm-registry",
     lookups_key: "weep.npm.registryLookups",
     triggers: &['"', '^', '~', '.', '-', '@', '/'],
-    open,
+    opener: weep_crates::Opener::Native(open),
 };
 
 fn open(cache: &Path) -> Arc<dyn Helper> {

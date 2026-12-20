@@ -47,6 +47,14 @@ fn no_network<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> 
     }
 }
 
+/// One line of what a pack may do ([`Capabilities::grants`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub words: String,
+    /// Said with a warning: it may run any program.
+    pub warn: bool,
+}
+
 /// Programs that run whatever they are told: the Plugins page says "may
 /// run any program" for a pack that lists one.
 const RUN_ANYTHING: &[&str] = &[
@@ -124,31 +132,35 @@ impl Capabilities {
         })
     }
 
-    /// What the pack may do, in words, for the Plugins page: the wider of
-    /// a pair alone.
-    pub fn grants(&self) -> Vec<String> {
+    /// What the pack may do, in the words the Plugins page shows and
+    /// `weep --check-pack` prints: one line per capability asked for, a
+    /// shell or an interpreter among `processes` saying it may run any
+    /// program (marked `warn`). The one wording of the capabilities.
+    pub fn grants(&self) -> Vec<Grant> {
         let mut out = Vec::new();
-        match (self.read_document, self.edit_document) {
-            (_, true) => out.push("read and edit the document".to_string()),
-            (true, false) => out.push("read the document".to_string()),
-            _ => {}
+        let mut grant = |words: String, warn: bool| out.push(Grant { words, warn });
+        if self.read_document {
+            grant("Read the document it is asked about".into(), false);
         }
-        match (self.read_workspace, self.write_workspace) {
-            (true, true) => out.push("read and change files in the workspace".to_string()),
-            (false, true) => out.push("change files in the workspace".to_string()),
-            (true, false) => out.push("read files in the workspace".to_string()),
-            _ => {}
+        if self.edit_document {
+            grant("Edit that document, as one undo step".into(), false);
+        }
+        if self.read_workspace {
+            grant("Read the files of the workspace".into(), false);
+        }
+        if self.write_workspace {
+            grant("Change the files of the workspace".into(), false);
         }
         if self.data {
-            out.push("keep data of its own".to_string());
+            grant("Keep data in its own folder".into(), false);
         }
-        if self.runs_anything() {
-            out.push(format!(
-                "run {} (may run any program)",
-                self.processes.join(", ")
-            ));
-        } else if !self.processes.is_empty() {
-            out.push(format!("run {}", self.processes.join(", ")));
+        if !self.processes.is_empty() {
+            let list = self.processes.join(", ");
+            if self.runs_anything() {
+                grant(format!("Run programs: {list}; may run any program"), true);
+            } else {
+                grant(format!("Run programs: {list}"), false);
+            }
         }
         out
     }

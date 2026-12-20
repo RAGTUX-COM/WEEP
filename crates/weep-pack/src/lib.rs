@@ -28,12 +28,13 @@
 
 mod capabilities;
 mod claims;
+pub mod install;
 mod manifest;
 
 use std::path::{Path, PathBuf};
 
-pub use capabilities::{valid_id, Capabilities};
-pub use claims::{reserved_ids, Owned};
+pub use capabilities::{valid_id, Capabilities, Grant};
+pub use claims::{code_problems, own_part, reserved_ids, Owned};
 pub use manifest::{part_problems, CodePart, Manifest};
 use weep_lang::{parse_rows, Part, Rows};
 
@@ -129,6 +130,34 @@ impl Selection {
     /// Whether the bundled pack `id` is on: unless the user disabled it.
     pub fn bundled_on(&self, id: &str) -> bool {
         !self.disabled.iter().any(|d| d == id)
+    }
+
+    /// Whether pack `id` is on: a bundled one unless disabled, a user's
+    /// one when enabled.
+    pub fn on(&self, id: &str, bundled: bool) -> bool {
+        if bundled {
+            self.bundled_on(id)
+        } else {
+            self.enabled.iter().any(|e| e == id)
+        }
+    }
+
+    /// The selection with pack `id` switched `on` or off (the Plugins
+    /// page's switch): a bundled pack leaves or joins `disabled`, a user's
+    /// pack joins `enabled` at its end or leaves it. Each list keeps its
+    /// other ids in their order.
+    pub fn switched(&self, id: &str, bundled: bool, on: bool) -> Selection {
+        let mut out = self.clone();
+        let list = if bundled {
+            &mut out.disabled
+        } else {
+            &mut out.enabled
+        };
+        list.retain(|x| x != id);
+        if on != bundled {
+            list.push(id.to_string());
+        }
+        out
     }
 }
 
@@ -592,7 +621,7 @@ pub fn check_folder(folder: &Path, worlds: &[&str]) -> Checked {
     }
     let caps = &pack.manifest.capabilities;
     for grant in caps.grants() {
-        notes.push(format!("asks to {grant}"));
+        notes.push(format!("asks: {}", grant.words));
     }
     Checked {
         pack: Some(pack),

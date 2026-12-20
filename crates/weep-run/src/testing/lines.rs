@@ -24,9 +24,10 @@
 
 use super::event::{Outcome, Stream, Suite, Summary, TestEvent};
 use super::failure::{Assertion, Comparison, Failure, Location};
-use super::runner::{Dialect, Plan, Prepared, Reader, Runner, TestId, TestPath};
+use super::runner::{Dialect, Func, Plan, Prepared, Reader, Runner, TestId, TestPath};
 use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -74,10 +75,10 @@ fn failure(output: &str, message: Option<&str>) -> Option<Failure> {
 }
 
 pub const DIALECT: Dialect = Dialect {
-    path: |name| TestPath::split(name, "/"),
-    failure,
-    sides: ("expected", "actual"),
-    bench_unit: "ms",
+    path: Func::Static(&|name: &str| TestPath::split(name, "/")),
+    failure: Func::Static(&failure),
+    sides: (Cow::Borrowed("expected"), Cow::Borrowed("actual")),
+    bench_unit: Cow::Borrowed("ms"),
     ..Dialect::PLAIN
 };
 
@@ -285,8 +286,9 @@ impl Reader for LinesReader {
 /// The line protocol's runner. `weep.tests.runner` = `quiet` runs the
 /// script with `-q`.
 pub const LINES: Runner = Runner {
-    id: "lines",
+    id: Cow::Borrowed("lines"),
     is_test,
+    own_rows_only: false,
     variants: &[("loud", "checks.sh"), ("quiet", "checks.sh -q")],
     prepare: |command, variant| {
         let mut command = command.clone();
@@ -297,7 +299,9 @@ pub const LINES: Runner = Runner {
     },
     setup: |_, _, _| Prepared::nothing(),
     reruns_failed: true,
-    plan: |command, _| Some(Box::new(LinesPlan::new(command, false, false)?)),
+    plan: Func::Static(&|command: &Command, _: &Prepared| {
+        Some(Box::new(LinesPlan::new(command, false, false)?) as Box<dyn Plan>)
+    }),
     debug_one: |origin, test| {
         let at = script_at(origin)?;
         let mut args = origin.args[..=at].to_vec();
@@ -478,7 +482,7 @@ exit $failed
 
     #[test]
     fn both_runners_are_found_by_name_and_each_takes_its_own_commands() {
-        let ids: Vec<&str> = runners().iter().map(|r| r.id).collect();
+        let ids: Vec<String> = runners().iter().map(|r| r.id.to_string()).collect();
         assert_eq!(&ids[..2], ["libtest", "lines"]);
         let dir = fixture();
         let checks = command(dir.path());
@@ -487,11 +491,11 @@ exit $failed
             args: vec!["test".into()],
             ..checks.clone()
         };
-        let claims = |command: &Command| -> Vec<&str> {
+        let claims = |command: &Command| -> Vec<String> {
             runners()
                 .iter()
-                .filter(|r| (r.is_test)(command))
-                .map(|r| r.id)
+                .filter(|r| !r.own_rows_only && (r.is_test)(command))
+                .map(|r| r.id.to_string())
                 .collect()
         };
         assert_eq!(claims(&checks), ["lines"]);
@@ -557,7 +561,7 @@ exit $failed
             (comparison.left.as_str(), comparison.right.as_str()),
             ("1", "2")
         );
-        assert_eq!(tree.dialect().sides, ("expected", "actual"));
+        assert_eq!(tree.dialect().side_names(), ("expected", "actual"));
         assert_eq!(
             (tree.dialect().texts)(&comparison),
             ("1".to_string(), "2".to_string())

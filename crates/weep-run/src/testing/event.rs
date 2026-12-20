@@ -110,7 +110,7 @@ impl Binary {
         Suite {
             above: self.package.iter().cloned().collect(),
             name: self.name.clone(),
-            kind: self.kind.word(),
+            kind: self.kind.word().into(),
             label: match self.kind {
                 BinaryKind::Doc => format!("{} (doc-tests)", self.name),
                 _ => self.name.clone(),
@@ -134,7 +134,7 @@ pub struct Suite {
     /// The runner's word for the kind of suite it is, where one name may
     /// be two suites (libtest's `lib` and `doc` of one crate); empty
     /// where the runner has no kinds.
-    pub kind: &'static str,
+    pub kind: std::borrow::Cow<'static, str>,
     /// What its row shows.
     pub label: String,
     /// The folder the places of its tests are relative to.

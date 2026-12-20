@@ -32,6 +32,30 @@ pub struct CodePack {
     pub parts: Vec<CodePart>,
     /// Its `data/` folder, given only with the `data` capability.
     pub data_dir: Option<PathBuf>,
+    /// The languages its rows add: its parts behind the seams wait for a
+    /// file of one (rule 4).
+    pub languages: Vec<String>,
+    /// Its rows, for what they name of its component (`weep_pack::code_problems`).
+    pub rows: weep_lang::Rows,
+    /// The build tools its rows name, `<id>:<name>`, each with the
+    /// language's name and manifests (`weep_plugin::seams::BuildToolRow`).
+    pub build_tools: Vec<SeamBuildTool>,
+}
+
+/// A build tool a pack's rows name, as the seams take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeamBuildTool {
+    pub name: String,
+    pub title: String,
+    pub manifests: Vec<String>,
+}
+
+impl CodePack {
+    /// Whether it has parts the seams take (a test runner, a build tool,
+    /// manifest help), registered once a file of its languages is here.
+    pub fn has_seams(&self) -> bool {
+        self.parts.iter().any(|p| *p != CodePart::Actions)
+    }
 }
 
 impl CodePack {
@@ -45,8 +69,34 @@ impl CodePack {
             capabilities: m.capabilities.clone(),
             parts: m.parts.clone(),
             data_dir: pack.data_dir().filter(|_| m.capabilities.data),
+            languages: pack
+                .rows
+                .languages
+                .iter()
+                .map(|l| l.id.to_string())
+                .collect(),
+            build_tools: build_tools(&pack.rows),
+            rows: pack.rows.clone(),
         })
     }
+}
+
+/// The build tools `rows` name, once each, with the first naming
+/// language's name and manifests.
+pub fn build_tools(rows: &weep_lang::Rows) -> Vec<SeamBuildTool> {
+    let mut out: Vec<SeamBuildTool> = Vec::new();
+    for l in &rows.languages {
+        if let Some(tool) = l.build_tool {
+            if !out.iter().any(|t| t.name == tool) {
+                out.push(SeamBuildTool {
+                    name: tool.to_string(),
+                    title: l.name.to_string(),
+                    manifests: l.manifests.iter().map(|m| m.to_string()).collect(),
+                });
+            }
+        }
+    }
+    out
 }
 
 static CODE_PACKS: OnceLock<Vec<CodePack>> = OnceLock::new();
@@ -225,6 +275,20 @@ pub fn cache_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Pat
     Some(base.join("weep").join("packs"))
 }
 
+/// A pack's folder checked as this build would load it: `check_folder`
+/// with the worlds its host speaks, then its component, if any, compiled
+/// and compared with the manifest's `parts` and its rows' runners and
+/// build tool (`weep --check-pack`, the Plugins tab, an install).
+pub fn check_full(folder: &Path) -> weep_pack::Checked {
+    let mut checked = weep_pack::check_folder(folder, worlds());
+    if let Some(pack) = &checked.pack {
+        let (problems, notes) = check_component(pack);
+        checked.problems.extend(problems);
+        checked.notes.extend(notes);
+    }
+    checked
+}
+
 /// `weep --check-pack`'s look at a component: compiled (nothing cached),
 /// its parts compared with the manifest's `parts`. Problems, then notes.
 #[cfg(feature = "plugins")]
@@ -251,7 +315,13 @@ pub fn check_component(pack: &weep_pack::Pack) -> (Vec<String>, Vec<String>) {
     };
     match host.load(&bytes, setup) {
         Ok(loaded) => {
-            let problems = weep_pack::part_problems(&code.parts, &loaded.parts());
+            let mut problems = weep_pack::part_problems(&code.parts, &loaded.parts());
+            problems.extend(weep_pack::code_problems(
+                &code.id,
+                &pack.rows,
+                loaded.dialects(),
+                loaded.has_build_tool(),
+            ));
             let mut notes: Vec<String> = loaded
                 .actions()
                 .iter()
@@ -284,6 +354,9 @@ mod tests {
             capabilities: Capabilities::default(),
             parts: parts.to_vec(),
             data_dir: None,
+            languages: Vec::new(),
+            build_tools: Vec::new(),
+            rows: weep_lang::Rows::default(),
         }
     }
 

@@ -66,7 +66,7 @@ WEEP's config folder is WEEP's.
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 | `weep/show-smart-mode` | action | What a click on the toolbar's lightning does, by keys: Smart Mode on when it was off, and its card opened with the focus, Tab walking its button and its "Try again" links. Fleet's lightning has no action id |
 | `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
-| `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`), Theme (`select-theme`) and Configure Workspace... (`weep/configure-workspace`); Fleet's Plugins, What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
+| `weep/show-settings-menu` | action | The menu under the toolbar's gear, by keys: Fleet's rows Settings (`open-settings`), Keymap (`select-keymap`), Theme (`select-theme`) and Configure Workspace... (`weep/configure-workspace`); Plugins (`open-plugins`, the Plugins tab with the installed packs, `docs/plugins.md` step 4); Fleet's What's New and License Manager rows have nothing behind them in WEEP and are left out. Fleet's gear has no action id |
 | `weep/configure-workspace` | action | The gear menu's "Configure Workspace...": the Settings tab, an open one reused, switched to the workspace scope. Fleet's row has no action id |
 | `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
 | `weep/prev-tool-tab` | action | The tool tab before, likewise |
@@ -186,14 +186,17 @@ prefix are the server's, passed through as they are.
 ## Packs (`docs/plugins.md`)
 
 Fleet's plugins are its own and have no keys a user sets for them, so these are WEEP's. Each
-is read once, at start: a change takes effect at the next start.
+is read once, at start: a change takes effect at the next start. The Plugins tab (Fleet's
+`open-plugins`) writes `weep.packs.enabled` and `weep.packs.disabled` into the user's own
+settings file and says so.
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.packs.enabled` | setting, a list of pack ids, default `[]` | The user's packs that are loaded, each a folder `packs/<id>/` in WEEP's config folder, in the order they claim rows (the first has a taken id). Read from the user's own settings only: a workspace's `.weep/settings.json` or `.fleet/settings.json` cannot enable a pack |
 | `weep.packs.disabled` | setting, a list of pack ids, default `[]` | The bundled packs left out of the language table (`c-cpp`, `jig`). Every bundled pack is enabled unless listed. A user's pack with a bundled pack's id loads only once that one is listed here. Read from the user's own settings only |
-| `weep.packs.recommended` | workspace setting, a list of pack ids | The packs a workspace suggests, in its own `.weep/settings.json`. Reported (`weep_pack::recommended`: those not enabled), never enabled by it. Nothing shows it yet (the notification is left for the Plugins page, step 4) |
+| `weep.packs.recommended` | workspace setting, a list of pack ids | The packs a workspace suggests, in its own `.weep/settings.json`. Reported (`weep_pack::recommended`: those not enabled), never enabled by it: a notification with a link to the Plugins tab, once a workspace and list (remembered in `packs-recommended-said` in WEEP's config folder) |
 | `packs/` in WEEP's config folder | file location | The user's packs, a folder per pack named by its id. Nothing is read as a pack from a workspace's `.weep/` or `.fleet/` |
+| `weep/install-pack` | action | The Plugins tab's "Install from Disk...": a path prompt as `open`'s for a pack's folder or `.zip`, checked as `--check-pack` does before it is copied into `packs/<id>/`, left off. Fleet installs from its marketplace and has no id for this |
 | `--check-pack <folder>` | command line | Checks a pack's folder as WEEP would load it (manifest, rows, ids against the bundled table; for a pack with code its world against the host's, its `pack.wasm` compiled and its exports compared with the manifest's `parts`, its actions and test runners listed), prints what is wrong, exits 1; no window |
 | `<id>:<action>` | action, a pack's | An action of the enabled pack `<id>` with code (`docs/plugins.md`, step 3): in Goto's Actions list under the name the pack gives it when its check passes as the list opens, bindable in `keymap.json` like any action (`{"key": "ctrl-alt-w", "action": "sample:word-count"}`). No Fleet id has a `:`, so none is taken. A chord to an action the pack does not have, or of a pack not enabled, is left unbound or says so when pressed. The `:` form is not under `weep/`: the pack's id is its namespace |
 | `cache/packs/` (`weep/packs` in WEEP's cache folder) | file location | Packs' compiled components (`Component::serialize`, named by the SHA-256 of wasmtime's compatibility hash and the component, at most 64), so a second start does not compile again. `$XDG_CACHE_HOME/weep/packs` or `~/.cache/weep/packs`, `~/Library/Caches/weep/packs` on macOS, `%LOCALAPPDATA%\weep\packs` on Windows |

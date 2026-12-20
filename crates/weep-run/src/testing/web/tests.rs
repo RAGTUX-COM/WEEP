@@ -411,7 +411,7 @@ fn whole_file(kind: Kind) {
     let comparison = failure.comparison.clone().expect("a comparison");
     assert!(comparison.left.contains('3') && !comparison.left.contains('2'));
     assert!(comparison.right.contains('2') && !comparison.right.contains('3'));
-    assert_eq!(tree.dialect().sides, ("expected", "actual"));
+    assert_eq!(tree.dialect().side_names(), ("expected", "actual"));
     let assertion = if matches!(kind, Kind::Vitest | Kind::Jest) {
         "toEqual"
     } else {
@@ -688,11 +688,11 @@ fn command(args: &[&str]) -> Command {
 
 #[test]
 fn each_runner_takes_its_own_commands_and_no_watch() {
-    let claims = |command: &Command| -> Vec<&str> {
+    let claims = |command: &Command| -> Vec<String> {
         crate::testing::runners()
             .iter()
-            .filter(|r| (r.is_test)(command))
-            .map(|r| r.id)
+            .filter(|r| !r.own_rows_only && (r.is_test)(command))
+            .map(|r| r.id.to_string())
             .collect()
     };
     let vitest = "/w/node_modules/vitest/vitest.mjs";

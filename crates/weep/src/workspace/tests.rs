@@ -57,7 +57,7 @@ use weep_run::RunConfig;
 pub(super) struct TestsState {
     /// What the machine offers each runner's runs (libtest: the helper and
     /// the host's triple), by the runner's name, once asked for.
-    setups: Vec<(&'static str, Prepared)>,
+    setups: Vec<(String, Prepared)>,
 }
 
 /// WEEP's cache folder from the environment's values: `$XDG_CACHE_HOME/weep`
@@ -176,13 +176,15 @@ impl Workspace {
     }
 
     /// What the machine offers `runner`'s runs, asked for at its first.
-    fn test_setup(&mut self, runner: &'static Runner, command: &weep_run::Command) -> Prepared {
+    fn test_setup(&mut self, runner: &Runner, command: &weep_run::Command) -> Prepared {
         if let Some((_, setup)) = self.tests.setups.iter().find(|(id, _)| *id == runner.id) {
             return setup.clone();
         }
         let own = std::env::current_exe().ok();
         let setup = (runner.setup)(cache_dir().as_deref(), own.as_deref(), command);
-        self.tests.setups.push((runner.id, setup.clone()));
+        self.tests
+            .setups
+            .push((runner.id.to_string(), setup.clone()));
         setup
     }
 
@@ -208,7 +210,7 @@ impl Workspace {
             .str("weep.tests.runner")
             .map(str::to_string);
         let command = (runner.prepare)(&origin, variant.as_deref());
-        let setup = self.test_setup(runner, &command);
+        let setup = self.test_setup(&runner, &command);
         let Some(plan) = (runner.plan)(&command, &setup) else {
             return false;
         };

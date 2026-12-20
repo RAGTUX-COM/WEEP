@@ -359,6 +359,24 @@ fn a_pack_with_code_loads_where_its_world_is_spoken() {
     assert!(m.problems(HOST).is_empty(), "{:?}", m.problems(HOST));
 }
 
+#[test]
+fn a_switch_writes_one_list() {
+    let s = on(&["a", "b"], &["jig"]);
+    // A user's pack: joins `enabled` at its end, or leaves it.
+    assert_eq!(s.switched("c", false, true), on(&["a", "b", "c"], &["jig"]));
+    assert_eq!(s.switched("a", false, false), on(&["b"], &["jig"]));
+    assert_eq!(s.switched("a", false, true), on(&["b", "a"], &["jig"]));
+    // A bundled pack: leaves `disabled`, or joins it once.
+    assert_eq!(s.switched("jig", true, true), on(&["a", "b"], &[]));
+    assert_eq!(
+        s.switched("c-cpp", true, false),
+        on(&["a", "b"], &["jig", "c-cpp"])
+    );
+    assert_eq!(s.switched("jig", true, false), s);
+    assert!(s.on("a", false) && !s.on("c", false));
+    assert!(!s.on("jig", true) && s.on("c-cpp", true));
+}
+
 /// The test pack with JSON's grammar as Wasm (`tests/packs/wasm-json`).
 fn wasm_json() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs/wasm-json")
@@ -646,4 +664,58 @@ fn the_bundled_grammars_are_unchanged() {
     )
     .unwrap_err()
     .contains("taken by another pack"));
+}
+
+/// A pack from outside names its test runners and build tool
+/// `<id>:<name>`, the seams' form; its component must have them.
+#[test]
+fn a_packs_runners_and_build_tool_are_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = |runner: &str, tool: &str| {
+        ZIG.replace(
+            "servers = [\"zls\"]",
+            &format!(
+                "servers = [\"zls\"]\ntest_runners = [{{ run_type = \"zig\", runner = \"{runner}\" }}]\nbuild_tool = \"{tool}\"\nmanifests = [\"build.zig\"]"
+            ),
+        )
+    };
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("ztest", "zig:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert_eq!(
+        loaded.refused[0].reasons,
+        ["the test runner `ztest` is not named `zig:<name>`"]
+    );
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("zig:ztest", "other:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert_eq!(
+        loaded.refused[0].reasons,
+        ["the build tool `other:build` is not named `zig:<name>`"]
+    );
+    write(
+        dir.path(),
+        "zig",
+        &manifest("zig"),
+        &rows("zig:ztest", "zig:build"),
+    );
+    let loaded = load(&on(&["zig"], &[]), Some(dir.path()), &[]);
+    assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
+    let pack = &loaded.user[0];
+    assert!(own_part("zig", "zig:ztest") && !own_part("zig", "zig:") && !own_part("zig", "zag:x"));
+    // Against what the component has.
+    let ztest = vec!["ztest".to_string()];
+    assert!(code_problems("zig", &pack.rows, &ztest, true).is_empty());
+    let p = code_problems("zig", &pack.rows, &["tap".to_string()], false);
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p[0].contains("`zig:ztest` is not one the component reads (tap)"));
+    assert!(p[1].contains("`zig:build` is named but the component exports none"));
 }

@@ -136,6 +136,10 @@ actions!(
         OpenKeymap,
         SelectTheme,
         ConfigureWorkspace,
+        // `open-plugins`: the Plugins tab (`plugins_view.rs`), and its
+        // "Install from Disk..." (WEEP's own id).
+        OpenPlugins,
+        InstallPack,
         ShowRecentWorkspaces,
         // `rename-workspace`: the workspace menu's "Rename Workspace...".
         RenameWorkspace,

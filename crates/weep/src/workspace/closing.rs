@@ -915,6 +915,7 @@ fn window_closed(cx: &mut App, id: WindowId) {
             this.window_closed = true;
             this.stop_servers(cx);
             this.stop_packs();
+            this.leave_pack_seams(cx);
         });
     }
     let quit = &cx.global::<OpenWindows>().quit;

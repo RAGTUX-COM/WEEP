@@ -201,6 +201,9 @@ bundle!(
     "icons/expui/nodes/module.svg",
     "icons/expui/nodes/symlink.svg",
     "icons/expui/nodes/unknown.svg",
+    // The Plugins tab: its tab and the gear's row, and a pack's picture.
+    "icons/expui/nodes/plugin.svg",
+    "icons/expui/nodes/pluginLogo.svg",
     // M7: the completion rows' kind icons and the problems widget's
     // weak-warning icon.
     "icons/expui/nodes/function.svg",

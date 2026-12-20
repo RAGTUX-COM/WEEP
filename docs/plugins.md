@@ -1,8 +1,8 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Steps 1 (the format), 2 (a pack's grammar as Wasm) and 3
-(the host, joined to the format and to the app for actions) are built; the rest is not yet.
-Rule 8 of admission
+Decided 2026-12-19 with the owner. Steps 1 (the format), 2 (a pack's grammar as Wasm), 3 (the
+host, joined to the format and to the app) and 4 (the Plugins page) are built; the rest is
+not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -110,6 +110,8 @@ A pack is a folder:
   ids). Its settings are under `<id>.`, a prefix no Fleet key and no `weep.` key uses,
   checked when the pack loads. A pack that claims a taken id, action, language, run.json
   type, test runner or build tool is not loaded, and the notification says which and why.
+  A test runner or build tool a pack's component supplies is named `<id>:<name>` in its rows
+  ("Seams" below); a bare name is a native one's.
   The bundled packs keep their ids and keys as they are today: Fleet's where Fleet has one,
   `weep.` and `weep/` for WEEP's own.
 - **Quiet until needed** (rule 4) holds for every pack. Its rows show nothing until a file of
@@ -225,8 +227,7 @@ the fixture does not need.
    `serde`, and `weep-pack` does the rest: the manifest, ids, namespaces, enabling, the
    user's packs and the check.
 
-   **Left:** the notification for a refused pack and for a workspace's recommendation
-   (refusals go to standard error for now; the Plugins page, step 4); reading a pack's
+   **Left:** reading a pack's
    `snippets/`, `themes/` and `keymaps/` (`--check-pack` notes them as not read); a check
    of Fleet's own key prefixes against a pack's id (only the prefixes the bundled rows use
    are reserved; Fleet's list is in `tools/fleet-probe/out/`, which is not in the
@@ -335,6 +336,56 @@ the fixture does not need.
    each with its version, what it asks for, an on/off switch, the reason one failed to load.
    Install from a folder or a `.zip` by a path prompt, as `open` is. The form comes from Fleet's
    page as far as it shows installed plugins. Its marketplace half is not built.
+
+   **Built** (2026-12-19, branch `lane/pack-page`):
+   - Fleet's page was looked at first (Fleet 1.48.261 headless, offline; `docs/fleet-probe.md`,
+     "The Plugins tab"): an editor tab "Plugins" with a puzzle icon, a list column (a search
+     field, "Bundled 69", rows with the plugin's picture, its name over its vendor and a
+     "..." whose menu is Mark as Required for Workspace and Remove; "Results N" while
+     searching, which offline filters the installed plugins) and the selected plugin's detail
+     beside it (a large picture, the name, the vendor, Remove and Mark as Required for
+     Workspace, the description). No switch: Fleet disables nothing, it removes.
+   - `plugins_view.rs` draws that form for the packs: "Bundled" then "Installed" (the user's
+     packs, an id enabled with no folder last), each row with the pack's picture, its name, its
+     version and id (or "Not loaded"), a check box that is the switch, and the "...": Enable or
+     Disable, Remove for a user's pack. The detail: the name, version and id, Remove (a user's
+     pack, Fleet's primary button), Enable or Disable, when the change takes effect, the
+     description, why it is not loaded, what it gives (languages, servers, formatters), what it
+     asks for in plain words (`processes` lists its programs; a shell or an interpreter says
+     "may run any program", in the danger colour) and its folder. The search field filters by
+     name, id and description ("Results N"). Fleet's marketplace half is not built.
+   - The switch writes `weep.packs.enabled` (a user's pack, appended or taken out) or
+     `weep.packs.disabled` (a bundled pack) into the user's own settings file through
+     `settings::set_value`, never a workspace's (`Selection::switched`, tested). The table is
+     still made once a run (`weep_pack::start`, unchanged), so the row says "On at the next
+     start of WEEP" or "Off at the next start of WEEP" and a toast says it too.
+   - `open-plugins` is bound: the Settings tool's "Plugins" link (inert until now), the gear's
+     Plugins row (Fleet's place: after Theme), File › Settings › Plugins... and Go to Action.
+   - Install from Disk... (the gear beside the field, the link under an empty "Installed",
+     `weep/install-pack`): a path prompt as `open`'s, starting at the home folder.
+     `weep_pack::install` (tested): a folder is copied, a `.zip` unpacked (the `zip` crate,
+     deflate only) into a hidden folder of `packs/` first, an entry that would land outside
+     it (absolute, `..`, a drive, a NUL) or a link refusing the whole archive, at most 256 MB;
+     the pack is found at the archive's top or in its one folder, copied under its id, checked
+     with `check_folder`, and only then moved to `packs/<id>/`. A pack whose id is installed
+     already is refused (remove it first). It is left off, its id taken out of
+     `weep.packs.enabled` should an old entry name it. A failure keeps the prompt open with
+     the reasons. Remove asks with Fleet's confirm dialog, then takes the id out of
+     `weep.packs.enabled` and deletes the folder (a link is removed, not what it points to).
+   - Notifications, each with a "Plugins" link: a pack refused at start (in the first window,
+     once a run; standard error still has it), and a workspace's `weep.packs.recommended`
+     naming packs that are not on, once a workspace and list (`packs-recommended-said` in
+     WEEP's config folder).
+   - Both skins: the tui form is the Settings tab's (`docs/tui-skin.md`, "Plugins").
+   - **Left:** the row's Fleet entry Mark as Required for Workspace (it would write the
+     workspace's `weep.packs.recommended`); pictures of a pack's own (every row has the
+     generic puzzle); the keyboard's Tab stops through the page (Up, Down and Enter work from
+     the field); a new version that asks for more being left off (installing over an
+     installed pack is refused for now; `weep_plugin::Capabilities::widens` is there for it);
+     updating a pack in place. The page's capability words are `plugins_view/rows.rs`'
+     `capability_words` over `weep-pack`'s `Capabilities`; step 3's `weep_plugin::Capabilities::grants`
+     words the same table its own way. Once one type serves both crates (`lane/pack-wire`), one
+     list of words should go. The page calls nothing of the host.
 5. **Tools and pages as data.** A tool in a panel as a tree or list model, status items,
    code vision and Goto groups, a settings page from a JSON schema.
 6. **An index, if wanted.** A file on weep.cc listing packs with their version, address, size
@@ -445,16 +496,86 @@ What is left of step 3:
   `id` and `data_dir`. Which parts a pack has (its actions, runners, build tool, manifest
   help) the host learns from the component; the manifest's parts and the component's
   exports should be checked against each other by `--check-pack`.
-- Moving libtest's dialect and cargo's project onto the seam. The world can carry their
-  shapes, but the native seams cannot take a pack's answers as they are: weep-run's
-  `Suite::kind` and `Dialect`'s sides and unit are `&'static str`, `Dialect` is function
-  pointers, weep-cargo's `Action::id`, `Preset` and `Words` are `&'static str`, and
-  weep-crates' `Help` is a static row. They need owned strings before a pack fills them.
-- The world covers a runner's reader, not the rest of weep-run's `Runner` (which command is
-  a test run, the plan's command, rerun of the failed, debug of one, a source file's tests)
-  nor `Dialect`'s name splitting and failure reading; weep-cargo's choices (check boxes,
-  presets, settings); weep-crates' `plan` and the network. Each is added when a pack needs
-  it.
+- The seams take a pack's answers now (branch `lane/pack-seams`, "Seams" below); the app
+  registers a loaded pack's parts with `weep_plugin::seams::register` (the wire lane's).
+
+## Seams
+
+Built on branch `lane/pack-seams`: the three seams a pack's code fills take owned or shared
+data, and each finds a name among its native implementations and those supplied at run time.
+
+- **weep-run** (`testing::runner`). `Suite::kind`, `Runner::id` and `Dialect`'s sides and
+  unit are `Cow<'static, str>`; `Dialect`'s three rules and `Runner::plan` are `Func`s (a
+  native `&'static` function or an `Arc`'d one that holds what it calls), called as before,
+  `(dialect.path)(name)`. The supplying side is the trait `External` (a reader for a run, a
+  dialect, plain by default); `Runner::external(id, external)` makes it a `Runner` that runs
+  its row's command as it resolves, with none of a native runner's extras, and
+  `own_rows_only`: it says yes to every command, so only rows of its own run.json type go to
+  it, never a `command` row (`pack::test_runner_of` skips it). A reader that cannot be made
+  says why in the console and leaves the lines there.
+- **weep-cargo**. `Action::id`, `Preset` and every field of `Words` are `Cow<'static, str>`
+  (`Project::presets` hands back a `Cow` of a slice); `BuildTool::id` is too, and its
+  `loader` is a native function or a `build::External` (`BuildTool::load(dir)`).
+  `BuildTool::external(id, words, external)` makes one with no messages, coverage or places;
+  `Words::named(name, manifest)` gives one known by its name alone WEEP's sentences and the
+  build tool's tool's own icon. The app keeps the words it draws as `&'static str`
+  (`cargo_tool::fixed`: a native word as it is, another kept once per distinct text).
+- **weep-crates** (`help`). `Help::build_tool` is `Cow<'static, str>` and its `opener` a
+  native function or a ready `Helper` (`Help::open(cache)`). `Help::external(name, helper)`
+  has no lock file, cache or settings key: no network.
+- **Registries.** Each crate has `register`, `unregister` and the lookups it had
+  (`testing::runner`, `weep_cargo::build_tool`, `weep_crates::help`), which return an `Arc`
+  where they returned a `&'static`: the native ones first, then those supplied. A supplied
+  name must be `<pack-id>:<name>`, both parts present: one without a `:` is refused, so a
+  pack never takes or shadows a native name (`cargo`, `npm`, `libtest`, `vitest`). npm's
+  build tool and help stay in `weep-npm`, beside cargo's in the lookup of `pack.rs`.
+- **The naming decision.** A pack's rows name its runners and its build tool
+  `<pack-id>:<name>`, never by a bare name: a runner's `<name>` is one of the dialects its
+  component lists (`test-runner.dialects`), and a build tool's `<name>` is the rows' choice
+  (the component exports one build tool and one manifest help; the help is found by the
+  build tool's name, as a native help is). So names from two packs never meet, the
+  registry knows whose part a name is, and the form is the one a pack's actions already
+  have (`<id>:<action>`).
+- **The adapter** (`weep_plugin::seams`, no feature). `PackRunner` (an `External`: a
+  `Pack::reader` per run, each line through `feed`, `finish` at the end, the world's events
+  turned into weep-run's; a call that fails says so in the console once and leaves the rest
+  of the run's lines there), `PackBuildTool` (the first of the row's manifests in the
+  folder, its text to `Pack::project`, the rows as `build::Node`s, an action's launch
+  through `Pack::launch` as the run.json row), `PackHelper` (`survey_at` and `complete_at`
+  through the pack, `plan` answering "cut short, typing asks again"). The pack is held as
+  `Arc<Mutex<Pack>>` (`seams::Shared`). `seams::register(pack, rows)` registers every
+  dialect as `<pack-id>:<dialect>` and, for each build tool the pack's rows name, its build
+  tool and help where it exports them, refusing a row that names another pack's; what it
+  returns (`Registered`) takes them away again.
+- **What weep-pack's claims need** (the wire lane's crate, not changed here). Today a pack's
+  rows may name a test runner or build tool by any name not taken. For a pack from outside,
+  `claims::problems` should also refuse a `test_runners` name or a `build_tool` that is not
+  `<id>:<name>` with its own `id` and a non-empty `<name>` ("the test runner `x` is not named
+  `<id>:<name>`"), as the registries do; a bundled pack keeps native names. Whether a
+  runner's `<name>` is one of the component's dialects, and whether a row naming a build
+  tool has a component exporting one, is known only once the component loads: `--check-pack`
+  and the load should check them there (`Pack::dialects`, `has_build_tool`).
+- **Tests.** Each seam with a runtime-supplied double (`runner::tests`, `weep-cargo`'s
+  `lib.rs`, `help::tests`: found by name, read, gone after `unregister`, a native name
+  refused); `crates/weep-plugin/tests/seams.rs` end to end: the sample pack's TAP lines in,
+  the Tests tool's events and tree out (`sample:tap`), a reader lost to a restart, the test
+  guest's project, launch, survey and completion found as `tasks:tasks`, another pack's
+  build tool refused.
+
+What the first world still lacks against the native traits, none of it added here (each is
+added with a pack that needs it, and its tests):
+
+- weep-run's `Runner`: which command is a test run (a pack's runner takes its own rows'
+  commands as they are), `weep.tests.runner`'s variants, the machine's setup, the plan's own
+  command (a reporter's flags), rerun of the failed, the fallback form, a listing, debug of
+  one test, a source file's tests in the gutter.
+- `Dialect`: name splitting (a pack's names are each one row), failure reading from output
+  (a pack says a failure itself with the `failure` event), the comparison's texts, the
+  sides' words and a benchmark's unit (plain: `left`, `right`, `ns/iter`).
+- weep-cargo: choices (check boxes, `toggle`, `retain`), presets, settings and notes, the
+  build tool's own words and icon, machine-read messages, coverage, places in the manifest.
+- weep-crates: `Helper::plan` (answered "cut short"), the lock file, the registry's cache
+  and the network (refused by the capabilities anyway), `filter_text`.
 
 ## The join: format, host and app
 
@@ -516,11 +637,29 @@ thing, and the app runs a pack's actions.
   a copy of the sample says its action and test runner and "ok"; with `parts` changed to
   `["actions", "build-tool"]` it says both mismatches and exits 1.
 
-Left of the join: the Plugins page and the refusals' notifications (step 4, lane
-`pack-page`); a pack's test runner, build tool and manifest help in the app (the native
-seams take owned data first, lane `pack-seams`); a pack's roots beyond the workspace's
-one root; `widens` read at start (nothing remembers a pack's last granted capabilities
-yet); a pack's process's missing program said as a missing server is.
+- **Behind the seams** (after `packs` brought steps 2 and 4 and the seams lane). Once the
+  workspace's languages present include one of a pack's rows' languages (the index walked,
+  `workspace/workbench.rs`), a pack with a test runner, build tool or manifest help is
+  started once a process (no roots: the seams hand it the texts) and registered with
+  `weep_plugin::seams::register` (its rows' build tools as `BuildToolRow`s); each workspace
+  using it is counted, and when the last closes `Registered::unregister` takes it away and
+  the instance goes. A pack whose component lacks what its rows name is refused with a
+  notification, not registered.
+- **The names' rule** (`weep_pack::claims`). A pack from outside names its test runners
+  and build tool `<id>:<name>` with its own id ("the test runner `x` is not named
+  `<id>:<name>`", `own_part`); bundled packs keep native names. Once the component is
+  loaded, `code_problems` refuses a runner whose `<name>` is not one of its dialects and a
+  build tool with no `build-tool` export: in `--check-pack`, the Plugins tab's check, an
+  install (`install::install_checked` with `pack_host::check_full`) and the seams' start.
+- **One wording.** `Capabilities::grants` gives the Plugins tab's sentences (a line per
+  capability, `Grant { words, warn }`, a shell or interpreter warned); the tab's
+  `capability_words` maps it (adding "Nothing: it is data only"), `--check-pack` prints it.
+
+Left of the join: a pack's roots beyond the workspace's one root; `widens` read at start
+(nothing remembers a pack's last granted capabilities yet); a pack's process's missing
+program said as a missing server is; a seams instance shared by workspaces gets no roots,
+so a pack's runner or build tool cannot read the workspace's files itself; the sample
+pack's `tap` is not behind the seams in the app (it has no `languages.toml` naming it).
 
 ## Left open
 

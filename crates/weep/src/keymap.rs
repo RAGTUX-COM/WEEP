@@ -261,6 +261,10 @@ action_table! {
     "weep/show-settings-menu" => ShowSettingsMenu, WORKSPACE;
     // WEEP's own: the gear's "Configure Workspace..." (Fleet's row has no id).
     "weep/configure-workspace" => ConfigureWorkspace, WORKSPACE;
+    // Fleet's Plugins tab, with the installed packs only (`plugins_view.rs`).
+    "open-plugins" => OpenPlugins, WORKSPACE;
+    // WEEP's own: a pack from a folder or a `.zip` (Fleet has no id).
+    "weep/install-pack" => InstallPack, WORKSPACE;
     "quit" => Quit, WORKSPACE;
     "find" => Find, WORKSPACE;
     "replace" => Replace, WORKSPACE;
@@ -673,6 +677,8 @@ pub fn action_title(id: &str) -> String {
         "select-theme" => Some("Select Theme"),
         "weep/show-settings-menu" => Some("Settings Menu"),
         "weep/configure-workspace" => Some("Configure Workspace..."),
+        "open-plugins" => Some("Plugins..."),
+        "weep/install-pack" => Some("Install Plugin from Disk..."),
         "editor/paste-from-history" => Some("Paste from History"),
         "editor/change-line-endings" => Some("Change Line Endings"),
         "editor/move-caret-to-start-of-document" => Some("Move Caret to Start of Document"),
@@ -1407,8 +1413,9 @@ mod tests {
         // (the lightning, the workspace menu, the gear's settings menu, a
         // panel's tool tabs); Linux's desktop entry, installed and removed;
         // the tab row's menu's move and copy into a new window; vim mode's
-        // vimrc, edited and reloaded; the gear's Configure Workspace....
-        assert_eq!(own.len(), 85);
+        // vimrc, edited and reloaded; the gear's Configure Workspace...;
+        // the Plugins tab's install.
+        assert_eq!(own.len(), 86);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

@@ -101,11 +101,15 @@ fn capabilities_are_off_unless_true() {
 #[test]
 fn capabilities_say_what_they_grant() {
     let c = caps("readWorkspace = true\nprocesses = [\"cargo\"]");
-    assert_eq!(c.grants(), vec!["read files in the workspace", "run cargo"]);
+    let words: Vec<String> = c.grants().into_iter().map(|g| g.words).collect();
+    assert_eq!(
+        words,
+        ["Read the files of the workspace", "Run programs: cargo"]
+    );
     assert!(!c.runs_anything());
     let shell = caps("processes = [\"cargo\", \"/usr/bin/bash\"]");
     assert!(shell.runs_anything());
-    assert!(shell.grants()[0].contains("may run any program"));
+    assert!(shell.grants()[0].words.contains("may run any program") && shell.grants()[0].warn);
     assert!(shell.widens(&c));
     assert!(!c.widens(&caps(
         "readWorkspace = true\nprocesses = [\"cargo\", \"git\"]"

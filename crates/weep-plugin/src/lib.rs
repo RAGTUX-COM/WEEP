@@ -12,6 +12,8 @@
 //!   instance is started again.
 //! - What an action changes is made only when it returns `ok`
 //!   ([`Outcome`]).
+//! - [`seams`] puts a pack's test runners, build tool and manifest help
+//!   behind the native tools' seams, by `<pack-id>:<name>`.
 //!
 //! Scoria's `scoria-plugin` is the model: the same engine settings,
 //! budgets and cache. The manifest's types ([`Capabilities`], the id rule
@@ -20,6 +22,7 @@
 mod confine;
 mod host;
 mod process;
+pub mod seams;
 
 pub use confine::{confine, inside};
 pub use process::{plain_resolver, Resolver, Wake};

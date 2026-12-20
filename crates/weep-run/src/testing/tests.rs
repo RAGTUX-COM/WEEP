@@ -443,7 +443,7 @@ fn check_first_run(tree: &TestTree, root: &Path) {
     let (id, _) = test(tree, "fx-b", "tests::b_ok");
     let binary = &tree.suite_of(id).unwrap().info;
     assert_eq!(
-        (binary.name.as_str(), binary.kind, binary.dir.clone()),
+        (binary.name.as_str(), &*binary.kind, binary.dir.clone()),
         ("fx_b", "lib", Some(root.join("b")))
     );
 
