@@ -871,6 +871,7 @@ fn fsharp_fold(node: Node<'_>, text: &str) -> Option<Fold> {
         end_row,
         inner: first_line_end..trimmed_end,
         ends: start..trimmed_end,
+        dashed: false,
     })
 }
 
