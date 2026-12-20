@@ -674,8 +674,9 @@ have errors).
     called so (`o.id` into `id` gets none). This is WEEP's reading of the extension's
     "column names in select" switch.
   - `star`: after `*`, `t.*` and `s.t.*` in any select list (subqueries, CTE bodies, `CREATE
-    VIEW ... AS`), the columns it stands for, comma-separated; a long list is cut by the editor's
-    hint limit.
+    VIEW ... AS`), the columns it stands for, comma-separated; the editor draws such a hint of the
+    text before it as `*: id, name, email`, as it does a type, and cuts a long list at its hint
+    limit.
   - `setOperations`: in `UNION`, `INTERSECT` and `EXCEPT` (with `ALL` or `DISTINCT`), the first
     query's column names (its aliases, its columns, its `*` expanded) before the later queries'
     items, at every query level, a first query in brackets included; an item already called so
@@ -714,9 +715,13 @@ have errors).
 - A subquery's or CTE's columns come from `complete::Stmt::select_columns`, which takes no
   account of `USING`/`NATURAL` inside it nor of an `INSERT`'s target beside it: a `*` over such a
   subquery can name a merged column twice (no test covers it).
-- A hint is not clickable and has no tooltip (the column's type could go there); the hints are
-  not seen in a running app yet (only the library, the settings rows' data and the conversion are
-  tested).
+- A hint is not clickable and has no tooltip (the column's type could go there).
+- Seen 2026-12-20 under `xprobe.py` on SQLite, both skins: before a connect only the hints the
+  text alone gives (column lists, `who:`); after the first run's connect and catalog read the
+  `INSERT` without a list and the two `*`s get theirs; with the run setting on, Ctrl+Enter on the
+  second blank line after the last statement ran the file from its first statement and stopped
+  at its error. Not seen: PostgreSQL and DuckDB in the app, the Settings page's rows, a settings
+  switch changed live, the light theme.
 - With the run setting on, a run from a blank line runs the file without asking, as the
   extension does; DataGrip itself asks. No confirmation was added.
 - DuckDB's `INSERT INTO t BY POSITION`, `SELECT * EXCLUDE` (whose remaining columns could be
