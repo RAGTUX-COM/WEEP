@@ -1,0 +1,26 @@
+# SQL: a script's highlighting, folds and outline, for `.sql` files and
+# the database console. One grammar for every dialect; the console's
+# connection, not the file, says which database runs it. `.ddl` is a
+# schema script. No server, toolchain or adapter yet. The grammar is in a
+# build with weep-syntax's `sql` feature; without it a `.sql` file is
+# plain text, with its name and comment marks.
+[[language]]
+id = "sql"
+name = "SQL"
+extensions = ["sql", "ddl"]
+grammar = "sql"
+line_comment = "-- "
+block_comment = ["/*", "*/"]
+
+# Tables as text: known by language so a result exported from the
+# database tools, or a file a query reads (DuckDB's `FROM 'x.csv'`), is
+# told from plain text. No grammar: the editor treats them as plain text.
+[[language]]
+id = "csv"
+name = "CSV"
+extensions = ["csv"]
+
+[[language]]
+id = "tsv"
+name = "TSV"
+extensions = ["tsv"]

@@ -322,8 +322,12 @@ mod tests {
         let start = AtStart::default();
         let all = rows(&now, &start, Some(user));
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["c-cpp", "jig", "zig", "gone"]);
-        let cpp = &all[0];
+        assert_eq!(
+            ids,
+            ["rust", "c-cpp", "toml", "jig", "markdown", "sql", "zig", "gone"]
+        );
+        let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
+        let cpp = &all[at("c-cpp")];
         assert!(cpp.bundled && cpp.on && cpp.loaded && cpp.problems.is_empty());
         assert!(
             cpp.gives[0].starts_with("Languages: C, C++"),
@@ -332,21 +336,24 @@ mod tests {
         );
         assert_eq!(cpp.gives[1], "Servers: clangd");
         // Disabled now, loaded at start: off at the next start.
-        assert_eq!(pending(&all[1]), Some("Off at the next start of WEEP"));
-        let zig = &all[2];
+        assert_eq!(
+            pending(&all[at("jig")]),
+            Some("Off at the next start of WEEP")
+        );
+        let zig = &all[at("zig")];
         assert!(!zig.bundled && zig.on && !zig.loaded && zig.problems.is_empty());
         assert_eq!(zig.gives, ["Languages: Zig"]);
         assert_eq!(zig.asks[0].words, "Run programs: zig");
         assert_eq!(pending(zig), Some("On at the next start of WEEP"));
         assert_eq!(subtitle(zig), "0.2.0 · zig");
-        let gone = &all[3];
+        let gone = &all[at("gone")];
         assert!(gone.problems[0].contains("no folder"));
         assert_eq!(subtitle(gone), "Not loaded");
         assert_eq!(pending(gone), None);
-        assert_eq!(filter(&all, "ZI"), [2]);
-        assert_eq!(filter(&all, "clang"), [0], "the description");
+        assert_eq!(filter(&all, "ZI"), [at("zig")]);
+        assert_eq!(filter(&all, "clang"), [at("c-cpp")], "the description");
         assert_eq!(filter(&all, "nothing"), Vec::<usize>::new());
-        assert_eq!(filter(&all, " ").len(), 4);
+        assert_eq!(filter(&all, " ").len(), all.len());
     }
 
     #[test]

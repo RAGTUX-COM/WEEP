@@ -109,6 +109,39 @@ fn a_disabled_bundled_pack_leaves_the_table() {
     assert!(ids(&loaded.rows).contains(&"jig"));
 }
 
+/// `weep.packs.disabled` takes out the rows of each pack it lists and of
+/// no other; Rust's, TOML's, Markdown's and SQL's as C's.
+#[test]
+fn each_bundled_pack_can_be_disabled() {
+    let all = ids(&load(&Selection::default(), None, &[]).rows)
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    for (pack, gone) in [
+        ("rust", &["rust"][..]),
+        ("toml", &["toml"]),
+        ("markdown", &["markdown"]),
+        ("sql", &["sql", "csv", "tsv"]),
+    ] {
+        let loaded = load(&on(&[], &[pack]), None, &[]);
+        assert!(loaded.refused.is_empty(), "{pack}");
+        let left = ids(&loaded.rows);
+        let expected: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !gone.contains(id))
+            .collect();
+        assert_eq!(left, expected, "{pack}");
+    }
+    let loaded = load(&on(&[], &["rust"]), None, &[]);
+    assert!(!loaded.rows.servers.iter().any(|s| s.id == "rust-analyzer"));
+    // Every bundled pack off at once leaves WEEP's own rows, in order.
+    let every: Vec<&str> = weep_lang::bundled_packs().iter().map(|p| p.id).collect();
+    let loaded = load(&on(&[], &every), None, &[]);
+    assert_eq!(ids(&loaded.rows)[0], "json");
+    assert!(!ids(&loaded.rows).contains(&"markdown"));
+}
+
 #[test]
 fn a_user_pack_loads_only_when_enabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -135,7 +168,7 @@ fn a_pack_that_claims_what_is_taken_is_refused_with_the_reason() {
     assert_eq!(loaded.rows, Rows::bundled(|_| false));
     let reasons = &loaded.refused[0].reasons;
     for what in [
-        "the language `rust` is taken by WEEP's own rows",
+        "the language `rust` is taken by the bundled pack rust",
         "the extension `rs`",
         "the run.json type `cargo`",
         "the test runner `libtest`",

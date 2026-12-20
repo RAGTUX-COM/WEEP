@@ -1,0 +1,7 @@
+# A bundled pack (`docs/plugins.md`): the database tools' languages
+# (`docs/databases.md`), in the format a third party writes. The tools
+# themselves are WEEP's own code and show by the workspace's files.
+id = "sql"
+name = "SQL, CSV and TSV"
+version = "0.1.0"
+description = "SQL scripts' grammar and comments, and CSV and TSV known by name"

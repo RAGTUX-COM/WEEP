@@ -1,0 +1,38 @@
+# Rust's row, the first of the table: the pack every common tool is tried
+# on first. Every rung of the ladder: rust-analyzer, the `rust` toolchain
+# kind (rustup's), rust-analyzer's flycheck as the checker, lldb-dap,
+# libtest behind Fleet's `cargo` run type, cargo as the build tool with
+# `Cargo.toml` its manifest.
+[[language]]
+id = "rust"
+name = "Rust"
+extensions = ["rs"]
+grammar = "rust"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["rust-analyzer"]
+toolchain = "rust"
+checker = "flycheck"
+adapter = "lldb-dap"
+test_runners = [{ run_type = "cargo", runner = "libtest" }]
+build_tool = "cargo"
+manifests = ["Cargo.toml"]
+run_types = ["cargo"]
+
+# One for the workspace: it finds the Cargo workspaces below the root
+# itself, and the linter, the Cargo tool and the toolchain choice are the
+# workspace's. Fleet's own keys (`rust-analyzer`), sent at the start too;
+# run on the chosen toolchain; `rust_analyzer` turns on its extensions
+# (flycheck, runnables, macro expansion: `docs/rust-tools.md`).
+[[server]]
+id = "rust-analyzer"
+name = "rust-analyzer"
+programs = [{ name = "rust-analyzer" }]
+root_markers = ["Cargo.toml", "rust-project.json"]
+roots = "workspace"
+settings = "rust-analyzer"
+section = "rust-analyzer"
+init_from_settings = true
+toolchain = "rust"
+rust_analyzer = true
+install = { line = "rustup component add rust-analyzer" }

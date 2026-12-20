@@ -86,7 +86,7 @@ built beside them, straight after M10.
 | 6 | The grid, read-only, and CSV files | `grid`, `csv` | `data_grid.rs`, `workspace/tables.rs` | Built 2026-12-06 |
 | 7 | The grid's editing | `edit` (DuckDB's parse read in `duck`) | `data_grid.rs`, `workspace/grid_edits.rs`, `query_output.rs` | Built 2026-12-06 |
 | 8 | Completion and the first inspections | `complete`, `inspect` | `workspace/sql_complete.rs` | Built 2026-12-06 |
-| | SQL as a language (for the console) | `weep-lang` (`sql`, `csv`, `tsv` rows), `weep-syntax` (`tree-sitter-sequel`) | | Built 2026-12-06 |
+| | SQL as a language (for the console) | the bundled pack `packs/sql` (`sql`, `csv`, `tsv` rows, read into `weep-lang`; `docs/plugins.md`), `weep-syntax` (`tree-sitter-sequel`) | | Built 2026-12-06; rows a pack since 2026-12-19 |
 
 ### What each file owns
 
@@ -173,7 +173,10 @@ Rule 4 of admission, as built on 2026-12-06 (`shows` in `workspace/databases.rs`
   is not kept across a restart. Its action, `weep/database/output/jump-to-tool`, is under
   `weep/database/` and so hidden in Goto with the others while the rule is false.
 - **A SQL file**, whatever the rule says. A SQL file is one the language table's `sql` row
-  takes (`.sql` and `.ddl`). While one is the active editor the status bar shows its
+  takes (`.sql` and `.ddl`); with the bundled pack `sql` disabled (`weep.packs.disabled`)
+  there is no such row and a `.sql` file is still a console by its extension, as plain text
+  (`.ddl` is then not one). The tools' rule above reads file names, not rows, so it is the
+  same with the pack off. While one is the active editor the status bar shows its
   connection item ("No connection" where it has none). Its view gets completion (keywords alone
   without a connection) and the inspections (an `UPDATE` or `DELETE` without `WHERE` even with
   no connection). Ctrl+Enter runs there.
