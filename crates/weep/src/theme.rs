@@ -1776,8 +1776,7 @@ pub mod metrics {
     /// The Plugins tab (`plugins_view.rs`; `docs/fleet-probe.md`, "The
     /// Plugins tab", Fleet 1.48.261 on Linux at scale 2, 2026-12-19): a list
     /// column 320 wide at the island's left, a 2 px line in the window's
-    /// colour, the detail beside it. The field 24 high 26 under the tab row
-    /// (the Keymap tab's), 12 in; the section's header ("Bundled 69") on a
+    /// colour, the detail beside it. The field 24 high, 12 in; the section's header ("Bundled 69") on a
     /// 28 px line 28 under the field, its count 6 after; rows on a 52 pitch
     /// with a 50 px wash inset 6 (radius 4), the icon 32 at 10 in, the name
     /// 6 after it over the line under it, the "..." 20 px button 16 from the
@@ -1788,6 +1787,9 @@ pub mod metrics {
     /// left of the "..." and its gap, the gear beside the field, the
     /// sections' gaps.
     pub const PLUGINS_LIST_WIDTH: f32 = 320.;
+    /// The field's top under the tab row: Fleet's field at 96 to 120, WEEP's
+    /// at 101.5 with the Keymap tab's 26 (`plugins-weep-tab.png`).
+    pub const PLUGINS_FIELD_TOP: f32 = 21.;
     pub const PLUGINS_FIELD_PAD_LEFT: f32 = 12.;
     pub const PLUGINS_FIELD_PAD_RIGHT: f32 = 8.;
     pub const PLUGINS_HEADER_TOP: f32 = 28.;
@@ -2915,6 +2917,7 @@ scaled_metrics!(
     keymap_button = KEYMAP_BUTTON,
     keymap_side_width = KEYMAP_SIDE_WIDTH,
     plugins_list_width = PLUGINS_LIST_WIDTH,
+    plugins_field_top = PLUGINS_FIELD_TOP,
     plugins_field_pad_left = PLUGINS_FIELD_PAD_LEFT,
     plugins_field_pad_right = PLUGINS_FIELD_PAD_RIGHT,
     plugins_header_top = PLUGINS_HEADER_TOP,

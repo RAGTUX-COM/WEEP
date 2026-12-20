@@ -546,7 +546,7 @@ checkboxes and number/text fields writing the key to WEEP's `settings.json`
 at once through `settings::set_value` (a field on Enter, and when the focus leaves it with
 another text: estimate, when Fleet's fields apply was not measured), "Edit in settings.json" links for the
 list-valued keys, and the search with per-section counts and highlights.
-Not built: the Plugins page, the modified-value mark (WEEP has no record of
+Not built: the Plugins page (built 2026-12-19: "The Plugins tab" below), the modified-value mark (WEEP has no record of
 which value the user set), the AI page, the workspace scope (WEEP writes the
 global file only). (The workspace scope is built in M10: "M10 forms: start-forms".)
 
@@ -2961,7 +2961,8 @@ chips while searching (WEEP counts on the shown one).
 marketplace", "Bundled 69", rows with vendor and "…", a detail pane with Remove and Mark as
 Required for Workspace. WEEP has no plugin system by rule; a read-only list of what is built in
 would have a search over a market that is not there and buttons that cannot work, so the form
-does not carry it honestly. The "Plugins" link stays inert, as it was.
+does not carry it honestly. The "Plugins" link stays inert, as it was. (Since 2026-12-19 WEEP
+has packs as plugins and the tab lists them, without the marketplace: "The Plugins tab" below.)
 
 Both skins and the light theme looked at (`w-light-*.png`, `w-sp-tui-light.png` in the lane's
 scratch); the tui startup page is a box (`docs/tui-skin.md`), the tui scope row has both scopes.
@@ -7152,3 +7153,57 @@ no theme key for them.
 | --- | --- | --- |
 | Another match of the selected text | `editor.selection.focused` at 0.45 of its opacity, with the occurrence box's inset and corners; fainter than the selection, stronger than `identifier.underCaret`'s box, the order VS Code keeps (its Dark 2026 theme: the word box 0x50, the matches 0x60 and the selection 0xDD alpha of one blue) | `SELECTION_MATCH_ALPHA` 0.45 (estimate) |
 | Longest selection matched | VS Code's `editor.selectionHighlightMaxLength` default | `analysis::SELECTION_MATCH_MAX_CHARS` 200 |
+
+## The Plugins tab (Linux, `xprobe.py` display 171, scale 2, 2026-12-19)
+
+Fleet 1.48.261 headless and offline, the fixture open, the tab opened through the gear's
+Plugins row (`plugins-tab.png`, `plugins-row-hover.png`, `plugins-row-menu.png`,
+`plugins-row-2.png`, `plugins-end.png`, `plugins-search.png` in the lane's scratch; the M10
+shot `fleet-shots/workbench-probe/plugins-tab.png` is the same page). What it shows:
+
+- **An editor tab**, "Plugins" with a puzzle icon, in the active split, not a page of the
+  Settings tab. Two columns in the island: the list at its left, 320 wide (376 to 696 in a
+  1280 window with the Files panel open), a 2 px line in `background.primary` (`#090909`),
+  the detail filling the rest.
+- **The list**: the field "Search marketplace", 24 high (96 to 120, as the Keymap tab's), 12 in (388) and ending 14 before the line (682), the magnifier at its
+  left. 28 under it a header line 28 high, "Bundled" in semibold and its count "69" 6 after in
+  secondary text, 12 in. The rows on a 52 pitch from 178: a 50 px wash inset 6 at each side
+  (382 to 690), radius about 4, `listItem.background.focused` (`#113C6B` = `#0870E466` on the
+  island) on the selected row while the list has the focus, `listItem.background.selected`
+  (`#363739`) when it has not, `listItem.background.hovered` under the pointer. Each row: the
+  plugin's picture (32 at 10 in; the generic one is an outlined puzzle), its name 6 after in
+  primary text over the vendor ("JetBrains s.r.o.") in secondary text, and a "..." (20 px
+  button, its centre at 664, 16 before the wash's end) on every row, not only the hovered one.
+- **The "..." menu**: Mark as Required for Workspace, Remove. No Disable: Fleet's plugins are
+  on while installed.
+- **Searching** offline filters the installed plugins: "rust" leaves "Results 2" (AI for Rust,
+  Rust) under the same header form, the first selected.
+- **The detail**: 20 in from the line (718), the plugin's picture about 56 (724 to 775 of ink),
+  the name 32 after it (806) in a large regular face (its cap height 19, so about 26 px), the
+  vendor under it in secondary text (centre 144), then the buttons at 176, 24 high and 12
+  apart: Remove (primary, `#0870E4`, 718 to 784.5) and Mark as Required for Workspace
+  (secondary, 796.5 to 1017.5), then the description 16 under them (its first line centred at
+  225) on 18 px lines.
+
+WEEP's tab (`plugins_view.rs`) takes this form for the installed packs only: "Bundled" and
+"Installed" headers ("Results" while searching), the switch as a 14 px check box left of the
+"..." (WEEP's own: Fleet has no switch), the "..." menu Enable or Disable and Remove, the
+detail's Remove (a user's pack) and Enable or Disable, then when the change takes effect, why
+a pack is not loaded, what it gives, what it asks for and its folder, each a semibold title
+over 18 px lines. The field reads "Search plugins" (there is no marketplace) with a gear
+beside it whose menu is "Install from Disk..." (WEEP's own, as the Keymap tab's gear).
+
+| Element | Measured | Constant |
+| --- | --- | --- |
+| list column, line | 320 wide, 2 px `background.primary` | `PLUGINS_LIST_WIDTH` 320, `PLUGINS_SEPARATOR` 2 |
+| field | 24 high at 96 (as the Keymap tab's field), 12 in | `PLUGINS_FIELD_TOP` 21 (WEEP's field sat at 101.5 with the Keymap tab's 26, every row 5 low; so the Keymap tab's own estimate of 26 is likely 5 too much, not changed here), `KEYMAP_FIELD_HEIGHT`, `PLUGINS_FIELD_PAD_LEFT` 12; `PLUGINS_FIELD_PAD_RIGHT` 8 with the gear (estimate: Fleet's field ends 14 before the line and has no gear) |
+| header | 28 under the field, 28 high, 12 in, the count 6 after | `PLUGINS_HEADER_TOP` 28, `PLUGINS_HEADER_HEIGHT` 28, `PLUGINS_HEADER_PAD_X` 12, `PLUGINS_COUNT_GAP` 6 |
+| row | 52 pitch, 50 wash inset 6, radius about 4 | `PLUGINS_ROW_HEIGHT` 52, `PLUGINS_ROW_WASH` 50, `PLUGINS_ROW_INSET` 6, `PLUGINS_ROW_RADIUS` 4 (estimate) |
+| picture, text | 32 at 10 in, the text 6 after | `PLUGINS_ICON` 32, `PLUGINS_ICON_X` 10, `PLUGINS_TEXT_GAP` 6; the name's 18 px line over the second line's 16 at 12 px (`PLUGINS_NAME_LINE`, `PLUGINS_SUB_LINE`, `PLUGINS_SUB_SIZE`: estimates) |
+| "..." | 20 px, 16 before the wash's end | `KEYMAP_BUTTON`, `PLUGINS_MORE_RIGHT` 16 |
+| switch | none in Fleet | `PLUGINS_CHECK_GAP` 12 before the "..." (estimate), the dialog's 14 px check box |
+| detail | 20 in, the head 64 with a 56 picture, the title 32 after it | `PLUGINS_DETAIL_PAD_X` 20, `PLUGINS_DETAIL_HEAD` 64, `PLUGINS_DETAIL_ICON` 56, `PLUGINS_DETAIL_ICON_GAP` 32 |
+| title | about 26 px on a 32 line, the second line 7 under | `PLUGINS_TITLE_SIZE` 26, `PLUGINS_TITLE_LINE` 32, `PLUGINS_SUB_TOP` 7 (estimates read off the cap height) |
+| buttons, text | 16 under the head, 12 apart, 24 high; the text 16 under them on 18 px lines | `PLUGINS_BUTTONS_TOP` 16, `PLUGINS_BUTTON_GAP` 12, `PLUGINS_TEXT_TOP` 16, `PLUGINS_TEXT_LINE` 18 |
+| the detail's sections | none in Fleet | `PLUGINS_SECTION_GAP` 16 (estimate) |
+

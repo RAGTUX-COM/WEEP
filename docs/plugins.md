@@ -1,7 +1,7 @@
 # Packs and plugins
 
-Decided 2026-12-19 with the owner. Step 1 (the format, data only) is built; the rest is not
-yet. Rule 8 of admission
+Decided 2026-12-19 with the owner. Step 1 (the format, data only) and step 4 (the Plugins
+page) are built; the rest is not yet. Rule 8 of admission
 (`docs/roadmap.md`) used to say "No plugin system. Packs are built in." It now says that the
 packs are plugins, the built-in ones included, under the rules below. This document is the
 plan and the record. Each step says what it builds and how it is checked, and keeps its
@@ -222,8 +222,7 @@ the fixture does not need.
    `serde`, and `weep-pack` does the rest: the manifest, ids, namespaces, enabling, the
    user's packs and the check.
 
-   **Left:** the notification for a refused pack and for a workspace's recommendation
-   (refusals go to standard error for now; the Plugins page, step 4); reading a pack's
+   **Left:** reading a pack's
    `snippets/`, `themes/` and `keymaps/` (`--check-pack` notes them as not read); a check
    of Fleet's own key prefixes against a pack's id (only the prefixes the bundled rows use
    are reserved; Fleet's list is in `tools/fleet-probe/out/`, which is not in the
@@ -274,6 +273,52 @@ the fixture does not need.
    each with its version, what it asks for, an on/off switch, the reason one failed to load.
    Install from a folder or a `.zip` by a path prompt, as `open` is. The form comes from Fleet's
    page as far as it shows installed plugins. Its marketplace half is not built.
+
+   **Built** (2026-12-19, branch `lane/pack-page`):
+   - Fleet's page was looked at first (Fleet 1.48.261 headless, offline; `docs/fleet-probe.md`,
+     "The Plugins tab"): an editor tab "Plugins" with a puzzle icon, a list column (a search
+     field, "Bundled 69", rows with the plugin's picture, its name over its vendor and a
+     "..." whose menu is Mark as Required for Workspace and Remove; "Results N" while
+     searching, which offline filters the installed plugins) and the selected plugin's detail
+     beside it (a large picture, the name, the vendor, Remove and Mark as Required for
+     Workspace, the description). No switch: Fleet disables nothing, it removes.
+   - `plugins_view.rs` draws that form for the packs: "Bundled" then "Installed" (the user's
+     packs, an id enabled with no folder last), each row with the pack's picture, its name, its
+     version and id (or "Not loaded"), a check box that is the switch, and the "...": Enable or
+     Disable, Remove for a user's pack. The detail: the name, version and id, Remove (a user's
+     pack, Fleet's primary button), Enable or Disable, when the change takes effect, the
+     description, why it is not loaded, what it gives (languages, servers, formatters), what it
+     asks for in plain words (`processes` lists its programs; a shell or an interpreter says
+     "may run any program", in the danger colour) and its folder. The search field filters by
+     name, id and description ("Results N"). Fleet's marketplace half is not built.
+   - The switch writes `weep.packs.enabled` (a user's pack, appended or taken out) or
+     `weep.packs.disabled` (a bundled pack) into the user's own settings file through
+     `settings::set_value`, never a workspace's (`Selection::switched`, tested). The table is
+     still made once a run (`weep_pack::start`, unchanged), so the row says "On at the next
+     start of WEEP" or "Off at the next start of WEEP" and a toast says it too.
+   - `open-plugins` is bound: the Settings tool's "Plugins" link (inert until now), the gear's
+     Plugins row (Fleet's place: after Theme), File › Settings › Plugins... and Go to Action.
+   - Install from Disk... (the gear beside the field, the link under an empty "Installed",
+     `weep/install-pack`): a path prompt as `open`'s, starting at the home folder.
+     `weep_pack::install` (tested): a folder is copied, a `.zip` unpacked (the `zip` crate,
+     deflate only) into a hidden folder of `packs/` first, an entry that would land outside
+     it (absolute, `..`, a drive, a NUL) or a link refusing the whole archive, at most 256 MB;
+     the pack is found at the archive's top or in its one folder, copied under its id, checked
+     with `check_folder`, and only then moved to `packs/<id>/`. A pack whose id is installed
+     already is refused (remove it first). It is left off, its id taken out of
+     `weep.packs.enabled` should an old entry name it. A failure keeps the prompt open with
+     the reasons. Remove asks with Fleet's confirm dialog, then takes the id out of
+     `weep.packs.enabled` and deletes the folder (a link is removed, not what it points to).
+   - Notifications, each with a "Plugins" link: a pack refused at start (in the first window,
+     once a run; standard error still has it), and a workspace's `weep.packs.recommended`
+     naming packs that are not on, once a workspace and list (`packs-recommended-said` in
+     WEEP's config folder).
+   - Both skins: the tui form is the Settings tab's (`docs/tui-skin.md`, "Plugins").
+   - **Left:** the row's Fleet entry Mark as Required for Workspace (it would write the
+     workspace's `weep.packs.recommended`); pictures of a pack's own (every row has the
+     generic puzzle); the keyboard's Tab stops through the page (Up, Down and Enter work from
+     the field); a new version that asks for more being left off (installing over an
+     installed pack is refused for now); updating a pack in place.
 5. **Tools and pages as data.** A tool in a panel as a tree or list model, status items,
    code vision and Goto groups, a settings page from a JSON schema.
 6. **An index, if wanted.** A file on weep.cc listing packs with their version, address, size

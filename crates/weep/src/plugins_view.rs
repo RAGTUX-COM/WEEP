@@ -756,7 +756,7 @@ impl PluginsView {
             .flex()
             .flex_col()
             .when(!tui, |d| {
-                d.pt(px(m.keymap_field_top))
+                d.pt(px(m.plugins_field_top))
                     .px(px(m.plugins_detail_pad_x))
                     .pb(px(m.plugins_detail_pad_x))
             })
@@ -923,7 +923,7 @@ impl Render for PluginsView {
                     .flex_col()
                     .child(
                         div()
-                            .mt(px(m.keymap_field_top))
+                            .mt(px(m.plugins_field_top))
                             .pl(px(m.plugins_field_pad_left))
                             .pr(px(m.plugins_field_pad_right))
                             .flex_shrink_0()
