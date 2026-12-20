@@ -65,7 +65,7 @@ pub fn available_rows(
         .iter()
         .map(|e| {
             let have = installed.iter().find(|r| r.id == e.id);
-            let offer = if installing.iter().any(|i| *i == e.id) {
+            let offer = if installing.contains(&e.id) {
                 Offer::Installing
             } else if let Some(r) = have {
                 if r.bundled {

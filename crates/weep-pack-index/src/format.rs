@@ -224,9 +224,11 @@ pub(crate) mod tests {
         assert!(why.contains("network"), "{why}");
     }
 
+    type Change = Box<dyn FnOnce(&mut serde_json::Value)>;
+
     #[test]
     fn each_rule_refuses_the_index() {
-        let cases: Vec<(Box<dyn FnOnce(&mut serde_json::Value)>, &str)> = vec![
+        let cases: Vec<(Change, &str)> = vec![
             (Box::new(|v| v["format"] = 2.into()), "format 2"),
             (Box::new(|v| v["format"] = "1".into()), "no format"),
             (Box::new(|v| v["packs"] = 1.into()), "no list"),
