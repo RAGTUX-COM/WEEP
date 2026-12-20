@@ -18,7 +18,11 @@
 //! Add, Edit When..., Show Same Shortcuts, Copy Action ID,
 //! Reset, Remove or Restore), each edit of the user's `keymap.json` made
 //! through `weep_keymap::user` with the entry's own spelling and
-//! `weep.when`, as is the shortcut dialog's Save. The Theme selector
+//! `weep.when`, as is the shortcut dialog's Save. A vim row of the table
+//! (`keymap_view/vim_rows.rs`) has its own menu, Edit Vim RC File, Show
+//! Same Shortcuts and Copy Action ID, and never reaches those edits; with
+//! vim mode on the dialog's conflicts name the Ctrl chords vim takes in
+//! the editor. The Theme selector
 //! previews: each row the selection moves onto is written as `theme`, and
 //! Escape writes the first one back, as Fleet does.
 
@@ -360,7 +364,8 @@ impl Workspace {
                     when.clone(),
                     cx,
                 ),
-                KeymapViewEvent::SetWhen { entry, when } => {
+                KeymapViewEvent::EditVimRc => this.edit_vim_rc(cx),
+                KeymapViewEvent::SetWhen { entry, when } if !entry.is_vim() => {
                     let action = entry.spelt.trim_start_matches('-').to_string();
                     if let Some(chord) = entry.chord.clone() {
                         let old = entry.when.clone();
@@ -377,6 +382,7 @@ impl Workspace {
                         });
                     }
                 }
+                KeymapViewEvent::SetWhen { .. } => {}
             },
         )
         .detach();
@@ -486,6 +492,9 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if entry.is_vim() {
+            return self.vim_entry_menu(view, entry, at, cx);
+        }
         let id = entry.id;
         let action = entry.spelt.trim_start_matches('-').to_string();
         let text = crate::settings::keymap_file().and_then(|p| std::fs::read_to_string(p).ok());
@@ -572,6 +581,42 @@ impl Workspace {
         self.open_menu(entries, at, focus, cx);
     }
 
+    /// The menu of a vim row of the table, which the keymap's edits never
+    /// take: "Edit Vim RC File" (`weep/vim/edit-rc`), "Show Same
+    /// Shortcuts" (its chord, or a mapping's keys in Vim's notation), and
+    /// "Copy Action ID" for a mapping that runs an action.
+    fn vim_entry_menu(
+        &mut self,
+        view: Entity<KeymapView>,
+        entry: crate::keymap_view::Entry,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries = Vec::new();
+        entries.extend(MenuEntry::action("weep/vim/edit-rc", cx));
+        entries.push(MenuEntry::Separator);
+        if let Some(chord) = entry.chord.clone() {
+            let view = view.clone();
+            entries.push(MenuEntry::custom(
+                "Show Same Shortcuts",
+                move |window, cx| view.update(cx, |v, cx| v.show_same(&chord, window, cx)),
+            ));
+        } else if let Some(keys) = entry.keys_text() {
+            let view = view.clone();
+            entries.push(MenuEntry::custom(
+                "Show Same Shortcuts",
+                move |window, cx| view.update(cx, |v, cx| v.show_same_keys(&keys, window, cx)),
+            ));
+        }
+        if let Some(action) = entry.action_id() {
+            entries.push(MenuEntry::custom("Copy Action ID", move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(action.clone()))
+            }));
+        }
+        let focus = Some(view.read(cx).focus_handle(cx));
+        self.open_menu(entries, at, focus, cx);
+    }
+
     /// The gear's "More Actions...": Restore All Defaults..., which asks
     /// first ("Restore Default Keymap") and empties the user's file's
     /// bindings, the `keymap` preset left as it is. Fleet's "Keyboard
@@ -620,7 +665,9 @@ impl Workspace {
         when: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let rows = view.read(cx).rows().to_vec();
+        let mut rows = view.read(cx).rows().to_vec();
+        // The Ctrl chords vim takes in the editor, while it is on.
+        rows.extend(view.read(cx).vim_conflict_rows());
         let replacing = replace.is_some();
         let dialog = cx.new(|cx| ShortcutDialog::new(replacing, id, rows, cx));
         cx.subscribe(&dialog, move |this, dialog, event: &ShortcutEvent, cx| {

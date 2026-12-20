@@ -31,8 +31,9 @@ pub mod search;
 mod surround;
 
 pub use engine::{
-    CaretShape, CommandLineView, Context, Effect, Focus, FoldCmd, Mode, Options, Outcome, ScrollTo,
-    SearchHighlight, Viewport, Vim, VimView, VisualKind,
+    CaretShape, ChordModes, CommandLineView, Context, Effect, Focus, FoldCmd, Mode, Options,
+    Outcome, ScrollTo, SearchHighlight, Viewport, Vim, VimView, VisualKind,
 };
 pub use key::{parse_keys, Key, KeyCode, ENGINE_CTRL_CHORDS, FLEET_CTRL_CHORDS};
+pub use mapping::MappingInfo;
 pub use register::{RegKind, Register, Registers};

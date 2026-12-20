@@ -17,7 +17,7 @@ impl Workspace {
     /// `weep/vim/edit-rc`: the vimrc in a tab, an empty `vimrc` made in
     /// WEEP's config folder when there is none. Saving it sources it again
     /// (the settings' poll sees the change).
-    fn edit_vim_rc(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn edit_vim_rc(&mut self, cx: &mut Context<Self>) {
         let path = vim_rc::rc_file_for_edit(cx);
         self.open_own_file(path, "", cx);
     }

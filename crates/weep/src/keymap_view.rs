@@ -35,14 +35,31 @@
 //! `keymap.json`; Enter or a double click replaces the first chord, or adds
 //! one to an unbound action.
 //!
+//! While vim mode is on the table also lists what vim hears before the
+//! keymap (`vim_rows.rs`): the vimrc's mappings (Source "Vim RC", their
+//! keys a box each as the table writes keys, their modes in When), the
+//! Ctrl chords vim takes in the editor and the lists' and fields' vim keys
+//! (Source "Vim"), at the top and first by precedence; and a keymap
+//! binding heard with an editor focused is marked by what vim takes of
+//! it: muted with "Vim takes it" in front of its When when vim takes the
+//! chord in every mode, "Vim in normal, visual mode" when in some, "Vim
+//! first" when its key is one vim's normal mode uses.
+//! Vim's rows are not edited here: their menu has Edit Vim RC File, Show
+//! Same Shortcuts and, for a mapping that runs an action, Copy Action ID;
+//! Enter or a double click on a mapping opens the vimrc. They follow vim
+//! mode, `weep.vim.ctrlKeys`, `weep.vim.lists`, `weep.vim.fields` and the
+//! vimrc live, rebuilt only when what they show changed ([`VimState`]).
+//!
 //! Either way the keymap is bound again at once after an edit
 //! (`keymap::reload`), and the tab follows what is bound. In the tui skin
 //! both are drawn on character cells (`docs/tui-skin.md`, "Keymap"). The
 //! rows and entries are `rows.rs`'s plain data.
 
 mod rows;
+mod vim_rows;
 
-pub use rows::{title, Entry, Row};
+pub use rows::{title, Entry, Origin, Row};
+use vim_rows::{VimHears, VimState};
 
 use crate::actions::{PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
 use crate::assets::icon;
@@ -112,6 +129,9 @@ pub enum KeymapViewEvent {
     /// The When cell's edit committed: `entry` heard under `when` (none:
     /// where the app's table binds it).
     SetWhen { entry: Entry, when: Option<String> },
+    /// Enter or a double click on a vimrc mapping's row: the vimrc opened
+    /// (`weep/vim/edit-rc`).
+    EditVimRc,
 }
 
 /// The When cell being edited in place.
@@ -146,8 +166,12 @@ pub struct KeymapView {
     table_width: std::rc::Rc<std::cell::Cell<f32>>,
     when_edit: Option<WhenEdit>,
     scroll: UniformListScrollHandle,
+    /// What of vim mode the entries show, to rebuild them only when it
+    /// changed.
+    vim: VimState,
     _loaded: Subscription,
     _settings: Subscription,
+    _vim: Subscription,
 }
 
 impl EventEmitter<KeymapViewEvent> for KeymapView {}
@@ -175,15 +199,43 @@ pub fn current_rows(cx: &App) -> Vec<Row> {
     )
 }
 
-/// The table's entries from the keymap bound now.
-pub fn current_entries(cx: &App) -> Vec<Entry> {
-    rows::entries(
+/// What of vim mode the table shows now: nothing while it is off.
+fn vim_state(cx: &App) -> VimState {
+    if !crate::vim::enabled(cx) {
+        return VimState::default();
+    }
+    VimState {
+        on: true,
+        chords: crate::vim::ctrl_chords(cx),
+        lists: crate::vim::lists(cx),
+        fields: crate::vim::fields(cx),
+        mappings: cx
+            .try_global::<crate::vim::VimGlobal>()
+            .map(|g| g.vim.mappings())
+            .unwrap_or_default(),
+    }
+}
+
+/// The table's entries from the keymap bound now and `vim`: vim's rows
+/// first, the keymap's it hears first marked.
+fn entries_with(vim: &VimState, cx: &App) -> Vec<Entry> {
+    let platform = Platform::current();
+    let mut keymap = rows::entries(
         crate::keymap::ACTION_IDS,
         crate::keymap::aliases_of,
         crate::keymap::contexts_of,
         &current_keymap(cx),
-        Platform::current(),
-    )
+        platform,
+    );
+    if !vim.on {
+        return keymap;
+    }
+    // The modes vim takes each chord in, the engine asked once a rebuild.
+    let taken = vim.taken();
+    vim_rows::mark_overrides(&mut keymap, &taken, platform);
+    let mut out = vim_rows::vim_entries(vim, &taken, title, platform);
+    out.extend(keymap);
+    out
 }
 
 /// The preset's title for the Source cell.
@@ -209,6 +261,8 @@ fn same_entry(a: &Entry, b: &Entry) -> bool {
         && a.chord == b.chord
         && a.when == b.when
         && a.removed == b.removed
+        && a.title == b.title
+        && a.vim == b.vim
 }
 
 impl KeymapView {
@@ -232,12 +286,18 @@ impl KeymapView {
                 this.refilter(cx);
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
+            // Vim mode turned on or off, its chords, lists or fields.
+            this.follow_vim(cx);
         });
+        // The engine's global changes with every key vim takes: the rows
+        // are built again only when the vimrc's mappings changed.
+        let vim = cx.observe_global::<crate::vim::VimGlobal>(|this, cx| this.follow_vim(cx));
         let style = Style::current(cx);
+        let vim_now = vim_state(cx);
         let mut view = KeymapView {
             style,
             rows: current_rows(cx),
-            entries: current_entries(cx),
+            entries: entries_with(&vim_now, cx),
             shown: Vec::new(),
             selected: 0,
             hovered: None,
@@ -249,18 +309,29 @@ impl KeymapView {
             table_width: Default::default(),
             when_edit: None,
             scroll: UniformListScrollHandle::new(),
+            vim: vim_now,
             _loaded: loaded,
             _settings: settings,
+            _vim: vim,
         };
         view.refilter(cx);
         view
+    }
+
+    /// The entries built again when what they show of vim mode changed.
+    fn follow_vim(&mut self, cx: &mut Context<Self>) {
+        let now = vim_state(cx);
+        if now != self.vim {
+            self.vim = now;
+            self.reload(cx);
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let id = self.selected_row().map(|r| r.id);
         let entry = self.selected_entry().cloned();
         self.rows = current_rows(cx);
-        self.entries = current_entries(cx);
+        self.entries = entries_with(&self.vim, cx);
         self.when_edit = None;
         self.refilter(cx);
         let ix = match self.style {
@@ -304,6 +375,16 @@ impl KeymapView {
     /// Every row, for the shortcut dialog's conflicts.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The Ctrl chords vim takes in the editor while it is on, as rows for
+    /// the shortcut dialog's conflicts ("Vim | Half Page Down (taken by
+    /// vim in the editor)"); none while it is off.
+    pub fn vim_conflict_rows(&self) -> Vec<Row> {
+        if !self.vim.on {
+            return Vec::new();
+        }
+        vim_rows::conflict_rows(&self.entries, &self.vim.taken())
     }
 
     fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -419,10 +500,20 @@ impl KeymapView {
     /// "Show Same Shortcuts": the field searches for `chord` in quotes,
     /// as text (a recording field goes back to text).
     pub fn show_same(&mut self, chord: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_quoted(&presentable(chord), window, cx);
+    }
+
+    /// "Show Same Shortcuts" on a vim row with keys of its own: the field
+    /// searches for them in Vim's notation.
+    pub fn show_same_keys(&mut self, keys: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_quoted(keys, window, cx);
+    }
+
+    fn search_quoted(&mut self, shown: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.recording {
             self.set_recording(false, cx);
         }
-        let text = format!("\"{}\"", presentable(chord));
+        let text = format!("\"{shown}\"");
         self.search.update(cx, |s, cx| s.set_text_at_end(&text, cx));
         let handle = self.search.read(cx).focus_handle(cx);
         handle.focus(window, cx);
@@ -435,6 +526,10 @@ impl KeymapView {
     /// holding its `weep.when` (empty for none, the table's contexts as
     /// the placeholder), focused.
     pub fn edit_when(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        // Vim's rows are not the keymap's to condition.
+        if entry.is_vim() {
+            return;
+        }
         if let Some(ix) = self
             .shown
             .iter()
@@ -573,11 +668,16 @@ impl KeymapView {
                     when,
                 }
             }),
-            Style::Table => self.selected_entry().map(|e| KeymapViewEvent::Edit {
-                id: e.id,
-                action: e.spelt.trim_start_matches('-').to_string(),
-                replace: e.chord.clone().filter(|_| !e.removed),
-                when: e.when.clone(),
+            // A vimrc mapping opens the vimrc; vim's other rows nothing.
+            Style::Table => self.selected_entry().and_then(|e| match e.origin {
+                Some(Origin::VimRc) => Some(KeymapViewEvent::EditVimRc),
+                Some(Origin::Vim) => None,
+                _ => Some(KeymapViewEvent::Edit {
+                    id: e.id,
+                    action: e.spelt.trim_start_matches('-').to_string(),
+                    replace: e.chord.clone().filter(|_| !e.removed),
+                    when: e.when.clone(),
+                }),
             }),
         };
         if let Some(event) = event {
@@ -663,13 +763,20 @@ impl KeymapView {
     /// unlit row too (filled with the editor's background on a lit one);
     /// struck through for a removal entry.
     fn strokes(chord: &str, lit: bool, removed: bool, theme: &Theme, m: &Metrics) -> Div {
+        let strokes: Vec<String> = chord.split_whitespace().map(presentable).collect();
+        Self::boxes(&strokes, lit, removed, theme, m)
+    }
+
+    /// Boxes of `shown` texts, as [`Self::strokes`] draws a chord's (a
+    /// vim row's keys in Vim's notation, never read as Fleet chords).
+    fn boxes(shown: &[String], lit: bool, removed: bool, theme: &Theme, m: &Metrics) -> Div {
         let mut out = div()
             .flex()
             .min_w_0()
             .overflow_hidden()
             .items_center()
             .gap(px(m.keymap_chord_gap / 2.));
-        for stroke in chord.split_whitespace() {
+        for stroke in shown {
             out = out.child(
                 // A box narrower than its chord keeps its frame and ends
                 // the chord in "…".
@@ -689,9 +796,7 @@ impl KeymapView {
                         div()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(crate::label::fitted(SharedString::from(presentable(
-                                stroke,
-                            )))),
+                            .child(crate::label::fitted(SharedString::from(stroke.clone()))),
                     ),
             );
         }
@@ -774,7 +879,21 @@ impl KeymapView {
                         theme.text_secondary
                     };
                     let editing = this.when_edit.as_ref().filter(|w| same_entry(&w.entry, e));
+                    // A binding vim takes in the editor is muted as a
+                    // removal is.
+                    let taken = e.hears == Some(VimHears::Takes);
+                    let vim_keys = e.vim.as_ref().map(|v| v.keys.as_slice()).unwrap_or(&[]);
                     let keys = match &e.chord {
+                        // A vim row's own keys: Vim's notation, a box each
+                        // (on cells, a space between them).
+                        None if !vim_keys.is_empty() && tui => div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::label::fitted(SharedString::from(vim_keys.join(" "))))
+                            .into_any_element(),
+                        None if !vim_keys.is_empty() => {
+                            Self::boxes(vim_keys, lit, false, &theme, &m).into_any_element()
+                        }
                         Some(chord) if tui => div()
                             .min_w_0()
                             .overflow_hidden()
@@ -806,11 +925,33 @@ impl KeymapView {
                             .text_color(theme.input_text)
                             .child(edit.input.clone())
                             .into_any_element(),
+                        // Where it is heard first, kept whole as far as
+                        // the cell allows; what vim does with it after the
+                        // dot, the part that gives way to an ellipsis.
                         None => div()
                             .min_w_0()
                             .overflow_hidden()
-                            .when(e.when.is_none(), |d| d.text_color(muted))
-                            .child(crate::label::fitted(SharedString::from(e.when_text())))
+                            .flex()
+                            .items_center()
+                            // The same gap either side of the note's dot.
+                            .gap(px(if tui { cell.w } else { m.keymap_id_gap / 2. }))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .overflow_hidden()
+                                    .when(e.when.is_none(), |d| d.text_color(muted))
+                                    .child(crate::label::fitted(SharedString::from(e.when_text()))),
+                            )
+                            .when_some(e.note(), |d, note| {
+                                d.child(div().flex_shrink_0().text_color(muted).child("·"))
+                                    .child(
+                                        div().min_w_0().overflow_hidden().text_color(muted).child(
+                                            crate::label::fitted(SharedString::from(note))
+                                                .vanishing(),
+                                        ),
+                                    )
+                            })
                             .into_any_element(),
                     };
                     // The title as wide as its text, shrinking (to an
@@ -840,10 +981,10 @@ impl KeymapView {
                                         .vanishing(),
                                 ),
                         );
-                    let source = rows::source_text(e.source, &preset);
+                    let source = rows::source_text(e.origin, &preset);
                     let wash = this
                         .wash(ix, &entity, wash_h, &theme, &m, tui)
-                        .when(e.removed, |d| d.text_color(muted))
+                        .when(e.removed || taken, |d| d.text_color(muted))
                         .child(
                             cols.row(
                                 command.into_any_element(),

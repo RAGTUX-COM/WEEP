@@ -103,6 +103,30 @@ only for the vimrc (`crates/weep/src/vim_rc.rs`).
 | `weep/vim/edit-rc` | action, no chord | "Edit Vim RC File": the vimrc `weep.vim.rcFile` names or the one found, in a tab; with none, an empty `vimrc` made in WEEP's config folder. A save sources it again |
 | `weep/vim/reload-rc` | action, no chord | "Reload Vim RC File": sources the vimrc again now, its mappings cleared first; a notification says what came of it |
 
+While vim mode is on, the Keymap tab's table (`weep.keymap.style` "table") lists what vim hears
+before the keymap (`crates/weep/src/keymap_view/vim_rows.rs`): a row per vimrc mapping (Source
+"Vim RC"; its keys a box each as the table writes keys, "Space", "f", "Ctrl+L"; the title of the
+action an `<Action>(id)` runs with the id muted, else "Vim | " and its right side, `<Nop>` as
+"Vim | Disabled", with the left side in Vim's notation as the id; When its modes, "vim normal,
+visual"), a row per Ctrl chord vim takes in the editor (Source "Vim", "Vim | Half Page Down", id
+`<C-d>`; its modes after `Editor` when not all of normal, visual and insert; a chord vim has no
+meaning for has none, a chord a mapping of it alone has is that mapping's row), and the keys
+`weep.vim.lists` and `weep.vim.fields` give (j, k, gg, G, Ctrl+D, Ctrl+U, a panel's Ctrl+W and
+`/` in `List, FileTree`; Escape in `Input`). They come first, and first in Sort by Precedence;
+`@source:vim` finds them all, `@source:vimrc` the mappings, a quoted `"<Space>ff"` a mapping by
+its keys (the `<...>` names in any case). A keymap binding heard while an editor has the focus
+(its `weep.when` or contexts evaluated as gpui does against the stack `Workspace`, `Editor`, so
+the workspace's Ctrl+F, Ctrl+R, Ctrl+O too) is marked by what the engine takes
+(`weep_vim::Vim::ctrl_chord_modes`, with the mappings' modes): a chord taken in normal, visual
+and insert mode muted with "· Vim takes it" after its When (the When kept whole, the note giving
+way to an ellipsis), one taken in some "· Vim in normal, visual mode" (Ctrl+X still cuts while
+typing), a key vim's normal mode uses (a char, Shift with one, Space, Escape, Enter, Backspace,
+Tab, Delete, Insert, the arrows, Home, End, Page Up and Down) "· Vim first"; F-keys, Alt, Ctrl+Shift, the platform's key and chords vim leaves are not
+marked. A vim row's menu has Edit Vim RC File, Show Same Shortcuts and Copy Action ID (a mapping
+that runs an action), no edit; Enter on a mapping opens the vimrc. The shortcut dialog names a
+chord vim takes "(taken by vim in the editor)", with the modes when not all, among its
+conflicts. The rows follow vim mode, `weep.vim.ctrlKeys`, the two settings and the vimrc live.
+
 ## Rust (M9), and what M10 added
 
 | Id | Kind | Does |

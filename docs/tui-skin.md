@@ -515,6 +515,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   removal entry is in `text_tertiary`, its chord struck through. Edit When... turns
   the When cell into a field (`›` and the text); an expression that does not parse is in
   `text_dangerous`.
+- With vim mode on, vim's rows on the same cells: a mapping's keys as words joined by spaces
+  (`Space f f`, `Ctrl+L`), its modes as the When text (`vim normal, visual`), Source `Vim` or
+  `Vim RC`. A keymap row vim takes in every mode is in `text_tertiary` like a removal, its When
+  ending ` · Vim takes it`; one vim takes in some modes ends ` · Vim in normal, visual mode`,
+  one it hears first ` · Vim first`, the note and its dot in `text_tertiary`, a cell either side
+  of the dot; the When comes first, the note giving way to `…`.
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.

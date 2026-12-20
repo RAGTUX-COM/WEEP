@@ -216,6 +216,46 @@ pub struct Outcome {
     pub effects: Vec<Effect>,
 }
 
+/// The modes a key is taken in ([`Vim::ctrl_chord_modes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ChordModes {
+    pub normal: bool,
+    pub visual: bool,
+    pub insert: bool,
+}
+
+impl ChordModes {
+    /// Taken in every one of the three.
+    pub fn all(&self) -> bool {
+        self.normal && self.visual && self.insert
+    }
+
+    pub fn any(&self) -> bool {
+        self.normal || self.visual || self.insert
+    }
+
+    /// Both together: taken in either.
+    pub fn or(self, other: ChordModes) -> ChordModes {
+        ChordModes {
+            normal: self.normal || other.normal,
+            visual: self.visual || other.visual,
+            insert: self.insert || other.insert,
+        }
+    }
+
+    /// The modes' names in Vim's order: `"normal"`, `"visual"`, `"insert"`.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            (self.normal, "normal"),
+            (self.visual, "visual"),
+            (self.insert, "insert"),
+        ]
+        .into_iter()
+        .filter_map(|(on, n)| on.then_some(n))
+        .collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisualKind {
     Char,
@@ -672,10 +712,40 @@ impl Vim {
         self.mappings.clear();
     }
 
+    /// Every mapping the vimrc and `:map` made, for an app to list.
+    pub fn mappings(&self) -> Vec<crate::mapping::MappingInfo> {
+        self.mappings.list()
+    }
+
     /// The Ctrl chords some mapping's left side starts with, lower-case:
     /// what the app routes to the engine beyond [`crate::FLEET_CTRL_CHORDS`].
     pub fn mapped_ctrl_chords(&self) -> Vec<char> {
         self.mappings.ctrl_chords()
+    }
+
+    /// The modes in which the engine itself (no mapping) takes Ctrl with
+    /// `c`: fed to a fresh engine on a two-line text in normal mode, in
+    /// insert mode (after `i`) and in visual mode (after `v`), as
+    /// [`Vim::feed`] answers it. A chord left in a mode goes on to the app
+    /// there (normal mode's Ctrl+[ with nothing to end, insert mode's
+    /// Ctrl+X): what an app's keymap tab says vim takes.
+    pub fn ctrl_chord_modes(c: char) -> ChordModes {
+        let taken = |before: Option<char>| {
+            let mut vim = Vim::new();
+            let mut view = VimView::new();
+            let mut editor = TextEditor::new("one two 3\nthree four 5\n");
+            let ctx = Context::default();
+            if let Some(b) = before {
+                vim.feed_editor(&mut view, &mut editor, &ctx, Key::char(b));
+            }
+            vim.feed_editor(&mut view, &mut editor, &ctx, Key::ctrl(c))
+                .consumed
+        };
+        ChordModes {
+            normal: taken(None),
+            visual: taken(Some('v')),
+            insert: taken(Some('i')),
+        }
     }
 
     /// The pending keys' wait ran out (after [`Effect::Timeout`]): the

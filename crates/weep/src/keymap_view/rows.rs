@@ -16,7 +16,13 @@
 //! chord), [`entries_bound_to`] keeps a recorded chord's entries, and
 //! [`by_precedence`] orders them as the app binds them, the latest first:
 //! the one that wins among those heard in the same context.
+//!
+//! While vim mode is on the table also has rows of vim's own
+//! (`vim_rows.rs`): each [`Entry`] has an [`Origin`], the keymap's
+//! [`Source`] or vim ("Vim", "Vim RC"), and a keymap binding vim hears
+//! first in the editor its [`VimHears`] note.
 
+pub use super::vim_rows::VimHears;
 use weep_keymap::{Keymap, Platform, Source};
 
 /// One row of the tab.
@@ -129,14 +135,43 @@ pub fn bound_to<'a>(rows: &'a [Row], keystroke: &str, platform: Platform) -> Vec
         .collect()
 }
 
+/// Where a row of the table comes from: the keymap (by its [`Source`]),
+/// or vim mode, which hears keys before the keymap: its own keys and Ctrl
+/// chords ("Vim") and the vimrc's mappings ("Vim RC").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Keymap(Source),
+    Vim,
+    VimRc,
+}
+
+/// What a vim row has beyond a keymap entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VimRow {
+    /// Its keys as the Keybinding cell's boxes show them, a box each (a
+    /// mapping's left side, a list's `gg`: "Space", "f", "Ctrl+L"); empty
+    /// when the entry's `chord` shows them.
+    pub keys: Vec<String>,
+    /// The keys in Vim's notation (`<Space>ff`, `<C-d>`): what a quoted
+    /// search and Show Same Shortcuts compare.
+    pub notation: String,
+    /// The modes vim hears it in (`"normal"`, `"visual"`, ...): a
+    /// mapping's, or those a Ctrl chord is taken in when not all three;
+    /// empty for every mode.
+    pub modes: Vec<&'static str>,
+    /// The first action id a mapping's right side runs.
+    pub action: Option<String>,
+}
+
 /// One row of the table style (`weep.keymap.style` "table"): a binding, a
-/// removal entry, or an action with no binding.
+/// removal entry, an action with no binding, or one of vim's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The action's id as [`Row::id`] names it (an alias the keymap used
-    /// shown under that id).
+    /// shown under that id); empty for a vim row.
     pub id: &'static str,
-    /// The id as the keymap entry spelt it (`tabs/close-tab`).
+    /// The id as the keymap entry spelt it (`tabs/close-tab`); a vim row's
+    /// id column (`<C-d>`, a mapping's action id, or nothing).
     pub spelt: String,
     pub title: String,
     /// Fleet's spelling of the chord; none for an unbound action's row.
@@ -147,22 +182,66 @@ pub struct Entry {
     /// with no `weep.when` (`keymap::contexts_of`).
     pub contexts: Vec<&'static str>,
     /// None for an unbound action's row.
-    pub source: Option<Source>,
+    pub origin: Option<Origin>,
     /// A removal entry (`-action`): it binds nothing, it takes `chord` away.
     pub removed: bool,
     /// The entry's place in the merged keymap (`weep_keymap::Resolved::
     /// index`): a higher one wins over a lower in the same context. None
-    /// for an unbound action's row.
+    /// for an unbound action's row or a vim row.
     pub precedence: Option<usize>,
+    /// A vim row's own data; None for the keymap's.
+    pub vim: Option<VimRow>,
+    /// A keymap binding vim hears before the keymap in the editor while
+    /// it is on (`vim_rows::mark_overrides`).
+    pub hears: Option<VimHears>,
 }
 
 impl Entry {
-    /// What the When cell says: the `weep.when`, else the table's contexts.
+    /// What the When cell says: the `weep.when`, else the table's
+    /// contexts; a vim row's modes after them ("vim normal, visual",
+    /// "Editor, vim normal, visual").
     pub fn when_text(&self) -> String {
+        if let Some(v) = self.vim.as_ref().filter(|v| !v.modes.is_empty()) {
+            let modes = format!("vim {}", v.modes.join(", "));
+            return match self.contexts.as_slice() {
+                [] => modes,
+                c => format!("{}, {modes}", crate::keymap::contexts_text(c)),
+            };
+        }
         match &self.when {
             Some(w) => w.clone(),
             None => crate::keymap::contexts_text(&self.contexts),
         }
+    }
+
+    /// A row of vim's, which the keymap's edits never take.
+    pub fn is_vim(&self) -> bool {
+        matches!(self.origin, Some(Origin::Vim | Origin::VimRc))
+    }
+
+    /// The note in front of the When cell: what vim does with the binding
+    /// in the editor.
+    pub fn note(&self) -> Option<String> {
+        self.hears.map(VimHears::note)
+    }
+
+    /// The id Copy Action ID copies: the keymap entry's spelling, a
+    /// mapping's action; none for vim's other rows.
+    pub fn action_id(&self) -> Option<String> {
+        match self.origin {
+            Some(Origin::Vim) => None,
+            Some(Origin::VimRc) => self.vim.as_ref().and_then(|v| v.action.clone()),
+            _ => Some(self.spelt.trim_start_matches('-').to_string()),
+        }
+    }
+
+    /// A vim row's own keys in Vim's notation (`<Space>ff`); None when the
+    /// row has a chord instead.
+    pub fn keys_text(&self) -> Option<String> {
+        self.vim
+            .as_ref()
+            .filter(|v| !v.keys.is_empty())
+            .map(|v| v.notation.clone())
     }
 }
 
@@ -195,9 +274,11 @@ pub fn entries(
             chord: Some(r.chord.clone()),
             when: r.when.clone(),
             contexts: contexts(id),
-            source: Some(r.source),
+            origin: Some(Origin::Keymap(r.source)),
             removed: false,
             precedence: Some(r.index),
+            vim: None,
+            hears: None,
         });
     }
     for r in &removals {
@@ -209,9 +290,11 @@ pub fn entries(
             chord: Some(r.chord.clone()),
             when: r.when.clone(),
             contexts: contexts(id),
-            source: Some(r.source),
+            origin: Some(Origin::Keymap(r.source)),
             removed: true,
             precedence: Some(r.index),
+            vim: None,
+            hears: None,
         });
     }
     // By id, a binding before a removal, each in the keymap's order.
@@ -230,9 +313,11 @@ pub fn entries(
             chord: None,
             when: None,
             contexts: contexts(id),
-            source: None,
+            origin: None,
             removed: false,
             precedence: None,
+            vim: None,
+            hears: None,
         })
         .collect();
     unbound.sort_by(|a, b| a.id.cmp(b.id));
@@ -242,13 +327,16 @@ pub fn entries(
 
 /// What the table's search field asks for (VS Code's syntax): plain words,
 /// each in the title or the id; `@source:default|preset|weep|user` (several
-/// widen); `@command:<id>`, the id exactly; and a chord in double quotes,
-/// exactly that keybinding, in Fleet's spelling (`"ctrl-w"`) or as the tab
-/// prints it (`"Ctrl+W"`). An unclosed quote runs to the end.
+/// widen), and WEEP's `@source:vim` (vim's rows, its own and the vimrc's)
+/// and `@source:vimrc` (the vimrc's alone); `@command:<id>`, the id
+/// exactly; and a chord in double quotes, exactly that keybinding, in
+/// Fleet's spelling (`"ctrl-w"`) or as the tab prints it (`"Ctrl+W"`), or
+/// a vim row's keys in Vim's notation (`"<Space>ff"`). An unclosed quote
+/// runs to the end.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     pub words: Vec<String>,
-    pub sources: Vec<Source>,
+    pub sources: Vec<Origin>,
     pub command: Option<String>,
     pub chord: Option<String>,
 }
@@ -279,10 +367,12 @@ impl Query {
             let lower = word.to_lowercase();
             if let Some(source) = lower.strip_prefix("@source:") {
                 match source {
-                    "default" => self.sources.push(Source::Default),
-                    "preset" => self.sources.push(Source::Preset),
-                    "weep" => self.sources.push(Source::Weep),
-                    "user" => self.sources.push(Source::User),
+                    "default" => self.sources.push(Origin::Keymap(Source::Default)),
+                    "preset" => self.sources.push(Origin::Keymap(Source::Preset)),
+                    "weep" => self.sources.push(Origin::Keymap(Source::Weep)),
+                    "user" => self.sources.push(Origin::Keymap(Source::User)),
+                    "vim" => self.sources.extend([Origin::Vim, Origin::VimRc]),
+                    "vimrc" => self.sources.push(Origin::VimRc),
                     // An unknown or half-typed source keeps nothing out.
                     _ => {}
                 }
@@ -299,12 +389,16 @@ impl Query {
     /// Whether `entry` is one the query keeps.
     pub fn matches(&self, entry: &Entry, platform: Platform) -> bool {
         let title = entry.title.to_lowercase();
-        let spelt = entry.spelt.trim_start_matches('-');
+        let spelt = entry.spelt.trim_start_matches('-').to_lowercase();
+        let keys = entry.keys_text();
         self.words.iter().all(|w| {
             title.contains(w.as_str())
                 || entry.id.contains(w.as_str())
                 || spelt.contains(w.as_str())
-        }) && (self.sources.is_empty() || entry.source.is_some_and(|s| self.sources.contains(&s)))
+                || keys
+                    .as_ref()
+                    .is_some_and(|k| k.to_lowercase().contains(w.as_str()))
+        }) && (self.sources.is_empty() || entry.origin.is_some_and(|s| self.sources.contains(&s)))
             && self
                 .command
                 .as_deref()
@@ -314,6 +408,9 @@ impl Query {
                     .chord
                     .as_deref()
                     .is_some_and(|c| chord_is(c, q, platform))
+                    || keys.as_deref().is_some_and(|k| {
+                        super::vim_rows::notation_key(k) == super::vim_rows::notation_key(q)
+                    })
             })
     }
 }
@@ -363,25 +460,34 @@ pub fn entries_bound_to(entries: &[Entry], keystroke: &str, platform: Platform) 
         .collect()
 }
 
-/// `shown` (indices into `entries`) by precedence, the latest bound first
-/// and the unbound actions last, ties in the order they were in ("Sort by
+/// `shown` (indices into `entries`) by precedence: vim's rows first (vim
+/// hears its keys before the keymap), then the latest bound first and the
+/// unbound actions last, ties in the order they were in ("Sort by
 /// Precedence"). This is the order the app binds in, which decides
 /// between bindings heard in the same context; gpui first prefers the
 /// binding whose context lies deepest under the focus (the focused
 /// editor's over the workspace's), which no order of the table can say.
 pub fn by_precedence(entries: &[Entry], shown: &mut [usize]) {
-    shown.sort_by_key(|&i| std::cmp::Reverse(entries[i].precedence.map(|p| p + 1).unwrap_or(0)));
+    shown.sort_by_key(|&i| {
+        let e = &entries[i];
+        (
+            !e.is_vim(),
+            std::cmp::Reverse(e.precedence.map(|p| p + 1).unwrap_or(0)),
+        )
+    });
 }
 
 /// What the Source cell says: "Default", the preset's title, "WEEP",
-/// "User"; nothing for an unbound action.
-pub fn source_text(source: Option<Source>, preset_title: &str) -> String {
-    match source {
+/// "User", "Vim", "Vim RC"; nothing for an unbound action.
+pub fn source_text(origin: Option<Origin>, preset_title: &str) -> String {
+    match origin {
         None => String::new(),
-        Some(Source::Default) => "Default".into(),
-        Some(Source::Preset) => preset_title.into(),
-        Some(Source::Weep) => "WEEP".into(),
-        Some(Source::User) => "User".into(),
+        Some(Origin::Keymap(Source::Default)) => "Default".into(),
+        Some(Origin::Keymap(Source::Preset)) => preset_title.into(),
+        Some(Origin::Keymap(Source::Weep)) => "WEEP".into(),
+        Some(Origin::Keymap(Source::User)) => "User".into(),
+        Some(Origin::Vim) => "Vim".into(),
+        Some(Origin::VimRc) => "Vim RC".into(),
     }
 }
 
@@ -488,7 +594,17 @@ mod tests {
         let e = entries(IDS, aliases, ctx, &k, Platform::Linux);
         let got: Vec<(&str, Option<&str>, bool, Option<Source>)> = e
             .iter()
-            .map(|e| (e.id, e.chord.as_deref(), e.removed, e.source))
+            .map(|e| {
+                (
+                    e.id,
+                    e.chord.as_deref(),
+                    e.removed,
+                    match e.origin {
+                        Some(Origin::Keymap(s)) => Some(s),
+                        _ => None,
+                    },
+                )
+            })
             .collect();
         let d = Some(Source::Default);
         let u = Some(Source::User);
@@ -537,7 +653,14 @@ mod tests {
             r#"Step @source:user @source:Preset @command:debug/step-into "Ctrl+K Ctrl+S" more"#,
         );
         assert_eq!(q.words, ["step", "more"]);
-        assert_eq!(q.sources, [Source::User, Source::Preset]);
+        assert_eq!(
+            q.sources,
+            [Origin::Keymap(Source::User), Origin::Keymap(Source::Preset)]
+        );
+        assert_eq!(
+            Query::parse("@source:vim @source:vimrc").sources,
+            [Origin::Vim, Origin::VimRc, Origin::VimRc]
+        );
         assert_eq!(q.command.as_deref(), Some("debug/step-into"));
         assert_eq!(q.chord.as_deref(), Some("Ctrl+K Ctrl+S"));
         // Unclosed, and a half-typed source keeping nothing out.
@@ -599,6 +722,86 @@ mod tests {
         assert_eq!(bound, ["copy"]);
     }
 
+    /// [`table`] with vim on: a mapping, the chords Ctrl+W and Ctrl+D,
+    /// and the bindings it hears first marked.
+    fn table_with_vim() -> Vec<Entry> {
+        let mut vim = weep_vim::Vim::new();
+        assert!(vim.source("nnoremap <Space>c <Action>(copy)\n").is_empty());
+        let state = super::super::vim_rows::VimState {
+            on: true,
+            chords: vec!['w', 'd'],
+            lists: false,
+            fields: false,
+            mappings: vim.mappings(),
+        };
+        let mut k = keymap();
+        k.merge(
+            Keymap::parse(r#"{"keymap": [{"key": "escape", "action": "copy"}]}"#)
+                .unwrap()
+                .with_source(Source::User),
+        );
+        let ctx = |id: &str| match id {
+            "copy" => vec!["Editor"],
+            _ => vec!["Workspace", "Editor"],
+        };
+        let mut e = entries(IDS, aliases, ctx, &k, Platform::Linux);
+        let taken = state.taken();
+        super::super::vim_rows::mark_overrides(&mut e, &taken, Platform::Linux);
+        let mut out = super::super::vim_rows::vim_entries(&state, &taken, title, Platform::Linux);
+        out.extend(e);
+        out
+    }
+
+    #[test]
+    fn vim_rows_filter_sort_and_mark_the_keymaps() {
+        let e = table_with_vim();
+        let l = Platform::Linux;
+        let got = |q: &str| -> Vec<(&str, Option<&str>)> {
+            filter_entries(&e, q, l)
+                .into_iter()
+                .map(|i| (e[i].title.as_str(), e[i].chord.as_deref()))
+                .collect()
+        };
+        assert_eq!(
+            got("@source:vim"),
+            [
+                ("Copy", None),
+                ("Vim | Window Command", Some("ctrl-w")),
+                ("Vim | Half Page Down", Some("ctrl-d")),
+            ]
+        );
+        assert_eq!(got("@source:vimrc"), [("Copy", None)]);
+        assert_eq!(got("@source:user").len(), 1);
+        // A mapping by its keys, the keymap's and vim's rows on one chord.
+        assert_eq!(got(r#""<Space>c""#), [("Copy", None)]);
+        assert_eq!(got(r#""<space>c""#), [("Copy", None)]);
+        assert!(got(r#""<Space>C""#).is_empty());
+        assert_eq!(got(r#""Ctrl+W""#).len(), 3);
+        // Marked: Ctrl+W (heard in the editor too) taken, Escape first;
+        // F4, F11 and Ctrl+C left.
+        let marks: Vec<(&str, Option<String>)> = e
+            .iter()
+            .filter(|e| !e.is_vim())
+            .filter_map(|e| Some((e.chord.as_deref()?, e.note())))
+            .collect();
+        let marked = |c: &str, n: Option<&str>| marks.contains(&(c, n.map(String::from)));
+        assert!(marked("ctrl-w", Some("Vim takes it")));
+        assert!(marked("escape", Some("Vim first")));
+        assert!(marked("ctrl-f4", None));
+        assert!(marked("ctrl-c", None));
+        assert!(marked("f11", None));
+        // Vim's rows first by precedence, in their order.
+        let mut shown: Vec<usize> = (0..e.len()).rev().collect();
+        by_precedence(&e, &mut shown);
+        let first: Vec<&str> = shown[..3].iter().map(|&i| e[i].spelt.as_str()).collect();
+        assert_eq!(first, ["<C-d>", "<C-w>", "copy"]);
+        assert_eq!(e[shown[3]].chord.as_deref(), Some("escape"));
+        // Copy Action ID: the mapping's action, nothing for a chord's row.
+        assert_eq!(e[0].action_id().as_deref(), Some("copy"));
+        assert_eq!(e[1].action_id(), None);
+        assert_eq!(e[3].action_id().as_deref(), Some("close-tab"));
+    }
+
     #[test]
     fn precedence_puts_the_winning_binding_first_and_unbound_last() {
         let e = table();
@@ -621,8 +824,11 @@ mod tests {
                 (None, None),
             ]
         );
-        assert_eq!(source_text(Some(Source::Preset), "VS Code"), "VS Code");
-        assert_eq!(source_text(Some(Source::Weep), "VS Code"), "WEEP");
+        let k = |s| Some(Origin::Keymap(s));
+        assert_eq!(source_text(k(Source::Preset), "VS Code"), "VS Code");
+        assert_eq!(source_text(k(Source::Weep), "VS Code"), "WEEP");
+        assert_eq!(source_text(Some(Origin::Vim), "VS Code"), "Vim");
+        assert_eq!(source_text(Some(Origin::VimRc), "VS Code"), "Vim RC");
         assert_eq!(source_text(None, "VS Code"), "");
     }
 }

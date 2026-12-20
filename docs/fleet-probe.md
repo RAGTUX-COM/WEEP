@@ -6925,6 +6925,11 @@ row, 3 apart (half `KEYMAP_CHORD_GAP`). A removal entry is muted (`text.secondar
 strokes struck through. In the tui skin the columns are whole cells (Keybinding 22, When 30,
 Source 10, two cells apart: estimates as well).
 
+With vim mode on (`keymap_view/vim_rows.rs`), a vim row's keys are each in the same chord box,
+and the "Vim takes it" / "Vim in normal mode" / "Vim first" note and its "·" sit before the When
+text in `text.secondary`, half `KEYMAP_ID_GAP` either side of the dot (one cell in the tui skin):
+no new constant.
+
 ## The Settings tab and the gear menu again, on Linux (`xprobe.py` displays 151 to 219, scale 2, 2026-12-18)
 
 Fleet 1.48.261 offline in Preview (and once with `--trust`), dark theme, 1280 x 800 and 900 x 700,
