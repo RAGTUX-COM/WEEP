@@ -234,12 +234,34 @@ the fixture does not need.
    `lsp.clangd.arguments`, which a pack from outside could not use, so `--check-pack
    packs/c-cpp` reports it; that is the namespace rule, not a gap in the format.
 2. **Grammars as Wasm.** tree-sitter loads a grammar compiled to `.wasm` through its `wasm`
-   feature. **To settle first:** tree-sitter 0.25 (WEEP's) builds that feature on
-   `wasmtime-c-api` 29, a second wasmtime beside the host's. Either a tree-sitter release whose
-   wasmtime matches the pinned LTS, or bundled grammars stay compiled in while third-party
-   ones load as Wasm. Measure parse time against the native grammar on the web pack's corpus
-   before deciding. Bundled grammars may stay native whatever is decided: the format is
-   what must be complete, not the loading.
+   feature. **Settled 2026-12-19 by a spike** (scratch only, no repository changed):
+   - tree-sitter 0.25.10 (WEEP's) builds that feature on `wasmtime-c-api-impl` 29, a second
+     wasmtime beside the host's: 5.5 MB more stripped, 42 more crates, and no shared engine.
+     tree-sitter **0.27.x** builds it on wasmtime 48 (0.27.3, 2026-12-14: `^48.0.11`), the
+     host's LTS, and cargo resolves the two to one `wasmtime` crate. Loading grammars then
+     adds about 0.4 MB over the host. So: **move to tree-sitter 0.27, pin wasmtime
+     `=48.0.12`, and move the two together.**
+   - The port touches `weep-syntax` alone, in three places (`QueryMatch::captures()` is a
+     method; `Highlighter::highlight` takes an encoding before the cancel flag; `Node::kind`
+     is no longer `'static`). Every grammar crate WEEP uses accepts 0.27, and its tests gave
+     the same results.
+   - `WasmStore::new` takes the Rust `wasmtime::Engine`, but traps on an engine with
+     `epoch_interruption`, which the host's budgets need. So grammars get an `Engine` of
+     their own from the same crate. A runaway external scanner is stopped only by
+     tree-sitter's progress callback, not by epochs.
+   - Speed against the native grammar (medians, Threadripper 3995WX): a full parse
+     1.6–2.5 times slower (JSON 4.1 MB: 326 against 513 ms; jig 0.5 MB: 14 against 35 ms), an
+     incremental reparse after one edit the same (about 1.7 ms both), highlighting 1.35–1.75
+     times slower. A new parser with a store costs 2.2 ms against 4 µs, so a Wasm language
+     keeps its parsers and stores alive where WEEP makes a `Parser` per call today
+     (`layers.rs`, `structure.rs`, `sql.rs`). tree-sitter-highlight works on a Wasm language,
+     with the same spans.
+   - The `wasm` feature builds wasmtime's C API through **cmake**, which every CI platform
+     then needs. Packs build their grammar with the matching CLI (`tree-sitter build --wasm`,
+     0.27.x).
+   - Decision: **bundled grammars stay native; a pack's grammar loads as Wasm.**
+     `weep_syntax::Language` is a closed enum with its highlight configurations fixed in code,
+     so the step's real work is an open, data-driven grammar entry beside it.
 3. **Components.** `weep-plugin` (no gpui): the host on wasmtime, `wit/pack.wit` (package
    `weep:pack@0.1.0`), capabilities, budgets, the compiled-form cache, restart on a trap. Its
    first world: actions, the test runner's dialect, the build tool's project, manifest help,
