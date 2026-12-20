@@ -97,6 +97,12 @@ What it adds over what WEEP had, each a step below:
     allowed, asked or denied, asked by default. A password never passes through it. Quiet as ever
     (decision 4): off until the user turns it on.
 
+14. **The steps' own choices, as built** (the owner's, 2026-12-20). Each step's section below
+    names the choices its lane made (where a result shows, what is kept, what an agent may do);
+    the owner accepted all of them as built, among them an agent's statements running in the
+    connection's one session (so its `COMMIT` is the user's too in manual mode), history leaving
+    out any statement that names `password`, and a typed password kept at Save.
+
 ### Revisit steps, in the owner's order (small first)
 
 | # | Step | State |
