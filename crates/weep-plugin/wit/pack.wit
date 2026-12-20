@@ -127,7 +127,7 @@ interface code-vision {
   record entry { key: string, line: u32, label: string, action: option<string> }
 
   /// The entries of the context's document (at most 200). Asked when it
-  /// opens, after an edit rests, and after `shown.changed(code-vision)`.
+  /// becomes active, when it is saved, and after `shown.changed(code-vision)`.
   entries: func(context: context) -> list<entry>;
 }
 

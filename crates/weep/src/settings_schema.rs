@@ -99,7 +99,12 @@ pub struct Section {
     pub groups: &'static [Group],
 }
 
-const fn item(label: &'static str, key: &'static str, kind: Kind, default: &'static str) -> Item {
+pub(crate) const fn item(
+    label: &'static str,
+    key: &'static str,
+    kind: Kind,
+    default: &'static str,
+) -> Item {
     Item {
         label,
         key,
@@ -889,13 +894,43 @@ pub const SECTIONS: &[Section] = &[
 /// `f-ws-*.png`, and the 1.48.261 probe): what Fleet's page shows for the
 /// workspace's `.fleet/settings.json`, less the rows the module's comment
 /// leaves out. Tools' "On reformat" shows in this scope alone, as Fleet's.
+/// A pack's page (`docs/plugins.md`, step 5) is a section after these,
+/// in this scope too: a workspace may set a pack's keys.
 pub fn workspace_sections() -> &'static [Section] {
-    static SECTIONS: std::sync::OnceLock<Vec<Section>> = std::sync::OnceLock::new();
-    SECTIONS.get_or_init(|| {
+    with_packs(&WORKSPACE_SECTIONS, || {
         let mut sections = WORKSPACE_FIXED.to_vec();
         sections.insert(1, toolchains_section(&crate::pack::toolchain_kinds()));
         sections
     })
+}
+
+/// The user's scope: Fleet's pages ([`SECTIONS`]), then each pack's page
+/// kept so far (`pack_shown::sections`), a section titled with the pack's
+/// name.
+pub fn global_sections() -> &'static [Section] {
+    with_packs(&GLOBAL_SECTIONS, || SECTIONS.to_vec())
+}
+
+type Scoped = std::sync::Mutex<Option<(usize, &'static [Section])>>;
+static GLOBAL_SECTIONS: Scoped = std::sync::Mutex::new(None);
+static WORKSPACE_SECTIONS: Scoped = std::sync::Mutex::new(None);
+
+/// A scope's sections with the packs' pages after them, made again (and
+/// kept for the run) only when another pack's page was kept: a pack's
+/// page is kept once a run, so this grows by a few sections at most.
+fn with_packs(kept: &Scoped, fixed: impl FnOnce() -> Vec<Section>) -> &'static [Section] {
+    let packs = crate::pack_shown::sections();
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((n, sections)) = *kept {
+        if n == packs.len() {
+            return sections;
+        }
+    }
+    let mut sections = fixed();
+    sections.extend(packs.iter().copied());
+    let sections: &'static [Section] = Box::leak(sections.into_boxed_slice());
+    *kept = Some((packs.len(), sections));
+    sections
 }
 
 /// M12: the workspace scope's Toolchains section: the "Add toolchain"

@@ -5,17 +5,97 @@
 //! that pumps it on the main thread; its actions run on the active
 //! document and their outcome made through the editors; its processes
 //! stopped when the workspace closes.
+//!
+//! Step 5 (`weep:pack@0.2.0`): what a pack shows. A pack whose tool, status
+//! items or code vision show here (`pack_shown::shows`, rule 4) is started
+//! once the workspace's languages are known; its tools join the `+`
+//! chooser as `Tool::Pack`, each a [`PackTool`] view asking for its model
+//! when first drawn; its status items follow the active editor; its code
+//! vision entries the active document (asked when it becomes active or is
+//! saved); its Goto group is asked once each time Goto opens; its settings
+//! page when it starts, or when Settings opens. A pack's action says what
+//! changed (`shown.changed`) through the wake, which asks again.
 
-use super::Workspace;
+use super::{Tool, Workspace};
 use crate::notifications::Level;
 use crate::pack_host::RunPackAction;
-use gpui::{Context, Window};
+use crate::pack_tool::PackTool;
+use gpui::{Context, Entity, EntityId, SharedString, Window};
+use weep_pack::shown::StatusItem;
 
-/// The packs started in this workspace.
+/// A pack's status item.
+#[derive(Clone, Debug)]
+pub(super) struct PackStatus {
+    pub item: StatusItem,
+}
+
+/// The packs started in this workspace, and what they show here.
 #[derive(Default)]
 pub(super) struct PackState {
     #[cfg(feature = "plugins")]
     live: live::Live,
+    /// The pack tools offered here, each with its title and icon.
+    pub(super) tools: Vec<(Tool, SharedString, &'static str)>,
+    /// Each pack tool's view, by its index.
+    pub(super) views: Vec<(u16, Entity<PackTool>)>,
+    pub(super) status: Vec<PackStatus>,
+    /// The active editor the packs last answered for.
+    followed: Option<Option<EntityId>>,
+}
+
+impl Workspace {
+    /// A pack tool's view.
+    pub(super) fn pack_tool_view(&self, ix: u16) -> Option<&Entity<PackTool>> {
+        self.packs
+            .views
+            .iter()
+            .find(|(i, _)| *i == ix)
+            .map(|(_, v)| v)
+    }
+
+    /// The pack tools offered here, for the chooser and Goto's Tools.
+    pub(super) fn offered_pack_tools(&self) -> Vec<Tool> {
+        self.packs.tools.iter().map(|(t, _, _)| *t).collect()
+    }
+
+    /// The packs' status items, in the order the user enabled the packs.
+    pub(super) fn pack_status_items(&self) -> &[PackStatus] {
+        &self.packs.status
+    }
+
+    /// A pack's location opened in the active split, the caret at its
+    /// line and column (from 1).
+    pub(super) fn open_pack_location(
+        &mut self,
+        at: weep_pack::shown::Location,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path(at.path.clone(), false, cx);
+        if let Some(editor) = self.active_editor().cloned() {
+            editor.update(cx, |e, cx| {
+                let buffer = &e.document.read(cx).buffer;
+                let rows = buffer.line_count();
+                let row = (at.line as usize)
+                    .saturating_sub(1)
+                    .min(rows.saturating_sub(1));
+                let start = buffer.line_to_char(row);
+                let len = buffer.line(row).chars().count();
+                let col = (at.column as usize).saturating_sub(1).min(len);
+                e.select_range(start + col..start + col, cx);
+            });
+        }
+    }
+
+    /// Every frame: when another editor became active, the packs answer
+    /// again for it (status items, code vision, the tools shown).
+    pub(super) fn packs_follow_editor(&mut self, cx: &mut Context<Self>) {
+        let now = self.active_editor().map(|e| e.entity_id());
+        if self.packs.followed == Some(now) {
+            return;
+        }
+        self.packs.followed = Some(now);
+        self.packs_shown_changed(true, true, true, cx);
+    }
 }
 
 #[cfg(feature = "plugins")]
@@ -81,7 +161,30 @@ impl Workspace {
         Vec::new()
     }
 
+    pub(super) fn packs_shown_changed(&mut self, _: bool, _: bool, _: bool, _: &mut Context<Self>) {
+    }
+
+    pub(super) fn pack_goto_groups(
+        &mut self,
+        _: &mut Context<Self>,
+    ) -> Vec<weep_pack::shown::GotoGroup> {
+        Vec::new()
+    }
+
+    pub(super) fn load_pack_pages(&mut self, _: &mut Context<Self>) {}
+
+    pub(super) fn pack_saved(&mut self, _: &mut Context<Self>) {}
+
     pub(super) fn run_pack_action(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.run_pack_action_with(id, None, cx);
+    }
+
+    pub(super) fn run_pack_action_with(
+        &mut self,
+        id: &str,
+        _: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.notify(
             Level::Error,
             format!("{id} cannot run"),
@@ -96,10 +199,13 @@ mod host {
     use super::*;
     use crate::editor::EditorView;
     use crate::pack_host::{code_pack, CodePack, Reported, Step};
+    use crate::pack_shown::{self, Activation};
+    use crate::pack_tool::PackToolEvent;
     use futures::StreamExt;
-    use gpui::{App, Entity, Global};
+    use gpui::{App, AppContext, Entity, Global};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use weep_pack::CodePart;
     use weep_plugin::{Context as Call, Document, Outcome, Pack, PackHost, Setup};
 
     /// The process's one host, made on first need, and what was said.
@@ -183,6 +289,278 @@ mod host {
                 }
                 cx.global_mut::<Host>().seams.insert(code.id.clone(), seam);
             }
+            self.pack_parts_present(cx);
+        }
+
+        /// The languages present changed: each pack whose tool, status
+        /// items or code vision show here is started, its tools offered
+        /// (rule 4: not before a file of its languages is here).
+        fn pack_parts_present(&mut self, cx: &mut Context<Self>) {
+            let mut any = false;
+            for code in crate::pack_host::code_packs() {
+                let shows = [CodePart::Tool, CodePart::Status, CodePart::CodeVision]
+                    .into_iter()
+                    .any(|part| pack_shown::shows(code, part, |l| self.present.has_language(l)));
+                if shows && self.pack(code, cx).is_some() {
+                    any = true;
+                }
+            }
+            self.offer_pack_tools(cx);
+            if any {
+                self.packs_shown_changed(false, true, true, cx);
+            }
+        }
+
+        /// The tools of the started packs that show here, each with a view.
+        fn offer_pack_tools(&mut self, cx: &mut Context<Self>) {
+            let mut tools = Vec::new();
+            for code in crate::pack_host::code_packs() {
+                if !pack_shown::shows(code, CodePart::Tool, |l| self.present.has_language(l)) {
+                    continue;
+                }
+                let Some(Ok(pack)) = self.packs.live.packs.get(&code.id) else {
+                    continue;
+                };
+                for t in pack.tools() {
+                    let ix = pack_shown::tool_index(&code.id, &t.id);
+                    tools.push((ix, t.title.clone(), t.icon));
+                }
+            }
+            self.packs.tools = tools
+                .iter()
+                .map(|(ix, title, icon)| {
+                    (
+                        Tool::Pack(*ix),
+                        SharedString::from(title.clone()),
+                        pack_shown::tool_icon(*icon),
+                    )
+                })
+                .collect();
+            for (ix, title, icon) in tools {
+                if self.pack_tool_view(ix).is_some() {
+                    continue;
+                }
+                let view = cx.new(|cx| PackTool::new(title, icon, cx));
+                cx.subscribe(&view, move |this, _, event: &PackToolEvent, cx| {
+                    this.on_pack_tool_event(ix, event.clone(), cx)
+                })
+                .detach();
+                self.packs.views.push((ix, view));
+            }
+        }
+
+        fn on_pack_tool_event(&mut self, ix: u16, event: PackToolEvent, cx: &mut Context<Self>) {
+            match event {
+                PackToolEvent::Want => self.refresh_pack_tool(ix, cx),
+                PackToolEvent::Activate(Activation::Run(action, key)) => {
+                    self.run_pack_action_with(&action, Some(key).filter(|k| !k.is_empty()), cx)
+                }
+                PackToolEvent::Activate(Activation::Open(at)) => self.open_pack_location(at, cx),
+                PackToolEvent::Activate(_) => {}
+            }
+        }
+
+        /// Asks tool `ix`'s pack for its model and hands it to the view.
+        fn refresh_pack_tool(&mut self, ix: u16, cx: &mut Context<Self>) {
+            let Some((pack_id, tool_id)) = pack_shown::tool_at(ix) else {
+                return;
+            };
+            let Some(view) = self.pack_tool_view(ix).cloned() else {
+                return;
+            };
+            let Some(code) = code_pack(&pack_id) else {
+                return;
+            };
+            let (call, _) = self.pack_call_for(code, cx);
+            let Some(pack) = self.pack(code, cx) else {
+                return;
+            };
+            let before = pack.restarts();
+            let model = pack.tool_model(&tool_id, &call);
+            let after = pack.restarts();
+            if let Err(e) = &model {
+                self.pack_failed(
+                    code,
+                    format!("{}: its tool", code.name),
+                    e.clone(),
+                    (before, after),
+                    cx,
+                );
+            }
+            view.update(cx, |v, cx| v.set_model(model, cx));
+        }
+
+        /// Asks the started packs again for what they show here: their
+        /// tools' models (those shown once), status items, the active
+        /// document's code vision.
+        pub(in crate::workspace) fn packs_shown_changed(
+            &mut self,
+            tools: bool,
+            status: bool,
+            vision: bool,
+            cx: &mut Context<Self>,
+        ) {
+            if tools {
+                let shown: Vec<u16> = self
+                    .packs
+                    .views
+                    .iter()
+                    .filter(|(_, v)| v.read(cx).asked())
+                    .map(|(ix, _)| *ix)
+                    .collect();
+                for ix in shown {
+                    self.refresh_pack_tool(ix, cx);
+                }
+            }
+            if status {
+                self.refresh_pack_status(cx);
+            }
+            if vision {
+                self.refresh_pack_vision(cx);
+            }
+        }
+
+        /// The status items of each started pack that shows them here.
+        fn refresh_pack_status(&mut self, cx: &mut Context<Self>) {
+            let mut items = Vec::new();
+            for code in crate::pack_host::code_packs() {
+                if !pack_shown::shows(code, CodePart::Status, |l| self.present.has_language(l))
+                    || !matches!(self.packs.live.packs.get(&code.id), Some(Ok(_)))
+                {
+                    continue;
+                }
+                let (call, _) = self.pack_call_for(code, cx);
+                let Some(Ok(pack)) = self.packs.live.packs.get_mut(&code.id) else {
+                    continue;
+                };
+                let before = pack.restarts();
+                let answer = pack.status(&call);
+                let after = pack.restarts();
+                match answer {
+                    Ok(answer) => {
+                        items.extend(answer.into_iter().map(|item| super::PackStatus { item }))
+                    }
+                    Err(e) => self.pack_failed(
+                        code,
+                        format!("{}: its status", code.name),
+                        e,
+                        (before, after),
+                        cx,
+                    ),
+                }
+            }
+            self.packs.status = items;
+            cx.notify();
+        }
+
+        /// The active document's code vision entries from each started
+        /// pack that shows them here.
+        fn refresh_pack_vision(&mut self, cx: &mut Context<Self>) {
+            let Some(editor) = self.active_editor().cloned() else {
+                return;
+            };
+            let doc = editor.read(cx).document.clone();
+            for code in crate::pack_host::code_packs() {
+                if !pack_shown::shows(code, CodePart::CodeVision, |l| self.present.has_language(l))
+                    || !matches!(self.packs.live.packs.get(&code.id), Some(Ok(_)))
+                {
+                    continue;
+                }
+                let (call, _) = self.pack_call_for(code, cx);
+                if call.document.is_none() {
+                    continue;
+                }
+                let version = doc.read(cx).buffer.version();
+                let Some(Ok(pack)) = self.packs.live.packs.get_mut(&code.id) else {
+                    continue;
+                };
+                let before = pack.restarts();
+                let answer = pack.code_vision(&call);
+                let after = pack.restarts();
+                match answer {
+                    Ok(entries) => doc.update(cx, |d, cx| {
+                        d.set_pack_vision(&code.id, version, entries, cx)
+                    }),
+                    Err(e) => self.pack_failed(
+                        code,
+                        format!("{}: its code vision", code.name),
+                        e,
+                        (before, after),
+                        cx,
+                    ),
+                }
+            }
+        }
+
+        /// A document was saved: the packs' code vision is asked again.
+        pub(in crate::workspace) fn pack_saved(&mut self, cx: &mut Context<Self>) {
+            self.refresh_pack_vision(cx);
+        }
+
+        /// Goto opened: each pack with a Goto group that shows here is
+        /// asked for it once.
+        pub(in crate::workspace) fn pack_goto_groups(
+            &mut self,
+            cx: &mut Context<Self>,
+        ) -> Vec<weep_pack::shown::GotoGroup> {
+            let mut groups = Vec::new();
+            for code in crate::pack_host::code_packs() {
+                if !pack_shown::shows(code, CodePart::Goto, |l| self.present.has_language(l)) {
+                    continue;
+                }
+                let (call, _) = self.pack_call_for(code, cx);
+                let Some(pack) = self.pack(code, cx) else {
+                    continue;
+                };
+                let before = pack.restarts();
+                let answer = pack.goto_group(&call);
+                let after = pack.restarts();
+                match answer {
+                    Ok(group) if !group.items.is_empty() => groups.push(group),
+                    Ok(_) => {}
+                    Err(e) => self.pack_failed(
+                        code,
+                        format!("{}: its Goto group", code.name),
+                        e,
+                        (before, after),
+                        cx,
+                    ),
+                }
+            }
+            groups
+        }
+
+        /// Settings opened: each pack with a settings page is started, so
+        /// its page shows (a pack's page is asked when it starts).
+        pub(in crate::workspace) fn load_pack_pages(&mut self, cx: &mut Context<Self>) {
+            for code in crate::pack_host::code_packs() {
+                if code.parts.contains(&CodePart::Settings) {
+                    self.pack(code, cx);
+                }
+            }
+        }
+
+        /// The pack's own settings, as its calls read them: the
+        /// workspace's over the user's, else its page's default.
+        fn pack_settings(&self, code: &CodePack, cx: &App) -> Vec<(String, serde_json::Value)> {
+            let Some(page) = pack_shown::page(&code.id) else {
+                return Vec::new();
+            };
+            let workspace = |k: &str| crate::settings::workspace_value(cx, &self.root, k).cloned();
+            let user = |k: &str| {
+                cx.global::<crate::settings::AppSettings>()
+                    .settings
+                    .get(k)
+                    .cloned()
+            };
+            weep_pack::shown::values(&code.id, &page, &[&workspace, &user])
+        }
+
+        /// [`Self::pack_call`] with the pack's settings.
+        fn pack_call_for(&self, code: &CodePack, cx: &App) -> (Call, Option<Entity<EditorView>>) {
+            let (mut call, active) = self.pack_call(cx);
+            call.settings = self.pack_settings(code, cx);
+            (call, active)
         }
 
         /// A process-wide instance of `code` behind the seams; it holds no
@@ -350,8 +728,37 @@ mod host {
                     );
                 }
                 self.packs.live.packs.insert(code.id.clone(), started);
+                self.pack_started(code, cx);
             }
             self.packs.live.packs.get_mut(&code.id)?.as_mut().ok()
+        }
+
+        /// A pack just started: its settings page kept for the run.
+        fn pack_started(&mut self, code: &CodePack, cx: &mut Context<Self>) {
+            if !code.parts.contains(&CodePart::Settings) || pack_shown::page(&code.id).is_some() {
+                return;
+            }
+            let Some(Ok(pack)) = self.packs.live.packs.get_mut(&code.id) else {
+                return;
+            };
+            let before = pack.restarts();
+            let page = pack.settings_page();
+            let after = pack.restarts();
+            match page {
+                Ok(page) => {
+                    // The Settings tool's scopes read it from their next frame.
+                    if pack_shown::keep_page(&code.id, &code.name, page) {
+                        cx.refresh_windows();
+                    }
+                }
+                Err(e) => self.pack_failed(
+                    code,
+                    format!("{}: its settings page", code.name),
+                    e,
+                    (before, after),
+                    cx,
+                ),
+            }
         }
 
         /// A failure of a call: an overrun or a trap (the instance was
@@ -418,9 +825,19 @@ mod host {
             rows
         }
 
-        /// Runs `<pack>:<action>` on the active document and makes what
-        /// it changed.
         pub(in crate::workspace) fn run_pack_action(&mut self, id: &str, cx: &mut Context<Self>) {
+            self.run_pack_action_with(id, None, cx);
+        }
+
+        /// Runs `<pack>:<action>` on the active document and makes what
+        /// it changed; `chosen` is the key of the row, item or entry that
+        /// asked for it (`shown.chosen`).
+        pub(in crate::workspace) fn run_pack_action_with(
+            &mut self,
+            id: &str,
+            chosen: Option<String>,
+            cx: &mut Context<Self>,
+        ) {
             let Some(code) = crate::pack_host::split_action(id).and_then(|(p, _)| code_pack(p))
             else {
                 self.notify(
@@ -431,7 +848,8 @@ mod host {
                 );
                 return;
             };
-            let (call, active) = self.pack_call(cx);
+            let (mut call, active) = self.pack_call_for(code, cx);
+            call.chosen = chosen;
             let len = call.document.as_ref().map(|d| d.text.chars().count());
             let Some(pack) = self.pack(code, cx) else {
                 return;
@@ -463,7 +881,7 @@ mod host {
             let Some(Ok(_)) = self.packs.live.packs.get(id) else {
                 return;
             };
-            let (call, active) = self.pack_call(cx);
+            let (call, active) = self.pack_call_for(code, cx);
             let len = call.document.as_ref().map(|d| d.text.chars().count());
             let Some(Ok(pack)) = self.packs.live.packs.get_mut(id) else {
                 return;
@@ -471,6 +889,8 @@ mod host {
             let before = pack.restarts();
             let results = pack.pump(&call);
             let after = pack.restarts();
+            // What its actions said changed (`shown.changed`): asked again.
+            let changed = pack.take_changed();
             for (action, result) in results {
                 match result {
                     Ok(outcome) => self.apply_pack_outcome(code, outcome, active.clone(), len, cx),
@@ -482,6 +902,16 @@ mod host {
                         cx,
                     ),
                 }
+            }
+            if !changed.is_empty() {
+                use weep_pack::shown::Surface;
+                let has = |s| changed.contains(&s);
+                self.packs_shown_changed(
+                    has(Surface::Tool),
+                    has(Surface::Status),
+                    has(Surface::CodeVision),
+                    cx,
+                );
             }
         }
 

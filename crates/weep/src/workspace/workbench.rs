@@ -82,6 +82,9 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         Tool::Todo => Side::Bottom,
         // Not a tool (an editor tab dropped on a panel); never asked for.
         Tool::Docked => Side::Bottom,
+        // A pack's tool: below, with the lists the run-time tools fill, as
+        // the TODO and Problems tools (estimate).
+        Tool::Pack(_) => Side::Bottom,
     }
 }
 
@@ -2351,6 +2354,8 @@ impl Workspace {
             unavailable_actions: Default::default(),
             // Filled by `open_goto` for the Actions list alone.
             pack_actions: None,
+            // Filled by `open_goto` for the Goto list alone.
+            pack_groups: Vec::new(),
             // M12: filled by `open_recent_locations` for its list alone.
             locations: Vec::new(),
             changed_only: false,
@@ -2425,6 +2430,10 @@ impl Workspace {
         let mut sources = self.goto_sources(cx);
         sources.unavailable_actions = self.unavailable_actions(window, cx);
         sources.pack_actions = self.goto_pack_actions(mode == GotoMode::Actions, cx);
+        // The packs' Goto groups, asked once an opening of the Goto list.
+        if mode == GotoMode::Everything {
+            sources.pack_groups = self.pack_goto_groups(cx);
+        }
         let open_document = self.open_document_fn(cx);
         let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
@@ -2633,6 +2642,23 @@ impl Workspace {
             GotoTarget::Branch(name) => self.goto_branch(name, window, cx),
             GotoTarget::Commit { id, index } => self.goto_commit(id, index, window, cx),
             GotoTarget::Snapshot(id) => self.goto_snapshot(id, window, cx),
+            // A pack's Goto item: its action, else its place.
+            GotoTarget::Pack {
+                action,
+                key,
+                location,
+            } => {
+                if let Some(action) = action {
+                    self.leave_goto(window, cx);
+                    self.run_pack_action_with(&action, Some(key), cx);
+                } else if let Some(at) = location {
+                    if split {
+                        self.split_right(&SplitRight, window, cx);
+                    }
+                    self.open_pack_location(at, cx);
+                    self.focus_editor_now(window, cx);
+                }
+            }
         }
     }
 
@@ -3002,6 +3028,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Each pack's settings page shows: its pack is started for it
+        // (`workspace/packs.rs`).
+        self.load_pack_pages(cx);
         // The Settings tab dropped on a panel is shown there: there is one.
         let docked = self
             .docked

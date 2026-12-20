@@ -2138,6 +2138,23 @@ impl Workspace {
         lens: &Lens,
         cx: &mut Context<Self>,
     ) {
+        // A pack's entry runs its action, its key chosen (`packs.rs`); one
+        // with no action does nothing.
+        let command = &lens.command.command;
+        if command.is_empty() {
+            return;
+        }
+        if crate::pack_host::is_pack_action(command) {
+            let key = lens
+                .command
+                .arguments
+                .as_ref()
+                .and_then(|a| a.first())
+                .and_then(|k| k.as_str())
+                .map(str::to_string);
+            let command = command.clone();
+            return self.run_pack_action_with(&command, key, cx);
+        }
         // M12: the author's entry toggles the blame column (`authors.rs`).
         if lens.command.command == crate::code_author::COMMAND {
             return self.toggle_blame(editor.clone(), cx);

@@ -284,6 +284,13 @@ pub enum GotoTarget {
     },
     /// M12: a snapshot of the Snapshots tool, by id.
     Snapshot(String),
+    /// A pack's Goto item (`docs/plugins.md`, step 5): its action
+    /// (`<pack>:<action>`, run with `key` chosen), else its place.
+    Pack {
+        action: Option<String>,
+        key: String,
+        location: Option<weep_pack::shown::Location>,
+    },
     /// A text match: the file, its 0-based row, the byte range in the line.
     TextMatch {
         path: PathBuf,
@@ -385,6 +392,9 @@ pub struct GotoSources {
     /// shows, when the panel asks ([`GotoEvent::WantPackActions`]), so a
     /// pack is started only when its actions are wanted.
     pub pack_actions: Option<Vec<(String, String)>>,
+    /// The packs' Goto groups for this opening of the Goto list, each
+    /// listed after WEEP's own groups when a query matches its items.
+    pub pack_groups: Vec<weep_pack::shown::GotoGroup>,
     /// M12: the recent locations, newest first, and whether the list
     /// shows only the changed ones; where the caret is (file, line).
     pub locations: Vec<LocationRow>,

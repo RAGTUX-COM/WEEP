@@ -14,7 +14,9 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
 use crate::settings::{self, AppSettings};
-use crate::settings_schema::{option_label, values_equal, Group, Item, Kind, Section, SECTIONS};
+use crate::settings_schema::{
+    global_sections, option_label, values_equal, Group, Item, Kind, Section,
+};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::metrics::SETTINGS_OPTIONS_ROWS;
 use crate::theme::{Metrics, Theme};
@@ -654,7 +656,7 @@ impl SettingsView {
     /// M10: the scope's pages.
     fn sections(&self) -> &'static [Section] {
         match self.scope {
-            Scope::Global => SECTIONS,
+            Scope::Global => global_sections(),
             Scope::Workspace => crate::settings_schema::workspace_sections(),
         }
     }
@@ -1015,7 +1017,7 @@ impl SettingsView {
     /// The rows a scope shows for the query (the count on its chip).
     fn scope_count(&self, scope: Scope) -> usize {
         let sections = match scope {
-            Scope::Global => SECTIONS,
+            Scope::Global => global_sections(),
             Scope::Workspace => crate::settings_schema::workspace_sections(),
         };
         sections
@@ -1440,7 +1442,7 @@ impl SettingsView {
 
     /// A key's value in the scope shown, its schema default when unset.
     fn key_value(&self, key: &'static str, cx: &App) -> Value {
-        let item = SECTIONS
+        let item = global_sections()
             .iter()
             .chain(crate::settings_schema::workspace_sections())
             .flat_map(|s| s.groups.iter())
