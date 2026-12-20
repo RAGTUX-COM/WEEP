@@ -52,7 +52,7 @@ use gpui::{
     ClickEvent, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures,
     FontStyle, FontWeight, Hsla, ImageFormat, ImageSource, InteractiveText, ListAlignment,
     ListOffset, ListState, ObjectFit, Pixels, SharedString, StrikethroughStyle, StyledImage,
-    StyledText, Subscription, Task, TextRun, UnderlineStyle, WeakEntity, Window,
+    StyledText, Subscription, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window,
 };
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
@@ -930,7 +930,18 @@ impl Painter<'_> {
         }
         let block = self.block as usize;
         let piece = self.piece();
-        let runs = self.select.runs(block, piece, t.text.len(), runs);
+        let align = match self.align.get() {
+            Align::Center => TextAlign::Center,
+            Align::Right => TextAlign::Right,
+            Align::None | Align::Left => TextAlign::Left,
+        };
+        // Left-aligned text shows its selection as its runs' background;
+        // aligned text as boxes painted behind it (`select::selection_boxes`).
+        let runs = if align == TextAlign::Left {
+            self.select.runs(block, piece, t.text.len(), runs)
+        } else {
+            runs
+        };
         let styled = StyledText::new(SharedString::from(t.text.clone())).with_runs(runs);
         let layout = styled.layout().clone();
         let element = if links.is_empty() {
@@ -947,7 +958,18 @@ impl Painter<'_> {
                 })
                 .into_any_element()
         };
-        self.select.track(block, piece, layout, element)
+        let element = match self
+            .select
+            .boxes(block, piece, t.text.len(), layout.clone(), align)
+        {
+            Some(boxes) => div()
+                .relative()
+                .child(boxes)
+                .child(element)
+                .into_any_element(),
+            None => element,
+        };
+        self.select.track(block, piece, layout, align, element)
     }
 
     fn block(&self, b: &Block, depth: usize, color: Hsla) -> AnyElement {
@@ -1337,7 +1359,9 @@ impl Painter<'_> {
             .child(styled)
             .into_any_element();
         // Tracked outside its scroller, whose content width is its child's.
-        let scroller = self.select.track(block, piece, layout, scroller);
+        let scroller = self
+            .select
+            .track(block, piece, layout, TextAlign::Left, scroller);
         match self.tui {
             Some(cell) => div()
                 .bg(theme.background_primary)
@@ -1487,7 +1511,13 @@ impl Painter<'_> {
                         .py(px(m.md_cell_padding_y))
                         .when(c > 0, |d| d.border_l(self.hair).border_color(theme.border)),
                 };
-                d.child(self.text(&cell_text, base))
+                // The column's alignment, for the selection's hit test.
+                let outer = self
+                    .align
+                    .replace(align.get(c).copied().unwrap_or(Align::None));
+                let text = self.text(&cell_text, base);
+                self.align.set(outer);
+                d.child(text)
             }))
         };
         let body = match self.tui {
