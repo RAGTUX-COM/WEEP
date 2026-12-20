@@ -328,6 +328,25 @@ basedpyright, Ruff and gdb on `PATH`, 2026-12-13 and 14.
 | The Symbols tool, `complete-statement`, Enter's indent, a `python` row's Debug, a child process's session, the attach dialog, a missing server's or debugpy's words, the installs' clicks | Tested | Not seen |
 | macOS, Windows | Not seen | Not seen |
 
+Rung 5's first half, 2026-12-20 (`lane/py-build`), the release build under `xprobe.py` (displays
+281 and 282, scale 2, scratch config and home) on a fixture `pycalc` (`pyproject.toml` with a
+script, a GUI script, two extras, two dependency groups and `[tool.pytest.ini_options]`
+`pythonpath = ["src"]`; `requirements-dev.txt`; `src/calc/core.py`; `tests/test_core.py`; no
+`.venv`), with Python 3.13 holding pytest, pytest-cov and coverage, basedpyright and Ruff on
+`PATH`:
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| "Jump to Python Tool" in Goto's Actions; the tool's tab named "Python" | Seen | Seen |
+| The tree: `calc 0.3.0`, the two scripts with their entries ("(GUI)"), "Install pip install -e .", "requirements-dev.txt 2 packages", the two group rows "0 of 2" | Seen | Seen (run and debug marks on the scripts, run marks on the installs) |
+| A group unfolded with its check boxes (`dev`, `docs`, off: no uv) | Seen | Seen (`[ ]`) |
+| "Run with Coverage": the table "7/9 77.8%", "the project's tests, through pytest --cov", only the project's files; the gutter's stripes on `core.py` (the `if` partial, `return -1` and `unused`'s body red) | Seen | Seen |
+| A check box clicked, a preset, Install run, a script run or debugged, a uv project, a requirements-only folder, a missing pytest-cov's words | Tested, not seen | Not seen |
+
+The first coverage run on screen listed hundreds of the Nix Python's own library files (bare
+`--cov`); fixed the same day (rung 3, Coverage). pytest leaves `.pytest_cache` and
+`__pycache__` in the project, as the user's own run does.
+
 Found there: the fixture's first `.venv` broke while WEEP ran (the Nix store collected the
 interpreter it linked to), and a test run said "Could not start: No such file or directory"
 for the environment discovery had found when the workspace opened; discovery is not run again
