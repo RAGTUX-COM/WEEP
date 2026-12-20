@@ -26,6 +26,8 @@ fn only_python_tests_rows_are_covered() {
 #[test]
 fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
     let out = Path::new("/tmp/x");
+    // Joined as the platform joins them (`\\` on Windows).
+    let lcov = out.join("coverage.lcov").display().to_string();
     let pytest = plan(
         &command(&["-X", "utf8", "-m", "pytest", "tests", "-k", "a"]),
         out,
@@ -43,7 +45,7 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
             "pytest",
             "--cov=.",
             "--cov-branch",
-            "--cov-report=lcov:/tmp/x/coverage.lcov",
+            format!("--cov-report=lcov:{lcov}").as_str(),
             "tests",
             "-k",
             "a"
@@ -56,7 +58,7 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
         .filter(|(k, _)| k == "COVERAGE_FILE")
         .collect();
     assert_eq!(data.len(), 1);
-    assert_eq!(data[0].1, "/tmp/x/.coverage");
+    assert_eq!(data[0].1, out.join(".coverage").display().to_string());
 
     let unittest = plan(
         &command(&["-u", "-m", "unittest", "discover", "-s", "."]),
@@ -82,15 +84,7 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
     );
     assert_eq!(
         unittest.steps[1].args,
-        [
-            "-u",
-            "-m",
-            "coverage",
-            "lcov",
-            "-q",
-            "-o",
-            "/tmp/x/coverage.lcov"
-        ]
+        ["-u", "-m", "coverage", "lcov", "-q", "-o", lcov.as_str()]
     );
     let joined = plan(&command(&["-munittest", "t.T"]), out).unwrap();
     assert_eq!(
