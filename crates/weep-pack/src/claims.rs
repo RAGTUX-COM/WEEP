@@ -91,6 +91,9 @@ pub fn problems(
         }
         seen.push((what, name));
     };
+    // A test runner may stand on several of the pack's languages (the web
+    // pack's four script rows share theirs): it is claimed once.
+    let mut runners: Vec<&str> = Vec::new();
     for l in &rows.languages {
         once("the language", l.id, &mut out);
         out.extend(taken("the language", l.id, &|r| {
@@ -120,7 +123,10 @@ pub fn problems(
             }));
         }
         for (_, runner) in l.test_runners {
-            once("the test runner", runner, &mut out);
+            if runners.contains(runner) {
+                continue;
+            }
+            runners.push(runner);
             if !bundled && !own_part(id, runner) {
                 out.push(format!(
                     "the test runner `{runner}` is not named `{id}:<name>`"

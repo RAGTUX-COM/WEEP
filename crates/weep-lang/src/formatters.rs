@@ -11,6 +11,9 @@
 //! yet (CSS before the web pack's step 3) is still a Stylelint file by its
 //! glob.
 //!
+//! The rows are packs' `[[formatter]]` tables: the bundled `web` pack's
+//! three (`packs/web/languages.toml`), then any a user's pack adds.
+//!
 //! In Fleet these are the "On reformat" tools: `reformat-code` runs them,
 //! and `editor.formatOnSave` runs the reformat before a save.
 
@@ -132,82 +135,6 @@ impl Formatter {
 pub const FORMATTERS: crate::Every<Formatter> = crate::Every(formatters);
 
 pub use crate::registry::formatters;
-
-/// The rows written in Rust, the bundled table's last part.
-pub(crate) static ROWS: &[Formatter] = &[
-    Formatter {
-        id: "stylelint",
-        name: "Stylelint",
-        mode_key: "nodejs.editor.formatOnSave.stylelint.mode",
-        mode_default: Mode::Auto,
-        glob_key: "nodejs.editor.formatOnSave.stylelint.glob",
-        glob_default: "{**/*,*}.{css, less, scss}",
-        binary_key: None,
-        runs: Runs::Cli(Cli {
-            package: "stylelint",
-            program: "stylelint",
-            // With `--fix` and the text on standard input, the fixed text
-            // is the standard output and the problems left go to standard
-            // error (checked against Stylelint 17).
-            args: &["--fix", "--stdin-filename", "{file}"],
-            range: None,
-            text_exits: &[0, 2],
-            unconfigured_exit: Some(78),
-            empty_is_unchanged: true,
-        }),
-        reformats: false,
-        install: Some(Install {
-            line: "npm install --save-dev stylelint",
-            into_folder: None,
-        }),
-    },
-    Formatter {
-        id: "eslint",
-        name: "ESLint",
-        mode_key: "nodejs.editor.formatOnSave.eslint.mode",
-        mode_default: Mode::Auto,
-        glob_key: "nodejs.editor.formatOnSave.eslint.glob",
-        // Fleet's page shows `{**/*,*}.{js,ts,jsx,tsx}`; the web pack's
-        // step 7 widens it to the components as WebStorm's does (the
-        // owner's decision 4, a departure: `docs/web.md`).
-        glob_default: "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}",
-        binary_key: None,
-        runs: Runs::Server {
-            server: "eslint",
-            kind: "source.fixAll.eslint",
-        },
-        reformats: false,
-        // Its server's row says what is missing.
-        install: None,
-    },
-    Formatter {
-        id: "prettier",
-        name: "Prettier",
-        mode_key: "prettier.mode",
-        // Fleet's page shows "Never" as its default; WEEP's is `Auto`, the
-        // owner's decision 5 (WebStorm's "Automatic Prettier configuration", seen
-        // as its default).
-        mode_default: Mode::Auto,
-        glob_key: "prettier.applicableFilesGlob",
-        // Widened as ESLint's (decision 4 of step 7, a departure).
-        glob_default: "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}",
-        binary_key: Some("prettier.specificBinary"),
-        runs: Runs::Cli(Cli {
-            package: "prettier",
-            program: "prettier",
-            args: &["--stdin-filepath", "{file}"],
-            range: Some(("--range-start", "--range-end")),
-            text_exits: &[0],
-            unconfigured_exit: None,
-            empty_is_unchanged: false,
-        }),
-        reformats: true,
-        install: Some(Install {
-            line: "npm install --save-dev prettier",
-            into_folder: None,
-        }),
-    },
-];
 
 /// The tool with this id.
 pub fn formatter(id: &str) -> Option<&'static Formatter> {
