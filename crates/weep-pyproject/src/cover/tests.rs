@@ -41,7 +41,7 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
             "utf8",
             "-m",
             "pytest",
-            "--cov",
+            "--cov=.",
             "--cov-branch",
             "--cov-report=lcov:/tmp/x/coverage.lcov",
             "tests",
@@ -66,7 +66,19 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
     assert_eq!(unittest.module, ("coverage", "coverage"));
     assert_eq!(
         unittest.steps[0].args,
-        ["-u", "-m", "coverage", "run", "--branch", "-m", "unittest", "discover", "-s", "."]
+        [
+            "-u",
+            "-m",
+            "coverage",
+            "run",
+            "--branch",
+            "--source=.",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "."
+        ]
     );
     assert_eq!(
         unittest.steps[1].args,
@@ -83,9 +95,36 @@ fn the_plans_put_the_coverage_flags_where_each_framework_takes_them() {
     let joined = plan(&command(&["-munittest", "t.T"]), out).unwrap();
     assert_eq!(
         joined.steps[0].args,
-        ["-m", "coverage", "run", "--branch", "-m", "unittest", "t.T"]
+        [
+            "-m",
+            "coverage",
+            "run",
+            "--branch",
+            "--source=.",
+            "-m",
+            "unittest",
+            "t.T"
+        ]
     );
     assert!(plan(&command(&["main.py"]), out).is_err());
+    // A project whose coverage settings name a source keeps them.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!configures_source(dir.path()));
+    std::fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.coverage.report]\nsource = 1\n[tool.coverage.run]\nbranch = true\n",
+    )
+    .unwrap();
+    assert!(!configures_source(dir.path()));
+    std::fs::write(
+        dir.path().join("setup.cfg"),
+        "[coverage:run]\nsource_pkgs = calc\n",
+    )
+    .unwrap();
+    assert!(configures_source(dir.path()));
+    let mut own = command(&["-m", "pytest"]);
+    own.cwd = dir.path().to_path_buf();
+    assert_eq!(plan(&own, out).unwrap().steps[0].args[2], "--cov");
     assert!(missing("pytest-cov").contains("pip install pytest-cov"));
 }
 
@@ -176,6 +215,8 @@ fn pytest_covers_under_pytest_cov() {
     assert_eq!(coverage.through, "pytest --cov");
     assert_eq!(coverage.tests_failed, None);
     check_sign(&coverage, &root.join("calc.py"));
+    // Only the project's own files (not the interpreter's library).
+    assert!(coverage.files.iter().all(|f| f.path.starts_with(&root)));
     // Nothing left in the project.
     assert!(!root.join(".coverage").exists() && !root.join("coverage.lcov").exists());
 }

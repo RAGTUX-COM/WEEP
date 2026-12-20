@@ -142,6 +142,12 @@ pub fn plan(source: &weep_run::Command, out: &Path) -> Result<Plan, String> {
         .ok_or_else(|| format!("'{}' runs neither pytest nor unittest", source.display))?;
     let lcov = out.join("coverage.lcov");
     let data = out.join(".coverage");
+    // What is measured: what the project's coverage settings name, else
+    // the folder the tests run in (with no source at all coverage.py
+    // measures every module that is not its interpreter's standard
+    // library as it reckons it, which a Nix or a relocated Python's is
+    // not).
+    let configured = configures_source(&source.cwd);
     let before = &source.args[..invocation.args_at];
     let after = &source.args[invocation.args_at..];
     let step = |args: Vec<String>| {
@@ -157,7 +163,10 @@ pub fn plan(source: &weep_run::Command, out: &Path) -> Result<Plan, String> {
         Framework::Pytest => {
             let mut args = before.to_vec();
             args.extend([
-                "--cov".to_string(),
+                match configured {
+                    true => "--cov".to_string(),
+                    false => "--cov=.".to_string(),
+                },
                 "--cov-branch".to_string(),
                 format!("--cov-report=lcov:{}", lcov.display()),
             ]);
@@ -181,7 +190,11 @@ pub fn plan(source: &weep_run::Command, out: &Path) -> Result<Plan, String> {
                 module_at.saturating_sub(1)
             }];
             let mut run = options.to_vec();
-            run.extend(["-m", "coverage", "run", "--branch", "-m", "unittest"].map(String::from));
+            run.extend(["-m", "coverage", "run", "--branch"].map(String::from));
+            if !configured {
+                run.push("--source=.".into());
+            }
+            run.extend(["-m", "unittest"].map(String::from));
             run.extend(after.iter().cloned());
             let mut report = options.to_vec();
             report.extend(["-m", "coverage", "lcov", "-q", "-o"].map(String::from));
@@ -194,6 +207,31 @@ pub fn plan(source: &weep_run::Command, out: &Path) -> Result<Plan, String> {
             }
         }
     })
+}
+
+/// Whether coverage.py's settings in `dir` name what to measure: a
+/// `source` or `source_pkgs` line in `.coveragerc`, or in `pyproject.toml`,
+/// `setup.cfg` or `tox.ini` (coverage.py reads its sections there).
+pub fn configures_source(dir: &Path) -> bool {
+    [".coveragerc", "pyproject.toml", "setup.cfg", "tox.ini"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(dir.join(f)).ok())
+        .any(|text| {
+            let mut ours = false;
+            text.lines().map(str::trim).any(|line| {
+                if line.starts_with('[') {
+                    // `[run]`, `[coverage:run]`, `[tool.coverage.run]`.
+                    ours = line == "[run]"
+                        || line.ends_with("coverage:run]")
+                        || line == "[tool.coverage.run]";
+                    return false;
+                }
+                ours && ["source", "source_pkgs"].iter().any(|k| {
+                    line.strip_prefix(k)
+                        .is_some_and(|rest| rest.trim_start().starts_with('='))
+                })
+            })
+        })
 }
 
 /// A coverage run's steps.

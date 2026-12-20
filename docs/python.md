@@ -165,13 +165,17 @@ pytest-xdist's workers (no places or sides there).
 **Coverage** stands behind the build tool seam (`weep_cargo::build::BuildTool::coverage`), on
 the `pyproject` build tool (rung 5, `weep-pyproject/src/cover.rs`). A `python-tests` row (the
 one at the caret's run icon, else the last run) is covered as its run resolves: pytest gets
-`--cov --cov-branch --cov-report=lcov:<scratch>` after `-m pytest`; unittest's `-m unittest`
-becomes `-m coverage run --branch -m unittest`, then `python -m coverage lcov -o <scratch>`.
+`--cov=. --cov-branch --cov-report=lcov:<scratch>` after `-m pytest`; unittest's `-m unittest`
+becomes `-m coverage run --branch --source=. -m unittest`, then `python -m coverage lcov -o
+<scratch>`. What is measured is the folder the tests run in, unless the project's coverage
+settings name a `source` or `source_pkgs` (`.coveragerc`, `[tool.coverage.run]`,
+`[coverage:run]`), in which case bare `--cov` (and no `--source`) leaves it to them. (Seen on
+screen first with bare `--cov`: coverage.py took a Nix Python's standard library for the
+project's and the table listed hundreds of its files.)
 Without a row, every test of the project: pytest where the project configures it or the
 interpreter has it, else unittest's discovery. Both run under the workspace's interpreter with
 coverage.py's data file in the scratch folder (`COVERAGE_FILE`), so nothing is left in the
-project, and the project's own `[tool.coverage]` or `.coveragerc` applies (its `source`, its
-omissions). The report goes through the lcov reader that exists (paths against the folder
+project, and the project's own `[tool.coverage]` or `.coveragerc` applies (its omissions). The report goes through the lcov reader that exists (paths against the folder
 it ran in), as the web runners' coverage does; branches give the gutter's partial lines; failed
 tests still cover, said under the table. A missing pytest-cov or coverage.py is found first
 (`importlib.util.find_spec` by the interpreter, `-I`) and said with its install line

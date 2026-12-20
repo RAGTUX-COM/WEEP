@@ -7409,4 +7409,4 @@ by `pyproject.toml`'s data. Every constant below is an estimate.
 | A uv workspace's members read | 200 at most, a `**` looking 6 folders deep (npm's) | `project.rs` |
 | A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
 | Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
-| Coverage's options | `--cov --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch`; coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
+| Coverage's options | `--cov=. --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch --source=.` (bare `--cov` and no `--source` where the project's coverage settings name a source); coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
