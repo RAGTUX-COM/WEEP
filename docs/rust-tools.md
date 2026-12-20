@@ -190,6 +190,11 @@ tool opens as Fleet's empty tool, every action is answered by a stub in its lane
   tools find their test runner, build tool, manifest help and adapter through `pack.rs`
   (a language row's names looked up in `weep-run`, `weep-cargo`, `weep-crates` and
   `weep-dap`), which also says where Tests, Coverage and Cargo are offered (rule 4).
+  Rust's row and rust-analyzer's are the bundled pack `packs/rust` (`docs/plugins.md`):
+  the names it gives (`cargo`, `libtest`, `flycheck`, `lldb-dap`, the toolchain kind
+  `rust`) are the native code's, unchanged. With the pack disabled no row names them, so
+  none of the seven tools, the checker's and toolchain's items or the `Cargo.toml` help
+  is offered, and a `.rs` file is plain text.
 - **22 actions** (`actions.rs`, the `rust` block) with their ids and titles in `keymap.rs`.
   None has a chord in the bundled keymap. See `docs/weep-ids.md`.
 - **Settings** (`weep-settings`): `weep_cargo_registry_lookups`,
