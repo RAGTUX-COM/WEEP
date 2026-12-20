@@ -2,7 +2,8 @@
 //! its capability. Changes are collected in the [`Call`] and made only by
 //! [`commit`], once an action returned `ok`.
 
-use crate::bindings::weep::pack::{data, document, notify, processes, types, workspace};
+use crate::bindings::weep::pack0_1_0::{data, document, notify, processes, types, workspace};
+use crate::bindings::weep::pack0_2_0::{settings, shown, types as types2};
 use crate::confine::{confine, inside};
 use crate::process::{self, Processes};
 use crate::{Context, Document, Edit, Outcome, Setup};
@@ -82,6 +83,8 @@ pub struct Host {
     pub processes: Processes,
     pub call: Option<Call>,
     pub notices: Vec<String>,
+    /// What an action said changed (`shown.changed`), until the app asks.
+    pub changed: Vec<shown::Surface>,
 }
 
 impl Host {
@@ -104,6 +107,7 @@ impl Host {
             ),
             call: None,
             notices: Vec::new(),
+            changed: Vec::new(),
         }
     }
 
@@ -160,6 +164,39 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 }
 
 impl types::Host for Host {}
+
+impl types2::Host for Host {}
+
+impl settings::Host for Host {
+    /// Only the pack's own keys are in the call's context: the app puts
+    /// its page's keys there, by their name after `<pack-id>.`.
+    fn get(&mut self, key: String) -> Option<String> {
+        let call = self.call.as_ref()?;
+        call.context
+            .settings
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    }
+}
+
+impl shown::Host for Host {
+    /// Heard from an action's `run` or `resume` alone: a call that answers
+    /// what is shown cannot ask to be asked again.
+    fn changed(&mut self, surface: shown::Surface) {
+        let action = self
+            .call
+            .as_ref()
+            .is_some_and(|c| matches!(c.kind, Kind::Action(_)));
+        if action && !self.changed.contains(&surface) {
+            self.changed.push(surface);
+        }
+    }
+
+    fn chosen(&mut self) -> Option<String> {
+        self.call.as_ref()?.context.chosen.clone()
+    }
+}
 
 impl document::Host for Host {
     fn read(&mut self) -> Result<String, String> {

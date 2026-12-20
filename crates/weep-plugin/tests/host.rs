@@ -73,7 +73,7 @@ fn document(path: &str, text: &str) -> Context {
             path: PathBuf::from(path),
             text: text.into(),
         }),
-        open: Vec::new(),
+        ..Context::default()
     }
 }
 
@@ -191,6 +191,7 @@ fn the_workspace_is_read_under_its_roots_only() {
             path: f.root().join("src/a.txt"),
             text: "unsaved\n".into(),
         }],
+        ..Context::default()
     };
     let out = pack.run("test:read-file", open).unwrap();
     assert_eq!(out.notices, ["unsaved\n"]);
@@ -227,6 +228,7 @@ fn a_write_is_made_only_when_the_action_succeeds() {
             path: f.root().join("src/a.txt"),
             text: "open\n".into(),
         }],
+        ..Context::default()
     };
     let out = pack.run("test:write-file", open).unwrap();
     assert_eq!(
