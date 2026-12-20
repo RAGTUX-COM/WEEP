@@ -1583,6 +1583,83 @@ mod tests {
         assert_eq!((manager(pyright), manager(ruff)), ("npm", "uv"));
     }
 
+    /// The C# and F# pack's rung 0 (`docs/csharp.md`): two rows with their
+    /// grammars and comment marks and nothing else, and nothing of either
+    /// present without one of their files: the solution and project files,
+    /// `global.json` and the rest of a .NET folder bring no row (rule 4).
+    #[test]
+    fn csharp_and_fsharp_are_text_and_a_project_alone_is_nothing() {
+        let cs = language("csharp").unwrap();
+        let fs = language("fsharp").unwrap();
+        assert_eq!((cs.name, fs.name), ("C#", "F#"));
+        assert_eq!((cs.grammar, fs.grammar), (Some("csharp"), Some("fsharp")));
+        assert_eq!(cs.block_comment, Some(("/*", "*/")));
+        assert_eq!(fs.block_comment, Some(("(*", "*)")));
+        assert_eq!(
+            (cs.line_comment, fs.line_comment),
+            (Some("// "), Some("// "))
+        );
+        for (path, row) in [
+            ("src/Program.cs", cs),
+            ("build.csx", cs),
+            ("Shapes.FS", fs),
+            ("Shapes.fsi", fs),
+            ("script.fsx", fs),
+            ("build.fsscript", fs),
+        ] {
+            assert_eq!(of_path(Path::new(path)), Some(row), "{path}");
+            assert_eq!(present([path]), [row], "{path}");
+        }
+        for row in [cs, fs] {
+            assert!(
+                row.servers.is_empty() && row.toolchain.is_none(),
+                "{}",
+                row.id
+            );
+            assert!(
+                row.adapter.is_none() && row.build_tool.is_none(),
+                "{}",
+                row.id
+            );
+            assert!(row.test_runners.is_empty() && row.run_types.is_empty());
+            assert!(row.manifests.is_empty());
+        }
+        let folder = [
+            "App.sln",
+            "App.slnx",
+            "App.slnf",
+            "src/App/App.csproj",
+            "src/Lib/Lib.fsproj",
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "global.json",
+            "NuGet.Config",
+            "src/App/Properties/launchSettings.json",
+            ".config/dotnet-tools.json",
+            "src/App/obj/project.assets.json",
+        ];
+        let ids: Vec<&str> = present(folder).iter().map(|l| l.id).collect();
+        assert_eq!(ids, ["json"]);
+        let ids: Vec<&str> = present(folder.into_iter().chain(["src/App/Program.cs"]))
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ids, ["json", "csharp"]);
+        // Razor and Blazor: a row of their own, text alike.
+        let razor = language("razor").unwrap();
+        assert_eq!(razor.grammar, Some("razor"));
+        assert_eq!(
+            (razor.line_comment, razor.block_comment),
+            (None, Some(("@*", "*@")))
+        );
+        for path in ["Pages/Index.razor", "Views/Home.cshtml"] {
+            assert_eq!(present([path]), [razor], "{path}");
+        }
+        assert!(
+            razor.servers.is_empty() && razor.toolchain.is_none() && razor.build_tool.is_none()
+        );
+    }
+
     const MARKED: Server = Server {
         id: "m",
         name: "m",

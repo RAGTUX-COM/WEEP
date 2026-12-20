@@ -770,7 +770,11 @@ fn the_bundled_grammars_are_unchanged() {
             "svelte",
             "astro",
             "jig",
-            "python"
+            "python",
+            "csharp",
+            "fsharp",
+            "fsharp_signature",
+            "razor"
         ]
     );
     let _ = jsonw();

@@ -7452,6 +7452,80 @@ after `return` (`weep_syntax::indent`), the tui glyph `P` in `icon_blue`, the in
 words "Select Python Interpreter..." and "Add Python Interpreter..." (Node's, with Python's
 name), the interpreter probe's 5 s and the debugpy import probe's 10 s timeouts.
 
+## C# and F#: the colours of a file (Linux, `xprobe.py` displays 351 and 352, scale 2, 2026-12-20)
+
+The C# and F# pack's rung 0 (`docs/csharp.md`, "Rung 0: text"). Fleet 1.48 on a C# file of 80
+lines and an F# file of 70 (`SHAPES_CS` and `SHAPES_FS` in `crates/weep-syntax/tests/dotnet.rs`,
+which assert each row below per token), Smart Mode off (Escape on the Trust dialog), the dark
+theme, each opened through Goto in a 1400 x 1500 window, shot at its top and at its end. No
+backend ran (Fleet's ReSharper backend was never on this disk): what Fleet paints without it is
+its own text highlighting, which tells kinds of names by their place in a line, not by what
+they are. Fleet's status bar read "C#" and "F#"; its tree and tab showed a green "C#" tile and
+a blue diamond (WEEP's are its own outlines, `weep/file-csharp`, a C with a sharp, and
+`weep/file-fsharp`, an F with one: estimates of nothing of Fleet's). Colours read off the shots
+by a script sampling each token's cells (kept with the shots in the lane's scratch folder, not
+in the repo); where several keys share a colour the key was chosen by meaning.
+
+**C#**
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `//` comments, `/// <summary>…</summary>` whole (no tag colour) | `#FFFFFF85` | `comment`, `comment.doc` |
+| `// TODO: more` | the TODO `#81DE8A` | `comment`; the TODO the editor's `comment.todo` |
+| every word of the language: `using namespace public abstract class const static readonly event protected this throw new nameof virtual void sealed override record struct interface enum delegate internal async var char bool object string int double true false null foreach in if is continue else break for try await checked switch catch when finally typeof return default get set` | `#82D2CE` | `keyword` (the built-in types, `var`, `this`, `nameof`, `true`, `false` and `null` too) |
+| a namespace's name in a `using` and after `namespace` (`System`, `Collections`, `Generic`, `Math`, `App`, `Geometry`) | `#87C3FF` | `identifier.type` |
+| an attribute's name (`Serializable`); its brackets | `#87C3FF`; the text's | `identifier.type`; unpainted |
+| a class's, an interface's, a record's and a delegate's name where declared; a constructor's name; a type's name where used (`IComparable<Shape>`, `EventHandler`, `ArgumentNullException`, `List<Shape>`, `Task<int>`, `Square` after `new` and `is`, `InvalidOperationException`, `typeof(Shape)`) | `#87C3FF` | `identifier.type` |
+| a struct's and an enum's name where declared (`Size`, `Color`) | `#ADD1DE` | `identifier.typeParameter` (the theme's key of that colour; a new capture row, `type.value`) |
+| a method's name where declared (`Area`, `CompareTo`, `Dispose`, `Draw`, `Main`); a call (`Pow`, `WriteLine`, `Delay`, `.CompareTo`, `?.Area()`) | `#EBC88D` | `identifier.function.call` (Fleet paints a declaration as a call, not `#FFFFFF`) |
+| a field, a constant, a property, an event where declared (`Limit`, `Pi`, `width`, `Name`, `Changed`, `W`, `H`); a record's positional property (`X`, `Y`); a member read after `.` (`this.width`, `shapes.Count`, `args.Length`, `e.Message`, `.Name`) | `#AF9CFF` | `identifier.field` |
+| an enum's member (`Red`, `Green`, `Blue`) | `#AF9CFF` | `identifier.constant` |
+| numbers (`10`, `3.14`, `0x1F`, `2.5f`, `1_000L`) | `#EBC88D` | `number` |
+| strings, a character, a verbatim and a raw string; `\n` inside one | `#E394DC` | `string` (an escape is the string's colour, not `string.escape`) |
+| an interpolated string's `$"`, text and `{` | `#E394DC` | `string` |
+| an interpolated string's `}` and expression (`shapes`, `+`, `c`) | the text's (`Count` a field's, `1` a number's) | code (`identifier`) |
+| a name before a member's `.` (`Console`, `Task` in `Task.Delay`), a name alone (`Limit`, `Name = name`), parameters, locals, `_` | the text's | `identifier.variable`, `identifier.parameter`, unpainted |
+| operators and punctuation | the text's | unpainted, `punctuation.operator`, `punctuation` |
+
+Left as Fleet does not: `side` in `: Shape(side, "square")` (a primary constructor's base
+call) is `#87C3FF` in Fleet's shot, a type's colour on an argument; WEEP leaves it the text's,
+as every other argument.
+
+**F#**
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `///`, `//` and `(* *)` comments | `#FFFFFF85` | `comment.doc`, `comment` |
+| every word of the language: `module open let mutable type of inherit member val with abstract default static interface exception rec if then else match when let! use new for in do while try return as fun true false null` | `#82D2CE` | `keyword` |
+| a module's and a namespace's name (`App`, `Shapes`, `System`, `Collections`, `Generic`, `Inner`) | `#87C3FF` | `identifier.type` |
+| `[<` and `>]` of an attribute; its name (`Literal`, `EntryPoint`) | `#A8CC7C`; `#87C3FF` | `metadata`; `identifier.type` |
+| a type's name where declared and used, the built-in types (`int`, `float`, `string`, `unit`), after `new` (`IO.MemoryStream`), `inherit` and `:?` | `#87C3FF` | `identifier.type` |
+| a union's case where declared (`Red`, `Green`, `Blue`); a record's field (`X`, `Y`); a property member (`member this.Width`, `member val Name`) | `#AF9CFF` | `identifier.constant`; `identifier.field` |
+| a function's name where `let` declares it (`area`, `fact`, `describe`, `fetch`, `helper`, `main`); a member's with arguments and an abstract one's (`Area`, `Dispose`, `Draw`) | `#FFFFFF`, semi-bold | `identifier.function.declaration` |
+| a static member's name (`Make`) | `#EBC88D`, italic | `identifier.method.static` (a new capture row, `function.static`) |
+| the self identifier (`this`, `_` in `member _.Dispose`) | `#CC7C8A` | `identifier.this` |
+| an application's head (`printfn`, `sprintf`, `float width`, `fact (n - 1)`, `Some 'c'`, `Shape(w, "s")`, `List.map`'s `map`, `Async.Sleep`'s `Sleep`, `shape.Area()`'s `Area`, `ignore`), a computation expression's builder (`async`) | `#EBC88D` | `identifier.function.call` |
+| numbers (`10`, `2.5`, `0x1F`, `2.5f`, `1000L`) | `#EBC88D` | `number` |
+| strings, a character, verbatim and triple-quoted strings, format strings with their `%d`, an interpolated string with its `{` and `}` | `#E394DC` | `string` (no `string.formatItem`: Fleet paints `%d` and `{}` as the string) |
+| an interpolation's expression (`color`), a value's name (`Limit`, `count`, `numbers`), parameters, a union case in a pattern or alone (`Red`, `Green n`, `None`), a module before `.` (`List`, `Async`), `get` and `set`, `:?`, operators | the text's | `identifier.variable`, `identifier.parameter`, unpainted |
+
+**Estimates** (Fleet's files did not show them; `the_rest_is_painted_by_analogy` and
+`razor_is_csharp_with_html_elements` in `tests/dotnet.rs`): C#'s preprocessor (`#if`,
+`#region`, `#endregion`, `#pragma`, `#nullable`) as `metadata`, as Fleet paints C's, a region's
+name and the branch of an `#if` the grammar leaves unparsed as comments; a type parameter
+(`T`, F#'s `'T`) as a type; LINQ's words, `where` in a constraint and `notnull`, `unmanaged`,
+`scoped`, `init`, `required` as keywords; a lambda's parameter as a parameter; an
+interpolation's alignment and format (`,5:D2`) as the string; an indexer's `this` as a
+keyword; a generic call's name (`M<int>()`) as a call; F#'s `inline`, `namespace` and the other
+words as keywords; an `.fsi` file's `val` names as declarations. Razor and Blazor (no Razor
+file was shown): C#'s colours, the elements HTML's own (their layer), its directives and
+transitions (`@page`, `@using`, `@inject`, `@code`, `@if`, `@foreach`, a lone `@`) as
+`metadata`, `@* *@` as a comment, a Razor attribute (`@onclick`) as an HTML attribute with its
+`@` as `metadata`. Also estimates, of the pack's other surfaces: the symbol kinds of the
+Symbols tool (Fleet's tool not seen on .NET files), C#'s `complete-statement` (IntelliJ's form,
+as JavaScript's), F#'s folds of a declaration over several lines, the tui glyphs (`C` in
+`icon_green`, `F` in `icon_blue`, `@` in `icon_green`) and the icons' drawings.
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project

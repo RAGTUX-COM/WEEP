@@ -129,6 +129,12 @@ bundle!(
     // The Python pack: a P with a small y, WEEP's own outline (the build
     // tool's tool; a Python file shows the expui set's icon).
     "icons/weep/file-python.svg",
+    // The C# and F# pack: a C and an F, each with a sharp, WEEP's own
+    // outlines (no Fleet or Rider drawing; the expui set has none).
+    "icons/weep/file-csharp.svg",
+    "icons/weep/file-fsharp.svg",
+    // Razor and Blazor: an @, WEEP's own outline.
+    "icons/weep/file-razor.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -526,6 +532,11 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("c") => "expui/fileTypes/c",
         Some("cpp") => "expui/fileTypes/cpp",
         Some("python") => "expui/python/python",
+        // The C# and F# pack: WEEP's own outlines with a sharp, and an @ for
+        // Razor (the expui set has none of the three).
+        Some("csharp") => "weep/file-csharp",
+        Some("fsharp") => "weep/file-fsharp",
+        Some("razor") => "weep/file-razor",
         Some("sql") => "expui/fileTypes/sql",
         Some("csv" | "tsv") => "expui/fileTypes/csv",
         _ => match ext.as_str() {
@@ -619,6 +630,14 @@ mod tests {
             ("app.dockerfile", "expui/fileTypes/docker"),
             (".gitignore", "expui/fileTypes/gitignore"),
             (".editorconfig", "expui/fileTypes/editorConfig"),
+            ("Program.cs", "weep/file-csharp"),
+            ("build.CSX", "weep/file-csharp"),
+            ("Shapes.fs", "weep/file-fsharp"),
+            ("Shapes.fsi", "weep/file-fsharp"),
+            ("script.fsx", "weep/file-fsharp"),
+            ("App.csproj", "weep/file-text"),
+            ("Index.razor", "weep/file-razor"),
+            ("Home.cshtml", "weep/file-razor"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),

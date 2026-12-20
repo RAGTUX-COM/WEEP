@@ -1925,7 +1925,11 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      `dotnet/solution/*` as aliases of `weep/build/*`, a project file alone bringing only
      that tool; the .NET SDK as the fourth toolchain kind; NuGet help behind
      `weep.nuget.registryLookups` with npm's rules; `dotnet tool` as the third install
-     manager; Razor and Blazor at rung 0; one pack, `dotnet`, "C# and F#". Nothing built.
+     manager; Razor and Blazor at rung 0; one pack, `dotnet`, "C# and F#".
+   - **Rung 0 built** 2026-12-20 on `lane/dotnet0` (`docs/csharp.md`, "Rung 0: text"): the
+     bundled pack `dotnet` with C#, F# and Razor rows, their grammars (vendored, written
+     compact) on Fleet's keys as measured against Fleet, symbols, folds, C#'s
+     `complete-statement`, WEEP's own icons; a project file alone brings nothing.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),

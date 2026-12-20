@@ -144,7 +144,12 @@ pub fn language_id(path: &Path) -> Option<&'static str> {
         // row; the two lists are held alike by a test in the app).
         "cc" | "cp" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "inl" | "ipp"
         | "tcc" | "tpp" | "cppm" | "ccm" | "cxxm" | "c++m" | "ixx" => "cpp",
-        "cs" => "csharp",
+        // Every extension of the C# and F# rows (`packs/dotnet`).
+        "cs" | "csx" => "csharp",
+        "fs" | "fsi" | "fsx" | "fsscript" => "fsharp",
+        // VS Code's ids: a component's and a page's.
+        "razor" => "razor",
+        "cshtml" => "aspnetcorerazor",
         "swift" => "swift",
         "php" => "php",
         "rb" => "ruby",
@@ -262,6 +267,15 @@ mod tests {
             ("module.ixx", "cpp"),
             ("module.cppm", "cpp"),
             ("api.HPP", "cpp"),
+            // C# and F# by VS Code's ids, scripts and signature files too.
+            ("Program.cs", "csharp"),
+            ("build.csx", "csharp"),
+            ("Shapes.fs", "fsharp"),
+            ("Shapes.FSI", "fsharp"),
+            ("script.fsx", "fsharp"),
+            ("build.fsscript", "fsharp"),
+            ("Index.razor", "razor"),
+            ("Home.cshtml", "aspnetcorerazor"),
         ] {
             assert_eq!(language_id(Path::new(file)), Some(id), "{file}");
         }
@@ -277,6 +291,7 @@ mod tests {
             "schema.ddl",
             "rows.csv",
             "rows.tsv",
+            "App.csproj",
         ] {
             let id = language_id(Path::new(file)).unwrap_or("plaintext");
             assert_eq!(id, "plaintext", "{file}");

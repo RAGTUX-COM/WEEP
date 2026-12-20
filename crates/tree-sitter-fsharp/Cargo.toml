@@ -1,0 +1,30 @@
+# tree-sitter-fsharp 0.3.13 as published (MIT, its LICENSE beside it), but for where its parse
+# tables are written. Its two grammars' `parser.c` files, F#'s and F# signature files', are here
+# gzipped (`fsharp/src/parser.c.gz`, SHA-256
+# dd699d383c3ec5fa2f243f10ee8a68e6668b3e779b93b5fb8fd6ff79de71b2e8 unzipped;
+# `fsharp_signature/src/parser.c.gz`, 2d2f79ee290da7bc9765638212a096aeab2a1b2ce785ab0aaba6cddd333f8dc3),
+# and the build script writes each out with its "large" states (9,130 and 213) in the compact
+# form tree-sitter's runtime reads for every other state (`bindings/rust/compact.rs`,
+# tree-sitter-sequel's): the same grammars, the same trees, in less of the binary. Only what WEEP
+# uses is kept (no grammar.json, node-types.json or queries: WEEP writes its own). Put in
+# through `[patch.crates-io]`, outside the workspace.
+[package]
+edition = "2021"
+name = "tree-sitter-fsharp"
+version = "0.3.13"
+build = "bindings/rust/build.rs"
+description = "fsharp grammar for the tree-sitter parsing library"
+license = "MIT"
+repository = "https://github.com/ionide/tree-sitter-fsharp"
+publish = false
+
+[lib]
+name = "tree_sitter_fsharp"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2.1"
+flate2 = "1"

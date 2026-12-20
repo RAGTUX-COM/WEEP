@@ -21,6 +21,11 @@
 //!   its pattern finds for one language (one tree over many ranges);
 //! - a content node's children are left out of the range unless the
 //!   pattern says `(#set! injection.include-children)`;
+//! - `(#set! weep.named-children)` (WEEP's own) leaves out only the content
+//!   node's named children, so its own tokens stay in the range: Razor's
+//!   elements, whose `<`, `>` and `</` are the host grammar's tokens and
+//!   whose Razor expressions and nested elements are named nodes (a nested
+//!   element is a content node of its own, its ranges joined in order);
 //! - `(#set! weep.fragment)` (WEEP's own) marks a layer made of pieces of
 //!   an expression in the host's markup (Astro's and Svelte's `{…}`, a Vue
 //!   directive's value or `v-for` clause): it colours and
@@ -182,6 +187,9 @@ impl Language {
             "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
             "python" | "py" => Language::Python,
+            "csharp" | "cs" | "c#" => Language::CSharp,
+            "fsharp" | "fs" | "f#" => Language::FSharp,
+            "razor" | "cshtml" => Language::Razor,
             "sql" => Language::Sql,
             _ => return None,
         })
@@ -200,6 +208,7 @@ pub(crate) fn embeds(language: Language) -> &'static str {
         Language::Vue => crate::vue::INJECTIONS,
         Language::Svelte => crate::svelte::INJECTIONS,
         Language::Astro => crate::astro::INJECTIONS,
+        Language::Razor => crate::dotnet::RAZOR_INJECTIONS,
         _ => "",
     }
 }
@@ -243,8 +252,8 @@ struct Embeds {
     content: u32,
     language: Option<u32>,
     /// Per pattern: `injection.language`, `injection.combined`,
-    /// `injection.include-children`, `weep.fragment`.
-    patterns: Vec<(Option<String>, bool, bool, bool)>,
+    /// `injection.include-children`, `weep.fragment`, `weep.named-children`.
+    patterns: Vec<(Option<String>, bool, bool, bool, bool)>,
 }
 
 fn compiled(host: Language) -> Option<&'static Embeds> {
@@ -271,13 +280,14 @@ fn compiled(host: Language) -> Option<&'static Embeds> {
             let language = query.capture_index_for_name("injection.language");
             let patterns = (0..query.pattern_count())
                 .map(|pattern| {
-                    let mut set = (None, false, false, false);
+                    let mut set = (None, false, false, false, false);
                     for p in query.property_settings(pattern) {
                         match &*p.key {
                             "injection.language" => set.0 = p.value.as_deref().map(str::to_string),
                             "injection.combined" => set.1 = true,
                             "injection.include-children" => set.2 = true,
                             "weep.fragment" => set.3 = true,
+                            "weep.named-children" => set.4 = true,
                             _ => {}
                         }
                     }
@@ -327,7 +337,8 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
         let Some(content) = m.nodes_for_capture_index(embeds.content).next() else {
             continue;
         };
-        let (fixed, combined, include_children, fragment) = &embeds.patterns[m.pattern_index];
+        let (fixed, combined, include_children, fragment, named_children) =
+            &embeds.patterns[m.pattern_index];
         let named = embeds
             .language
             .and_then(|ix| m.nodes_for_capture_index(ix).next())
@@ -350,6 +361,9 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
             let mut at = (content.start_byte(), content.start_position());
             let mut walk = content.walk();
             for child in content.children(&mut walk) {
+                if *named_children && !child.is_named() {
+                    continue;
+                }
                 if at.0 < child.start_byte() {
                     ranges.push(tree_sitter::Range {
                         start_byte: at.0,
@@ -410,6 +424,11 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
                 out.push((language, f.ranges, f.fragment));
             }
         }
+    }
+    // A combined layer's ranges in the text's order (a nested content
+    // node's fall between its parent's).
+    for (_, ranges, _) in &mut out {
+        ranges.sort_by_key(|r| r.start_byte);
     }
     out
 }

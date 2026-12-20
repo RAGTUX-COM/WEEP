@@ -80,12 +80,12 @@ mod tests {
         assert!(bundled("go").is_empty());
     }
 
-    /// A C or C++ file's snippets go by the language table's id, which is
-    /// VS Code's: every extension of the two rows is in
+    /// A C, C++, C# or F# file's snippets go by the language table's id,
+    /// which is VS Code's: every extension of the four rows is in
     /// `weep_settings::language_id`'s list under it.
     #[test]
     fn c_and_cpp_files_get_their_own_snippets() {
-        for id in ["c", "cpp"] {
+        for id in ["c", "cpp", "csharp", "fsharp"] {
             let row = weep_lang::language(id).unwrap();
             for ext in row.extensions {
                 let file = format!("file.{ext}");

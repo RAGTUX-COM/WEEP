@@ -1,0 +1,8 @@
+# A bundled pack (`docs/plugins.md`): C# and F# (`docs/csharp.md`), in the
+# format a third party writes. One pack for both (decision 11): they share
+# the .NET SDK, the build tool, the debugger and the test runner the later
+# rungs bring.
+id = "dotnet"
+name = "C# and F#"
+version = "0.1.0"
+description = "C# and F#: the grammars and comments (rung 0); the servers, the SDK, the build tool, the debugger and the tests come with the later rungs"

@@ -6646,6 +6646,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-c-sharp"
+version = "0.25.0"
+dependencies = [
+ "cc",
+ "flate2",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-cpp"
 version = "0.23.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6662,6 +6671,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
 dependencies = [
  "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-fsharp"
+version = "0.3.13"
+dependencies = [
+ "cc",
+ "flate2",
  "tree-sitter-language",
 ]
 
@@ -6748,6 +6766,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
 dependencies = [
  "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-razor-modern"
+version = "1.2.1"
+dependencies = [
+ "cc",
+ "flate2",
  "tree-sitter-language",
 ]
 
@@ -7942,8 +7969,10 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-astro-next",
  "tree-sitter-c",
+ "tree-sitter-c-sharp",
  "tree-sitter-cpp",
  "tree-sitter-css",
+ "tree-sitter-fsharp",
  "tree-sitter-highlight",
  "tree-sitter-html",
  "tree-sitter-javascript",
@@ -7952,6 +7981,7 @@ dependencies = [
  "tree-sitter-less",
  "tree-sitter-md",
  "tree-sitter-python",
+ "tree-sitter-razor-modern",
  "tree-sitter-rust",
  "tree-sitter-scss",
  "tree-sitter-sequel",

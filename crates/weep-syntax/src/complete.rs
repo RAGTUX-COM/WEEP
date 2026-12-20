@@ -122,7 +122,7 @@ fn inside_string_or_comment(
         let kind = node.kind();
         let (a, b) = (node.start_byte(), node.end_byte());
         // SQL's `/* */` comment is its grammar's `marginalia`.
-        if kind.contains("comment") || kind == "marginalia" {
+        if kind.contains("comment") || kind == "marginalia" || kind == "xml_doc" {
             let inside = a < caret && (caret < b || !text[a..b].trim_end().ends_with("*/"));
             let code_before = a >= start && !text[start..a].trim().is_empty();
             return inside && !code_before;
@@ -145,6 +145,23 @@ fn inside_string_or_comment(
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Jig => matches!(kind, "string" | "raw_string" | "backtick"),
             Language::Python => matches!(kind, "string" | "concatenated_string"),
+            Language::CSharp | Language::Razor => matches!(
+                kind,
+                "string_literal"
+                    | "verbatim_string_literal"
+                    | "raw_string_literal"
+                    | "character_literal"
+                    | "interpolated_string_expression"
+            ),
+            Language::FSharp | Language::FSharpSignature => matches!(
+                kind,
+                "string"
+                    | "triple_quoted_string"
+                    | "verbatim_string"
+                    | "char"
+                    | "format_string"
+                    | "format_triple_quoted_string"
+            ),
             Language::Markdown
             | Language::Html
             | Language::Css
@@ -288,6 +305,38 @@ const PYTHON_LISTS: &[&str] = &[
 /// an item of its own.
 const PYTHON_ROOTS: &[&str] = &["module", "block"];
 
+/// C#'s lists: their items end `,` (an initializer's, a switch
+/// expression's arms, a collection's elements, an enum's members).
+const CSHARP_LISTS: &[&str] = &[
+    "argument_list",
+    "parameter_list",
+    "bracketed_argument_list",
+    "bracketed_parameter_list",
+    "attribute_argument_list",
+    "type_argument_list",
+    "type_parameter_list",
+    "initializer_expression",
+    "collection_expression",
+    "anonymous_object_creation_expression",
+    "tuple_expression",
+    "switch_expression",
+    "enum_member_declaration_list",
+    "list_pattern",
+    "positional_pattern_clause",
+    "property_pattern_clause",
+];
+
+/// C#'s blocks: their items end `;` (a property's accessors too).
+const CSHARP_BLOCKS: &[&str] = &["block", "declaration_list", "accessor_list", "switch_body"];
+
+/// What holds C#'s statements without a closer of its own: the file (its
+/// top-level statements, a file-scoped namespace's members) and a `case`.
+const CSHARP_ROOTS: &[&str] = &[
+    "compilation_unit",
+    "file_scoped_namespace_declaration",
+    "switch_section",
+];
+
 /// The nearest list or block around the line that starts at byte `first`
 /// (only one around it counts, not one it starts), by its kind.
 fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Option<&'static str> {
@@ -297,8 +346,12 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
             [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
         }
         Language::Python => [PYTHON_LISTS, &[], PYTHON_ROOTS],
+        Language::CSharp => [CSHARP_LISTS, CSHARP_BLOCKS, CSHARP_ROOTS],
         Language::C
         | Language::Cpp
+        | Language::FSharp
+        | Language::FSharpSignature
+        | Language::Razor
         | Language::Json
         | Language::Toml
         | Language::Markdown
@@ -361,8 +414,15 @@ fn statement_start(
                 WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
             ),
             Language::Python => (PYTHON_ROOTS.contains(&kind), PYTHON_LISTS.contains(&kind)),
+            Language::CSharp => (
+                CSHARP_ROOTS.contains(&kind),
+                CSHARP_BLOCKS.contains(&kind) || CSHARP_LISTS.contains(&kind),
+            ),
             Language::C
             | Language::Cpp
+            | Language::FSharp
+            | Language::FSharpSignature
+            | Language::Razor
             | Language::Markdown
             | Language::Html
             | Language::Css
@@ -493,7 +553,7 @@ fn several_lines(
         return None;
     }
     // A block's brace is no list's: the tree lost the statement.
-    if (language == Language::Rust || is_web(language))
+    if (language == Language::Rust || is_web(language) || language == Language::CSharp)
         && outer.iter().any(|&&(open, at)| {
             let before = text[line_bounds(text, at).0..at].trim();
             open == '{'
@@ -534,8 +594,10 @@ fn several_lines(
         }
         insert.push_str(closer(open));
     }
-    let trailing_comma =
-        matches!(language, Language::Rust | Language::Toml | Language::Python) || is_web(language);
+    let trailing_comma = matches!(
+        language,
+        Language::Rust | Language::Toml | Language::Python | Language::CSharp
+    ) || is_web(language);
     let mut tail_at = None;
     for &&(open, at) in outer.iter().rev() {
         let (opener_start, opener_end, _) = line_bounds(text, at);
@@ -564,7 +626,11 @@ fn several_lines(
     // The comment after the caret's code stays on its line.
     let tail_len = if tail_at.is_some() { tail.len() } else { 0 };
     match language {
-        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+        Language::Rust
+        | Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx
+        | Language::CSharp => {
             if takes_body(language, Some(tree), item, head) {
                 insert.push_str(&format!(" {{\n{item_indent}{unit}"));
                 let caret = insert.len() + tail_len;
@@ -595,6 +661,9 @@ fn several_lines(
         Language::Python
         | Language::C
         | Language::Cpp
+        | Language::FSharp
+        | Language::FSharpSignature
+        | Language::Razor
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -724,7 +793,11 @@ fn complete_line(
     }
     let finished = format!("{}{insert}", code.trim_start());
     match language {
-        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+        Language::Rust
+        | Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx
+        | Language::CSharp => {
             let first = start + indent.len();
             if takes_body(language, tree, first, &finished)
                 && !ends_with_any(&finished, &[";", "}", "{"])
@@ -742,6 +815,11 @@ fn complete_line(
             let complete = match (language, insert.is_empty()) {
                 (Language::Rust, true) => rust_complete(&finished),
                 (Language::Rust, false) => finished.starts_with('#'),
+                // An attribute and a preprocessor line end nothing.
+                (Language::CSharp, true) => {
+                    finished.starts_with(['[', '#']) || web_complete(&finished)
+                }
+                (Language::CSharp, false) => finished.starts_with(['[', '#']),
                 (_, true) => web_complete(&finished),
                 (_, false) => finished.starts_with('@'),
             };
@@ -783,6 +861,9 @@ fn complete_line(
         }
         Language::C
         | Language::Cpp
+        | Language::FSharp
+        | Language::FSharpSignature
+        | Language::Razor
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -837,13 +918,16 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         | Language::Cpp
         | Language::JavaScript
         | Language::TypeScript
-        | Language::Tsx => open == '{',
+        | Language::Tsx
+        | Language::CSharp => open == '{',
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
-        // A bracket at a Python line's end is closed on it, as Rust's `(`.
-        Language::Python => false,
-        Language::Markdown
+        // A bracket at a Python line's end is closed on it, as Rust's `(`;
+        // F#'s too (its blocks go by indentation).
+        Language::Python | Language::FSharp | Language::FSharpSignature => false,
+        Language::Razor
+        | Language::Markdown
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -902,7 +986,9 @@ fn rust_complete(code: &str) -> bool {
 /// enclosing list or block decides.
 fn list_item(language: Language, tree: Option<&SyntaxTree>, first: usize) -> bool {
     tree.and_then(|tree| container_around(language, tree, first))
-        .is_some_and(|kind| RUST_LISTS.contains(&kind) || WEB_LISTS.contains(&kind))
+        .is_some_and(|kind| {
+            RUST_LISTS.contains(&kind) || WEB_LISTS.contains(&kind) || CSHARP_LISTS.contains(&kind)
+        })
 }
 
 /// Whether `code`, a statement's head starting at byte `first`, takes a
@@ -916,8 +1002,15 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
             is_web_head(code, in_class)
         }
         Language::Python => crate::python::takes_body(code),
+        Language::CSharp => {
+            let member = tree.and_then(|t| csharp_member_of(t, first));
+            is_csharp_head(code, member)
+        }
         Language::C
         | Language::Cpp
+        | Language::FSharp
+        | Language::FSharpSignature
+        | Language::Razor
         | Language::Json
         | Language::Toml
         | Language::Markdown
@@ -965,6 +1058,72 @@ fn is_web_head(code: &str, in_class: bool) -> bool {
         "do" | "try" | "finally" => rest.is_empty(),
         "function" | "class" | "interface" | "enum" | "namespace" => !bodiless,
         _ if !in_class || bodiless => false,
+        _ => match (code.find('('), code.find('=')) {
+            (Some(paren), Some(eq)) => paren < eq,
+            (Some(_), None) => true,
+            _ => false,
+        },
+    }
+}
+
+/// Where a C# line starting at byte `first` stands: `Some(false)` among a
+/// class's, a struct's or a record's members, `Some(true)` among an
+/// interface's (whose methods have no body unless they say so), `None`
+/// elsewhere (a method's body, the file).
+fn csharp_member_of(tree: &SyntaxTree, first: usize) -> Option<bool> {
+    if container_around(Language::CSharp, tree, first) != Some("declaration_list") {
+        return None;
+    }
+    let mut node = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(first, first)?;
+    while node.kind() != "declaration_list" || node.start_byte() >= first {
+        node = node.parent()?;
+    }
+    Some(node.parent()?.kind() == "interface_declaration")
+}
+
+/// C#'s block heads: a line starting with one of these (after a `}` and
+/// the modifiers) takes a body, unless a statement already follows its
+/// condition; among a type's members a method's or a constructor's head
+/// (a `(` before any `=`, no `=>`) does too, and a property's name
+/// without one does not. Nothing abstract, extern or partial without a
+/// body does, nor an interface's method.
+fn is_csharp_head(code: &str, member: Option<bool>) -> bool {
+    let closed = code.starts_with('}');
+    let mut code = code.trim_start_matches('}').trim_start();
+    let mut bodiless = member == Some(true);
+    loop {
+        let word = first_word(code);
+        match word {
+            "public" | "private" | "protected" | "internal" | "static" | "async" | "sealed"
+            | "virtual" | "override" | "readonly" | "unsafe" | "new" | "file" | "required"
+            | "volatile" | "ref" => {}
+            "abstract" | "extern" | "partial" => bodiless = true,
+            _ => break,
+        }
+        code = code[word.len()..].trim_start();
+    }
+    let word = first_word(code);
+    let rest = code[word.len()..].trim_start();
+    match word {
+        // A do-while's `} while (x)` ends `;`.
+        "while" if closed => false,
+        "if" | "for" | "foreach" | "while" | "switch" | "catch" | "lock" | "fixed" => {
+            after_parens(rest).is_none_or(|after| after.trim().is_empty())
+        }
+        // `using (x)` takes a body; `using x = …;` and a directive do not.
+        "using" => after_parens(rest).is_some_and(|after| after.trim().is_empty()),
+        "else" => rest.is_empty() || is_csharp_head(rest, None),
+        "do" | "try" | "finally" | "checked" | "unchecked" | "unsafe" => rest.is_empty(),
+        // A record with its positional properties alone ends `;`.
+        "record" => !code.ends_with(')'),
+        "class" | "struct" | "interface" | "enum" => true,
+        // A file-scoped namespace ends `;`, which the line already has.
+        "namespace" => true,
+        _ if member.is_none() || bodiless => false,
+        _ if code.contains("=>") => false,
         _ => match (code.find('('), code.find('=')) {
             (Some(paren), Some(eq)) => paren < eq,
             (Some(_), None) => true,
@@ -1067,7 +1226,10 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::TypeScript
             | Language::Tsx
             | Language::C
-            | Language::Cpp => rest.starts_with("//"),
+            | Language::Cpp
+            | Language::CSharp
+            | Language::FSharp
+            | Language::FSharpSignature => rest.starts_with("//"),
             Language::Toml | Language::Jig | Language::Python => b == b'#',
             Language::Sql => rest.starts_with("--"),
             // A pack's grammar: its row's line comment.
@@ -1081,19 +1243,26 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Less
             | Language::Vue
             | Language::Svelte
-            | Language::Astro => false,
+            | Language::Astro
+            | Language::Razor => false,
         };
         if comment {
             code_end = i;
             break;
         }
-        if (matches!(
-            language,
-            Language::Rust | Language::C | Language::Cpp | Language::Sql
-        ) || is_web(language))
-            && rest.starts_with("/*")
-        {
-            match rest[2..].find("*/") {
+        let block = match language {
+            Language::FSharp | Language::FSharpSignature => Some(("(*", "*)")),
+            Language::Rust | Language::C | Language::Cpp | Language::Sql | Language::CSharp => {
+                Some(("/*", "*/"))
+            }
+            _ if is_web(language) => Some(("/*", "*/")),
+            _ => None,
+        };
+        // F#'s `(*)` is the multiplication operator in brackets.
+        if let Some((_, close)) = block.filter(|(open, _)| {
+            rest.starts_with(open) && !(*open == "(*" && rest.starts_with("(*)"))
+        }) {
+            match rest[2..].find(close) {
                 Some(e) => {
                     i += 2 + e + 2;
                     continue;
@@ -1147,9 +1316,14 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 let literal = chars.get(1) == Some(&'\\') || chars.get(2) == Some(&'\'');
                 literal.then_some((1, "'", true))
             }
-            (Language::Toml | Language::Python, _)
-                if rest.starts_with("\"\"\"") || rest.starts_with("'''") =>
-            {
+            (
+                Language::Toml
+                | Language::Python
+                | Language::CSharp
+                | Language::FSharp
+                | Language::FSharpSignature,
+                _,
+            ) if rest.starts_with("\"\"\"") || rest.starts_with("'''") => {
                 let quote = &rest[..3];
                 match rest[3..].find(quote) {
                     Some(e) => {
@@ -1173,7 +1347,8 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 | Language::JavaScript
                 | Language::TypeScript
                 | Language::Tsx
-                | Language::Python,
+                | Language::Python
+                | Language::CSharp,
                 b'\'',
             ) => Some((1, "'", true)),
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {

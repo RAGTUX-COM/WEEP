@@ -32,7 +32,14 @@ members = [
     "crates/weep-plugin",
     "crates/weep-pack-index",
 ]
-exclude = ["crates/tree-sitter-scss", "crates/tree-sitter-jig", "crates/tree-sitter-sequel"]
+exclude = [
+    "crates/tree-sitter-scss",
+    "crates/tree-sitter-jig",
+    "crates/tree-sitter-sequel",
+    "crates/tree-sitter-c-sharp",
+    "crates/tree-sitter-fsharp",
+    "crates/tree-sitter-razor-modern",
+]
 
 [workspace.package]
 version = "0.7.0"
@@ -113,6 +120,11 @@ tree-sitter-astro-next = "=0.1.1"
 tree-sitter-jig = { path = "crates/tree-sitter-jig" }
 # The Python pack's grammar (MIT; tree-sitter/tree-sitter-python).
 tree-sitter-python = "0.25"
+# The C# and F# pack's grammars (MIT; tree-sitter/tree-sitter-c-sharp, ionide/tree-sitter-fsharp).
+tree-sitter-c-sharp = "0.25"
+tree-sitter-fsharp = "0.3"
+# Razor's (MIT; alfpricot/tree-sitter-razor-modern, a fork of tris203/tree-sitter-razor).
+tree-sitter-razor-modern = "1.2"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
@@ -174,6 +186,13 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 [patch.crates-io]
 tree-sitter-scss = { path = "crates/tree-sitter-scss" }
 tree-sitter-sequel = { path = "crates/tree-sitter-sequel" }
+# crates/tree-sitter-c-sharp and crates/tree-sitter-fsharp are tree-sitter-c-sharp 0.25.0's and
+# tree-sitter-fsharp 0.3.13's grammars written compact the same way (their Cargo.toml): C#'s in
+# some 2.7 MB of the binary, not 5.4; F#'s two in some 7.4 MB, not 14.1.
+tree-sitter-c-sharp = { path = "crates/tree-sitter-c-sharp" }
+tree-sitter-fsharp = { path = "crates/tree-sitter-fsharp" }
+# crates/tree-sitter-razor-modern is tree-sitter-razor-modern 1.2.1's grammar written compact.
+tree-sitter-razor-modern = { path = "crates/tree-sitter-razor-modern" }
 
 [profile.dev]
 opt-level = 0

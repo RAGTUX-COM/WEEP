@@ -84,6 +84,10 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
         Language::Jig => tree_sitter_jig::LANGUAGE.into(),
         Language::Python => tree_sitter_python::LANGUAGE.into(),
+        Language::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        Language::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
+        Language::FSharpSignature => tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
+        Language::Razor => tree_sitter_razor_modern::LANGUAGE.into(),
         Language::Pack(grammar) => grammar.language().clone(),
     })
 }
@@ -435,7 +439,8 @@ impl SyntaxTree {
                             .is_some_and(|t| t.starts_with(open) && t.ends_with(close))
                 })
             };
-            if kind.contains("comment") || kind == "marginalia" {
+            // F#'s `///` lines are its grammar's `xml_doc`.
+            if kind.contains("comment") || kind == "marginalia" || kind == "xml_doc" {
                 out.push(range);
                 return false;
             }
@@ -461,7 +466,7 @@ impl SyntaxTree {
         let mut out = Vec::new();
         walk(tree.root_node(), |node| {
             let kind = node.kind();
-            if kind.contains("comment") || kind == "marginalia" {
+            if kind.contains("comment") || kind == "marginalia" || kind == "xml_doc" {
                 return false;
             }
             if kind.contains("string") && node.is_named() && !kind.contains("char") {
@@ -692,11 +697,32 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             | Language::Tsx
             | Language::C
             | Language::Cpp
+            | Language::CSharp
             | Language::Css
             | Language::Scss
             | Language::Less,
             "comment",
         ) => block_comment_fold(node, text),
+        // C#'s `///` lines over several rows, from the end of the first.
+        (Language::CSharp, "documentation_comment") => line_region_fold(node, text),
+        // F#: a `(* *)` comment between its marks, `///` lines from the end
+        // of the first; its blocks go by indentation, so a declaration over
+        // several lines (a `let`, a type, a member, a module) folds from
+        // the end of its first line to its last line of code.
+        (Language::FSharp | Language::FSharpSignature, "block_comment") => {
+            delimited_fold(node, text, "(*", "*)")
+        }
+        (
+            Language::FSharp | Language::FSharpSignature,
+            "xml_doc"
+            | "function_or_value_defn"
+            | "type_definition"
+            | "module_defn"
+            | "member_defn"
+            | "interface_implementation"
+            | "exception_definition"
+            | "value_definition",
+        ) => fsharp_fold(node, text),
         // An element over several rows: from the end of its start tag to
         // its end tag. A `<!-- -->` comment between its marks.
         (
@@ -811,6 +837,40 @@ fn python_block_fold(block: Node<'_>, text: &str) -> Option<Fold> {
         end_row,
         inner: colon.end_byte()..end,
         ends: colon.start_byte()..end,
+        dashed: false,
+    })
+}
+
+/// An F# declaration over several rows: from the end of its first line to
+/// the end of its last code, so a comment after it (which the grammar puts
+/// inside it) stays out.
+fn fsharp_fold(node: Node<'_>, text: &str) -> Option<Fold> {
+    fn code_end(node: Node<'_>) -> usize {
+        let mut cursor = node.walk();
+        let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+        match children.iter().rev().find(|c| {
+            !matches!(c.kind(), "line_comment" | "block_comment" | "xml_doc")
+                && c.end_byte() > c.start_byte()
+        }) {
+            Some(last) => code_end(*last),
+            None => node.end_byte(),
+        }
+    }
+    let start = node.start_byte();
+    let end = code_end(node).max(start);
+    let body = text.get(start..end)?;
+    let first_line_end = start + body.find('\n')?;
+    let trimmed_end = start + body.trim_end().len();
+    if trimmed_end <= first_line_end {
+        return None;
+    }
+    let start_row = node.start_position().row;
+    let end_row = start_row + body[..trimmed_end - start].matches('\n').count();
+    Some(Fold {
+        start_row,
+        end_row,
+        inner: first_line_end..trimmed_end,
+        ends: start..trimmed_end,
         dashed: false,
     })
 }

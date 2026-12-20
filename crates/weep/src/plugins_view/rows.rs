@@ -337,6 +337,7 @@ mod tests {
                 "sql",
                 "web-frameworks",
                 "python",
+                "dotnet",
                 "zig",
                 "gone"
             ]

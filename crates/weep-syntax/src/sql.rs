@@ -460,6 +460,9 @@ mod corpus {
                     | Language::Svelte
                     | Language::Astro
                     | Language::Jig
+                    | Language::FSharp
+                    | Language::FSharpSignature
+                    | Language::Razor
             );
             assert_eq!(language.reports_syntax_errors(), !silent, "{language:?}");
         }
