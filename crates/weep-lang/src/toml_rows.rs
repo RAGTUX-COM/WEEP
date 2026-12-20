@@ -678,7 +678,7 @@ mod tests {
     #[test]
     fn the_bundled_packs_are_read() {
         let ids: Vec<&str> = crate::bundled_packs().iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["c-cpp", "jig"]);
+        assert_eq!(ids, ["rust", "c-cpp", "toml", "jig", "markdown", "sql"]);
         for pack in crate::bundled_packs() {
             let rows = parse_rows(pack.languages).unwrap();
             assert!(!rows.languages.is_empty(), "{}", pack.id);
@@ -706,9 +706,59 @@ mod tests {
         assert_eq!(clangd.roots, Roots::Marker);
         assert_eq!(clangd.root_markers.len(), 4);
         assert_eq!(clangd.arguments_key, Some("lsp.clangd.arguments"));
+        // Rust's row stands on every rung, its server with Fleet's keys.
+        let rust = crate::language("rust").unwrap();
+        assert_eq!((rust.extensions, rust.grammar), (&["rs"][..], Some("rust")));
+        assert_eq!(rust.servers, ["rust-analyzer"]);
+        assert_eq!(
+            (rust.toolchain, rust.checker, rust.adapter),
+            (Some("rust"), Some("flycheck"), Some("lldb-dap"))
+        );
+        assert_eq!(rust.test_runners, [("cargo", "libtest")]);
+        assert_eq!(
+            (rust.build_tool, rust.manifests, rust.run_types),
+            (Some("cargo"), &["Cargo.toml"][..], &["cargo"][..])
+        );
+        let ra = crate::server("rust-analyzer").unwrap();
+        assert_eq!(ra.programs, [Program::new("rust-analyzer", &[])]);
+        assert_eq!(ra.root_markers, ["Cargo.toml", "rust-project.json"]);
+        assert_eq!(
+            (ra.settings, ra.section),
+            ("rust-analyzer", "rust-analyzer")
+        );
+        assert!(ra.init_from_settings && ra.rust_analyzer);
+        assert_eq!(ra.toolchain, Some("rust"));
+        assert_eq!(
+            ra.install.as_ref().map(|i| i.line),
+            Some("rustup component add rust-analyzer")
+        );
+        // The text languages: grammars and comment marks, no tool.
+        let toml = crate::language("toml").unwrap();
+        assert_eq!(
+            (toml.grammar, toml.line_comment),
+            (Some("toml"), Some("# "))
+        );
+        let md = crate::language("markdown").unwrap();
+        assert_eq!(md.extensions, ["md", "markdown"]);
+        assert_eq!(md.block_comment, Some(("<!--", "-->")));
+        let sql = crate::language("sql").unwrap();
+        assert_eq!(sql.extensions, ["sql", "ddl"]);
+        assert_eq!(sql.line_comment, Some("-- "));
+        for id in ["toml", "markdown", "sql", "csv", "tsv"] {
+            let row = crate::language(id).unwrap();
+            assert!(row.servers.is_empty() && row.toolchain.is_none(), "{id}");
+        }
+        assert_eq!(crate::language("csv").unwrap().grammar, None);
         // The order the table had: the packs' rows where theirs stood.
-        let order: Vec<&str> = crate::LANGUAGES.iter().take(7).map(|l| l.id).collect();
-        assert_eq!(order, ["rust", "c", "cpp", "json", "jsonc", "toml", "jig"]);
+        let order: Vec<&str> = crate::LANGUAGES.iter().map(|l| l.id).collect();
+        assert_eq!(
+            order[..7],
+            ["rust", "c", "cpp", "json", "jsonc", "toml", "jig"]
+        );
+        assert_eq!(
+            order[10..16],
+            ["javascriptreact", "markdown", "sql", "csv", "tsv", "html"]
+        );
         let order: Vec<&str> = crate::SERVERS.iter().take(4).map(|s| s.id).collect();
         assert_eq!(order, ["rust-analyzer", "clangd", "jig", "typescript"]);
     }
@@ -722,6 +772,57 @@ mod tests {
         assert!(!rows.servers.iter().any(|s| s.id == "clangd"));
         assert_eq!(rows.languages[1].id, "json");
         assert_eq!(Rows::bundled(|_| false).languages, crate::LANGUAGES[..]);
+    }
+
+    /// Each bundled pack disabled alone takes out its own rows and no
+    /// other: the rest of the table is the whole table without them, in
+    /// its order, every field as it was. Rust's off leaves a table with
+    /// no row asking for rust-analyzer, cargo, libtest or flycheck, and
+    /// `Cargo.toml` still TOML.
+    #[test]
+    fn each_bundled_pack_disabled_takes_out_its_rows_alone() {
+        let all = Rows::bundled(|_| false);
+        for pack in crate::bundled_packs() {
+            let own = parse_rows(pack.languages).unwrap();
+            let without = Rows::bundled(|id| id == pack.id);
+            let rest = |of: &[Language]| -> Vec<Language> {
+                of.iter()
+                    .filter(|l| !own.languages.iter().any(|o| o.id == l.id))
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(without.languages, rest(&all.languages), "{}", pack.id);
+            let servers: Vec<Server> = all
+                .servers
+                .iter()
+                .filter(|s| !own.servers.iter().any(|o| o.id == s.id))
+                .cloned()
+                .collect();
+            assert_eq!(without.servers, servers, "{}", pack.id);
+            assert_eq!(without.formatters, all.formatters, "{}", pack.id);
+            // What is left names only rows that are left.
+            for l in &without.languages {
+                for s in l.servers {
+                    assert!(without.servers.iter().any(|x| x.id == *s), "{}", pack.id);
+                }
+            }
+        }
+        let no_rust = Rows::bundled(|id| id == "rust");
+        assert!(no_rust
+            .languages
+            .iter()
+            .all(|l| l.build_tool != Some("cargo")
+                && l.checker.is_none()
+                && !l.run_types.contains(&"cargo")
+                && !l.manifests.contains(&"Cargo.toml")));
+        assert!(!no_rust.servers.iter().any(|s| s.rust_analyzer));
+        let toml = no_rust.languages.iter().find(|l| l.id == "toml").unwrap();
+        assert!(toml.extensions.contains(&"toml"));
+        let no_sql = Rows::bundled(|id| id == "sql");
+        assert!(!no_sql
+            .languages
+            .iter()
+            .any(|l| ["sql", "csv", "tsv"].contains(&l.id)));
     }
 
     /// Decision 3: every row of the table, Rust's included, can be written
