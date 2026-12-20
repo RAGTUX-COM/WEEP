@@ -1688,8 +1688,14 @@ impl Workspace {
             return Some(doc.clone());
         }
         // M10: past `localBigFileMinimumThreshold` the file is not read;
-        // its editor shows Fleet's empty state (`file_states.rs`).
-        if let Some(bytes) = Self::big_file_size(path, cx) {
+        // its editor shows Fleet's empty state (`file_states.rs`). Revisit
+        // step 13: nor is a Parquet file or a spreadsheet, shown as a table
+        // read from the disk (`workspace/tables.rs`).
+        let big = Self::big_file_size(path, cx).or_else(|| {
+            weep_db::datafile::is_binary_table_file(path)
+                .then(|| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+        });
+        if let Some(bytes) = big {
             let doc = cx.new(|cx| {
                 let settings = &cx.global::<AppSettings>().settings;
                 let mut doc = Document::new(Some(path.to_path_buf()), "", settings);
@@ -2512,13 +2518,26 @@ impl Workspace {
                     // with Fleet's words under the field.
                     // A grid's export: a name that cannot be written
                     // keeps the prompt, with the reason under the field.
-                    if let PromptKind::ExportPath { base } = &kind {
-                        if let Err(error) = this.export_entered(base, text, cx) {
+                    if let PromptKind::ExportPath {
+                        base, extension, ..
+                    } = &kind
+                    {
+                        if let Err(error) = this.export_entered(base, extension, text, cx) {
                             prompt.update(cx, |p, cx| p.set_error(error, cx));
                             return;
                         }
                         this.prompt = None;
                         this.focus_active_editor(cx);
+                        cx.notify();
+                        return;
+                    }
+                    // An import's file: one that is a table file.
+                    if let PromptKind::ImportPath { base } = &kind {
+                        if let Err(error) = this.import_entered(base, text, cx) {
+                            prompt.update(cx, |p, cx| p.set_error(error, cx));
+                            return;
+                        }
+                        this.prompt = None;
                         cx.notify();
                         return;
                     }
@@ -2624,7 +2643,9 @@ impl Workspace {
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
             // Handled as it is entered (`open_entered_path`).
-            PromptKind::OpenPath { .. } | PromptKind::ExportPath { .. } => {}
+            PromptKind::OpenPath { .. }
+            | PromptKind::ExportPath { .. }
+            | PromptKind::ImportPath { .. } => {}
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),

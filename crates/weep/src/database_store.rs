@@ -560,6 +560,20 @@ pub struct DdlEvent {
 
 impl EventEmitter<DdlEvent> for DatabaseStore {}
 
+/// A [`DatabaseStore::import`]'s progress and end (revisit step 13), an
+/// event of its own as [`AppliedEvent`] is. A connection that closes first
+/// ends it as a [`StoreEvent::Ran`] with an error instead.
+pub struct ImportEvent {
+    pub request: RequestId,
+    pub connection: ConnectionId,
+    /// Rows sent so far, while it runs.
+    pub progress: Option<usize>,
+    /// The end.
+    pub result: Option<Result<weep_db::import::Imported, weep_db::import::Failed>>,
+}
+
+impl EventEmitter<ImportEvent> for DatabaseStore {}
+
 impl DatabaseStore {
     /// The store of the workspace at `root`. It reads the files at once
     /// and looks at them again every two seconds.
@@ -1380,6 +1394,40 @@ impl DatabaseStore {
                     }
                     cx.emit(StoreEvent::Connection(id.clone()));
                 }
+                (_, Event::ImportProgress { id: run, rows }) => {
+                    let request = self
+                        .entry_mut(id)
+                        .and_then(|e| e.live.as_ref())
+                        .and_then(|live| live.runs.get(&run).copied());
+                    if let Some(request) = request {
+                        cx.emit(ImportEvent {
+                            request,
+                            connection: id.clone(),
+                            progress: Some(rows),
+                            result: None,
+                        });
+                    }
+                }
+                (
+                    _,
+                    Event::Imported {
+                        id: run, result, ..
+                    },
+                ) => {
+                    let request = self
+                        .entry_mut(id)
+                        .and_then(|e| e.live.as_mut())
+                        .and_then(|live| live.runs.remove(&run));
+                    if let Some(request) = request {
+                        cx.emit(ImportEvent {
+                            request,
+                            connection: id.clone(),
+                            progress: None,
+                            result: Some(result),
+                        });
+                    }
+                    cx.emit(StoreEvent::Connection(id.clone()));
+                }
                 // What a later step of the pack adds to a worker's events.
                 #[allow(unreachable_patterns)]
                 _ => {}
@@ -1938,6 +1986,31 @@ impl DatabaseStore {
         // Kept with the runs: busy while it runs, ended with them when the
         // connection goes.
         let run = live.worker.apply(statements);
+        live.runs.insert(run, request);
+        cx.emit(StoreEvent::Connection(id.clone()));
+        cx.notify();
+        Some(request)
+    }
+
+    /// Queues a file's import into a table (`weep_db::import::run`); its
+    /// progress and end are [`ImportEvent`]s. `cancel` set stops it before
+    /// its next batch ([`DatabaseStore::cancel`] stops the batch running).
+    /// `None`: the connection is not open.
+    pub fn import(
+        &mut self,
+        id: &ConnectionId,
+        job: weep_db::import::Job,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Option<RequestId> {
+        self.next_request += 1;
+        let request = RequestId(self.next_request);
+        let live = self
+            .entry_mut(id)?
+            .live
+            .as_mut()
+            .filter(|live| live.opened)?;
+        let run = live.worker.import(job, cancel);
         live.runs.insert(run, request);
         cx.emit(StoreEvent::Connection(id.clone()));
         cx.notify();

@@ -872,6 +872,35 @@ impl Grid {
         self.delimited(rect.rows, rect.cols, true, ',', "\r\n", csv_field)
     }
 
+    /// The page, or the selection's cells, in `format` (`crate::export`):
+    /// an `INSERT` goes into `table`, else the result's own table.
+    pub fn export(
+        &self,
+        format: crate::export::Format,
+        selection: Option<&Selection>,
+        table: Option<(Option<String>, String)>,
+        driver: &crate::connections::Driver,
+    ) -> String {
+        let rect = match selection {
+            Some(s) => s.rect(self.rows.len(), self.columns.len()),
+            None => Rect {
+                rows: 0..self.rows.len(),
+                cols: 0..self.columns.len(),
+            },
+        };
+        let columns: Vec<Column> = rect.cols.clone().map(|c| self.columns[c].clone()).collect();
+        let mut writer = crate::export::Writer::new(format, &columns, table, driver);
+        let mut out = String::new();
+        writer.head(&mut out);
+        for row in rect.rows {
+            let source = &self.rows[self.order[row]];
+            let values: Vec<Value> = rect.cols.clone().map(|c| source[c].clone()).collect();
+            writer.row(&values, &mut out);
+        }
+        writer.tail(&mut out);
+        out
+    }
+
     fn delimited(
         &self,
         rows: Range<usize>,
@@ -1403,6 +1432,27 @@ mod tests {
             None,
         );
         assert_eq!(empty.export_csv(None), "a,b\r\n");
+    }
+
+    #[test]
+    fn export_in_other_formats_follows_the_sort_and_selection() {
+        use crate::export::Format;
+        let mut grid = sample();
+        grid.toggle_sort(0);
+        let driver = crate::connections::Driver::Sqlite;
+        assert_eq!(
+            grid.export(Format::Json, None, None, &driver),
+            "[\n  {\"id\": 1, \"name\": \"alice\"},\n  {\"id\": 2, \"name\": null},\n  {\"id\": 3, \"name\": \"carol\"}\n]\n"
+        );
+        let part = Selection::at(Cell { row: 0, col: 1 }).extended_to(Cell { row: 1, col: 1 });
+        assert_eq!(
+            grid.export(Format::SqlInserts, Some(&part), Some((None, "t".into())), &driver),
+            "INSERT INTO \"t\" (\"name\") VALUES ('alice');\nINSERT INTO \"t\" (\"name\") VALUES (NULL);\n"
+        );
+        assert_eq!(
+            grid.export(Format::Csv, None, None, &driver),
+            grid.export_csv(None)
+        );
     }
 
     #[test]

@@ -938,6 +938,11 @@ enum Request {
         commit: bool,
     },
     Mode(Transactions),
+    Import {
+        id: u64,
+        job: Box<crate::import::Job>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
     Ping,
     Close,
 }
@@ -1015,6 +1020,15 @@ pub enum Event {
     Counted {
         id: u64,
         result: Result<u64, Error>,
+        took: Duration,
+    },
+    /// A [`Worker::import`]'s rows sent so far, by the id it returned; at
+    /// most ten times a second.
+    ImportProgress { id: u64, rows: usize },
+    /// A [`Worker::import`]'s end, by the id it returned.
+    Imported {
+        id: u64,
+        result: Result<crate::import::Imported, crate::import::Failed>,
         took: Duration,
     },
     /// The connection is closing with a transaction of the user's open,
@@ -1153,6 +1167,24 @@ impl Worker {
 
     pub fn ping(&self) {
         let _ = self.requests.send(Request::Ping);
+    }
+
+    /// Queues a file's import into a table ([`crate::import::run`]): its
+    /// [`Event::ImportProgress`] and [`Event::Imported`] carry the id
+    /// returned. Setting `cancel` stops it before its next batch;
+    /// [`Worker::cancel`] also stops the batch running.
+    pub fn import(
+        &mut self,
+        job: crate::import::Job,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> u64 {
+        self.next_id += 1;
+        let _ = self.requests.send(Request::Import {
+            id: self.next_id,
+            job: Box::new(job),
+            cancel,
+        });
+        self.next_id
     }
 
     /// Queues a commit ([`Session::commit`]); its [`Event::Ended`] carries
@@ -1425,6 +1457,28 @@ fn serve(
                 last_alive = last_request;
                 if !notices(&mut session, id, &send)
                     || !send(Event::Ddl { id, result, took })
+                    || !changed(&session, &mut transaction, &send)
+                {
+                    break Closed::Asked;
+                }
+            }
+            Ok(Request::Import { id, job, cancel }) => {
+                let started = Instant::now();
+                let mut told = Instant::now();
+                let mut gone = false;
+                let result =
+                    crate::import::run(&mut session, &open.driver, &job, &cancel, |rows| {
+                        if told.elapsed() >= Duration::from_millis(100) {
+                            told = Instant::now();
+                            gone |= !send(Event::ImportProgress { id, rows });
+                        }
+                    });
+                let took = started.elapsed();
+                last_request = Instant::now();
+                last_alive = last_request;
+                if gone
+                    || !notices(&mut session, id, &send)
+                    || !send(Event::Imported { id, result, took })
                     || !changed(&session, &mut transaction, &send)
                 {
                     break Closed::Asked;

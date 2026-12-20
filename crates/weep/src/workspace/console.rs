@@ -1263,8 +1263,18 @@ impl Workspace {
                 grid
             }
         };
+        // Revisit step 13: an export's `INSERT`s in the connection's dialect.
+        let dialect = self
+            .databases
+            .store
+            .read(cx)
+            .info(&source.connection)
+            .map(|info| info.driver);
         grid.update(cx, |g, _| {
-            g.set_export_name(title.trim_end_matches('…').trim())
+            g.set_export_name(title.trim_end_matches('…').trim());
+            if let Some(dialect) = dialect {
+                g.set_dialect(dialect);
+            }
         });
         // Step 7: what the grid edits (`workspace/grid_edits.rs`).
         self.grid_source(&grid, &source.connection, &source.sql, cx);

@@ -32,6 +32,13 @@ futures.workspace = true
 # DataGrip's data source XML, read for an import or a paste (MIT or Apache-2.0; already in the
 # lock file through other crates).
 roxmltree = "0.21"
+# A Parquet file as a table (Apache-2.0): its row API alone, without Arrow, reading one row
+# group at a time. The codecs are the ones writers use: Snappy (most), Zstandard, gzip, LZ4.
+parquet = { version = "60", default-features = false, features = ["snap", "zstd", "flate2-rust_backend", "lz4"] }
+# A spreadsheet's sheets as tables (MIT): XLSX, XLSM, XLSB, XLS and ODS.
+calamine = "0.39"
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests' spreadsheet, zipped by hand (MIT; calamine reads through it already).
+zip = { version = "9", default-features = false }

@@ -59,6 +59,39 @@ pub struct Options {
     pub header: Option<bool>,
     /// A `.tsv` file: a tab wins a tie and is the delimiter of one column.
     pub tsv: bool,
+    /// What a field is quoted with.
+    pub quote: Quote,
+}
+
+/// The character a field holding the delimiter or a line end is put in
+/// (doubled inside it), or none: every quote is then a quote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quote {
+    #[default]
+    Double,
+    Single,
+    None,
+}
+
+impl Quote {
+    pub const ALL: [Quote; 3] = [Quote::Double, Quote::Single, Quote::None];
+
+    fn byte(self) -> Option<u8> {
+        match self {
+            Quote::Double => Some(b'"'),
+            Quote::Single => Some(b'\''),
+            Quote::None => None,
+        }
+    }
+
+    /// The choice's words in a form.
+    pub fn label(self) -> &'static str {
+        match self {
+            Quote::Double => "\"",
+            Quote::Single => "'",
+            Quote::None => "none",
+        }
+    }
 }
 
 impl Options {
@@ -153,7 +186,13 @@ impl Record {
 /// Reads the record starting at `data[0]` into `record`: the bytes it took
 /// with its line end, or None when the data ends inside it and more may
 /// follow (`eof` false).
-fn read_record(data: &[u8], delimiter: u8, eof: bool, record: &mut Record) -> Option<usize> {
+fn read_record(
+    data: &[u8],
+    delimiter: u8,
+    quote: Option<u8>,
+    eof: bool,
+    record: &mut Record,
+) -> Option<usize> {
     record.clear();
     let mut ix = 0;
     // At a field's first byte.
@@ -168,14 +207,14 @@ fn read_record(data: &[u8], delimiter: u8, eof: bool, record: &mut Record) -> Op
             return Some(ix);
         };
         if quoted {
-            if byte != b'"' {
+            if Some(byte) != quote {
                 record.bytes.push(byte);
                 ix += 1;
                 continue;
             }
             match data.get(ix + 1) {
-                Some(b'"') => {
-                    record.bytes.push(b'"');
+                Some(&next) if Some(next) == quote => {
+                    record.bytes.push(next);
                     ix += 2;
                 }
                 // The quote may be the first of two.
@@ -188,7 +227,7 @@ fn read_record(data: &[u8], delimiter: u8, eof: bool, record: &mut Record) -> Op
             continue;
         }
         match byte {
-            b'"' if start => {
+            byte if start && Some(byte) == quote => {
                 quoted = true;
                 record.quoted = true;
                 start = false;
@@ -229,6 +268,11 @@ fn read_record(data: &[u8], delimiter: u8, eof: bool, record: &mut Record) -> Op
 /// first for a `.tsv`). `whole` says the sample is the whole file, so its
 /// last record counts.
 pub fn detect_delimiter(sample: &[u8], whole: bool, tsv: bool) -> char {
+    detect_delimiter_quoted(sample, whole, tsv, Quote::Double)
+}
+
+/// [`detect_delimiter`] with fields quoted by `quote`.
+pub fn detect_delimiter_quoted(sample: &[u8], whole: bool, tsv: bool, quote: Quote) -> char {
     let mut candidates = DELIMITERS.to_vec();
     if tsv {
         candidates.retain(|c| *c != '\t');
@@ -240,7 +284,13 @@ pub fn detect_delimiter(sample: &[u8], whole: bool, tsv: bool) -> char {
         let mut counts: Vec<usize> = Vec::new();
         let mut at = 0;
         while counts.len() < SAMPLE_RECORDS && at < sample.len() {
-            let Some(took) = read_record(&sample[at..], candidate as u8, whole, &mut record) else {
+            let Some(took) = read_record(
+                &sample[at..],
+                candidate as u8,
+                quote.byte(),
+                whole,
+                &mut record,
+            ) else {
                 break;
             };
             at += took;
@@ -278,6 +328,7 @@ pub fn detect_delimiter(sample: &[u8], whole: bool, tsv: bool) -> char {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Csv {
     pub delimiter: char,
+    pub quote: Quote,
     /// The first record is the columns' names.
     header: bool,
     /// The first record's fields.
@@ -328,9 +379,10 @@ impl Csv {
         let delimiter = options
             .delimiter
             .filter(char::is_ascii)
-            .unwrap_or_else(|| detect_delimiter(&buffer, eof, options.tsv));
+            .unwrap_or_else(|| detect_delimiter_quoted(&buffer, eof, options.tsv, options.quote));
         let mut csv = Csv {
             delimiter,
+            quote: options.quote,
             end: base,
             ..Csv::default()
         };
@@ -338,8 +390,13 @@ impl Csv {
         loop {
             let mut at = 0;
             while at < buffer.len() {
-                let Some(took) = read_record(&buffer[at..], delimiter as u8, eof, &mut record)
-                else {
+                let Some(took) = read_record(
+                    &buffer[at..],
+                    delimiter as u8,
+                    options.quote.byte(),
+                    eof,
+                    &mut record,
+                ) else {
                     break;
                 };
                 if !record.is_blank() {
@@ -473,8 +530,13 @@ impl Csv {
         let mut record = Record::default();
         let mut at = 0;
         while at < bytes.len() && rows.len() < PAGE_ROWS {
-            let Some(took) = read_record(&bytes[at..], self.delimiter as u8, true, &mut record)
-            else {
+            let Some(took) = read_record(
+                &bytes[at..],
+                self.delimiter as u8,
+                self.quote.byte(),
+                true,
+                &mut record,
+            ) else {
                 break;
             };
             at += took;
@@ -558,6 +620,28 @@ mod tests {
 
     fn number(s: &str) -> Value {
         Value::Number(s.into())
+    }
+
+    #[test]
+    fn the_quote_is_the_user_s() {
+        let file = "a,b\n'x,y',\"p\"\n";
+        let read = |quote| {
+            let options = Options {
+                quote,
+                ..Options::default()
+            };
+            let csv = Csv::scan(file.as_bytes(), options);
+            csv.page(0, file.as_bytes()).rows
+        };
+        assert_eq!(read(Quote::Single), [vec![text("x,y"), text("\"p\"")]]);
+        assert_eq!(
+            read(Quote::Double),
+            [vec![text("'x"), text("y'"), text("p")]]
+        );
+        assert_eq!(
+            read(Quote::None),
+            [vec![text("'x"), text("y'"), text("\"p\"")]]
+        );
     }
 
     #[test]

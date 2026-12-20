@@ -457,6 +457,7 @@ action_table! {
     "weep/database/copy-connection" => DatabaseCopyConnection, WORKSPACE;
     "weep/database/paste-connections" => DatabasePasteConnections, WORKSPACE;
     "weep/database/import-datagrip" => DatabaseImportDataGrip, WORKSPACE;
+    "weep/database/import-data" => DatabaseImportData, WORKSPACE;
     // Step 5, the SQL console. `run` is Ctrl+Enter in the bundled keymap,
     // bound in the editor's context so it goes before Fleet's
     // `editor/insert-new-line-below` there; outside a SQL file the
@@ -502,6 +503,12 @@ action_table! {
     "weep/grid/preview" => GridPreview, DATA_GRID;
     "weep/csv/toggle-table" => CsvToggleTable, WORKSPACE;
     "weep/csv/toggle-header" => CsvToggleHeader, WORKSPACE;
+    "weep/grid/export" => GridExport, DATA_GRID;
+    "weep/grid/export-tsv" => GridExportTsv, DATA_GRID;
+    "weep/grid/export-json" => GridExportJson, DATA_GRID;
+    "weep/grid/export-markdown" => GridExportMarkdown, DATA_GRID;
+    "weep/grid/export-sql-inserts" => GridExportSqlInserts, DATA_GRID;
+    "weep/csv/import" => CsvImport, WORKSPACE;
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
@@ -854,6 +861,7 @@ pub fn action_title(id: &str) -> String {
         "weep/database/copy-connection" => Some("Copy Database Connection"),
         "weep/database/paste-connections" => Some("Paste Database Connections"),
         "weep/database/import-datagrip" => Some("Import Connections from DataGrip"),
+        "weep/database/import-data" => Some("Import Data from File..."),
         "weep/database/run" => Some("Run Statement"),
         "weep/database/run-file" => Some("Run SQL File"),
         "weep/database/attach" => Some("Choose Connection for SQL File"),
@@ -887,6 +895,12 @@ pub fn action_title(id: &str) -> String {
         "weep/grid/preview" => Some("Preview Pending Statements"),
         "weep/csv/toggle-table" => Some("Show as Table"),
         "weep/csv/toggle-header" => Some("First Row Is Header"),
+        "weep/grid/export" => Some("Export..."),
+        "weep/grid/export-tsv" => Some("Export to TSV..."),
+        "weep/grid/export-json" => Some("Export to JSON..."),
+        "weep/grid/export-markdown" => Some("Export to Markdown..."),
+        "weep/grid/export-sql-inserts" => Some("Export to SQL INSERT Statements..."),
+        "weep/csv/import" => Some("Import File into Database Table..."),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -1499,7 +1513,9 @@ mod tests {
         // `weep/database/mcp/write-config`.
         // Step 11: `weep/database/history`.
         // Step 12: the connection form's seven.
-        assert_eq!(own.len(), 96);
+        // The databases revisit's step 13: the export menu and its four new
+        // formats, a file's import from the tree and from the Database tool.
+        assert_eq!(own.len(), 103);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

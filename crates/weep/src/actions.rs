@@ -499,6 +499,14 @@ actions!(
         GridPreview,
         CsvToggleTable,
         CsvToggleHeader,
+        // Revisit step 13: the export menu and its formats, a file's
+        // import into a table.
+        GridExport,
+        GridExportTsv,
+        GridExportJson,
+        GridExportMarkdown,
+        GridExportSqlInserts,
+        CsvImport,
     ]
 );
 
@@ -526,6 +534,8 @@ actions!(
         DatabaseCopyConnection,
         DatabasePasteConnections,
         DatabaseImportDataGrip,
+        // Revisit step 13: a file imported into the selected table or schema.
+        DatabaseImportData,
         // Step 5, the SQL console (`workspace/console.rs`).
         DatabaseRun,
         DatabaseRunFile,
