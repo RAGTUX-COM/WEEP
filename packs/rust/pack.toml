@@ -1,0 +1,8 @@
+# A bundled pack (`docs/plugins.md`): Rust (`docs/rust-tools.md`), in the
+# format a third party writes. The tools behind its names (cargo, libtest,
+# flycheck, lldb-dap, the `rust` toolchain kind) are WEEP's own code; the
+# pack is the row that asks for them.
+id = "rust"
+name = "Rust"
+version = "0.1.0"
+description = "Rust: the grammar, comments, rust-analyzer, cargo, libtest, the toolchains and the lldb-dap debugger"

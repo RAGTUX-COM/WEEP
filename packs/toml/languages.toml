@@ -1,0 +1,7 @@
+# TOML: a grammar and `#` comments, no server.
+[[language]]
+id = "toml"
+name = "TOML"
+extensions = ["toml"]
+grammar = "toml"
+line_comment = "# "

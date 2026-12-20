@@ -938,3 +938,37 @@ const TAILWIND_SERVER: Server = Server {
     ],
     ..Server::BLANK
 };
+
+/// The packs' rows against the Rust rows they replace, every field.
+#[cfg(test)]
+mod moved {
+    use super::*;
+    use crate::{parse_rows, Rows};
+
+    fn read(text: &str) -> Rows {
+        parse_rows(text).unwrap()
+    }
+
+    fn of(ids: &[&str], from: &[Language]) -> Vec<Language> {
+        ids.iter()
+            .map(|id| from.iter().find(|l| l.id == *id).unwrap().clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_new_packs_rows_are_the_rust_rows() {
+        let rust = read(include_str!("../../../packs/rust/languages.toml"));
+        assert_eq!(rust.languages, FIRST);
+        assert_eq!(rust.servers, [RUST_ANALYZER]);
+        let toml = read(include_str!("../../../packs/toml/languages.toml"));
+        assert_eq!(toml.languages, of(&["toml"], DATA));
+        let markdown = read(include_str!("../../../packs/markdown/languages.toml"));
+        assert_eq!(markdown.languages, of(&["markdown"], REST));
+        let sql = read(include_str!("../../../packs/sql/languages.toml"));
+        assert_eq!(sql.languages, of(&["sql", "csv", "tsv"], REST));
+        for pack in [&toml, &markdown, &sql] {
+            assert!(pack.servers.is_empty() && pack.formatters.is_empty());
+        }
+        assert!(rust.formatters.is_empty());
+    }
+}
