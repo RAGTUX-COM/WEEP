@@ -17,7 +17,6 @@
 //! files read back as tables already), HTML and XML (nothing reads them
 //! that does not read one of the above).
 
-use crate::catalog;
 use crate::connections::Driver;
 use crate::edit;
 use crate::grid::csv_field;
@@ -106,11 +105,11 @@ pub fn origin_table(columns: &[Column]) -> Option<(Option<String>, String)> {
         .then(|| (first.schema.clone(), first.table.clone()))
 }
 
-/// A name for an `INSERT`, each part quoted.
-fn qualified(schema: Option<&str>, table: &str) -> String {
+/// A name for an `INSERT`, each part quoted in the dialect's quotes.
+fn qualified(schema: Option<&str>, table: &str, driver: &Driver) -> String {
     match schema {
-        Some(schema) => format!("{}.{}", catalog::quote(schema), catalog::quote(table)),
-        None => catalog::quote(table),
+        Some(schema) => format!("{}.{}", driver.quote(schema), driver.quote(table)),
+        None => driver.quote(table),
     }
 }
 
@@ -141,13 +140,13 @@ impl Writer {
             .unwrap_or((None, "result".to_string()));
         let columns_sql = names
             .iter()
-            .map(|n| catalog::quote(n))
+            .map(|n| driver.quote(n))
             .collect::<Vec<_>>()
             .join(", ");
         Writer {
             format,
             names,
-            table: qualified(schema.as_deref(), &name),
+            table: qualified(schema.as_deref(), &name, driver),
             columns_sql,
             driver: driver.clone(),
             rows: 0,
@@ -416,6 +415,18 @@ mod tests {
         assert_eq!(
             text,
             "INSERT INTO \"public\".\"t\" (\"id\", \"name\") VALUES (1, E'a\\\\b');\n"
+        );
+        // MySQL's names in backticks, a backslash's text as its bytes.
+        let text = export(
+            Format::SqlInserts,
+            &cols,
+            [[Value::Int(1), Value::Text("a\\b".into())].as_slice()],
+            None,
+            &Driver::Mysql,
+        );
+        assert_eq!(
+            text,
+            "INSERT INTO `public`.`t` (`id`, `name`) VALUES (1, _utf8mb4 X'615C62');\n"
         );
         // Two tables: no origin, `result`.
         cols[1].origin.as_mut().unwrap().table = "u".into();

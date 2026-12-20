@@ -697,10 +697,10 @@ says there is no name at the caret.
   `textrekey`, `activate_extensions`, `ATTACH ... KEY`, a URI's `key=`. DuckDB: `CREATE SECRET`,
   a setting with `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL` or `CONNECTION_STRING` in its name
   (`SET s3_secret_access_key`, `motherduck_token`), `ENCRYPTION_KEY`, `add_parquet_key`, a
-  string holding `token` or `secret` (`ATTACH 'md:?motherduck_token=...'`). MySQL's forms are
-  written and tested for its lane (`history::mysql`: `IDENTIFIED BY`, `IDENTIFIED WITH ... BY`
+  string holding `token` or `secret` (`ATTACH 'md:?motherduck_token=...'`). MySQL and MariaDB
+  (`history::mysql`, read by MySQL's lexer): `IDENTIFIED BY`, `IDENTIFIED WITH ... BY`
   or `AS`, `AES_ENCRYPT` and its kin; `SET PASSWORD`, `MASTER_PASSWORD`, `SOURCE_PASSWORD` being
-  the words'); `secret`'s match on the driver has no catch-all, so a driver added to
+  the words'. `secret`'s match on the driver has no catch-all, so a driver added to
   `Driver` must name its forms there, and `Driver::Other` is read with every dialect's.
 - **Where** (`history::path`): `db-history/` in WEEP's config folder, a file per workspace and
   connection named as `db-cache/`'s, never in the workspace. JSON lines: a header naming the
@@ -980,8 +980,8 @@ import and export skills, behaviour only).
   progress and Cancel. Columns map by name: the same, then any case, then the same letters
   and digits. Types are inferred per column from what the file names (Parquet, a sheet's
   cells) or from a CSV file's first 10,000 rows, and given per dialect with the driver as the
-  parameter (SQLite, PostgreSQL, DuckDB; any other gets the standard's names, so MySQL's lane
-  adds its arms in one function). The rows go in batches of 500 as multi-row `INSERT`s with
+  parameter (SQLite, PostgreSQL, DuckDB, MySQL and MariaDB; any other gets the standard's
+  names). The rows go in batches of 500 as multi-row `INSERT`s with
   the dialect's literals, in one transaction with the `CREATE TABLE` first; a value that does
   not fit its column is found before it is sent, a refused batch is run again row by row in a
   second transaction to name the row (the same on DuckDB, which has no savepoint), and any
@@ -1223,6 +1223,35 @@ compiled in without a feature.
   at once by a statement, a cancelled lock wait in a session and in a worker, a connection
   killed under a worker, the idle disconnect, the catalog of each kind of object, manual
   transactions with an implicit commit and savepoints, warnings, kept results, and a submit.
+- **In the revisit's other steps** (2026-12-20, after they were merged):
+  - *Open DDL* (step 9): `SHOW CREATE TABLE` (followed by `SHOW CREATE TRIGGER` of each of the
+    table's triggers), `VIEW`, `PROCEDURE` or `FUNCTION` (by `information_schema.ROUTINES`'
+    type), `TRIGGER` and MariaDB's `SEQUENCE`; the server writes a table's and a trigger's name
+    without its database, a view MySQL writes with it. An index has no `SHOW CREATE`, so its
+    `CREATE [UNIQUE | FULLTEXT | SPATIAL] INDEX` is put together from
+    `information_schema.STATISTICS` (prefix lengths, `DESC`, MySQL 8's functional parts); the
+    primary key is sent to the table's statement. A read needs no guard inside a transaction:
+    `SHOW` commits nothing and a failed one leaves the transaction as it was. Tested on both
+    servers as PostgreSQL's is: every definition read, the database dropped and made again,
+    the definitions run, the catalogs equal.
+  - *History* (step 11): `history::secret` reads both drivers with MySQL's forms and lexer.
+  - *The form and import* (step 12): `mysql.8` and `mariadb` rows (a server, port 3306, no
+    `pgpass`); DataGrip's `mysql`, `mysql.8`, `mysql.cloud_sql.8`, `mariadb` and its variants
+    import as the two drivers, from a project and from the clipboard, either scheme for either.
+  - *Files* (step 13): a new table's types (`BIGINT`, `DOUBLE`, `DECIMAL(p,s)` up to 65 digits
+    else `DOUBLE`, `BOOLEAN`, `DATE`, `TIME(6)`, `DATETIME(6)` (not `TIMESTAMP`, which ends in
+    2038 and moves with the time zone), `LONGTEXT`, `LONGBLOB`); names in backticks in the
+    import and in an `INSERT` export. MySQL commits before a `CREATE TABLE`, so an import that
+    makes its table makes it before its transaction and drops it again when it fails or is
+    cancelled. Tested on both servers: 1,234 rows in three batches, a key refused at row 700
+    with the table gone, a cancel, an import through a worker.
+  - *Hints and Reveal* (step 10, step 9): on MySQL's lexer (backticks, `"` strings, `#`
+    comments, `REPLACE INTO`), tested.
+  - *The MCP server* (step 14): a statement is read with its connection's lexer; `SHOW`,
+    `DESCRIBE`, `DESC` and `HANDLER` read data, `LOAD DATA` and `LOAD XML`, `REPLACE`, `LOCK
+    TABLES` and `UNLOCK TABLES` write data, `SET @var` of user variables alone reads, any
+    other `SET` (a system variable, `NAMES`, a password) stays unknown, a schema change; a
+    preview quotes in backticks.
 
 **Left.** TLS (`ssl`) and SSH are refused at the connect, as for PostgreSQL. `~/.my.cnf` is not
 read. A JDBC URL's Connector/J properties (`useSSL`, `serverTimezone`) are errors, not read or
@@ -1231,10 +1260,13 @@ statement reads it to its end first (a large result is held in memory, as DuckDB
 `SLEEP()` cancelled returns `1` as MySQL has it, not an error. The type of a result column is the
 protocol's, so a `TINYINT(1)` shows as numbers, not booleans. Spatial values show as bytes, not
 as text (`ST_AsText` gives it). Only the first result set of a `CALL` shows. The statement's
-`end` after a delimiter of more than one char points at its first char. `LOAD DATA LOCAL` is
+`end` after a delimiter of more than one char points at its first char. An imported timestamp
+written `2024-01-31T10:00:00Z` is refused by MySQL (its `Z`); the import names the row. An Open
+DDL text is the server's, with its `DEFINER`, so it runs again as written only for a user who
+may name that definer. Nothing was seen on screen with a MySQL connection (the tree, a run,
+the form's MySQL rows, Open DDL): every part is tested below the app. `LOAD DATA LOCAL` is
 refused by the crate (no handler is set). Events, MariaDB's packages, users and grants are not
-read. Nothing is in the app that is MySQL's own beyond names: a "MySQL" connection form is step
-12's. An open result that a statement then reads to its end holds its locks meanwhile. MySQL 5.7
+read. An open result that a statement then reads to its end holds its locks meanwhile. MySQL 5.7
 and MariaDB before 10.2 were not tried (`GENERATION_EXPRESSION`, `CHECK_CONSTRAINTS`).
 
 ## The closing pass (2026-12-06)
@@ -1410,7 +1442,6 @@ From the probe's tiers (`00-synthesis.md`), neither built nor out:
   data sources through DuckDB attaching the others, running a tool inside a container.
 - Tier 2, "later": modify-table forms and an `ALTER` generator, schema compare, diagrams,
   charts, import from a file, scripted extractors.
-- MySQL, the fourth database.
 
 ## Checked against other clients
 

@@ -223,6 +223,7 @@ fn mysql_sessions() {
     kept_results(&server);
     edits(&server);
     ddl(&server);
+    imports(&server);
 }
 
 fn connecting(server: &Server) {
@@ -1176,4 +1177,143 @@ fn ddl(server: &Server) {
     let after = session.introspect(&key).unwrap();
     let shapes = |c: &weep_db::Catalog| c.schema("shapes").cloned().unwrap();
     assert_eq!(shapes(&before), shapes(&after));
+}
+
+fn texts(session: &mut Session, sql: &str) -> Vec<Vec<String>> {
+    rows(session, sql)
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| match v {
+                    Value::Null => "NULL".into(),
+                    v => v.to_string(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn people_csv(dir: &Path, rows: usize, bad_at: Option<usize>) -> PathBuf {
+    let path = dir.join("people.csv");
+    let mut text = String::from("id;Full Name;score;joined;note\n");
+    for i in 1..=rows {
+        // `bad_at` repeats the id before it: the key refuses it.
+        let id = if Some(i) == bad_at { i - 1 } else { i };
+        text.push_str(&format!(
+            "{id};person {i};{}.5;2024-01-{:02} 10:00:00;a\\b 'q'\n",
+            i % 10,
+            i % 28 + 1
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn new_table_job(path: &Path, driver: &Driver, table: &str) -> weep_db::import::Job {
+    use weep_db::datafile::{Options as FileOptions, Source};
+    let source = Source::open(path, &FileOptions::default()).unwrap();
+    let kinds = weep_db::import::source_kinds(&source).unwrap();
+    let create: Vec<(String, String)> = source
+        .columns()
+        .iter()
+        .zip(&kinds)
+        .map(|(c, k)| (c.name.clone(), k.sql(driver)))
+        .collect();
+    weep_db::import::Job {
+        path: path.to_path_buf(),
+        options: FileOptions::default(),
+        schema: Some("shop".into()),
+        table: table.into(),
+        pairs: create
+            .iter()
+            .enumerate()
+            .map(|(ix, (name, ty))| (ix, name.clone(), ty.clone()))
+            .collect(),
+        create: Some(create),
+    }
+}
+
+/// A file into a table (the revisit's step 13): a new table made before the
+/// transaction (MySQL commits before a `CREATE`), the rows in batches, a
+/// failure or a cancel leaving nothing, through a session and a worker.
+fn imports(server: &Server) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use weep_db::import;
+    let driver = driver(server);
+    let dir = tempfile::tempdir().unwrap();
+    let path = people_csv(dir.path(), 1_234, None);
+    let mut session = open(server, &Options::default());
+    let job = new_table_job(&path, &driver, "people");
+    assert_eq!(
+        job.create.as_ref().unwrap()[3].1,
+        "DATETIME(6)",
+        "{:?}",
+        job.create
+    );
+    let mut told = Vec::new();
+    let done = import::run(&mut session, &driver, &job, &AtomicBool::new(false), |n| {
+        told.push(n)
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((done.rows, done.created), (1_234, true));
+    assert_eq!(told, [500, 1_000, 1_234]);
+    assert_eq!(
+        texts(&mut session, "select count(*), sum(id) from people"),
+        [["1234", "761995"]]
+    );
+    assert_eq!(
+        texts(
+            &mut session,
+            "select id, `Full Name`, score, note from people where id = 3"
+        ),
+        [["3", "person 3", "3.5", "a\\b 'q'"]]
+    );
+    assert_eq!(session.transaction(), TransactionState::Idle);
+
+    // A key the 700th row repeats: nothing is left, the table made by the
+    // import dropped again, and the row named.
+    let path = people_csv(dir.path(), 1_000, Some(700));
+    let mut job = new_table_job(&path, &driver, "keyed");
+    if let Some(create) = &mut job.create {
+        create[0].1 = format!("{} PRIMARY KEY", create[0].1);
+    }
+    let failed =
+        import::run(&mut session, &driver, &job, &AtomicBool::new(false), |_| {}).unwrap_err();
+    assert_eq!(failed.row, Some(700), "{failed:?}");
+    assert!(session.run("select * from keyed", 1).is_err());
+    // Cancelled before its first batch: the same.
+    let cancel = AtomicBool::new(true);
+    let failed = import::run(&mut session, &driver, &job, &cancel, |_| {}).unwrap_err();
+    assert!(failed.cancelled);
+    assert!(session.run("select * from keyed", 1).is_err());
+    // Into the existing table, by a worker.
+    let mut job = new_table_job(&path, &driver, "people");
+    job.create = None;
+    let open = Open {
+        driver: driver.clone(),
+        target: target(server),
+        options: Options::default(),
+        auth: Auth::Password,
+        password: Some(PASSWORD.to_string()),
+        home: None,
+    };
+    let mut worker = Worker::spawn(open, || {});
+    assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
+    let id = worker.import(job, Arc::new(AtomicBool::new(false)));
+    let result = loop {
+        match wait(&mut worker) {
+            Event::Imported {
+                id: done, result, ..
+            } if done == id => break result,
+            _ => {}
+        }
+    };
+    assert_eq!(result.unwrap().rows, 1_000);
+    worker.close();
+    assert_eq!(
+        texts(&mut session, "select count(*) from people"),
+        [["2234"]]
+    );
 }

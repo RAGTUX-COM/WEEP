@@ -4,8 +4,7 @@
 //! options, Parquet, a spreadsheet's sheet). The target is a table that
 //! exists, its columns from the catalog, or a new one made from the source's
 //! columns with a type each inferred for the dialect ([`Kind::sql`]); the
-//! dialect is the connection's [`Driver`], so a fourth one (MySQL) adds its
-//! arms here.
+//! dialect is the connection's [`Driver`].
 //!
 //! Columns are mapped by name ([`auto_map`]: the same name, then the same
 //! name whatever its case, then the same letters and digits), each source
@@ -26,8 +25,12 @@
 //!
 //! The import always commits its own transaction, whatever the connection's
 //! mode, and refuses to start inside one the user has open.
+//!
+//! MySQL and MariaDB commit before a `CREATE TABLE` whatever is open, so
+//! there a new table is made before the transaction, and dropped again
+//! when the import fails or is cancelled.
 
-use crate::catalog::{self, Column as TableColumn};
+use crate::catalog::Column as TableColumn;
 use crate::connections::Driver;
 use crate::datafile::{Options, Source};
 use crate::edit::{self, Family};
@@ -106,6 +109,24 @@ impl Kind {
         let pg = *driver == Driver::Postgresql;
         let sqlite = *driver == Driver::Sqlite;
         let duck = *driver == Driver::Duckdb;
+        if driver.is_mysql() {
+            return match self {
+                Kind::Integer => "BIGINT".into(),
+                Kind::Float => "DOUBLE".into(),
+                // MySQL's decimal holds 65 digits, 30 after the point; a
+                // `DECIMAL` with none is `DECIMAL(10,0)`, so a number of no
+                // known size is a double, as DuckDB's.
+                Kind::Decimal(Some((p, s))) if p <= 65 && s <= 30 => format!("DECIMAL({p},{s})"),
+                Kind::Decimal(_) => "DOUBLE".into(),
+                Kind::Boolean => "BOOLEAN".into(),
+                Kind::Date => "DATE".into(),
+                Kind::Time => "TIME(6)".into(),
+                // `TIMESTAMP` is 1970 to 2038 and moved by the time zone.
+                Kind::Timestamp => "DATETIME(6)".into(),
+                Kind::Text => "LONGTEXT".into(),
+                Kind::Bytes => "LONGBLOB".into(),
+            };
+        }
         match self {
             Kind::Integer if sqlite => "INTEGER".into(),
             Kind::Integer if pg => "bigint".into(),
@@ -424,35 +445,34 @@ pub fn check(
 }
 
 /// A table's name for a statement, the schema before it where given.
-pub fn table_name(schema: Option<&str>, table: &str) -> String {
+pub fn table_name(schema: Option<&str>, table: &str, driver: &Driver) -> String {
     match schema {
-        Some(schema) => format!("{}.{}", ident(schema), ident(table)),
-        None => ident(table),
+        Some(schema) => format!("{}.{}", driver.quote(schema), driver.quote(table)),
+        None => driver.quote(table),
     }
 }
 
-/// An identifier of the dialect (the same quotes for the three; MySQL's
-/// lane changes this one place).
-fn ident(name: &str) -> String {
-    catalog::quote(name)
-}
-
 /// The `CREATE TABLE` of a new table: each column with its type.
-pub fn create_sql(schema: Option<&str>, table: &str, columns: &[(String, String)]) -> String {
+pub fn create_sql(
+    schema: Option<&str>,
+    table: &str,
+    columns: &[(String, String)],
+    driver: &Driver,
+) -> String {
     let columns: Vec<String> = columns
         .iter()
-        .map(|(name, type_name)| format!("{} {type_name}", ident(name)))
+        .map(|(name, type_name)| format!("{} {type_name}", driver.quote(name)))
         .collect();
     format!(
         "CREATE TABLE {} ({})",
-        table_name(schema, table),
+        table_name(schema, table, driver),
         columns.join(", ")
     )
 }
 
 /// One `INSERT` of several rows.
 pub fn insert_sql(table: &str, columns: &[String], rows: &[Vec<Value>], driver: &Driver) -> String {
-    let names: Vec<String> = columns.iter().map(|c| ident(c)).collect();
+    let names: Vec<String> = columns.iter().map(|c| driver.quote(c)).collect();
     let mut sql = format!("INSERT INTO {table} ({}) VALUES ", names.join(", "));
     for (ix, row) in rows.iter().enumerate() {
         if ix > 0 {
@@ -682,17 +702,30 @@ pub fn run(
         ));
     }
     let source = Source::open(&job.path, &job.options).map_err(|e| Failed::at(None, e))?;
-    let table = table_name(job.schema.as_deref(), &job.table);
+    let table = table_name(job.schema.as_deref(), &job.table, driver);
     let columns: Vec<String> = job.pairs.iter().map(|(_, t, _)| t.clone()).collect();
     let families: Vec<Family> = job
         .pairs
         .iter()
         .map(|(_, _, type_name)| edit::family(type_name, driver))
         .collect();
+    // MySQL commits before a definition: its new table is made first, out
+    // of the transaction, and dropped again where the import ends without
+    // its rows.
+    let made_first = driver.is_mysql() && job.create.is_some();
+    if let (true, Some(create)) = (made_first, &job.create) {
+        let sql = create_sql(job.schema.as_deref(), &job.table, create, driver);
+        session.run(&sql, 1).map_err(|e| Failed::at(None, e))?;
+    }
+    let drop_made = |session: &mut Session| {
+        if made_first {
+            let _ = session.run(&format!("DROP TABLE {table}"), 1);
+        }
+    };
     let begin = |session: &mut Session| -> Result<(), Failed> {
         session.run("BEGIN", 1).map_err(|e| Failed::at(None, e))?;
-        if let Some(create) = &job.create {
-            let sql = create_sql(job.schema.as_deref(), &job.table, create);
+        if let (false, Some(create)) = (made_first, &job.create) {
+            let sql = create_sql(job.schema.as_deref(), &job.table, create, driver);
             if let Err(e) = session.run(&sql, 1) {
                 let _ = session.rollback();
                 return Err(Failed::at(None, e));
@@ -700,7 +733,10 @@ pub fn run(
         }
         Ok(())
     };
-    begin(session)?;
+    if let Err(e) = begin(session) {
+        drop_made(session);
+        return Err(e);
+    }
     let mut sent = 0;
     // The first row of the batch the database refused, and its rows.
     let mut refused: Option<(usize, Vec<Vec<Value>>, Error)> = None;
@@ -732,6 +768,7 @@ pub fn run(
     );
     if cancelled || cancel.load(Ordering::Relaxed) {
         let _ = session.rollback();
+        drop_made(session);
         return Err(Failed {
             row: None,
             error: Error::new("cancelled"),
@@ -740,6 +777,7 @@ pub fn run(
     }
     if let Err(failure) = result {
         let _ = session.rollback();
+        drop_made(session);
         return Err(failure);
     }
     if let Some((first, rows, error)) = refused {
@@ -749,9 +787,10 @@ pub fn run(
         )
         .map(|(row, e)| (Some(row), e))
         .unwrap_or((None, error));
+        drop_made(session);
         return Err(Failed::at(row.0, row.1));
     }
-    match session.commit() {
+    let ended = match session.commit() {
         Ok(crate::session::Ended::Committed) => Ok(Imported {
             rows: sent,
             created: job.create.is_some(),
@@ -761,7 +800,11 @@ pub fn run(
             Error::new("The transaction had failed and was rolled back"),
         )),
         Err(e) => Err(Failed::at(None, e)),
+    };
+    if ended.is_err() {
+        drop_made(session);
     }
+    ended
 }
 
 /// After a batch was refused: the same import again up to that batch, then
@@ -778,7 +821,7 @@ fn find_refused_row(
     begin: impl Fn(&mut Session) -> Result<(), Failed>,
 ) -> Option<(usize, Error)> {
     begin(session).ok()?;
-    let table = table_name(job.schema.as_deref(), &job.table);
+    let table = table_name(job.schema.as_deref(), &job.table, driver);
     let columns: Vec<String> = job.pairs.iter().map(|(_, t, _)| t.clone()).collect();
     let mut ok = true;
     if first > 0 {
@@ -889,8 +932,15 @@ mod tests {
         assert_eq!(all(Kind::Decimal(Some((40, 0))))[2], "DOUBLE");
         assert_eq!(all(Kind::Text), ["TEXT", "text", "VARCHAR"]);
         assert_eq!(all(Kind::Bytes), ["BLOB", "bytea", "BLOB"]);
+        let my = |k: Kind| k.sql(&Driver::Mysql);
+        assert_eq!(my(Kind::Decimal(Some((12, 3)))), "DECIMAL(12,3)");
+        assert_eq!(my(Kind::Decimal(Some((70, 3)))), "DOUBLE");
+        assert_eq!(my(Kind::Decimal(None)), "DOUBLE");
+        assert_eq!(my(Kind::Timestamp), "DATETIME(6)");
+        assert_eq!(my(Kind::Text), "LONGTEXT");
+        assert_eq!(Kind::Bytes.sql(&Driver::Mariadb), "LONGBLOB");
         // A dialect WEEP has no arm for gets the standard's names.
-        let other = Driver::Other("mysql".into());
+        let other = Driver::Other("oracle".into());
         assert_eq!(Kind::Float.sql(&other), "DOUBLE PRECISION");
         assert_eq!(Kind::Timestamp.sql(&other), "TIMESTAMP");
     }
@@ -1003,8 +1053,31 @@ mod tests {
     #[test]
     fn statements() {
         assert_eq!(
-            create_sql(Some("main"), "t", &[("a b".into(), "INTEGER".into())]),
+            create_sql(
+                Some("main"),
+                "t",
+                &[("a b".into(), "INTEGER".into())],
+                &Driver::Sqlite
+            ),
             "CREATE TABLE \"main\".\"t\" (\"a b\" INTEGER)"
+        );
+        assert_eq!(
+            create_sql(
+                Some("shop"),
+                "t`s",
+                &[("a b".into(), "BIGINT".into())],
+                &Driver::Mysql
+            ),
+            "CREATE TABLE `shop`.`t``s` (`a b` BIGINT)"
+        );
+        assert_eq!(
+            insert_sql(
+                "`t`",
+                &["a".into()],
+                &[vec![Value::Text("x\\y".into())]],
+                &Driver::Mariadb
+            ),
+            "INSERT INTO `t` (`a`) VALUES (_utf8mb4 X'785C79')"
         );
         assert_eq!(
             insert_sql(

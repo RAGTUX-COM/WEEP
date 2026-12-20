@@ -384,7 +384,8 @@ mod tests {
             <jdbc-url>jdbc:mariadb://maria/stock</jdbc-url></data-source>";
         let imported = parse(clip, None, Path::new("/w"), Path::new("/w")).unwrap();
         assert_eq!(imported.skipped, []);
-        let rows: Vec<(String, Option<String>, Option<u16>, Option<String>)> = imported
+        type Place = (String, Option<String>, Option<u16>, Option<String>);
+        let rows: Vec<Place> = imported
             .rows
             .iter()
             .map(|(c, _)| {
