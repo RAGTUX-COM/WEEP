@@ -1,6 +1,6 @@
 {
   "name": "packs-live",
-  "about": "docs/plugins.md, \"What is live\" (WEEP only): packs switched, installed and missing a program while WEEP runs. Run with XPROBE_KEEP_CONFIG=1 over a scratch WEEP_CONFIG_DIR (the run's `d<N>/weep-config`) holding packs/sample (examples/pack's pack.toml and pack.wasm) and packs/needs (the same component under a manifest with id `needs`, `processes = [\"weep-missing-tool\"]` and an `[install]` with `into_folder`), neither enabled, `weep.showFrameRate: false`; XPROBE_PACK names a folder holding a data pack `zigx` (a language `zigx`, extension `.zigx`); a workspace with notes.md and a.zigx.",
+  "about": "docs/plugins.md, \"What is live\" (WEEP only): packs switched, installed and missing a program while WEEP runs. Run with XPROBE_KEEP_CONFIG=1 over a scratch WEEP_CONFIG_DIR (the run's `d<N>/weep-config`) holding packs/sample (examples/pack's pack.toml and pack.wasm) and packs/needs (the same component under a manifest with id `needs`, `processes = [\"weep-missing-tool\"]` and an `[install]` with `into_folder`), neither enabled, `weep.showFrameRate: false`; `$XPROBE_PACK` in the steps replaced by the folder of a data pack `zigx` (a language `zigx`, extension `.zigx`, `grammar = \"json\"`; xprobe.py types it as it is); a workspace with notes.md and a.zigx.",
   "size": [1280, 800],
   "pos": [100, 100],
   "settle_ms": 5000,

@@ -591,6 +591,8 @@ fn main() {
                 weep_pack::Selection::from_user(&user),
                 &loaded,
             ));
+            // What a change while WEEP runs is compared with.
+            pack_live::started(weep_pack::Selection::from_user(&user), &loaded);
         }
         Err(weep_lang::AlreadyInUse) => {
             eprintln!("weep: the language table was read before the packs were loaded")
@@ -623,6 +625,8 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             settings::init(overrides, cx);
+            // A pack refused at start for asking more than was granted: off.
+            pack_live::turn_off_widened(cx);
             settings::watch(cx);
             // Vim mode: the vimrc, then the last run's state, before a key.
             vim_rc::init(cx);

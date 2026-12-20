@@ -1089,6 +1089,20 @@ or removed changes the run at once; nothing waits for the next start.
   servers' words) runs it off the main thread, once at a time, and says what it did; the
   pack's processes find the program there from then on (`pack_host.rs`: `missing_programs`,
   `missing_text`, `program_found`, `install_command`, all tested).
+- **Seen headless** (2026-12-20, `xprobe.py` on display 211, a debug build through
+  `WEEP_EXE`, `XPROBE_KEEP_CONFIG=1` over a scratch `WEEP_CONFIG_DIR` holding `packs/sample`
+  and `packs/needs` (the sample's component under a manifest listing `weep-missing-tool` with
+  an `[install]`), neither enabled; the scene `tools/fleet-probe/scenes/packs-live.json` on a
+  workspace with `notes.md` and `a.zigx`): `a.zigx` opens as "Plain text"; in Plugins,
+  "Sample" and Enter: the toast "Sample is on", and back in `notes.md` the status bar ends
+  "Markdown  10 words" with no restart; Enter again: the item is gone. "Needs" and Enter: "Needs
+  is on" and the error "Needs cannot start its programs: no weep-missing-tool in WEEP's
+  pack-tools folder, in the chosen toolchain or on PATH / Install it with: npm install -g
+  weep-missing-tool" with the link "Install into WEEP's folder" (not clicked: nothing was
+  downloaded). Install from Disk... with the `zigx` data pack's folder: "Installed Zig X 0.1.0 /
+  It is off"; "zigx" and Enter: the open `a.zigx`, already open, is detected again and the status
+  bar says "JSON" (the row's grammar), coloured, with no restart. `packs-granted.json` held the
+  three grants; the settings file `weep.packs.enabled: ["needs", "zigx"]`.
 - **Tests.** `weep-lang/tests/swap.rs` (a table swapped and swapped back, old rows whole,
   `language_ever`, `install` refused after), `weep-pack/tests/reload.rs` (a pack with a Wasm
   grammar enabled, loaded again unchanged with nothing compiled, a bundled pack disabled, the

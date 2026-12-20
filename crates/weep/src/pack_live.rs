@@ -127,6 +127,29 @@ impl Change {
 /// of the settings, which takes the start's.
 static APPLIED: Mutex<Option<Key>> = Mutex::new(None);
 
+/// At start, once `weep_pack::start` made the table: what it was made with,
+/// which the first change is compared with.
+pub fn started(selection: Selection, loaded: &weep_pack::Loaded) {
+    let key = Key::now(selection, weep_pack::user_packs_dir().as_deref());
+    *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+    *WIDENED_AT_START.lock().unwrap_or_else(|e| e.into_inner()) =
+        loaded.widened.iter().map(|(id, _)| id.clone()).collect();
+}
+
+/// The packs the start refused for asking more than was granted.
+static WIDENED_AT_START: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Once the settings are there: the packs the start refused for asking
+/// more than was granted are turned off (their ids taken out of
+/// `weep.packs.enabled`), so turning one on again is the user's grant. The
+/// first window says so with the start's refusals.
+pub fn turn_off_widened(cx: &mut App) {
+    let ids = std::mem::take(&mut *WIDENED_AT_START.lock().unwrap_or_else(|e| e.into_inner()));
+    for id in ids {
+        crate::plugins_view::switch(&id, false, false, cx);
+    }
+}
+
 /// The packs follow the settings and the packs' folders: loaded again when
 /// either changed since the table was made. Called by `settings::apply`.
 pub fn follow(cx: &mut App) {
@@ -141,7 +164,8 @@ pub fn follow(cx: &mut App) {
     {
         let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
         match applied.as_ref() {
-            // The first apply: the table `main` made at start is this one.
+            // Not set at start (no table made there): this one is taken
+            // as the start's.
             None => {
                 *applied = Some(now);
                 return;
