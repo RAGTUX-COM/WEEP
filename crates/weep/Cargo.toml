@@ -40,6 +40,8 @@ weep-lsp.workspace = true
 weep-lang.workspace = true
 # The packs: the language table put together at start, `--check-pack`.
 weep-pack.workspace = true
+# The pack index on weep.cc (step 6): fetched only with `weep.packs.index.enable` in the user's own settings.
+weep-pack-index.workspace = true
 weep-dap.workspace = true
 weep-cargo.workspace = true
 weep-toolchain.workspace = true

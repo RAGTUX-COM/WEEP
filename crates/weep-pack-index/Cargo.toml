@@ -1,0 +1,23 @@
+[package]
+name = "weep-pack-index"
+description = "WEEP's client for the pack index on weep.cc (no gpui): fetched only with weep.packs.index.enable in the user's own settings, cached, an archive checked against its size and SHA-256 before it is installed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The id rule, the capabilities table and the install path an archive goes through.
+weep-pack.workspace = true
+# `weep.packs.index.*`, from the user's own settings.
+weep-settings.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# One HTTPS GET for the index, one for an archive on the user's click.
+ureq.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

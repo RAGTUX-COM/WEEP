@@ -1,0 +1,18 @@
+{
+  "name": "pack-index",
+  "about": "docs/plugins.md, step 6 (WEEP only: Fleet's marketplace is out of reach offline): the Plugins tab's Available section. Run with XPROBE_KEEP_CONFIG=1 over a scratch WEEP_CONFIG_DIR (the run's `d<N>/weep-config`) whose settings.json has `weep.packs.index.enable: true` and `weep.packs.index.url` naming an index served on 127.0.0.1 (weep-site's dist/weep/packs/index.json with its archives' addresses turned to that server), `weep.showFrameRate: false`; without the key, the section's off line. The tab opened from Goto's actions, the index read, a search, the selected available pack's detail, Install by Enter, the tab after.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 5000,
+  "steps": {
+    "weep": [
+      ["wait", 3000],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Plugins"], ["wait", 1200], ["key", "enter"], ["wait", 3000],
+      ["shot", "plugins"],
+      ["type", "a"], ["wait", 1000], ["shot", "search"],
+      ["key", "ctrl+a"], ["key", "backspace"], ["type", "sample"], ["wait", 1000], ["shot", "detail"],
+      ["key", "enter"], ["wait", 4000], ["shot", "installed"],
+      ["key", "ctrl+a"], ["key", "backspace"], ["wait", 1000], ["shot", "after"]
+    ]
+  }
+}
