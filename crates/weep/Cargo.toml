@@ -12,6 +12,10 @@ name = "weep"
 path = "src/main.rs"
 
 [features]
+# The pack host (docs/plugins.md, step 3): packs' Wasm components on wasmtime. On by default;
+# `--no-default-features` builds without it.
+default = ["plugins"]
+plugins = ["dep:weep-plugin"]
 # Both off for now, for the binary's size (some 49 MB and 13 MB of it):
 #   cargo build --release -p weep --features duckdb,sql
 # DuckDB compiled in. Without it a DuckDB connection says on connecting that this build has none.
@@ -44,6 +48,7 @@ weep-format.workspace = true
 weep-npm.workspace = true
 weep-vim.workspace = true
 weep-spell.workspace = true
+weep-plugin = { workspace = true, optional = true }
 futures.workspace = true
 imagesize.workspace = true
 trash.workspace = true
