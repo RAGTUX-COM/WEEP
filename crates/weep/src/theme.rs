@@ -1059,6 +1059,11 @@ pub mod metrics {
     /// The `+` is 8.67 wide to the `?`'s 6 in Fleet's shot; at 13 px WEEP's
     /// `+` came out 6.67, so it gets 17 (estimate, scaled by the ratio).
     pub const TREE_BADGE_PLUS_FONT: f32 = 17.;
+    /// A dashed indent guide (`editor.indentGuide`'s `DASHED`): 5 on, 3 off,
+    /// counted from the block's first row (fleet probe 2026-12-20, scale 2:
+    /// 10 and 6 device px, every guide of `routes.js`, scrolled too).
+    pub const INDENT_GUIDE_DASH: f32 = 5.;
+    pub const INDENT_GUIDE_GAP: f32 = 3.;
     /// The shadow under sticky lines (batch 5, estimate).
     pub const STICKY_SHADOW: f32 = 3.;
     /// The fold chevron's box is 16 (`ICON_SIZE`); the folded mark `{…}` is 3

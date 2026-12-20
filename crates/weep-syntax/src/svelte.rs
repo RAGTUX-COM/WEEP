@@ -129,6 +129,7 @@ pub(crate) fn fold(node: Node<'_>) -> Option<Fold> {
         end_row,
         inner: open.end_byte()..close.start_byte(),
         ends: open.end_byte() - 1..close.start_byte(),
+        dashed: false,
     })
 }
 
