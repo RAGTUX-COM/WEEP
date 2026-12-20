@@ -5,14 +5,19 @@
 //! strokes so they mix in one toolbar: JetBrains' Apache-licensed `expui`
 //! set (`assets/icons/expui`, each file with its own copyright header),
 //! WEEP's own drawings (`assets/icons/weep`) and the logo from Noto
-//! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
-//! the current text colour, so every icon is monochrome; only the toolbar's
-//! logo is drawn as an image, in its own colours (`toolbar::logo`). The fonts are Inter
+//! Emoji (`assets/icons/noto`, Apache-licensed too). gpui's `svg` paints an SVG as a
+//! mask in the current text colour, so most icons are monochrome; the toolbar's
+//! logo (`toolbar::logo`) and the coloured file-type icons (`COLOUR_ICONS`) are
+//! drawn as images, in their own colours. The fonts are Inter
 //! and JetBrains Mono, both SIL OFL, the two faces Fleet's UI and editor use.
 
 use anyhow::Result;
-use gpui::{px, svg, AssetSource, Hsla, SharedString, Styled, Svg};
+use gpui::{
+    img, px, svg, AnyElement, App, AssetSource, Hsla, ImageSource, InteractiveElement,
+    Interactivity, IntoElement, RenderImage, SharedString, StyleRefinement, Styled, Svg, Window,
+};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 pub struct Assets;
 
@@ -115,28 +120,14 @@ bundle!(
     "icons/weep/debug-output.svg",
     // M8: the empty Debug tool's bug, drawn to the twenty-fourth pass's shot.
     "icons/weep/bug.svg",
-    // M8: the gutter's execution arrows (the top frame, a caller frame).
-    "icons/weep/file-rust.svg",
-    "icons/weep/file-toml.svg",
-    "icons/weep/file-json.svg",
-    "icons/weep/file-markdown.svg",
-    // M11: the web languages' (Fleet's "JS" and "TS" tiles and its React
-    // atom for both `.jsx` and `.tsx`, as outlines).
-    "icons/weep/file-javascript.svg",
-    "icons/weep/file-typescript.svg",
+    // WEEP's own outlines for the file types the expui set lacks (`file_icon`):
+    // Fleet's React atom for both `.jsx` and `.tsx`, and the web pack's
+    // step 7's components, a letter each.
     "icons/weep/file-react.svg",
-    // The web pack's markup: angle brackets for HTML, a hash for the
-    // style sheets (CSS, SCSS and Less).
-    "icons/weep/file-html.svg",
-    "icons/weep/file-css.svg",
-    // The web pack's step 7: the components, a letter each in outline.
-    "icons/weep/file-vue.svg",
     "icons/weep/file-svelte.svg",
     "icons/weep/file-astro.svg",
-    // C and C++: a C, and a C with two pluses, as Fleet's tiles say them.
-    "icons/weep/file-c.svg",
-    "icons/weep/file-cpp.svg",
-    // The Python pack: a P with a small y, WEEP's own outline.
+    // The Python pack: a P with a small y, WEEP's own outline (the build
+    // tool's tool; a Python file shows the expui set's icon).
     "icons/weep/file-python.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
@@ -245,6 +236,37 @@ bundle!(
     "icons/expui/fileTypes/sql.svg",
     "icons/expui/fileTypes/font.svg",
     "icons/expui/fileTypes/docker.svg",
+    // The file-type icons drawn in their own colours (`COLOUR_ICONS`), each
+    // with the expui set's dark variant beside it where the set has one.
+    "icons/expui/fileTypes/c.svg",
+    "icons/expui/fileTypes/cpp.svg",
+    "icons/expui/fileTypes/h.svg",
+    "icons/expui/fileTypes/editorConfig.svg",
+    "icons/expui/fileTypes/vue.svg",
+    "icons/expui/fileTypes/toml_dark.svg",
+    "icons/expui/fileTypes/json_dark.svg",
+    "icons/expui/fileTypes/markdown_dark.svg",
+    "icons/expui/fileTypes/yaml_dark.svg",
+    "icons/expui/fileTypes/html_dark.svg",
+    "icons/expui/fileTypes/javaScript_dark.svg",
+    "icons/expui/fileTypes/typeScript_dark.svg",
+    "icons/expui/fileTypes/shell_dark.svg",
+    "icons/expui/fileTypes/archive_dark.svg",
+    "icons/expui/fileTypes/image_dark.svg",
+    "icons/expui/fileTypes/xml_dark.svg",
+    "icons/expui/fileTypes/properties_dark.svg",
+    "icons/expui/fileTypes/csv_dark.svg",
+    "icons/expui/fileTypes/sql_dark.svg",
+    "icons/expui/fileTypes/font_dark.svg",
+    "icons/expui/fileTypes/docker_dark.svg",
+    "icons/expui/fileTypes/c_dark.svg",
+    "icons/expui/fileTypes/cpp_dark.svg",
+    "icons/expui/fileTypes/h_dark.svg",
+    "icons/expui/fileTypes/editorConfig_dark.svg",
+    "icons/expui/python/python.svg",
+    "icons/expui/python/python_dark.svg",
+    // Rust's gear, one shape in one fill: drawn as a mask, as Fleet's is.
+    "icons/expui/language/rust.svg",
     "icons/expui/status/error.svg",
     "icons/expui/status/warning.svg",
     "icons/expui/status/info.svg",
@@ -317,49 +339,219 @@ pub fn preset_extras(preset: &str) -> Option<&'static str> {
     }
 }
 
-/// An icon by its path under `assets/icons`, `size` pixels square, painted in `color`.
-pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {
-    svg()
-        .path(SharedString::from(format!("icons/{path}.svg")))
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(color)
+/// An icon by its path under `assets/icons`, `size` pixels square, painted in
+/// `color`; one of `COLOUR_ICONS` is drawn in its own colours instead, from
+/// its dark variant under a dark theme.
+pub fn icon(path: &str, size: f32, color: Hsla) -> Icon {
+    match COLOUR_ICONS.iter().find(|c| c.path == path) {
+        Some(colour) => Icon::Colour(img(colour.source(size)).size(px(size)).flex_shrink_0()),
+        None => Icon::Mask(
+            svg()
+                .path(SharedString::from(format!("icons/{path}.svg")))
+                .size(px(size))
+                .flex_shrink_0()
+                .text_color(color),
+        ),
+    }
+}
+
+/// What `icon` makes: a mask in one colour, or an image in the icon's own.
+/// Styled and interactive as either is, so a caller sizes, places and
+/// hovers it without knowing which.
+pub enum Icon {
+    Mask(Svg),
+    Colour(gpui::Img),
+}
+
+impl Styled for Icon {
+    fn style(&mut self) -> &mut StyleRefinement {
+        match self {
+            Icon::Mask(s) => s.style(),
+            Icon::Colour(i) => i.style(),
+        }
+    }
+}
+
+impl InteractiveElement for Icon {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        match self {
+            Icon::Mask(s) => s.interactivity(),
+            Icon::Colour(i) => i.interactivity(),
+        }
+    }
+}
+
+impl IntoElement for Icon {
+    type Element = AnyElement;
+
+    fn into_element(self) -> AnyElement {
+        match self {
+            Icon::Mask(s) => s.into_any_element(),
+            Icon::Colour(i) => i.into_any_element(),
+        }
+    }
+}
+
+/// A file-type icon drawn in its own colours, as Fleet's are: the expui
+/// set's light file, and `<name>_dark` for a dark theme where the set has one.
+pub struct ColourIcon {
+    pub path: &'static str,
+    pub dark: bool,
+}
+
+const fn colour(path: &'static str, dark: bool) -> ColourIcon {
+    ColourIcon { path, dark }
+}
+
+/// Every icon `icon` draws in colour. The rest (Rust's gear, the text
+/// file's lines, WEEP's own outlines) are one shape in one fill and stay
+/// masks in the caller's colour, as Fleet's grey gear and lines do.
+pub static COLOUR_ICONS: &[ColourIcon] = &[
+    colour("expui/fileTypes/toml", true),
+    colour("expui/fileTypes/json", true),
+    colour("expui/fileTypes/markdown", true),
+    colour("expui/fileTypes/yaml", true),
+    colour("expui/fileTypes/html", true),
+    colour("expui/fileTypes/css", false),
+    colour("expui/fileTypes/javaScript", true),
+    colour("expui/fileTypes/typeScript", true),
+    colour("expui/fileTypes/shell", true),
+    colour("expui/fileTypes/archive", true),
+    colour("expui/fileTypes/image", true),
+    colour("expui/fileTypes/xml", true),
+    colour("expui/fileTypes/gitignore", false),
+    colour("expui/fileTypes/properties", true),
+    colour("expui/fileTypes/csv", true),
+    colour("expui/fileTypes/sql", true),
+    colour("expui/fileTypes/font", true),
+    colour("expui/fileTypes/docker", true),
+    colour("expui/fileTypes/c", true),
+    colour("expui/fileTypes/cpp", true),
+    colour("expui/fileTypes/h", true),
+    colour("expui/fileTypes/editorConfig", true),
+    colour("expui/fileTypes/vue", false),
+    colour("expui/python/python", true),
+];
+
+impl ColourIcon {
+    /// The bundled file for a light or a dark theme.
+    fn file(&self, dark: bool) -> String {
+        if dark && self.dark {
+            format!("icons/{}_dark.svg", self.path)
+        } else {
+            format!("icons/{}.svg", self.path)
+        }
+    }
+
+    /// The image source: the icon drawn at the device pixels it shows on, in
+    /// the current theme's variant, once a size (the toolbar logo's way, so
+    /// it is sharp at any zoom and scale).
+    fn source(&'static self, size: f32) -> ImageSource {
+        ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+            let dark = cx
+                .try_global::<crate::theme::Theme>()
+                .is_none_or(|t| t.dark);
+            let pixels = icon_pixels(size, window.scale_factor());
+            colour_image(self, dark, pixels, cx).map(Ok)
+        }))
+    }
+}
+
+/// The side of an icon's bitmap in device pixels.
+fn icon_pixels(size: f32, scale: f32) -> u32 {
+    (size * scale).round().max(1.) as u32
+}
+
+/// The coloured icons drawn so far, by file and side in device pixels.
+#[derive(Default)]
+struct ColourImages(std::collections::HashMap<(&'static str, bool, u32), Arc<RenderImage>>);
+
+impl gpui::Global for ColourImages {}
+
+fn colour_image(
+    icon: &'static ColourIcon,
+    dark: bool,
+    pixels: u32,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let dark = dark && icon.dark;
+    let key = (icon.path, dark, pixels);
+    if let Some(image) = cx.try_global::<ColourImages>().and_then(|c| c.0.get(&key)) {
+        return Some(image.clone());
+    }
+    let bytes = cx.asset_source().load(&icon.file(dark)).ok()??;
+    let renderer = cx.svg_renderer();
+    let side = gpui::DevicePixels(pixels as i32);
+    let image = renderer
+        .render_parsed(
+            &renderer.parse_svg(&bytes).ok()?,
+            gpui::SvgSize::ExactSize(gpui::size(side, side)),
+        )
+        .ok()?;
+    cx.default_global::<ColourImages>()
+        .0
+        .insert(key, image.clone());
+    Some(image)
 }
 
 /// A `.txt` file's icon (the scratch files' too), as Fleet's.
 pub const TEXT_FILE_ICON: &str = "expui/fileTypes/text";
 
-/// The icon a file row and a tab show for `name`. gpui paints an SVG as a
-/// single-colour mask, so only outline drawings survive: the expui
-/// file-type icons are filled shapes and would come out as blobs, hence
-/// WEEP's own monograms and one generic document for everything else. The
-/// language comes from the language table (`weep_lang`), by the file's
-/// name or extension.
+/// The icon a file row and a tab show for `name`, by its language in the
+/// language table (`weep_lang`), else by its extension or name. Fleet's
+/// file-type icons are coloured drawings; WEEP's are the expui set's
+/// (Apache 2.0), drawn in colour (`COLOUR_ICONS`), where the set has the
+/// type. Where it has not (React, Svelte, Astro, anything unknown), WEEP's
+/// own outlines, one colour.
 pub fn file_icon(name: &str) -> &'static str {
+    let ext = extension(name);
     match file_language(name) {
-        Some("rust") => "weep/file-rust",
-        Some("toml") => "weep/file-toml",
-        Some("json" | "jsonc") => "weep/file-json",
-        Some("markdown") => "weep/file-markdown",
-        Some("javascript") => "weep/file-javascript",
-        Some("typescript") => "weep/file-typescript",
+        Some("rust") => "expui/language/rust",
+        Some("toml") => "expui/fileTypes/toml",
+        Some("json" | "jsonc") => "expui/fileTypes/json",
+        Some("markdown") => "expui/fileTypes/markdown",
+        Some("javascript") => "expui/fileTypes/javaScript",
+        Some("typescript") => "expui/fileTypes/typeScript",
         // Fleet shows the React atom for both.
         Some("javascriptreact" | "typescriptreact") => "weep/file-react",
-        Some("html") => "weep/file-html",
-        Some("css" | "scss" | "less") => "weep/file-css",
-        Some("vue") => "weep/file-vue",
+        Some("html") => "expui/fileTypes/html",
+        Some("css" | "scss" | "less") => "expui/fileTypes/css",
+        Some("vue") => "expui/fileTypes/vue",
         Some("svelte") => "weep/file-svelte",
         Some("astro") => "weep/file-astro",
-        Some("c") => "weep/file-c",
-        Some("cpp") => "weep/file-cpp",
-        // The Python pack: WEEP's own monogram, as for C and Rust.
-        Some("python") => "weep/file-python",
-        _ if extension(name) == "json5" => "weep/file-json",
-        // A plain text file, the scratch files New File makes among them:
-        // Fleet's text icon is the expui set's four lines, which as lines
-        // survive the single-colour mask.
-        _ if extension(name) == "txt" => TEXT_FILE_ICON,
-        _ => "weep/file-text",
+        // A header has the set's own "H" (C's and C++'s alike).
+        Some("c" | "cpp") if matches!(ext.as_str(), "h" | "hh" | "hpp" | "hxx" | "h++") => {
+            "expui/fileTypes/h"
+        }
+        Some("c") => "expui/fileTypes/c",
+        Some("cpp") => "expui/fileTypes/cpp",
+        Some("python") => "expui/python/python",
+        Some("sql") => "expui/fileTypes/sql",
+        Some("csv" | "tsv") => "expui/fileTypes/csv",
+        _ => match ext.as_str() {
+            "json5" => "expui/fileTypes/json",
+            // A plain text file, the scratch files New File makes among
+            // them: Fleet's text icon is the expui set's four lines.
+            "txt" => TEXT_FILE_ICON,
+            "yaml" | "yml" => "expui/fileTypes/yaml",
+            "xml" | "xsd" | "xsl" | "xslt" | "plist" => "expui/fileTypes/xml",
+            "sh" | "bash" | "zsh" | "fish" | "ksh" => "expui/fileTypes/shell",
+            "properties" => "expui/fileTypes/properties",
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico" | "webp" | "svg" | "tif" | "tiff" => {
+                "expui/fileTypes/image"
+            }
+            "zip" | "jar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" => {
+                "expui/fileTypes/archive"
+            }
+            "ttf" | "otf" | "woff" | "woff2" => "expui/fileTypes/font",
+            _ => match name.to_ascii_lowercase().as_str() {
+                "dockerfile" | "containerfile" => "expui/fileTypes/docker",
+                ".gitignore" | ".gitattributes" | ".gitmodules" => "expui/fileTypes/gitignore",
+                ".editorconfig" => "expui/fileTypes/editorConfig",
+                _ if name.ends_with(".dockerfile") => "expui/fileTypes/docker",
+                _ => "weep/file-text",
+            },
+        },
     }
 }
 
@@ -382,59 +574,91 @@ mod tests {
     #[test]
     fn file_icons_follow_the_language_table() {
         for (name, icon) in [
-            ("main.rs", "weep/file-rust"),
-            ("Cargo.toml", "weep/file-toml"),
-            ("a.json", "weep/file-json"),
-            ("a.JSONC", "weep/file-json"),
-            ("a.json5", "weep/file-json"),
-            ("README.md", "weep/file-markdown"),
-            ("app.js", "weep/file-javascript"),
-            ("app.mjs", "weep/file-javascript"),
-            ("app.cjs", "weep/file-javascript"),
-            ("shape.ts", "weep/file-typescript"),
-            ("shape.mts", "weep/file-typescript"),
-            ("shape.d.ts", "weep/file-typescript"),
+            ("main.rs", "expui/language/rust"),
+            ("Cargo.toml", "expui/fileTypes/toml"),
+            ("a.json", "expui/fileTypes/json"),
+            ("a.JSONC", "expui/fileTypes/json"),
+            ("a.json5", "expui/fileTypes/json"),
+            ("README.md", "expui/fileTypes/markdown"),
+            ("app.js", "expui/fileTypes/javaScript"),
+            ("app.mjs", "expui/fileTypes/javaScript"),
+            ("app.cjs", "expui/fileTypes/javaScript"),
+            ("shape.ts", "expui/fileTypes/typeScript"),
+            ("shape.mts", "expui/fileTypes/typeScript"),
+            ("shape.d.ts", "expui/fileTypes/typeScript"),
             ("view.jsx", "weep/file-react"),
             ("view.TSX", "weep/file-react"),
-            ("index.html", "weep/file-html"),
-            ("a.HTM", "weep/file-html"),
-            ("style.css", "weep/file-css"),
-            ("style.scss", "weep/file-css"),
-            ("style.less", "weep/file-css"),
-            ("tsconfig.json", "weep/file-json"),
-            ("App.vue", "weep/file-vue"),
+            ("index.html", "expui/fileTypes/html"),
+            ("a.HTM", "expui/fileTypes/html"),
+            ("style.css", "expui/fileTypes/css"),
+            ("style.scss", "expui/fileTypes/css"),
+            ("style.less", "expui/fileTypes/css"),
+            ("tsconfig.json", "expui/fileTypes/json"),
+            ("App.vue", "expui/fileTypes/vue"),
             ("+page.svelte", "weep/file-svelte"),
             ("index.astro", "weep/file-astro"),
-            ("list.c", "weep/file-c"),
-            ("list.h", "weep/file-c"),
-            ("shapes.cpp", "weep/file-cpp"),
-            ("shapes.hpp", "weep/file-cpp"),
-            ("main.py", "weep/file-python"),
-            ("stubs.PYI", "weep/file-python"),
-            ("gui.pyw", "weep/file-python"),
+            ("list.c", "expui/fileTypes/c"),
+            ("list.h", "expui/fileTypes/h"),
+            ("shapes.cpp", "expui/fileTypes/cpp"),
+            ("shapes.hpp", "expui/fileTypes/h"),
+            ("main.py", "expui/python/python"),
+            ("stubs.PYI", "expui/python/python"),
+            ("gui.pyw", "expui/python/python"),
+            ("query.sql", "expui/fileTypes/sql"),
+            ("table.csv", "expui/fileTypes/csv"),
+            ("conf.yaml", "expui/fileTypes/yaml"),
+            ("ci.YML", "expui/fileTypes/yaml"),
+            ("pom.xml", "expui/fileTypes/xml"),
+            ("run.sh", "expui/fileTypes/shell"),
+            ("app.properties", "expui/fileTypes/properties"),
+            ("logo.png", "expui/fileTypes/image"),
+            ("logo.svg", "expui/fileTypes/image"),
+            ("archive.zip", "expui/fileTypes/archive"),
+            ("font.ttf", "expui/fileTypes/font"),
+            ("Dockerfile", "expui/fileTypes/docker"),
+            ("app.dockerfile", "expui/fileTypes/docker"),
+            (".gitignore", "expui/fileTypes/gitignore"),
+            (".editorconfig", "expui/fileTypes/editorConfig"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
+            ("schema.graphql", "weep/file-text"),
         ] {
             assert_eq!(file_icon(name), icon, "{name}");
-        }
-        // Every icon named is bundled.
-        for icon in [
-            "weep/file-javascript",
-            "weep/file-typescript",
-            "weep/file-react",
-            "weep/file-html",
-            "weep/file-css",
-            "weep/file-vue",
-            "weep/file-svelte",
-            "weep/file-astro",
-            "weep/file-c",
-            "weep/file-cpp",
-            "weep/file-python",
-            TEXT_FILE_ICON,
-        ] {
+            // Every icon named is bundled.
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");
         }
+    }
+
+    #[test]
+    fn colour_icons_are_bundled_in_both_variants() {
+        for icon in COLOUR_ICONS {
+            for dark in [false, true] {
+                let file = icon.file(dark);
+                assert!(FILES.iter().any(|(p, _)| *p == file), "{file}");
+            }
+            // A dark variant is bundled exactly when the table says the set has one.
+            let dark = format!("icons/{}_dark.svg", icon.path);
+            assert_eq!(FILES.iter().any(|(p, _)| *p == dark), icon.dark, "{dark}");
+        }
+        let js = COLOUR_ICONS
+            .iter()
+            .find(|c| c.path == "expui/fileTypes/javaScript")
+            .unwrap();
+        assert_eq!(js.file(false), "icons/expui/fileTypes/javaScript.svg");
+        assert_eq!(js.file(true), "icons/expui/fileTypes/javaScript_dark.svg");
+        // Rust's gear and the text lines are masks, as Fleet's grey ones.
+        for mask in ["expui/language/rust", TEXT_FILE_ICON, "weep/file-react"] {
+            assert!(COLOUR_ICONS.iter().all(|c| c.path != mask), "{mask}");
+        }
+    }
+
+    #[test]
+    fn colour_icons_are_drawn_at_device_pixels() {
+        assert_eq!(icon_pixels(16., 1.), 16);
+        assert_eq!(icon_pixels(16., 2.), 32);
+        assert_eq!(icon_pixels(16. * 1.1, 1.5), 26);
+        assert_eq!(icon_pixels(0., 2.), 1);
     }
 }

@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(row_icon(RowKind::Plain, None), None);
         assert_eq!(
             row_icon(RowKind::File, Some("main.rs")).map(|i| i.0),
-            Some("weep/file-rust")
+            Some("expui/language/rust")
         );
         assert_eq!(row_glyph(RowKind::Passed), Some(("✓", Tint::Green)));
         assert_eq!(row_glyph(RowKind::Folder), None, "its chevron says it");

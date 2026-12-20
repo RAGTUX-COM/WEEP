@@ -7429,3 +7429,40 @@ by `pyproject.toml`'s data. Every constant below is an estimate.
 | A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
 | Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
 | Coverage's options | `--cov=. --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch --source=.` (bare `--cov` and no `--source` where the project's coverage settings name a source); coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
+
+## File-type icons in colour (Linux, `xprobe.py` displays 93 and 94, scale 2, 2026-12-20)
+
+A flat fixture of one file per type (`.rs`, `.toml`, `.md`, `.json`, `.mjs`, `.ts`, `.tsx`,
+`.jsx`, `.html`, `.css`, `.scss`, `.yaml`, `.txt`, `.sh`, `.sql`, `.c`, `.cpp`, `.h`, `.py`,
+`.vue`, `.svelte`, `.astro`, `.xml`, `.csv`, `.properties`, `.png`, `.zip`, `.ttf`,
+`.graphql`, `Makefile`, `Dockerfile`, `.gitignore`, `.editorconfig`), Fleet 1.48 and WEEP each
+shot with the Files panel open (WEEP also with Goto and three tabs, in the dark and the light
+theme and in the tui skin).
+
+**Seen in Fleet** (dark theme; the light run's `"theme": "light"` in the scene's
+`fleet_settings` left Fleet dark, so its light icons are unseen). Every file-type icon in the
+tree is a drawing in its own colours: a yellow "JS" tile, a blue "TS"
+tile, a blue "M↓", orange braces for JSON, a green `<>` for HTML, blue braces for CSS and a
+pink swirl for SCSS, a purple "Y" for YAML, a blue and yellow Python, a green Vue "V", blue
+"C" and "C‡" (`.h` too), a purple database for SQL, a green grid for CSV, a blue whale for
+Docker, a red "M" for a Makefile, an orange `</>` for XML, a blue hexagon for
+`.editorconfig` and `.properties`, a green box for an archive, a blue "Aa" for a font, the
+React atom in blue, Svelte's red "S". Rust's gear, the text file's lines (also an unknown
+type's: `.astro` without the pack, `.graphql`) and the shell prompt are one colour, the
+icon colour of the row's text.
+
+**WEEP.** gpui's `svg` paints a file as a one-colour mask, which is why every file icon was a
+grey outline (WEEP's own monograms, `weep/file-*`). Fleet's drawings are its own and not
+taken; WEEP draws the expui set's (intellij-community, Apache 2.0, `assets/icons/expui/LICENSE.txt`)
+as images in their own colours: `assets::icon` draws a path in `assets::COLOUR_ICONS` with
+`img`, rasterised at the device pixels it shows on (as the toolbar's logo) and from the set's
+`_dark` file under a dark theme. Every caller of `file_icon` (the tree, the tabs, Goto, Search,
+Git, Problems, usages, bookmarks, diff, the empty pane, the build tool's examples) gets it
+through `icon` unchanged. The tui skin keeps its glyphs (`list_popup::icon_glyph` knows the
+new paths).
+
+| What | Value | Why |
+|---|---|---|
+| Which icon a type shows | `assets::file_icon`: the expui file type of the language or extension (toml, json/jsonc/json5, markdown, javaScript, typeScript, html, css for CSS, SCSS and Less, vue, c, cpp, h for `.h`/`.hpp`, sql, csv/tsv, yaml, xml, shell, properties, image (`.svg` too), archive, font, docker, gitignore, editorConfig); Python the Python plugin's expui `python.svg`; Rust the platform's `language/rust.svg` | Estimate: the expui set's own choice per type, not Fleet's drawings, so colours and some shapes differ (JSON purple, CSS a purple "CSS" tile, YAML a red file, C and C++ purple, `.editorconfig` and `.properties` a grey gear) |
+| Masks still | Rust's gear (one fill, drawn in the row's icon colour as Fleet's grey gear), the text file's lines, WEEP's own React atom, Svelte "S", Astro "A" and the generic document for any other type | The expui set has no React, Svelte or Astro file icon; Fleet's unknown type shows lines where WEEP keeps its document |
+| Light or dark variant | the `_dark` file when the theme is dark (`Theme::dark`), where the set has one (CSS, gitignore and Vue have none) | The expui set's convention |
