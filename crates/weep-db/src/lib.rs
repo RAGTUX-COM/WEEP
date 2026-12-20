@@ -8,8 +8,9 @@
 //! - [`url`]: the URL forms a connection may be written as.
 //! - [`secrets`]: where a password is kept and when it is asked for. It is
 //!   never in a connection file.
-//! - [`session`]: an open connection, the same for the three drivers
-//!   (SQLite and DuckDB compiled in, PostgreSQL over its wire protocol), and
+//! - [`session`]: an open connection, the same for every driver (SQLite
+//!   and DuckDB compiled in, PostgreSQL, MySQL and MariaDB over their wire
+//!   protocols), and
 //!   the thread it lives on. [`value`] is what a statement gives back.
 //! - [`catalog`]: what a database holds, read from its own catalog through
 //!   a session, and [`cache`], the file that keeps it between runs.
@@ -50,6 +51,7 @@ pub mod hints;
 pub mod history;
 pub mod inspect;
 pub mod log;
+mod mysql;
 mod pg;
 pub mod reveal;
 pub mod script;

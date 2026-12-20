@@ -1459,10 +1459,16 @@ impl DataGrid {
                 edit.note = Some((failure_words(&failed, &statements), true));
             }
             Ok(applied) => {
+                let columns = self.grid.column_count();
                 for (statement, row) in statements.iter().zip(&applied.rows) {
                     if let Some(values) = row {
                         self.grid
                             .set_row(statement.row, &statement.returns, values.clone());
+                    } else if statement.verb != Verb::Delete {
+                        // No row came back (MySQL): the values as typed.
+                        let (cols, values) =
+                            weep_db::edit::typed(&edit.changes, statement, columns);
+                        self.grid.set_row(statement.row, &cols, values);
                     }
                 }
                 self.grid.keep_added_rows();

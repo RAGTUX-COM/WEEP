@@ -43,8 +43,8 @@ built beside them, straight after M10.
 ## Decisions
 
 1. **SQLite, PostgreSQL and DuckDB** (the owner's, 2026-12-02). DuckDB over MySQL: it is
-   embedded, reads CSV and Parquet, and can attach the other two and join across them. MySQL is
-   a later fourth.
+   embedded, reads CSV and Parquet, and can attach the other two and join across them. MySQL
+   (with MariaDB) came fourth, on 2026-12-20 ("Step 15: MySQL").
 2. **No password in a file** (the owner's, 2026-12-02). Neither connection file holds one. A
    password is kept in the system's keyring, and asked for each time where there is none. One
    found in a hand-written file (a URL, `properties`) is reported, kept out of what WEEP writes
@@ -107,7 +107,7 @@ What it adds over what WEEP had, each a step below:
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Built 2026-12-20 (below, "Step 12") |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Planned |
 | 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`) |
-| 15 | MySQL and SQL Server | Planned |
+| 15 | MySQL and SQL Server | MySQL and MariaDB built 2026-12-20 ("Step 15: MySQL"); SQL Server planned: no SQL Server can be run here to test against |
 
 ## Steps and files
 
@@ -1031,6 +1031,115 @@ dialogs and were not driven in a test.
   extension does; DataGrip itself asks. No confirmation was added.
 - DuckDB's `INSERT INTO t BY POSITION`, `SELECT * EXCLUDE` (whose remaining columns could be
   given), PostgreSQL's `RETURNING *` and `TABLE t`, SQLite's `VALUES` as a query: no hints.
+
+### Step 15: MySQL
+
+**Built** (2026-12-20; library `mysql` with `connections`, `url`, `session`, `script`, `complete`,
+`inspect`, `edit`; app `database_tool.rs`, `workspace/console.rs`, `data_grid.rs`,
+`workspace/databases.rs`). MySQL and MariaDB as the fourth database, through every layer the
+other three have, on `mysql_async` 0.37 (MIT or Apache-2.0; no TLS, its zlib in Rust, so no C
+library): the same tokio runtime on the session's own thread as PostgreSQL's, a cancel and a
+page's stop over a second connection as easily, and one crate where the sync `mysql` would wrap
+the same `mysql_common` in a blocking layer of its own. It brings 17 crates, all MIT or Apache-2.0
+(`mysql_common`, `sha1`, `sha2`, `lru`, `twox-hash`, `keyed_priority_queue`, ...). The release
+binary (Linux, x86-64, no `duckdb` or `sql`) grows by 1.25 MiB, from 103,724,704 to 105,035,136 bytes
+(1.3 %; measured against the same tree with the session's MySQL part stubbed out), so MySQL is
+compiled in without a feature.
+
+- **Drivers and URLs.** DataGrip's ids: `mysql.8` (its current MySQL driver, the one the
+  extension's quick add names) and `mariadb`, two drivers on one session; DataGrip's `mysql`
+  (Connector/J 5.1's) and `mysql.base` are read as `mysql.8` and written back so. Port 3306.
+  `mysql://` and `mariadb://`, each also with `jdbc:`, of libpq's URI form; either scheme stands
+  for either driver. A host that is a path, or a `socket` property, is a Unix socket; any other
+  property goes through the crate's own reader of a URL's query, so one it does not know is an
+  error naming it (as for PostgreSQL). `Auth::Pgpass` is refused; the password rules are
+  PostgreSQL's (decision 2).
+- **The session.** Connect (10 s at most; `program_name` WEEP among the connection's
+  attributes; the host as named, never the socket the server says it also has), the product and
+  version from `VERSION()` (`MariaDB 11.4.13`, `MySQL 8.4.11`), `COM_PING` as the keep-alive,
+  `readOnly`, `isolation`, `timeZone` and `startupScript` at the connect. A page: a statement that
+  only reads is stopped with `KILL QUERY` from a second connection of the session's own once the
+  page is full, and what was sent already is dropped; one that writes runs to its end. Cancel is
+  `KILL QUERY` on a connection of its own from any thread (a sleeping `SLEEP()` is not stopped
+  with an error by MySQL; a lock wait is). The `UPDATE` count is of the rows found
+  (`CLIENT_FOUND_ROWS`), so setting a value a row already holds still counts the row.
+- **Results kept for their pages**: the result is left open on the connection and read a page at
+  a time (the crate reads on from a result the connection has pending), so the connection runs
+  nothing else meanwhile: as for DuckDB, an open one is read to its end before any other
+  request, the keep-alive waits, and one dropped unread (its tab's next run, its close) is
+  stopped with `KILL QUERY` and its rest dropped before the next statement.
+- **Transactions.** The state is the server's: `SERVER_STATUS_IN_TRANS` in the last OK packet
+  (after an error, which carries none, a `DO 0` asks again). A failed statement leaves the
+  transaction as it was, so there is no failed state and no savepoint round each statement.
+  Manual mode opens none before what MySQL commits by itself (a definition, `TRUNCATE`,
+  `LOCK TABLES`, `GRANT`, `SET TRANSACTION`, ...), and the state after such a statement is idle.
+  The user's own savepoints and `BEGIN` run as typed.
+- **Notices** are the server's warnings and notes (`SHOW WARNINGS` after a statement the server
+  counted some for), with their level and number.
+- **Errors** carry the server's error number (`1146`), not the SQLSTATE; a syntax error's place
+  is found from the server's words (`near '...' at line 2`, MariaDB's cut with `...` too).
+  `1045` and `1698` ask for the password again.
+- **Values.** Integers (unsigned ones past `i64` as exact text), `DECIMAL` as exact text, `FLOAT`
+  and `DOUBLE`, `BIT(1)` a boolean and a wider `BIT` its number, binary strings, `BLOB`s and
+  spatial values as bytes (a geometry's SRID then its WKB), `ENUM` and `SET` as text, `JSON`,
+  dates and times (a zero date `0000-00-00` among them) as the server's text. A column's type
+  is the protocol's in the catalog's spelling (`int unsigned`, `decimal(10,2)`, `varchar`); the
+  protocol does not tell `TEXT` from `MEDIUMTEXT` nor `BOOLEAN` from `TINYINT`.
+- **The catalog**, from `information_schema` in eight statements whatever the number of
+  databases: the databases are the catalog's schemas (no level above them; `mysql`,
+  `information_schema`, `performance_schema` and `sys` the system's; with none chosen the
+  connection's own is loaded), tables and views (a view's query), columns (type as declared,
+  not null, default as an expression, a generated column's expression, comment), the primary
+  key (no name: it is always `PRIMARY`), unique keys, foreign keys with their actions, the
+  indexes no key owns (a prefix as `note(10)`, MySQL 8's functional parts as their
+  expression), checks (MySQL from 8.0.16 through the constraint's name, MariaDB through its
+  table; none on an older server), triggers (their statement written back as a `CREATE TRIGGER`)
+  and routines (their arguments, what a function returns, the body with its head put back).
+  MariaDB's sequences are the schema's sequences, not tables; MySQL has none.
+- **Scripts** (`script`'s MySQL dialect): backtick names, `"` and `'` strings with backslash
+  escapes, `#` comments, `--` a comment only with white space after it, `/*! ... */` and
+  `/*+ ... */` sent as part of the statement, `DELIMITER` lines (MySQL's client's: on a line of
+  their own, the line no statement, the new delimiter ending a statement whatever is open), and
+  without a `DELIMITER` a procedure's, function's, trigger's or event's `BEGIN ... END` body kept
+  whole, its `IF`, `CASE`, `LOOP`, `WHILE` and `REPEAT` blocks followed (`IF(...)` and
+  `REPEAT(...)` as functions told from them by where they stand).
+- **Completion and inspections**: the dialect's rows (`SHOW TABLES`, `USE`, `CALL`,
+  `REPLACE INTO`, `LOAD DATA`, `DELIMITER`, ...; `ON DUPLICATE KEY UPDATE`, index hints, `FOR
+  UPDATE`; `REGEXP`, `DIV`, `XOR`; MySQL's common functions), names quoted in backticks where they
+  need it, `"` read as a string, `dual` no unknown table, `_rowid` no unknown column.
+- **Editing** by `org_table` and `org_name`, the protocol's origin of each result column: a
+  result is editable where they name one table of the catalog with its key among the columns.
+  MySQL has no `RETURNING` (MariaDB's has none on `UPDATE`), so the grid keeps the values as
+  typed after a submit; an empty added row is `INSERT INTO t () VALUES ()`; a text with a
+  backslash goes as `_utf8mb4 X'...'`, which reads the same whatever `NO_BACKSLASH_ESCAPES` says;
+  bytes as `X'...'`; a column of a view, a join and MariaDB's derived table are read-only (MySQL
+  8 merges a plain derived table and names the base table, whose rows they then are).
+- **The app**: the drivers in the Database tool's tree and its notes (`MariaDB 11.4.13`), a
+  qualified name and a table's `SELECT` in backticks, the console's status item by the
+  driver's name, the connections file's first comment naming the ids. Nothing of it differs by
+  skin, so the tui skin has it as it has PostgreSQL.
+- **Tested** against real servers (`tests/mysql.rs`): a scratch MariaDB (`mariadb-install-db`
+  and `mariadbd`) or MySQL (`mysqld --initialize-insecure`) in a temporary folder, its socket
+  and port there, the user made by WEEP's own session as `root` over the socket; skipped without
+  them. Run 2026-12-20 on MariaDB 11.4.13 and MySQL 8.4.11 (nixpkgs; `mysql80` has left
+  nixpkgs), both passing: connect over TCP with a password (MySQL 8.4's `caching_sha2_password`
+  without TLS included) and over the socket, every value kind above, 25 page stops each followed
+  at once by a statement, a cancelled lock wait in a session and in a worker, a connection
+  killed under a worker, the idle disconnect, the catalog of each kind of object, manual
+  transactions with an implicit commit and savepoints, warnings, kept results, and a submit.
+
+**Left.** TLS (`ssl`) and SSH are refused at the connect, as for PostgreSQL. `~/.my.cnf` is not
+read. A JDBC URL's Connector/J properties (`useSSL`, `serverTimezone`) are errors, not read or
+passed over. A count or a later page reads the open result on the client, and any other
+statement reads it to its end first (a large result is held in memory, as DuckDB's). A
+`SLEEP()` cancelled returns `1` as MySQL has it, not an error. The type of a result column is the
+protocol's, so a `TINYINT(1)` shows as numbers, not booleans. Spatial values show as bytes, not
+as text (`ST_AsText` gives it). Only the first result set of a `CALL` shows. The statement's
+`end` after a delimiter of more than one char points at its first char. `LOAD DATA LOCAL` is
+refused by the crate (no handler is set). Events, MariaDB's packages, users and grants are not
+read. Nothing is in the app that is MySQL's own beyond names: a "MySQL" connection form is step
+12's. An open result that a statement then reads to its end holds its locks meanwhile. MySQL 5.7
+and MariaDB before 10.2 were not tried (`GENERATION_EXPRESSION`, `CHECK_CONSTRAINTS`).
 
 ## The closing pass (2026-12-06)
 

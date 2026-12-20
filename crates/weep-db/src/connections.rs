@@ -34,8 +34,9 @@ pub const USER_LOCAL: &str = "connections.local.json";
 pub const MEMORY: &str = ":memory:";
 
 /// Which database a connection is to, by DataGrip's driver ids so its data
-/// sources can be imported by name. WEEP has drivers for the first three; any
-/// other id is kept as written and cannot connect.
+/// sources can be imported by name. WEEP has drivers for the first five (MySQL
+/// and MariaDB are one protocol and one session, told apart for their
+/// catalogs and names); any other id is kept as written and cannot connect.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Driver {
@@ -43,18 +44,30 @@ pub enum Driver {
     Sqlite,
     Postgresql,
     Duckdb,
+    /// DataGrip's `mysql.8`; its `mysql` (the old Connector/J's) and
+    /// `mysql.base` are read as this too.
+    Mysql,
+    Mariadb,
     Other(String),
 }
 
 impl Driver {
     /// The drivers WEEP has, in the order a list offers them.
-    pub const ALL: [Driver; 3] = [Driver::Sqlite, Driver::Postgresql, Driver::Duckdb];
+    pub const ALL: [Driver; 5] = [
+        Driver::Sqlite,
+        Driver::Postgresql,
+        Driver::Mysql,
+        Driver::Mariadb,
+        Driver::Duckdb,
+    ];
 
     pub fn id(&self) -> &str {
         match self {
             Driver::Sqlite => "sqlite",
             Driver::Postgresql => "postgresql",
             Driver::Duckdb => "duckdb",
+            Driver::Mysql => "mysql.8",
+            Driver::Mariadb => "mariadb",
             Driver::Other(id) => id,
         }
     }
@@ -65,6 +78,8 @@ impl Driver {
             Driver::Sqlite => "SQLite",
             Driver::Postgresql => "PostgreSQL",
             Driver::Duckdb => "DuckDB",
+            Driver::Mysql => "MySQL",
+            Driver::Mariadb => "MariaDB",
             Driver::Other(id) => id,
         }
     }
@@ -78,9 +93,18 @@ impl Driver {
         matches!(self, Driver::Sqlite | Driver::Duckdb)
     }
 
+    /// MySQL or MariaDB: one protocol, one dialect.
+    pub fn is_mysql(&self) -> bool {
+        matches!(self, Driver::Mysql | Driver::Mariadb)
+    }
+
     /// The port a server listens on when none is given.
     pub fn default_port(&self) -> Option<u16> {
-        matches!(self, Driver::Postgresql).then_some(5432)
+        match self {
+            Driver::Postgresql => Some(5432),
+            Driver::Mysql | Driver::Mariadb => Some(3306),
+            _ => None,
+        }
     }
 
     /// The driver a URL's scheme names.
@@ -89,7 +113,29 @@ impl Driver {
             "sqlite" => Some(Driver::Sqlite),
             "postgresql" | "postgres" => Some(Driver::Postgresql),
             "duckdb" => Some(Driver::Duckdb),
+            "mysql" => Some(Driver::Mysql),
+            "mariadb" => Some(Driver::Mariadb),
             _ => None,
+        }
+    }
+
+    /// Whether a URL of this scheme can stand for this driver's fields: its
+    /// own, or the other of MySQL and MariaDB (one protocol).
+    pub fn takes_scheme(&self, scheme: &str) -> bool {
+        match Driver::of_scheme(scheme) {
+            Some(driver) => driver == *self || driver.is_mysql() && self.is_mysql(),
+            None => false,
+        }
+    }
+
+    /// A name as an identifier in a statement: in backticks for MySQL and
+    /// MariaDB (whose `"` is a string unless `ANSI_QUOTES` is set), in
+    /// double quotes for the others.
+    pub fn quote(&self, name: &str) -> String {
+        if self.is_mysql() {
+            format!("`{}`", name.replace('`', "``"))
+        } else {
+            crate::catalog::quote(name)
         }
     }
 }
@@ -100,6 +146,8 @@ impl From<String> for Driver {
             "sqlite" => Driver::Sqlite,
             "postgresql" => Driver::Postgresql,
             "duckdb" => Driver::Duckdb,
+            "mysql.8" | "mysql" | "mysql.base" => Driver::Mysql,
+            "mariadb" => Driver::Mariadb,
             _ => Driver::Other(id),
         }
     }
@@ -429,7 +477,7 @@ impl Connection {
         let parts = match self.url.as_deref().map(str::trim) {
             Some(text) if !text.is_empty() => {
                 let parts = url::parse(text)?;
-                if Driver::of_scheme(&parts.scheme).as_ref() != Some(&self.driver) {
+                if !self.driver.takes_scheme(&parts.scheme) {
                     return Err(format!(
                         "the URL is `{}:`, the driver {}",
                         parts.scheme,
@@ -1080,6 +1128,55 @@ mod tests {
     }
 
     #[test]
+    fn mysql_and_mariadb_are_read_by_datagrips_ids() {
+        let file = SharedFile::parse(
+            r#"{"connections": [
+                {"name": "a", "driver": "mysql.8", "host": "db"},
+                {"name": "b", "driver": "mysql", "host": "db", "port": 3307},
+                {"name": "c", "driver": "mariadb", "database": "shop"},
+                {"name": "d", "url": "jdbc:mysql://db/shop"},
+                {"name": "e", "url": "mariadb://db/shop"},
+                {"name": "f", "driver": "mysql.8", "url": "mariadb://db/shop"},
+                {"name": "g", "driver": "postgresql", "url": "mysql://db/shop"}
+            ]}"#,
+        )
+        .unwrap();
+        let drivers: Vec<&str> = file.connections.iter().map(|c| c.driver.id()).collect();
+        assert_eq!(
+            drivers,
+            [
+                "mysql.8",
+                "mysql.8",
+                "mariadb",
+                "mysql.8",
+                "mariadb",
+                "mysql.8",
+                "postgresql"
+            ]
+        );
+        let root = Path::new("/w");
+        let server = |ix: usize| match file.connections[ix].target(root, None) {
+            Ok(Target::Server(server)) => (server.host, server.port, server.database),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(server(0), ("db".to_string(), 3306, None));
+        assert_eq!(server(1), ("db".to_string(), 3307, None));
+        assert_eq!(
+            server(2),
+            ("localhost".to_string(), 3306, Some("shop".into()))
+        );
+        // One protocol: either scheme stands for either driver.
+        assert_eq!(server(5), ("db".to_string(), 3306, Some("shop".into())));
+        assert_eq!(
+            file.connections[6].target(root, None).unwrap_err(),
+            "the URL is `mysql:`, the driver PostgreSQL"
+        );
+        assert!(Driver::Mariadb.is_mysql() && !Driver::Postgresql.is_mysql());
+        assert_eq!(Driver::Mysql.quote("my`name"), "`my``name`");
+        assert_eq!(Driver::Duckdb.quote("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
     fn the_drivers_defaults_differ() {
         assert_eq!(postgres().switch_schema(), SwitchSchema::Manual);
         assert_eq!(sqlite("a.db").switch_schema(), SwitchSchema::Auto);
@@ -1229,15 +1326,15 @@ mod tests {
     #[test]
     fn what_cannot_connect_says_why() {
         let root = Path::new("/w");
-        let mysql: Connection =
-            serde_json::from_str(r#"{"name": "shop", "driver": "mysql", "host": "db"}"#).unwrap();
-        assert_eq!(mysql.driver, Driver::Other("mysql".to_string()));
+        let oracle: Connection =
+            serde_json::from_str(r#"{"name": "shop", "driver": "oracle", "host": "db"}"#).unwrap();
+        assert_eq!(oracle.driver, Driver::Other("oracle".to_string()));
         assert_eq!(
-            mysql.target(root, None).unwrap_err(),
-            "WEEP has no driver for `mysql`"
+            oracle.target(root, None).unwrap_err(),
+            "WEEP has no driver for `oracle`"
         );
         // Kept as written all the same.
-        assert!(to_text(&mysql).contains("\"driver\": \"mysql\""));
+        assert!(to_text(&oracle).contains("\"driver\": \"oracle\""));
         let none = Connection {
             driver: Driver::Sqlite,
             ..Connection::default()

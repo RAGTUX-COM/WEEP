@@ -27,7 +27,7 @@
 //!   a transaction that was already open, where the database has them) and
 //!   the changes stay pending.
 
-use crate::catalog::{self, Catalog, Schema, Table, TableKind};
+use crate::catalog::{Catalog, Schema, Table, TableKind};
 use crate::connections::{Driver, Transactions};
 use crate::script::{self, Kind, Tok};
 use crate::session::{Ended, Session, TransactionState};
@@ -212,7 +212,8 @@ pub fn target(
             view.name
         ));
     }
-    let insensitive = *driver == Driver::Duckdb;
+    // MySQL's column names have no case either.
+    let insensitive = *driver == Driver::Duckdb || driver.is_mysql();
     let same = |a: &str, b: &str| {
         if insensitive {
             a.eq_ignore_ascii_case(b)
@@ -317,10 +318,10 @@ pub fn target(
     };
     let mut parts = Vec::new();
     if *driver == Driver::Duckdb {
-        parts.extend(schema.database.as_deref().map(catalog::quote));
+        parts.extend(schema.database.as_deref().map(|name| driver.quote(name)));
     }
-    parts.push(catalog::quote(&schema.name));
-    parts.push(catalog::quote(&table.name));
+    parts.push(driver.quote(&schema.name));
+    parts.push(driver.quote(&table.name));
     Ok(Target {
         driver: driver.clone(),
         qualified: parts.join("."),
@@ -394,6 +395,14 @@ fn locate<'a>(
         return Err(format!(
             "the schema {} is not read: expand it in the Database tool to edit",
             first.name
+        ));
+    }
+    if driver.is_mysql() {
+        // MySQL gives a derived table's columns its alias as their table.
+        return Err(format!(
+            "{} is no table in the catalog: a subquery's rows are read-only, \
+             and a new table is seen once the Database tool is refreshed",
+            place.table
         ));
     }
     Err(format!(
@@ -654,6 +663,24 @@ pub fn family(type_name: &str, driver: &Driver) -> Family {
     if name.ends_with("[]") {
         return Family::Text;
     }
+    if driver.is_mysql() {
+        // `int unsigned`, `bigint(20) unsigned zerofill`: the first word.
+        let word = base.split_whitespace().next().unwrap_or("");
+        return match word {
+            "BIT" if name.starts_with("BIT(1)") || name == "BIT" => Family::Bool,
+            "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" | "YEAR"
+            | "BIT" => Family::Integer,
+            "DECIMAL" | "NUMERIC" | "DEC" | "FIXED" => Family::Exact,
+            "FLOAT" | "DOUBLE" | "REAL" => Family::Float,
+            "BOOL" | "BOOLEAN" => Family::Bool,
+            "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+            | "GEOMETRY" | "POINT" | "LINESTRING" | "POLYGON" | "MULTIPOINT"
+            | "MULTILINESTRING" | "MULTIPOLYGON" | "GEOMETRYCOLLECTION" | "GEOMCOLLECTION" => {
+                Family::Bytes
+            }
+            _ => Family::Text,
+        };
+    }
     if *driver == Driver::Sqlite {
         // SQLite's affinity, in its own order.
         return if name.contains("INT") {
@@ -775,6 +802,13 @@ pub fn parse(text: &str, column: &Writable, old: &Value, driver: &Driver) -> Res
 fn string(text: &str, driver: &Driver) -> String {
     let doubled = text.replace('\'', "''");
     match driver {
+        // A backslash escapes in MySQL's strings unless the `sql_mode` has
+        // `NO_BACKSLASH_ESCAPES`, which WEEP does not know: such a text goes
+        // as its UTF-8 bytes, which read the same either way.
+        Driver::Mysql | Driver::Mariadb if text.contains('\\') => {
+            let hex: String = text.bytes().map(|b| format!("{b:02X}")).collect();
+            format!("_utf8mb4 X'{hex}'")
+        }
         // An `E''` string reads the same whatever
         // `standard_conforming_strings` is.
         Driver::Postgresql if text.contains('\\') => {
@@ -799,7 +833,7 @@ pub fn literal(value: &Value, driver: &Driver) -> String {
         Value::Bytes(bytes) => {
             let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             match driver {
-                Driver::Sqlite => format!("X'{hex}'"),
+                Driver::Sqlite | Driver::Mysql | Driver::Mariadb => format!("X'{hex}'"),
                 Driver::Postgresql => format!("'\\x{hex}'::bytea"),
                 _ => {
                     let escaped: String = bytes.iter().map(|b| format!("\\x{b:02X}")).collect();
@@ -985,7 +1019,16 @@ pub fn statements<'a>(
     let returns: Vec<usize> = (0..target.columns.len())
         .filter(|ix| target.columns[*ix].is_some())
         .collect();
-    let returning = {
+    // MySQL has no `RETURNING` (MariaDB's is not on `UPDATE`): its rows
+    // keep what was typed.
+    let returns: Vec<usize> = if driver.is_mysql() {
+        Vec::new()
+    } else {
+        returns
+    };
+    let returning = if returns.is_empty() {
+        String::new()
+    } else {
         let names: Vec<String> = returns.iter().map(|ix| quote_column(target, *ix)).collect();
         format!(" RETURNING {}", names.join(", "))
     };
@@ -1060,7 +1103,9 @@ pub fn statements<'a>(
                     .iter()
                     .filter(|(_, v)| !matches!(v, NewValue::Default))
                     .collect();
-                let sql = if given.is_empty() {
+                let sql = if given.is_empty() && driver.is_mysql() {
+                    format!("INSERT INTO {} () VALUES ()", target.qualified)
+                } else if given.is_empty() {
                     format!("INSERT INTO {} DEFAULT VALUES{returning}", target.qualified)
                 } else {
                     let names: Vec<String> = given
@@ -1089,10 +1134,23 @@ pub fn statements<'a>(
     out
 }
 
+/// What a row holds after a submit whose statement returned none (MySQL
+/// has no `RETURNING`): the result columns given a value, and the values as
+/// typed. A column set to its default is left out: its value is the
+/// database's, unknown until the statement is run again.
+pub fn typed(changes: &Changes, statement: &Statement, columns: usize) -> (Vec<usize>, Vec<Value>) {
+    (0..columns)
+        .filter_map(|col| match changes.cell(statement.row, col) {
+            Some(NewValue::Value(value)) => Some((col, value.clone())),
+            _ => None,
+        })
+        .unzip()
+}
+
 fn quote_column(target: &Target, ix: usize) -> String {
     match &target.columns[ix] {
         Some(column) if column.generated && column.name == "rowid" => "rowid".into(),
-        Some(column) => catalog::quote(&column.name),
+        Some(column) => target.driver.quote(&column.name),
         None => "NULL".into(),
     }
 }

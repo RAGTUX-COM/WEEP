@@ -49,8 +49,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use weep_db::catalog::{
-    quote, Catalog, Check, Column, ForeignKey, Index, Key, Routine, RoutineKind, Schema, Table,
-    TableKind,
+    Catalog, Check, Column, ForeignKey, Index, Key, Routine, RoutineKind, Schema, Table, TableKind,
 };
 use weep_db::ddl::{Kind as DdlKind, Object};
 use weep_db::reveal::Named;
@@ -871,7 +870,8 @@ pub fn tree_from_json(value: &serde_json::Value) -> (BTreeSet<Node>, Option<Node
     (open, selected)
 }
 
-/// A row's name as a statement would write it: quoted, with its schema
+/// A row's name as a statement would write it: quoted in the dialect's
+/// quotes (MySQL's backticks), with its schema
 /// (and for DuckDB its database) before it, a column with its table too.
 /// PostgreSQL's database is the connection's, so it is left out. `None`
 /// for a row that has no name of its own in a statement (a key, a check,
@@ -880,9 +880,9 @@ pub fn qualified_name(driver: &Driver, catalog: &Catalog, node: &Node) -> Option
     let schema = catalog.schema(node.schema()?)?;
     let mut parts = Vec::new();
     if *driver == Driver::Duckdb {
-        parts.extend(schema.database.as_deref().map(quote));
+        parts.extend(schema.database.as_deref().map(|name| driver.quote(name)));
     }
-    parts.push(quote(&schema.name));
+    parts.push(driver.quote(&schema.name));
     let path = &node.path;
     let at = path
         .iter()
@@ -890,19 +890,19 @@ pub fn qualified_name(driver: &Driver, catalog: &Catalog, node: &Node) -> Option
     match &path[at + 1..] {
         [] => {}
         [Step::Group(Group::Routines), Step::Item(ix)] => {
-            parts.push(quote(&schema.routines.get(*ix)?.name));
+            parts.push(driver.quote(&schema.routines.get(*ix)?.name));
         }
         [Step::Group(Group::Sequences), Step::Item(ix)] => {
-            parts.push(quote(schema.sequences.get(*ix)?));
+            parts.push(driver.quote(schema.sequences.get(*ix)?));
         }
-        [Step::Group(_), Step::Table(table)] => parts.push(quote(table)),
+        [Step::Group(_), Step::Table(table)] => parts.push(driver.quote(table)),
         [Step::Group(_), Step::Table(table), Step::Part(Part::Columns), Step::Item(ix)] => {
             let column = schema.table(table)?.columns.get(*ix)?;
-            parts.push(quote(table));
-            parts.push(quote(&column.name));
+            parts.push(driver.quote(table));
+            parts.push(driver.quote(&column.name));
         }
         [Step::Group(_), Step::Table(table), Step::Part(Part::Indexes), Step::Item(ix)] => {
-            parts.push(quote(&schema.table(table)?.indexes.get(*ix)?.name));
+            parts.push(driver.quote(&schema.table(table)?.indexes.get(*ix)?.name));
         }
         _ => return None,
     }

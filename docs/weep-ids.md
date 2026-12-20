@@ -276,8 +276,8 @@ id was added.
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
 (`docs/roadmap.md`, the databases pack), so all of it is WEEP's own. The keys inside the
 files are listed where they are read, `crates/weep-db/src/connections.rs`; a driver's name is
-DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`), so its data sources can be imported
-by name.
+DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`, `mysql.8`, `mariadb`; DataGrip's older
+`mysql` and `mysql.base` are read as `mysql.8`), so its data sources can be imported by name.
 
 | Id | Kind | Does |
 |---|---|---|

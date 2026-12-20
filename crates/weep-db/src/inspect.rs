@@ -272,8 +272,8 @@ fn statement(
     }
 }
 
-/// The columns PostgreSQL, SQLite and DuckDB give every table besides its
-/// own.
+/// The columns PostgreSQL, SQLite, DuckDB and MySQL give every table
+/// besides its own.
 fn system_column(name: &str, driver: &Driver) -> bool {
     let lower = name.to_lowercase();
     match driver {
@@ -285,6 +285,8 @@ fn system_column(name: &str, driver: &Driver) -> bool {
             )
         }
         Driver::Duckdb => lower == "rowid",
+        // `_rowid`: the key of a table whose primary key is one integer.
+        Driver::Mysql | Driver::Mariadb => lower == "_rowid",
         Driver::Other(_) => true,
     }
 }
@@ -487,6 +489,26 @@ mod tests {
     }
 
     const SQLITE: Driver = Driver::Sqlite;
+
+    #[test]
+    fn mysql_knows_dual_and_its_comments() {
+        let cat = shop();
+        let my = Driver::Mysql;
+        assert_eq!(found("select 1 from dual", &my, Some(&cat)), []);
+        assert_eq!(
+            found("select * from `nowhere` # from orders", &my, Some(&cat)),
+            [(Inspection::UnknownTable, "`nowhere`".to_string())]
+        );
+        assert_eq!(found("select _rowid from orders", &my, Some(&cat)), []);
+        assert_eq!(
+            found(
+                "select \"x\" from orders o where o.bad = 1",
+                &my,
+                Some(&cat)
+            ),
+            [(Inspection::UnknownColumn, "bad".to_string())]
+        );
+    }
 
     #[test]
     fn an_unknown_table_only_where_every_schema_was_read() {
