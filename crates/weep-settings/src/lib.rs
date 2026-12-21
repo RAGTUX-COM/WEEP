@@ -529,6 +529,20 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.softWrapMarks`: where a soft-wrapped line shows its wrap
+    /// marks (a mark after a wrapped row's last glyph and one before its
+    /// continuation's text), `all` (the default: every wrapped line),
+    /// `caretLine` (the carets' lines only, the JetBrains IDEs' "Show soft
+    /// wrap indicators for current line only") or `off`. The marks' room is
+    /// kept whenever they are not `off`, so the rows wrap alike as the caret
+    /// moves. An unknown value is `all`.
+    pub fn weep_editor_soft_wrap_marks(&self) -> &str {
+        match self.str("weep.editor.softWrapMarks") {
+            Some(s @ ("all" | "caretLine" | "off")) => s,
+            _ => "all",
+        }
+    }
+
     /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
     /// kind's icon, no numbers and no previous and next (the IDEs' "Compact
     /// View", toggled in the popup over the counters). Off by default.
@@ -1738,6 +1752,23 @@ mod tests {
         assert_eq!(corner("{}"), "ide");
         assert_eq!(corner(r#"{"weep.editor.corner": "fleet"}"#), "fleet");
         assert_eq!(corner(r#"{"weep.editor.corner": "rider"}"#), "ide");
+    }
+
+    #[test]
+    fn soft_wrap_marks_default_to_all() {
+        let marks = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_editor_soft_wrap_marks()
+                .to_string()
+        };
+        assert_eq!(marks("{}"), "all");
+        assert_eq!(
+            marks(r#"{"weep.editor.softWrapMarks": "caretLine"}"#),
+            "caretLine"
+        );
+        assert_eq!(marks(r#"{"weep.editor.softWrapMarks": "off"}"#), "off");
+        assert_eq!(marks(r#"{"weep.editor.softWrapMarks": true}"#), "all");
     }
 
     #[test]

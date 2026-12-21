@@ -31,7 +31,8 @@ pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
-mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
+mod wheel;
+mod wrap_marks; // `weep.editor.softWrapMarks`: the marks at a soft wrap // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
 use crate::breakpoints::{BreakpointStore, Look};
@@ -253,6 +254,9 @@ pub struct TextMetrics {
     pub wrap_indent: f32,
     /// Soft wrap's free width at the text area's right.
     pub wrap_reserve: f32,
+    /// The start mark's room before a continuation row's text, already in
+    /// `wrap_indent` (`editor/wrap_marks.rs`; none while the marks are off).
+    pub wrap_mark: f32,
     pub centered_columns: f32,
     /// The tui skin's cell while that skin is on: the editor then sits on
     /// its grid (`on_grid`), and this is the frame's cached skin.
@@ -365,6 +369,8 @@ struct ViewOptions {
     show_guides: bool,
     soft_wrap: bool,
     wrap_by_guide: bool,
+    /// WEEP's own `weep.editor.softWrapMarks` (`editor/wrap_marks.rs`).
+    wrap_marks: wrap_marks::WrapMarks,
     sticky_lines: bool,
     sticky_max: usize,
     distraction_free: bool,
@@ -449,6 +455,7 @@ impl ViewOptions {
             show_guides: settings.editor_show_visual_guides(),
             soft_wrap: settings.editor_soft_wrap_enabled(),
             wrap_by_guide: settings.editor_guide_to_soft_wrap_by(),
+            wrap_marks: wrap_marks::WrapMarks::from_setting(settings.weep_editor_soft_wrap_marks()),
             sticky_lines: settings.editor_show_sticky_lines(),
             sticky_max: settings.editor_sticky_lines_max_count(),
             distraction_free: settings.editor_distraction_free_mode(),
@@ -569,6 +576,7 @@ impl TextMetrics {
             sticky_shadow: m.sticky_shadow,
             wrap_indent: m.wrap_indent,
             wrap_reserve: m.wrap_reserve,
+            wrap_mark: 0.,
             centered_columns: m.centered_columns,
             cell: None,
         }
@@ -2617,7 +2625,7 @@ impl EditorView {
         }
         if self.options.wrap_by_guide {
             if let Some(g) = self.options.guides.first() {
-                return Some((*g).max(1));
+                return Some(wrap_marks::guide_columns(*g, self.tm.wrap_mark));
             }
         }
         let space = self.space_width();
@@ -2627,6 +2635,7 @@ impl EditorView {
         let width = self.last_bounds.size.width
             - px(self.tm.gutter_width)
             - px(self.tm.wrap_reserve)
+            - px(self.tm.wrap_mark)
             - self.text_offset();
         Some(((width / space).floor() as usize).max(8))
     }
@@ -6359,6 +6368,8 @@ struct LaidOutRow {
     continuation: bool,
     /// The row goes on on the next display row.
     continues: bool,
+    /// The soft wrap's marks the row shows: before its text, after it.
+    wrap_marks: (bool, bool),
     /// The blame column's bar colour for this row and, on a chunk's first
     /// row, its label.
     blame: Option<BlameLayout>,
@@ -6541,6 +6552,19 @@ impl Element for EditorElement {
         if let Some(embed) = &embed {
             tm = embed::embed_metrics(tm, embed);
         }
+        // The marks at a soft wrap: a column before a continuation row's
+        // text (in the wrap indent, so every mapping follows) and what the
+        // free width at the right cannot hold of the end mark.
+        let mark_room = wrap_marks::room(
+            options.wrap_marks,
+            options.soft_wrap,
+            f32::from(space_width),
+            tm.wrap_reserve,
+            tm.scrollbar_thumb,
+        );
+        tm.wrap_indent += mark_room.start;
+        tm.wrap_reserve += mark_room.end;
+        tm.wrap_mark = mark_room.start;
         // The blame column follows its text (M10 git pass): laid out before
         // the view reads its text offset.
         let blame_now = blame::now();
@@ -7320,6 +7344,13 @@ impl Element for EditorElement {
                     spaces,
                     continuation: seg > 0,
                     continues: map.continues(row, seg),
+                    wrap_marks: wrap_marks::row_marks(
+                        options.wrap_marks,
+                        seg > 0,
+                        map.continues(row, seg),
+                        options.wrap_marks == wrap_marks::WrapMarks::CaretLine
+                            && selections.iter().any(|(_, head)| head.row == row),
+                    ),
                     blame,
                 });
                 d += 1;
@@ -8211,6 +8242,23 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
+                    // The soft wrap's marks beside the row's text.
+                    if laid.wrap_marks != (false, false) {
+                        wrap_marks::paint_fleet(
+                            &wrap_marks::RowMarks {
+                                start: laid.wrap_marks.0,
+                                end: laid.wrap_marks.1,
+                                text_x: row_text_x,
+                                text_width: laid_text_width(laid, prepaint.space_width, &tm),
+                                y,
+                                line_height: lh,
+                                cell: prepaint.space_width,
+                                color: theme.whitespace_indicator,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
                     // M9: the row's notes after its last glyph.
                     if let Some((x, note)) = &laid.end_note {
                         let _ = note.paint(
@@ -8658,6 +8706,8 @@ fn paint_tui(
     let open_glyph = glyph("▾", theme.fold_icon, window);
     let folded_glyph = glyph("▸", theme.fold_icon, window);
     let wrap_glyph = glyph("↪", theme.text_tertiary, window);
+    let wrap_start_glyph = glyph(wrap_marks::TUI_START, theme.whitespace_indicator, window);
+    let wrap_end_glyph = glyph(wrap_marks::TUI_END, theme.whitespace_indicator, window);
     // M12: a bookmark, `■` in the bookmark's yellow.
     let bookmark_glyph = glyph(bookmarks::GLYPH, theme.icon_yellow, window);
     let in_cell = |g: &ShapedLine, x: Pixels| x + ((w - g.width) / 2.).max(px(0.));
@@ -8980,7 +9030,8 @@ fn paint_tui(
         let fold_mark = match laid.chevron {
             Some(true) => Some(&folded_glyph),
             Some(false) => Some(&open_glyph),
-            None if laid.continuation => Some(&wrap_glyph),
+            // (Not where the row shows its own mark before its text.)
+            None if laid.continuation && !laid.wrap_marks.0 => Some(&wrap_glyph),
             None if bookmark_spot == Some(bookmarks::Spot::Fold) => Some(&bookmark_glyph),
             None => None,
         };
@@ -9039,6 +9090,25 @@ fn paint_tui(
                 let _ = folded
                     .tail
                     .paint(point(x + w, y), lh, TextAlign::Left, None, window, cx);
+            }
+            // The soft wrap's marks: `↪` before the row's text, `↩` after it.
+            if laid.wrap_marks != (false, false) {
+                wrap_marks::paint_tui(
+                    &wrap_marks::RowMarks {
+                        start: laid.wrap_marks.0,
+                        end: laid.wrap_marks.1,
+                        text_x: row_text_x,
+                        text_width: laid_text_width(laid, prepaint.space_width, &tm),
+                        y,
+                        line_height: lh,
+                        cell: px(cell.w),
+                        color: theme.whitespace_indicator,
+                    },
+                    &wrap_start_glyph,
+                    &wrap_end_glyph,
+                    window,
+                    cx,
+                );
             }
             // M9: the row's notes after its last glyph.
             if let Some((x, note)) = &laid.end_note {
@@ -9348,6 +9418,17 @@ fn paint_selection_piece(
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
+    }
+}
+
+/// How far a laid row's drawing reaches from its text's left: its text, and
+/// on a folded head the mark and the block's tail after it.
+fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> Pixels {
+    match &laid.folded {
+        Some(f) => {
+            laid.shaped.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width
+        }
+        None => laid.shaped.width,
     }
 }
 
