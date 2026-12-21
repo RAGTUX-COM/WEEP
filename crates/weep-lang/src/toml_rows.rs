@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
-    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Rows, Section, Server,
-    Text, Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Rows, Section,
+    SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -258,6 +258,17 @@ struct ServerDoc {
     colours_again: Vec<String>,
     #[serde(default)]
     messages: Vec<RewordedDoc>,
+    state_folder_arg: Option<String>,
+    #[serde(default)]
+    semantic_keys: Vec<SemanticKeyDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticKeyDoc {
+    kind: String,
+    modifier: Option<String>,
+    key: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -464,6 +475,12 @@ impl ServerDoc {
                 starts: text(m.starts),
                 says: opt(m.says),
             }),
+            state_folder_arg: opt(self.state_folder_arg),
+            semantic_keys: all(self.semantic_keys, |k| SemanticKey {
+                kind: text(k.kind),
+                modifier: opt(k.modifier),
+                key: opt(k.key),
+            }),
         }
     }
 }
@@ -655,6 +672,16 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                     .map(|m| RewordedDoc {
                         starts: s(m.starts),
                         says: o(m.says),
+                    })
+                    .collect(),
+                state_folder_arg: o(r.state_folder_arg),
+                semantic_keys: r
+                    .semantic_keys
+                    .iter()
+                    .map(|k| SemanticKeyDoc {
+                        kind: s(k.kind),
+                        modifier: o(k.modifier),
+                        key: o(k.key),
                     })
                     .collect(),
             })
@@ -926,6 +953,7 @@ mod tests {
                 "astro",
                 "pyright",
                 "ruff",
+                "fsautocomplete",
             ]
         );
     }
