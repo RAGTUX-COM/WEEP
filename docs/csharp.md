@@ -106,6 +106,12 @@ To check at rung 1: roslyn-ls's settings sections (recalled: pipe-separated name
 `workspace/_roslyn_projectNeedsRestore`, which WEEP must answer with the Restore offer, never a
 restore); decompiled and metadata documents (a URI scheme WEEP opens read-only); how
 `--autoLoadProjects` chooses among several solutions.
+**Checked at rung 1** ("Rung 1: C#'s server"): the sections are answered from `weep.roslyn.*`
+by their own names, no map; there is no "needs restore" request in 5.7.0, only a log line once
+its own restore is off, said to the user; decompiled types are files in its `TMPDIR` and
+generated sources `roslyn-source-generated:` documents, both opened read-only;
+`--autoLoadProjects` did not load in 5.7.0, so WEEP sends `solution/open` for a workspace's one
+solution, else `project/open` for every project.
 
 ### 2. F#: FsAutoComplete
 
@@ -477,7 +483,7 @@ rung 1 is the cheapest of the pack.
 | Rung | What | Open tool (licence, version the probe ran) | Size | State |
 |---|---|---|---|---|
 | 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M | Built 2026-12-20 (`lane/dotnet0`, "Rung 0: text" below): tree-sitter-c-sharp 0.25.0, tree-sitter-fsharp 0.3.13, Razor too (tree-sitter-razor-modern 1.2.1); colours measured against Fleet; project files without a row until rung 5 |
-| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | Not started |
+| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | F#'s half built 2026-12-20 (`lane/fs-server`, "Rung 1: F#'s server" below): FsAutoComplete 0.83.0 with Fantomas 7.0.3 through it, its state in WEEP's cache, the dead proxy; the shared .NET plumbing (environment, `dotnet` as install manager, CSharpier) built on `lane/dotnet-tools` ("Rung 1: the shared .NET plumbing"); C#'s half built 2026-12-20 (`lane/cs-server`, "Rung 1: C#'s server" below): roslyn-ls 5.7.0 (5.8.0 the install's pin), else csharp-ls 0.24.0, pull diagnostics, the projects told, no restore of its own and its log said, documents that are no files read-only, the dead proxy; Razor left at rung 0 |
 | 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Not started |
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Not started |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
@@ -595,6 +601,453 @@ are unsaid, but its colours there may be off until the grammar grows); the inher
 (`relations.rs`) wait for rung 1's type hierarchy, as do test calls (rung 3). Rung 1 next:
 roslyn-ls (else csharp-ls) and FsAutoComplete on a file of theirs with Smart Mode on.
 
+### Rung 1: the shared .NET plumbing
+
+Built 2026-12-20 on `lane/dotnet-tools`, beside the servers' lanes (`lane/cs-server`: roslyn-ls
+and csharp-ls; `lane/fs-server`: FsAutoComplete and Fantomas through it), which use what is
+here and write no plumbing of their own. Checked against the SDK and CSharpier in nixpkgs
+(`dotnet-sdk_10`, SDK 10.0.404; `csharpier` 1.2.6).
+
+**The environment of every .NET process WEEP starts** (`weep_toolchain::dotnet::environment()`,
+by name `weep_toolchain::environment_of("dotnet")`, in the crate where the SDK's toolchain kind
+comes at rung 2; `dotnet::apply(&mut Command)` sets it on a command). Each variable, and why:
+
+| Variable | Why |
+|---|---|
+| `DOTNET_CLI_TELEMETRY_OPTOUT=1` | Every `dotnet` command sends telemetry otherwise ("The network") |
+| `DOTNET_NOLOGO=1` | No welcome banner in output WEEP reads |
+| `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` | No background check of the workload manifests (network) |
+| `DOTNET_GENERATE_ASPNET_CERTIFICATE=false` | The first run makes an HTTPS development certificate otherwise: seen on a scratch home, a `.pfx` in `~/.dotnet/corefx/cryptography/x509stores/my` and an `aspNetCertificateSentinel` |
+| `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` | The first run adds the global tools' folder to the user's `PATH` otherwise (seen: its `toolpath.sentinel`) |
+| `DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=true` | The first run's check of the installed workloads (the name is in the SDK's `dotnet.dll`) |
+| `DOTNET_STARTUP_HOOKS`, `DOTNET_MODIFIABLE_ASSEMBLIES` taken away when inherited | Hot Reload is never armed by WEEP ("Environment notes from the live lane") |
+| `TMPDIR` set to `/tmp/weep-<uid>` when needed | Below |
+| `DOTNET_ROOT`, when neither it nor `DOTNET_ROOT_<ARCH>` is set | The install of the `dotnet` on `PATH` (its folder, links followed, when it holds `host/fxr`): a tool's apphost shim does not look on `PATH`, and on NixOS it said "You must install .NET to run this application" without it |
+
+`DOTNET_SKIP_FIRST_TIME_EXPERIENCE` is not set: SDK 10 reads it nowhere (its name, in UTF-8 or
+UTF-16, is in none of the SDK's files); the three first-run variables above are what is left of
+that experience. With them, a first run on a scratch home wrote only
+`10.0.404.dotnetFirstUseSentinel` and NuGet's migration marker.
+
+**The temporary folder, exactly.** .NET puts its Unix sockets in `Path.GetTempPath()`: `TMPDIR`
+with a `/` after it, or `/tmp/` where it is unset or empty. A program of WEEP's own made
+`NamedPipeServerStream`s with ever longer names: under a 58-byte `TMPDIR` the last that worked
+gave a 107-byte path, the next threw "is of an invalid length for use with domain sockets"
+(Linux's `sun_path` is 108 bytes with its NUL; macOS's 104). The longest name .NET makes there
+is the runtime's diagnostics socket, `dotnet-diagnostic-<pid>-<key>-socket` (seen:
+`dotnet-diagnostic-265259-24502467-socket`), at most 53 bytes (a pid of 7 digits, a key of 20);
+Hot Reload's pipe is `CoreFxPipe_` and a GUID, 47. MSBuild's and the compiler server's pipes go
+to `/tmp` itself. Under a 102-byte `TMPDIR` the diagnostics socket was silently not made. So the
+rule (`dotnet::needs_short_temp`): when the temporary folder with its `/` plus 53 bytes passes
+107 (103 on macOS), the process gets `/tmp/weep-<uid>` (made once a run, mode 0700, used only
+if the user's own and no link; else the inherited one stays and stderr says so). Never on
+Windows.
+
+**How a row gets it.** A `[[server]]` row says `environment = "dotnet"`
+(`weep_lang::Server::environment`, a new field of the pack format, `docs/plugins.md`): the
+server's command (`weep_lsp::servers::find`, `configured`, through `find_for_user`) carries
+`weep_lsp::servers::row_environment(row)` in its `env`, applied after the chosen toolchain's
+variables when `Client::spawn` starts it (so it wins: the SDK's kind at rung 2 must hand its
+chosen install to `dotnet::environment` as `DOTNET_ROOT`, not set it beside). A formatter's `runs.cli` takes the same key. Rows of
+the Python and Node.js kinds keep their toolchains' environments as before (the kind's own
+variables through the resolver); the SDK's kind at rung 2 adds its install's to this.
+
+**`dotnet`, the third install manager** (decision 9). A server row's
+`install.into_folder = { manager = "dotnet", packages = ["<id>"] }` makes the missing-server
+notification's link run, on the click only, `dotnet tool install --tool-path
+<servers/<row>> <id>` (`--version <v>` added for a package written `<id>@<version>`; one
+package an install, a row with more gets no link), in that folder (so a cloned repository's
+`NuGet.Config` does not choose where a program WEEP runs comes from; the user's own does) and
+under the environment above (`weep_lsp::servers::install_command` returns an `InstallCommand`
+with `program`, `args`, `env` and `cwd`, for every manager: npm and uv now also run in their
+folder). The tool's shim is put in the folder itself (`<folder>/<command>`, `.exe` on Windows),
+the package under `<folder>/.store/<id>/<version>`; the server finding looks there after the
+toolchain (none yet) and before `PATH`, never in a project's folder (a project's .NET tool
+runs through `dotnet tool run`). Tested against the real SDK with no network
+(`crates/weep-lsp/tests/dotnet_tool.rs`): a tiny tool packed with `dotnet pack` into a folder
+that a `NuGet.Config` makes the only source, installed by the composed command (0.4 s), found,
+run through its shim under the environment; a package the source lacks fails with its name in
+the output (by hand: an `http:` source was refused at once, NuGet asking for HTTPS). The siblings' install lines should say what a
+user types (`dotnet tool install --global csharp-ls`).
+
+**nuget.org** (checked 2026-12-20 by a plain HTTPS GET, no credentials, of
+`https://api.nuget.org/v3-flatcontainer/<id>/index.json` for the versions and of the newest
+version's `.nuspec` for its `packageType` and licence):
+
+| Id | On nuget.org | Package type | Newest (stable) | Licence |
+|---|---|---|---|---|
+| `csharp-ls` | yes, 51 versions | `DotnetTool` | 0.30.0 | MIT |
+| `fsautocomplete` | yes, 110 | `DotnetTool` | 0.88.3 | Apache-2.0 |
+| `csharpier` | yes, 106 | `DotnetTool` | 1.4.3 | MIT |
+| `fantomas` | yes, 377 | `DotnetTool` | 8.1.3 (9.0.0-alpha-003 newest) | Apache-2.0 |
+| `roslyn-language-server` | yes, 12, **prereleases only** (5.5.0-2.26078.4 to 5.13.0-1.26514.10) | `DotnetTool` | none stable | MIT; authors Microsoft, repository dotnet/roslyn |
+
+So roslyn-ls is a .NET tool on nuget.org (decision 9's check), but `dotnet tool install` finds
+no stable version of it: its row must pin one (`roslyn-language-server@<version>`, which
+installs a prerelease) or WEEP must add `--prerelease` (not done here). The id
+`Microsoft.CodeAnalysis.LanguageServer` is not on nuget.org; a
+`Microsoft.CodeAnalysis.LanguageServer.linux-x64` is (one version, no tool type), the VS Code
+extension's form. The commands each package installs (its `DotnetToolSettings.xml`) were not
+read: the rows' program names are the servers' lanes'.
+
+**CSharpier** (decision 5), a `[[formatter]]` row of `packs/dotnet/languages.toml` on WEEP's
+own keys named as Prettier's (`weep.csharpier.mode`, default `Auto`;
+`weep.csharpier.applicableFilesGlob`, default `{**/*,*}.cs`; `weep.csharpier.specificBinary`),
+`reformats = true` (it stands in for roslyn-ls's formatting where it runs, as Prettier does for
+the web's servers). Found (`weep_format::find`): the program the user names; else the
+project's local tool, the nearest tool manifest (`.config/dotnet-tools.json`, then
+`dotnet-tools.json`, from the file's folder up, stopping at `"isRoot": true`) that lists
+`csharpier`, once restored into the NuGet folder (`NUGET_PACKAGES`, else
+`~/.nuget/packages`; a `globalPackagesFolder` elsewhere is not read), run as `dotnet tool run
+csharpier -- ...` in the manifest's folder (one not restored is not run: `dotnet tool run` only
+says "Run dotnet tool restore", reaching nothing, and WEEP never restores); else a
+`.csharpierrc`, `.csharpierrc.json`, `.csharpierrc.yaml` or `.csharpierrc.yml` in the file's
+folder or above with a `csharpier` on `PATH`; under `Enabled`, `PATH`, else said missing with
+`dotnet tool install csharpier` (the project's line; WEEP never installs it). It runs on the
+unsaved text as `csharpier format --write-stdout --stdin-path <file>` (CSharpier 1.x's help;
+0.x's `dotnet-csharpier` is not supported), with the reformat's timeout, under .NET's
+environment, its answer as minimal edits: about 0.4 s a run on this machine, 0.5 s through
+`dotnet tool run`; a file its `.csharpierignore` names prints nothing (the text is left), a
+syntax error exits 1 with the compiler's line (`CS1026`) on standard error, said once a file;
+CRLF in gives CRLF out (read as the buffer's ending). No range: a selection's reformat formats
+the whole file, as Stylelint's. Its "On reformat" rows show only where a `.cs` file is: the
+rows' presence is now per formatter (`weep_format::present_rows`; Prettier's no longer show in
+a C#-only workspace, nor CSharpier's in a web one). Tested against the real CSharpier both ways
+(`crates/weep-format/src/real_dotnet.rs`, `nix-shell -p csharpier dotnet-sdk_10`): beside a
+`.csharpierrc.json` (its `printWidth` read), and as a local tool restored from the `.nupkg`
+nixpkgs' CSharpier carries, as a folder source, into a scratch NuGet folder.
+
+**Rule 4.** Nothing of this runs or shows without a C# file: the environment is used only by
+rows and installs of .NET's, the install only on the click, CSharpier only on a `.cs` file's
+reformat and its settings only with a `.cs` file in the index.
+
+**Left**: `--allow-roll-forward` on installs (a tool built for an older runtime on a machine
+with only a newer one; the flag is SDK 9's and later, so not passed); `--prerelease` for
+roslyn-ls; a `globalPackagesFolder` from `NuGet.Config`; the SDK's toolchain kind (rung 2)
+choosing which `dotnet` installs and runs; CSharpier's `server` mode (one process for many
+files) if the per-file start is too slow; the probe of Fleet's own words for these rows.
+
+### Rung 1: F#'s server
+
+Built 2026-12-20 on `lane/fs-server` (from `dotnet1`, with `lane/dotnet-tools`' plumbing
+merged in), F#'s half of rung 1; C#'s servers are the sibling lane `cs-server`'s.
+Checked against nixpkgs' FsAutoComplete 0.83.0 (Apache-2.0), Fantomas 7.0.3 (Apache-2.0) and
+the .NET SDK 10.0.404 (MIT), `nix-shell -p fsautocomplete fantomas dotnet-sdk_10`.
+
+**The row** (`packs/dotnet/languages.toml`, `fsautocomplete`): F#'s only server (decision 2),
+on `.fs`, `.fsi`, `.fsx` and `.fsscript` files.
+
+- **Started** as `fsautocomplete --state-directory <folder>` (the flags checked against its
+  `--help`; it has no `--stdio`, standard input is its default). Its help says the state folder
+  "should be a per-workspace location" and defaults it to the working folder, the project, so
+  the row names the argument (`state_folder_arg`) and WEEP gives it
+  `server-state/fsautocomplete/<root>-<hash>` in WEEP's cache (`servers::state_folder`): one per
+  server and root, made before the start, the same at every start. Tested: the folder is made
+  and nothing new appears in the project but what MSBuild's design-time build writes into
+  `obj/` (`App.AssemblyInfo.fs` and its kin, as every IDE's evaluation does) and an empty
+  `bin/Debug/<framework>/` (seen in the Files panel of the screen check).
+- **Once a workspace** (`roots = "workspace"`, no root markers): it peeks below the root for
+  solutions and projects itself (`AutomaticWorkspaceInit`, its `WorkspaceModePeekDeepLevel`),
+  loads a script with no project, and its state folder is per workspace by its own help; root
+  markers are exact names, and a project file is `<name>.fsproj`. A workspace of several
+  solutions gets FsAutoComplete's own choice (not tried).
+- **Settings** under `weep.fsautocomplete.*`, the flat object of its `FSharpConfigDto` sent as
+  `initializationOptions` and pushed in `workspace/didChangeConfiguration` as `{"FSharp":
+  ...}` (`init_from_settings`, `push_settings`: it never asks). Defaults:
+  `AutomaticWorkspaceInit` on (no `fsharp/workspacePeek` and `fsharp/workspaceLoad` from WEEP,
+  rule 5), `EnableAnalyzers` off (they load analyzer assemblies from the project's packages,
+  `AnalyzersPath`), `GenerateBinlog` off (it writes a binary log). Tested: a user's
+  `weep.fsautocomplete.inlayHints.typeAnnotations: false` takes the type hint away. The keys it
+  reads (its 0.83 assembly's record fields, read off the binary's metadata, so names only):
+  `AutomaticWorkspaceInit`, `WorkspaceModePeekDeepLevel`, `ExcludeProjectDirectories`,
+  `KeywordsAutocomplete`, `ExternalAutocomplete`, `FullNameExternalAutocomplete`,
+  `ResolveNamespaces`, `SimplifyNameAnalyzer` (with `...Exclusions`), `UnusedOpensAnalyzer`,
+  `UnusedDeclarationsAnalyzer`, `UnnecessaryParenthesesAnalyzer`, `EnableAnalyzers`,
+  `AnalyzersPath`, `IncludeAnalyzers`, `ExcludeAnalyzers`, `DisableInMemoryProjectReferences`,
+  `LineLens`, `EnableReferenceCodeLens`, `CodeLenses`, `PipelineHints`, `InlayHints`,
+  `InlineValues`, `Linter`, `LinterConfig`, `UseSdkScripts`, `DotNetRoot`,
+  `FSIExtraParameters` (and the shared and interactive ones), `FSICompilerToolLocations`,
+  `TooltipMode`, `GenerateBinlog`, `AbstractClassStubGeneration`, `InterfaceStubGeneration`,
+  `RecordStubGeneration`, `UnionCaseStubGeneration` (with their bodies and identifiers),
+  `AddPrivateAccessModifier`, `Notifications`, `Fsac` (`CachedTypeCheckCount`,
+  `ParallelReferenceResolution`, ...), `Debug`. **FSharpLint**: this build carries no
+  FSharpLint assembly (no `FSharpLint*.dll` beside it), so `Linter` does nothing here;
+  decision 2's "its own default" stands. **Telemetry**: none but OpenTelemetry's exporter,
+  off unless `--otel-exporter-enabled`.
+- **The network** (rule 4): no setting turns off Source Link, which on go to definition into a
+  library fetches the library's source from the address the PDB names (its log: "attempting
+  SourceLink"; the SDK's FSharp.Core in nixpkgs names no address, so the test saw it fail
+  locally), nor the F# Compiler Service's restore of a script's `#r "nuget: ..."`, which runs
+  as soon as the script is read (into `~/.packagemanagement`). So the row takes the web pack's
+  dead proxy as an `http` section (`weep.http.*`, `http://127.0.0.1:9`, step 7's decision 3),
+  which `set_proxy_env` puts into its process's `HTTP_PROXY` and kin; the user's own
+  `weep.json.schemaDownload.enable` takes it away as for Volar's servers. Tested: a script's
+  `#r "nuget: Newtonsoft.Json"` fails at `127.0.0.1:9`; the whole module run under `strace -e
+  connect` in a network namespace with no route made no connection but to that proxy and local
+  sockets. Its MSBuild evaluation did not restore (an `obj/` removed stayed without
+  `project.assets.json`) and loaded the project anyway.
+- **Install**: `dotnet tool install --global fsautocomplete` as the line, and on the click
+  `into_folder = { manager = "dotnet", packages = ["fsautocomplete"] }`, the shared plumbing's
+  `dotnet tool install --tool-path servers/fsautocomplete fsautocomplete` (merged from
+  `dotnet1`; FsAutoComplete is a .NET tool on nuget.org, newest stable 0.88.3 as that lane
+  checked; the install itself not run here, rule 4).
+- **Its environment**: `environment = "dotnet"`, so the process gets
+  `weep_toolchain::dotnet::environment()` (telemetry, logo and first run off, `DOTNET_ROOT`,
+  startup hooks removed, a short `TMPDIR` where the inherited one would break .NET's sockets).
+  The live tests set the two variables on the command themselves (they start the row through
+  `servers::find`) and run under a short `TMPDIR`.
+
+**Fantomas** (decision 5): Reformat Code on an F# file reaches FsAutoComplete's
+`textDocument/formatting` through the common steps (`workspace/smart/format.rs`; no formatter
+row, as for Ruff's), off on save by default (`editor.formatOnSave`). FsAutoComplete runs
+Fantomas in its daemon mode through `Fantomas.Client`: the project's `dotnet tool` (its
+`.config/dotnet-tools.json`), else a global one, else `fantomas` on `PATH` (the last checked:
+the test's Fantomas is nixpkgs' on `PATH`; the first two from its messages, "fantomas was
+installed locally" and "...globally"). With none it asks the client, `window/showMessageRequest`
+"No Fantomas install was found." with "Install locally" and "Install globally", which would run
+`dotnet tool install fantomas` (`-g`). WEEP never answers a server's question with one of its
+choices (`client.rs`: the answer is `null`), and now says the question as the server's message;
+the row's `messages` say it in WEEP's words once a session, with the install lines. Tested with
+`PATH` holding no `fantomas` and a scratch home: the words come, and no tool manifest and no
+global tool appear.
+
+**Its own notifications**: `fsharp/notifyWorkspace` (the projects loading and loaded, the
+workspace's load finished), `fsharp/fileParsed`, `fsharp/documentAnalyzed` and
+`fsharp/testDetected` arrive as the client's `Event::Notification` and are read by nobody: the
+loading also comes as `$/progress` ("Loading 1 Projects", then "Typechecking <file>"), which the
+status bar's lightning already shows. **`fsharp/testDetected` is left to rung 3**: it arrives for
+every file the project holds, each with its `tests` (empty for the fixture's), and the Tests
+tool's gutter will read it there. Diagnostics are pushed (`publishDiagnostics`), the client's
+default; the compiler's code comes as a number (`FS0039` as `39`, source "F# Compiler").
+
+**Semantic tokens** (`semantic_keys`, a field of the table any server row may use): its legend
+is LSP's types and modifiers plus `member`, `cexpr`, `text`, `module`, `regexp` and the
+modifiers `mutable`, `disposable`, `extension`. Laid on rung 0's file (`SHAPES_FS`), the common
+mapping would paint over what tree-sitter paints as Fleet does: a function's and a member's
+declaration come as `function` and `method` (a call's colour, not the declaration's), a
+namespace as a plain name, a union case in a pattern as a constant, `this` and `_` as values, a
+constructor's call as a type, a computation expression's builder as a value. So the row paints
+only what the grammar cannot know, a mutable value's underline (`identifier.variable.mutable`,
+Fleet's key), and leaves every other token (`*`) to the grammar. Tested on `SHAPES_FS`: of its
+tokens only `count`'s four paint.
+
+**Tests** (`crates/weep-lsp/src/fsharp.rs`, seven, against the real servers; skipped with a
+message without `fsautocomplete` or `dotnet`, or when the offline restore fails): a project of
+two files (`Lib.fs`, `Program.fs`) and rung 0's `Shapes.fs`, and a script, made in a temporary
+folder with a `nuget.config` that clears every package source, restored offline (FSharp.Core
+comes from the SDK's own `library-packs` folder; checked in a network namespace with no route).
+Covered: diagnostics pushed (FS0039 on the right line), its loading as progress and its own
+notifications, hover with the doc comment, completion after `Lib.`, go to definition into the
+other file, rename across both files, the code action "Replace with 'total'", the inlay type
+hint, the state folder and an untouched project; a script with no project (hover, no error);
+the semantic tokens as above; formatting through Fantomas; a missing Fantomas said and never
+installed; a script's package reference meeting the dead proxy; the user's settings reaching
+it. Run with a scratch `HOME`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES`,
+`DOTNET_CLI_TELEMETRY_OPTOUT=1`, `DOTNET_NOLOGO=1` and `TMPDIR=/tmp/claude-1000/fs`: build
+with `cargo test -p weep-lsp --no-run`, then `nix-shell -p fsautocomplete fantomas
+dotnet-sdk_10 --run '<those variables> <test binary> fsharp::'`. Rule 4 in `pack.rs`
+(`fsautocomplete_starts_for_an_fsharp_file_alone`): its server is F# files' alone, a solution,
+project or other .NET file opened starts nothing.
+
+**Seen** (release build, `xprobe.py` display 381, scale 2, a scratch home, the tools from
+nixpkgs on `PATH`, a project of three files restored offline): with `Program.fs` open the
+server loaded the project in seconds; FS0039 underlined with its message at the line's end and
+the problem badge, the inlay type hints (`: int`), the code vision row of `main` ("[]<string>
+-> int | 0 References"), the mutable `Lib.count` underlined, the grammar's colours otherwise
+untouched; hover on `Lib.add` with its signature and doc comment (its last line was
+FsAutoComplete's raw `<a href='command:fsharp.showDocumentation?...'>`, now dropped by
+`markup.rs`; the fix is tested, not seen again on screen); Alt+Enter on `totl`: "Replace with
+'total'" with its preview; Reformat Code (Alt+Shift+F) on `Messy.fs`: `let x = 1` and `let f a
+= a + 1` through Fantomas; no notification of FsAutoComplete's. The same in the tui skin (the
+quick fixes and preview on cells). Not seen: a missing Fantomas's notification (tested only).
+
+**What FsAutoComplete lacks** against Rider's F#: a type hierarchy (decision 2; the inheritance
+marks stay tree-sitter's), its decompiled view of a library without Source Link (it answers
+"MissingSourceFile" where Source Link has nothing), a restore (WEEP's rung 5 offers it on the
+click), a solution chosen among several by the user (rung 5, decision 6).
+
+**Left after F#'s rung 1**: `fsharp/testDetected` for rung 3; the install on a click not
+tried against nuget.org; its code lenses (references, signatures)
+and call hierarchy reach the common tools as any server's and were not looked at one by one;
+inline values (`textDocument/inlineValue`) have no client side in WEEP; `fsharp/signature`,
+`fsharp/documentation` and its other requests are not asked; F# Interactive is rung 6.
+
+### Rung 1: C#'s server
+
+Built 2026-12-20 on `lane/cs-server` (from `dotnet1`, with the `dotnet-tools` and `fs-server`
+lanes merged in), C#'s half of rung 1. Checked against nixpkgs' roslyn-ls 5.7.0-1.26220.12
+(MIT, `Microsoft.CodeAnalysis.LanguageServer`), csharp-ls 0.24.0 (MIT) and the .NET SDK
+10.0.404, `nix-shell -p roslyn-ls csharp-ls dotnet-sdk_10`; and roslyn-ls 5.8.0-1.26252.1 from
+nuget.org (its .NET tool `roslyn-language-server`, installed once by hand into a scratch folder
+to see its shim's name and its load; never by a test).
+
+**The row** (`packs/dotnet/languages.toml`, `roslyn`, named "Roslyn": both run on it): decision
+1 as a rule of three programs, the first found wins: `roslyn-language-server --stdio` (the .NET
+tool's name), `Microsoft.CodeAnalysis.LanguageServer --stdio` (nixpkgs'), `csharp-ls
+--features metadata-uris`. Every flag checked against `--help` of the versions above.
+
+- **No `--clientProcessId`**: roslyn-ls watches the process id `initialize` sends ("Monitoring
+  client process <pid> for exit", its log). **No `--autoLoadProjects`**: 5.7.0 "discovered 1
+  projects to auto load" and never loaded it (the file stayed a loose file, its diagnostics a
+  loose file's, for minutes); 5.8.0 loads it. Both load what `project/open` names, so WEEP tells
+  the program its projects itself (`open_projects`, a program's field: `weep_lsp::projects`,
+  `smart/projects.rs`): **the plainest rule** until decision 6's choice is rung 5's: the
+  workspace's one `.sln` or `.slnx`, where it has exactly one, as `solution/open`; else, none or
+  several, every `.csproj` in the workspace's index (not under `bin/` or `obj/`) as
+  `project/open`, so nothing goes unloaded and nothing is chosen for the user. Sent once the
+  server is ready, and again when the index shows other projects. csharp-ls finds them itself
+  (a single `.sln` or `.slnx` at the root, else every project file below it).
+- **Once a workspace** (`roots = "workspace"`): Roslyn's workspace holds a whole solution, its
+  projects' references to each other and one MSBuild build host; a server per project would load
+  each shared project again. No root markers (they are exact names, and a project file is
+  `<name>.csproj`).
+- **Settings**: roslyn-ls asks `workspace/configuration` for 41 options by their
+  `.editorconfig`-like names, a `|` in the section's first part (and the same 21 again under
+  `visual_basic|`): `csharp|symbol_search.dotnet_search_reference_assemblies`,
+  `csharp|type_members.dotnet_member_insertion_location`, `...dotnet_property_generation_behavior`,
+  `csharp|completion.` `dotnet_show_name_completion_suggestions`,
+  `dotnet_provide_regex_completions`, `dotnet_show_completion_items_from_unimported_namespaces`,
+  `dotnet_completion_items_from_unimported_namespaces_commit_behavior`,
+  `dotnet_trigger_completion_in_argument_lists`; `csharp|quick_info.dotnet_show_remarks_in_quick_info`;
+  `navigation.dotnet_navigate_to_decompiled_sources`; `csharp|highlighting.` (JSON and regex
+  components); `csharp|inlay_hints.` (five `dotnet_enable_inlay_hints_for_*`, three
+  `dotnet_suppress_inlay_hints_for_*`, five `csharp_enable_inlay_hints_for_*`);
+  `csharp|code_style.formatting.indentation_and_spacing.` `tab_width`, `indent_size`,
+  `indent_style`, `csharp|code_style.formatting.new_line.end_of_line`,
+  `code_style.formatting.new_line.insert_final_newline`; `csharp|background_analysis.`
+  `dotnet_analyzer_diagnostics_scope`, `dotnet_compiler_diagnostics_scope`; `csharp|code_lens.`
+  `dotnet_enable_references_code_lens`, `dotnet_enable_tests_code_lens`;
+  `csharp|auto_insert.dotnet_enable_auto_insert`; `projects.` `dotnet_binary_log_path`,
+  `dotnet_enable_automatic_restore`, `dotnet_enable_file_based_programs`,
+  `dotnet_enable_file_based_programs_when_ambiguous`;
+  `navigation.dotnet_navigate_to_source_link_and_embedded_sources`;
+  `csharp|formatting.dotnet_organize_imports_on_format`. They are answered from `weep.roslyn.*`
+  as written (the server's own section `roslyn` is never asked; a section's dots are the path
+  into `weep.roslyn`'s tree, its `|` kept): no mapping table to keep. csharp-ls asks for
+  `csharp` alone, answered from `weep.csharp-ls.*` (its `CSharpConfiguration`: `logLevel`,
+  `applyFormattingOptions`, `analyzersEnabled`, `useMetadataUris`, `razorSupport`, ...).
+  **Defaults**: `projects.dotnet_enable_automatic_restore` false, `navigation.`
+  `dotnet_navigate_to_source_link_and_embedded_sources` false, `...decompiled_sources` true,
+  parameter-name hints (literal arguments too) and type hints (`var`'s and implicit ones) on
+  (roslyn-ls' own are off; Rider shows parameter names by default; estimates). **Telemetry**:
+  roslyn-ls' `--telemetryLevel` defaults to off (its help), csharp-ls has none.
+- **Its environment** (the `dotnet-tools` lane's helper): `environment = "dotnet"`. **The dead
+  proxy** (the `fs-server` lane's way): the row's `http` section, so Source Link turned on in a
+  workspace's settings, or MSBuild's NuGet SDK resolver for a project that names an SDK the
+  install lacks, reaches no network unless the user's own settings turn downloads on.
+- **Install** (decision 9, the `dotnet-tools` lane's manager): the line `dotnet tool install
+  --global roslyn-language-server --version 5.8.0-1.26252.1 (or: dotnet tool install --global
+  csharp-ls)`, and on the click `roslyn-language-server@5.8.0-1.26252.1` into
+  `servers/roslyn` (one package a row). roslyn-ls has no stable release on nuget.org (twelve
+  prereleases, 5.5.0-2 to 5.13.0-1; MIT, a `DotnetTool` package that asks for its licence's
+  acceptance); the pin is the one run here. `Microsoft.CodeAnalysis.LanguageServer` is not on
+  nuget.org. csharp-ls is (0.30.0 the newest stable) but is the user's own install.
+- **Razor's row gets no server** (decision 10): rzls, roslyn-ls' cohosting and csharp-ls'
+  `razor-support` are each still to be run on a `.razor` fixture; roslyn-ls registers watchers
+  for `.razor` and `.cshtml` files but WEEP sends it none.
+
+**Restore, never** (rule 4, "The network"). roslyn-ls restores an unrestored project by itself
+(`dotnet restore` on it, seen, with its "Restore" progress) unless
+`projects.dotnet_enable_automatic_restore` is false. The recalled
+`workspace/_roslyn_projectNeedsRestore` does not exist in 5.7.0: with the option off it says
+"Project <path> has unresolved dependencies" in its log alone (its `workspace/_roslyn_restore`
+and `..._restorableProjects` are the client's requests to it, not used). The row's `logged`
+entry says it to the user once a session ("<path> is not restored: its packages are missing
+until it is (dotnet restore). WEEP does not restore by itself"; `servers::logged` passes over
+the line's own prefix, `[project/open] `, and a path outside the workspace: roslyn-ls' own
+project for loose files, `roslyn-canonical-misc/` in its `TMPDIR`). The Restore offer is rung
+5's. A project with no package loads unrestored with its compiler and analyzer diagnostics.
+
+**Diagnostics** are pulled (`textDocument/diagnostic`, registered after the handshake with
+several identifiers; asked with none, the answer holds all of them: the compiler's, the SDK's
+analyzers'). The first answers are of a loose file (`IDE0290`, `IDE0005`): roslyn-ls then
+sends `workspace/diagnostic/refresh`, which the client now hands on (`Event::RefreshDiagnostics`)
+and the app asks again for every open file. Workspace diagnostics (`workspaceDiagnostics: true`
+on one registration) are not asked: WEEP's Problems tool keeps to open files and builds.
+
+**Documents that are no files** (`documents`, `weep_lsp::documents`, `smart/documents.rs`).
+roslyn-ls answers a declaration in the runtime with a decompiled file it writes into its
+`TMPDIR` (`MetadataAsSource/<guid>/DecompilationMetadataAsSourceFileProvider/<guid>/Console.cs`):
+opened where it is, its document read-only whatever its permissions (`Document::hold_read_only`;
+a file outside the workspace under the server's own `TMPDIR`). A source generator's output
+comes as `roslyn-source-generated://...` (found through `textDocument/implementation` on a
+`[GeneratedRegex]` partial method), its text from LSP 3.18's `workspace/textDocumentContent`
+(`{uri}` gives `{text}`; the recalled `_roslyn_getText` is not in 5.7.0). csharp-ls, with
+`metadata-uris`, answers `csharp:/<project>/decompiled/System.Console.cs`, its text from
+`csharp/metadata` (`{textDocument: {uri}}` gives `{source}`); without the feature, nothing. Both
+kinds are kept as read-only files in `server-documents/<row>/` of WEEP's cache and opened
+there.
+
+**Semantic tokens** (`semantic_keys`, the `fs-server` lane's field): roslyn-ls' legend is LSP's
+types plus 66 of its own (`controlKeyword`, `extensionMethod`, `field`, `recordClass`,
+`stringEscapeCharacter`, `excludedCode`, the `xmlDocComment*`, `regex*` and `json*` families,
+...) and the modifiers `static`, `ReassignedVariable`, `deprecated`; csharp-ls' is twenty
+standard ones with `static`, registered after the handshake (the client now takes a legend and
+trigger characters from a registration, and a `textDocument/semanticTokens` registration as
+offering `/full`). Unlike FsAutoComplete's, these tokens tell the kinds rung 0 paints apart
+with the same names, so the row maps each kind onto rung 0's key for it, and leaves what rung 0
+paints as Fleet does where the server would differ: a struct's and an enum's name (declared, in
+`identifier.typeParameter`'s colour), a static method (a call's colour, not italic), a
+namespace (a type's, not plain). What Smart Mode adds is where the grammar could not tell the
+kind (`Console` before a `.` in a type's colour, a field read alone in a field's); the list is
+`docs/fleet-probe.md`'s "C#'s server: what it paints and says". Checked on seven tokens of the
+fixture against each server.
+
+**Tests** (`crates/weep-lsp/src/csharp.rs`, two, against the real servers; skipped with a
+message without `dotnet` or a server): a project of one file in `/tmp/wcs*/Probe` (a short
+path), no package, never restored, the server started from the row as the app starts it, with a
+scratch `HOME`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES` and `TMPDIR`. roslyn-ls: the compiler's
+`CS0103` and `CS0219` beside the SDK analyzers' `IDE0059` and `CA1859`; "Probe.csproj is not
+restored" said from its log and no `obj/project.assets.json` made; its
+`workspace/projectInitializationComplete`; hover on `WriteLine`; completion after `shape.`;
+rename of `Circle` (three edits); a code action at the unread value; the `radius:` inlay hint;
+the semantic tokens on rung 0's keys; a declaration in the runtime into its decompiled file,
+handed out; the generated half of `Word()` and its text. csharp-ls: the same requests, its
+diagnostics the compiler's alone, its decompiled `csharp:` document's text. Build with `cargo
+test -p weep-lsp --no-run`, then `nix-shell -p roslyn-ls csharp-ls dotnet-sdk_10 --run '<test
+binary> csharp::'` (half a minute). Unit tests: `projects` (one solution, none or several, the
+build folders), `documents` (the schemes, the cache's paths, a kept file read-only, a server's
+temporary file), `servers` (the log line said, a dotted program name is its row's: nixpkgs'
+`Microsoft.CodeAnalysis.LanguageServer` had been taken for a `Microsoft.CodeAnalysis` with an
+extension, so its row's program was never found). Rule 4 in `pack.rs`
+(`csharps_server_starts_for_a_csharp_file_alone`): a solution, project, Razor page or other .NET
+file opened starts nothing.
+
+**The network**, checked: both servers under `strace -f -e trace=connect,sendto` through a
+project's load, the diagnostics, a hover, completion and a declaration into the runtime's
+metadata made no connection but to local sockets (its build host's pipes in `TMPDIR`, LTTng's).
+
+**Seen** (2026-12-20, release build, `xprobe.py` displays 371 and 372, scale 2, nixpkgs'
+roslyn-ls and SDK on `PATH`, a scratch `DOTNET_CLI_HOME` and `NUGET_PACKAGES`, the fixture's
+`Probe` project never restored; the scene is kept in the lane's scratch folder): with
+`Program.cs` open the project loaded in seconds; `CS0103` underlined red with its message at
+the line's end, `CS0219` and `IDE0059` in a warning's colour, `CA1859`, `IDE0060` and `IDE0290`
+as suggestions; the inlay hints `radius:`, `pattern:` and `string?`; the reference counts as
+code vision; the colours of rung 0 with `Console` and `Math` in a type's; the documentation
+popup on `WriteLine` (its signature, its summary, "Exceptions:"); completion after `shape.`
+(`Area` first); Alt+Enter on `unused`: "Remove redundant assignment", its Fix All twin,
+"Remove unused variable", "Introduce constant", ..., "Suppress or configure issues", with the
+preview of the first; Ctrl+B on `WriteLine` into the decompiled `Console.cs` tab, a typed key
+answered by the read-only card. The same in the tui skin. The first run showed two faults,
+both mended and seen gone in the second: the loose file's first diagnostics (`IDE0005`) stayed
+and `CS0103` never came (roslyn-ls sends `workspace/diagnostic/refresh` only to a client that
+says it takes it: `initialize` now says so, `workspace.diagnostics.refreshSupport`), and the
+documentation showed `stream\.` and `&nbsp;&nbsp;IOException` (`markup.rs` now reads Markdown's
+escapes and HTML's references). The notice of the unrestored project came as the bell's one
+notification (not opened in a shot). csharp-ls was not run on screen.
+
+**What each lacks.** csharp-ls: the analyzers (`IDE`, `CA`: the compiler's diagnostics only),
+code action kinds, source generators' documents (not checked further), the decompiled view
+without `metadata-uris`, a single maintainer (decision 1). roslyn-ls: nothing of the requests
+above; against Rider, groups A and B of the list as they stand. Both: no restore (rung 5's
+click), no choice among several solutions but WEEP's plainest rule.
+
+**Left after C#'s rung 1**: the Restore offer on the notice (rung 5); workspace diagnostics
+into the Problems tool; code lens counts, call and type hierarchy reach the common tools as any
+server's and were not looked at one by one; roslyn-ls' `_vs_onAutoInsert` (`///` doc stubs) and
+its `"..."` refactorings' options (D.2); Razor (decision 10); the install on a click not run
+against nuget.org by WEEP (rule 4; the package was installed by hand once).
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -637,7 +1090,7 @@ What of `dotnet` reaches the network by itself, and how WEEP keeps it from happe
 | Template update checks | `dotnet new` from a template package | `--no-update-check` (checked) |
 | Project SDKs from NuGet | MSBuild's NuGet SDK resolver, when a project names an SDK the install lacks (or `global.json`'s `msbuild-sdks`), at evaluation: so possibly in `dotnet msbuild -getProperty` and in a server's load (recalled) | **Not determined**: how to switch the resolver off for WEEP's evaluations; to check before rung 5 (D.12). Until then the evaluation runs only on the user's act |
 | Source Link sources | A server's "go to definition" into a library may fetch the library's sources (recalled: the C# extension's `dotnet.navigation.navigateToSourceLinkAndEmbeddedSources`) | Off unless a `weep.` key; decompiled source instead (local) |
-| A restore roslyn-ls would run | When it finds an unrestored project it asks the client (recalled) | Answered with the Restore offer; never restored by itself |
+| A restore roslyn-ls would run | When it loads an unrestored project it runs `dotnet restore` itself (seen, 5.7.0); it asks the client nothing | `projects.dotnet_enable_automatic_restore` false in its row's defaults: it then says so in its log, which WEEP says to the user; the Restore offer is rung 5's |
 | `#r "nuget: ..."` in an F# script; `#:package` in a file-based program | When the user runs it | The user's run reaches what it reaches; WEEP adds nothing |
 | nuget.org lookups for the manifest help | Typing in a project file | `weep.nuget.registryLookups`, default off (decision 8) |
 | Installs | The user's click | `dotnet tool install --tool-path` into WEEP's folder (decision 9), netcoredbg's pinned archive (decision 3) |
@@ -669,7 +1122,8 @@ reaches the network: test packages come from a variable naming a local folder, a
   `DOTNET_CLI_HOME` (or the home), `.templateengine/` and the tools' path marker (seen with a
   scratch home on 2026-12-20). The pack's tests run with a scratch `DOTNET_CLI_HOME` and
   `NUGET_PACKAGES`, as the probe's harness did.
-- **FsAutoComplete's state folder** defaults to the working folder (decision 2).
+- **FsAutoComplete's state folder** defaults to the working folder (decision 2); WEEP gives it
+  one in its cache ("Rung 1: F#'s server").
 - **What Rider writes into a solution** (`.idea/.idea.<Solution>/`, `*.sln.DotSettings.user`,
   `obj/rider.project.restore.info`): WEEP writes none of it; restore's own `obj/` files are
   the user's restore's.
@@ -699,16 +1153,17 @@ To settle before the rung that needs it:
   `IDE` or analyzer-package twin, and how many of the ~356 context actions a Roslyn one (an
   id-by-id mapping of the probe's `raw/static/inspections-csharp.tsv`; a fixture per action).
 - Whether roslyn-ls lets a client answer its "..." refactorings' options (D.2).
-- roslyn-ls's settings sections, its restore request, its metadata URIs, its choice among
-  several solutions under `--autoLoadProjects`, its workspace diagnostics (rung 1).
+- ~~roslyn-ls's settings sections, its restore request, its metadata URIs, its choice among
+  several solutions under `--autoLoadProjects`~~ (settled at rung 1, "Rung 1: C#'s server");
+  its workspace diagnostics (seen offered, not asked).
 - netcoredbg's `justMyCode` and step filtering, return values, `DebuggerDisplay`, per-type
   exception breakpoints (rung 4).
 - `dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
   (rung 3; needs test packages from a local feed).
 - MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
   reference coverlet's collector.
-- Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
-  (decision 9).
+- ~~Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
+  (decision 9).~~ Checked 2026-12-20: all five ("Rung 1: the shared .NET plumbing", "nuget.org").
 - Razor's three routes (decision 10).
 - `vsdbg`'s licence text, read by the owner once.
 

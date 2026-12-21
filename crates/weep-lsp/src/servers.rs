@@ -138,8 +138,16 @@ impl ServerCommand {
 
     /// The program found ([`weep_lang::Program`]) of the row, by name.
     pub fn program_row(&self) -> Option<&'static weep_lang::Program> {
-        let name = self.program.file_stem()?.to_str()?;
-        self.row?.programs.iter().find(|p| p.name == name)
+        // By the whole name, else without an extension (`.exe`, `.cmd`): a
+        // name with dots of its own (nixpkgs' roslyn-ls,
+        // `Microsoft.CodeAnalysis.LanguageServer`) has no extension to cut.
+        let file = self.program.file_name()?.to_str()?;
+        let stem = self.program.file_stem()?.to_str()?;
+        let programs = self.row?.programs.iter();
+        programs
+            .clone()
+            .find(|p| p.name == file)
+            .or_else(|| programs.clone().find(|p| p.name == stem))
     }
 
     /// Whether the settings are pushed to the server, not asked for (the
@@ -158,6 +166,48 @@ impl ServerCommand {
     pub fn rust_analyzer(&self) -> bool {
         self.row.is_none_or(|r| r.rust_analyzer)
     }
+
+    /// A row that keeps a state of its own (`Server::state_folder_arg`,
+    /// FsAutoComplete's `--state-directory`) is given its [`state_folder`]
+    /// under `cache`, made here: never the working folder, which is the
+    /// project. Nothing for any other row.
+    pub fn set_state_folder(&mut self, cache: &Path, root: &Path) {
+        let Some(row) = self.row else {
+            return;
+        };
+        let Some(arg) = row.state_folder_arg else {
+            return;
+        };
+        let folder = state_folder(cache, row, root);
+        let _ = std::fs::create_dir_all(&folder);
+        self.args.push(arg.to_string());
+        self.args.push(folder.display().to_string());
+    }
+}
+
+/// The folder in WEEP's cache (`cache`) where `server` started at `root`
+/// keeps its state: `server-state/<row>/<root's name>-<hash of its path>`,
+/// one per server and root, the same at every start.
+pub fn state_folder(cache: &Path, server: &weep_lang::Server, root: &Path) -> PathBuf {
+    // FNV-1a over the path's text: the same in every build of WEEP.
+    let hash = root
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let name: String = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(40)
+        .collect();
+    cache
+        .join("server-state")
+        .join(server.id)
+        .join(format!("{name}-{hash:016x}"))
 }
 
 /// A server that is not on this machine: its row, the programs that
@@ -202,6 +252,31 @@ impl Missing {
             self.places.push(place);
         }
     }
+}
+
+/// The C# and F# pack's rung 1: what a line of `server`'s log says to the
+/// user ([`weep_lang::Server::logged`]), with the entry it matched (WEEP
+/// says each once a session), for a server started at `root`. A line
+/// whose middle is a path outside `root` is not about the user's project
+/// (roslyn-ls' own project for loose files, in the temporary folder) and
+/// says nothing. Whatever comes before the entry's start in the line (its
+/// time, its context) is passed over.
+pub fn logged(
+    server: &'static weep_lang::Server,
+    line: &str,
+    root: &Path,
+) -> Option<(&'static weep_lang::Reworded, String)> {
+    server.logged.iter().find_map(|entry| {
+        // A log line carries a prefix of the server's own before its words
+        // (roslyn-ls': the request it was in, `[project/open] `).
+        let line = &line[line.find(entry.starts)?..];
+        let middle = entry.middle(line)?.trim();
+        let path = Path::new(middle);
+        if path.is_absolute() && !path.starts_with(root) {
+            return None;
+        }
+        Some((entry, entry.words(line)?))
+    })
 }
 
 /// The LSP language id of a file: its language's in the language table
@@ -250,12 +325,16 @@ pub fn find(
             args: program_args(program),
             row: Some(server),
             init_patch: None,
-            env: Vec::new(),
+            env: row_environment(server),
         };
         let Some(kind) = server.toolchain else {
             if let Some(package) = package {
                 let own = own.map(|own| (own_folder(own, server), IN_OWN_FOLDER));
-                let places = [Some((root.to_path_buf(), IN_PROJECT)), own];
+                // A .NET tool of the project runs through `dotnet tool
+                // run`, never from a folder of the project's.
+                let project =
+                    (package.manager != "dotnet").then(|| (root.to_path_buf(), IN_PROJECT));
+                let places = [project, own];
                 for (folder, place) in places.into_iter().flatten() {
                     match package_bin(package.manager, &folder, program.name) {
                         Some(path) => return Ok(found(path)),
@@ -367,8 +446,18 @@ pub fn configured(
             .unwrap_or_default(),
         row: Some(server),
         init_patch: None,
-        env: Vec::new(),
+        env: row_environment(server),
     })
+}
+
+/// The C# and F# pack's rung 1: the environment the row's family of tools
+/// gets ([`weep_lang::Server::environment`], `dotnet`), set on the process
+/// after the chosen toolchain's variables (`Client::spawn`), so it wins.
+pub fn row_environment(server: &weep_lang::Server) -> Vec<(String, Option<String>)> {
+    server
+        .environment
+        .map(weep_toolchain::environment_of)
+        .unwrap_or_default()
 }
 
 /// WEEP's own folder for `server` under `own` (its servers folder): where
@@ -381,13 +470,42 @@ pub fn own_folder(own: &Path, server: &weep_lang::Server) -> PathBuf {
     own.join(server.install_folder())
 }
 
+/// A package manager's command that installs a server into WEEP's folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallCommand {
+    /// The manager, found on `PATH`.
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The manager's family's environment (`dotnet`'s,
+    /// `weep_toolchain::environment_of`): each variable set, or taken away
+    /// with `None`.
+    pub env: Vec<(String, Option<String>)>,
+    /// Where it runs: the folder it installs into (made first), so no
+    /// project's configuration (a `NuGet.Config`, a `uv.toml`) chooses
+    /// where a program WEEP will run comes from; the user's own still does.
+    pub cwd: PathBuf,
+}
+
 /// The command that installs `server` into its [`own_folder`]: the row's
 /// package manager with the folder as its prefix. `None` for a row WEEP
-/// only shows the install line of, or when the manager is not on `PATH`.
-pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<(PathBuf, Vec<String>)> {
+/// only shows the install line of, when the manager is not on `PATH`, or
+/// for `dotnet` with other than one package.
+pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<InstallCommand> {
     let package = server.install.as_ref()?.into_folder.as_ref()?;
     let manager = find_on_path(package.manager)?;
-    let folder = own_folder(own, server).display().to_string();
+    let folder = own_folder(own, server);
+    let args = install_args(package, &folder)?;
+    Some(InstallCommand {
+        program: manager,
+        args,
+        env: weep_toolchain::environment_of(package.manager),
+        cwd: folder,
+    })
+}
+
+/// The arguments of [`install_command`] for `package` into `folder`.
+pub fn install_args(package: &weep_lang::Package, folder: &Path) -> Option<Vec<String>> {
+    let folder = folder.display().to_string();
     let mut args: Vec<String> = match package.manager {
         // Nothing of the install touches a project or asks a question.
         "npm" => vec!["install", "--prefix", &folder, "--no-audit", "--no-fund"],
@@ -402,13 +520,33 @@ pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<(PathBu
             "--target",
             &folder,
         ],
+        // The C# and F# pack (decision 9): a .NET tool into the folder
+        // alone, its shim beside (`<folder>/<command>`, `.exe` on
+        // Windows) and the package under `<folder>/.store`; no manifest
+        // and no global tool touched. One package an install; a version
+        // pinned as `<id>@<version>` is passed as `--version` (an exact
+        // version also takes a prerelease, roslyn-ls's only kind).
+        "dotnet" => {
+            let [one] = package.packages else {
+                return None;
+            };
+            let (id, version) = match one.split_once('@') {
+                Some((id, version)) if !id.is_empty() && !version.is_empty() => (id, Some(version)),
+                _ => (*one, None),
+            };
+            let mut args = vec!["tool", "install", "--tool-path", &folder, id];
+            if let Some(version) = version {
+                args.extend(["--version", version]);
+            }
+            return Some(args.into_iter().map(str::to_string).collect());
+        }
         _ => return None,
     }
     .into_iter()
     .map(str::to_string)
     .collect();
     args.extend(package.packages.iter().map(|p| p.to_string()));
-    Some((manager, args))
+    Some(args)
 }
 
 /// The program `name` a package manager put into `folder` when it
@@ -419,11 +557,14 @@ fn package_bin(manager: &str, folder: &Path, name: &str) -> Option<PathBuf> {
         "npm" => &["node_modules/.bin"],
         "uv" if cfg!(windows) => &["Scripts", "bin"],
         "uv" => &["bin"],
+        // `--tool-path` puts the shims in the folder itself.
+        "dotnet" => &[""],
         _ => &[],
     };
     bins.iter().find_map(|bin| {
         let dir = bin
             .split('/')
+            .filter(|part| !part.is_empty())
             .fold(folder.to_path_buf(), |dir, part| dir.join(part));
         find_in(&dir, name)
     })
@@ -809,6 +950,47 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row that keeps a state is given a folder of the cache, one per
+    /// root, the same at every start; any other row gets no argument.
+    #[test]
+    fn a_state_folder_is_the_caches_one_per_root() {
+        static ROW: weep_lang::Server = weep_lang::Server {
+            id: "keeper",
+            state_folder_arg: Some("--state-directory"),
+            ..weep_lang::Server::BLANK
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let one = state_folder(&cache, &ROW, Path::new("/w/one"));
+        assert_eq!(one, state_folder(&cache, &ROW, Path::new("/w/one")));
+        assert_ne!(one, state_folder(&cache, &ROW, Path::new("/v/one")));
+        assert!(one.starts_with(cache.join("server-state").join("keeper")));
+        assert!(one
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("one-"));
+        let command = |row| ServerCommand {
+            name: "x".into(),
+            program: PathBuf::from("x"),
+            args: Vec::new(),
+            row,
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let mut keeper = command(Some(&ROW));
+        keeper.set_state_folder(&cache, Path::new("/w/one"));
+        assert_eq!(
+            keeper.args,
+            ["--state-directory".to_string(), one.display().to_string()]
+        );
+        assert!(one.is_dir());
+        static OTHER: weep_lang::Server = weep_lang::Server::BLANK;
+        let mut other = command(Some(&OTHER));
+        other.set_state_folder(&cache, Path::new("/w/one"));
+        assert!(other.args.is_empty());
+    }
 
     #[test]
     fn cargo_is_on_the_path() {
@@ -1473,7 +1655,11 @@ mod tests {
     fn the_install_goes_into_the_servers_own_folder() {
         let eslint = weep_lang::server("eslint").unwrap();
         // npm may not be on a machine: then there is no offer.
-        if let Some((_, args)) = install_command(eslint, Path::new("/own")) {
+        if let Some(InstallCommand { args, cwd, env, .. }) =
+            install_command(eslint, Path::new("/own"))
+        {
+            // It runs in the folder it installs into, npm's environment as it is.
+            assert_eq!((cwd, env), (Path::new("/own").join("eslint"), Vec::new()));
             assert_eq!(
                 args,
                 [
@@ -1492,7 +1678,7 @@ mod tests {
         // The Python pack: Ruff through uv, into its folder's `bin`, with
         // no Python downloaded; basedpyright through npm.
         let ruff = weep_lang::server("ruff").unwrap();
-        if let Some((_, args)) = install_command(ruff, Path::new("/own")) {
+        if let Some(InstallCommand { args, .. }) = install_command(ruff, Path::new("/own")) {
             assert_eq!(
                 args,
                 [
@@ -1506,10 +1692,104 @@ mod tests {
             );
         }
         let pyright = weep_lang::server("pyright").unwrap();
-        if let Some((_, args)) = install_command(pyright, Path::new("/own")) {
+        if let Some(InstallCommand { args, .. }) = install_command(pyright, Path::new("/own")) {
             assert_eq!(args[..2], ["install", "--prefix"]);
             assert_eq!(args.last().map(String::as_str), Some("basedpyright"));
         }
+    }
+
+    /// The C# and F# pack (decision 9): `dotnet` is the third manager, a
+    /// .NET tool into the row's folder with `--tool-path`, one package a
+    /// row, a pin as `--version`; under .NET's environment; found as the
+    /// shim it puts in the folder itself, never in a project's folder.
+    #[test]
+    fn a_dotnet_tool_installs_into_its_folder_and_is_found_there() {
+        let package = |packages: &'static [&'static str]| weep_lang::Package {
+            manager: "dotnet",
+            packages,
+        };
+        let folder = Path::new("/own").join("csharp-ls");
+        let folder_s = folder.to_str().unwrap();
+        assert_eq!(
+            install_args(&package(&["csharp-ls"]), &folder).unwrap(),
+            ["tool", "install", "--tool-path", folder_s, "csharp-ls"]
+        );
+        assert_eq!(
+            install_args(
+                &package(&["roslyn-language-server@5.13.0-1.26514.10"]),
+                &folder
+            )
+            .unwrap(),
+            [
+                "tool",
+                "install",
+                "--tool-path",
+                folder_s,
+                "roslyn-language-server",
+                "--version",
+                "5.13.0-1.26514.10"
+            ]
+        );
+        // `dotnet tool install` takes one package; an empty pin is no pin.
+        assert_eq!(install_args(&package(&["a", "b"]), &folder), None);
+        assert_eq!(install_args(&package(&[]), &folder), None);
+        assert_eq!(
+            install_args(&package(&["csharp-ls@"]), &folder)
+                .unwrap()
+                .last()
+                .unwrap(),
+            "csharp-ls@"
+        );
+
+        static ROW: weep_lang::Server = weep_lang::Server {
+            id: "weep-test-dotnet-tool",
+            name: "A .NET tool",
+            programs: &[weep_lang::Program {
+                name: "weep-test-dotnet-tool",
+                args: &[],
+                plugins_at: None,
+                open_projects: None,
+            }],
+            environment: Some("dotnet"),
+            install: Some(weep_lang::Install {
+                line: "dotnet tool install --global weep-test-dotnet-tool",
+                into_folder: Some(weep_lang::Package {
+                    manager: "dotnet",
+                    packages: &["weep-test-dotnet-tool"],
+                }),
+            }),
+            ..weep_lang::Server::BLANK
+        };
+        if let Some(command) = install_command(&ROW, Path::new("/own")) {
+            assert_eq!(command.cwd, Path::new("/own").join("weep-test-dotnet-tool"));
+            assert!(command
+                .env
+                .contains(&("DOTNET_CLI_TELEMETRY_OPTOUT".into(), Some("1".into()))));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (project, own) = (dir.path().join("project"), dir.path().join("servers"));
+        let shim = |folder: &Path| {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = folder.join(if cfg!(windows) {
+                "weep-test-dotnet-tool.exe"
+            } else {
+                "weep-test-dotnet-tool"
+            });
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        // A program of that name in the project's root is not the tool.
+        shim(&project);
+        assert!(find(&ROW, &project, Some(&own)).is_err());
+        let in_own = shim(&own_folder(&own, &ROW));
+        let found = find(&ROW, &project, Some(&own)).unwrap();
+        assert_eq!(found.program, in_own);
+        // The server starts under .NET's environment.
+        assert!(found
+            .env
+            .contains(&("DOTNET_NOLOGO".into(), Some("1".into()))));
+        let missing = find(&ROW, &dir.path().join("elsewhere"), None).unwrap_err();
+        assert_eq!(missing.places, [ON_PATH]);
     }
 
     /// The Python pack: a server of the interpreter's kind is the chosen
@@ -1657,5 +1937,49 @@ mod tests {
         weep_toolchain::deactivate(&workspace);
         weep_toolchain::deactivate(&project);
         assert_eq!((found, at_workspace), (in_project, in_workspace));
+    }
+
+    /// The C# and F# pack's rung 1: roslyn-ls says in its log alone that a
+    /// project is not restored; WEEP says it to the user, for the
+    /// workspace's projects only.
+    #[test]
+    fn a_projects_missing_restore_is_said_from_the_log() {
+        let row = weep_lang::server("roslyn").unwrap();
+        let root = Path::new("/w");
+        let line = "[project/open] [LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
+        let (_, says) = logged(row, line, root).unwrap();
+        assert!(
+            says.starts_with("/w/App/App.csproj is not restored"),
+            "{says}"
+        );
+        assert!(says.contains("dotnet restore"), "{says}");
+        // Its own project for loose files, in the temporary folder.
+        let misc = "[LanguageServerProjectLoader] Project /tmp/roslyn-canonical-misc/1/Canonical.csproj has unresolved dependencies";
+        assert_eq!(logged(row, misc, root), None);
+        let other =
+            "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
+        assert_eq!(logged(row, other, root), None);
+    }
+
+    /// A program whose name has dots of its own is its row's program.
+    #[test]
+    fn a_dotted_program_name_is_its_rows() {
+        let row = weep_lang::server("roslyn").unwrap();
+        let command = |path: &str| ServerCommand {
+            name: row.name.into(),
+            program: PathBuf::from(path),
+            args: Vec::new(),
+            row: Some(row),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let dotted = command("/nix/bin/Microsoft.CodeAnalysis.LanguageServer");
+        assert_eq!(
+            dotted.program_row().map(|p| p.name),
+            Some("Microsoft.CodeAnalysis.LanguageServer")
+        );
+        assert!(dotted.program_row().unwrap().open_projects.is_some());
+        let exe = command("C:/tools/csharp-ls.exe");
+        assert_eq!(exe.program_row().map(|p| p.name), Some("csharp-ls"));
     }
 }

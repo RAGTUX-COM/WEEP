@@ -24,6 +24,8 @@
 //!   toolchain's program, and the toolchain's variables and `PATH` go with
 //!   it. With nothing chosen the resolver changes nothing, so a workspace
 //!   whose user never chose runs what it ran before.
+//! - [`dotnet`]: the environment of every .NET process WEEP starts
+//!   ([`environment_of`] by name), where the .NET SDK's kind will live.
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -31,6 +33,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+pub mod dotnet;
 #[cfg(windows)]
 pub mod job;
 pub mod node;
@@ -88,6 +91,18 @@ pub struct Kind {
 pub fn kinds() -> &'static [Kind] {
     static KINDS: [Kind; 3] = [rust::KIND, node::KIND, python::KIND];
     &KINDS
+}
+
+/// The environment a family of tools needs on every process WEEP starts of
+/// it, by the name a language server's row (`weep_lang::Server::environment`),
+/// a formatter's row and an install manager give: each variable set, or
+/// taken away with `None`; nothing for a name of no such family. `dotnet`
+/// is the .NET SDK's ([`dotnet::environment`]).
+pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
+    match name {
+        "dotnet" => dotnet::environment(),
+        _ => Vec::new(),
+    }
 }
 
 /// The kind with this id.

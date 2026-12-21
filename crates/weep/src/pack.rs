@@ -758,8 +758,8 @@ mod tests {
 
     /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
     /// F# or Razor file makes nothing of the pack present, and with one the
-    /// pack brings no tool on any rung, no toolchain and no adapter (its
-    /// rows are text until rung 1).
+    /// pack brings no tool on any rung, no toolchain and no adapter (F#'s
+    /// server is rung 1's, started only for an F# file opened).
     #[test]
     fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
         let project = [
@@ -807,6 +807,78 @@ mod tests {
         // Disassembly) are a folder's whose languages have none, as plain
         // text's are; rung 4 brings netcoredbg.
         assert!(here.has(Rung::NativeDebug));
+    }
+
+    /// F#'s rung 1 (rule 4): a server starts only for a file of a language
+    /// whose row names it, opened with Smart Mode on
+    /// (`workspace/smart.rs`, `ensure_servers`). FsAutoComplete is F#'s
+    /// files' alone: a solution, a project file or anything else of a .NET
+    /// folder opened starts nothing.
+    #[test]
+    fn fsautocomplete_starts_for_an_fsharp_file_alone() {
+        let servers_of = |path: &str| -> Vec<&str> {
+            weep_lang::of_path(Path::new(path))
+                .map(|l| l.servers().map(|s| s.id).collect())
+                .unwrap_or_default()
+        };
+        for path in [
+            "src/Lib/Lib.fs",
+            "src/Lib/Lib.fsi",
+            "build.fsx",
+            "x.fsscript",
+        ] {
+            assert_eq!(servers_of(path), ["fsautocomplete"], "{path}");
+        }
+        for path in [
+            "App.sln",
+            "App.slnx",
+            "src/Lib/Lib.fsproj",
+            "src/App/App.csproj",
+            "Directory.Build.props",
+            "global.json",
+            "NuGet.Config",
+            ".config/dotnet-tools.json",
+            ".fantomasignore",
+            ".editorconfig",
+            "paket.dependencies",
+        ] {
+            assert!(!servers_of(path).contains(&"fsautocomplete"), "{path}");
+        }
+        assert!(!present(&["src/Lib/Lib.fsproj", "App.sln"]).has_language("fsharp"));
+    }
+
+    /// C#'s rung 1 (rule 4): C#'s server (roslyn-ls, else csharp-ls)
+    /// starts only for a C# file opened with Smart Mode on; a solution, a
+    /// project file, a Razor page or anything else of a .NET folder starts
+    /// nothing, and the projects it is told to load are read from the
+    /// workspace's files only once it runs.
+    #[test]
+    fn csharps_server_starts_for_a_csharp_file_alone() {
+        let servers_of = |path: &str| -> Vec<&str> {
+            weep_lang::of_path(Path::new(path))
+                .map(|l| l.servers().map(|s| s.id).collect())
+                .unwrap_or_default()
+        };
+        for path in ["src/App/Program.cs", "build.csx"] {
+            assert_eq!(servers_of(path), ["roslyn"], "{path}");
+        }
+        for path in [
+            "App.sln",
+            "App.slnx",
+            "src/App/App.csproj",
+            "src/Lib/Lib.fsproj",
+            "src/App/Pages/Index.razor",
+            "Views/Home.cshtml",
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "global.json",
+            "NuGet.Config",
+            ".config/dotnet-tools.json",
+            ".editorconfig",
+        ] {
+            assert!(!servers_of(path).contains(&"roslyn"), "{path}");
+        }
+        assert!(!present(&["src/App/App.csproj", "App.sln"]).has_language("csharp"));
     }
 
     #[test]

@@ -97,8 +97,12 @@ mod tests {
 
     #[test]
     fn the_steps_run_in_webstorms_order() {
-        let all = plan(|_| true, true, false);
+        let web = only(&["stylelint", "eslint", "prettier"]);
+        let all = plan(web, true, false);
         assert_eq!(ids(&all), ["stylelint", "eslint", "prettier"]);
+        // A C# file of a project with CSharpier: it stands in for the
+        // server's formatter, as Prettier does.
+        assert_eq!(ids(&plan(only(&["csharpier"]), true, false)), ["csharpier"]);
         // Without Prettier the server formats, first.
         let some = plan(only(&["eslint", "stylelint"]), true, false);
         assert_eq!(ids(&some), ["server", "stylelint", "eslint"]);
@@ -120,7 +124,9 @@ mod tests {
 
     #[test]
     fn a_selection_is_only_reformatted() {
-        assert_eq!(ids(&plan(|_| true, true, true)), ["prettier"]);
+        let web = only(&["stylelint", "eslint", "prettier"]);
+        assert_eq!(ids(&plan(web, true, true)), ["prettier"]);
+        assert_eq!(ids(&plan(only(&["csharpier"]), true, true)), ["csharpier"]);
         assert_eq!(ids(&plan(only(&["eslint"]), true, true)), ["server"]);
     }
 
