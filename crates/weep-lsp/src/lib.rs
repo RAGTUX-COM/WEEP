@@ -48,11 +48,16 @@
 //! - `schemas`: a JSON schema the JSON server asks the client for:
 //!   answered from WEEP's cache, fetched when a `weep.` key allows it, or
 //!   refused.
+//! - `projects`: the projects a server that finds none by itself is told
+//!   to load (the C# and F# pack's rung 1: roslyn-ls').
+//! - `documents`: documents a server hands out that are no files of the
+//!   user's (decompiled types, generated sources), shown read-only.
 
 pub mod checker;
 pub mod clangd;
 pub mod client;
 pub mod color;
+pub mod documents;
 pub mod editing;
 pub mod edits;
 pub mod expand;
@@ -66,6 +71,7 @@ pub mod links;
 pub mod markup;
 pub mod position;
 pub mod preview;
+pub mod projects;
 pub mod pull;
 pub mod related;
 pub mod relay;
@@ -122,6 +128,10 @@ mod web_markup;
 // The Python pack's rung 1 against the real servers.
 #[cfg(test)]
 mod python;
+
+// The C# and F# pack's rung 1 against the real servers.
+#[cfg(test)]
+mod csharp;
 
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]

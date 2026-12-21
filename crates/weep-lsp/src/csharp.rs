@@ -1,0 +1,528 @@
+//! The C# and F# pack's rung 1 against the real servers (`docs/csharp.md`,
+//! "Rung 1: C#'s server"): C#'s row started as the app starts it, on a
+//! project that needs no network (no package), never restored: roslyn-ls
+//! (found as the row finds it, `roslyn-language-server` or nixpkgs'
+//! `Microsoft.CodeAnalysis.LanguageServer`) and csharp-ls (the row's third
+//! program, started alone), each on the same requests, and what each
+//! lacks said by the assertions.
+//!
+//! Skipped with a message without a server or `dotnet` (`nix-shell -p
+//! roslyn-ls csharp-ls dotnet-sdk_10` supplies them). Each run has a
+//! scratch `HOME`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES`, and a short
+//! `TMPDIR` (.NET's pipes are sockets there, 108 bytes at most).
+
+use crate::client::{no_progress, text_position, Event};
+use crate::live::Harness;
+use crate::servers;
+use lsp_types::notification::DidOpenTextDocument;
+use lsp_types::request::{
+    CodeActionRequest, Completion, GotoDefinition, GotoImplementation, HoverRequest,
+    InlayHintRequest, Rename, SemanticTokensFullRequest,
+};
+use lsp_types::{
+    CodeActionContext, CodeActionParams, CompletionParams, Diagnostic, DidOpenTextDocumentParams,
+    GotoDefinitionParams, HoverParams, InlayHintParams, Position, Range, RenameParams,
+    SemanticTokensParams, TextDocumentIdentifier, TextDocumentItem, Uri,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+
+/// The project's one file: a compiler error (`Missing`, CS0103), a value
+/// never read (CS0219 and Roslyn's IDE0059), a local whose type could be
+/// concrete (CA1859), a call into the runtime's metadata (`WriteLine`),
+/// and a regular expression's source generator (`Word`).
+const PROGRAM: &str = r#"using System.Text.RegularExpressions;
+
+namespace Probe;
+
+public interface IShape
+{
+    double Area();
+}
+
+public class Circle : IShape
+{
+    private readonly double radius;
+
+    public Circle(double radius)
+    {
+        this.radius = radius;
+    }
+
+    public double Area() => Math.PI * radius * radius;
+}
+
+public static partial class Program
+{
+    [GeneratedRegex("^[a-z]+$")]
+    private static partial Regex Word();
+
+    public static int Main(string[] args)
+    {
+        int unused = 4;
+        IShape shape = new Circle(2.0);
+        var text = shape.Area().ToString();
+        Console.WriteLine(text);
+        Console.WriteLine(Word().IsMatch(text));
+        return Missing();
+    }
+}
+"#;
+
+/// No package, so nothing to fetch: the SDK's own reference packs.
+const PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+"#;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    /// The workspace, `Probe` (the namespace's name, so IDE0130 is quiet).
+    root: PathBuf,
+    /// The servers' `TMPDIR`.
+    temp: PathBuf,
+    home: PathBuf,
+    program: Uri,
+}
+
+/// The fixture under `/tmp` (short paths), or `None` without `dotnet`.
+fn fixture() -> Option<Fixture> {
+    servers::find_on_path("dotnet")?;
+    let dir = tempfile::Builder::new()
+        .prefix("wcs")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let root = base.join("Probe");
+    let temp = base.join("t");
+    let home = base.join("h");
+    for d in [&root, &temp, &home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(root.join("Probe.csproj"), PROJECT).unwrap();
+    let file = root.join("Program.cs");
+    std::fs::write(&file, PROGRAM).unwrap();
+    let program = crate::uri(&file).unwrap();
+    Some(Fixture {
+        _dir: dir,
+        root,
+        temp,
+        home,
+        program,
+    })
+}
+
+impl Fixture {
+    /// `command` with the scratch folders in its environment.
+    fn scratch(&self, command: &mut crate::ServerCommand) {
+        let home = self.home.display().to_string();
+        let vars = [
+            ("HOME", home.clone()),
+            ("DOTNET_CLI_HOME", home.clone()),
+            ("NUGET_PACKAGES", format!("{home}/nuget")),
+            ("TMPDIR", self.temp.display().to_string()),
+        ];
+        command.env.retain(|(k, _)| !vars.iter().any(|(v, _)| v == k));
+        for (k, v) in vars {
+            command.env.push((k.to_string(), Some(v)));
+        }
+    }
+
+    /// The row's server as the app starts it: the first of its programs
+    /// found, or the one named.
+    fn start(&self, only: Option<&str>) -> Result<(Harness, String), String> {
+        let row = weep_lang::server("roslyn").unwrap();
+        let mut command = match only {
+            None => servers::find(row, &self.root, None).map_err(|m| m.summary())?,
+            Some(name) => {
+                let program = row.programs.iter().find(|p| p.name == name).unwrap();
+                crate::ServerCommand {
+                    name: row.name.into(),
+                    program: servers::find_on_path(name).ok_or(format!("no {name} on PATH"))?,
+                    args: program.args.iter().map(|a| a.to_string()).collect(),
+                    row: Some(row),
+                    init_patch: None,
+                    env: servers::row_environment(row),
+                }
+            }
+        };
+        self.scratch(&mut command);
+        let name = command
+            .program
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let settings = serde_json::Map::new();
+        let mut h = Harness::start_command(
+            &command,
+            &self.root,
+            servers::config(row, &settings),
+            servers::sections(row, &settings),
+        );
+        // What the app does once the server is ready: the projects told.
+        if let Some(open) = command.program_row().and_then(|p| p.open_projects.as_ref()) {
+            let files = [self.root.join("Probe.csproj"), self.root.join("Program.cs")];
+            let (method, params) = crate::projects::opening(open, &self.root, files).unwrap();
+            h.client.notify_raw(method, params);
+        }
+        h.client
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: self.program.clone(),
+                    language_id: "csharp".into(),
+                    version: 1,
+                    text: PROGRAM.into(),
+                },
+            });
+        Ok((h, name))
+    }
+}
+
+/// The position of the `nth` `needle` in the program, plus `ahead` chars.
+fn at(needle: &str, nth: usize, ahead: u32) -> Position {
+    let offset = PROGRAM
+        .match_indices(needle)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {needle}"))
+        .0;
+    let before = &PROGRAM[..offset];
+    let line = before.matches('\n').count() as u32;
+    let column = before.rsplit('\n').next().unwrap().chars().count() as u32;
+    Position::new(line, column + ahead)
+}
+
+fn code(d: &Diagnostic) -> String {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(s)) => s.clone(),
+        Some(lsp_types::NumberOrString::Number(n)) => n.to_string(),
+        None => String::new(),
+    }
+}
+
+/// The file's diagnostics once `good` accepts them, as the app lays them
+/// together: what the server answers when asked and what it last
+/// published by itself (the project loads after the file opened: the
+/// first answers are of a loose file).
+fn pulled(
+    h: &mut Harness,
+    fx: &Fixture,
+    secs: u64,
+    good: impl Fn(&[String]) -> bool,
+) -> Vec<Diagnostic> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut last = Vec::new();
+    while std::time::Instant::now() < deadline {
+        if crate::pull::pulls(&h.client) {
+            let id = h
+                .client
+                .request::<crate::pull::DocumentDiagnosticRequest>(crate::pull::params(
+                    fx.program.clone(),
+                ));
+            if let Ok(answer) = h.response(id, 60) {
+                last = crate::pull::items(&answer).unwrap_or_default();
+                let published = h.events.iter().rev().find_map(|e| match e {
+                    Event::Diagnostics(p) if p.uri == fx.program => Some(p.diagnostics.clone()),
+                    _ => None,
+                });
+                last.extend(published.unwrap_or_default());
+                let codes: Vec<String> = last.iter().map(code).collect();
+                eprintln!("DEBUG codes {codes:?}");
+                if good(&codes) {
+                    return last;
+                }
+            }
+        }
+        h.settle(1);
+    }
+    for e in &h.events {
+        if let Event::Log(l) = e {
+            eprintln!("DEBUGLOG {}", l.chars().take(300).collect::<String>());
+        }
+    }
+    panic!("the diagnostics never were what was wanted: {last:#?}");
+}
+
+fn position_params(fx: &Fixture, at: Position) -> lsp_types::TextDocumentPositionParams {
+    text_position(fx.program.clone(), at.line, at.character)
+}
+
+fn definition(h: &mut Harness, fx: &Fixture, at: Position, implementation: bool) -> Vec<String> {
+    let params = || GotoDefinitionParams {
+        text_document_position_params: position_params(fx, at),
+        work_done_progress_params: no_progress(),
+        partial_result_params: Default::default(),
+    };
+    let any = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
+    let answer = if implementation {
+        h.ask::<GotoImplementation>(60, params, any)
+    } else {
+        h.ask::<GotoDefinition>(60, params, any)
+    };
+    answer
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.get("uri").or(l.get("targetUri"))?.as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A request of the row's document requests, its text.
+fn document_text(h: &mut Harness, uri: &str) -> String {
+    let row = weep_lang::server("roslyn").unwrap();
+    let documents = crate::documents::of(row.documents, uri).expect("a scheme of the row's");
+    let id = h
+        .client
+        .request_raw(documents.request, crate::documents::params(documents, uri));
+    let answer = h.response(id, 60).expect("the document's text");
+    crate::documents::text(documents, &answer).expect("text in the answer")
+}
+
+/// What both servers answer alike: hover, completion, rename, code
+/// actions, inlay hints, and the semantic tokens on Fleet's keys as rung 0
+/// paints them.
+fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
+    // Hover on `WriteLine`.
+    let hover = h.ask::<HoverRequest>(
+        60,
+        || HoverParams {
+            text_document_position_params: position_params(fx, at("WriteLine", 0, 2)),
+            work_done_progress_params: no_progress(),
+        },
+        |v| !v.is_null(),
+    );
+    assert!(
+        crate::markup::hover_markdown(&serde_json::from_value(hover.clone()).unwrap())
+            .contains("Console.WriteLine"),
+        "{hover}"
+    );
+    // Completion after `shape.`: the interface's member.
+    let completion = h.ask::<Completion>(
+        60,
+        || CompletionParams {
+            text_document_position: position_params(fx, at("shape.", 0, 6)),
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+            context: None,
+        },
+        |v| !v.is_null(),
+    );
+    assert!(completion.to_string().contains("\"Area\""), "{completion}");
+    // Rename `Circle`: its declaration, its constructor and `new`.
+    let edit = h.ask::<Rename>(
+        60,
+        || RenameParams {
+            text_document_position: position_params(fx, at("Circle", 0, 1)),
+            new_name: "Disc".into(),
+            work_done_progress_params: no_progress(),
+        },
+        |v| !v.is_null(),
+    );
+    let renamed = edit.to_string().matches("\"Disc\"").count();
+    assert!(renamed >= 3, "{edit}");
+    // Code actions at the value never read.
+    let unused: Vec<Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.range.start.line == at("unused", 0, 0).line)
+        .cloned()
+        .collect();
+    let actions = h.ask::<CodeActionRequest>(
+        60,
+        || CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: fx.program.clone(),
+            },
+            range: unused[0].range,
+            context: CodeActionContext {
+                diagnostics: unused.clone(),
+                only: None,
+                trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        },
+        |v| v.as_array().is_some_and(|a| !a.is_empty()),
+    );
+    let titles: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["title"].as_str())
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.to_lowercase().contains("unused")
+            || t.to_lowercase().contains("unnecessary")),
+        "{titles:?}"
+    );
+    // Inlay hints, on by the row's defaults: `radius:` before `2.0`.
+    let hints = h.ask::<InlayHintRequest>(
+        60,
+        || InlayHintParams {
+            text_document: TextDocumentIdentifier {
+                uri: fx.program.clone(),
+            },
+            range: Range::new(Position::new(0, 0), Position::new(40, 0)),
+            work_done_progress_params: no_progress(),
+        },
+        |v| v.as_array().is_some_and(|a| !a.is_empty()),
+    );
+    assert!(hints.to_string().contains("radius:"), "{hints}");
+    // Semantic tokens through the row's keys.
+    let legend = h.client.semantic_tokens_legend().cloned().expect("a legend");
+    assert!(
+        h.client.provides("textDocument/semanticTokens/full"),
+        "tokens not offered"
+    );
+    let tokens = h.ask::<SemanticTokensFullRequest>(
+        60,
+        || SemanticTokensParams {
+            text_document: TextDocumentIdentifier {
+                uri: fx.program.clone(),
+            },
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        },
+        |v| v.get("data").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+    );
+    let data = serde_json::from_value::<lsp_types::SemanticTokens>(tokens)
+        .unwrap()
+        .data;
+    let decoded = crate::semantic::decode(&data, &legend);
+    let row = weep_lang::server("roslyn").unwrap();
+    let key_at = |p: Position| {
+        decoded
+            .iter()
+            .find(|t| t.line == p.line && t.start == p.character)
+            .map(|t| {
+                (
+                    t.kind.clone(),
+                    crate::semantic::row_attribute(row.token_keys, &t.kind, &t.modifiers),
+                )
+            })
+    };
+    // As rung 0 paints them (`docs/fleet-probe.md`, "C# and F#: the
+    // colours of a file").
+    for (needle, nth, key) in [
+        ("Probe", 0, Some("identifier.type")),
+        ("Circle", 2, Some("identifier.type")),
+        ("IShape", 2, Some("identifier.type")),
+        ("Area", 2, Some("identifier.function.call")),
+        ("WriteLine", 0, Some("identifier.function.call")),
+        ("radius", 2, Some("identifier.field")),
+        ("Math", 0, Some("identifier.type")),
+    ] {
+        let found = key_at(at(needle, nth, 0));
+        assert_eq!(found.as_ref().map(|f| f.1), Some(key), "{needle}: {found:?}");
+    }
+}
+
+#[test]
+fn roslyn_ls_gives_csharp_smart_mode() {
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    let row = weep_lang::server("roslyn").unwrap();
+    let (mut h, name) = match fx.start(None) {
+        Ok(started) => started,
+        Err(why) => {
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    if name == "csharp-ls" {
+        eprintln!("skipped: roslyn-ls is not on PATH (csharp-ls is: its own test)");
+        return;
+    }
+    // The compiler's error and warning beside the SDK's analyzers.
+    let diagnostics = pulled(&mut h, &fx, 180, |codes| {
+        ["CS0103", "CS0219", "IDE0059", "CA1859"]
+            .iter()
+            .all(|c| codes.iter().any(|x| x == c))
+    });
+    // The project loaded unrestored and was not restored (rule 4): the
+    // server says so in its log alone, and WEEP says it.
+    h.settle(2);
+    let said: Vec<String> = h
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Log(line) => servers::logged(row, line, &fx.root).map(|(_, s)| s),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        said.iter()
+            .any(|s| s.contains("Probe.csproj is not restored")),
+        "{said:?}"
+    );
+    assert!(!fx.root.join("obj/project.assets.json").exists(), "restored");
+    // It told the project's load as done.
+    assert!(h.events.iter().any(|e| matches!(
+        e,
+        Event::Notification { method, .. } if method == "workspace/projectInitializationComplete"
+    )));
+    common_requests(&mut h, &fx, &diagnostics);
+    // Declaration into the runtime: a decompiled file it wrote into its
+    // temporary folder, handed out to be read.
+    let targets = definition(&mut h, &fx, at("WriteLine", 0, 2), false);
+    let path = crate::path(&targets[0].parse().unwrap()).unwrap();
+    assert!(
+        crate::documents::handed_out(&path, &fx.root, &fx.temp),
+        "{targets:?}"
+    );
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("class Console"));
+    // The generated part of `Word`: a document that is no file, its text
+    // asked by LSP 3.18's request.
+    let targets = definition(&mut h, &fx, at("Word()", 1, 1), true);
+    let generated = targets
+        .iter()
+        .find(|u| u.starts_with("roslyn-source-generated:"))
+        .unwrap_or_else(|| panic!("{targets:?}"));
+    let text = document_text(&mut h, generated);
+    assert!(text.contains("<auto-generated/>") && text.contains("partial class Program"));
+}
+
+#[test]
+fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    let (mut h, _) = match fx.start(Some("csharp-ls")) {
+        Ok(started) => started,
+        Err(why) => {
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    // The compiler's own diagnostics only.
+    let diagnostics = pulled(&mut h, &fx, 180, |codes| {
+        codes.iter().any(|c| c == "CS0103") && codes.iter().any(|c| c == "CS0219")
+    });
+    let codes: Vec<String> = diagnostics.iter().map(code).collect();
+    assert!(
+        !codes.iter().any(|c| c.starts_with("IDE") || c.starts_with("CA")),
+        "{codes:?}"
+    );
+    assert!(!fx.root.join("obj/project.assets.json").exists(), "restored");
+    common_requests(&mut h, &fx, &diagnostics);
+    // Declaration into the runtime: a `csharp:` document (with
+    // `metadata-uris`), its text through `csharp/metadata`.
+    let targets = definition(&mut h, &fx, at("WriteLine", 0, 2), false);
+    assert!(targets[0].starts_with("csharp:"), "{targets:?}");
+    let text = document_text(&mut h, &targets[0]);
+    assert!(text.contains("class Console"), "{}", &text[..200.min(text.len())]);
+}
+#[test]
+fn zz_print_caps() {
+    println!("CAPS {}", serde_json::to_string(&crate::client::client_capabilities(false)).unwrap());
+}

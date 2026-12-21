@@ -204,6 +204,27 @@ impl Missing {
     }
 }
 
+/// The C# and F# pack's rung 1: what a line of `server`'s log says to the
+/// user ([`weep_lang::Server::logged`]), with the entry it matched (WEEP
+/// says each once a session), for a server started at `root`. A line
+/// whose middle is a path outside `root` is not about the user's project
+/// (roslyn-ls' own project for loose files, in the temporary folder) and
+/// says nothing.
+pub fn logged(
+    server: &'static weep_lang::Server,
+    line: &str,
+    root: &Path,
+) -> Option<(&'static weep_lang::Reworded, String)> {
+    server.logged.iter().find_map(|entry| {
+        let middle = entry.middle(line)?.trim();
+        let path = Path::new(middle);
+        if path.is_absolute() && !path.starts_with(root) {
+            return None;
+        }
+        Some((entry, entry.words(line)?))
+    })
+}
+
 /// The LSP language id of a file: its language's in the language table
 /// (`weep_lang`), `plaintext` for any other.
 pub fn language_id(path: &Path) -> &'static str {
@@ -1632,6 +1653,7 @@ mod tests {
                 name: "weep-test-dotnet-tool",
                 args: &[],
                 plugins_at: None,
+                open_projects: None,
             }],
             environment: Some("dotnet"),
             install: Some(weep_lang::Install {
@@ -1820,5 +1842,23 @@ mod tests {
         weep_toolchain::deactivate(&workspace);
         weep_toolchain::deactivate(&project);
         assert_eq!((found, at_workspace), (in_project, in_workspace));
+    }
+
+    /// The C# and F# pack's rung 1: roslyn-ls says in its log alone that a
+    /// project is not restored; WEEP says it to the user, for the
+    /// workspace's projects only.
+    #[test]
+    fn a_projects_missing_restore_is_said_from_the_log() {
+        let row = weep_lang::server("roslyn").unwrap();
+        let root = Path::new("/w");
+        let line = "[LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
+        let (_, says) = logged(row, line, root).unwrap();
+        assert!(says.starts_with("/w/App/App.csproj is not restored"), "{says}");
+        assert!(says.contains("dotnet restore"), "{says}");
+        // Its own project for loose files, in the temporary folder.
+        let misc = "[LanguageServerProjectLoader] Project /tmp/roslyn-canonical-misc/1/Canonical.csproj has unresolved dependencies";
+        assert_eq!(logged(row, misc, root), None);
+        let other = "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
+        assert_eq!(logged(row, other, root), None);
     }
 }

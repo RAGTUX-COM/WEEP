@@ -1,7 +1,7 @@
-# The C# and F# pack's rung 0 (`docs/csharp.md`, "Rung 0: text"): the
-# grammars and comment marks, no server, toolchain, adapter, test runner or
-# build tool yet (the later rungs add them). The ids are VS Code's and the
-# language servers', `csharp` and `fsharp`.
+# The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
+# marks, rung 1's servers ("Rung 1: C#'s server"); no toolchain, adapter,
+# test runner or build tool yet (the later rungs add them). The ids are VS
+# Code's and the language servers', `csharp` and `fsharp`.
 #
 # C#'s scripts (`.csx`) are C#.
 [[language]]
@@ -11,6 +11,7 @@ extensions = ["cs", "csx"]
 grammar = "csharp"
 line_comment = "// "
 block_comment = ["/*", "*/"]
+servers = ["roslyn"]
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -62,3 +63,106 @@ binary_key = "weep.csharpier.specificBinary"
 runs = { cli = { package = "csharpier", program = "csharpier", args = ["format", "--write-stdout", "--stdin-path", "{file}"], text_exits = [0], empty_is_unchanged = true, source = "dotnet_tool", configs = [".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml"], environment = "dotnet" } }
 reformats = true
 install = { line = "dotnet tool install csharpier" }
+
+# C#'s server (decision 1, `docs/csharp.md` "Rung 1: C#'s server"):
+# roslyn-ls, else csharp-ls, both MIT and both on Roslyn. roslyn-ls is
+# `roslyn-language-server` as its .NET tool names it and
+# `Microsoft.CodeAnalysis.LanguageServer` as nixpkgs does; on its pipes
+# (`--stdio`, not `--pipe`: .NET's pipe paths break past 108 bytes), its
+# telemetry off by its own default, and WEEP's process id read from
+# `initialize` (it watches it: no `--clientProcessId`). It finds no project
+# by itself: `--autoLoadProjects` found the fixture's and never loaded it
+# (5.7.0), so it is told the workspace's one solution, else every project
+# (`open_projects`). csharp-ls finds them itself (the `.sln` or `.slnx` at
+# the root, else every project file below it) and hands out its decompiled
+# types under `csharp:` only with `metadata-uris` on.
+#
+# One server a workspace (the name says both: each runs on Roslyn): Roslyn's
+# workspace holds a whole solution, its projects' references to each other,
+# and one MSBuild build host; a server per project would load each shared
+# project again.
+#
+# roslyn-ls asks `workspace/configuration` for its options by their
+# `.editorconfig`-like names, a `|` in the section (`csharp|inlay_hints.
+# csharp_enable_inlay_hints_for_types`, `projects.dotnet_enable_automatic_
+# restore`), answered from `weep.roslyn.*` as written; csharp-ls asks for
+# `csharp`, answered from `weep.csharp-ls.*`. The defaults: never a restore
+# of its own (rule 4: roslyn-ls restores an unrestored project by itself
+# unless told not to; it then says so in its log alone, which WEEP says to
+# the user), no Source Link (it fetches a library's sources), decompiled
+# sources on, parameter-name and type hints on (estimates of Fleet's).
+[[server]]
+id = "roslyn"
+name = "Roslyn"
+programs = [
+    { name = "roslyn-language-server", args = ["--stdio"], open_projects = { solutions = ["*.sln", "*.slnx"], solution_method = "solution/open", projects = ["*.csproj"], projects_method = "project/open" } },
+    { name = "Microsoft.CodeAnalysis.LanguageServer", args = ["--stdio"], open_projects = { solutions = ["*.sln", "*.slnx"], solution_method = "solution/open", projects = ["*.csproj"], projects_method = "project/open" } },
+    { name = "csharp-ls", args = ["--features", "metadata-uris"] },
+]
+roots = "workspace"
+settings = "weep.roslyn"
+section = "roslyn"
+environment = "dotnet"
+defaults = '''{
+  "projects": {"dotnet_enable_automatic_restore": false},
+  "navigation": {"dotnet_navigate_to_source_link_and_embedded_sources": false, "dotnet_navigate_to_decompiled_sources": true},
+  "csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_parameters": true, "dotnet_enable_inlay_hints_for_literal_parameters": true, "csharp_enable_inlay_hints_for_types": true, "csharp_enable_inlay_hints_for_implicit_variable_types": true}
+}'''
+more_sections = [
+    { settings = "weep.csharp-ls", section = "csharp", defaults = "{}" },
+]
+# roslyn-ls has no stable release on nuget.org: the install pins the
+# prerelease that was run (5.8.0-1.26252.1: its shim is
+# `roslyn-language-server`, and it loads, answers and stays from restores
+# as 5.7.0 does). csharp-ls is the user's own install (one package a row).
+install = { line = "dotnet tool install --global roslyn-language-server --version 5.8.0-1.26252.1 (or: dotnet tool install --global csharp-ls)", into_folder = { manager = "dotnet", packages = ["roslyn-language-server@5.8.0-1.26252.1"] } }
+logged = [
+    { starts = "[LanguageServerProjectLoader] Project ", ends = " has unresolved dependencies", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" },
+]
+# Documents that are no files: csharp-ls' decompiled types (`csharp:`, with
+# `metadata-uris` on) and roslyn-ls' source generators' output
+# (`roslyn-source-generated:`, through LSP 3.18's request); roslyn-ls'
+# decompiled types are files it writes into the temporary folder.
+documents = [
+    { scheme = "csharp", request = "csharp/metadata", uri_at = "textDocument.uri", text = "source" },
+    { scheme = "roslyn-source-generated", request = "workspace/textDocumentContent", uri_at = "uri", text = "text" },
+]
+# Rung 0 paints as Fleet does with Smart Mode off (`docs/fleet-probe.md`,
+# "C# and F#: the colours of a file"); the server's tokens keep those
+# colours where it tells the same kinds apart: a namespace in a type's
+# colour, every type's name in it (a struct's and an enum's where declared
+# stay rung 0's), a method's name a call's however static, a property, a
+# field, an event and a constant a field's, an escape the string's, a
+# documentation comment's parts the comment's, an `#if` branch not taken a
+# comment's.
+[server.semantic_tokens]
+namespace = "identifier.type"
+type = "identifier.type"
+class = "identifier.type"
+recordClass = "identifier.type"
+interface = "identifier.type"
+delegate = "identifier.type"
+typeParameter = "identifier.type"
+struct = ""
+recordStruct = ""
+enum = ""
+method = "identifier.function.call"
+extensionMethod = "identifier.function.call"
+property = "identifier.field"
+field = "identifier.field"
+event = "identifier.field"
+constant = "identifier.field"
+controlKeyword = "keyword"
+stringVerbatim = "string"
+stringEscapeCharacter = "string"
+excludedCode = "comment"
+xmlDocCommentAttributeName = "comment.doc"
+xmlDocCommentAttributeQuotes = "comment.doc"
+xmlDocCommentAttributeValue = "comment.doc"
+xmlDocCommentCDataSection = "comment.doc"
+xmlDocCommentComment = "comment.doc"
+xmlDocCommentDelimiter = "comment.doc"
+xmlDocCommentEntityReference = "comment.doc"
+xmlDocCommentName = "comment.doc"
+xmlDocCommentProcessingInstruction = "comment.doc"
+xmlDocCommentText = "comment.doc"

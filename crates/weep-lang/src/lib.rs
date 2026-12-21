@@ -131,6 +131,10 @@ pub struct Program {
     /// ([`Server::ts_plugin`]): vtsls' `tsserver.globalPlugins`. `None`
     /// for a program that takes none.
     pub plugins_at: Option<&'static str>,
+    /// The C# and F# pack's rung 1: the projects the program is told to
+    /// load after the handshake, for one that finds none by itself
+    /// (roslyn-ls'). `None` for a program that looks for them itself.
+    pub open_projects: Option<OpenProjects>,
 }
 
 impl Program {
@@ -140,8 +144,42 @@ impl Program {
             name,
             args,
             plugins_at: None,
+            open_projects: None,
         }
     }
+}
+
+/// The C# and F# pack's rung 1: how a server is told which projects to
+/// load (`weep_lsp::projects`). The workspace's one solution, where it has
+/// exactly one, is sent as `{"solution": <uri>}`; else every project file
+/// as `{"projects": [<uri>, ...]}` (roslyn-ls' `solution/open` and
+/// `project/open`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenProjects {
+    /// A solution's file name patterns (`*.sln`; `*` any run of chars).
+    pub solutions: &'static [&'static str],
+    /// The notification that opens one solution.
+    pub solution_method: &'static str,
+    /// A project's file name patterns (`*.csproj`).
+    pub projects: &'static [&'static str],
+    /// The notification that opens projects.
+    pub projects_method: &'static str,
+}
+
+/// The C# and F# pack's rung 1: a document a server hands out that is no
+/// file (a decompiled type, a source generator's output): its URI's
+/// scheme, and the request that gives its text. WEEP shows it read-only
+/// (`weep_lsp::documents`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Documents {
+    pub scheme: &'static str,
+    pub request: &'static str,
+    /// Where the request's parameters hold the URI, a dotted path:
+    /// `textDocument.uri` (csharp-ls' `csharp/metadata`) or `uri` (LSP
+    /// 3.18's `workspace/textDocumentContent`, roslyn-ls').
+    pub uri_at: &'static str,
+    /// The answer's field that holds the text.
+    pub text: &'static str,
 }
 
 /// The web pack's step 7: a plugin a framework's server needs inside the
@@ -190,8 +228,32 @@ pub struct ToldOf {
 pub struct Reworded {
     /// How the server's message starts.
     pub starts: &'static str,
-    /// WEEP's words for it; `None` drops it.
+    /// The C# and F# pack's rung 1: how it ends, where the middle varies
+    /// (roslyn-ls' "Project <path> has unresolved dependencies"); empty
+    /// for any end.
+    pub ends: &'static str,
+    /// WEEP's words for it; `None` drops it. A `{}` in them is the
+    /// message's middle, between `starts` and `ends`.
     pub says: Option<&'static str>,
+}
+
+impl Reworded {
+    /// The message's middle, between [`Reworded::starts`] and
+    /// [`Reworded::ends`], when `text` is this one (trimmed).
+    pub fn middle<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let rest = text.trim().strip_prefix(self.starts)?;
+        if self.ends.is_empty() {
+            return Some(rest);
+        }
+        rest.strip_suffix(self.ends)
+    }
+
+    /// WEEP's words for `text`, `{}` filled with its middle. `None` for
+    /// another message, or one this drops.
+    pub fn words(&self, text: &str) -> Option<String> {
+        let middle = self.middle(text)?;
+        Some(self.says?.replace("{}", middle.trim()))
+    }
 }
 
 /// What a project must hold for a server to run in it at all (rule 4 of
@@ -430,6 +492,20 @@ pub struct Server {
     /// The web pack's step 7: the server's messages said otherwise
     /// ([`Reworded`]; Astro's warnings of a missing Astro or Prettier).
     pub messages: &'static [Reworded],
+    /// The C# and F# pack's rung 1: lines of the server's log
+    /// (`window/logMessage`) said to the user, once a session ([`Reworded`]:
+    /// roslyn-ls' word that a project is not restored, which it says only
+    /// there).
+    pub logged: &'static [Reworded],
+    /// The C# and F# pack's rung 1: semantic token types painted otherwise
+    /// than `weep_lsp::semantic`'s common mapping says: a token type and
+    /// Fleet's `textAttributes` key, empty to leave the tree-sitter colour.
+    /// What rung 0 paints as Fleet does is not painted again (a C#
+    /// namespace in a type's colour, a struct's name left as it was).
+    pub token_keys: &'static [(&'static str, &'static str)],
+    /// The C# and F# pack's rung 1: the documents the server hands out
+    /// that are no files ([`Documents`]).
+    pub documents: &'static [Documents],
 }
 
 /// The language with this id.
@@ -705,6 +781,9 @@ impl Server {
         arguments_key: None,
         colours_again: &[],
         messages: &[],
+        logged: &[],
+        token_keys: &[],
+        documents: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1593,7 +1672,7 @@ mod tests {
     }
 
     /// The C# and F# pack's rung 0 (`docs/csharp.md`): two rows with their
-    /// grammars and comment marks and nothing else, and nothing of either
+    /// grammars and comment marks (and rung 1's server), and nothing of either
     /// present without one of their files: the solution and project files,
     /// `global.json` and the rest of a .NET folder bring no row (rule 4).
     #[test]
@@ -1619,12 +1698,20 @@ mod tests {
             assert_eq!(of_path(Path::new(path)), Some(row), "{path}");
             assert_eq!(present([path]), [row], "{path}");
         }
+        // Rung 1: C#'s server row, roslyn-ls else csharp-ls; nothing else.
+        assert_eq!(cs.servers, ["roslyn"]);
+        let roslyn = server("roslyn").unwrap();
+        let programs: Vec<&str> = roslyn.programs.iter().map(|p| p.name).collect();
+        assert_eq!(
+            programs,
+            [
+                "roslyn-language-server",
+                "Microsoft.CodeAnalysis.LanguageServer",
+                "csharp-ls"
+            ]
+        );
         for row in [cs, fs] {
-            assert!(
-                row.servers.is_empty() && row.toolchain.is_none(),
-                "{}",
-                row.id
-            );
+            assert!(row.toolchain.is_none(), "{}", row.id);
             assert!(
                 row.adapter.is_none() && row.build_tool.is_none(),
                 "{}",

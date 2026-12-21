@@ -52,6 +52,22 @@ pub fn decode(data: &[SemanticToken], legend: &SemanticTokensLegend) -> Vec<Toke
     out
 }
 
+/// The Fleet attribute key a token paints as under a server row's own
+/// keys (`weep_lang::Server::token_keys`: a type the row names paints as
+/// it says, an empty key leaves the tree-sitter colour), else the common
+/// mapping ([`fleet_attribute`]).
+pub fn row_attribute(
+    keys: &[(&'static str, &'static str)],
+    kind: &str,
+    modifiers: &[String],
+) -> Option<&'static str> {
+    match keys.iter().find(|(k, _)| *k == kind) {
+        Some((_, "")) => None,
+        Some((_, key)) => Some(key),
+        None => fleet_attribute(kind, modifiers),
+    }
+}
+
 /// The Fleet attribute key a token paints as, or `None` to leave the
 /// tree-sitter colour (an unresolved reference, a token Fleet has no key
 /// for). The names are rust-analyzer's (the standard set plus its own),
@@ -227,5 +243,39 @@ mod tests {
             Some("comment.doc")
         );
         assert_eq!(fleet_attribute("unresolvedReference", &[]), None);
+    }
+
+    /// The C# and F# pack's rung 1: C#'s row keeps rung 0's colours where
+    /// the common mapping would repaint them (`packs/dotnet`).
+    #[test]
+    fn a_rows_own_keys_come_first() {
+        let keys = weep_lang::server("roslyn").unwrap().token_keys;
+        let m = |s: &str| vec![s.to_string()];
+        // A namespace and a type parameter in a type's colour, not the
+        // text's and not a type parameter's.
+        assert_eq!(row_attribute(keys, "namespace", &[]), Some("identifier.type"));
+        assert_eq!(fleet_attribute("namespace", &[]), Some("identifier"));
+        assert_eq!(
+            row_attribute(keys, "typeParameter", &[]),
+            Some("identifier.type")
+        );
+        // A static method a call's colour (Fleet paints `Main` so), a
+        // static property a field's, not italic.
+        assert_eq!(
+            row_attribute(keys, "method", &m("static")),
+            Some("identifier.function.call")
+        );
+        assert_eq!(
+            row_attribute(keys, "property", &m("static")),
+            Some("identifier.field")
+        );
+        // A struct's name left as rung 0 paints it (declared or used).
+        assert_eq!(row_attribute(keys, "struct", &[]), None);
+        // What the row does not name goes the common way.
+        assert_eq!(
+            row_attribute(keys, "parameter", &[]),
+            Some("identifier.parameter")
+        );
+        assert_eq!(row_attribute(&[], "namespace", &[]), Some("identifier"));
     }
 }
