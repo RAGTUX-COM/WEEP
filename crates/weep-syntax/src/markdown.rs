@@ -45,6 +45,10 @@ pub(crate) const STRIKE: &str = "weep.markup.strikethrough";
 /// them in one colour, its themes' `keyword` colour in Dark: an estimate
 /// of the key).
 pub(crate) const MARK: &str = "keyword";
+/// A code span between its backticks (WEEP's own key: Fleet's themes paint
+/// it as a code block; the editor washes its background as the JetBrains
+/// IDEs do).
+pub const CODE_SPAN: &str = "weep.markup.code.span";
 
 /// The blocks' highlight query, WEEP's own on Fleet's keys (the grammar's
 /// stock one, nvim-treesitter's, paints the marks as punctuation and a
@@ -80,6 +84,10 @@ pub(crate) const BLOCK_HIGHLIGHTS: &str = r#"
   (task_list_marker_unchecked)
 ] @markdown.mark
 
+(pipe_table_header "|" @markdown.mark)
+(pipe_table_row "|" @markdown.mark)
+(pipe_table_delimiter_row) @markdown.mark
+
 (link_reference_definition (link_label) @markdown.link)
 (link_reference_definition (link_destination) @markdown.link)
 (link_reference_definition (link_title) @markdown.title)
@@ -105,6 +113,10 @@ pub(crate) const INJECTIONS: &str = r#"
  (#set! weep.named-children))
 
 ((inline) @injection.content
+ (#set! injection.language "markdown_inline")
+ (#set! weep.named-children))
+
+((pipe_table_cell) @injection.content
  (#set! injection.language "markdown_inline")
  (#set! weep.named-children))
 "#;
@@ -189,7 +201,7 @@ fn own_key(node: Node<'_>) -> Option<&'static str> {
         "strong_emphasis" => "markup.bold",
         "strikethrough" => STRIKE,
         "emphasis_delimiter" => MARK,
-        "code_span" => "markup.code.block",
+        "code_span" => CODE_SPAN,
         // A code span's backticks in the text's colour, as Fleet.
         "code_span_delimiter" => "punctuation",
         "link_text" | "image_description" | "link_destination" | "link_label" => LINK,

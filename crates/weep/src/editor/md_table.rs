@@ -32,11 +32,18 @@ use gpui::AnyElement;
 use weep_markdown::table::{self, Op, Table, DELIMITER};
 
 /// The bars' thickness (WEEP's estimate).
-const HANDLE: f32 = 3.;
+const HANDLE: f32 = 5.;
 /// The bars' gap to the text (WEEP's estimate).
 const HANDLE_GAP: f32 = 2.;
 /// What the pointer hits round a bar (WEEP's estimate).
 const HANDLE_HIT: f32 = 9.;
+/// A bar from `from` to `to` run `reach` past both ends: with round caps
+/// of that radius, two bars that share an end lie over each other in a
+/// circle on it.
+fn meet(from: f32, to: f32, reach: f32) -> (f32, f32) {
+    (from - reach, to.max(from) + reach)
+}
+
 /// The toolbar's gap above its bar (WEEP's estimate).
 const TOOLBAR_GAP: f32 = 3.;
 
@@ -562,6 +569,10 @@ impl EditorView {
                 px(HANDLE_HIT * zoom),
             ),
         };
+        // How far a bar runs past its end, so that two that meet lie over
+        // each other's round caps: a circle where they meet (none on the
+        // tui grid).
+        let reach = if tui.is_some() { px(0.) } else { bar / 2. };
         let mut out = Vec::new();
         for (ti, t) in tables.iter().enumerate() {
             if !t.bordered() {
@@ -586,13 +597,17 @@ impl EditorView {
                 // room drawn in the cell included.
                 let x0 = if cell.range.start > header.range.start {
                     let pipe = self.char_bounds(cell.range.start - 1, false, window, cx);
-                    pipe.origin.x + pipe.size.width
+                    // The Fleet skin's bars meet on the pipe.
+                    pipe.origin.x + pipe.size.width * if tui.is_some() { 1. } else { 0.5 }
                 } else {
                     self.char_bounds(cell.range.start, false, window, cx)
                         .origin
                         .x
                 };
-                let x1 = self.char_bounds(cell.range.end, false, window, cx).origin.x;
+                let end = self.char_bounds(cell.range.end, false, window, cx);
+                let x1 = end.origin.x + end.size.width * if tui.is_some() { 0. } else { 0.5 };
+                let (x0, x1) = meet(f32::from(x0), f32::from(x1), f32::from(reach));
+                let (x0, x1) = (px(x0), px(x1));
                 let lit = open.as_ref().is_some_and(|o| o.column && o.index == c);
                 out.push(self.md_handle(
                     cx,
@@ -616,7 +631,7 @@ impl EditorView {
                 out.push(self.md_handle(
                     cx,
                     ElementId::NamedInteger(format!("md-row-{ti}").into(), r as u64),
-                    Bounds::new(point(x, b.origin.y), size(bar, lh)),
+                    Bounds::new(point(x, b.origin.y - reach), size(bar, lh + reach * 2.)),
                     false,
                     hit,
                     lit,
@@ -843,5 +858,19 @@ impl EditorView {
                 .child(row)
                 .into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod meet_tests {
+    use super::meet;
+
+    #[test]
+    fn bars_that_share_an_end_lie_over_each_other_by_their_caps() {
+        let (a, b) = (meet(10., 50., 2.5), meet(50., 90., 2.5));
+        assert_eq!(a, (7.5, 52.5));
+        // The overlap is one cap's circle on the shared end.
+        assert_eq!((b.0, a.1), (47.5, 52.5));
+        assert_eq!(meet(10., 5., 0.), (10., 10.), "never inside out");
     }
 }

@@ -111,8 +111,8 @@ fn emphasis_is_bold_italic_and_both() {
     assert_eq!(keys("~~"), ["weep.markup.strikethrough+keyword"]);
     // A code span: its text the code block's colour, its backticks the
     // text's.
-    assert_eq!(keys("code"), ["markup.code.block"]);
-    assert_eq!(keys("`code")[0], "markup.code.block+punctuation");
+    assert_eq!(keys("code"), ["weep.markup.code.span"]);
+    assert_eq!(keys("`code")[0], "weep.markup.code.span+punctuation");
 }
 
 #[test]
@@ -429,4 +429,15 @@ fn a_key_in_a_large_file_costs() {
         println!("a line in the {what}: {:?}", started.elapsed());
     }
     assert_eq!(t.folds(&text), tree(&text).folds(&text));
+}
+
+#[test]
+fn a_table_has_coloured_marks_and_inlines_in_its_cells() {
+    let text = "| A | B |\n| --- | :-: |\n| x | on `keys` and *it* |\n";
+    assert_eq!(keys_at(text, "|", 0), ["keyword"]);
+    assert_eq!(keys_at(text, "---", 0), ["keyword"]);
+    assert_eq!(keys_at(text, "|", 6), ["keyword"], "a row's pipe");
+    assert_eq!(keys_at(text, "keys", 0), ["weep.markup.code.span"]);
+    assert_eq!(keys_at(text, "it", 0), ["markup.italic"]);
+    assert!(keys_at(text, "x", 0).is_empty());
 }

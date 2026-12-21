@@ -7799,6 +7799,13 @@ kept by `make-weep-themes.py`. Shots: `before-cases-1.png`, `after-cases-*.png` 
 `fleet-cases-*.png` in the lane's scratch folder (not kept).
 
 
+Since 2026-12-21 (the owner's requests, behaviour from RustRover, every value WEEP's estimate): a
+code span is washed in `weep.markup.code.span`'s background, the text's colour at alpha `0x1F`,
+in the occurrence box's inset and radius; a table's pipes and its delimiter row paint as the
+other marks do (`keyword`), and a cell's inlines are a layer as a paragraph's; the table's
+handles are 5 px thick (were 3) and, in the Fleet skin, run half their thickness past each end
+and meet on the pipe, so two that meet lie over each other in a circle.
+
 ## Markdown tables (WEEP's own, the `md-tables` lane, 2026-12-21)
 
 The behaviour is from a live probe of RustRover 2026.3 (`rust-rover-probe/reports/live-mdtable.md`;

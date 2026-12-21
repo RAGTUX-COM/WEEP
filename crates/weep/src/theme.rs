@@ -3912,12 +3912,20 @@ impl Theme {
             ("weep.markup.link.bracket", "metadata"),
             // `~~struck~~`: Fleet's strike line (its deprecated code's).
             ("weep.markup.strikethrough", "problem.deprecated"),
+            // A code span: a code block's colour (its wash is below).
+            ("weep.markup.code.span", "markup.code.block"),
         ] {
             if !syntax.contains_key(own) {
                 if let Some(a) = attr(fleet) {
                     syntax.insert(own.to_string(), a);
                 }
             }
+        }
+        // A code span's wash where the theme names none: the text's colour
+        // faint (an estimate, `docs/fleet-probe.md`).
+        if let Some(span) = syntax.get_mut("weep.markup.code.span") {
+            span.background
+                .get_or_insert(to_hsla(text_primary.with_alpha(0x1F)));
         }
         let selection_attr = |key: &str| t.attributes(key).and_then(|a| a.background).map(to_hsla);
         let border_attr = |key: &str| t.attributes(key).and_then(|a| a.border).map(to_hsla);

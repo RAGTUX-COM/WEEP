@@ -6335,6 +6335,9 @@ fn shown_byte_runs(
 /// A highlighted stretch of a row, in display bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKind {
+    /// A Markdown code span, washed in its key's background
+    /// (`weep.markup.code.span`).
+    CodeSpan,
     Occurrence,
     /// Another match of the selected text (VS Code's selection highlight,
     /// `weep.editor.highlightStyle`).
@@ -6360,6 +6363,14 @@ enum BoxKind {
     /// A misspelled word (Fleet's spellchecker): `problem.info`'s 1 px
     /// line, lower than a problem's.
     Typo,
+}
+
+/// A Markdown code span's wash, from its key.
+fn code_span_bg(theme: &Theme) -> Hsla {
+    theme
+        .syntax(weep_syntax::MARKDOWN_CODE_SPAN)
+        .and_then(|s| s.background)
+        .unwrap_or(theme.occurrence_bg)
 }
 
 /// A swatch's bytes as the colour it is painted in.
@@ -6956,11 +6967,30 @@ impl Element for EditorElement {
                 _ => 0..0,
             };
             let (occurrences, occurrence_kind) = &occurrences;
-            let mut boxes: Vec<(Range<usize>, BoxKind)> = occurrences
-                .iter()
-                .filter(|r| r.end >= shown_chars.start && r.start <= shown_chars.end)
-                .map(|r| (r.clone(), *occurrence_kind))
-                .collect();
+            // A Markdown code span's wash, under every other box: its
+            // pieces (the backticks, the code) as one box.
+            let mut boxes: Vec<(Range<usize>, BoxKind)> = Vec::new();
+            for span in &spans {
+                if !span
+                    .attribute
+                    .split('+')
+                    .any(|key| key == weep_syntax::MARKDOWN_CODE_SPAN)
+                {
+                    continue;
+                }
+                let range = doc.buffer.byte_to_char(span.range.start)
+                    ..doc.buffer.byte_to_char(span.range.end);
+                match boxes.last_mut() {
+                    Some((last, _)) if last.end == range.start => last.end = range.end,
+                    _ => boxes.push((range, BoxKind::CodeSpan)),
+                }
+            }
+            boxes.extend(
+                occurrences
+                    .iter()
+                    .filter(|r| r.end >= shown_chars.start && r.start <= shown_chars.end)
+                    .map(|r| (r.clone(), *occurrence_kind)),
+            );
             boxes.extend(
                 snippet_boxes
                     .iter()
@@ -8033,6 +8063,11 @@ impl Element for EditorElement {
                             continue;
                         }
                         let (color, inset, radius) = match kind {
+                            BoxKind::CodeSpan => (
+                                code_span_bg(&theme),
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
                             BoxKind::Occurrence => (
                                 theme.occurrence_bg,
                                 px(tm.occurrence_inset),
@@ -8936,6 +8971,7 @@ fn paint_tui(
             // Occurrences, the bracket pair and the find matches.
             for (range, kind) in &laid.boxes {
                 let color = match kind {
+                    BoxKind::CodeSpan => code_span_bg(&theme),
                     BoxKind::Occurrence => theme.occurrence_bg,
                     BoxKind::SelectionMatch => theme.selection_match_bg,
                     BoxKind::RenameEntry => theme.rename_entries_bg,
