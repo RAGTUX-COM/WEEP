@@ -338,7 +338,7 @@ impl GotoPanel {
             if range.is_empty() {
                 continue;
             }
-            let Some(style) = theme.syntax(key) else {
+            let Some(style) = theme.syntax_mixed(key) else {
                 continue;
             };
             highlights.push((

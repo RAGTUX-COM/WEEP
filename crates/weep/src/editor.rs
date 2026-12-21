@@ -6077,24 +6077,28 @@ fn line_runs(
     let plain = editor_font(base_weight, false, theme, options);
     let mut runs: Vec<TextRun> = Vec::new();
     let mut cursor = 0;
-    let push =
-        |runs: &mut Vec<TextRun>, len: usize, font: Font, color: Hsla, underline: Option<Hsla>| {
-            if len == 0 {
-                return;
-            }
-            runs.push(TextRun {
-                len,
-                font,
-                color,
-                background_color: None,
-                underline: underline.map(|color| gpui::UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                strikethrough: None,
-            });
-        };
+    // A run's underline and strike line, each in its colour.
+    type Lines = (Option<Hsla>, Option<Hsla>);
+    let push = |runs: &mut Vec<TextRun>, len: usize, font: Font, color: Hsla, lines: Lines| {
+        if len == 0 {
+            return;
+        }
+        runs.push(TextRun {
+            len,
+            font,
+            color,
+            background_color: None,
+            underline: lines.0.map(|color| gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: lines.1.map(|color| gpui::StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(color),
+            }),
+        });
+    };
     for (range, attribute) in spans {
         let start = line.display_byte_for_source_byte(range.start).max(cursor);
         let end = line
@@ -6108,9 +6112,11 @@ fn line_runs(
             start - cursor,
             plain.clone(),
             theme.editor_text,
-            None,
+            (None, None),
         );
-        let style = theme.syntax(attribute);
+        // A key may be several (`markup.bold+markup.italic`).
+        let style = theme.syntax_mixed(attribute);
+        let style = style.as_ref();
         let color = style.and_then(|s| s.color).unwrap_or(theme.editor_text);
         let font = match style {
             Some(s) => {
@@ -6123,13 +6129,11 @@ fn line_runs(
             }
             None => plain.clone(),
         };
-        push(
-            &mut runs,
-            end - start,
-            font,
-            color,
-            style.and_then(|s| s.underline),
-        );
+        let lines = style.map_or((None, None), |s| {
+            let underline = s.underline.or(s.underlined.then_some(color));
+            (underline, s.strikethrough.map(|c| c.unwrap_or(color)))
+        });
+        push(&mut runs, end - start, font, color, lines);
         cursor = end;
     }
     push(
@@ -6137,7 +6141,7 @@ fn line_runs(
         line.text.len() - cursor,
         plain.clone(),
         theme.editor_text,
-        None,
+        (None, None),
     );
     if runs.is_empty() {
         runs.push(TextRun {
