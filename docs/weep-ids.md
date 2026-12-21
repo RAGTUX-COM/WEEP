@@ -357,6 +357,17 @@ Rung 1, F#'s server (`docs/csharp.md`, "Rung 1: F#'s server"):
 | `cache/server-state/<row>/<root>-<hash>/` | file location | A server's own state folder, one per server row and root, in WEEP's cache folder (the temporary folder's `weep/` where there is none): FsAutoComplete's `--state-directory`, whose default is the project. A row names the argument in `state_folder_arg` |
 | `state_folder_arg`, `semantic_keys` | language table fields (`[[server]]` keys of a pack) | The argument a server takes its state folder after; a server's own rules for its semantic tokens before the common mapping onto Fleet's keys (`kind`, `modifier`, `key`; `*` any kind, no key the grammar's colour) |
 
+Rung 1, C#'s server (`docs/csharp.md`, "Rung 1: C#'s server"):
+
+| Id | Kind | What |
+|---|---|---|
+| `roslyn` | server row id | C#'s server: roslyn-ls (`roslyn-language-server`, nixpkgs' `Microsoft.CodeAnalysis.LanguageServer`), else csharp-ls (`packs/dotnet/languages.toml`) |
+| `weep.roslyn.*` | settings prefix | roslyn-ls' options, answered to its `workspace/configuration` by their own names as it asks them, the `\|` kept: `weep.roslyn.csharp\|inlay_hints.csharp_enable_inlay_hints_for_types`, `weep.roslyn.projects.dotnet_enable_automatic_restore`, `weep.roslyn.navigation.dotnet_navigate_to_source_link_and_embedded_sources`, `weep.roslyn.csharp\|background_analysis.dotnet_analyzer_diagnostics_scope` and the rest of the 41 it asks for (listed in `docs/csharp.md`). WEEP's defaults: no restore of its own, no Source Link, decompiled sources on, parameter-name and type hints on |
+| `weep.csharp-ls.*` | settings prefix | csharp-ls' `csharp` section (`weep.csharp-ls.applyFormattingOptions`, `weep.csharp-ls.analyzersEnabled`, ...) |
+| `weep.http.*` | settings prefix (the web pack's, reused) | C#'s server runs with the dead proxy too (its row's `http` section): Source Link turned on, or MSBuild's NuGet SDK resolver, reaches no network unless the user's own `weep.json.schemaDownload.enable` is on |
+| `cache/server-documents/<row>/<the URI's path>` | file location | A document a server hands out that is no file (csharp-ls' `csharp:` decompiled types, roslyn-ls' `roslyn-source-generated:` sources), its text kept in WEEP's cache folder as a read-only file and opened there |
+| `open_projects`, `logged`, `documents`; `ends` | language table fields (`[[server]]` keys of a pack; `open_projects` a program's); a key of a `Reworded` entry | What a program is told to load (`solutions`, `solution_method`, `projects`, `projects_method`); a server's log lines said to the user once a session (`starts`, `ends`, `says` with `{}` for the middle); a server's documents that are no files (`scheme`, `request`, `uri_at`, `text`) |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
