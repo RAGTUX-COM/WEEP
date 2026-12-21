@@ -155,6 +155,21 @@ enum State {
     Exited,
 }
 
+/// The C# and F# pack's rung 1: `initialize`'s parameters say the client
+/// takes `workspace/diagnostic/refresh` (`workspace.diagnostics.
+/// refreshSupport`, LSP 3.17's name; lsp-types writes it `diagnostic`).
+/// roslyn-ls sends the refresh only to a client that says so, and its first
+/// answers are of a file it has not yet found in a project; a server that
+/// pushes its diagnostics never sends it.
+fn with_diagnostic_refresh(params: &mut Value) {
+    if let Some(workspace) = params
+        .pointer_mut("/capabilities/workspace")
+        .and_then(Value::as_object_mut)
+    {
+        workspace.insert("diagnostics".into(), json!({ "refreshSupport": true }));
+    }
+}
+
 /// The method semantic tokens are registered under, for all their
 /// requests (`textDocument/semanticTokens/full`, `/range`).
 const SEMANTIC_TOKENS: &str = "textDocument/semanticTokens";
@@ -323,6 +338,8 @@ impl Client {
         client.folders = serde_json::to_value(&params.workspace_folders).unwrap_or_default();
         let id = client.allocate();
         client.init_id = id;
+        let mut params = serde_json::to_value(&params).unwrap_or_default();
+        with_diagnostic_refresh(&mut params);
         client.send_now(&request_body(
             id,
             lsp_types::request::Initialize::METHOD,
@@ -2314,5 +2331,22 @@ exec sleep 30
         harness.client.shutdown();
         let exited = harness.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
         assert!(exited.is_some(), "gopls did not exit after shutdown");
+    }
+
+    /// The C# and F# pack's rung 1: `initialize` says the client takes a
+    /// server's diagnostics refresh, under LSP's own name.
+    #[test]
+    fn initialize_says_diagnostics_are_refreshed() {
+        let caps = client_capabilities(false);
+        let mut params = json!({ "capabilities": caps });
+        with_diagnostic_refresh(&mut params);
+        assert_eq!(
+            params["capabilities"]["workspace"]["diagnostics"],
+            json!({"refreshSupport": true})
+        );
+        assert_eq!(
+            params["capabilities"]["workspace"]["configuration"],
+            json!(true)
+        );
     }
 }
