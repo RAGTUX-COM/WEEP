@@ -64,6 +64,15 @@ pub(super) fn drop_edits(
     ))
 }
 
+/// Whether a drop with these keys held copies: Ctrl, Option on macOS.
+pub(super) fn copies(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.alt
+    } else {
+        modifiers.control
+    }
+}
+
 /// Whether the pointer has left its press far enough to carry the text.
 pub(super) fn carried(dx: f32, dy: f32) -> bool {
     dx.abs() > SLOP || dy.abs() > SLOP

@@ -4432,12 +4432,7 @@ impl EditorView {
         self.hbar.drag = None;
         self.dragging = false;
         // Selected text let go: moved, or copied with Ctrl (Option on macOS).
-        let copy = if cfg!(target_os = "macos") {
-            event.modifiers.alt
-        } else {
-            event.modifiers.control
-        };
-        self.drop_selection(copy, cx);
+        self.drop_selection(text_drag::copies(&event.modifiers), cx);
         // Vim mode: a drag's selection is visual mode, a click normal mode.
         self.vim_observe(cx);
         cx.notify();
@@ -7655,7 +7650,15 @@ impl Element for EditorElement {
             cx,
         );
         let pointer = if self.editor.read(cx).carries_text() {
-            CursorStyle::ClosedHand
+            // Carried text: a hand, with the copy's plus while Ctrl (Option
+            // on macOS) is held; the look follows the key without a move.
+            let editor = self.editor.entity_id();
+            window.on_modifiers_changed(move |_, _, cx| cx.notify(editor));
+            if text_drag::copies(&window.modifiers()) {
+                CursorStyle::DragCopy
+            } else {
+                CursorStyle::ClosedHand
+            }
         } else {
             CursorStyle::IBeam
         };

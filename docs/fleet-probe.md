@@ -7760,7 +7760,8 @@ left edge, as RustRover draws it (the owner's request, 2026-12-21).
 WEEP's own, the behaviour from the owner's recording of RustRover (a press on a selection, the
 pointer a hand, a caret at the drop, the text moved and left selected). Estimates: the pointer
 carries the text once it is more than 4 px from its press (`text_drag::SLOP`); the pointer's look
-while it does is gpui's `ClosedHand`.
+while it does is gpui's `ClosedHand`, `DragCopy` (the system's copy pointer, a plus on it) while the copy's
+key is held, as RustRover shows a plus then.
 
 ## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
 
