@@ -162,18 +162,86 @@ impl Workspace {
     }
 
     /// The configurations: the open document's text when run.json is open
-    /// (unsaved edits count), else the file's. An absent file is an empty list.
+    /// (unsaved edits count), else the file's. An absent file is an empty
+    /// list. Then the rows the languages present offer beside them
+    /// (`pack::offered_runs`: a .NET executable project's), which are in no
+    /// file (their `line` is `None`) until one is edited.
     pub(super) fn run_configurations(&self, cx: &App) -> Result<Vec<RunConfig>, String> {
+        let mut configs = self.run_file_configurations(cx)?;
+        let offered = crate::pack::offered_runs(
+            &self.root,
+            self.file_index.entries(),
+            &configs,
+            &self.present,
+        );
+        configs.extend(offered);
+        Ok(configs)
+    }
+
+    /// run.json's own rows (see [`Workspace::run_configurations`]).
+    fn run_file_configurations(&self, cx: &App) -> Result<Vec<RunConfig>, String> {
+        self.run_file_text(cx)?.map_or_else(
+            || Ok(Vec::new()),
+            |text| RunFile::parse(&text).map(|f| f.configurations),
+        )
+    }
+
+    /// run.json's text as it is read (an open document's, unsaved edits
+    /// and all); `None` for no file.
+    fn run_file_text(&self, cx: &App) -> Result<Option<String>, String> {
         let path = self.run_file_path();
-        let text = match self.open_text(&path, cx) {
-            Some(text) => text,
+        match self.open_text(&path, cx) {
+            Some(text) => Ok(Some(text)),
             None => match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(e) => return Err(e.to_string()),
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
             },
+        }
+    }
+
+    /// An offered row edited (the C# and F# pack's rung 2, Rider's generated
+    /// rows as behaviour): it is written into `.weep/run.json` after the
+    /// file's rows, through the open document when there is one. Its line
+    /// there, once written.
+    fn write_offered_run(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> Option<usize> {
+        let file = self.run_file();
+        let text = match self.run_file_text(cx) {
+            Ok(text) => text.unwrap_or_else(|| weep_run::config::TEMPLATE.to_string()),
+            Err(e) => {
+                self.notify_error("run.json could not be read", e, cx);
+                return None;
+            }
         };
-        RunFile::parse(&text).map(|f| f.configurations)
+        let mut run_file = match RunFile::parse(&text) {
+            Ok(f) => f,
+            Err(e) => {
+                self.notify_error("run.json could not be read", e, cx);
+                return None;
+            }
+        };
+        run_file.configurations.push(config.clone());
+        let new_text = run_file.to_text();
+        let open = self
+            .documents
+            .iter()
+            .find(|d| d.read(cx).path.as_deref() == Some(file.write.as_path()))
+            .cloned();
+        match open {
+            Some(doc) => doc.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text))),
+            None => {
+                if let Err(e) = file.write(&new_text) {
+                    self.notify_error("Cannot write run.json", e.to_string(), cx);
+                    return None;
+                }
+                self.files_changed(cx);
+            }
+        }
+        RunFile::parse(&new_text)
+            .ok()?
+            .configurations
+            .last()
+            .and_then(|c| c.line)
     }
 
     pub(super) fn run_configurations_or_notify(
@@ -525,6 +593,10 @@ impl Workspace {
                     }
                 }
                 RunViewEvent::OpenLink(target) => this.open_link(target.clone(), cx),
+                // The C# and F# pack: a .NET run that wanted a restore.
+                RunViewEvent::Said(text) => {
+                    this.notify(Level::Info, "The run failed", Some(text.clone()), cx)
+                }
             },
         )
         .detach();
@@ -802,6 +874,21 @@ impl Workspace {
     /// shadows it from then on; with neither, written with Fleet's template.
     /// The caret on a configuration's line when one is named.
     pub(super) fn edit_run_configurations(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        // An offered row is written into the file first, then shown there.
+        let offered = ix
+            .and_then(|ix| self.run_configurations(cx).ok()?.into_iter().nth(ix))
+            .filter(|c| c.line.is_none());
+        if let Some(config) = offered {
+            let Some(line) = self.write_offered_run(&config, cx) else {
+                return;
+            };
+            self.open_path(self.run_file().write.clone(), false, cx);
+            if let Some(editor) = self.active_editor().cloned() {
+                editor.update(cx, |e, cx| e.goto(line, 0, cx));
+            }
+            self.focus_active_editor(cx);
+            return;
+        }
         let file = self.run_file();
         let path = file.write.clone();
         if !path.exists() {
