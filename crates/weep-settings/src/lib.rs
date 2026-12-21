@@ -531,16 +531,26 @@ impl Settings {
 
     /// `weep.editor.softWrapMarks`: where a soft-wrapped line shows its wrap
     /// marks (a mark after a wrapped row's last glyph and one before its
-    /// continuation's text), `all` (the default: every wrapped line),
-    /// `caretLine` (the carets' lines only, the JetBrains IDEs' "Show soft
-    /// wrap indicators for current line only") or `off`. The marks' room is
+    /// continuation's text), `all` (every wrapped line), `caretLine` (the
+    /// default, the owner's choice of 2026-12-21: the lines a caret is on or
+    /// a selection touches, the JetBrains IDEs' "Show soft wrap indicators
+    /// for current line only") or `off`. The marks' room is
     /// kept whenever they are not `off`, so the rows wrap alike as the caret
-    /// moves. An unknown value is `all`.
+    /// moves. An unknown value is `caretLine`.
     pub fn weep_editor_soft_wrap_marks(&self) -> &str {
         match self.str("weep.editor.softWrapMarks") {
             Some(s @ ("all" | "caretLine" | "off")) => s,
-            _ => "all",
+            _ => "caretLine",
         }
+    }
+
+    /// `weep.editor.whitespaceInSelection`: spaces and tabs shown inside
+    /// selected text while `editor.renderWhitespace` is off (VS Code's
+    /// `"editor.renderWhitespace": "selection"`, its default; Fleet has no
+    /// such value). On by default, the owner's choice of 2026-12-21.
+    pub fn weep_editor_whitespace_in_selection(&self) -> bool {
+        self.bool("weep.editor.whitespaceInSelection")
+            .unwrap_or(true)
     }
 
     /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
@@ -1755,20 +1765,29 @@ mod tests {
     }
 
     #[test]
-    fn soft_wrap_marks_default_to_all() {
+    fn soft_wrap_marks_default_to_the_caret_line() {
         let marks = |json: &str| {
             Settings::parse(json)
                 .unwrap()
                 .weep_editor_soft_wrap_marks()
                 .to_string()
         };
-        assert_eq!(marks("{}"), "all");
+        assert_eq!(marks("{}"), "caretLine");
+        assert_eq!(marks(r#"{"weep.editor.softWrapMarks": "all"}"#), "all");
+        assert!(Settings::parse("{}")
+            .unwrap()
+            .weep_editor_whitespace_in_selection());
+        assert!(
+            !Settings::parse(r#"{"weep.editor.whitespaceInSelection": false}"#)
+                .unwrap()
+                .weep_editor_whitespace_in_selection()
+        );
         assert_eq!(
             marks(r#"{"weep.editor.softWrapMarks": "caretLine"}"#),
             "caretLine"
         );
         assert_eq!(marks(r#"{"weep.editor.softWrapMarks": "off"}"#), "off");
-        assert_eq!(marks(r#"{"weep.editor.softWrapMarks": true}"#), "all");
+        assert_eq!(marks(r#"{"weep.editor.softWrapMarks": true}"#), "caretLine");
     }
 
     #[test]

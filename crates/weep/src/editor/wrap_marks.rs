@@ -15,26 +15,29 @@
 //! and the wrap width loses that column, plus at the right whatever the
 //! wrap's free width cannot hold of the end mark.
 
+use std::ops::Range;
+
 use gpui::{point, px, size, Hsla, Pixels, SharedString, Window};
 
 /// `weep.editor.softWrapMarks`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WrapMarks {
-    /// Every wrapped line's rows (the default).
+    /// Every wrapped line's rows.
     All,
-    /// The rows of the carets' lines only (the IDEs' "Show soft wrap
+    /// The rows of the lines a caret is on or a selection touches (the
+    /// default; the IDEs' "Show soft wrap
     /// indicators for current line only").
     CaretLine,
     Off,
 }
 
 impl WrapMarks {
-    /// The setting's value; `weep-settings` makes an unknown one `all`.
+    /// The setting's value; `weep-settings` makes an unknown one `caretLine`.
     pub(super) fn from_setting(value: &str) -> WrapMarks {
         match value {
-            "caretLine" => WrapMarks::CaretLine,
+            "all" => WrapMarks::All,
             "off" => WrapMarks::Off,
-            _ => WrapMarks::All,
+            _ => WrapMarks::CaretLine,
         }
     }
 }
@@ -88,6 +91,24 @@ pub(super) fn row_marks(
         WrapMarks::Off => false,
     };
     (shown && continuation, shown && continues)
+}
+
+/// Whether a selection from `anchor`'s row to `head`'s touches `row`: its
+/// caret's line and every line it selects text on.
+pub(super) fn touches(anchor: usize, head: usize, row: usize) -> bool {
+    (anchor.min(head)..=anchor.max(head)).contains(&row)
+}
+
+/// The whitespace shown at display byte `at` of a row: all of it with
+/// `editor.renderWhitespace`, else, with `weep.editor.whitespaceInSelection`,
+/// what lies in one of the row's `selected` display ranges.
+pub(super) fn whitespace_shown(
+    all: bool,
+    in_selection: bool,
+    selected: &[Range<usize>],
+    at: usize,
+) -> bool {
+    all || (in_selection && selected.iter().any(|r| r.contains(&at)))
 }
 
 /// The left of a row's marks' cells: the start mark's the column before the
@@ -191,7 +212,7 @@ mod tests {
         assert_eq!(WrapMarks::from_setting("all"), WrapMarks::All);
         assert_eq!(WrapMarks::from_setting("caretLine"), WrapMarks::CaretLine);
         assert_eq!(WrapMarks::from_setting("off"), WrapMarks::Off);
-        assert_eq!(WrapMarks::from_setting("bogus"), WrapMarks::All);
+        assert_eq!(WrapMarks::from_setting("bogus"), WrapMarks::CaretLine);
     }
 
     #[test]
@@ -266,5 +287,26 @@ mod tests {
         // A row lower than two columns: the row's height, the width half.
         let (_, y, w, h) = icon_box(0., 0., 10., 16.);
         assert_eq!((y, w, h), (0., 8., 16.));
+    }
+
+    #[test]
+    fn a_selection_touches_every_row_from_its_anchor_to_its_head() {
+        assert!(touches(3, 3, 3), "a caret's own line");
+        assert!(touches(2, 5, 4) && touches(5, 2, 2) && touches(5, 2, 5));
+        assert!(!touches(2, 5, 1) && !touches(2, 5, 6));
+    }
+
+    #[test]
+    fn whitespace_shows_everywhere_or_in_the_selection() {
+        let selected = [4..9];
+        assert!(whitespace_shown(true, false, &[], 0), "renderWhitespace on");
+        assert!(whitespace_shown(false, true, &selected, 4));
+        assert!(whitespace_shown(false, true, &selected, 8));
+        assert!(!whitespace_shown(false, true, &selected, 9), "past its end");
+        assert!(!whitespace_shown(false, true, &selected, 3));
+        assert!(
+            !whitespace_shown(false, false, &selected, 5),
+            "the setting off"
+        );
     }
 }
