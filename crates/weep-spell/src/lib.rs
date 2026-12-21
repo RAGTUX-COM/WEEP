@@ -159,7 +159,11 @@ impl Speller {
                 if typing == Some(word.end) || self.check_with(&mut verdicts, &text[word.clone()]) {
                     return;
                 }
-                if humps.len() == 1 {
+                // A plain word. A camel-case word's one hump that is
+                // checked (`mac` of `macOS`, `Lint` of `ESLint`) or a
+                // possessive's word (`workspace` of `workspace's`) is
+                // looked up below as any hump is.
+                if humps.len() == 1 && humps[0] == word {
                     out.push(humps[0].clone());
                     return;
                 }
@@ -266,6 +270,29 @@ mod tests {
             ["Helo", "wrold"]
         );
         assert!(flagged(&s, "\"recievedCount\"", Region::String).is_empty());
+    }
+
+    #[test]
+    fn a_lone_hump_and_a_possessive_are_looked_up() {
+        let s = speller();
+        // The one checked hump of a camel-case name is a word or it is not.
+        assert_eq!(
+            flagged(
+                &s,
+                "macOS and ESLint on DuckDB, not IntelliJ",
+                Region::Prose
+            ),
+            ["Intelli"]
+        );
+        // A possessive by its word, an acronym's and its plural never.
+        assert_eq!(
+            flagged(
+                &s,
+                "WEEP's IDEs, the dog's bone, the wrold's end",
+                Region::Prose
+            ),
+            ["wrold"]
+        );
     }
 
     #[test]
