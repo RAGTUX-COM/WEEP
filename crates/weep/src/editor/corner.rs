@@ -592,6 +592,8 @@ impl EditorView {
 }
 
 #[cfg(test)]
+// A slice of one typo's range is meant, not a range made into a list.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
