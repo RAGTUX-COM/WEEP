@@ -7,11 +7,11 @@
 <p align="center"><strong>Fleet's shape, the IDEs' tools, native.</strong></p>
 
 <p align="center">
-  <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
-  <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
-  <img alt="v0.7.0" src="https://img.shields.io/badge/release-v0.7.0-EC5D6F?style=flat-square">
-  <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <img alt="100% Rust" src="docs/img/badges/rust.svg">
+  <img alt="Linux, Windows, macOS" src="docs/img/badges/platforms.svg">
+  <img alt="MIT licensed" src="docs/img/badges/license.svg">
+  <img alt="v0.7.0" src="docs/img/badges/release.svg">
+  <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="docs/img/badges/discord.svg"></a>
 </p>
 
 <p align="center">
