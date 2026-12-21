@@ -642,3 +642,33 @@ spellchecker"). Fleet has no autocorrect, so its two keys are WEEP's own, at the
 | `weep.autocorrect.enabled` | setting, bool, default `true` | While the spellchecker is on (`spellchecker.daemon.enable`), in a plain text or Markdown file (in Markdown only in its text) with one caret, a word of the list typed and ended by a space or closing punctuation (`. , ; : ! ? ) ] } "`) is replaced by its correction, keeping its case (`teh` → `the`, `Teh` → `The`, `TEH` → `THE`; a lone `i` → `I`). The replacement is an undo step of its own after the typing's. A word in the project dictionary is never corrected, nor one in a run with a URL or code character. The list is WEEP's own, 150 common misspellings, each outside the bundled dictionary and its correction inside it (tested, `weep_spell::autocorrect::BUILTIN`). On the Settings page's Editor, Spelling group |
 | `weep.autocorrect.replacements` | setting, object, default `{}` | A person's own pairs, `{"teh": "the"}`, over WEEP's list; an empty value takes one of WEEP's pairs away. The Settings page links to it in the file |
 | `.weep/project-dictionary.txt` outside a workspace | file | The project dictionary (`.weep/`'s, read over Fleet's `.fleet/project-dictionary.txt`) is the workspace's; a file in no workspace adds its words to `project-dictionary.txt` in WEEP's config folder |
+
+### A Markdown table (from a live probe of RustRover, 2026-12-21)
+
+Fleet 1.48 has no table action or setting (its `markdown/*` ids are the five styling edits;
+Fleet's inventory has nothing for "table"). RustRover 2026.3's behaviour was probed live
+(`rust-rover-probe/reports/live-mdtable.md`); the ids, words and icons are WEEP's. The edits are
+`weep_markdown::table`, tested; the editor side `editor/md_table.rs`. The actions are offered in
+Goto only where a Markdown file is (`pack::LANGUAGE_ACTIONS`), act in a focused Markdown editor
+on the caret's column or row (the toolbar's on the clicked one) and pass the key on elsewhere;
+they are in the editor menu's Table submenu while the caret is in a cell. No chords.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/markdown/move-column-left`, `weep/markdown/move-column-right` | action | The column's cells swap with the neighbour's in every row, the delimiter's too, each cell's spacing kept |
+| `weep/markdown/insert-column-left`, `weep/markdown/insert-column-right` | action | A column of `   ` cells (`---` in the delimiter row) before or after |
+| `weep/markdown/delete-column` | action | The column's cells and a pipe each go; not the last column |
+| `weep/markdown/align-column-left`, `-center`, `-right` | action | The delimiter cell rewritten as wide as it was: `:--`, `:-:`, `--:` |
+| `weep/markdown/select-column` | action | A selection per row over the column's cell, delimiter included |
+| `weep/markdown/move-row-up`, `weep/markdown/move-row-down` | action | A body row swaps with its neighbour (the header and delimiter stay) |
+| `weep/markdown/insert-row-above`, `weep/markdown/insert-row-below` | action | A blank row, its cells as wide as the row's; below the header means after the delimiter |
+| `weep/markdown/delete-row` | action | A body row's line goes |
+| `weep/markdown/select-row` | action | The row's cells selected |
+| `weep/markdown/format-table` | action | RustRover's "Aligned" table style: each cell padded to its column's widest text in display columns (CJK two), one space from its pipes, by the column's alignment; the delimiter cells all dashes; cells past the header's count and a row's missing closing pipe left as they are; the caret kept in its cell |
+| `weep/markdown/insert-table` | action | A table of a header and two rows, three columns, at the caret (`|   |` cells, the caret after the first pipe); RustRover asks the size on a grid, WEEP's action has none |
+| `weep.markdown.tableCellNavigation` | setting, bool, default `true` | In a cell, with one caret and no completion popup, snippet session or snippet prefix claiming the key (vim mode: in insert mode only): Tab to the start of the next cell's text (past the delimiter row to the next row; from the last cell to the line's end), Shift+Tab to the end of the previous cell's (in the first cell, nowhere); in the delimiter row the keys are plain |
+| `weep.markdown.tableNewRow` | setting, bool, default `true` | Shift+Enter in a cell: a blank row after the caret's (after the delimiter from the header), its cells as wide as the header's, the caret at its end |
+| `weep.markdown.tableLineBreak` | setting, bool, default `true` | Enter in a cell (not the delimiter row) puts `<br/>` at the caret |
+| `weep.markdown.tableFormatOnType` | setting, bool, default `false` (RustRover's default) | A typed char in a table whose rows all have both pipes formats it (as `format-table`), the spaces typed before the caret kept; one undo step takes back a run of typing with its formatting |
+| `weep.markdown.tableAlignVisually` | setting, bool, default `true` | Such a table is drawn with its cells padded so the pipes line up, the text untouched (room drawn as inlay text, `editor/inlay.rs`); not where soft wrap would wrap its rows |
+| `weep.markdown.tableHandles` | setting, bool, default `true` | Such a table has a bar over each column on the line above and one left of each row; the pointer lights one, a click opens a floating toolbar of the column's (move left and right, insert left and right, select, align left, centre, right, delete) or row's (move up and down, insert above and below, select, delete) actions, which an action, Escape, an edit or a caret's move closes |
