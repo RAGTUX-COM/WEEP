@@ -74,7 +74,12 @@ more_sections = [
     { settings = "weep.http", section = "http", defaults = '{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}' },
 ]
 state_folder_arg = "--state-directory"
-install = { line = "dotnet tool install --global fsautocomplete" }
+# Under WEEP's .NET environment (`weep_toolchain::dotnet::environment`:
+# telemetry and first-run off, `DOTNET_ROOT`, no startup hooks, a short
+# `TMPDIR`), and installed on the user's click as a .NET tool into WEEP's
+# folder (`dotnet tool install --tool-path`).
+environment = "dotnet"
+install = { line = "dotnet tool install --global fsautocomplete", into_folder = { manager = "dotnet", packages = ["fsautocomplete"] } }
 # Its semantic tokens would paint over what the grammar paints as Fleet
 # does (`docs/fleet-probe.md`, "C# and F#: the colours of a file"): a
 # function's or a member's declaration comes as its call, a namespace as a
@@ -88,3 +93,27 @@ semantic_keys = [
 messages = [
     { starts = "No Fantomas install was found", says = "Fantomas is not installed, so F# files are not reformatted: dotnet tool install fantomas (in the project), or dotnet tool install --global fantomas" },
 ]
+
+# CSharpier (MIT), the owner's decision 5: C# is formatted by its server
+# (roslyn-ls, rung 1), or by CSharpier where the project has it: a local
+# tool its `.config/dotnet-tools.json` (or `dotnet-tools.json`) lists, run
+# as `dotnet tool run csharpier` once restored, or a `.csharpierrc*` beside
+# a `csharpier` the user named or on `PATH`. It then stands in for the
+# server's formatter, as Prettier does; `Auto` follows Prettier's (on where
+# the project has it). Fleet has no CSharpier keys, so they are WEEP's own,
+# named as Prettier's. It runs on the unsaved text through its stdin mode
+# (CSharpier 1.x's `format --write-stdout`, checked against 1.2.6: a file
+# its `.csharpierignore` names prints nothing, a syntax error exits 1 with
+# the compiler's line on standard error). WEEP never installs it: the
+# project owns it, and its install line is the project's.
+[[formatter]]
+id = "csharpier"
+name = "CSharpier"
+mode_key = "weep.csharpier.mode"
+mode_default = "auto"
+glob_key = "weep.csharpier.applicableFilesGlob"
+glob_default = "{**/*,*}.cs"
+binary_key = "weep.csharpier.specificBinary"
+runs = { cli = { package = "csharpier", program = "csharpier", args = ["format", "--write-stdout", "--stdin-path", "{file}"], text_exits = [0], empty_is_unchanged = true, source = "dotnet_tool", configs = [".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml"], environment = "dotnet" } }
+reformats = true
+install = { line = "dotnet tool install csharpier" }

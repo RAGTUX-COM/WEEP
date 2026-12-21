@@ -334,6 +334,19 @@ come with the rungs that do what they name. Names of WEEP's own it adds:
 | `fsharp_signature` | grammar name | The F# row's signature twin (`.fsi`), chosen by the file's extension (`weep_syntax::Language::from_path`); no row names it |
 | `weep/file-csharp`, `weep/file-fsharp`, `weep/file-razor` | icon names | WEEP's own outline drawings, a C and an F with a sharp and an `@` (`crates/weep/assets/icons/weep/`) |
 
+Rung 1's shared .NET plumbing (`docs/csharp.md`, "Rung 1: the shared .NET plumbing"):
+
+| Id | Kind | What |
+|---|---|---|
+| `weep.csharpier.mode` | setting, `"Auto"`, `"Disabled"` or `"Enabled"`, default `"Auto"` | Whether WEEP runs CSharpier on reformat (and on save with `editor.formatOnSave`): where the project has it (a local tool its `.config/dotnet-tools.json` or `dotnet-tools.json` lists, restored; or a `.csharpierrc`, `.csharpierrc.json`, `.csharpierrc.yaml` or `.csharpierrc.yml` beside a `csharpier` on `PATH`), never, or always. Fleet has no CSharpier key; named as `prettier.mode`. Its "On reformat" rows show only where a `.cs` file is |
+| `weep.csharpier.applicableFilesGlob` | setting, glob, default `"{**/*,*}.cs"` | The files CSharpier runs on, relative to the workspace's root, as `prettier.applicableFilesGlob` |
+| `weep.csharpier.specificBinary` | setting, path, default `""` | A `csharpier` program the user names, as `prettier.specificBinary` |
+| `environment` | a `[[server]]` field of the pack format (`docs/plugins.md`), and a key of a `[[formatter]]`'s `runs.cli` | The family of tools whose environment a server's or a formatter's process gets: `"dotnet"` (`weep_toolchain::environment_of`, `weep_toolchain::dotnet::environment`). Not a setting |
+| `dotnet` | `into_folder`'s `manager` | The third install manager (decision 9): `dotnet tool install --tool-path servers/<row> <id> [--version <v>]` on the click, one package, a pin written `<id>@<version>`; the shim found in the folder itself |
+| `source = "dotnet_tool"`, `configs` | keys of a `[[formatter]]`'s `runs.cli` | Where a project's own copy of the tool is (a .NET local tool, run as `dotnet tool run <command> --`; `npm` by default), and the configuration files that make the one on `PATH` the project's |
+| `servers/<row>` (a .NET tool) | folder in WEEP's config folder | Where a click installs a .NET tool server (the sibling lanes' rows): its shim at the top, the package under `.store/` |
+| `/tmp/weep-<uid>` | folder | The short `TMPDIR` of every .NET process WEEP starts where the inherited one would push .NET's sockets past 107 bytes (Linux; 103 on macOS); made once a run, mode 0700, refused unless the user's own and no link |
+
 Rung 1, F#'s server (`docs/csharp.md`, "Rung 1: F#'s server"):
 
 | Id | Kind | What |

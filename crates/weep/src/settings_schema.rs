@@ -222,6 +222,7 @@ const LINTER_MODES: &[(&str, &str)] = &[
 // save" and "glob pattern"; WEEP shows them as text.
 const ON_SAVE: &str = "To run on save, enable Code – Reformat on save";
 const GLOB: &str = "Use a glob pattern, for example: {**/*,*}.{js,ts,jsx,tsx}";
+const CS_GLOB: &str = "Use a glob pattern, for example: {**/*,*}.cs";
 /// Fleet's dropdown order. "Sync with OS" follows the system's light or
 /// dark appearance (`settings.rs`).
 const THEMES: &[(&str, &str)] = &[
@@ -379,15 +380,49 @@ const ON_REFORMAT: Group = Group {
         )
         .describe(GLOB)
         .enabled_unless("nodejs.editor.formatOnSave.stylelint.mode", "\"Disabled\""),
+        // The C# and F# pack's rung 1 (decision 5): CSharpier, on WEEP's own
+        // keys named as Prettier's (Fleet has none), shown where a C# file is.
+        item(
+            "Run CSharpier",
+            "weep.csharpier.mode",
+            Kind::Dropdown(PRETTIER_MODES),
+            "\"Auto\"",
+        )
+        .describe(ON_SAVE)
+        .under("CSharpier"),
+        item(
+            "Run for files",
+            "weep.csharpier.applicableFilesGlob",
+            Kind::Text,
+            "\"{**/*,*}.cs\"",
+        )
+        .describe(CS_GLOB)
+        .enabled_unless("weep.csharpier.mode", "\"Disabled\""),
+        item(
+            "Path to CSharpier binary",
+            "weep.csharpier.specificBinary",
+            Kind::Text,
+            "\"\"",
+        )
+        .enabled_if("weep.csharpier.mode", "\"Enabled\""),
     ],
 };
 
 /// Whether `key` is one of the "On reformat" rows' (a formatter row's key
 /// in `weep_lang::formatters`), which show only where a tool may run.
+#[cfg(test)]
 pub fn formatting_key(key: &str) -> bool {
+    formatting_row(key).is_some()
+}
+
+/// The formatter row whose "On reformat" row `key` is: its rows show only
+/// where that tool may run (CSharpier's where a C# file is, Prettier's
+/// where a web file is).
+pub fn formatting_row(key: &str) -> Option<&'static str> {
     weep_lang::formatters::FORMATTERS
         .iter()
-        .any(|row| row.mode_key == key || row.glob_key == key || row.binary_key == Some(key))
+        .find(|row| row.mode_key == key || row.glob_key == key || row.binary_key == Some(key))
+        .map(|row| row.id)
 }
 
 pub const SECTIONS: &[Section] = &[

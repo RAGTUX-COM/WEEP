@@ -319,7 +319,9 @@ pub struct Install {
 /// What a package manager installs into WEEP's own folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
-    /// The program that installs (`npm`).
+    /// The program that installs: `npm`, `uv`, or `dotnet` (the C# and F#
+    /// pack: `dotnet tool install --tool-path <folder> <id>`, one package,
+    /// pinned as `<id>@<version>`).
     pub manager: &'static str,
     /// The packages, as the manager names them.
     pub packages: &'static [&'static str],
@@ -370,6 +372,12 @@ pub struct Server {
     /// The toolchain kind that may carry the program and under which it
     /// starts (rustup's `rust-analyzer` component).
     pub toolchain: Option<&'static str>,
+    /// The C# and F# pack's rung 1: the environment of a family of tools
+    /// the server's process gets, by name (`dotnet`: the variables every
+    /// .NET process WEEP starts gets, `weep_toolchain::environment_of`),
+    /// set after the chosen toolchain's variables. `None`: the
+    /// process inherits WEEP's environment as it is.
+    pub environment: Option<&'static str>,
     /// rust-analyzer's own requests and client capabilities
     /// (`experimental/*`, `rust-analyzer/*`) are sent to this server.
     pub rust_analyzer: bool,
@@ -714,6 +722,7 @@ impl Server {
         init_options: "",
         init_settings_at: None,
         toolchain: None,
+        environment: None,
         rust_analyzer: false,
         install: None,
         push_settings: false,
@@ -1651,6 +1660,12 @@ mod tests {
         let fsac = server("fsautocomplete").unwrap();
         assert_eq!(fsac.roots, Roots::Workspace);
         assert_eq!(fsac.state_folder_arg, Some("--state-directory"));
+        assert_eq!(fsac.environment, Some("dotnet"));
+        let package = fsac.install.as_ref().and_then(|i| i.into_folder.as_ref());
+        assert_eq!(
+            package.map(|p| (p.manager, p.packages)),
+            Some(("dotnet", &["fsautocomplete"][..]))
+        );
         assert!(fsac.init_from_settings && fsac.push_settings);
         assert_eq!(
             (fsac.settings, fsac.section),

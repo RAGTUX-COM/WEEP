@@ -105,7 +105,16 @@ A pack is a folder:
   table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust. A
   language's `manifest_alone` (on unless set) says whether one of its `manifests` alone makes
   the language present; Python's is off (`pyproject.toml` is read only beside a `.py` file,
-  rule 4), added on branch `lane/py-build`.
+  rule 4), added on branch `lane/py-build`. A server's `install.into_folder` names its
+  `manager`: `npm`, `uv` or `dotnet` (the C# and F# pack's rung 1, `docs/csharp.md`: `dotnet
+  tool install --tool-path <WEEP's folder> <id>`, one package, a pin written `<id>@<version>`);
+  another manager gives the line alone. A server's `environment` (added on branch
+  `lane/dotnet-tools`) names the family of tools whose variables its process gets,
+  `"dotnet"` the only one (`weep_toolchain::environment_of`: telemetry and the first run's
+  side effects off, Hot Reload's hooks taken away, a short `TMPDIR`, `DOTNET_ROOT`); a
+  formatter's `runs.cli` takes the same `environment`, and `source = "dotnet_tool"` with
+  `configs = [...]` for a tool a project keeps as a .NET local tool (`npm` is the default
+  source).
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's

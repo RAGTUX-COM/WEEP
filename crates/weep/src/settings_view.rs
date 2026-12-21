@@ -429,8 +429,9 @@ pub struct ToolchainRow {
 /// The workspace's toolchain rows, asked for at each frame.
 pub type ToolchainRows = Rc<dyn Fn(&App) -> Vec<ToolchainRow>>;
 
-/// The web pack's step 2: whether the "On reformat" rows show, asked at each frame.
-pub type FormattingPresent = Rc<dyn Fn(&App) -> bool>;
+/// The web pack's step 2: which formatter rows' "On reformat" rows show
+/// (their ids), asked at each frame.
+pub type FormattingPresent = Rc<dyn Fn(&App) -> Vec<&'static str>>;
 
 /// The registry lookups' keys whose rows show (the build tools present),
 /// asked at each frame.
@@ -448,7 +449,8 @@ pub struct SettingsView {
     /// formatter row runs on, asked at each frame, and the last answer:
     /// the "On reformat" rows show only then.
     formatting: Option<FormattingPresent>,
-    formatting_present: bool,
+    /// The formatter rows whose "On reformat" rows show (by id).
+    formatting_present: Vec<&'static str>,
     /// The registry lookups' rows that show, asked at each frame, and the
     /// last answer; without it none does.
     lookups: Option<LookupsPresent>,
@@ -609,7 +611,7 @@ impl SettingsView {
             toolchains,
             present_kinds: Vec::new(),
             formatting: None,
-            formatting_present: false,
+            formatting_present: Vec::new(),
             lookups: None,
             lookups_present: Vec::new(),
             query: String::new(),
@@ -986,7 +988,9 @@ impl SettingsView {
                 return false;
             }
         }
-        if !self.formatting_present && crate::settings_schema::formatting_key(item.key) {
+        if crate::settings_schema::formatting_row(item.key)
+            .is_some_and(|row| !self.formatting_present.contains(&row))
+        {
             return false;
         }
         if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
@@ -3085,7 +3089,7 @@ impl Render for SettingsView {
             .map(|(k, _)| *k);
         // M10: the toolchain kinds in the workspace, for `matches`.
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
-        self.formatting_present = self.formatting.as_ref().is_some_and(|f| f(cx));
+        self.formatting_present = self.formatting.as_ref().map(|f| f(cx)).unwrap_or_default();
         self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
         let count = (!self.query.trim().is_empty()).then(|| self.total_count());
         self.hairline = f32::from(crate::theme::popup_border(window));

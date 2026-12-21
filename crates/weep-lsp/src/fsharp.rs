@@ -212,9 +212,11 @@ fn start_with(fx: &Fixture, settings: &serde_json::Map<String, Value>) -> Result
     let row = weep_lang::server("fsautocomplete").unwrap();
     let mut command = servers::find(row, &fx.root, None).map_err(|m| m.summary())?;
     command.set_state_folder(&fx.cache, &fx.root);
-    for (name, value) in [("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1")] {
-        command.env.push((name.into(), Some(value.into())));
-    }
+    // WEEP's .NET environment comes with the row (`environment = "dotnet"`).
+    let opted_out = |(name, value): &(String, Option<String>)| {
+        name == "DOTNET_CLI_TELEMETRY_OPTOUT" && value.as_deref() == Some("1")
+    };
+    assert!(command.env.iter().any(opted_out), "{:?}", command.env);
     let (config, sections) = servers::trusted(row, settings, settings);
     command.set_proxy_env(&sections);
     Ok(Harness::start_command(&command, &fx.root, config, sections))

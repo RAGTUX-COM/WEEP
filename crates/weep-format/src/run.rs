@@ -32,6 +32,9 @@ pub struct Request {
     /// runtime's (its `bin` first on `PATH`), so a tool's own `node` and
     /// the scripts it starts are the workspace's.
     pub env: Vec<(OsString, OsString)>,
+    /// Variables taken away from the inherited environment (the C# and F#
+    /// pack: Hot Reload's, `weep_toolchain::dotnet`).
+    pub unset: Vec<OsString>,
     pub text: String,
     pub timeout: Duration,
     /// The row's reading of the exit codes.
@@ -57,11 +60,8 @@ impl Request {
             return None;
         }
         let file = file.to_string_lossy();
-        let mut args: Vec<String> = cli
-            .args
-            .iter()
-            .map(|a| a.replace("{file}", &file))
-            .collect();
+        let mut args: Vec<String> = found.prefix.clone();
+        args.extend(cli.args.iter().map(|a| a.replace("{file}", &file)));
         if let (Some((start, end)), Some(range)) = (cli.range, range) {
             args.push(start.into());
             args.push(utf16_offset(&text, range.start).to_string());
@@ -73,7 +73,17 @@ impl Request {
             node: if found.script { node } else { None },
             args,
             cwd: found.cwd.clone(),
-            env: Vec::new(),
+            env: found
+                .env
+                .iter()
+                .filter_map(|(k, v)| Some((k.into(), v.as_ref()?.into())))
+                .collect(),
+            unset: found
+                .env
+                .iter()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| k.into())
+                .collect(),
             text,
             timeout,
             text_exits: cli.text_exits.to_vec(),
@@ -84,9 +94,10 @@ impl Request {
 }
 
 impl Request {
-    /// The request run with `env` set (the Node.js runtime's).
+    /// The request run with `env` set too (the Node.js runtime's), after
+    /// the row's own.
     pub fn with_env(mut self, env: Vec<(OsString, OsString)>) -> Request {
-        self.env = env;
+        self.env.extend(env);
         self
     }
 }
@@ -166,6 +177,9 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
     };
     args.extend(request.args.iter().cloned());
     let mut command = Command::new(&program);
+    for name in &request.unset {
+        command.env_remove(name);
+    }
     command
         .args(&args)
         .current_dir(&request.cwd)
@@ -467,6 +481,7 @@ mod tests {
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),
+            unset: Vec::new(),
             text: text.into(),
             timeout: Duration::from_secs(10),
             text_exits: vec![0],
@@ -595,6 +610,7 @@ mod tests {
             .to_vec(),
             cwd: std::env::temp_dir(),
             env: vec![("WEEP_FORMAT_ROLE".into(), "tool".into())],
+            unset: Vec::new(),
             text: String::new(),
             timeout: Duration::from_millis(1500),
             text_exits: vec![0],
@@ -689,6 +705,7 @@ mod tests {
             script: true,
             cwd: "/p".into(),
             project: None,
+            ..Found::default()
         };
         let text = "😀a\nbc\n".to_string();
         let file = std::path::Path::new("/p/a.ts");
