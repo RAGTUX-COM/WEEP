@@ -420,6 +420,16 @@ pub fn scrolloff_y(y: f32, height: f32, covered: f32, above: f32, below: f32) ->
     }
 }
 
+/// Vim's room past the text's end: a view `height` tall whose top `covered`
+/// is hidden scrolls until the last row, `lh` tall, is its first, the rows
+/// under it empty (each with Vim's `~`).
+pub fn overscroll(height: f32, covered: f32, lh: f32) -> f32 {
+    (height - covered - lh).max(0.)
+}
+
+/// The mark Vim draws at the start of each row past the text's end.
+pub const END_OF_BUFFER: &str = "~";
+
 // ---- folds ------------------------------------------------------------------
 
 /// The `z` commands on the folds: `folds` are the foldable blocks (head
@@ -710,6 +720,16 @@ mod tests {
         assert_eq!(number_text(Relative, true, 9, 9), "0");
         assert_eq!(number_text(Relative, true, 10, 9), "1");
         assert_eq!(number_text(On, false, 6, 9), "7");
+    }
+
+    #[test]
+    fn the_last_row_scrolls_to_the_top() {
+        // A view of 10 rows: 9 empty ones under the last.
+        assert_eq!(overscroll(220., 0., 22.), 198.);
+        // The find bar's band covers 52 px of it.
+        assert_eq!(overscroll(220., 52., 22.), 146.);
+        // A view shorter than a row has no room.
+        assert_eq!(overscroll(10., 0., 22.), 0.);
     }
 
     #[test]

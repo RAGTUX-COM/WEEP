@@ -15,6 +15,7 @@
 //! is false and the view keeps no state.
 
 use super::{EditorEvent, EditorView, Folded};
+use crate::theme::metrics::EDITOR_OVERSCROLL_LINES;
 use crate::vim::{self as app, effects, Status};
 use gpui::{px, App, ClipboardItem, Context, Pixels};
 use std::collections::BTreeMap;
@@ -63,6 +64,21 @@ impl EditorView {
             && !self.bare
             && self.embed.is_none()
             && self.rename.is_none()
+    }
+
+    /// The room the view scrolls past the text's end: Fleet's few lines, and
+    /// with vim mode on Vim's, the last row up to the view's top
+    /// (`crate::vim::effects::overscroll`) over rows marked `~`.
+    pub(super) fn overscroll(&self, cx: &App) -> Pixels {
+        let lh = self.line_height();
+        if !self.vim_active(cx) {
+            return lh * EDITOR_OVERSCROLL_LINES;
+        }
+        px(effects::overscroll(
+            f32::from(self.last_bounds.size.height),
+            f32::from(self.top_inset),
+            f32::from(lh),
+        ))
     }
 
     /// Vim mode hides the row after the text's final line break

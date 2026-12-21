@@ -44,8 +44,8 @@ use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
-        CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
-        EDITOR_SCROLL_MARGIN_COLUMNS, EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        CARET_BLINK_MS, EDITOR_SCROLL_MARGIN_BOTTOM_LINES, EDITOR_SCROLL_MARGIN_COLUMNS,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -1207,6 +1207,48 @@ impl DisplayMap {
         (row, seg)
     }
 
+    /// What the view's top edge at scroll `y` shows, in the text's terms, so
+    /// a rebuild with another wrap width can put the same text there.
+    fn top_anchor(&self, y: Pixels) -> TopAnchor {
+        let d = self.row_at(y);
+        let into = y - self.top(d);
+        if let Some(row) = self.lens_at(d) {
+            return TopAnchor {
+                row,
+                column: 0,
+                lens: true,
+                below: 0,
+                into,
+            };
+        }
+        let (row, seg) = self.at(d);
+        let column = self
+            .rows
+            .get(row)
+            .and_then(|r| r.segments.get(seg))
+            .copied()
+            .unwrap_or(0);
+        // Past the row's own segments: in the block after it.
+        let below = d.saturating_sub(self.display_row(row, column));
+        TopAnchor {
+            row,
+            column,
+            lens: false,
+            below,
+            into,
+        }
+    }
+
+    /// The scroll that shows `anchor` at the view's top in this map.
+    fn scroll_to_anchor(&self, anchor: &TopAnchor) -> Pixels {
+        let text = self.display_row(anchor.row, anchor.column);
+        let d = match self.lens_row(anchor.row) {
+            Some(lens) if anchor.lens => lens,
+            _ => (text + anchor.below).min(self.total.saturating_sub(1)),
+        };
+        self.top(d) + anchor.into.min(self.height(d))
+    }
+
     /// The char columns a segment spans.
     fn segment_range(&self, buffer: &Buffer, row: usize, seg: usize) -> Range<usize> {
         let info = &self.rows[row];
@@ -1222,6 +1264,20 @@ impl DisplayMap {
     fn fold_at_head(&self, row: usize) -> Option<&Folded> {
         self.folds.iter().find(|f| f.start_row == row)
     }
+}
+
+/// The text at the view's top edge (`DisplayMap::top_anchor`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TopAnchor {
+    row: usize,
+    /// The first column of the row's segment at the top.
+    column: usize,
+    /// The row's code vision row is at the top, not its text.
+    lens: bool,
+    /// Display rows below the segment: into the block after the row.
+    below: usize,
+    /// How far the top edge is into that display row.
+    into: Pixels,
 }
 
 // ---- the view ------------------------------------------------------------------
@@ -2720,7 +2776,17 @@ impl EditorView {
         }
         self.map.hints.set_color(color);
         if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
+            // The same text wrapped at another width (the window resized, a
+            // panel dragged, soft wrap toggled): the text at the view's top
+            // stays there, as the rows above it wrap into more or fewer.
+            let anchor = (self.map.version == Some(version)
+                && self.map.wrap_cols != wrap_cols
+                && self.scroll_y > px(0.))
+            .then(|| self.map.top_anchor(self.scroll_y));
             self.map.rebuild(buffer, wrap_cols);
+            if let Some(anchor) = anchor {
+                self.scroll_y = self.map.scroll_to_anchor(&anchor);
+            }
         }
     }
 
@@ -3021,13 +3087,14 @@ impl EditorView {
         }
     }
 
-    /// The scrollable extent: the display rows plus Fleet's overscroll past the end.
-    fn content_height(&self) -> Pixels {
+    /// The scrollable extent: the display rows plus the overscroll past the end
+    /// (Fleet's, or Vim's with vim mode on: `editor/vim.rs`).
+    fn content_height(&self, cx: &App) -> Pixels {
         if self.embed.is_some() {
             // A hosted view is as tall as its rows (`editor/embed.rs`).
             return self.map.top(self.map.total);
         }
-        self.map.top(self.map.total) + self.line_height() * EDITOR_OVERSCROLL_LINES
+        self.map.top(self.map.total) + self.overscroll(cx)
     }
 
     fn max_scroll_y(&mut self, cx: &App) -> Pixels {
@@ -3035,7 +3102,7 @@ impl EditorView {
         if self.embed.is_some() {
             return px(0.);
         }
-        (self.content_height() - self.last_bounds.size.height).max(px(0.))
+        (self.content_height(cx) - self.last_bounds.size.height).max(px(0.))
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -4217,7 +4284,7 @@ impl EditorView {
         let view = f32::from(self.last_bounds.size.height);
         crate::scrollbar::thumb(
             f32::from(self.scroll_y + self.top_inset),
-            f32::from(self.content_height() + self.top_inset),
+            f32::from(self.content_height(cx) + self.top_inset),
             view,
             view - f32::from(self.bar_top),
             self.tm.scrollbar_thumb_min,
@@ -6416,7 +6483,30 @@ fn shape_glyph(
     )
 }
 
-// ---- the element -------------------------------------------------------------
+/// Vim's `~` at `x` on each row in view past the text's last (vim mode's
+/// overscroll, `EditorView::overscroll`); nothing with vim mode off.
+fn paint_end_marks(
+    prepaint: &Prepaint,
+    bounds: Bounds<Pixels>,
+    x: Pixels,
+    lh: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(mark) = &prepaint.end_mark else {
+        return;
+    };
+    let bottom = bounds.origin.y + bounds.size.height;
+    for display in prepaint.total_rows.. {
+        let y = bounds.origin.y + prepaint.map.top(display) - prepaint.scroll_y;
+        if y >= bottom {
+            break;
+        }
+        if y + lh > bounds.origin.y {
+            let _ = mark.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
+        }
+    }
+}
 
 pub struct EditorElement {
     editor: Entity<EditorView>,
@@ -6671,6 +6761,10 @@ pub struct Prepaint {
     focused: bool,
     caret_visible: bool,
     total_rows: usize,
+    /// The room scrolled past the last row, and with vim mode on the `~`
+    /// each row of it starts with.
+    overscroll: Pixels,
+    end_mark: Option<ShapedLine>,
     tm: TextMetrics,
     options: ViewOptions,
     /// One space's advance, for guide columns past a line's end.
@@ -7861,6 +7955,15 @@ impl Element for EditorElement {
             .iter()
             .map(|(_, p)| map.display_row(p.row, p.column))
             .collect();
+        // Vim's rows past the end, each starting with `~` (`editor/vim.rs`).
+        let (overscroll, end_marks) = {
+            let e = self.editor.read(cx);
+            (e.overscroll(cx), e.vim_active(cx))
+        };
+        let end_mark = end_marks.then(|| {
+            let mark = crate::vim::effects::END_OF_BUFFER.to_string();
+            shape_number(mark, theme.line_number, window)
+        });
         self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
@@ -7890,7 +7993,7 @@ impl Element for EditorElement {
                 editor.tui_bar = TuiBar {
                     offset: scroll_y / lh,
                     visible: bounds.size.height / lh,
-                    total: total_rows as f32 + EDITOR_OVERSCROLL_LINES,
+                    total: total_rows as f32 + overscroll / lh,
                     rows: total_rows,
                     marks,
                 };
@@ -7908,6 +8011,8 @@ impl Element for EditorElement {
             line_wash,
             caret_visible,
             total_rows,
+            overscroll,
+            end_mark,
             tm,
             options,
             space_width,
@@ -8101,6 +8206,8 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
+            let end_x = origin_x + px(tm.gutter_number_left);
+            paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
                 let row_text_x = text_x + px(laid.wrap_x);
@@ -8891,8 +8998,7 @@ impl Element for EditorElement {
                 let e = self.editor.read(cx);
                 (e.top_inset, e.bar_top.min(bounds.size.height))
             };
-            let total =
-                prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
+            let total = prepaint.map.top(prepaint.total_rows) + prepaint.overscroll + inset;
             // The track starts under the "ide" corner's row (`bar_top`).
             let bar_bounds = Bounds::new(
                 point(bounds.origin.x, bounds.origin.y + bar_top),
@@ -9224,6 +9330,8 @@ fn paint_tui(
             }
         });
     }
+    // Vim's `~` in the gutter's first cell.
+    paint_end_marks(prepaint, bounds, origin_x, lh, window, cx);
     for (i, (laid, (line_start, line_end))) in prepaint
         .rows
         .iter()
@@ -9997,6 +10105,40 @@ mod tests {
         // text start the next one.
         assert_eq!(wrap_points("abcdefghij", 4, 4, &[], 0), vec![0, 4, 8]);
         assert_eq!(wrap_points("abcd  ef", 4, 4, &[], 0), vec![0, 4]);
+    }
+
+    #[test]
+    fn the_text_at_the_top_stays_there_when_the_wrap_width_changes() {
+        let line = "aaaa bbbb cccc dddd eeee ffff";
+        let buffer = Buffer::new(&[line; 6].join("\n"));
+        let mut map = DisplayMap {
+            lh: 20.,
+            lens_h: 20.,
+            ..Default::default()
+        };
+        map.rebuild(&buffer, Some(40));
+        // Row 3 at the top, 5 px scrolled into it.
+        let y = map.top(map.display_row(3, 0)) + px(5.);
+        let anchor = map.top_anchor(y);
+        assert_eq!((anchor.row, anchor.column), (3, 0));
+        // Narrower: the rows above wrap into more, row 3 is still on top.
+        map.rebuild(&buffer, Some(10));
+        let narrow = map.scroll_to_anchor(&anchor);
+        assert!(narrow > y);
+        assert_eq!(map.at(map.row_at(narrow)), (3, 0));
+        assert_eq!(narrow - map.top(map.row_at(narrow)), px(5.));
+        // And back: where it was.
+        let anchor = map.top_anchor(narrow);
+        map.rebuild(&buffer, Some(40));
+        assert_eq!(map.scroll_to_anchor(&anchor), y);
+        // A continuation row at the top keeps its text there too.
+        map.rebuild(&buffer, Some(10));
+        let second = map.top(map.display_row(3, 0) + 1);
+        let anchor = map.top_anchor(second);
+        assert_eq!((anchor.row, anchor.column), (3, 10));
+        map.rebuild(&buffer, Some(15));
+        let at = map.scroll_to_anchor(&anchor);
+        assert_eq!(map.row_at(at), map.display_row(3, 10));
     }
 
     #[test]
