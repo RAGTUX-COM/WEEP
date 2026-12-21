@@ -22,6 +22,7 @@ mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
 mod markers; // M10: a conflicted file's marker blocks and their chips
+mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
@@ -1296,6 +1297,8 @@ pub struct EditorView {
     markers: Option<(u64, Vec<weep_git::MarkerBlock>)>,
     /// Vim mode's state in this view, while the mode is on (`editor/vim.rs`).
     vim: Option<vim::VimState>,
+    /// A Markdown table's handles, toolbar and typing (`editor/md_table.rs`).
+    md_table: md_table::TableState,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1449,6 +1452,7 @@ impl EditorView {
             embed_reveal: std::cell::Cell::new(None),
             markers: None,
             vim: None,
+            md_table: Default::default(),
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -2553,13 +2557,23 @@ impl EditorView {
             parameter: self.tm.inlay_hint_gap_parameter,
             cell: f32::from(self.space_width()),
         };
-        let hints_for = shown.then(|| {
+        // A Markdown table's cells drawn padded (`editor/md_table.rs`).
+        let tables = md_table::aligns_visually(self, cx);
+        let hints_for = (shown || tables).then(|| {
             let key = [pads.before, pads.after, pads.parameter, pads.cell].map(f32::to_bits);
-            (doc.inlay_generation(), version, wrap_cols, key)
+            let generation = doc.inlay_generation() ^ (u64::from(tables) << 63);
+            (generation, version, wrap_cols, key)
         });
         let mut rewrap = false;
         if self.map.hints_for != hints_for {
             let hints = if shown { doc.inlay_hints() } else { &[] };
+            let with_tables;
+            let hints = if tables {
+                with_tables = md_table::with_pads(hints, buffer, wrap_cols);
+                &with_tables[..]
+            } else {
+                hints
+            };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
             rewrap = wrap_cols.is_some() && self.map.hints != hints;
             self.map.hints = hints;
@@ -5330,6 +5344,7 @@ impl EntityInputHandler for EditorView {
         let pairs = self.language(cx).is_some_and(Language::auto_pairs);
         let indenter = self.options.indenter;
         let mut chars = text.chars();
+        let md_mark = self.md_table_mark(cx);
         match (chars.next(), chars.next()) {
             (Some(c), None) => {
                 self.edit(cx, |cur, b| cur.type_char(b, c, pairs, indenter));
@@ -5339,6 +5354,8 @@ impl EntityInputHandler for EditorView {
             _ => self.edit(cx, |c, b| c.insert(b, text)),
         }
         self.after_edit(cx);
+        // A Markdown table formatted as one types (`editor/md_table.rs`).
+        self.md_table_typed(md_mark, cx);
         self.smart_typed(text, cx);
     }
 
@@ -5805,6 +5822,7 @@ impl EditorView {
         let expansion = self.render_macro_expansion(window, cx);
         let read_only_card = self.render_read_only_hint(window, cx);
         let marker_chips = self.render_marker_chips(window, cx);
+        let md_table = self.render_md_table(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
@@ -5905,6 +5923,7 @@ impl EditorView {
             .children(expansion)
             .children(read_only_card)
             .children(marker_chips)
+            .children(md_table)
     }
 }
 

@@ -326,7 +326,8 @@ impl EditorView {
     }
 
     pub(super) fn snippet_outdent(&mut self, a: &Outdent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.snippet_step(false, cx) {
+        // Shift+Tab in a Markdown table's cell (`editor/md_table.rs`).
+        if !self.snippet_step(false, cx) && !self.md_table_tab(false, cx) {
             self.outdent(a, w, cx);
         }
     }

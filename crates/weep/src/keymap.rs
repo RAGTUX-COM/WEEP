@@ -310,6 +310,24 @@ action_table! {
     "markdown/toggle-strikethrough" => MarkdownToggleStrikethrough, EDITOR;
     "markdown/create-code" => MarkdownCreateCode, EDITOR;
     "markdown/create-link" => MarkdownCreateLink, EDITOR;
+    // WEEP's own: a Markdown table's actions (`editor/md_table.rs`).
+    "weep/markdown/move-column-left" => MdTableMoveColumnLeft, EDITOR;
+    "weep/markdown/move-column-right" => MdTableMoveColumnRight, EDITOR;
+    "weep/markdown/insert-column-left" => MdTableInsertColumnLeft, EDITOR;
+    "weep/markdown/insert-column-right" => MdTableInsertColumnRight, EDITOR;
+    "weep/markdown/select-column" => MdTableSelectColumn, EDITOR;
+    "weep/markdown/align-column-left" => MdTableAlignColumnLeft, EDITOR;
+    "weep/markdown/align-column-center" => MdTableAlignColumnCenter, EDITOR;
+    "weep/markdown/align-column-right" => MdTableAlignColumnRight, EDITOR;
+    "weep/markdown/delete-column" => MdTableDeleteColumn, EDITOR;
+    "weep/markdown/move-row-up" => MdTableMoveRowUp, EDITOR;
+    "weep/markdown/move-row-down" => MdTableMoveRowDown, EDITOR;
+    "weep/markdown/insert-row-above" => MdTableInsertRowAbove, EDITOR;
+    "weep/markdown/insert-row-below" => MdTableInsertRowBelow, EDITOR;
+    "weep/markdown/select-row" => MdTableSelectRow, EDITOR;
+    "weep/markdown/delete-row" => MdTableDeleteRow, EDITOR;
+    "weep/markdown/format-table" => MdTableFormat, EDITOR;
+    "weep/markdown/insert-table" => MdTableInsert, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
@@ -1544,7 +1562,8 @@ mod tests {
         // The databases revisit's step 13: the export menu and its four new
         // formats, a file's import from the tree and from the Database tool.
         // C and C++'s `weep/switch-source-header`.
-        assert_eq!(own.len(), 105);
+        // A Markdown table's 17 (`weep/markdown/`, `editor/md_table.rs`).
+        assert_eq!(own.len(), 122);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
