@@ -384,6 +384,21 @@ a lone path too) and the run.json types `dotnet` and `dotnet-launch-settings` wi
 | `weep.dotnet-watch` | run.json type | `dotnet watch --project <projectPath> --no-restore --no-hot-reload [--framework <targetFramework>] [--launch-profile <profileName> \| --no-launch-profile] [-- <args>]`; Fleet's `dotnet` fields, and WEEP's `noHotReload` (default `true`: no Hot Reload armed unasked; `false` runs Hot Reload with `--non-interactive`) |
 | `noHotReload` | a field of `weep.dotnet-watch` rows | Above. Not a setting |
 
+## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
+
+Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,
+`link` and `link.always.visible`, which carry most of it; no action and no setting was added.
+Fleet's `markdown.code.fence.editor.highlighting` is not read yet (a fence is always coloured
+in its language when WEEP has the grammar). Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep.markup.link.bracket` | theme attribute key (`textAttributes`) | A Markdown link's and image's `(` `)` and an autolink's `<` `>`. A theme may set it; else it paints as the theme's `metadata` (an estimate) |
+| `weep.markup.strikethrough` | theme attribute key | `~~struck~~` text in a Markdown file. A theme may set it; else as the theme's `problem.deprecated` (Fleet's `LINE_THROUGH` in the text's colour) |
+| `markdown_inline` | grammar name | Markdown's inline grammar, a layer of every paragraph and heading of a `.md` file (`weep_syntax::Language::MarkdownInline`); no row names it, its row is `markdown`'s |
+| `markdown.heading`, `markdown.mark`, `markdown.info`, `markdown.code`, `markdown.quote`, `markdown.plain`, `markdown.link`, `markdown.title`, `markdown.escape`, `markdown.entity`, `markdown.italic`, `markdown.bold`, `markdown.strike` | highlight capture names | `weep-syntax`'s capture table (`CAPTURES`), written by its Markdown queries (`markdown.rs`) |
+| `a+b` (a span's keys joined by `+`) | a highlight span's attribute | Several Fleet keys at once (`markup.bold+markup.italic`, `markup.heading+link`), laid over each other by the theme (`Theme::syntax_mixed`); a key never holds `+` |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
