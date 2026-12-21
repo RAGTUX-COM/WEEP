@@ -971,6 +971,73 @@ pub fn insert_table(text: &str, caret: usize, rows: usize, columns: usize) -> Ed
     }
 }
 
+/// Room drawn into a cell so the pipes line up without a change to the
+/// text (RustRover's "Align table cells visually"): `cols` display columns
+/// at char `offset`, after the text there (`after`, at a cell's end) or
+/// before the text there (at a cell's start, for a right or centred
+/// column).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pad {
+    pub offset: usize,
+    pub cols: usize,
+    pub after: bool,
+}
+
+/// The room each cell of `t` is drawn with: every cell's span as wide as
+/// its column's widest, by the column's alignment. Only a table whose rows
+/// all have both pipes is aligned so, and only when its rows so drawn fit
+/// in `max_cols` columns (where lines wrap: a wrapped row would scatter
+/// the room over its pieces).
+pub fn pads(text: &str, t: &Table, max_cols: Option<usize>) -> Vec<Pad> {
+    if !t.bordered() {
+        return Vec::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let n = t.columns();
+    let width = |cell: &Cell| slice(&chars, &cell.range).width();
+    let mut widths = vec![0usize; n];
+    for row in &t.rows {
+        for (c, cell) in row.cells.iter().take(n).enumerate() {
+            widths[c] = widths[c].max(width(cell));
+        }
+    }
+    if let Some(max) = max_cols {
+        let marks = t.rows[0].body.start - t.rows[0].range.start;
+        if marks + widths.iter().sum::<usize>() + n + 1 > max {
+            return Vec::new();
+        }
+    }
+    let mut out = Vec::new();
+    for row in &t.rows {
+        for (c, cell) in row.cells.iter().take(n).enumerate() {
+            let room = widths[c] - width(cell);
+            if room == 0 {
+                continue;
+            }
+            let before = match t.aligns[c] {
+                Align::Right => room,
+                Align::Center => room / 2,
+                _ => 0,
+            };
+            if before > 0 {
+                out.push(Pad {
+                    offset: cell.range.start,
+                    cols: before,
+                    after: false,
+                });
+            }
+            if room > before {
+                out.push(Pad {
+                    offset: cell.range.end,
+                    cols: room - before,
+                    after: true,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,5 +1382,58 @@ mod tests {
         let e = at_selection(Op::DeleteRow)("plain", 2..2);
         assert_eq!(e.range, 2..2);
         assert!(e.text.is_empty());
+    }
+
+    #[test]
+    fn pads_line_the_pipes_up_without_an_edit() {
+        let text = "| Platform | C |\n| --- |:-:|\n| Linux | 東京 |";
+        let t = Table::at(text, 0).unwrap();
+        let p = pads(text, &t, None);
+        assert!(pads(text, &t, Some(18)).is_empty(), "wider than the wrap");
+        assert_eq!(pads(text, &t, Some(19)), p, "as wide as the wrap");
+        let at = |s: &str| text.chars().count() - text[text.find(s).unwrap()..].chars().count();
+        assert_eq!(
+            p,
+            [
+                // ` C ` is 3 wide against ` 東京 `'s 6: centred.
+                Pad {
+                    offset: at(" C |"),
+                    cols: 1,
+                    after: false
+                },
+                Pad {
+                    offset: at(" C |") + 3,
+                    cols: 2,
+                    after: true
+                },
+                // ` --- ` and ` Linux ` against ` Platform `.
+                Pad {
+                    offset: at(" --- |") + 5,
+                    cols: 5,
+                    after: true
+                },
+                Pad {
+                    offset: at(":-:"),
+                    cols: 1,
+                    after: false
+                },
+                Pad {
+                    offset: at(":-:") + 3,
+                    cols: 2,
+                    after: true
+                },
+                Pad {
+                    offset: at(" Linux |") + 7,
+                    cols: 3,
+                    after: true
+                },
+            ]
+        );
+        assert!(pads(
+            "a | b\n--|--\n",
+            &Table::at("a | b\n--|--\n", 0).unwrap(),
+            None
+        )
+        .is_empty());
     }
 }
