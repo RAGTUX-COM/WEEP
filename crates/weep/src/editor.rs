@@ -742,6 +742,15 @@ struct DisplayMap {
     /// Vim mode is on: the empty row after a final line break is no row
     /// (`weep_vim::last_row`), so it is hidden, as Vim shows the text.
     vim_rows: bool,
+    /// Buffer rows that never soft-wrap (sorted): a Markdown table's,
+    /// drawn with its cells lined up (`md_table::with_pads`).
+    no_wrap: Vec<usize>,
+    /// The rows the last wraps left whole.
+    wrapped_no_wrap: Vec<usize>,
+    /// With soft wrap: the widest row left whole, in columns, when it is
+    /// wider than the wrap width (the view then scrolls sideways to it);
+    /// else 0.
+    wide_cols: usize,
 }
 
 /// Where a line breaks when soft-wrapped at `cols` display columns: a blank
@@ -869,7 +878,14 @@ impl DisplayMap {
 
     fn rebuild(&mut self, buffer: &Buffer, wrap_cols: Option<usize>) {
         let line_count = buffer.line_count();
-        let unchanged = self.unchanged_rows(buffer, wrap_cols);
+        // The rows left whole changed (a table came, went or moved): every
+        // row is wrapped afresh.
+        let unchanged = if self.no_wrap == self.wrapped_no_wrap {
+            self.unchanged_rows(buffer, wrap_cols)
+        } else {
+            None
+        };
+        let mut wide_cols = 0;
         let mut old_rows = std::mem::take(&mut self.rows);
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let mut rows = Vec::with_capacity(line_count);
@@ -903,6 +919,17 @@ impl DisplayMap {
                 hidden_until = Some(folds[fold_ix].end_row);
             }
             let segments = match wrap_cols {
+                Some(cols) if self.no_wrap.binary_search(&row).is_ok() => {
+                    let len = buffer.line_len(row);
+                    let beside: usize = match self.hints.row(row) {
+                        [] => 0,
+                        hints => inlay::cells_by_char(hints, len).iter().sum(),
+                    };
+                    if len + beside > cols {
+                        wide_cols = wide_cols.max(len + beside);
+                    }
+                    vec![0]
+                }
                 Some(cols) if hidden_until.is_none() => {
                     // The old row's wrap when its text and hints are the same.
                     let kept = unchanged
@@ -957,6 +984,8 @@ impl DisplayMap {
         self.generation += 1;
         self.version = Some(buffer.version());
         self.wrap_cols = wrap_cols;
+        self.wide_cols = wide_cols;
+        self.wrapped_no_wrap = self.no_wrap.clone();
         self.wrapped = Some((
             buffer.version(),
             wrap_cols,
@@ -1861,30 +1890,7 @@ impl EditorView {
             let summary = corner::summary(&counters);
             let compact = corner::is_compact(cx);
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
-            let glyph = |kind: corner::Kind| match kind {
-                corner::Kind::Problem(s) => {
-                    crate::editor::problems::severity_icon(s, false, &theme, &m)
-                }
-                // The IDEs' own icons (Apache 2.0), in their colours.
-                corner::Kind::Typo => crate::assets::icon(
-                    "expui/general/inspections/inspectionsTypos",
-                    m.icon_size,
-                    theme.icon_secondary,
-                )
-                .into_any_element(),
-                corner::Kind::Grammar => crate::assets::icon(
-                    "expui/general/inspections/inspectionsGrammar",
-                    m.icon_size,
-                    theme.icon_red,
-                )
-                .into_any_element(),
-                corner::Kind::Style => crate::assets::icon(
-                    "expui/grazie/styleSuggestion",
-                    m.icon_size,
-                    theme.icon_blue,
-                )
-                .into_any_element(),
-            };
+            let glyph = |kind: corner::Kind| corner::kind_icon(kind, &theme, &m);
             let hover = theme.problems_weak_tag_bg;
             // The row runs to the view's edge, its last button over the
             // scroll bar's column (RustRover's form); the bar's track starts
@@ -2628,14 +2634,17 @@ impl EditorView {
         if self.map.hints_for != hints_for {
             let hints = if shown { doc.inlay_hints() } else { &[] };
             let with_tables;
-            let hints = if tables {
-                with_tables = md_table::with_pads(hints, buffer, wrap_cols);
-                &with_tables[..]
+            let (hints, no_wrap) = if tables {
+                let (all, rows) = md_table::with_pads(hints, buffer);
+                with_tables = all;
+                (&with_tables[..], rows)
             } else {
-                hints
+                (hints, Vec::new())
             };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
-            rewrap = wrap_cols.is_some() && self.map.hints != hints;
+            rewrap =
+                wrap_cols.is_some() && (self.map.hints != hints || self.map.no_wrap != no_wrap);
+            self.map.no_wrap = no_wrap;
             self.map.hints = hints;
             self.map.hints_for = hints_for;
         }
@@ -2643,6 +2652,12 @@ impl EditorView {
         if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
             self.map.rebuild(buffer, wrap_cols);
         }
+    }
+
+    /// Whether the view scrolls sideways: without soft wrap, or with it
+    /// while a row left whole (a Markdown table's) is wider than the view.
+    pub(super) fn scrolls_sideways(&self) -> bool {
+        !self.options.soft_wrap || self.map.wide_cols > 0
     }
 
     /// `editor.softWrapEnabled`: the columns a row wraps at, from the view's
@@ -4140,6 +4155,8 @@ impl EditorView {
         let buffer = &self.document.read(cx).buffer;
         let version = buffer.version();
         let chars = match self.longest {
+            // Soft-wrapped: only a row left whole is wider than the view.
+            _ if self.options.soft_wrap => self.map.wide_cols,
             Some((v, chars)) if v == version => chars,
             _ => {
                 let chars = buffer.longest_line();
@@ -4158,7 +4175,7 @@ impl EditorView {
         if self.tm.cell.is_some()
             || self.tm.scrollbar_thumb <= 0.
             || self.embed.is_some()
-            || self.options.soft_wrap
+            || !self.scrolls_sideways()
         {
             return None;
         }
@@ -4682,7 +4699,7 @@ impl EditorView {
             let max_rows = (max / px(cell.h)).ceil();
             let row = (self.scroll_y / px(cell.h)).round();
             self.scroll_y = px(cell.h) * (row - rows).clamp(0., max_rows.max(0.));
-            if self.options.soft_wrap {
+            if !self.scrolls_sideways() {
                 self.scroll_x = px(0.);
             } else {
                 let col = (self.scroll_x / px(cell.w)).round();
@@ -6832,7 +6849,7 @@ impl Element for EditorElement {
                 editor.scroll_y = max;
             }
             let reveal_x = std::mem::take(&mut editor.reveal_x);
-            if options.soft_wrap {
+            if !editor.scrolls_sideways() {
                 editor.scroll_x = px(0.);
             } else if reveal_x && bounds.size.width > px(0.) {
                 editor.reveal_caret_x(window, cx);
@@ -7136,8 +7153,13 @@ impl Element for EditorElement {
                 };
                 annotate::row_notes(
                     &rows(
+                        // A proofreader's remarks stay off the line ends
+                        // (prose has one on most lines; the IDEs say theirs
+                        // on hover alone): the underline, the hover card
+                        // and the Problems tool say them.
                         problems
                             .iter()
+                            .filter(|p| matches!(corner::kind_of(p), corner::Kind::Problem(_)))
                             .map(|p| (p.range.start, p.severity, p.message.as_str()))
                             .collect(),
                     ),
@@ -9884,6 +9906,27 @@ mod tests {
         map.rebuild(&buffer, None);
         assert_eq!(map.total, 3);
         assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 4);
+    }
+
+    #[test]
+    fn a_tables_rows_stay_whole_under_soft_wrap() {
+        // Rows 1 and 2 are a table's: left whole at 10 columns while the
+        // prose round them wraps, and the widest says how far to scroll.
+        let buffer = Buffer::new("aaaa bbbb cccc\n| one | two three |\n| - | - |\ndddd eeee ffff");
+        let mut map = DisplayMap {
+            no_wrap: vec![1, 2],
+            ..Default::default()
+        };
+        map.rebuild(&buffer, Some(10));
+        let pieces: Vec<usize> = map.rows.iter().map(|r| r.segments.len()).collect();
+        assert_eq!(pieces, [2, 1, 1, 2]);
+        assert_eq!(map.wide_cols, 19);
+        // The table gone: its rows wrap again, nothing is wide.
+        map.no_wrap.clear();
+        map.rebuild(&buffer, Some(10));
+        let pieces: Vec<usize> = map.rows.iter().map(|r| r.segments.len()).collect();
+        assert_eq!(pieces, [2, 3, 1, 2]);
+        assert_eq!(map.wide_cols, 0);
     }
 
     #[test]

@@ -187,8 +187,52 @@ impl Workspace {
                 let focus = tool.read(cx).focus_handle(cx);
                 this.problems_tool_sort_menu(*at, focus, cx);
             }
+            ProblemsEvent::ShowMenu { at, rows } => {
+                let focus = tool.read(cx).focus_handle(cx);
+                this.problems_tool_show_menu(*at, rows, tool, focus, cx);
+            }
         })
         .detach();
+        let open = self.open_document_fn(cx);
+        self.problems
+            .tool
+            .update(cx, |tool, _| tool.set_open_documents(open));
+    }
+
+    /// The tool's Show menu: a row per kind that can be left out of the
+    /// list, checked while it is listed; its top right corner at `at`.
+    fn problems_tool_show_menu(
+        &mut self,
+        at: Point<Pixels>,
+        rows: &[(crate::problem_store::Shown, bool)],
+        tool: Entity<ProblemsTool>,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::menu::{MenuEntry, MenuIcon};
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let mut entries = vec![MenuEntry::Header("Show".into())];
+        entries.extend(rows.iter().map(|&(row, on)| {
+            let tool = tool.clone();
+            let mut entry = MenuEntry::custom(row.title(), move |_, cx| {
+                tool.update(cx, |tool, cx| tool.toggle_shown(row, cx));
+            });
+            if let MenuEntry::Item(item) = &mut entry {
+                item.icon = Some(MenuIcon {
+                    path: "weep/check".into(),
+                    color: if on {
+                        theme.popup_text
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    glyph: if on { "✓" } else { " " },
+                });
+            }
+            entry
+        }));
+        let at = point(at.x - px(m.menu_min_width), at.y + px(3.5));
+        self.open_menu(entries, at, Some(focus), cx);
     }
 
     /// The tool's sliders menu: the problems widget's "Sort by", its top
@@ -393,9 +437,12 @@ impl Workspace {
         }
         self.problems.store.set_open(open);
         let files = self.problems.store.files();
-        self.problems
-            .tool
-            .update(cx, |tool, cx| tool.set_files(files, cx));
+        // The preview reads the documents open now.
+        let open = self.open_document_fn(cx);
+        self.problems.tool.update(cx, |tool, cx| {
+            tool.set_open_documents(open);
+            tool.set_files(files, cx)
+        });
     }
 }
 

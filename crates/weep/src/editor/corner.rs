@@ -218,17 +218,21 @@ const HARPER_TYPOS: &[&str] = &[
 /// The kind a problem counts as: a proofreader's by its rule, any other by
 /// its severity.
 pub(crate) fn kind_of(p: &Problem) -> Kind {
-    let Some(d) = p
-        .diagnostic
-        .as_ref()
-        .filter(|d| d.source.as_deref() == Some(PROOFREADER))
-    else {
-        return Kind::Problem(p.severity);
+    let source = p.diagnostic.as_ref().and_then(|d| d.source.as_deref());
+    let rule = match p.diagnostic.as_ref().and_then(|d| d.code.as_ref()) {
+        Some(weep_lsp::lsp_types::NumberOrString::String(rule)) => Some(rule.as_str()),
+        _ => None,
     };
-    let rule = match &d.code {
-        Some(weep_lsp::lsp_types::NumberOrString::String(rule)) => rule.as_str(),
-        _ => "",
-    };
+    kind_of_parts(source.unwrap_or(""), rule, p.severity)
+}
+
+/// The same from a problem's parts, as the Problems tool's rows hold them
+/// (`problem_store.rs`): who says so, the rule, the severity.
+pub(crate) fn kind_of_parts(source: &str, rule: Option<&str>, severity: Severity) -> Kind {
+    if source != PROOFREADER {
+        return Kind::Problem(severity);
+    }
+    let rule = rule.unwrap_or("");
     if HARPER_TYPOS.contains(&rule) {
         Kind::Typo
     } else if HARPER_STYLE.contains(&rule) {
@@ -236,6 +240,25 @@ pub(crate) fn kind_of(p: &Problem) -> Kind {
     } else {
         Kind::Grammar
     }
+}
+
+/// A kind's icon, in the counters and in the Problems tool's rows: a
+/// severity's outline, or for a proofreader's kinds the IDEs' own icons
+/// (Apache 2.0), in their colours.
+pub(crate) fn kind_icon(kind: Kind, theme: &Theme, m: &Metrics) -> AnyElement {
+    let (path, color) = match kind {
+        Kind::Problem(s) => return crate::editor::problems::severity_icon(s, false, theme, m),
+        Kind::Typo => (
+            "expui/general/inspections/inspectionsTypos",
+            theme.icon_secondary,
+        ),
+        Kind::Grammar => (
+            "expui/general/inspections/inspectionsGrammar",
+            theme.icon_red,
+        ),
+        Kind::Style => ("expui/grazie/styleSuggestion", theme.icon_blue),
+    };
+    crate::assets::icon(path, m.icon_size, color).into_any_element()
 }
 
 /// Harper's rule for a sentence too long: its range is the whole sentence.

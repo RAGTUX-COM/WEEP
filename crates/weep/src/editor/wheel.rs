@@ -43,7 +43,7 @@ impl EditorView {
                 if smooth_scroll::stepped(l.x, l.y, crate::wheel::lines_are_wheels())
         );
         let (dx, dy) = (-f32::from(delta.x), -f32::from(delta.y));
-        let wrapped = self.options.soft_wrap;
+        let wrapped = !self.scrolls_sideways();
         if settings.smooth && stepped {
             let w = self.wheel.get_or_insert_with(|| WheelGlide {
                 x: Glide::at(f32::from(here.0)),

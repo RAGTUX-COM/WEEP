@@ -9,12 +9,23 @@
 //!   "3 weak warnings", infos among the last). A click on the warnings'
 //!   or the weak warnings' tag takes its kind out of the list or puts it
 //!   back (the filter; errors cannot be hidden, as in both IDEs probed);
-//!   a kind left out keeps its count, without the tag's fill. The sliders button opens the
-//!   widget's "Sort by" menu (Line Number, Severity), the same choice.
+//!   a kind left out keeps its count, without the tag's fill. Then three
+//!   buttons, the first two after RustRover's Problems window
+//!   (`rust-rover-probe/reports/live-editor.md`, 1.7: "eye (view options),
+//!   preview toggle"; behaviour only, the icons the expui set's, the words
+//!   and the place in the header WEEP's): Show, a menu of the kinds listed
+//!   (Warnings, Weak Warnings, and a proofreader's Grammar Errors, Typos
+//!   and Style Suggestions while it reports any); Editor Preview, which
+//!   puts the selected problem's file beside the list at its line (under
+//!   it where the tool is tall and narrow), read-only; and the sliders
+//!   button with the widget's "Sort by" menu (Line Number, Severity), the
+//!   same choice.
 //! - A file's row: the chevron, the file's icon and name, its folder under
 //!   the workspace in the secondary colour, and how many problems of it
 //!   are listed. A problem's row: the widget's outline icon of its
-//!   severity, the message on one line, who reports it (`rustc E0308`) in
+//!   severity, or for a proofreader's problem the icon the editor's
+//!   counters give its kind (grammar error, typo, style suggestion:
+//!   `editor/corner.rs`), the message on one line, who reports it (`rustc E0308`) in
 //!   the secondary colour, and `:line:column` at the right. The whole
 //!   message is the row's tooltip.
 //! - A click selects a row (both IDEs: a click selects only); Enter or a
@@ -32,10 +43,14 @@
 
 use crate::assets::{file_icon, icon};
 use crate::document::Severity;
-use crate::editor::problems::{one_line, problem_sort, severity_glyph_text, severity_icon};
+use crate::editor::corner::kind_icon;
+use crate::editor::problems::{one_line, problem_sort, severity_glyph_text};
+use crate::editor::EditorView;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
-use crate::problem_store::{file_label, rows, Counts, Entry, FileProblems, Filter, Kind, Row};
+use crate::problem_store::{
+    file_label, rows, show_rows, Counts, Entry, FileProblems, Filter, Kind, Row, Shown,
+};
 use crate::rust_tools::ToolShell;
 use crate::scrollbar::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -43,7 +58,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     canvas, div, point, prelude::*, px, uniform_list, AnyElement, App, Bounds, Context, ElementId,
-    EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, Render, SharedString,
+    Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, Render, SharedString,
     UniformListScrollHandle, Window,
 };
 use std::collections::HashSet;
@@ -61,6 +76,12 @@ pub enum ProblemsEvent {
     },
     /// The "Sort by" menu, its top right corner at `at`.
     SortMenu { at: Point<Pixels> },
+    /// The Show menu, its top right corner at `at`: `rows` with whether
+    /// each is listed.
+    ShowMenu {
+        at: Point<Pixels>,
+        rows: Vec<(Shown, bool)>,
+    },
 }
 
 /// A row's identity through a new list: its file, and for a problem its
@@ -82,6 +103,37 @@ pub struct ProblemsTool {
     reveal: bool,
     /// Where the sliders button was last laid out, for its menu.
     sort_anchor: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The same for the Show button.
+    show_anchor: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Editor Preview is on.
+    previewing: bool,
+    /// The preview: the file it shows and its read-only view.
+    preview: Option<(PathBuf, Entity<EditorView>)>,
+    /// The place the preview was last taken to; it moves only when the
+    /// selected row names another (its scroll is the user's meanwhile).
+    preview_place: Option<(PathBuf, u32, u32)>,
+    /// How the preview reads a file (`Workspace::open_document_fn`).
+    open_document: Option<crate::goto::OpenDocument>,
+    /// The list's and the preview's room as last laid out: wide, the
+    /// preview is beside the list, else under it.
+    body_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+/// Whether the preview lies beside the list (else under it) in a body
+/// `width` by `height`: beside while each half is wider than it is tall
+/// would be stacked, so a bottom panel splits left and right and a side
+/// panel top and bottom. Before the first layout (no size): beside.
+fn preview_beside(width: f32, height: f32) -> bool {
+    width <= 0. || height <= 0. || width >= height
+}
+
+/// The tui skin: the list's columns of `cols` with the preview beside it
+/// (one column between them), or none where there is no room for both.
+fn tui_preview_cols(cols: usize) -> Option<(usize, usize)> {
+    const LEAST: usize = 24;
+    let list = cols.saturating_sub(1) / 2;
+    let preview = cols.saturating_sub(1 + list);
+    (list >= LEAST && preview >= LEAST).then_some((list, preview))
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsTool {}
@@ -149,7 +201,106 @@ impl ProblemsTool {
             tui_scroll: RowScroll::default(),
             reveal: false,
             sort_anchor: Default::default(),
+            show_anchor: Default::default(),
+            previewing: false,
+            preview: None,
+            preview_place: None,
+            open_document: None,
+            body_bounds: Default::default(),
         }
+    }
+
+    /// How the preview reads a file; the workspace hands it over again
+    /// when its open documents change.
+    pub fn set_open_documents(&mut self, open: crate::goto::OpenDocument) {
+        self.open_document = Some(open);
+    }
+
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        self.previewing = !self.previewing;
+        if !self.previewing {
+            self.drop_preview();
+        }
+        cx.notify();
+    }
+
+    fn drop_preview(&mut self) {
+        self.preview = None;
+        self.preview_place = None;
+    }
+
+    /// Shows the selected row's place in the preview: a problem's line
+    /// and column, a file's start. The view stays, with its scroll, while
+    /// the row names the same place.
+    fn update_preview(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        if !self.previewing {
+            return;
+        }
+        let place = match rows.get(self.selected) {
+            Some(Row::File { file, .. }) => self.files.get(*file).map(|f| (f.path.clone(), 0, 0)),
+            Some(Row::Problem { file, entry }) => self.files.get(*file).and_then(|f| {
+                let e = f.entries.get(*entry)?;
+                Some((f.path.clone(), e.line, e.column))
+            }),
+            None => None,
+        };
+        let Some((path, line, column)) = place else {
+            self.drop_preview();
+            return;
+        };
+        let editor = match &self.preview {
+            Some((p, e)) if *p == path => e.clone(),
+            _ => {
+                self.preview_place = None;
+                let document = self.open_document.clone().and_then(|open| open(&path, cx));
+                let Some(document) = document else {
+                    self.drop_preview();
+                    return;
+                };
+                let wash = cx.global::<Theme>().interline_match_bg.opacity(0.4);
+                let editor = cx.new(|cx| {
+                    let mut e = EditorView::new(document, cx);
+                    e.read_only = true;
+                    e.bare = true;
+                    e.line_wash = Some(wash);
+                    e
+                });
+                self.preview = Some((path.clone(), editor.clone()));
+                editor
+            }
+        };
+        let place = (path, line, column);
+        if self.preview_place.as_ref() == Some(&place) {
+            return;
+        }
+        self.preview_place = Some(place);
+        editor.update(cx, |e, cx| e.goto(line as usize, column as usize, cx));
+    }
+
+    /// The Show menu under its button, the right edges level.
+    fn show_menu(&mut self, cx: &mut Context<Self>) {
+        let b = self.show_anchor.get();
+        let at = point(b.origin.x + b.size.width, b.origin.y + b.size.height);
+        let rows = show_rows(&self.files)
+            .into_iter()
+            .map(|row| (row, self.filter.shows_row(row)))
+            .collect();
+        cx.emit(ProblemsEvent::ShowMenu { at, rows });
+    }
+
+    /// The Show menu's row was chosen: its kind leaves the list or comes
+    /// back.
+    pub fn toggle_shown(&mut self, row: Shown, cx: &mut Context<Self>) {
+        let sort = problem_sort(cx);
+        let key = self.key_of(self.selected, sort);
+        self.filter.toggle_row(row);
+        let now = self.rows(sort);
+        let kept = key.and_then(|key| {
+            (0..now.len()).find(|&ix| self.key_in(&now, ix).as_ref() == Some(&key))
+        });
+        self.selected = kept.unwrap_or(0);
+        self.reveal = true;
+        cx.notify();
     }
 
     /// The focus, the tui grid and the tui scroll bars (`rust_tools.rs`).
@@ -332,6 +483,7 @@ impl Render for ProblemsTool {
         if self.selected >= rows.len() {
             self.selected = rows.len().saturating_sub(1);
         }
+        self.update_preview(&rows, cx);
         let root = crate::list::keys(self.shell.list_root("ProblemsTool", cx), cx);
         if self.counts.total() == 0 {
             let empty = self.shell.empty(nothing(), cx);
@@ -460,7 +612,7 @@ fn fleet_row(ix: usize, row: &Row, c: &RowContext) -> AnyElement {
                     inner
                         // Under the file's name: past the chevron.
                         .pl(px(m.debug_row_pad + m.debug_indent))
-                        .child(severity_icon(e.severity, false, theme, m))
+                        .child(kind_icon(e.shown_kind(), theme, m))
                         .child(
                             div()
                                 .min_w_0()
@@ -531,8 +683,42 @@ impl ProblemsTool {
                     })
                     .child(SharedString::from(kind.counted(self.counts.get(kind))))
             });
-        let anchor = self.sort_anchor.clone();
-        let sort = entity.clone();
+        // A header button: the widget's sliders button's box, filled while
+        // `on`, where it is laid out kept in `anchor` for its menu.
+        let button = |id: &'static str,
+                      icon_path: &'static str,
+                      title: &'static str,
+                      on: bool,
+                      anchor: Option<Rc<std::cell::Cell<Bounds<Pixels>>>>| {
+            div()
+                .id(id)
+                .relative()
+                .size(px(m.file_status_size))
+                .flex_shrink_0()
+                .rounded(px(m.file_status_radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme.problems_weak_tag_bg))
+                .hover(|s| s.bg(theme.ghost_hovered))
+                .tooltip(Tooltip::text(title))
+                .children(anchor.map(|anchor| {
+                    canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .size_full()
+                }))
+                .child(icon(
+                    icon_path,
+                    m.icon_size,
+                    if on {
+                        theme.icon_primary
+                    } else {
+                        theme.icon_secondary
+                    },
+                ))
+        };
+        let (show, preview, sort) = (entity.clone(), entity.clone(), entity.clone());
         let header = div()
             .flex_shrink_0()
             .h(px(m.breakpoints_header))
@@ -547,24 +733,34 @@ impl ProblemsTool {
             .children(tags)
             .child(div().flex_1())
             .child(
-                div()
-                    .id("problems-sort")
-                    .relative()
-                    .size(px(m.file_status_size))
-                    .flex_shrink_0()
-                    .rounded(px(m.file_status_radius))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.ghost_hovered))
-                    .on_click(move |_, _, cx| sort.update(cx, |this, cx| this.sort_menu(cx)))
-                    .child(
-                        canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
-                    .child(icon("weep/sliders", m.icon_size, theme.icon_secondary)),
+                button(
+                    "problems-show",
+                    "expui/general/show",
+                    "Show",
+                    false,
+                    Some(self.show_anchor.clone()),
+                )
+                .on_click(move |_, _, cx| show.update(cx, |this, cx| this.show_menu(cx))),
+            )
+            .child(
+                button(
+                    "problems-preview",
+                    "expui/general/splitVertically",
+                    "Editor Preview",
+                    self.previewing,
+                    None,
+                )
+                .on_click(move |_, _, cx| preview.update(cx, |this, cx| this.toggle_preview(cx))),
+            )
+            .child(
+                button(
+                    "problems-sort",
+                    "weep/sliders",
+                    "Sort by",
+                    false,
+                    Some(self.sort_anchor.clone()),
+                )
+                .on_click(move |_, _, cx| sort.update(cx, |this, cx| this.sort_menu(cx))),
             );
         let total = rows.len();
         let context = Rc::new(RowContext {
@@ -583,6 +779,45 @@ impl ProblemsTool {
         .track_scroll(&self.scroll)
         .size_full();
         let base = self.scroll.0.borrow().base_handle.clone();
+        let list = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .child(div().size_full().px(px(m.panel_pad_x)).child(list))
+            .child(crate::scrollbar::top_fade(&base, &theme, &m))
+            .child(scrollbar(
+                "problems-scrollbar",
+                &base,
+                m.scrollbar_thumb,
+                &theme,
+                &m,
+            ));
+        // Editor Preview: the selected row's file beside the list, or under
+        // it in a tall tool. The list keeps the keyboard: a click on the
+        // preview goes nowhere but to its scroll bar, the wheel scrolls it.
+        let size = self.body_bounds.get().size;
+        let beside = preview_beside(f32::from(size.width), f32::from(size.height));
+        let preview = self
+            .preview
+            .clone()
+            .filter(|_| self.previewing)
+            .map(|(_, editor)| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .map(|d| match beside {
+                        true => d.border_l_1(),
+                        false => d.border_t_1(),
+                    })
+                    .border_color(theme.border)
+                    .child(editor)
+                    .child(div().absolute().inset_0().block_mouse_except_scroll())
+            });
+        let bounds = self.body_bounds.clone();
         div()
             .size_full()
             .flex()
@@ -593,20 +828,20 @@ impl ProblemsTool {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(div().size_full().px(px(m.panel_pad_x)).child(list))
-                    .child(crate::scrollbar::top_fade(&base, &theme, &m))
-                    .child(scrollbar(
-                        "problems-scrollbar",
-                        &base,
-                        m.scrollbar_thumb,
-                        &theme,
-                        &m,
-                    )),
+                    .flex()
+                    .when(!beside, |d| d.flex_col())
+                    .child(
+                        canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(list)
+                    .children(preview),
             )
             .into_any_element()
     }
 
-    /// The tool on the grid: ` 2 errors  1 warning        [Sort] `, then
+    /// The tool on the grid: ` 2 errors  1 warning  [Show] [Preview] [Sort] `, then
     /// a row per file (`▾ name folder  count`) and per problem
     /// (`   ✗ message  rustc E0308 :8:5`).
     fn render_tui(
@@ -617,7 +852,11 @@ impl ProblemsTool {
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let cell = Cell::current(cx);
-        let (cols, grid_rows) = self.shell.tui_grid();
+        let (all_cols, grid_rows) = self.shell.tui_grid();
+        // Editor Preview: the list in the left half, the preview beside it.
+        let split =
+            tui_preview_cols(all_cols).filter(|_| self.previewing && self.preview.is_some());
+        let cols = split.map_or(all_cols, |(list, _)| list);
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
         let visible = grid_rows.saturating_sub(1);
@@ -660,11 +899,33 @@ impl ProblemsTool {
                     })
                     .child(SharedString::from(kind.counted(self.counts.get(kind))))
             });
-        let anchor = self.sort_anchor.clone();
-        let sort = entity.clone();
+        let word = |id: &'static str,
+                    text: &'static str,
+                    on: bool,
+                    anchor: Option<Rc<std::cell::Cell<Bounds<Pixels>>>>| {
+            div()
+                .id(id)
+                .relative()
+                .flex_shrink_0()
+                .ml(cell.cols(1))
+                .text_color(if on {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_bg_hovered))
+                .children(anchor.map(|anchor| {
+                    canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .size_full()
+                }))
+                .child(text)
+        };
+        let (show, preview, sort) = (entity.clone(), entity.clone(), entity.clone());
         let header = div()
             .h(px(cell.h))
-            .w(cell.cols(cols))
+            .w(cell.cols(all_cols))
             .flex_shrink_0()
             .flex()
             .whitespace_nowrap()
@@ -673,20 +934,27 @@ impl ProblemsTool {
             .children(tags)
             .child(div().flex_1())
             .child(
-                div()
-                    .id("problems-sort")
-                    .relative()
-                    .flex_shrink_0()
-                    .text_color(theme.text_secondary)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.list_bg_hovered))
-                    .on_click(move |_, _, cx| sort.update(cx, |this, cx| this.sort_menu(cx)))
-                    .child(
-                        canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
-                    .child("[Sort]"),
+                word(
+                    "problems-show",
+                    "[Show]",
+                    false,
+                    Some(self.show_anchor.clone()),
+                )
+                .on_click(move |_, _, cx| show.update(cx, |this, cx| this.show_menu(cx))),
+            )
+            .child(
+                word("problems-preview", "[Preview]", self.previewing, None).on_click(
+                    move |_, _, cx| preview.update(cx, |this, cx| this.toggle_preview(cx)),
+                ),
+            )
+            .child(
+                word(
+                    "problems-sort",
+                    "[Sort]",
+                    false,
+                    Some(self.sort_anchor.clone()),
+                )
+                .on_click(move |_, _, cx| sort.update(cx, |this, cx| this.sort_menu(cx))),
             )
             .child(div().w(px(cell.w)).flex_shrink_0());
         let selected = self.selected;
@@ -774,26 +1042,57 @@ impl ProblemsTool {
                 }
             })
             .collect();
+        let list = tui_list(
+            "problems-list",
+            &entity,
+            |this: &mut ProblemsTool| &mut this.tui_scroll,
+            top,
+            total,
+            cols,
+            visible,
+            div()
+                .flex()
+                .flex_col()
+                .children(children)
+                .into_any_element(),
+            cell,
+            &self.shell.tui_bars(),
+        );
+        let preview = split
+            .zip(self.preview.clone())
+            .map(|((_, cols), (_, editor))| {
+                div()
+                    .relative()
+                    .ml(cell.cols(1))
+                    .w(cell.cols(cols))
+                    .h(cell.rows(visible))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(editor)
+                    .child(div().absolute().inset_0().block_mouse_except_scroll())
+            });
         div()
             .flex()
             .flex_col()
             .child(header)
-            .child(tui_list(
-                "problems-list",
-                &entity,
-                |this: &mut ProblemsTool| &mut this.tui_scroll,
-                top,
-                total,
-                cols,
-                visible,
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(children)
-                    .into_any_element(),
-                cell,
-                &self.shell.tui_bars(),
-            ))
+            .child(div().flex().child(list).children(preview))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_is_beside_a_wide_list_and_under_a_tall_one() {
+        // A bottom panel; a side panel; before the first layout.
+        assert!(preview_beside(1200., 300.));
+        assert!(!preview_beside(320., 900.));
+        assert!(preview_beside(0., 0.));
+        // The grid: both halves or the list alone.
+        assert_eq!(tui_preview_cols(101), Some((50, 50)));
+        assert_eq!(tui_preview_cols(100), Some((49, 50)));
+        assert_eq!(tui_preview_cols(40), None);
     }
 }

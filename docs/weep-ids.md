@@ -160,7 +160,7 @@ conflicts. The rows follow vim mode, `weep.vim.ctrlKeys`, the two settings and t
 | `weep/coverage/clear` | action | Forgets the last coverage run, the gutter's stripes with it |
 | `weep/run/apply-fix` | action | Applies the compiler's suggested fix for the message selected in a run tool's output |
 | `weep.cargo.registryLookups` | setting, bool, default `false` | Lets WEEP ask crates.io for crate names and versions (decision 4). Read from the user's own settings. Its Settings row shows only where cargo's build tool is present (the web pack's review, A13) |
-| `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans |
+| `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans; a proofreader's remarks (Harper's grammar, typos and style) are never put there |
 | `weep.editor.showGutterMarks` | setting, bool, default `true` | The gutter's marks on implemented, implementing and recursive items |
 | `weep.coverage.showInGutter` | setting, bool, default `true` | The last coverage run's stripes in the gutter |
 | `weep.tests.runner` | setting, a string, default `"cargo"` | What runs a test configuration for the Tests tool. M12: each test runner names the values it takes and passes over the others'; libtest's are `"cargo"` and `"nextest"` |

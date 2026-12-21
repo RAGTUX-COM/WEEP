@@ -5646,6 +5646,10 @@ measured against Fleet, and every size and colour is an existing metric or token
 | Empty tool's icon | `weep/check` (the badge's check), glyph `✓` | WEEP's own |
 | `REFRESH_DELAY` | 150 ms from a change to the open documents' problems being read again | estimate |
 | Where it opens | the bottom panel (`workbench::tool_side`, as it was while the tool only showed its name) | estimate |
+| A proofreader's rows (2026-12-21) | the icon the "ide" corner's counters give the kind (`corner::kind_icon`: `inspectionsGrammar`, `inspectionsTypos`, `grazie/styleSuggestion`), by the rule in the row's code; any other row its severity's outline as before | the corner's |
+| Show and Editor Preview buttons (2026-12-21) | two more of the sliders button's 20 px boxes before it, `problems_tag_gap` apart: `expui/general/show` and `expui/general/splitVertically` in `icon.secondary`; Editor Preview filled `problemsWidget.tag.weakWarning`'s background with the icon in `icon.primary` while on (the Markdown layout toggles' form); tooltips "Show", "Editor Preview", "Sort by" | estimates |
+| Show menu | the "Sort by" menu's form and place under its own button: the header "Show", then "Warnings", "Weak Warnings" and, while a proofreader reports one, "Grammar Errors", "Typos", "Style Suggestions", a check before each kind listed; the first two are the tags' own switches | estimate, the words WEEP's |
+| Editor Preview | the selected row's file in a read-only bare editor, its line washed as the inline usages' preview's (`interline_match_bg` at 0.4), beside the list behind a 1 px `border` line where the tool is at least as wide as tall, else under it; each takes half; the tui skin: the right half of the grid where both halves have 24 columns | estimates |
 
 Behaviour is from the live pass on RustRover and WebStorm
 (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 3), taken where both
@@ -5655,7 +5659,10 @@ analysers already running have reported. Not taken: the IDEs' two tabs (File is 
 problems widget; the workspace list is one), "errors only" for the project (WEEP lists every
 severity a server sends, the filter hides the rest), severity as the default order (the order
 is the widget's own "Sort by", whose default Fleet set to Line Number), sort by name, group by
-inspection, the bulb's fixes in place and the preview pane (left).
+inspection and the bulb's fixes in place. Taken on 2026-12-21, from RustRover's window alone
+(`../rust-rover-probe/reports/live-editor.md`, 1.7: "Left toolbar: eye (view options), preview
+toggle"): the view options as the Show menu and the preview pane as Editor Preview, both in the
+header beside the sliders button (WEEP has no left toolbar), neither yet seen on a screen.
 
 Seen on a screen (2026-12-07, `xprobe.py` display 103, scale 2, a debug build, the fixture
 with a type error appended to `src/main.rs` and to `misc/debuggee.rs`, which stays closed):
