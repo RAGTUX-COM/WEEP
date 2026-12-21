@@ -148,6 +148,33 @@ fn strip_inline(text: &str) -> String {
         out.push(c);
         i += 1;
     }
+    unescaped(&out)
+}
+
+/// The C# and F# pack's rung 1: Markdown's backslash escapes of
+/// punctuation (`stream\.`) and HTML's character references roslyn-ls
+/// writes in its hovers (`&nbsp;&nbsp;IOException`) as the characters they
+/// stand for.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            out.extend(chars.next());
+            continue;
+        }
+        out.push(c);
+    }
+    for (entity, char) in [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ] {
+        out = out.replace(entity, char);
+    }
     out
 }
 
@@ -179,6 +206,16 @@ fn anchors(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// roslyn-ls' hover on `Console.WriteLine`, as it sends it.
+    #[test]
+    fn escapes_and_entities_are_their_characters() {
+        let md = "```csharp\nvoid Console.WriteLine(string? value)\n```\n  \nWrites the specified string value, followed by the current line terminator, to the standard output stream\\.  \n  \nExceptions:  \n&nbsp;&nbsp;IOException  \n";
+        let text: Vec<String> = lines(md).into_iter().map(|l| l.text).collect();
+        assert!(text[2].ends_with("output stream."), "{text:?}");
+        assert_eq!(text.last().unwrap(), "  IOException");
+        assert_eq!(unescaped(r"a \* b &lt;T&gt; c\\d"), "a * b <T> c\\d");
+    }
 
     #[test]
     fn code_blocks_rules_and_markers() {
