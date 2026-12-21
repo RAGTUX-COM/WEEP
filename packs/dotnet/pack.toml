@@ -5,4 +5,4 @@
 id = "dotnet"
 name = "C# and F#"
 version = "0.1.0"
-description = "C# and F#: the grammars and comments (rung 0); the servers, the SDK, the build tool, the debugger and the tests come with the later rungs"
+description = "C# and F#: the grammars and comments (rung 0), FsAutoComplete for F# (rung 1); C#'s servers, the SDK, the build tool, the debugger and the tests come with the later rungs"
