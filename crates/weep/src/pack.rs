@@ -847,6 +847,40 @@ mod tests {
         assert!(!present(&["src/Lib/Lib.fsproj", "App.sln"]).has_language("fsharp"));
     }
 
+    /// C#'s rung 1 (rule 4): C#'s server (roslyn-ls, else csharp-ls)
+    /// starts only for a C# file opened with Smart Mode on; a solution, a
+    /// project file, a Razor page or anything else of a .NET folder starts
+    /// nothing, and the projects it is told to load are read from the
+    /// workspace's files only once it runs.
+    #[test]
+    fn csharps_server_starts_for_a_csharp_file_alone() {
+        let servers_of = |path: &str| -> Vec<&str> {
+            weep_lang::of_path(Path::new(path))
+                .map(|l| l.servers().map(|s| s.id).collect())
+                .unwrap_or_default()
+        };
+        for path in ["src/App/Program.cs", "build.csx"] {
+            assert_eq!(servers_of(path), ["roslyn"], "{path}");
+        }
+        for path in [
+            "App.sln",
+            "App.slnx",
+            "src/App/App.csproj",
+            "src/Lib/Lib.fsproj",
+            "src/App/Pages/Index.razor",
+            "Views/Home.cshtml",
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "global.json",
+            "NuGet.Config",
+            ".config/dotnet-tools.json",
+            ".editorconfig",
+        ] {
+            assert!(!servers_of(path).contains(&"roslyn"), "{path}");
+        }
+        assert!(!present(&["src/App/App.csproj", "App.sln"]).has_language("csharp"));
+    }
+
     #[test]
     fn rusts_row_reaches_todays_tools() {
         let runners: Vec<String> = test_runners(rust()).map(|r| r.id.to_string()).collect();

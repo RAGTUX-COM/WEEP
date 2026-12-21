@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
-    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Rows, Section,
-    SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Documents, Install, Language, Marker, OpenProjects, Package, Program, Reworded, Roots,
+    Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -98,6 +98,25 @@ struct ProgramDoc {
     #[serde(default)]
     args: Vec<String>,
     plugins_at: Option<String>,
+    open_projects: Option<OpenProjectsDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OpenProjectsDoc {
+    solutions: Vec<String>,
+    solution_method: String,
+    projects: Vec<String>,
+    projects_method: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentsDoc {
+    scheme: String,
+    request: String,
+    uri_at: String,
+    text: String,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -204,6 +223,8 @@ struct ToldOfDoc {
 #[serde(deny_unknown_fields)]
 struct RewordedDoc {
     starts: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ends: String,
     says: Option<String>,
 }
 
@@ -258,6 +279,10 @@ struct ServerDoc {
     colours_again: Vec<String>,
     #[serde(default)]
     messages: Vec<RewordedDoc>,
+    #[serde(default)]
+    logged: Vec<RewordedDoc>,
+    #[serde(default)]
+    documents: Vec<DocumentsDoc>,
     state_folder_arg: Option<String>,
     #[serde(default)]
     semantic_keys: Vec<SemanticKeyDoc>,
@@ -427,6 +452,12 @@ impl ServerDoc {
                 name: text(p.name),
                 args: texts(p.args),
                 plugins_at: opt(p.plugins_at),
+                open_projects: p.open_projects.map(|o| OpenProjects {
+                    solutions: texts(o.solutions),
+                    solution_method: text(o.solution_method),
+                    projects: texts(o.projects),
+                    projects_method: text(o.projects_method),
+                }),
             }),
             root_markers: texts(self.root_markers),
             roots: match self.roots {
@@ -471,9 +502,13 @@ impl ServerDoc {
             program_key: opt(self.program_key),
             arguments_key: opt(self.arguments_key),
             colours_again: texts(self.colours_again),
-            messages: all(self.messages, |m| Reworded {
-                starts: text(m.starts),
-                says: opt(m.says),
+            messages: all(self.messages, RewordedDoc::leak),
+            logged: all(self.logged, RewordedDoc::leak),
+            documents: all(self.documents, |d| Documents {
+                scheme: text(d.scheme),
+                request: text(d.request),
+                uri_at: text(d.uri_at),
+                text: text(d.text),
             }),
             state_folder_arg: opt(self.state_folder_arg),
             semantic_keys: all(self.semantic_keys, |k| SemanticKey {
@@ -481,6 +516,16 @@ impl ServerDoc {
                 modifier: opt(k.modifier),
                 key: opt(k.key),
             }),
+        }
+    }
+}
+
+impl RewordedDoc {
+    fn leak(self) -> Reworded {
+        Reworded {
+            starts: text(self.starts),
+            ends: text(self.ends),
+            says: opt(self.says),
         }
     }
 }
@@ -540,6 +585,11 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
             manager: s(p.manager),
             packages: v(p.packages),
         }),
+    };
+    let reworded = |m: &Reworded| RewordedDoc {
+        starts: s(m.starts),
+        ends: s(m.ends),
+        says: o(m.says),
     };
     fn marker(m: &Marker) -> MarkerDoc {
         let v = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -617,6 +667,12 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                         name: s(p.name),
                         args: v(p.args),
                         plugins_at: o(p.plugins_at),
+                        open_projects: p.open_projects.as_ref().map(|x| OpenProjectsDoc {
+                            solutions: v(x.solutions),
+                            solution_method: s(x.solution_method),
+                            projects: v(x.projects),
+                            projects_method: s(x.projects_method),
+                        }),
                     })
                     .collect(),
                 root_markers: v(r.root_markers),
@@ -666,12 +722,16 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 program_key: o(r.program_key),
                 arguments_key: o(r.arguments_key),
                 colours_again: v(r.colours_again),
-                messages: r
-                    .messages
+                messages: r.messages.iter().map(reworded).collect(),
+                logged: r.logged.iter().map(reworded).collect(),
+                documents: r
+                    .documents
                     .iter()
-                    .map(|m| RewordedDoc {
-                        starts: s(m.starts),
-                        says: o(m.says),
+                    .map(|d| DocumentsDoc {
+                        scheme: s(d.scheme),
+                        request: s(d.request),
+                        uri_at: s(d.uri_at),
+                        text: s(d.text),
                     })
                     .collect(),
                 state_folder_arg: o(r.state_folder_arg),
@@ -954,6 +1014,7 @@ mod tests {
                 "pyright",
                 "ruff",
                 "fsautocomplete",
+                "roslyn",
             ]
         );
     }

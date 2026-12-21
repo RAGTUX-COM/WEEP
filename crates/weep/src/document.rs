@@ -284,6 +284,10 @@ pub struct Document {
     /// editor shows the big-file empty state and the text stays empty).
     gone: bool,
     read_only: bool,
+    /// The C# and F# pack's rung 1: a file a server wrote for the user to
+    /// read (a decompiled type in its temporary folder) is read-only
+    /// whatever the disk says (`Document::hold_read_only`).
+    held_read_only: bool,
     too_big: Option<u64>,
 }
 
@@ -363,6 +367,7 @@ impl Document {
             coverage_rows: None,
             gone: false,
             read_only: false,
+            held_read_only: false,
             too_big: None,
         };
         doc.read_only = doc
@@ -486,6 +491,17 @@ impl Document {
         self.read_only
     }
 
+    /// The C# and F# pack's rung 1: the file is a server's, to be read
+    /// and not written (edits refused with Fleet's card), whatever its
+    /// permissions say.
+    pub fn hold_read_only(&mut self, cx: &mut Context<Self>) {
+        if !self.read_only || !self.held_read_only {
+            self.held_read_only = true;
+            self.read_only = true;
+            cx.notify();
+        }
+    }
+
     /// The file's size when it was too big to read (M10: the big-file empty state).
     pub fn too_big(&self) -> Option<u64> {
         self.too_big
@@ -502,7 +518,7 @@ impl Document {
             return false;
         };
         let gone = !path.exists();
-        let read_only = !gone && crate::file_states::read_only(path);
+        let read_only = !gone && (self.held_read_only || crate::file_states::read_only(path));
         if gone == self.gone && (gone || read_only == self.read_only) {
             return false;
         }

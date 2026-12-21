@@ -89,6 +89,7 @@ fn a_dotnet_tool_is_installed_into_weeps_folder_and_found_there() {
             name: TOOL,
             args: &["--stdio"],
             plugins_at: None,
+            open_projects: None,
         }])),
         environment: Some("dotnet"),
         install: Some(weep_lang::Install {

@@ -138,8 +138,16 @@ impl ServerCommand {
 
     /// The program found ([`weep_lang::Program`]) of the row, by name.
     pub fn program_row(&self) -> Option<&'static weep_lang::Program> {
-        let name = self.program.file_stem()?.to_str()?;
-        self.row?.programs.iter().find(|p| p.name == name)
+        // By the whole name, else without an extension (`.exe`, `.cmd`): a
+        // name with dots of its own (nixpkgs' roslyn-ls,
+        // `Microsoft.CodeAnalysis.LanguageServer`) has no extension to cut.
+        let file = self.program.file_name()?.to_str()?;
+        let stem = self.program.file_stem()?.to_str()?;
+        let programs = self.row?.programs.iter();
+        programs
+            .clone()
+            .find(|p| p.name == file)
+            .or_else(|| programs.clone().find(|p| p.name == stem))
     }
 
     /// Whether the settings are pushed to the server, not asked for (the
@@ -244,6 +252,31 @@ impl Missing {
             self.places.push(place);
         }
     }
+}
+
+/// The C# and F# pack's rung 1: what a line of `server`'s log says to the
+/// user ([`weep_lang::Server::logged`]), with the entry it matched (WEEP
+/// says each once a session), for a server started at `root`. A line
+/// whose middle is a path outside `root` is not about the user's project
+/// (roslyn-ls' own project for loose files, in the temporary folder) and
+/// says nothing. Whatever comes before the entry's start in the line (its
+/// time, its context) is passed over.
+pub fn logged(
+    server: &'static weep_lang::Server,
+    line: &str,
+    root: &Path,
+) -> Option<(&'static weep_lang::Reworded, String)> {
+    server.logged.iter().find_map(|entry| {
+        // A log line carries a prefix of the server's own before its words
+        // (roslyn-ls': the request it was in, `[project/open] `).
+        let line = &line[line.find(entry.starts)?..];
+        let middle = entry.middle(line)?.trim();
+        let path = Path::new(middle);
+        if path.is_absolute() && !path.starts_with(root) {
+            return None;
+        }
+        Some((entry, entry.words(line)?))
+    })
 }
 
 /// The LSP language id of a file: its language's in the language table
@@ -1715,6 +1748,7 @@ mod tests {
                 name: "weep-test-dotnet-tool",
                 args: &[],
                 plugins_at: None,
+                open_projects: None,
             }],
             environment: Some("dotnet"),
             install: Some(weep_lang::Install {
@@ -1903,5 +1937,49 @@ mod tests {
         weep_toolchain::deactivate(&workspace);
         weep_toolchain::deactivate(&project);
         assert_eq!((found, at_workspace), (in_project, in_workspace));
+    }
+
+    /// The C# and F# pack's rung 1: roslyn-ls says in its log alone that a
+    /// project is not restored; WEEP says it to the user, for the
+    /// workspace's projects only.
+    #[test]
+    fn a_projects_missing_restore_is_said_from_the_log() {
+        let row = weep_lang::server("roslyn").unwrap();
+        let root = Path::new("/w");
+        let line = "[project/open] [LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
+        let (_, says) = logged(row, line, root).unwrap();
+        assert!(
+            says.starts_with("/w/App/App.csproj is not restored"),
+            "{says}"
+        );
+        assert!(says.contains("dotnet restore"), "{says}");
+        // Its own project for loose files, in the temporary folder.
+        let misc = "[LanguageServerProjectLoader] Project /tmp/roslyn-canonical-misc/1/Canonical.csproj has unresolved dependencies";
+        assert_eq!(logged(row, misc, root), None);
+        let other =
+            "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
+        assert_eq!(logged(row, other, root), None);
+    }
+
+    /// A program whose name has dots of its own is its row's program.
+    #[test]
+    fn a_dotted_program_name_is_its_rows() {
+        let row = weep_lang::server("roslyn").unwrap();
+        let command = |path: &str| ServerCommand {
+            name: row.name.into(),
+            program: PathBuf::from(path),
+            args: Vec::new(),
+            row: Some(row),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let dotted = command("/nix/bin/Microsoft.CodeAnalysis.LanguageServer");
+        assert_eq!(
+            dotted.program_row().map(|p| p.name),
+            Some("Microsoft.CodeAnalysis.LanguageServer")
+        );
+        assert!(dotted.program_row().unwrap().open_projects.is_some());
+        let exe = command("C:/tools/csharp-ls.exe");
+        assert_eq!(exe.program_row().map(|p| p.name), Some("csharp-ls"));
     }
 }

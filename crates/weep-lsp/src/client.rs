@@ -123,6 +123,11 @@ pub enum Event {
     RefreshCodeLens,
     /// `workspace/inlayHint/refresh`.
     RefreshInlayHints,
+    /// `workspace/diagnostic/refresh`: the diagnostics a server gives when
+    /// asked (`crate::pull`) are asked again (the C# and F# pack's rung 1:
+    /// roslyn-ls' first answer is of a file it had not yet found in a
+    /// project).
+    RefreshDiagnostics,
     /// `vscode/content` (the web pack): the JSON server asks for the text
     /// at an address it does not read itself, a schema's `https:` one. The
     /// owner answers with [`Client::respond`]: the text as a string, or an
@@ -149,6 +154,25 @@ enum State {
     Failed,
     Exited,
 }
+
+/// The C# and F# pack's rung 1: `initialize`'s parameters say the client
+/// takes `workspace/diagnostic/refresh` (`workspace.diagnostics.
+/// refreshSupport`, LSP 3.17's name; lsp-types writes it `diagnostic`).
+/// roslyn-ls sends the refresh only to a client that says so, and its first
+/// answers are of a file it has not yet found in a project; a server that
+/// pushes its diagnostics never sends it.
+fn with_diagnostic_refresh(params: &mut Value) {
+    if let Some(workspace) = params
+        .pointer_mut("/capabilities/workspace")
+        .and_then(Value::as_object_mut)
+    {
+        workspace.insert("diagnostics".into(), json!({ "refreshSupport": true }));
+    }
+}
+
+/// The method semantic tokens are registered under, for all their
+/// requests (`textDocument/semanticTokens/full`, `/range`).
+const SEMANTIC_TOKENS: &str = "textDocument/semanticTokens";
 
 /// How long a server whose output ended may take to exit by itself.
 const EXIT_GRACE: Duration = Duration::from_millis(100);
@@ -187,6 +211,11 @@ pub struct Client {
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
+    /// Their options, by registration id (the C# and F# pack's rung 1:
+    /// csharp-ls' completion triggers).
+    registration_options: HashMap<String, Value>,
+    /// The legend of semantic tokens registered since the handshake.
+    registered_legend: Option<SemanticTokensLegend>,
     /// The web pack's step 7: the files the server asked to hear of through
     /// a registration of `workspace/didChangeWatchedFiles`, by registration
     /// id ([`Client::file_watchers`]).
@@ -264,6 +293,8 @@ impl Client {
             push_settings: command.push_settings(),
             settings_in_change: command.settings_in_change(),
             registered: HashMap::new(),
+            registration_options: HashMap::new(),
+            registered_legend: None,
             watchers: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
@@ -307,6 +338,8 @@ impl Client {
         client.folders = serde_json::to_value(&params.workspace_folders).unwrap_or_default();
         let id = client.allocate();
         client.init_id = id;
+        let mut params = serde_json::to_value(&params).unwrap_or_default();
+        with_diagnostic_refresh(&mut params);
         client.send_now(&request_body(
             id,
             lsp_types::request::Initialize::METHOD,
@@ -355,6 +388,10 @@ impl Client {
     /// does).
     pub fn provides(&self, method: &str) -> bool {
         self.registered.values().any(|m| m == method)
+            // The C# and F# pack's rung 1: semantic tokens are registered
+            // under one method for their requests (csharp-ls').
+            || (method.starts_with(SEMANTIC_TOKENS)
+                && self.registered.values().any(|m| m == SEMANTIC_TOKENS))
             || (self.type_hierarchy
                 && method == <crate::hierarchy::TypeHierarchyPrepare as Request>::METHOD)
             || self
@@ -374,38 +411,59 @@ impl Client {
         &self.sections
     }
 
-    /// The semantic tokens legend, when the server provides tokens.
+    /// The semantic tokens legend, when the server provides tokens:
+    /// advertised, else registered since (csharp-ls registers every
+    /// capability after the handshake).
     pub fn semantic_tokens_legend(&self) -> Option<&SemanticTokensLegend> {
-        match self
+        let advertised = self
             .capabilities
-            .as_ref()?
-            .semantic_tokens_provider
-            .as_ref()?
-        {
-            SemanticTokensServerCapabilities::SemanticTokensOptions(o) => Some(&o.legend),
-            SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(o) => {
+            .as_ref()
+            .and_then(|c| c.semantic_tokens_provider.as_ref());
+        match advertised {
+            Some(SemanticTokensServerCapabilities::SemanticTokensOptions(o)) => Some(&o.legend),
+            Some(SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(o)) => {
                 Some(&o.semantic_tokens_options.legend)
             }
+            None => self.registered_legend.as_ref(),
         }
     }
 
+    /// The registration options the server gave `method`, the first
+    /// registration's.
+    fn registered_options(&self, method: &str) -> Option<&Value> {
+        self.registered
+            .iter()
+            .find(|(_, m)| m.as_str() == method)
+            .and_then(|(id, _)| self.registration_options.get(id))
+    }
+
+    /// The trigger characters of a registration's options.
+    fn registered_triggers(&self, method: &str) -> Vec<String> {
+        self.registered_options(method)
+            .and_then(|o| o.get("triggerCharacters"))
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default()
+    }
+
     /// The characters after which the server wants a completion request
-    /// without a prefix (`.` and `:` for rust-analyzer).
+    /// without a prefix (`.` and `:` for rust-analyzer); a registration's
+    /// where nothing was advertised.
     pub fn completion_triggers(&self) -> Vec<String> {
         self.capabilities
             .as_ref()
             .and_then(|c| c.completion_provider.as_ref())
             .and_then(|c| c.trigger_characters.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.registered_triggers("textDocument/completion"))
     }
 
-    /// The characters after which the server wants a signature help request.
+    /// The characters after which the server wants a signature help
+    /// request; a registration's where nothing was advertised.
     pub fn signature_triggers(&self) -> Vec<String> {
         self.capabilities
             .as_ref()
             .and_then(|c| c.signature_help_provider.as_ref())
             .and_then(|c| c.trigger_characters.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| self.registered_triggers("textDocument/signatureHelp"))
     }
 
     /// The settings subtree the server reads.
@@ -751,6 +809,19 @@ impl Client {
                             let watchers = options.map(|o| o.watchers).unwrap_or_default();
                             self.watchers.insert(r.id.clone(), watchers);
                         }
+                        if r.method == SEMANTIC_TOKENS {
+                            let legend = r
+                                .register_options
+                                .as_ref()
+                                .and_then(|o| o.get("legend"))
+                                .and_then(|l| serde_json::from_value(l.clone()).ok());
+                            if legend.is_some() {
+                                self.registered_legend = legend;
+                            }
+                        }
+                        if let Some(options) = r.register_options.clone() {
+                            self.registration_options.insert(r.id.clone(), options);
+                        }
                         self.registered.insert(r.id, r.method);
                     }
                 }
@@ -760,13 +831,16 @@ impl Client {
                 if let Ok(p) = serde_json::from_value::<lsp_types::UnregistrationParams>(params) {
                     for r in p.unregisterations {
                         self.watchers.remove(&r.id);
+                        self.registration_options.remove(&r.id);
                         self.registered.remove(&r.id);
                     }
                 }
                 self.respond(id, Ok(Value::Null));
             }
-            "window/workDoneProgress/create" | "workspace/diagnostic/refresh" => {
-                self.respond(id, Ok(Value::Null))
+            "window/workDoneProgress/create" => self.respond(id, Ok(Value::Null)),
+            "workspace/diagnostic/refresh" => {
+                self.respond(id, Ok(Value::Null));
+                events.push(Event::RefreshDiagnostics);
             }
             // A server's question is said as its message, and none of its
             // answers is chosen: an answer may install or download
@@ -2257,5 +2331,22 @@ exec sleep 30
         harness.client.shutdown();
         let exited = harness.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
         assert!(exited.is_some(), "gopls did not exit after shutdown");
+    }
+
+    /// The C# and F# pack's rung 1: `initialize` says the client takes a
+    /// server's diagnostics refresh, under LSP's own name.
+    #[test]
+    fn initialize_says_diagnostics_are_refreshed() {
+        let caps = client_capabilities(false);
+        let mut params = json!({ "capabilities": caps });
+        with_diagnostic_refresh(&mut params);
+        assert_eq!(
+            params["capabilities"]["workspace"]["diagnostics"],
+            json!({"refreshSupport": true})
+        );
+        assert_eq!(
+            params["capabilities"]["workspace"]["configuration"],
+            json!(true)
+        );
     }
 }
