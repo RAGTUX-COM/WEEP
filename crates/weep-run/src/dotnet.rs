@@ -369,6 +369,14 @@ pub fn relative(path: &Path, root: &Path) -> String {
     }
 }
 
+/// Whether the file at `path` runs whole, its run icon on its first line
+/// (an F# script, as Rider marks one): no entry point in it to stand on.
+pub fn runs_whole(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e == "fsx" || e == "fsscript")
+}
+
 /// A `dotnet` row for the project file at `project`.
 pub fn project_row(name: &str, project: &Path, root: &Path, text: &str) -> Value {
     let mut row = json!({
