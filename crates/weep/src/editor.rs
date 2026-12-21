@@ -1216,6 +1216,13 @@ pub struct EditorView {
     sql_driver: Option<weep_db::Driver>,
     /// The problems widget is open; the problem whose card is expanded.
     pub problems_open: bool,
+    /// `weep.editor.corner` "ide": the pointer on the counters, on their
+    /// popup, and what the popup has open (`editor/corner.rs`).
+    corner_hover: (bool, bool),
+    corner_menu: Option<corner::Menu>,
+    /// The popup shows: from the pointer's coming onto the counters until a
+    /// moment after it has left both them and the popup.
+    corner_open: bool,
     problem_expanded: Option<usize>,
     /// The problem under the pointer, where the pointer is, and whether the
     /// hover delay has passed (`editor.showTooltipOnHover`).
@@ -1406,6 +1413,9 @@ impl EditorView {
             run_rows: None,
             sql_driver: None,
             problems_open: false,
+            corner_hover: (false, false),
+            corner_menu: None,
+            corner_open: false,
             problem_expanded: None,
             problem_hovered: None,
             typo_hovered: None,
@@ -1505,7 +1515,22 @@ impl EditorView {
     /// shows them.
     pub fn problems(&self, cx: &mut App) -> Vec<Problem> {
         let markup = self.options.markup;
-        self.document.update(cx, |d, _| d.problems(markup).to_vec())
+        let level = corner::level(cx, self.document.entity_id());
+        corner::by_level(
+            self.document.update(cx, |d, _| d.problems(markup).to_vec()),
+            level,
+        )
+    }
+
+    /// The spellchecker's typos while the file's level shows them
+    /// (`editor/corner.rs`).
+    fn shown_typos(&mut self, cx: &mut App) -> Vec<Range<usize>> {
+        match corner::level(cx, self.document.entity_id()).typos() {
+            true => self
+                .document
+                .update(cx, |d, cx| d.misspellings(cx).to_vec()),
+            false => Vec::new(),
+        }
     }
 
     /// Moves the caret to the problem after (or before) it, wrapping, and
@@ -1514,6 +1539,25 @@ impl EditorView {
     /// "Open Problems").
     fn go_to_problem(&mut self, forward: bool, cx: &mut Context<Self>) {
         let problems = self.problems(cx);
+        // The "ide" corner's previous and next go through the problems and
+        // the typos together and only move the caret: its counters stay, as
+        // the IDEs' do (`editor/corner.rs`).
+        if corner::is_ide(cx) {
+            let typos = self.shown_typos(cx);
+            let mut starts: Vec<usize> = problems
+                .iter()
+                .map(|p| p.range.start)
+                .chain(typos.iter().map(|t| t.start))
+                .collect();
+            starts.sort_unstable();
+            starts.dedup();
+            let head = self.with_buffer(cx, |c, _| c.selection.head);
+            if let Some(to) = corner::step(&starts, head, forward) {
+                let at = self.document.read(cx).buffer.offset_to_point(to);
+                self.goto(at.row, at.column, cx);
+            }
+            return;
+        }
         if problems.is_empty() {
             return;
         }
@@ -1529,17 +1573,6 @@ impl EditorView {
                 .rposition(|p| p.range.start < head)
                 .unwrap_or(problems.len() - 1)
         };
-        // The "ide" corner's previous and next only move the caret: its
-        // counters stay, as the IDEs' do (`editor/corner.rs`).
-        if corner::is_ide(cx) {
-            let at = self
-                .document
-                .read(cx)
-                .buffer
-                .offset_to_point(problems[ix].range.start);
-            self.goto(at.row, at.column, cx);
-            return;
-        }
         self.show_problem(ix, &problems, cx);
     }
 
@@ -1644,12 +1677,15 @@ impl EditorView {
     /// Tracks the problem under the pointer; its tooltip shows after
     /// `editor.hoverTooltipDelayMs`.
     fn hover_problem(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let hovered = if self.options.problem_tooltip && self.options.markup {
+        // The "ide" corner's counters and popup lie over the text: the
+        // pointer on them is not on a problem.
+        let over_corner = self.corner_hover.0 || self.corner_hover.1;
+        let hovered = if self.options.problem_tooltip && self.options.markup && !over_corner {
             self.problem_at(position, cx)
         } else {
             None
         };
-        let typo = match (hovered, self.options.problem_tooltip) {
+        let typo = match (hovered, self.options.problem_tooltip && !over_corner) {
             (None, true) => self.char_under_pointer(position, cx).and_then(|offset| {
                 self.document
                     .update(cx, |d, cx| d.misspelling_at(offset, cx))
@@ -1792,9 +1828,21 @@ impl EditorView {
         // `weep.editor.corner` "ide": a counter per kind present, then the
         // previous and next buttons (`editor/corner.rs`).
         if corner::is_ide(cx) && !self.problems_open {
-            let typos = self.document.update(cx, |d, cx| d.misspellings(cx).len());
+            let typos = self.shown_typos(cx).len();
             let counters = corner::counters(&problems, typos);
             let summary = corner::summary(&counters);
+            let compact = corner::is_compact(cx);
+            let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
+            let glyph = |kind: corner::Kind| match kind {
+                corner::Kind::Problem(s) => {
+                    crate::editor::problems::severity_icon(s, false, &theme, &m)
+                }
+                corner::Kind::Typo => {
+                    crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
+                        .into_any_element()
+                }
+            };
+            let hover = theme.problems_weak_tag_bg;
             let row = cutout(ui(div()))
                 .rounded_b(px(m.file_status_radius))
                 .gap(px(m.corner_gap))
@@ -1811,24 +1859,20 @@ impl EditorView {
                                 )),
                         );
                     }
-                    let counts = counters.iter().map(|(kind, n)| {
-                        let glyph = match kind {
-                            corner::Kind::Problem(s) => {
-                                crate::editor::problems::severity_icon(*s, false, &theme, &m)
-                            }
-                            corner::Kind::Typo => {
-                                crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
-                                    .into_any_element()
-                            }
-                        };
+                    // Compact View: the worst kind's icon alone.
+                    let shown: Vec<(corner::Kind, Option<usize>)> = if compact {
+                        vec![(counters[0].0, None)]
+                    } else {
+                        counters.iter().map(|(k, n)| (*k, Some(*n))).collect()
+                    };
+                    let counts = shown.into_iter().map(|(kind, n)| {
                         div()
                             .flex()
                             .items_center()
                             .gap(px(m.corner_count_gap))
-                            .child(glyph)
-                            .child(n.to_string())
+                            .child(glyph(kind))
+                            .children(n.map(|n| n.to_string()))
                     });
-                    let hover = theme.problems_weak_tag_bg;
                     let arrow = |id: &'static str, icon: &'static str, forward: bool, chord| {
                         let title = if forward {
                             "Next Problem"
@@ -1852,7 +1896,18 @@ impl EditorView {
                             .gap(px(m.corner_gap))
                             .text_color(theme.text_secondary)
                             .hover(move |s| s.bg(hover))
-                            .tooltip(Tooltip::text(summary.clone()))
+                            .when(popup, |d| d.bg(hover))
+                            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                                this.corner_hover.0 = *over;
+                                if *over {
+                                    this.corner_open = true;
+                                    this.problem_hovered = None;
+                                    this.typo_hovered = None;
+                                    this.problem_tooltip_shown = false;
+                                }
+                                this.corner_close_later(cx);
+                                cx.notify();
+                            }))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(
                                     Box::new(crate::actions::ProblemsJumpToTool),
@@ -1861,7 +1916,7 @@ impl EditorView {
                             })
                             .children(counts),
                     )
-                    .when(count > 0, |d| {
+                    .when(!compact, |d| {
                         d.child(arrow(
                             "corner-previous",
                             "expui/general/chevronUp",
@@ -1878,6 +1933,12 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
+            if popup {
+                let top = status_top
+                    + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
+                let right = px(m.file_status_right - m.file_status_margin) - shift;
+                out.push(self.render_corner_popup(&summary, compact, top, right, &theme, &m, cx));
+            }
         } else if !self.problems_open || count == 0 {
             let title = if count == 0 {
                 "No problems found"
@@ -6715,6 +6776,8 @@ impl Element for EditorElement {
                 window,
             )
         });
+        // The "ide" corner's highlighting level of the file (`editor/corner.rs`).
+        let level = corner::level(cx, document.entity_id());
         document.update(cx, |doc, cx| {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
@@ -6794,7 +6857,7 @@ impl Element for EditorElement {
             // wide when the parser's missing token has no width, and a mark
             // on the scrollbar; the server's diagnostics once it published,
             // else the parser's errors while `editor.markupWithoutSmartMode`.
-            let problems = doc.problems(options.markup).to_vec();
+            let problems = corner::by_level(doc.problems(options.markup).to_vec(), level);
             // M9 (`editor/annotate.rs`): the notes after each row's end, the
             // related spans' underlines, the gutter marks, the coverage.
             let len_chars = doc.buffer.len_chars();
@@ -6864,7 +6927,11 @@ impl Element for EditorElement {
             // `problem.info`. A word that ends at the caret is being typed:
             // it waits for a space or a move.
             let typing = Some(caret);
-            for typo in doc.misspellings(cx).to_vec() {
+            let typos = match level.typos() {
+                true => doc.misspellings(cx).to_vec(),
+                false => Vec::new(),
+            };
+            for typo in typos {
                 if typing == Some(typo.end) {
                     continue;
                 }

@@ -11,8 +11,25 @@
 //! What is counted and said is plain data here, tested; the drawing is in
 //! `render_problems` (`editor.rs`).
 
+use super::EditorView;
 use crate::document::{Problem, Severity};
-use gpui::App;
+use crate::theme::{Metrics, Theme};
+use crate::tooltip::Tooltip;
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, AnyElement, App, Context, EntityId, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled,
+};
+use std::collections::HashMap;
+
+/// What the popup over the counters has open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Menu {
+    /// Its ⋮: Compact View.
+    More,
+    /// The file's highlighting levels.
+    Levels,
+}
 
 /// Whether the editor's corner is the IDEs' form (`weep.editor.corner`).
 pub(crate) fn is_ide(cx: &App) -> bool {
@@ -20,6 +37,89 @@ pub(crate) fn is_ide(cx: &App) -> bool {
         .settings
         .weep_editor_corner()
         == "ide"
+}
+
+/// Whether the "ide" corner shows only its worst kind's icon
+/// (`weep.editor.cornerCompact`, the popup's "Compact View").
+pub(crate) fn is_compact(cx: &App) -> bool {
+    cx.global::<crate::settings::AppSettings>()
+        .settings
+        .weep_editor_corner_compact()
+}
+
+/// What a file shows of its problems, the IDEs' "highlighting level",
+/// chosen in the popup over the counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// Nothing: no underline, no count, no typo.
+    None,
+    /// The syntax errors alone.
+    Syntax,
+    /// Everything (the default).
+    #[default]
+    All,
+}
+
+impl Level {
+    pub(crate) const ALL: [Level; 3] = [Level::None, Level::Syntax, Level::All];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Level::None => "None",
+            Level::Syntax => "Syntax",
+            Level::All => "All Problems",
+        }
+    }
+
+    /// Whether the spellchecker's typos show.
+    pub(crate) fn typos(self) -> bool {
+        self == Level::All
+    }
+}
+
+/// Each document's level while WEEP runs (by its entity, so every view of
+/// a file shares it); one not here is `All`.
+#[derive(Default)]
+struct Levels(HashMap<EntityId, Level>);
+
+impl Global for Levels {}
+
+pub(crate) fn level(cx: &App, document: EntityId) -> Level {
+    cx.try_global::<Levels>()
+        .and_then(|l| l.0.get(&document).copied())
+        .unwrap_or_default()
+}
+
+pub(crate) fn set_level(cx: &mut App, document: EntityId, level: Level) {
+    let levels = &mut cx.default_global::<Levels>().0;
+    match level {
+        Level::All => levels.remove(&document),
+        other => levels.insert(document, other),
+    };
+    cx.refresh_windows();
+}
+
+/// A syntax error: the parser's, or a server's that says so in its code
+/// (rust-analyzer's `syntax-error`).
+fn is_syntax(p: &Problem) -> bool {
+    match &p.diagnostic {
+        None => p.severity == Severity::Error,
+        Some(d) => match &d.code {
+            Some(weep_lsp::lsp_types::NumberOrString::String(code)) => {
+                code.to_ascii_lowercase().contains("syntax")
+            }
+            _ => false,
+        },
+    }
+}
+
+/// The problems a file shows at `level`.
+pub(crate) fn by_level(problems: Vec<Problem>, level: Level) -> Vec<Problem> {
+    match level {
+        Level::All => problems,
+        Level::Syntax => problems.into_iter().filter(is_syntax).collect(),
+        Level::None => Vec::new(),
+    }
 }
 
 /// A kind of problem the corner counts.
@@ -79,6 +179,212 @@ pub(crate) fn summary(counters: &[(Kind, usize)]) -> String {
         .join(", ")
 }
 
+/// Where previous or next goes from the caret at `head` among `starts`
+/// (sorted, each a problem's or a typo's start): the first after it, or the
+/// last before it, wrapping round the file; none with nothing to go to.
+pub(crate) fn step(starts: &[usize], head: usize, forward: bool) -> Option<usize> {
+    if forward {
+        starts
+            .iter()
+            .find(|s| **s > head)
+            .or(starts.first())
+            .copied()
+    } else {
+        starts
+            .iter()
+            .rev()
+            .find(|s| **s < head)
+            .or(starts.last())
+            .copied()
+    }
+}
+
+/// How long the popup waits, once the pointer has left the counters and
+/// it, before it goes (WEEP's estimate: long enough to cross the gap
+/// between them).
+const CLOSE_AFTER_MS: u64 = 300;
+
+impl EditorView {
+    /// Shuts the popup a moment after the pointer has left the counters and
+    /// the popup, unless it has come back by then.
+    pub(super) fn corner_close_later(&mut self, cx: &mut Context<Self>) {
+        if self.corner_hover.0 || self.corner_hover.1 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(CLOSE_AFTER_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.corner_hover.0 && !this.corner_hover.1 {
+                    this.corner_open = false;
+                    this.corner_menu = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The popup under the counters while the pointer is on them or on it
+    /// (the IDEs' form): the counts in words and a ⋮ (Compact View), then
+    /// the file's language with its highlighting level, which opens the
+    /// three levels. WEEP's words; sizes on the problems widget's card.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_corner_popup(
+        &self,
+        summary: &str,
+        compact: bool,
+        top: Pixels,
+        right: Pixels,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let document = self.document.entity_id();
+        let level = level(cx, document);
+        let language = self.language(cx).map_or("Text", |l| l.display_name());
+        let hover = theme.problems_weak_tag_bg;
+        let row = |id: &'static str| {
+            div()
+                .id(id)
+                .px(px(m.file_status_margin))
+                .h(px(m.file_status_size + 4.))
+                .flex()
+                .items_center()
+                .gap(px(m.corner_gap))
+                .rounded(px(m.file_status_radius))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+        };
+        let check = |on: bool| {
+            div().w(px(m.icon_size)).flex_shrink_0().children(
+                on.then(|| crate::assets::icon("weep/check", m.icon_size, theme.popup_text)),
+            )
+        };
+        let more = self.corner_menu == Some(Menu::More);
+        let levels = self.corner_menu == Some(Menu::Levels);
+        div()
+            .id("corner-popup")
+            .absolute()
+            .top(top)
+            .right(right)
+            .min_w(px(m.problems_card_width * 0.75))
+            .occlude()
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.corner_hover.1 = *over;
+                if *over {
+                    this.problem_hovered = None;
+                    this.typo_hovered = None;
+                    this.problem_tooltip_shown = false;
+                }
+                this.corner_close_later(cx);
+                cx.notify();
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .p(px(m.file_status_margin / 2.))
+            .rounded(px(m.file_status_radius * 1.5))
+            .bg(theme.popup_bg)
+            .border_1()
+            .border_color(theme.popup_border)
+            .shadow(super::problems::shadow(theme, m))
+            .font_family(theme.ui_font.clone())
+            .text_size(px(m.ui_font_size))
+            .text_color(theme.popup_text)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(m.file_status_margin))
+                    .h(px(m.file_status_size + 8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(m.corner_gap * 2.))
+                    .child(div().flex_1().child(summary.to_string()))
+                    .child(
+                        div()
+                            .id("corner-more")
+                            .size(px(m.file_status_size))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(m.file_status_radius))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .when(more, |d| d.bg(hover))
+                            .tooltip(Tooltip::text("More"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.corner_menu = (!more).then_some(Menu::More);
+                                cx.notify();
+                            }))
+                            .child(crate::assets::icon(
+                                "expui/general/moreVertical",
+                                m.icon_size,
+                                theme.text_secondary,
+                            )),
+                    ),
+            )
+            .when(more, |d| {
+                d.child(
+                    row("corner-compact")
+                        .child(check(compact))
+                        .child("Compact View")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.corner_menu = None;
+                            crate::settings::set_value(
+                                "weep.editor.cornerCompact",
+                                serde_json::json!(!compact),
+                                cx,
+                            );
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .h(px(1.))
+                    .mx(px(m.file_status_margin))
+                    .bg(theme.popup_separator),
+            )
+            .child(
+                div()
+                    .id("corner-level")
+                    .px(px(m.file_status_margin))
+                    .h(px(m.file_status_size + 8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(m.corner_count_gap))
+                    .cursor_pointer()
+                    .text_color(theme.link)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.corner_menu = (!levels).then_some(Menu::Levels);
+                        cx.notify();
+                    }))
+                    .child(format!("{language}: {}", level.title()))
+                    .child(crate::assets::icon(
+                        "expui/general/chevronDown",
+                        m.icon_size,
+                        theme.link,
+                    )),
+            )
+            .when(levels, |d| {
+                d.children(Level::ALL.into_iter().map(|l| {
+                    row(match l {
+                        Level::None => "corner-level-none",
+                        Level::Syntax => "corner-level-syntax",
+                        Level::All => "corner-level-all",
+                    })
+                    .child(check(l == level))
+                    .child(l.title())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.corner_menu = None;
+                        set_level(cx, document, l);
+                    }))
+                }))
+            })
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +419,37 @@ mod tests {
         );
         assert!(counters(&[], 0).is_empty());
         assert_eq!(counters(&[], 1), vec![(Kind::Typo, 1)]);
+    }
+
+    #[test]
+    fn levels_keep_what_they_say() {
+        let mut server = problem(Severity::Warning);
+        server.diagnostic = Some(weep_lsp::lsp_types::Diagnostic {
+            message: "x".into(),
+            code: Some(weep_lsp::lsp_types::NumberOrString::String(
+                "syntax-error".into(),
+            )),
+            ..Default::default()
+        });
+        let mut lint = problem(Severity::Warning);
+        lint.diagnostic = Some(weep_lsp::lsp_types::Diagnostic::default());
+        let parser = problem(Severity::Error);
+        let all = vec![server.clone(), lint.clone(), parser.clone()];
+        assert_eq!(by_level(all.clone(), Level::All), all);
+        assert_eq!(by_level(all.clone(), Level::Syntax), vec![server, parser]);
+        assert!(by_level(all, Level::None).is_empty());
+        assert!(Level::All.typos() && !Level::Syntax.typos() && !Level::None.typos());
+    }
+
+    #[test]
+    fn step_goes_round_the_file() {
+        let starts = [4, 10, 20];
+        assert_eq!(step(&starts, 0, true), Some(4));
+        assert_eq!(step(&starts, 10, true), Some(20));
+        assert_eq!(step(&starts, 25, true), Some(4));
+        assert_eq!(step(&starts, 10, false), Some(4));
+        assert_eq!(step(&starts, 2, false), Some(20));
+        assert_eq!(step(&[], 2, false), None);
     }
 
     #[test]

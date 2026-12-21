@@ -249,7 +249,7 @@ fn text_width(text: &str, weight: FontWeight, size: f32, theme: &Theme, window: 
         .width
 }
 
-fn shadow(theme: &Theme, m: &Metrics) -> Vec<BoxShadow> {
+pub(crate) fn shadow(theme: &Theme, m: &Metrics) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: theme.shadow_medium,
         offset: point(px(0.), px(m.popup_shadow_offset_y)),

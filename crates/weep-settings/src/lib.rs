@@ -529,6 +529,13 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
+    /// kind's icon, no numbers and no previous and next (the IDEs' "Compact
+    /// View", toggled in the popup over the counters). Off by default.
+    pub fn weep_editor_corner_compact(&self) -> bool {
+        self.bool("weep.editor.cornerCompact").unwrap_or(false)
+    }
+
     /// `animationEnabled` (Fleet's "Enable UI animations", on by default):
     /// a panel opened or closed slides to its size like a drawer.
     pub fn animation_enabled(&self) -> bool {
