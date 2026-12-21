@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="c2e37837-12fb-46bd-af5f-7aeacab282ca" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="aa28d161-1fbe-eff4-9274-458aa87a891b" testName="Demo.N.MathTests.Fails" duration="00:00:00.0025260" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That("actual text", Is.EqualTo("expected text"))
+  Expected string length 13 but was 11. Strings differ at index 0.
+  Expected: "expected text"
+  But was:  "actual text"
+  -----------^
+</Message>
+          <StackTrace>   at Demo.N.MathTests.Fails() in /w/NCs/Tests.cs:line 10</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="5e7c222e-837f-1a36-c613-86e5e1583634" testName="Demo.N.MathTests.Adds" duration="00:00:00.0047130" outcome="Passed">
+      <Output>
+        <StdOut>hello from adds</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="7efa8592-76c9-3ff0-d49a-215d7e5e21a9" testName="Demo.N.MathTests.Even(2,3)" duration="00:00:00.0263290" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That(b, Is.EqualTo(a + 1 + (a == 2 ? 1 : 0)))
+  Expected: 4
+  But was:  3
+</Message>
+          <StackTrace>   at Demo.N.MathTests.Even(Int32 a, Int32 b) in /w/NCs/Tests.cs:line 15</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="0872cc1f-03ef-08d0-8667-09269483d24c" testName="Demo.N.MathTests.Even(1,2)" duration="00:00:00.0001490" outcome="Passed" />
+    <UnitTestResult testId="6b833f30-0a86-d6a5-538d-fae65f8f7f9f" testName="Demo.N.MathTests.Throws" duration="00:00:00.0031060" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>System.InvalidOperationException : boom</Message>
+          <StackTrace>   at Demo.N.MathTests.Throws() in /w/NCs/Tests.cs:line 17</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="a63dd1be-bd71-c3f7-11c8-cdecdbcda73e" testName="Demo.N.MathTests.Skipped" duration="00:00:00.0002180" outcome="NotExecuted">
+      <Output>
+        <StdOut>not today</StdOut>
+        <ErrorInfo>
+          <Message>not today</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Demo.N.MathTests.Adds" id="5e7c222e-837f-1a36-c613-86e5e1583634">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Adds" />
+    </UnitTest>
+    <UnitTest name="Demo.N.MathTests.Even(1,2)" id="0872cc1f-03ef-08d0-8667-09269483d24c">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Even(1,2)" />
+    </UnitTest>
+    <UnitTest name="Demo.N.MathTests.Skipped" id="a63dd1be-bd71-c3f7-11c8-cdecdbcda73e">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Skipped" />
+    </UnitTest>
+    <UnitTest name="Demo.N.MathTests.Throws" id="6b833f30-0a86-d6a5-538d-fae65f8f7f9f">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Throws" />
+    </UnitTest>
+    <UnitTest name="Demo.N.MathTests.Even(2,3)" id="7efa8592-76c9-3ff0-d49a-215d7e5e21a9">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Even(2,3)" />
+    </UnitTest>
+    <UnitTest name="Demo.N.MathTests.Fails" id="aa28d161-1fbe-eff4-9274-458aa87a891b">
+      <TestMethod codeBase="/w/NCs/bin/Debug/net10.0/NCs.dll" className="Demo.N.MathTests" name="Fails" />
+    </UnitTest>
+  </TestDefinitions>
+</TestRun>

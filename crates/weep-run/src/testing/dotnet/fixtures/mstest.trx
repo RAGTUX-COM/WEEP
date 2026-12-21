@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="ba5b2fbe-904c-435a-a87b-b3b958bddfb8" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="183e515c-078d-851f-9ba1-de07283de372" testName="Adds" duration="00:00:00.0099142" outcome="Passed">
+      <Output>
+        <StdOut>hello from adds</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="1b4441bc-dc10-8184-b0b2-c2f8ff0b7ef3" testName="Throws" duration="00:00:00.0008922" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Test method Demo.M.MathTests.Throws threw exception:&#xD;
+System.InvalidOperationException: boom</Message>
+          <StackTrace>   at Demo.M.MathTests.Throws() in /w/MCs/Tests.cs:line 18</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="10a88101-9fa5-8353-ae04-749bd8ae1cb1" testName="Skipped" outcome="NotExecuted">
+      <Output>
+        <ErrorInfo>
+          <Message>not today</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="11fde435-3a75-88f9-9c85-52a79cf1c8a5" testName="Even (2,3)" duration="00:00:00.0006237" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assertion failed. Expected values to be equal.
+
+expected: 4
+actual:   3
+
+Assert.AreEqual(a + 1 + (a == 2 ? 1 : 0), b)</Message>
+          <StackTrace>   at Demo.M.MathTests.Even(Int32 a, Int32 b) in /w/MCs/Tests.cs:line 16</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="12ebb8dc-1a98-8eb3-8215-9caf53cdfc35" testName="Even (1,2)" duration="00:00:00.0001100" outcome="Passed" />
+    <UnitTestResult testId="1b5ec94e-5dcd-8a21-8368-79cdcdaf5cdd" testName="Fails" duration="00:00:00.0172015" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assertion failed. Expected strings to be equal.
+Strings have different lengths (expected: 13, actual: 11) and differ at 1 location(s). First difference at index 0.
+
+expected:   "expected text"
+actual:     "actual text"
+difference: -^
+
+Assert.AreEqual("expected text", "actual text")</Message>
+          <StackTrace>   at Demo.M.MathTests.Fails() in /w/MCs/Tests.cs:line 10</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Even (1,2)" id="12ebb8dc-1a98-8eb3-8215-9caf53cdfc35">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Even" />
+    </UnitTest>
+    <UnitTest name="Throws" id="1b4441bc-dc10-8184-b0b2-c2f8ff0b7ef3">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Throws" />
+    </UnitTest>
+    <UnitTest name="Even (2,3)" id="11fde435-3a75-88f9-9c85-52a79cf1c8a5">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Even" />
+    </UnitTest>
+    <UnitTest name="Adds" id="183e515c-078d-851f-9ba1-de07283de372">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Adds" />
+    </UnitTest>
+    <UnitTest name="Skipped" id="10a88101-9fa5-8353-ae04-749bd8ae1cb1">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Skipped" />
+    </UnitTest>
+    <UnitTest name="Fails" id="1b5ec94e-5dcd-8a21-8368-79cdcdaf5cdd">
+      <TestMethod codeBase="/w/MCs/bin/Debug/net10.0/MCs.dll" className="Demo.M.MathTests" name="Fails" />
+    </UnitTest>
+  </TestDefinitions>
+</TestRun>

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="38f72ec0-5baf-45db-b49e-f6d9759adb0b" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="ca684fdd-a9e8-9c71-193f-1fd3d0fff5de" testName="Demo.XFs.Tests.fails" duration="00:00:00.0017134" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+           ↓ (pos 0)
+Expected: "expected text"
+Actual:   "actual text"
+           ↑ (pos 0)</Message>
+          <StackTrace>   at Demo.XFs.Tests.fails() in /w/XFs/Tests.fs:line 9</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="ba27c8e9-2ed0-654d-d2df-a77c7aa21a4c" testName="Demo.XFs.Tests+Holder.in a class" duration="00:00:00.0030564" outcome="Passed" />
+    <UnitTestResult testId="303e0513-8184-fe41-cd96-b5d5314a7a8e" testName="Demo.XFs.Tests.even(n: 1)" duration="00:00:00.0020363" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 0
+Actual:   1</Message>
+          <StackTrace>   at Demo.XFs.Tests.even(Int32 n) in /w/XFs/Tests.fs:line 17</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="39666824-318a-8fdd-be74-2148f607f715" testName="Demo.XFs.Tests.even(n: 2)" duration="00:00:00.0001966" outcome="Passed" />
+    <UnitTestResult testId="e5cea574-f7eb-f0e3-fe06-5a347799335f" testName="Demo.XFs.Tests.adds two" duration="00:00:00.0051221" outcome="Passed" />
+    <UnitTestResult testId="ce775be2-53ce-c68c-19b6-f947430d9934" testName="Demo.XFs.Tests.skipped" duration="00:00:00.0010000" outcome="NotExecuted">
+      <Output>
+        <ErrorInfo>
+          <Message>not today</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Demo.XFs.Tests+Holder.in a class" id="ba27c8e9-2ed0-654d-d2df-a77c7aa21a4c">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests+Holder" name="in a class" />
+    </UnitTest>
+    <UnitTest name="Demo.XFs.Tests.even(n: 2)" id="39666824-318a-8fdd-be74-2148f607f715">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests" name="even" />
+    </UnitTest>
+    <UnitTest name="Demo.XFs.Tests.even(n: 1)" id="303e0513-8184-fe41-cd96-b5d5314a7a8e">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests" name="even" />
+    </UnitTest>
+    <UnitTest name="Demo.XFs.Tests.skipped" id="ce775be2-53ce-c68c-19b6-f947430d9934">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests" name="skipped" />
+    </UnitTest>
+    <UnitTest name="Demo.XFs.Tests.adds two" id="e5cea574-f7eb-f0e3-fe06-5a347799335f">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests" name="adds two" />
+    </UnitTest>
+    <UnitTest name="Demo.XFs.Tests.fails" id="ca684fdd-a9e8-9c71-193f-1fd3d0fff5de">
+      <TestMethod codeBase="/w/XFs/bin/Debug/net10.0/XFs.dll" className="Demo.XFs.Tests" name="fails" />
+    </UnitTest>
+  </TestDefinitions>
+</TestRun>

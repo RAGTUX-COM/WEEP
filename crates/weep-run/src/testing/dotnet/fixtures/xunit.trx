@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="536fd9bc-1acc-4c20-a62a-c879bb8a3f20" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="4dbf775b-9f30-a9ef-5b50-dfbc7f20b7c9" testName="Demo.X.MathTests.Adds" duration="00:00:00.0069020" outcome="Passed" />
+    <UnitTestResult testId="625b3436-346a-0d81-b458-62a3db9740c1" testName="Demo.X.MathTests.Skipped" duration="00:00:00.0010000" outcome="NotExecuted">
+      <Output>
+        <ErrorInfo>
+          <Message>not today</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="ab04c8d3-617e-2829-92de-70555849aa27" testName="Demo.X.MathTests.Even(a: 1, b: 2)" duration="00:00:00.0001490" outcome="Passed" />
+    <UnitTestResult testId="3a5b7a53-b669-085f-1057-9b5c3fcb0fb9" testName="Demo.X.MathTests.Throws" duration="00:00:00.0001393" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>System.InvalidOperationException : boom</Message>
+          <StackTrace>   at Demo.X.MathTests.Throws() in /w/XCs/Tests.cs:line 17</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="623ed435-298c-d24f-08c9-67ffd639fe21" testName="Demo.X.MathTests+Inner.Nested" duration="00:00:00.0027919" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>inner says no</Message>
+          <StackTrace>   at Demo.X.MathTests.Inner.Nested() in /w/XCs/Tests.cs:line 18</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="7758357a-7cfa-af3f-1075-25ab0bb0e3df" testName="Demo.X.MathTests.Even(a: 2, b: 3)" duration="00:00:00.0021493" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 3
+Actual:   2</Message>
+          <StackTrace>   at Demo.X.MathTests.Even(Int32 a, Int32 b) in /w/XCs/Tests.cs:line 15</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult testId="3113131d-eda7-4fc0-b8bb-4eaa28f08567" testName="Demo.X.MathTests.Fails" duration="00:00:00.0026051" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+           ↓ (pos 0)
+Expected: "expected text"
+Actual:   "actual text"
+           ↑ (pos 0)</Message>
+          <StackTrace>   at Demo.X.MathTests.Fails() in /w/XCs/Tests.cs:line 9</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Demo.X.MathTests.Even(a: 2, b: 3)" id="7758357a-7cfa-af3f-1075-25ab0bb0e3df">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Even" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests.Even(a: 1, b: 2)" id="ab04c8d3-617e-2829-92de-70555849aa27">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Even" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests.Fails" id="3113131d-eda7-4fc0-b8bb-4eaa28f08567">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Fails" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests.Throws" id="3a5b7a53-b669-085f-1057-9b5c3fcb0fb9">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Throws" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests+Inner.Nested" id="623ed435-298c-d24f-08c9-67ffd639fe21">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests+Inner" name="Nested" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests.Skipped" id="625b3436-346a-0d81-b458-62a3db9740c1">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Skipped" />
+    </UnitTest>
+    <UnitTest name="Demo.X.MathTests.Adds" id="4dbf775b-9f30-a9ef-5b50-dfbc7f20b7c9">
+      <TestMethod codeBase="/w/XCs/bin/Debug/net10.0/XCs.dll" className="Demo.X.MathTests" name="Adds" />
+    </UnitTest>
+  </TestDefinitions>
+</TestRun>

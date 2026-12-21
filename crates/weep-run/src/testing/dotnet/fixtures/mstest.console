@@ -1,0 +1,42 @@
+  MCs -> /w/MCs/bin/Debug/net10.0/MCs.dll
+Test run for /w/MCs/bin/Debug/net10.0/MCs.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+  Passed Adds [9 ms]
+  Failed Fails [17 ms]
+  Error Message:
+   Assertion failed. Expected strings to be equal.
+Strings have different lengths (expected: 13, actual: 11) and differ at 1 location(s). First difference at index 0.
+
+expected:   "expected text"
+actual:     "actual text"
+difference: -^
+
+Assert.AreEqual("expected text", "actual text")
+  Stack Trace:
+     at Demo.M.MathTests.Fails() in /w/MCs/Tests.cs:line 10
+  Skipped Skipped
+  Passed Even (1,2) [< 1 ms]
+  Failed Even (2,3) [< 1 ms]
+  Error Message:
+   Assertion failed. Expected values to be equal.
+
+expected: 4
+actual:   3
+
+Assert.AreEqual(a + 1 + (a == 2 ? 1 : 0), b)
+  Stack Trace:
+     at Demo.M.MathTests.Even(Int32 a, Int32 b) in /w/MCs/Tests.cs:line 16
+  Failed Throws [< 1 ms]
+  Error Message:
+   Test method Demo.M.MathTests.Throws threw exception:
+System.InvalidOperationException: boom
+  Stack Trace:
+     at Demo.M.MathTests.Throws() in /w/MCs/Tests.cs:line 18
+
+
+Total tests: 6
+     Passed: 2
+     Failed: 3
+    Skipped: 1
+ Total time: 0.5749 Seconds
+Results File: /w/out/mstest.trx

@@ -70,6 +70,8 @@ pub const FSI: &str = "weep.dotnet-fsi";
 pub const FILE: &str = "weep.dotnet-file";
 /// WEEP's `dotnet watch` type.
 pub const WATCH: &str = "weep.dotnet-watch";
+/// Fleet's `dotnet-test-experimental` type (rung 3, [`test_line`]).
+pub const TEST: &str = "dotnet-test-experimental";
 
 /// The host every row starts: the bare name the toolchain resolves (the
 /// .NET SDK's kind, its chosen install).
@@ -80,7 +82,7 @@ pub const PROJECT_EXTENSIONS: [&str; 2] = ["csproj", "fsproj"];
 
 /// Whether rows of this run.json type are made into commands here.
 pub fn is_row(kind: &str) -> bool {
-    matches!(kind, PROJECT | LAUNCH_SETTINGS | FSI | FILE | WATCH)
+    matches!(kind, PROJECT | LAUNCH_SETTINGS | FSI | FILE | WATCH | TEST)
 }
 
 /// What a row runs, and where when it names no `workingDir`.
@@ -192,6 +194,11 @@ pub fn row_line(row: &RunConfig, root: &Path, x: &dyn Fn(&str) -> String) -> Res
             }
             rest(&mut args, row_args);
             project_dir(&project)
+        }
+        TEST => {
+            let line = test_line(row, root, x)?;
+            args = line.args;
+            line.dir.unwrap_or_else(|| root.to_path_buf())
         }
         FSI | FILE => {
             let file = text(row, "file", x)
@@ -429,31 +436,9 @@ pub fn launch_of(file: &Path, root: &Path) -> Option<Value> {
 /// `existing` (run.json's rows) does not already run. Nothing is written:
 /// a row is written into run.json when the user edits it.
 pub fn offered_rows(root: &Path, projects: &[&str], existing: &[RunConfig]) -> Vec<RunConfig> {
-    let mut found: Vec<(String, PathBuf, String)> = projects
-        .iter()
-        .filter(|p| {
-            let path = Path::new(p);
-            path.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| PROJECT_EXTENSIONS.contains(&e))
-                && !path
-                    .components()
-                    .any(|c| matches!(c.as_os_str().to_str(), Some("bin" | "obj")))
-        })
-        .filter_map(|p| {
-            let path = root.join(p);
-            let text = std::fs::read_to_string(&path).ok()?;
-            is_executable(&text).then(|| {
-                let name = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                (name, path, text)
-            })
-        })
-        .collect();
-    found.sort_by(|a, b| a.1.cmp(&b.1));
+    let found = projects_among(root, projects, &|_, text| {
+        is_executable(text) && !is_test_project(text)
+    });
     let runs = |path: &Path| {
         existing.iter().any(|row| {
             row.kind == PROJECT
@@ -674,6 +659,362 @@ pub fn restore_words(line: &str, args: &[String]) -> Option<String> {
     Some(format!(
         "{target} is not restored, so it cannot be built: dotnet restore {target}. WEEP does not restore by itself"
     ))
+}
+
+// ---- tests (rung 3) --------------------------------------------------------------
+
+/// The packages whose reference makes a project a test project, read as
+/// text (lower case): the test SDK, and xUnit's, NUnit's and MSTest's
+/// frameworks.
+const TEST_PACKAGES: [&str; 8] = [
+    "microsoft.net.test.sdk",
+    "xunit",
+    "xunit.v3",
+    "nunit",
+    "mstest",
+    "mstest.testframework",
+    "mstest.testadapter",
+    "mstest.sdk",
+];
+
+/// The `Include` of each `<PackageReference>` in a project file's text,
+/// lower case.
+pub fn package_references(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("<PackageReference") {
+        rest = &rest[at + "<PackageReference".len()..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        let Some(include) = tag.find("Include=") else {
+            continue;
+        };
+        let value = &tag[include + "Include=".len()..];
+        let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            continue;
+        };
+        let value = &value[1..];
+        if let Some(end) = value.find(quote) {
+            out.push(value[..end].trim().to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+/// Whether an MSBuild property is `true` in a project file's text.
+fn property_true(text: &str, name: &str) -> bool {
+    element(text, name).is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// Whether a project file's text makes a test project: `IsTestProject`
+/// true, the MSTest SDK, or a reference to the test SDK or a framework
+/// ([`TEST_PACKAGES`]). Read as text, as rung 2 reads `OutputType`.
+pub fn is_test_project(text: &str) -> bool {
+    property_true(text, "IsTestProject")
+        || text.contains("Sdk=\"MSTest.Sdk")
+        || package_references(text)
+            .iter()
+            .any(|p| TEST_PACKAGES.contains(&p.as_str()))
+}
+
+/// Whether the `global.json` the SDK would read in `dir` (the nearest
+/// from `dir` up) asks `dotnet test` for Microsoft.Testing.Platform (`"test":
+/// {"runner": "Microsoft.Testing.Platform"}`, SDK 10).
+pub fn global_json_testing_platform(dir: &Path) -> bool {
+    let Some(file) = dir
+        .ancestors()
+        .map(|d| d.join("global.json"))
+        .find(|f| f.is_file())
+    else {
+        return false;
+    };
+    let Some(value) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return false;
+    };
+    value
+        .pointer("/test/runner")
+        .and_then(Value::as_str)
+        .is_some_and(|r| r.eq_ignore_ascii_case("Microsoft.Testing.Platform"))
+}
+
+/// Why a test project runs on Microsoft.Testing.Platform, which WEEP's
+/// Tests tool does not read yet: its `global.json`, xUnit v3 (whose
+/// projects the .NET 10 SDK's `dotnet test` runs only on the platform,
+/// seen with xunit.v3 4.0.4), the MSTest SDK, or a property that opts in
+/// (`TestingPlatformDotnetTestSupport`, `UseMicrosoftTestingPlatformRunner`,
+/// `EnableMSTestRunner`, `EnableNUnitRunner`). `None`: VSTest runs it.
+pub fn testing_platform(project: &Path) -> Option<String> {
+    let dir = project_dir(project);
+    if global_json_testing_platform(&dir) {
+        return Some("its global.json asks for Microsoft.Testing.Platform".into());
+    }
+    let text = std::fs::read_to_string(project).ok()?;
+    if package_references(&text)
+        .iter()
+        .any(|p| p == "xunit.v3" || p.starts_with("xunit.v3."))
+    {
+        return Some("it references xunit.v3".into());
+    }
+    if text.contains("Sdk=\"MSTest.Sdk") {
+        return Some("it is an MSTest.Sdk project".into());
+    }
+    [
+        "TestingPlatformDotnetTestSupport",
+        "UseMicrosoftTestingPlatformRunner",
+        "EnableMSTestRunner",
+        "EnableNUnitRunner",
+    ]
+    .iter()
+    .find(|p| property_true(&text, p))
+    .map(|p| format!("it sets {p}"))
+}
+
+/// What WEEP says of a test run of Microsoft.Testing.Platform: the
+/// platform's own refusal of a VSTest run on SDK 10 ("Testing with VSTest
+/// target is no longer supported by Microsoft.Testing.Platform", the
+/// project in brackets), in WEEP's words. `None` for any other line.
+pub fn testing_platform_words(line: &str) -> Option<String> {
+    if !line.contains("no longer supported by Microsoft.Testing.Platform") {
+        return None;
+    }
+    let project = line
+        .trim_end()
+        .strip_suffix(']')
+        .and_then(|l| l.rsplit_once('['))
+        .map(|(_, p)| p.to_string())
+        .unwrap_or_else(|| "The project".into());
+    Some(format!(
+        "{project} runs its tests on Microsoft.Testing.Platform, which the .NET SDK's dotnet test \
+         runs only when global.json asks for it ({{\"test\": {{\"runner\": \"Microsoft.Testing.Platform\"}}}}); \
+         WEEP's Tests tool does not read those runs yet"
+    ))
+}
+
+/// A value in a `dotnet test --filter`: VSTest's operators and grouping
+/// escaped with `\` (`(`, `)`, `&`, `|`, `=`, `!`, `~`, `\`).
+pub fn filter_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '(' | ')' | '&' | '|' | '=' | '!' | '~') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The filter of a `dotnet-test-experimental` row, from Fleet's fields
+/// (its `documentation.yaml` names them and says nothing more; read as
+/// their names say): `testId`, one test by its full name
+/// (`FullyQualifiedName=`); `namespace`, the tests whose full name starts
+/// with it (`FullyQualifiedName~<namespace>.`); `category`, a category or
+/// trait (`TestCategory=` for NUnit and MSTest, `Category=` for xUnit's
+/// trait); `items`, more namespaces and categories of the same `path`,
+/// any of which. Each given part narrows: they are joined with `&`.
+fn test_filter(row: &RunConfig, x: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(id) = text(row, "testId", x) {
+        parts.push(format!("FullyQualifiedName={}", filter_value(&id)));
+    }
+    let namespace = |ns: &str| {
+        format!(
+            "FullyQualifiedName~{}.",
+            filter_value(ns.trim_end_matches('.'))
+        )
+    };
+    let category = |c: &str| {
+        let c = filter_value(c);
+        format!("TestCategory={c}|Category={c}")
+    };
+    if let Some(ns) = text(row, "namespace", x) {
+        parts.push(namespace(&ns));
+    }
+    if let Some(c) = text(row, "category", x) {
+        parts.push(category(&c));
+    }
+    if let Some(items) = row.rest.get("items").and_then(Value::as_array) {
+        let own = text(row, "path", x);
+        let mut any: Vec<String> = Vec::new();
+        for item in items {
+            let field = |k: &str| {
+                item.get(k)
+                    .and_then(Value::as_str)
+                    .map(|s| x(s.trim()))
+                    .filter(|s| !s.is_empty())
+            };
+            if field("path").is_some_and(|p| Some(&p) != own.as_ref()) {
+                return Err(format!(
+                    "'{}': an item names another path than the row's; WEEP runs one path a row",
+                    row.name
+                ));
+            }
+            match (field("namespace"), field("category")) {
+                (Some(ns), Some(c)) => any.push(format!("({})&({})", namespace(&ns), category(&c))),
+                (Some(ns), None) => any.push(namespace(&ns)),
+                (None, Some(c)) => any.push(category(&c)),
+                (None, None) => {}
+            }
+        }
+        if !any.is_empty() {
+            parts.push(any.join("|"));
+        }
+    }
+    Ok(match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some(
+            parts
+                .iter()
+                .map(|p| format!("({p})"))
+                .collect::<Vec<_>>()
+                .join("&"),
+        ),
+    })
+}
+
+/// The command of a `dotnet-test-experimental` row: `dotnet test [<path>]
+/// --no-restore [--framework <tfm>] [--filter <filter>] [<args>]`, in the
+/// project's folder (the root without a `path`). `path` is a project, a
+/// solution or a folder, against the root. Never `--no-build`: WEEP does
+/// not know that the build is current, and `dotnet test` builds only what
+/// changed. Where the folder's `global.json` asks for
+/// Microsoft.Testing.Platform the SDK's other `dotnet test` takes the path
+/// as `--project` or `--solution`, and Fleet's filters (VSTest's) are
+/// refused in words. Fleet's `pathType`, `provider`, `list` and
+/// `groupings` are kept and not needed.
+pub fn test_line(row: &RunConfig, root: &Path, x: &dyn Fn(&str) -> String) -> Result<Line, String> {
+    let path = match text(row, "path", x) {
+        Some(p) => {
+            let path = under(root, &p);
+            if !path.exists() {
+                return Err(format!("'{}': {} is not there", row.name, path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let dir = path
+        .as_deref()
+        .map(project_dir)
+        .unwrap_or_else(|| root.to_path_buf());
+    let filter = test_filter(row, x)?;
+    let mut args: Vec<String> = vec!["test".into()];
+    let platform = global_json_testing_platform(&dir);
+    if let Some(path) = &path {
+        if platform {
+            let solution = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "sln" | "slnx" | "slnf"));
+            args.push(if solution { "--solution" } else { "--project" }.into());
+        }
+        args.push(path.display().to_string());
+    }
+    args.push("--no-restore".into());
+    if let Some(tfm) = text(row, "targetFramework", x) {
+        args.extend(["--framework".into(), tfm]);
+    }
+    if let Some(filter) = filter {
+        if platform {
+            return Err(format!(
+                "'{}': this folder's global.json runs its tests on Microsoft.Testing.Platform, \
+                 whose filters WEEP does not write yet: run the whole project",
+                row.name
+            ));
+        }
+        args.extend(["--filter".into(), filter]);
+    }
+    args.extend(row.args.iter().map(|a| x(a)));
+    Ok(Line {
+        program: PROGRAM.into(),
+        args,
+        dir: Some(dir),
+    })
+}
+
+/// A `dotnet-test-experimental` row testing the project file at
+/// `project`.
+pub fn test_row(name: &str, project: &Path, root: &Path) -> Value {
+    json!({
+        "type": TEST,
+        "name": name,
+        "path": relative(project, root),
+    })
+}
+
+/// The project files among a workspace's files (paths relative to `root`,
+/// as the file index has them; `bin` and `obj` left out) whose text
+/// `keep` takes, each with its name, path and text, by path.
+fn projects_among(
+    root: &Path,
+    projects: &[&str],
+    keep: &dyn Fn(&Path, &str) -> bool,
+) -> Vec<(String, PathBuf, String)> {
+    let mut found: Vec<(String, PathBuf, String)> = projects
+        .iter()
+        .filter(|p| {
+            let path = Path::new(p);
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| PROJECT_EXTENSIONS.contains(&e))
+                && !path
+                    .components()
+                    .any(|c| matches!(c.as_os_str().to_str(), Some("bin" | "obj")))
+        })
+        .filter_map(|p| {
+            let path = root.join(p);
+            let text = std::fs::read_to_string(&path).ok()?;
+            keep(&path, &text).then(|| {
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                (name, path, text)
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    found
+}
+
+/// The rows offered for a workspace's test projects (Rider makes a
+/// configuration per test project; its form as behaviour only): a
+/// `dotnet-test-experimental` row each, by the project's name (its path
+/// where two share one), for those VSTest runs (not
+/// [`testing_platform`]'s) that `existing` does not already test and
+/// whose name it does not have. Nothing is written until the user edits
+/// one.
+pub fn offered_test_rows(root: &Path, projects: &[&str], existing: &[RunConfig]) -> Vec<RunConfig> {
+    let found = projects_among(root, projects, &|path, text| {
+        is_test_project(text) && testing_platform(path).is_none()
+    });
+    let tests = |path: &Path| {
+        existing.iter().any(|row| {
+            row.kind == TEST
+                && text(row, "path", &|s| s.to_string())
+                    .is_some_and(|p| same_file(&under(root, &p), path))
+        })
+    };
+    let names: Vec<String> = found.iter().map(|(n, _, _)| n.clone()).collect();
+    found
+        .iter()
+        .filter(|(_, path, _)| !tests(path))
+        .filter_map(|(name, path, _)| {
+            let shared = names.iter().filter(|n| *n == name).count() > 1;
+            let name = if shared {
+                relative(path, root)
+            } else {
+                name.clone()
+            };
+            if existing.iter().any(|row| row.name == name) {
+                return None;
+            }
+            serde_json::from_value(test_row(&name, path, root)).ok()
+        })
+        .collect()
 }
 
 #[cfg(test)]

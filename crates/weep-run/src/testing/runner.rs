@@ -17,7 +17,9 @@
 //! tests' line protocol (`lines.rs`) keeps the seam honest; the web
 //! pack's four ([`super::web`]: Vitest, Jest, Mocha and Node's own) hang
 //! on the `vitest`, `jest`, `mocha` and `node` rows; the Python pack's
-//! ([`super::python`]: pytest and unittest) on `python-tests` rows.
+//! ([`super::python`]: pytest and unittest) on `python-tests` rows; the
+//! C# and F# pack's ([`super::dotnet`]: `dotnet test` through VSTest) on
+//! `dotnet-test-experimental` rows.
 //!
 //! A runner may also be supplied at run time ([`register`]): an
 //! [`External`] (a pack's component, through `weep-plugin`) reads the
@@ -453,6 +455,7 @@ impl Reader for Refused {
 /// The native runners, in the table's order.
 fn natives() -> &'static [Arc<Runner>] {
     use super::cc::{CTEST, TEST_BINARY};
+    use super::dotnet::DOTNET_TEST;
     use super::python::PYTHON_TESTS;
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     static NATIVES: LazyLock<Vec<Arc<Runner>>> = LazyLock::new(|| {
@@ -466,6 +469,7 @@ fn natives() -> &'static [Arc<Runner>] {
             TEST_BINARY,
             CTEST,
             PYTHON_TESTS,
+            DOTNET_TEST,
         ];
         #[cfg(test)]
         let natives = [
@@ -478,6 +482,7 @@ fn natives() -> &'static [Arc<Runner>] {
             TEST_BINARY,
             CTEST,
             PYTHON_TESTS,
+            DOTNET_TEST,
         ];
         natives.into_iter().map(Arc::new).collect()
     });

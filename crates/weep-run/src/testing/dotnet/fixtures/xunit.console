@@ -1,0 +1,65 @@
+  XCs -> /w/XCs/bin/Debug/net10.0/XCs.dll
+Test run for /w/XCs/bin/Debug/net10.0/XCs.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v4.0.2+d799250f0b (64-bit .NET 10.0.15)
+[xUnit.net 00:00:00.10]   Discovering: XCs
+[xUnit.net 00:00:00.15]   Discovered:  XCs
+[xUnit.net 00:00:00.18]   Starting:    XCs
+hello from adds
+[xUnit.net 00:00:00.24]       inner says no
+[xUnit.net 00:00:00.24]       Stack Trace:
+[xUnit.net 00:00:00.24]         /w/XCs/Tests.cs(18,0): at Demo.X.MathTests.Inner.Nested()
+[xUnit.net 00:00:00.24]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.24]       Expected: 3
+[xUnit.net 00:00:00.24]       Actual:   2
+[xUnit.net 00:00:00.24]       Stack Trace:
+[xUnit.net 00:00:00.24]         /w/XCs/Tests.cs(15,0): at Demo.X.MathTests.Even(Int32 a, Int32 b)
+[xUnit.net 00:00:00.24]       Assert.Equal() Failure: Strings differ
+[xUnit.net 00:00:00.24]                  ↓ (pos 0)
+[xUnit.net 00:00:00.24]       Expected: "expected text"
+[xUnit.net 00:00:00.24]       Actual:   "actual text"
+[xUnit.net 00:00:00.24]                  ↑ (pos 0)
+[xUnit.net 00:00:00.24]       Stack Trace:
+[xUnit.net 00:00:00.24]         /w/XCs/Tests.cs(9,0): at Demo.X.MathTests.Fails()
+[xUnit.net 00:00:00.24]     Demo.X.MathTests.Skipped [SKIP]
+[xUnit.net 00:00:00.24]       not today
+[xUnit.net 00:00:00.24]       System.InvalidOperationException : boom
+[xUnit.net 00:00:00.24]       Stack Trace:
+[xUnit.net 00:00:00.25]         /w/XCs/Tests.cs(17,0): at Demo.X.MathTests.Throws()
+[xUnit.net 00:00:00.25]   Finished:    XCs
+  Passed Demo.X.MathTests.Adds [6 ms]
+  Passed Demo.X.MathTests.Even(a: 1, b: 2) [< 1 ms]
+  Failed Demo.X.MathTests+Inner.Nested [2 ms]
+  Error Message:
+   inner says no
+  Stack Trace:
+     at Demo.X.MathTests.Inner.Nested() in /w/XCs/Tests.cs:line 18
+  Failed Demo.X.MathTests.Even(a: 2, b: 3) [2 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 3
+Actual:   2
+  Stack Trace:
+     at Demo.X.MathTests.Even(Int32 a, Int32 b) in /w/XCs/Tests.cs:line 15
+  Failed Demo.X.MathTests.Fails [2 ms]
+  Error Message:
+   Assert.Equal() Failure: Strings differ
+           ↓ (pos 0)
+Expected: "expected text"
+Actual:   "actual text"
+           ↑ (pos 0)
+  Stack Trace:
+     at Demo.X.MathTests.Fails() in /w/XCs/Tests.cs:line 9
+  Skipped Demo.X.MathTests.Skipped [1 ms]
+  Failed Demo.X.MathTests.Throws [< 1 ms]
+  Error Message:
+   System.InvalidOperationException : boom
+  Stack Trace:
+     at Demo.X.MathTests.Throws() in /w/XCs/Tests.cs:line 17
+
+Total tests: 7
+     Passed: 2
+     Failed: 4
+    Skipped: 1
+ Total time: 0.6938 Seconds
+Results File: /w/out/xunit.trx
