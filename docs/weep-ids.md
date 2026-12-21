@@ -385,6 +385,20 @@ a lone path too) and the run.json types `dotnet` and `dotnet-launch-settings` wi
 | `weep.dotnet-watch` | run.json type | `dotnet watch --project <projectPath> --no-restore --no-hot-reload [--framework <targetFramework>] [--launch-profile <profileName> \| --no-launch-profile] [-- <args>]`; Fleet's `dotnet` fields, and WEEP's `noHotReload` (default `true`: no Hot Reload armed unasked; `false` runs Hot Reload with `--non-interactive`) |
 | `noHotReload` | a field of `weep.dotnet-watch` rows | Above. Not a setting |
 
+Rung 3, the tests (`docs/csharp.md`, "Rung 3: tests"). Fleet's own taken: the run.json type
+`dotnet-test-experimental` with its fields as Fleet 1.48's `documentation.yaml` names them
+(it says nothing more of them; read as their names say): `path` (a project, solution or
+folder), `testId` (one test's full name), `namespace` (the tests whose full name starts with
+it), `category`, `targetFramework`, `items` (`path`, `namespace`, `category`: more of the
+same path, any of which), and `pathType`, `provider`, `list`, `groupings` kept and not read.
+WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dotnet-test` | test runner name (a `test_runners` entry of `packs/dotnet`) | `dotnet test` through VSTest, its console lines and TRX files (`weep_run::testing::dotnet`), on C#'s and F#'s rows |
+| `test-reports/weep-dotnet-<pid>-<n>/` in WEEP's cache folder | file location | A Tests tool run's `--results-directory`: its TRX files (`LogFilePrefix=weep`), each read when its `Results File:` line comes, the folder removed at the run's end. Never the project's `TestResults` |
+| `WEEP_TEST_NUGET_PACKAGES` | environment variable, for tests | A NuGet global packages folder holding Microsoft.NET.Test.Sdk, xunit 2, xunit.runner.visualstudio, xunit.v3, NUnit, NUnit3TestAdapter, MSTest.TestAdapter and MSTest.TestFramework, primed once from nuget.org; `weep-run`'s `testing::dotnet` tests against the real frameworks restore from it offline and skip with a message (saying how to prime it) without it |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,

@@ -1806,7 +1806,11 @@ mod tests {
                 "{}",
                 row.id
             );
-            assert!(row.test_runners.is_empty());
+            // Rung 3: both name the runner of Fleet's test type.
+            assert_eq!(
+                row.test_runners,
+                [("dotnet-test-experimental", "dotnet-test")]
+            );
             assert!(row.manifests.is_empty());
         }
         assert_eq!(
@@ -1815,8 +1819,13 @@ mod tests {
                 "dotnet",
                 "dotnet-launch-settings",
                 "weep.dotnet-file",
-                "weep.dotnet-watch"
+                "weep.dotnet-watch",
+                "dotnet-test-experimental"
             ]
+        );
+        assert_eq!(
+            test_runner_of_run_type("dotnet-test-experimental"),
+            Some("dotnet-test")
         );
         assert_eq!(fs.run_types, ["weep.dotnet-fsi"]);
         assert_eq!(of_run_type("dotnet").map(|r| r.id), Some("csharp"));

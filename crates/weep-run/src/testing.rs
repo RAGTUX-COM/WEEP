@@ -66,6 +66,7 @@
 
 pub mod cc;
 pub mod command;
+pub mod dotnet;
 pub mod event;
 pub mod failure;
 pub mod python;

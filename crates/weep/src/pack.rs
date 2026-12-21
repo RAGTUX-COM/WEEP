@@ -159,27 +159,39 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
 /// The run configurations offered beside run.json's own (`existing`), by
 /// the languages present (rule 4): the C# and F# pack's rung 2 offers a
 /// `dotnet` row for each executable project among the workspace's files
-/// (`entries`, relative to `root`), as Rider makes one, written into
-/// run.json only once the user edits it.
+/// (`entries`, relative to `root`), as Rider makes one, and rung 3 a
+/// `dotnet-test-experimental` row for each test project VSTest runs,
+/// written into run.json only once the user edits it.
 pub fn offered_runs(
     root: &Path,
     entries: &[String],
     existing: &[weep_run::RunConfig],
     present: &Present,
 ) -> Vec<weep_run::RunConfig> {
-    if !present.runs_type(weep_run::dotnet::PROJECT) {
-        return Vec::new();
-    }
     let files: Vec<&str> = entries.iter().map(String::as_str).collect();
-    weep_run::dotnet::offered_rows(root, &files, existing)
+    let mut out = Vec::new();
+    if present.runs_type(weep_run::dotnet::PROJECT) {
+        out.extend(weep_run::dotnet::offered_rows(root, &files, existing));
+    }
+    if present.runs_type(weep_run::dotnet::TEST) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::dotnet::offered_test_rows(root, &files, &taken));
+    }
+    out
 }
 
 /// What a line of a run step's output says of the step's failure, in
 /// WEEP's words, by the step's type: a .NET build that wants a restore
-/// (`NETSDK1004`) and the line that restores it. `None` for any other.
+/// (`NETSDK1004`) and the line that restores it; a test project of
+/// Microsoft.Testing.Platform's, which the Tests tool does not read yet
+/// (its run stays in a run tab). `None` for any other.
 pub fn run_notice(kind: &str, line: &str, args: &[String]) -> Option<String> {
     weep_run::dotnet::is_row(kind)
-        .then(|| weep_run::dotnet::restore_words(line, args))
+        .then(|| {
+            weep_run::dotnet::restore_words(line, args)
+                .or_else(|| weep_run::dotnet::testing_platform_words(line))
+        })
         .flatten()
 }
 
@@ -863,8 +875,8 @@ mod tests {
 
     /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
     /// F# or Razor file makes nothing of the pack present, and with one the
-    /// pack brings no tool on any rung, no toolchain and no adapter (F#'s
-    /// server is rung 1's, started only for an F# file opened).
+    /// pack brings no tool on any rung but rung 3's Tests, and no adapter
+    /// (F#'s server is rung 1's, started only for an F# file opened).
     #[test]
     fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
         let project = [
@@ -891,10 +903,14 @@ mod tests {
         ] {
             let with: Vec<&str> = project.iter().copied().chain([file]).collect();
             let here = present(&with);
-            assert!(
-                !here.has(Rung::TestRunner) && !here.has(Rung::BuildTool),
+            // Rung 3: a C# or F# file brings the Tests tool; a Razor page
+            // none.
+            assert_eq!(
+                here.has(Rung::TestRunner),
+                !file.ends_with(".razor"),
                 "{file}"
             );
+            assert!(!here.has(Rung::BuildTool), "{file}");
             assert!(
                 !here.has(Rung::Coverage) && !here.has(Rung::Checker),
                 "{file}"
@@ -998,6 +1014,53 @@ mod tests {
             .unwrap()
             .contains("dotnet restore /w/App.csproj"));
         assert_eq!(run_notice("command", line, &[]), None);
+    }
+
+    /// The C# and F# pack's rung 3 (rule 4): the Tests tool, the test rows
+    /// offered for test projects and the runner come with a C# or F# file;
+    /// a test project and its solution alone bring none of them, and
+    /// nothing runs until asked.
+    #[test]
+    fn dotnets_tests_wait_for_a_csharp_or_fsharp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let tests = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"18.13.0\" /><PackageReference Include=\"NUnit\" Version=\"5.0.0\" /></ItemGroup></Project>";
+        write("tests/Unit/Unit.csproj", tests);
+        write("tests/Unit/MathTests.cs", "");
+        let alone = ["All.sln", "tests/Unit/Unit.csproj", "global.json"];
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let quiet = present(&alone);
+        assert!(!quiet.offers(Tool::Tests));
+        assert!(!quiet.has(Rung::TestRunner));
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        for file in ["tests/Unit/MathTests.cs", "tests/Fs/Tests.fs"] {
+            let with: Vec<&str> = alone.iter().copied().chain([file]).collect();
+            let here = present(&with);
+            assert!(here.offers(Tool::Tests), "{file}");
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            let shown: Vec<(&str, &str)> = offered
+                .iter()
+                .map(|r| (r.kind.as_str(), r.name.as_str()))
+                .collect();
+            assert_eq!(shown, [("dotnet-test-experimental", "Unit")], "{file}");
+            let row = &offered[0];
+            let command = row.command(root, None).unwrap();
+            let runner = test_runner_for(&row.kind, &command).expect("the Tests tool runs it");
+            assert_eq!(runner.id, "dotnet-test");
+        }
+        let cs = weep_lang::language("csharp").unwrap();
+        let fs = weep_lang::language("fsharp").unwrap();
+        assert!(test_runners(cs)
+            .chain(test_runners(fs))
+            .all(|r| r.id == "dotnet-test"));
+        assert_eq!(test_runners(fs).count(), 1);
+        // Its tests debug at rung 4: the icons run.
+        assert!(!debuggable("dotnet-test-experimental"));
     }
 
     /// F#'s rung 1 (rule 4): a server starts only for a file of a language

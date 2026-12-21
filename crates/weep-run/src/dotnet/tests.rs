@@ -333,6 +333,199 @@ fn rows_are_offered_for_executable_projects_not_yet_run() {
     assert_eq!(names, ["tools/App/App.fsproj"]);
 }
 
+const XUNIT: &str = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"18.13.0\" /><PackageReference Include='xunit' Version='2.9.3' /></ItemGroup></Project>";
+
+#[test]
+fn test_projects_are_read_as_text() {
+    assert!(is_test_project(XUNIT));
+    assert_eq!(
+        package_references(XUNIT),
+        ["microsoft.net.test.sdk", "xunit"]
+    );
+    assert!(is_test_project("<IsTestProject>true</IsTestProject>"));
+    assert!(is_test_project("<Project Sdk=\"MSTest.Sdk/4.0.0\" />"));
+    assert!(is_test_project(
+        "<PackageReference Include=\"NUnit\" Version=\"5.0.0\" />"
+    ));
+    assert!(!is_test_project(EXE));
+    assert!(!is_test_project(
+        "<PackageReference Include=\"xunit.assert\" Version=\"2.9.3\" />"
+    ));
+    // Microsoft.Testing.Platform's, and why.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("X/X.csproj"), XUNIT);
+    write(
+        &root.join("V3/V3.csproj"),
+        "<PackageReference Include=\"xunit.v3\" Version=\"4.0.4\" />",
+    );
+    write(
+        &root.join("M/M.csproj"),
+        "<PropertyGroup><EnableMSTestRunner>true</EnableMSTestRunner></PropertyGroup>",
+    );
+    assert_eq!(testing_platform(&root.join("X/X.csproj")), None);
+    assert_eq!(
+        testing_platform(&root.join("V3/V3.csproj")).as_deref(),
+        Some("it references xunit.v3")
+    );
+    assert_eq!(
+        testing_platform(&root.join("M/M.csproj")).as_deref(),
+        Some("it sets EnableMSTestRunner")
+    );
+    write(
+        &root.join("global.json"),
+        r#"{"sdk": {"version": "10.0.100"}, "test": {"runner": "Microsoft.Testing.Platform"}}"#,
+    );
+    assert!(global_json_testing_platform(&root.join("X")));
+    assert_eq!(
+        testing_platform(&root.join("X/X.csproj")).as_deref(),
+        Some("its global.json asks for Microsoft.Testing.Platform")
+    );
+}
+
+#[test]
+fn fleets_test_rows_are_dotnet_test_with_their_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("T/T.csproj"), XUNIT);
+    write(&root.join("All.sln"), "");
+    let line = |value: Value| test_line(&row(value), root, &same);
+    let p = root.join("T/T.csproj").display().to_string();
+    let l = line(json!({"type": TEST, "name": "T", "path": "T/T.csproj", "targetFramework": "net10.0", "args": ["-v", "q"]})).unwrap();
+    assert_eq!(
+        l.args,
+        [
+            "test",
+            &p,
+            "--no-restore",
+            "--framework",
+            "net10.0",
+            "-v",
+            "q"
+        ]
+    );
+    assert_eq!(l.dir, Some(root.join("T")));
+    // No path: the root.
+    let l = line(json!({"type": TEST, "name": "all"})).unwrap();
+    assert_eq!(
+        (l.args, l.dir),
+        (
+            vec!["test".to_string(), "--no-restore".into()],
+            Some(root.to_path_buf())
+        )
+    );
+    let filter = |value: Value| {
+        let args = line(value).unwrap().args;
+        let at = args.iter().position(|a| a == "--filter").unwrap();
+        args[at + 1].clone()
+    };
+    assert_eq!(
+        filter(
+            json!({"type": TEST, "name": "one", "path": "T/T.csproj", "testId": "Demo.T.Even(1,2)"})
+        ),
+        r"FullyQualifiedName=Demo.T.Even\(1,2\)"
+    );
+    assert_eq!(
+        filter(json!({"type": TEST, "name": "ns", "path": "T/T.csproj", "namespace": "Demo.T"})),
+        "FullyQualifiedName~Demo.T.|FullyQualifiedName~Demo.T+"
+    );
+    assert_eq!(
+        filter(json!({"type": TEST, "name": "c", "category": "Slow", "namespace": "Demo"})),
+        "(FullyQualifiedName~Demo.|FullyQualifiedName~Demo+)&(TestCategory=Slow|Category=Slow)"
+    );
+    assert_eq!(
+        filter(
+            json!({"type": TEST, "name": "i", "path": "T/T.csproj", "items": [{"namespace": "A"}, {"path": "T/T.csproj", "category": "B"}]})
+        ),
+        "FullyQualifiedName~A.|FullyQualifiedName~A+|TestCategory=B|Category=B"
+    );
+    let err = line(json!({"type": TEST, "name": "i", "path": "T/T.csproj", "items": [{"path": "U/U.csproj", "namespace": "A"}]})).unwrap_err();
+    assert!(err.contains("one path a row"), "{err}");
+    let err = line(json!({"type": TEST, "name": "gone", "path": "U/U.csproj"})).unwrap_err();
+    assert!(err.contains("is not there"), "{err}");
+    // A run.json row resolves to it, with .NET's environment.
+    let command = row(json!({"type": TEST, "name": "T", "path": "T/T.csproj"}))
+        .command(root, None)
+        .unwrap();
+    assert_eq!(command.program, "dotnet");
+    assert_eq!(command.cwd, root.join("T"));
+    assert!(command
+        .env
+        .iter()
+        .any(|(k, _)| k == "DOTNET_CLI_TELEMETRY_OPTOUT"));
+    // On Microsoft.Testing.Platform (global.json): `--project` or
+    // `--solution`, and no VSTest filter.
+    write(
+        &root.join("global.json"),
+        r#"{"test": {"runner": "Microsoft.Testing.Platform"}}"#,
+    );
+    let l = line(json!({"type": TEST, "name": "T", "path": "T/T.csproj"})).unwrap();
+    assert_eq!(l.args, ["test", "--project", &p, "--no-restore"]);
+    let l = line(json!({"type": TEST, "name": "All", "path": "All.sln"})).unwrap();
+    assert_eq!(l.args[1], "--solution");
+    let err = line(json!({"type": TEST, "name": "one", "path": "T/T.csproj", "testId": "A.B"}))
+        .unwrap_err();
+    assert!(err.contains("Microsoft.Testing.Platform"), "{err}");
+}
+
+#[test]
+fn test_rows_are_offered_for_test_projects_vstest_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("tests/Unit/Unit.csproj"), XUNIT);
+    write(&root.join("tests/Fs/Fs.fsproj"), XUNIT);
+    write(
+        &root.join("tests/V3/V3.csproj"),
+        "<OutputType>Exe</OutputType><PackageReference Include=\"xunit.v3\" Version=\"4.0.4\" />",
+    );
+    write(&root.join("src/App/App.csproj"), EXE);
+    let files = [
+        "tests/Unit/Unit.csproj",
+        "tests/Fs/Fs.fsproj",
+        "tests/V3/V3.csproj",
+        "src/App/App.csproj",
+    ];
+    let offered = offered_test_rows(root, &files, &[]);
+    let shown: Vec<(&str, &str, &str)> = offered
+        .iter()
+        .map(|r| {
+            (
+                r.kind.as_str(),
+                r.name.as_str(),
+                r.rest["path"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (TEST, "Fs", "tests/Fs/Fs.fsproj"),
+            (TEST, "Unit", "tests/Unit/Unit.csproj"),
+        ]
+    );
+    // A test project (xUnit v3's is an executable) is no run row.
+    let runs = offered_rows(root, &files, &[]);
+    let names: Vec<&str> = runs.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["App"]);
+    let existing = [row(
+        json!({"type": TEST, "name": "mine", "path": "./tests/Unit/Unit.csproj"}),
+    )];
+    let names: Vec<String> = offered_test_rows(root, &files, &existing)
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["Fs"]);
+}
+
+#[test]
+fn the_testing_platforms_refusal_is_said() {
+    let line = "/n/Microsoft.Testing.Platform.MSBuild.targets(395,5): error : Testing with VSTest target is no longer supported by Microsoft.Testing.Platform on .NET 10 SDK and later. If you use dotnet test, you should opt-in to the new dotnet test experience. For more information, see https://aka.ms/dotnet-test-mtp-error [/w/V3/V3.csproj]";
+    let words = testing_platform_words(line).unwrap();
+    assert!(words.starts_with("/w/V3/V3.csproj runs its tests on Microsoft.Testing.Platform"));
+    assert!(words.ends_with("WEEP's Tests tool does not read those runs yet"));
+    assert_eq!(testing_platform_words("error CS1002: ; expected"), None);
+}
+
 #[test]
 fn launch_settings_profiles_are_places_in_their_file() {
     let dir = tempfile::tempdir().unwrap();
