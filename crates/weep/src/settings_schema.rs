@@ -193,8 +193,8 @@ const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
 // WEEP's own (`weep.editor.softWrapMarks`).
 const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
+    ("\"caretLine\"", "On the caret's and the selection's lines"),
     ("\"all\"", "On every wrapped line"),
-    ("\"caretLine\"", "On the caret's line only"),
     ("\"off\"", "Off"),
 ];
 // WEEP's own (`weep.keymap.style`).
@@ -621,9 +621,16 @@ pub const SECTIONS: &[Section] = &[
                         "Show soft wrap marks",
                         "weep.editor.softWrapMarks",
                         Kind::Dropdown(SOFT_WRAP_MARKS),
-                        "\"all\"",
+                        "\"caretLine\"",
                     )
                     .centred(),
+                    // WEEP's own: VS Code's `renderWhitespace` "selection".
+                    described(
+                        "Show whitespace in selected text",
+                        "weep.editor.whitespaceInSelection",
+                        "true",
+                        "Show spaces and tabs inside a selection while Show whitespace is None",
+                    ),
                 ],
             },
             Group {

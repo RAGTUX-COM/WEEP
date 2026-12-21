@@ -366,6 +366,8 @@ struct ViewOptions {
     caret_blink: bool,
     smooth_caret: bool,
     whitespace: bool,
+    /// WEEP's own `weep.editor.whitespaceInSelection`.
+    whitespace_in_selection: bool,
     guides: Vec<usize>,
     show_guides: bool,
     soft_wrap: bool,
@@ -452,6 +454,7 @@ impl ViewOptions {
             caret_blink: settings.editor_caret_blinking_enabled(),
             smooth_caret: settings.editor_caret_smooth_animation(),
             whitespace: settings.editor_render_whitespace(),
+            whitespace_in_selection: settings.weep_editor_whitespace_in_selection(),
             guides: settings.editor_guides(),
             show_guides: settings.editor_show_visual_guides(),
             soft_wrap: settings.editor_soft_wrap_enabled(),
@@ -6388,6 +6391,8 @@ struct LaidOutRow {
     folded: Option<FoldedMarkLayout>,
     /// Display byte offsets of the spaces, for the whitespace dots.
     spaces: Vec<usize>,
+    /// Display byte offsets of the tabs that show their arrow.
+    tab_marks: Vec<usize>,
     continuation: bool,
     /// The row goes on on the next display row.
     continues: bool,
@@ -6865,7 +6870,7 @@ impl Element for EditorElement {
                 )
             }
         };
-        let space_glyph = options.whitespace.then(|| {
+        let space_glyph = (options.whitespace || options.whitespace_in_selection).then(|| {
             shape_glyph(
                 "·",
                 theme.whitespace_indicator,
@@ -6875,7 +6880,7 @@ impl Element for EditorElement {
                 window,
             )
         });
-        let tab_glyph = options.whitespace.then(|| {
+        let tab_glyph = (options.whitespace || options.whitespace_in_selection).then(|| {
             shape_glyph(
                 "→",
                 theme.whitespace_indicator,
@@ -7337,16 +7342,49 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
-                let spaces = if options.whitespace {
+                // Whitespace marks: everywhere with `editor.renderWhitespace`,
+                // else inside the selected text (VS Code's "selection").
+                let selected: Vec<Range<usize>> =
+                    if !options.whitespace && options.whitespace_in_selection {
+                        selections
+                            .iter()
+                            .filter_map(|(sel, _)| {
+                                let (a, b) = (sel.anchor.min(sel.head), sel.anchor.max(sel.head));
+                                (a < char_end && b > seg_char_start).then(|| {
+                                    line.display_range(
+                                        a.clamp(seg_char_start, char_end) - seg_char_start,
+                                        b.min(char_end) - seg_char_start,
+                                    )
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                let shows = |b: usize| {
+                    wrap_marks::whitespace_shown(
+                        options.whitespace,
+                        options.whitespace_in_selection,
+                        &selected,
+                        b,
+                    )
+                };
+                let spaces = if options.whitespace || !selected.is_empty() {
                     line.text
                         .char_indices()
                         .filter(|(b, c)| *c == ' ' && !line.tabs.iter().any(|t| t.contains(b)))
-                        .filter(|(b, _)| line.hint_at(*b).is_none())
+                        .filter(|(b, _)| line.hint_at(*b).is_none() && shows(*b))
                         .map(|(b, _)| b)
                         .collect()
                 } else {
                     Vec::new()
                 };
+                let tab_marks: Vec<usize> = line
+                    .tabs
+                    .iter()
+                    .map(|t| t.start)
+                    .filter(|b| shows(*b))
+                    .collect();
                 if seg == 0 && !line.hints.is_empty() {
                     hinted_rows.push(inlay::HintedRow {
                         row,
@@ -7371,6 +7409,7 @@ impl Element for EditorElement {
                     coverage: row_coverage,
                     folded: folded_layout,
                     spaces,
+                    tab_marks,
                     continuation: seg > 0,
                     continues: map.continues(row, seg),
                     wrap_marks: wrap_marks::row_marks(
@@ -7378,7 +7417,13 @@ impl Element for EditorElement {
                         seg > 0,
                         map.continues(row, seg),
                         options.wrap_marks == wrap_marks::WrapMarks::CaretLine
-                            && selections.iter().any(|(_, head)| head.row == row),
+                            && selections.iter().any(|(sel, head)| {
+                                wrap_marks::touches(
+                                    doc.buffer.offset_to_point(sel.anchor).row,
+                                    head.row,
+                                    row,
+                                )
+                            }),
                     ),
                     blame,
                 });
@@ -8226,8 +8271,8 @@ impl Element for EditorElement {
                         }
                     }
                     if let Some(arrow) = &prepaint.tab_glyph {
-                        for t in &laid.line.tabs {
-                            let x = laid.shaped.x_for_index(t.start);
+                        for t in &laid.tab_marks {
+                            let x = laid.shaped.x_for_index(*t);
                             let _ = arrow.paint(
                                 point(row_text_x + x, y),
                                 lh,
@@ -9089,8 +9134,8 @@ fn paint_tui(
                 }
             }
             if let Some(arrow) = &prepaint.tab_glyph {
-                for tab in &laid.line.tabs {
-                    let x = laid.shaped.x_for_index(tab.start);
+                for tab in &laid.tab_marks {
+                    let x = laid.shaped.x_for_index(*tab);
                     let _ = arrow.paint(
                         point(row_text_x + x, y),
                         lh,
