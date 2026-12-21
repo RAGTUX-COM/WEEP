@@ -79,7 +79,9 @@ pub fn needs_short_temp(tmpdir: Option<&OsStr>) -> bool {
     if cfg!(windows) {
         return false;
     }
-    let temp = tmpdir.filter(|t| !t.is_empty()).unwrap_or(OsStr::new("/tmp/"));
+    let temp = tmpdir
+        .filter(|t| !t.is_empty())
+        .unwrap_or(OsStr::new("/tmp/"));
     let bytes = temp.as_encoded_bytes();
     let slash = usize::from(!bytes.ends_with(b"/"));
     bytes.len() + slash + LONGEST_NAME > SOCKET_PATH_MAX
@@ -302,7 +304,11 @@ mod tests {
             assert_eq!(get(&env, "DOTNET_ROOT"), Some(&Some(root)));
         }
         // The user's own wins; a `dotnet` that is no install root gives none.
-        let env = env_of(&[("DOTNET_ROOT", "/opt/dotnet")], Some(dotnet.clone()), None);
+        let env = env_of(
+            &[("DOTNET_ROOT", "/opt/dotnet")],
+            Some(dotnet.clone()),
+            None,
+        );
         assert_eq!(get(&env, "DOTNET_ROOT"), None);
         let env = env_of(&[(root_of_arch(), "/opt/dotnet")], Some(dotnet), None);
         assert_eq!(get(&env, "DOTNET_ROOT"), None);

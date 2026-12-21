@@ -68,10 +68,25 @@ pub enum Runs {
     },
 }
 
-/// A program of an npm package that takes the text on standard input.
+/// Where a project keeps its own copy of a tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// An npm package its `package.json` lists, installed in a
+    /// `node_modules` at or above it.
+    #[default]
+    Npm,
+    /// The C# and F# pack: a .NET local tool its tool manifest
+    /// (`.config/dotnet-tools.json` or `dotnet-tools.json`) lists, restored
+    /// into the NuGet packages folder, run as `dotnet tool run <command>`.
+    DotnetTool,
+}
+
+/// A program that takes the text on standard input: an npm package's, or
+/// a .NET tool's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cli {
-    /// The package, its folder under `node_modules`.
+    /// The package: its folder under `node_modules`, or the .NET tool's
+    /// package id in a tool manifest.
     pub package: &'static str,
     /// The program's name (the package's `bin` entry, and on `PATH`).
     pub program: &'static str,
@@ -93,6 +108,17 @@ pub struct Cli {
     /// (Stylelint prints nothing for an ignored file; Prettier prints the
     /// input back).
     pub empty_is_unchanged: bool,
+    /// Where the project's own copy is.
+    pub source: Source,
+    /// Configuration files (names, in the file's folder or one above it)
+    /// that also make the tool the project's where its own copy is not
+    /// found: then the program the user named or the one on `PATH` runs
+    /// under `Auto` (CSharpier's `.csharpierrc*`). Empty for a tool that
+    /// is the project's only by its own copy.
+    pub configs: &'static [&'static str],
+    /// The environment of a family of tools its process gets, by name, as a
+    /// server row's (`dotnet`, `weep_toolchain::environment_of`).
+    pub environment: Option<&'static str>,
 }
 
 /// One tool.
@@ -157,14 +183,32 @@ mod tests {
     #[test]
     fn the_rows_run_in_webstorms_order_and_name_real_servers() {
         let ids: Vec<&str> = FORMATTERS.iter().map(|f| f.id).collect();
-        assert_eq!(ids, ["stylelint", "eslint", "prettier"]);
+        // The C# and F# pack's CSharpier after the web pack's three.
+        assert_eq!(ids, ["stylelint", "eslint", "prettier", "csharpier"]);
         for row in FORMATTERS {
             if let Runs::Server { server, .. } = row.runs {
                 assert!(crate::server(server).is_some(), "{}", row.id);
             }
         }
-        // One tool stands in for the server's formatter.
-        assert_eq!(FORMATTERS.iter().filter(|f| f.reformats).count(), 1);
+        // One tool a language stands in for the server's formatter:
+        // Prettier for the web's, CSharpier for C#.
+        let standing: Vec<&str> = FORMATTERS
+            .iter()
+            .filter(|f| f.reformats)
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(standing, ["prettier", "csharpier"]);
+        let csharpier = formatter("csharpier").unwrap();
+        let cli = csharpier.cli().unwrap();
+        assert_eq!(
+            (cli.source, cli.environment, cli.range),
+            (Source::DotnetTool, Some("dotnet"), None)
+        );
+        assert!(csharpier.mode_key.starts_with("weep."));
+        assert_eq!(
+            formatter("prettier").unwrap().cli().unwrap().source,
+            Source::Npm
+        );
         assert!(formatter("prettier")
             .unwrap()
             .cli()
