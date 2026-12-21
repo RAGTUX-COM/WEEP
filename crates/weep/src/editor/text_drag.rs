@@ -29,6 +29,9 @@ pub(super) struct TextDrag {
     drop: Option<usize>,
 }
 
+/// A drop's replacements and the dropped text's range after them.
+pub(super) type Drop = (Vec<(Range<usize>, String)>, Range<usize>);
+
 /// What a drop does: the replacements (one undo step) and the dropped
 /// text's range afterwards. None where nothing changes: a move dropped on
 /// its own selection (ends included), a copy dropped strictly inside it.
@@ -37,7 +40,7 @@ pub(super) fn drop_edits(
     text: &str,
     drop: usize,
     copy: bool,
-) -> Option<(Vec<(Range<usize>, String)>, Range<usize>)> {
+) -> Option<Drop> {
     let len = text.chars().count();
     if range.is_empty() || len == 0 {
         return None;
