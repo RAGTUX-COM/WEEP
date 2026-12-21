@@ -49,7 +49,8 @@ pub(super) struct Room {
 
 /// The marks' room for a view whose column is `cell` wide: a column at the
 /// start; at the end a column less what the wrap's free width (`reserve`,
-/// `wrap_reserve`) holds beside the scrollbar's thumb (`thumb`). None while
+/// `wrap_reserve`) holds beside the scrollbar's strip (`thumb`: the zone its thumb and marks
+/// are drawn in). None while
 /// the view does not wrap or the marks are off.
 pub(super) fn room(marks: WrapMarks, soft_wrap: bool, cell: f32, reserve: f32, thumb: f32) -> Room {
     if !soft_wrap || marks == WrapMarks::Off || cell <= 0. {

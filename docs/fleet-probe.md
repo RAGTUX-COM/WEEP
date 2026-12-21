@@ -7725,7 +7725,7 @@ against it: every value is an estimate on the grid soft wrap already has.
 | constant | value | what |
 |---|---|---|
 | a mark's cell | one column (a space's advance; a cell on the tui grid) | the start mark's room before a continuation row's text, added to `WRAP_INDENT`; the end mark's after the row's last glyph |
-| the wrap width with the marks | the width less a column, less what `WRAP_RESERVE` cannot hold of the end mark beside the scrollbar's thumb (nothing at 13 px: 15.5 − 6 ≥ 7.8; 0.1 at 16 px; a cell on the tui grid, whose reserve is 0); by a guide, a column before it | |
+| the wrap width with the marks | the width less a column, less what `WRAP_RESERVE` cannot hold of the end mark beside the scrollbar's zone, the strip its thumb and marks are drawn in (`scrollbar::zone`, 12: 4.3 at 13 px, so the mark never touches the bar's marks; a cell on the tui grid, whose reserve is 0); by a guide, a column before it | |
 | the arrows (`icons/weep/wrap-end.svg`, `wrap-start.svg`) | an 8 x 16 box drawn as wide as the cell and twice as tall (at most the row), centred on the row; a 1-unit stroke | |
 | colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
 | tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |

@@ -6583,7 +6583,13 @@ impl Element for EditorElement {
             options.soft_wrap,
             f32::from(space_width),
             tm.wrap_reserve,
-            tm.scrollbar_thumb,
+            // Clear of the whole strip the bar's marks are drawn in, not
+            // only of its thumb.
+            if tm.scrollbar_thumb > 0. {
+                crate::scrollbar::zone(tm.scrollbar_thumb, cx.global::<Metrics>())
+            } else {
+                0.
+            },
         );
         tm.wrap_indent += mark_room.start;
         tm.wrap_reserve += mark_room.end;
