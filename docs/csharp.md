@@ -1017,6 +1017,25 @@ file opened starts nothing.
 project's load, the diagnostics, a hover, completion and a declaration into the runtime's
 metadata made no connection but to local sockets (its build host's pipes in `TMPDIR`, LTTng's).
 
+**Seen** (2026-12-20, release build, `xprobe.py` displays 371 and 372, scale 2, nixpkgs'
+roslyn-ls and SDK on `PATH`, a scratch `DOTNET_CLI_HOME` and `NUGET_PACKAGES`, the fixture's
+`Probe` project never restored; the scene is kept in the lane's scratch folder): with
+`Program.cs` open the project loaded in seconds; `CS0103` underlined red with its message at
+the line's end, `CS0219` and `IDE0059` in a warning's colour, `CA1859`, `IDE0060` and `IDE0290`
+as suggestions; the inlay hints `radius:`, `pattern:` and `string?`; the reference counts as
+code vision; the colours of rung 0 with `Console` and `Math` in a type's; the documentation
+popup on `WriteLine` (its signature, its summary, "Exceptions:"); completion after `shape.`
+(`Area` first); Alt+Enter on `unused`: "Remove redundant assignment", its Fix All twin,
+"Remove unused variable", "Introduce constant", ..., "Suppress or configure issues", with the
+preview of the first; Ctrl+B on `WriteLine` into the decompiled `Console.cs` tab, a typed key
+answered by the read-only card. The same in the tui skin. The first run showed two faults,
+both mended and seen gone in the second: the loose file's first diagnostics (`IDE0005`) stayed
+and `CS0103` never came (roslyn-ls sends `workspace/diagnostic/refresh` only to a client that
+says it takes it: `initialize` now says so, `workspace.diagnostics.refreshSupport`), and the
+documentation showed `stream\.` and `&nbsp;&nbsp;IOException` (`markup.rs` now reads Markdown's
+escapes and HTML's references). The notice of the unrestored project came as the bell's one
+notification (not opened in a shot). csharp-ls was not run on screen.
+
 **What each lacks.** csharp-ls: the analyzers (`IDE`, `CA`: the compiler's diagnostics only),
 code action kinds, source generators' documents (not checked further), the decompiled view
 without `metadata-uris`, a single maintainer (decision 1). roslyn-ls: nothing of the requests
