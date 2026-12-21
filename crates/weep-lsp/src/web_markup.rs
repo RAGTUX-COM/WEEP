@@ -431,3 +431,43 @@ fn the_json_server_formats_validates_and_asks_weep_for_a_schema() {
     assert!(edits.iter().any(|e| e.new_text.contains('\n')), "{edits:?}");
     json.client.shutdown();
 }
+
+/// A Markdown file's HTML as the app tells it (`workspace/smart/embedded.rs`
+/// in the app): a document no file is behind, everything but the HTML
+/// blanked, each line where it was. The server documents a tag there.
+#[test]
+fn the_html_server_documents_a_tag_of_a_document_no_file_is_behind() {
+    let (_dir, root) = folder();
+    let Some(mut html) = start("html", &root, &[]) else {
+        return;
+    };
+    let text = "       \n\n<h1 align=\"center\">\n  <img src=\"logo.png\" width=\"16\">\n  WEEP\n</h1>\n\n          \n";
+    let path = root.join("README.md.weep-embedded.html");
+    assert_eq!(servers::language_id(&path), "html");
+    let uri = crate::uri(&path).unwrap();
+    html.client
+        .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: servers::language_id(&path).to_string(),
+                version: 1,
+                text: text.to_string(),
+            },
+        });
+    let mut hover = |line: u32, column: u32| {
+        let answer = html.ask::<HoverRequest>(
+            60,
+            || HoverParams {
+                text_document_position_params: text_position(uri.clone(), line, column),
+                work_done_progress_params: no_progress(),
+            },
+            |v| !v.is_null(),
+        );
+        crate::markup::hover_markdown(&serde_json::from_value(answer).unwrap())
+    };
+    let h1 = hover(2, 2);
+    assert!(h1.contains("h1") && h1.contains("heading"), "{h1}");
+    let img = hover(3, 4);
+    assert!(img.contains("img"), "{img}");
+    assert!(!path.exists());
+}

@@ -283,7 +283,7 @@ impl EditorView {
         let (line, col) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_range(col, col).start);
+        let x = shaped.x_for_index(line.display_range(col, col).start) + self.wrap_x_at(at);
         let d = self.map.display_row(at.row, at.column);
         Bounds::new(
             point(

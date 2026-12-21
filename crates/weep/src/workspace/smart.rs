@@ -59,6 +59,7 @@ mod format; // the web pack's step 2: a reformat's steps, before a save too
 mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
 pub(in crate::workspace) use frameworks::index_languages;
 mod documents; // the C# and F# pack's rung 1: a server's documents that are no files of the user's
+mod embedded; // HTML inside a Markdown file, told to the HTML server
 mod inlay;
 pub(super) mod install; // M11: a missing server, and its install on a click (a pack's missing programs too)
 mod markup; // the web pack: schemas, colours, links
@@ -1574,6 +1575,8 @@ impl Workspace {
         // Step 7: a script file's unsaved text to the servers told of it
         // (Svelte's), whether or not a server runs on the file itself.
         self.frameworks_changed(&path, buffer_version, cx);
+        // Its HTML, where a server was asked about it.
+        self.embedded_changed(doc, cx);
         let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
@@ -1642,6 +1645,18 @@ impl Workspace {
 
     /// The last tab on a file closed: `didClose`.
     pub(super) fn smart_document_closed(&mut self, path: &Path) {
+        // Its embedded document goes with it.
+        if !embedded::is_embedded(path) {
+            let inside = embedded::path_of(path);
+            if self
+                .smart
+                .servers
+                .iter()
+                .any(|s| s.open.contains_key(&inside))
+            {
+                self.smart_document_closed(&inside);
+            }
+        }
         for server in &mut self.smart.servers {
             if server.open.remove(path).is_some() {
                 self.smart.versions.close(path);
@@ -1718,7 +1733,13 @@ impl Workspace {
             None => Vec::new(),
         };
         let ready = |ix: &&usize| self.smart.servers[**ix].ready;
-        let on = self.smart.enabled && servers.iter().any(|ix| ready(&ix));
+        // A Markdown file's HTML has documentation of its own
+        // (`smart/embedded.rs`), whether or not a server reads the file.
+        let hosts = editor
+            .read(cx)
+            .path(cx)
+            .is_some_and(|p| weep_lang::of_path(&p).is_some_and(|l| l.id == "markdown"));
+        let on = self.smart.enabled && (hosts || servers.iter().any(|ix| ready(&ix)));
         let triggers = |method: &str| {
             let provides = |ix: &&usize| self.smart.servers[**ix].client.provides(method);
             let ready = servers.iter().filter(ready);
@@ -1770,6 +1791,11 @@ impl Workspace {
         let Some(path) = weep_lsp::path(&params.uri) else {
             return;
         };
+        // An embedded document is no file: its problems are of a text no
+        // one wrote (`smart/embedded.rs`).
+        if embedded::is_embedded(&path) {
+            return;
+        }
         // M12: the Problems tool keeps what a server says of any file, open
         // or not (`workspace/problems.rs`).
         let server = &mut self.smart.servers[ix];
@@ -2768,6 +2794,10 @@ impl Workspace {
         mouse: bool,
         cx: &mut Context<Self>,
     ) {
+        // HTML inside a Markdown file: the HTML server's answer.
+        if self.embedded_hover(editor, offset, mouse, cx) {
+            return;
+        }
         let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
@@ -2800,12 +2830,16 @@ impl Workspace {
                 let enc = this.encoding_of(server);
                 let (lines, range) = match hover {
                     Some(h) => {
-                        let lines = weep_lsp::markup::lines(&weep_lsp::markup::hover_markdown(&h));
-                        let range = h.range.map(|r| {
-                            let e = editor.read(cx);
-                            received(&e.document.read(cx).buffer, r, enc)
-                        });
-                        (lines, range)
+                        let buffer = &editor.read(cx).document.read(cx).buffer;
+                        let range = h.range.map(|r| received(buffer, r, enc));
+                        // MDN's text where the answer links a page WEEP
+                        // has it of (`weep_lsp::mdn`), else the server's.
+                        let name = range.as_ref().and_then(|r| embedded::range_text(buffer, r));
+                        let markdown = weep_lsp::markup::hover_markdown(&h);
+                        (
+                            embedded::documented(&markdown, name.as_deref(), false),
+                            range,
+                        )
                     }
                     None => (Vec::new(), None),
                 };

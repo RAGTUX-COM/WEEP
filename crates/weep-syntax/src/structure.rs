@@ -560,6 +560,59 @@ impl SyntaxTree {
         folds
     }
 
+    /// The tag pair of the element whose opening or closing tag holds
+    /// `byte` (its ends included): the opening tag from its `<` to the end
+    /// of its name, and the whole closing tag, as byte ranges. HTML's
+    /// elements (and the grammars made of its nodes), and JSX's. None for a
+    /// tag with no partner (`<br>`, `<img />`).
+    fn matching_tags_in(tree: &Tree, byte: usize) -> Option<(Range<usize>, Range<usize>)> {
+        const TAGS: [(&str, &str); 2] = [
+            ("start_tag", "end_tag"),
+            ("jsx_opening_element", "jsx_closing_element"),
+        ];
+        let root = tree.root_node();
+        let tag_at = |b: usize| {
+            let mut node = root.descendant_for_byte_range(b, b)?;
+            loop {
+                let kind = node.kind();
+                if TAGS
+                    .iter()
+                    .any(|(open, close)| kind == *open || kind == *close)
+                {
+                    return (node.start_byte() <= byte && byte <= node.end_byte()).then_some(node);
+                }
+                node = node.parent()?;
+            }
+        };
+        let tag = tag_at(byte).or_else(|| byte.checked_sub(1).and_then(tag_at))?;
+        let (open_kind, close_kind) = *TAGS
+            .iter()
+            .find(|(open, close)| tag.kind() == *open || tag.kind() == *close)?;
+        let element = tag.parent()?;
+        let mut cursor = element.walk();
+        let children: Vec<Node> = element.children(&mut cursor).collect();
+        let open = children.iter().find(|c| c.kind() == open_kind)?;
+        let close = children.iter().rev().find(|c| c.kind() == close_kind)?;
+        // The name: HTML's `tag_name` child, JSX's `name` field.
+        let mut cursor = open.walk();
+        let name_end = open
+            .child_by_field_name("name")
+            .or_else(|| open.children(&mut cursor).find(|c| c.kind() == "tag_name"))
+            .map_or(open.end_byte(), |n| n.end_byte());
+        if close.start_byte() == close.end_byte() {
+            // A closing tag the parser made up.
+            return None;
+        }
+        Some((open.start_byte()..name_end, byte_range(*close)))
+    }
+
+    /// See `matching_tags_in`.
+    pub fn matching_tags(&self, byte: usize) -> Option<(Range<usize>, Range<usize>)> {
+        self.layer_at(byte)
+            .and_then(|layer| Self::matching_tags_in(&layer.tree, byte))
+            .or_else(|| Self::matching_tags_in(&self.tree, byte))
+    }
+
     /// See `matching_bracket_in`.
     pub fn matching_bracket(&self, byte: usize) -> Option<(usize, usize)> {
         self.layer_at(byte)
@@ -1233,6 +1286,30 @@ mod tests {
         }
         assert_eq!(range.start, table);
         assert!(SQL[range].starts_with("CREATE TABLE users"));
+    }
+
+    #[test]
+    fn matching_tags_are_an_elements_two() {
+        let html = "<div class=\"a\"><p>one</p><br></div>";
+        let tree = parse(Language::Html, html);
+        let div = (0..4, html.len() - 6..html.len());
+        // On the `<`, in the name, in an attribute, on the `>`.
+        for b in [0, 2, 8, 14] {
+            assert_eq!(tree.matching_tags(b), Some(div.clone()), "{b}");
+        }
+        // From the closing tag too; the text between belongs to neither.
+        assert_eq!(tree.matching_tags(html.len() - 2), Some(div));
+        let p = at(html, "<p>");
+        assert_eq!(tree.matching_tags(p + 1), Some((p..p + 2, p + 6..p + 10)));
+        assert_eq!(tree.matching_tags(at(html, "one") + 1), None);
+        // A void element has no partner.
+        assert_eq!(tree.matching_tags(at(html, "<br>") + 2), None);
+        // Markdown's HTML is a layer of its own.
+        let md = "# T\n\n<h1 align=\"center\">WEEP</h1>\n";
+        let tree = parse(Language::Markdown, md);
+        let h1 = at(md, "<h1");
+        let end = at(md, "</h1>");
+        assert_eq!(tree.matching_tags(h1 + 1), Some((h1..h1 + 3, end..end + 5)));
     }
 
     #[test]

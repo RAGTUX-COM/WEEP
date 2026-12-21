@@ -32,6 +32,7 @@ use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
 use weep_text::{Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Indent, Piece};
 
+mod line_status;
 mod spell;
 pub use spell::SpellKind;
 
@@ -265,10 +266,12 @@ pub struct Document {
     /// The file changed on disk while this text had unsaved edits: the editor
     /// shows Fleet's banner until Overwrite or Reload.
     pub conflict: bool,
-    /// The changed runs against HEAD (`editor.showLineStatus`), read with the
-    /// git status; against the saved text, not the unsaved edits (estimate:
-    /// Fleet diffs the buffer).
+    /// The changed runs against HEAD (`editor.showLineStatus`): git's own
+    /// diff of the saved file, read with the git status, and while the text
+    /// has unsaved edits the buffer's against HEAD's text
+    /// (`document/line_status.rs`), so the bars follow what is typed.
     pub hunks: Vec<weep_git::Hunk>,
+    line_status: line_status::LineStatus,
     /// M10: git holds the file unmerged (read with the git status): its
     /// editors draw the marker blocks with Fleet's chips (merge-20).
     pub merge_conflict: bool,
@@ -359,6 +362,7 @@ impl Document {
             disk_modified: None,
             conflict: false,
             hunks: Vec::new(),
+            line_status: Default::default(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),
             removed_bookmarks: Removed::default(),
@@ -379,7 +383,13 @@ impl Document {
         doc
     }
 
+    /// Git's diff of the saved file against HEAD. While the text has
+    /// unsaved edits and HEAD's text is known, the buffer's own diff stands.
     pub fn set_hunks(&mut self, hunks: Vec<weep_git::Hunk>, cx: &mut Context<Self>) {
+        if self.is_dirty() && self.line_status.follows() {
+            self.schedule_line_status(cx);
+            return;
+        }
         if self.hunks != hunks {
             self.hunks = hunks;
             cx.emit(DocumentEvent::StatusChanged);
@@ -665,6 +675,7 @@ impl Document {
         if self.buffer.version() != before {
             self.schedule_parse(cx);
             self.schedule_spelling(cx);
+            self.schedule_line_status(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);

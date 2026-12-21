@@ -765,7 +765,7 @@ impl Workspace {
         // five seconds (`docs/fleet-probe.md`).
         let known = self.file_tree.read(cx).statuses();
         cx.spawn(async move |this, cx| {
-            let (branch, statuses, conflicted, hunks, blame_lines) = cx
+            let (branch, statuses, conflicted, hunks, heads, blame_lines) = cx
                 .background_spawn(async move {
                     // A stopped merge or rebase names the tag ("Merging",
                     // "Rebasing feature": the git probe's merge-01, rebase-01).
@@ -796,11 +796,20 @@ impl Workspace {
                             }
                         })
                         .collect();
+                    // HEAD's text of each, for the line status of unsaved
+                    // edits (`document/line_status.rs`).
+                    let heads: Vec<Option<Arc<str>>> = doc_paths
+                        .iter()
+                        .map(|path| match show {
+                            true => repo.head_text(path).map(Arc::from),
+                            false => None,
+                        })
+                        .collect();
                     let blame_lines: Vec<Option<Vec<weep_git::BlameLine>>> = blame_paths
                         .iter()
                         .map(|path| repo.blame(path).ok())
                         .collect();
-                    (branch, statuses, conflicted, hunks, blame_lines)
+                    (branch, statuses, conflicted, hunks, heads, blame_lines)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -819,8 +828,11 @@ impl Workspace {
                     Ok(None) => {}
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
-                for (((doc, _), hunks), conflicted) in docs.into_iter().zip(hunks).zip(conflicted) {
+                for ((((doc, _), hunks), conflicted), head) in
+                    docs.into_iter().zip(hunks).zip(conflicted).zip(heads)
+                {
                     doc.update(cx, |d, cx| {
+                        d.set_head_text(head, cx);
                         d.set_hunks(hunks, cx);
                         d.set_merge_conflict(conflicted, cx);
                     });

@@ -1389,16 +1389,19 @@ mod tests {
     fn wrapping_without_hints_is_as_it_was() {
         for text in ["", "a b c d e f g", "\tone\ttwo three", "abcdefghij kl"] {
             for cols in 1..12 {
-                let plain = wrap_points(text, 4, cols, &[]);
+                let plain = wrap_points(text, 4, cols, &[], 0);
                 let none = cells_by_char(&[], text.chars().count());
                 assert!(none.is_empty());
                 let zeros = vec![0; text.chars().count()];
-                assert_eq!(wrap_points(text, 4, cols, &zeros), plain);
+                assert_eq!(wrap_points(text, 4, cols, &zeros, 0), plain);
             }
         }
         // One hint of 3 on `b` sends it to the next row.
-        assert_eq!(wrap_points("a b c", 4, 5, &[]), vec![0]);
-        assert_eq!(wrap_points("a b c", 4, 5, &[0, 0, 3, 0, 0]), vec![0, 2, 4]);
+        assert_eq!(wrap_points("a b c", 4, 5, &[], 0), vec![0]);
+        assert_eq!(
+            wrap_points("a b c", 4, 5, &[0, 0, 3, 0, 0], 0),
+            vec![0, 2, 4]
+        );
     }
 
     #[test]
@@ -1677,8 +1680,8 @@ mod tests {
         let text = "  aaaa bbbb cccc dddd\nx";
         let buffer = Buffer::new(text);
         let map = map(&buffer, &[], Some(10));
-        // `  aaaa `, `bbbb cccc `, `dddd`.
-        assert_eq!(map.rows[0].segments, vec![0, 7, 17]);
+        // `  aaaa `, then under its indent of two `bbbb `, `cccc `, `dddd`.
+        assert_eq!(map.rows[0].segments, vec![0, 7, 12, 17]);
         assert_eq!(map.row_start(&buffer, 19), Some(17));
         assert_eq!(map.row_start(&buffer, 17), None);
         assert_eq!(map.row_start(&buffer, 4), None);

@@ -702,6 +702,25 @@ struct RowInfo {
     /// Display rows after the segments that show no text: an interline
     /// block (Fleet's inline usages) lies over them.
     block: usize,
+    /// The row's own indent in columns, which its continuation rows keep
+    /// under soft wrap (0 where it does not wrap).
+    indent: usize,
+}
+
+/// The columns a wrapped row's continuations are indented by: the line's
+/// leading blanks (a tab to its stop), so the pieces stay under their line
+/// (the IDEs' "use original line's indent for wrapped parts"), and never
+/// more than half the wrap width, which keeps room for the text.
+fn wrap_indent_cols(line: &str, tab_width: usize, cols: usize) -> usize {
+    let mut column = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += tab_width.max(1) - column % tab_width.max(1),
+            _ => break,
+        }
+    }
+    column.min(cols / 2)
 }
 
 /// Buffer rows to display rows: folded blocks collapse to their head, a
@@ -761,13 +780,22 @@ struct DisplayMap {
 /// first row exactly and the second began with the space before `col016`.
 /// `hints` is what each char has beside it on its row, in columns
 /// (`inlay::cells_by_char`; empty: nothing).
-fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Vec<usize> {
+/// A continuation row starts `indent` columns in, so it holds that many less.
+fn wrap_points(
+    line: &str,
+    tab_width: usize,
+    cols: usize,
+    hints: &[usize],
+    indent: usize,
+) -> Vec<usize> {
     let cols = cols.max(1);
+    let indent = indent.min(cols - 1);
     let mut starts = vec![0];
     let mut seg_start_char = 0;
     let mut column = 0;
     let mut hinted = 0;
     let mut last_blank: Option<usize> = None;
+    let mut past_indent = false;
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -786,13 +814,17 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Ve
             };
             starts.push(at);
             seg_start_char = at;
-            column = 0;
+            column = indent;
             hinted = 0;
             last_blank = None;
             i = at;
             continue;
         }
-        if c == ' ' || c == '\t' {
+        // The line's own indent is no place to break: a row of blanks
+        // alone would head a long word.
+        if c != ' ' && c != '\t' {
+            past_indent = true;
+        } else if past_indent {
             last_blank = Some(i);
         }
         column += width;
@@ -908,6 +940,7 @@ impl DisplayMap {
                     display_start: next,
                     segments: Vec::new(),
                     block: 0,
+                    indent: 0,
                 });
                 continue;
             }
@@ -918,6 +951,7 @@ impl DisplayMap {
             if fold_ix < folds.len() && folds[fold_ix].start_row == row {
                 hidden_until = Some(folds[fold_ix].end_row);
             }
+            let mut indent = 0;
             let segments = match wrap_cols {
                 Some(cols) if self.no_wrap.binary_search(&row).is_ok() => {
                     let len = buffer.line_len(row);
@@ -946,16 +980,22 @@ impl DisplayMap {
                                 let len = buffer.line_len(row);
                                 inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
                             };
-                            same.then(|| std::mem::take(&mut info.segments))
+                            same.then(|| (std::mem::take(&mut info.segments), info.indent))
                         });
-                    kept.unwrap_or_else(|| {
+                    let (segments, kept_indent) = kept.unwrap_or_else(|| {
                         let line = buffer.line(row);
                         let hints = match self.hints.row(row) {
                             [] => Vec::new(),
                             hints => inlay::cells_by_char(hints, line.chars().count()),
                         };
-                        wrap_points(&line, buffer.indent.width, cols, &hints)
-                    })
+                        let indent = wrap_indent_cols(&line, buffer.indent.width, cols);
+                        (
+                            wrap_points(&line, buffer.indent.width, cols, &hints, indent),
+                            indent,
+                        )
+                    });
+                    indent = kept_indent;
+                    segments
                 }
                 _ => vec![0],
             };
@@ -974,6 +1014,7 @@ impl DisplayMap {
                 display_start: next,
                 block,
                 segments,
+                indent,
             });
             let info = rows.last().expect("pushed");
             next += info.segments.len() + info.block;
@@ -1004,6 +1045,11 @@ impl DisplayMap {
         }
         let edits = buffer.edits_since(*version)?;
         UnchangedRows::new(&edits, buffer, self.rows.len())
+    }
+
+    /// The columns `row`'s continuation rows are indented by.
+    fn wrap_indent(&self, row: usize) -> usize {
+        self.rows.get(row).map_or(0, |r| r.indent)
     }
 
     fn is_identity(&self) -> bool {
@@ -1294,6 +1340,9 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// The pointer is on a fold chevron: it is the hand there, as the
+    /// IDEs' is on what the gutter lets one click.
+    chevron_hovered: bool,
     /// Where the bar's track starts below the view's top: under the "ide"
     /// corner's row, which ends over the bar's column (`corner::track_top`),
     /// else 0. Set as the corner renders, read by the bar's paint and pointer.
@@ -1481,6 +1530,7 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            chevron_hovered: false,
             bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
@@ -2654,6 +2704,16 @@ impl EditorView {
         }
     }
 
+    /// How far right of the text's left the display row holding `at`
+    /// starts its text: a continuation row's wrap indent and its line's own.
+    pub(super) fn wrap_x_at(&self, at: TextPoint) -> Pixels {
+        let d = self.map.display_row(at.row, at.column);
+        match self.map.at(d).1 {
+            0 => px(0.),
+            _ => px(self.tm.wrap_indent) + self.space_width() * self.map.wrap_indent(at.row) as f32,
+        }
+    }
+
     /// Whether the view scrolls sideways: without soft wrap, or with it
     /// while a row left whole (a Markdown table's) is wider than the view.
     pub(super) fn scrolls_sideways(&self) -> bool {
@@ -2888,7 +2948,7 @@ impl EditorView {
         let (line, column) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column));
+        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
         let view = self.last_bounds.size.width
             - self.text_offset()
             - px(self.tm.gutter_width)
@@ -4075,7 +4135,7 @@ impl EditorView {
         let range = self.map.segment_range(buffer, row, seg);
         let mut x = x_in - px(self.tm.gutter_width) + self.scroll_x;
         if seg > 0 {
-            x -= px(self.tm.wrap_indent);
+            x -= px(self.tm.wrap_indent) + self.space_width() * self.map.wrap_indent(row) as f32;
         }
         let theme = cx.global::<Theme>();
         let fold = self.map.fold_at_head(row).cloned();
@@ -4412,6 +4472,10 @@ impl EditorView {
     }
 
     fn mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The documentation card moved or resized (`editor/smart.rs`).
+        if self.drag_hover(event.position, cx) {
+            return;
+        }
         if let Some(grab) = self.bar.drag {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
@@ -4452,6 +4516,7 @@ impl EditorView {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.smart.hover_drag = None;
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
@@ -4498,6 +4563,20 @@ impl EditorView {
         };
         if lens != self.lens_hovered {
             self.lens_hovered = lens;
+            cx.notify();
+        }
+        // On a fold chevron (the hit test's rule): the pointer is the hand.
+        let chevron_left = px(self.tm.fold_chevron_x);
+        let on_chevron = in_gutter
+            && x_in >= chevron_left
+            && x_in < chevron_left + px(self.tm.icon_size)
+            && row.is_some_and(|row| {
+                let y = position.y - bounds.origin.y + self.scroll_y;
+                self.map.at(self.map.row_at(y)).1 == 0
+                    && (self.map.fold_at_head(row).is_some() || self.document.update_folds(cx, row))
+            });
+        if on_chevron != self.chevron_hovered {
+            self.chevron_hovered = on_chevron;
             cx.notify();
         }
         let status = match row {
@@ -5505,7 +5584,7 @@ impl EntityInputHandler for EditorView {
         let (line, column) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column));
+        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
         let lh = self.line_height();
         let d = self.map.display_row(at.row, at.column);
         Some(Bounds::new(
@@ -6523,6 +6602,9 @@ struct LaidOutRow {
     /// Display byte offsets of the tabs that show their arrow.
     tab_marks: Vec<usize>,
     continuation: bool,
+    /// How far right of the text's left a continuation row's text starts:
+    /// its line's indent and the wrap indent (0 on a line's first row).
+    wrap_x: f32,
     /// The row goes on on the next display row.
     continues: bool,
     /// The soft wrap's marks the row shows: before its text, after it.
@@ -7103,6 +7185,16 @@ impl Element for EditorElement {
                 if let Some((open, close)) = pair {
                     boxes.push((open..open + 1, BoxKind::Bracket));
                     boxes.push((close..close + 1, BoxKind::Bracket));
+                } else if let Some((open, close)) =
+                    doc.edited_tree().and_then(|t| t.matching_tags(byte))
+                {
+                    // The caret in a tag: its element's two tags, the
+                    // opening one up to its name (as the IDEs box them).
+                    let chars = |r: Range<usize>| {
+                        doc.buffer.byte_to_char(r.start)..doc.buffer.byte_to_char(r.end)
+                    };
+                    boxes.push((chars(open), BoxKind::Bracket));
+                    boxes.push((chars(close), BoxKind::Bracket));
                 }
             }
             // Only the matches in view are boxed; the marks are kept.
@@ -7381,7 +7473,11 @@ impl Element for EditorElement {
                             + folded_layout.as_ref().map_or(px(0.), |f| {
                                 space_width * tm.folded_mark_cells + f.tail.width
                             });
-                        let indent = if seg > 0 { tm.wrap_indent } else { 0. };
+                        let indent = if seg > 0 {
+                            tm.wrap_indent + f32::from(space_width) * map.wrap_indent(row) as f32
+                        } else {
+                            0.
+                        };
                         let left = text_offset + px(tm.gutter_width + indent) + end_x - scroll_x;
                         let room = bounds.size.width - px(tm.scrollbar_thumb) - left;
                         let cols = (room / space_width).floor().max(0.) as usize;
@@ -7609,6 +7705,11 @@ impl Element for EditorElement {
                     spaces,
                     tab_marks,
                     continuation: seg > 0,
+                    wrap_x: if seg > 0 {
+                        tm.wrap_indent + f32::from(space_width) * map.wrap_indent(row) as f32
+                    } else {
+                        0.
+                    },
                     continues: map.continues(row, seg),
                     wrap_marks: wrap_marks::row_marks(
                         options.wrap_marks,
@@ -7819,6 +7920,8 @@ impl Element for EditorElement {
             } else {
                 CursorStyle::ClosedHand
             }
+        } else if self.editor.read(cx).chevron_hovered {
+            CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
         };
@@ -7876,11 +7979,7 @@ impl Element for EditorElement {
                             let x = laid.shaped.x_for_index(
                                 laid.line.display_byte_for_char(p.column - laid.cols.start),
                             );
-                            let indent = if laid.continuation {
-                                tm.wrap_indent
-                            } else {
-                                0.
-                            };
+                            let indent = laid.wrap_x;
                             (
                                 f32::from(x) + indent,
                                 f32::from(prepaint.map.top(laid.display)),
@@ -7966,11 +8065,7 @@ impl Element for EditorElement {
             };
             for (ix, laid) in prepaint.rows.iter().enumerate() {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
-                let row_text_x = if laid.continuation {
-                    text_x + px(tm.wrap_indent)
-                } else {
-                    text_x
-                };
+                let row_text_x = text_x + px(laid.wrap_x);
                 // M10: a marker block's rows, washed `diff.conflict` past
                 // the bar in `editor.gitDiff.background.conflict` that
                 // stands where the line status does (merge-20).
@@ -9079,11 +9174,7 @@ fn paint_tui(
         .enumerate()
     {
         let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
-        let row_text_x = if laid.continuation {
-            text_x + px(tm.wrap_indent)
-        } else {
-            text_x
-        };
+        let row_text_x = text_x + px(laid.wrap_x);
         // M10: a marker block's rows fill their cells `diff.conflict`.
         if marker_rows.binary_search(&laid.row).is_ok() {
             fill_cells(
@@ -9636,17 +9727,13 @@ fn selection_pieces(
                         prepaint.space_width
                     };
                 }
-                let row_x = if laid.continuation {
-                    text_x + px(tm.wrap_indent)
-                } else {
-                    text_x
-                };
+                let row_x = text_x + px(laid.wrap_x);
                 // A selection that comes over the wrap fills the row from
                 // the text's left: its wrap indent and start mark too.
                 let lead = wrap_marks::selection_lead(
                     laid.continuation,
                     range.start < line_start,
-                    tm.wrap_indent,
+                    laid.wrap_x,
                 );
                 (x1 > x0).then(|| selection_shape::Span {
                     left: f32::from(row_x + x0) - lead,
@@ -9847,11 +9934,11 @@ mod tests {
         // Fleet at 104 columns: the first row ends with col015 exactly, the
         // second starts at the space before col016 and keeps its trailing
         // space, the third starts at col030.
-        assert_eq!(wrap_points(&line, 4, 104, &[]), vec![0, 104, 203]);
+        assert_eq!(wrap_points(&line, 4, 104, &[], 0), vec![0, 104, 203]);
         // A word longer than the row breaks hard; blanks after a full row of
         // text start the next one.
-        assert_eq!(wrap_points("abcdefghij", 4, 4, &[]), vec![0, 4, 8]);
-        assert_eq!(wrap_points("abcd  ef", 4, 4, &[]), vec![0, 4]);
+        assert_eq!(wrap_points("abcdefghij", 4, 4, &[], 0), vec![0, 4, 8]);
+        assert_eq!(wrap_points("abcd  ef", 4, 4, &[], 0), vec![0, 4]);
     }
 
     #[test]
@@ -9906,6 +9993,29 @@ mod tests {
         map.rebuild(&buffer, None);
         assert_eq!(map.total, 3);
         assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 4);
+    }
+
+    #[test]
+    fn a_wrapped_rows_pieces_keep_its_indent() {
+        assert_eq!(wrap_indent_cols("    <img alt>", 4, 40), 4);
+        assert_eq!(wrap_indent_cols("\t\tx", 4, 40), 8);
+        assert_eq!(wrap_indent_cols("no indent", 4, 40), 0);
+        // Never more than half the width.
+        assert_eq!(wrap_indent_cols("                x", 4, 20), 10);
+        // A continuation holds its indent less: 10 columns, 4 of them
+        // indent, so six chars a piece after the first.
+        assert_eq!(
+            wrap_points("    abcdefghijklmnopqr", 4, 10, &[], 4),
+            vec![0, 10, 16]
+        );
+        let buffer = Buffer::new("    aaaa bbbb cccc dddd\nxx");
+        let mut map = DisplayMap::default();
+        map.rebuild(&buffer, Some(12));
+        assert_eq!((map.wrap_indent(0), map.wrap_indent(1)), (4, 0));
+        assert!(map.rows[0].segments.len() > 1);
+        // The same rows again keep it with their wraps.
+        map.rebuild(&buffer, Some(12));
+        assert_eq!(map.wrap_indent(0), 4);
     }
 
     #[test]

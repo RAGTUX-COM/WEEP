@@ -7855,3 +7855,19 @@ Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer
 `weep/align-right`, with `weep/arrow-up`, `weep/arrow-down` and expui's `inSelection` and
 `delete`. The cells lined up as drawn are inlay text of spaces with no pixel gaps, so a wide
 char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.
+
+## Soft wrap's indent, the pointer on a chevron, tag pairs, the line status of unsaved edits (WEEP's own, 2026-12-21)
+
+The owner's requests, after RustRover (behaviour only); none measured against Fleet, none yet
+seen on a screen:
+
+| What | Value | From |
+|---|---|---|
+| A continuation row's indent | its line's leading blanks in columns (a tab to its stop), never more than half the wrap width, then `WRAP_INDENT` and the start mark's room as before; the row holds that many columns less; a line never breaks inside its own indent | the IDEs' "use original line's indent for wrapped parts"; the cap an estimate |
+| The pointer on a fold chevron | the pointing hand, the I-beam elsewhere as before | RustRover's gutter (a screencast of the owner's) |
+| The tag pair at the caret | with the caret in an element's opening or closing tag (HTML's nodes, Markdown's HTML layer included, and JSX's), the opening tag from `<` to its name's end and the whole closing tag in the bracket pair's box (`editor.braceMatch`) | RustRover's form; its two shades (the name darker) not taken |
+| Line status while typing | the buffer diffed against HEAD's text 120 ms after an edit, off the main thread (`AFTER_EDIT`, `document/line_status.rs`); git's own diff again once saved | the delay an estimate |
+| HTML inside Markdown, documentation | the file's HTML layers told to the HTML server as a document beside the file that no file is behind, everything else blanked (`workspace/smart/embedded.rs`); opened on the first hover there, never by opening the file; a starting server waited for 40 × 150 ms | RustRover's card on a tag in a README; WEEP's own means; the waits estimates |
+| An image's card | on a quoted path to an image inside the workspace, where the server says nothing: its path, pixels, size on disk, type | RustRover's card (behaviour only: no picture, no dates) |
+| The documentation card's form | headed by what it is of (the tag's name, the image's path) in semibold over a rule; a line that is one web link drawn in `link.text.default` with ` ↗`, opened on a click; a card with a link stays 300 ms after the pointer left its symbol (`HOVER_LINGER`) and while the pointer is on it | RustRover's card (behaviour only); the wait an estimate |
+| The documentation card, second pass | inline code as a chip (`background.primary` behind it) and web links in `link.text.default` with ` ↗` inside the prose, opened on a click; MDN's opening paragraphs for an HTML element where the server's answer links its page (`weep_lsp::mdn`, the text CC BY-SA 2.5, attributed under it); a row of two buttons at the bottom right (`expui/general/edit`: the declaration; `expui/general/moreVertical`: a menu of "Show on Mouse Move", "Copy Text", "Open in Browser"); a press on the card moves it, a 6 px band along its right and bottom edges and a 12 px corner resize it, never under 220 × 96; its text scrolls; every card from the pointer now stays 300 ms after the pointer left its symbol | RustRover's card (behaviour only; the owner's screencast of 2026-12-21); sizes estimates |

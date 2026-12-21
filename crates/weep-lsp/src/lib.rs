@@ -69,6 +69,7 @@ pub mod inlay;
 pub mod lens;
 pub mod links;
 pub mod markup;
+pub mod mdn;
 pub mod position;
 pub mod preview;
 pub mod projects;
