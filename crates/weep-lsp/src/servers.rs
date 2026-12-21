@@ -325,7 +325,7 @@ pub fn find(
             args: program_args(program),
             row: Some(server),
             init_patch: None,
-            env: row_environment(server),
+            env: row_environment(server, Some(root)),
         };
         let Some(kind) = server.toolchain else {
             if let Some(package) = package {
@@ -400,6 +400,8 @@ pub fn find_for_user(
     user: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<ServerCommand, Missing> {
     let mut command = configured(server, user).map_or_else(|| find(server, root, own), Ok)?;
+    // The .NET SDK's kind: the install chosen for `root` kept.
+    command.env = row_environment(server, Some(root));
     if let Some(args) = server
         .arguments_key
         .and_then(|key| user.get(key))
@@ -446,18 +448,27 @@ pub fn configured(
             .unwrap_or_default(),
         row: Some(server),
         init_patch: None,
-        env: row_environment(server),
+        env: row_environment(server, None),
     })
 }
 
 /// The C# and F# pack's rung 1: the environment the row's family of tools
 /// gets ([`weep_lang::Server::environment`], `dotnet`), set on the process
 /// after the chosen toolchain's variables (`Client::spawn`), so it wins.
-pub fn row_environment(server: &weep_lang::Server) -> Vec<(String, Option<String>)> {
-    server
-        .environment
-        .map(weep_toolchain::environment_of)
-        .unwrap_or_default()
+/// Rung 2: for a server started at `root`, the toolchain chosen there is
+/// kept (the .NET SDK's install stays its `DOTNET_ROOT`,
+/// `weep_toolchain::environment_of_at`).
+pub fn row_environment(
+    server: &weep_lang::Server,
+    root: Option<&Path>,
+) -> Vec<(String, Option<String>)> {
+    let Some(name) = server.environment else {
+        return Vec::new();
+    };
+    match root {
+        Some(root) => weep_toolchain::environment_of_at(name, root),
+        None => weep_toolchain::environment_of(name),
+    }
 }
 
 /// WEEP's own folder for `server` under `own` (its servers folder): where
