@@ -15,6 +15,7 @@ mod cc;
 mod cctests;
 pub mod complete;
 mod dotnet;
+mod entry;
 pub mod grammars;
 mod highlight;
 pub mod indent;
