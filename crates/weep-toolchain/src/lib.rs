@@ -7,8 +7,9 @@
 //!   ([`Kind::discover`], file reads only), how one is asked for its version
 //!   ([`Kind::probe`], which runs it) and when a command line picks its own
 //!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
-//!   ([`rust`]), Node.js's ([`node`], the web pack) and Python's
-//!   ([`python`], the Python pack). The language
+//!   ([`rust`]), Node.js's ([`node`], the web pack), Python's
+//!   ([`python`], the Python pack) and the .NET SDK's ([`dotnet::sdk`],
+//!   the C# and F# pack). The language
 //!   table's rows name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
@@ -25,7 +26,8 @@
 //!   it. With nothing chosen the resolver changes nothing, so a workspace
 //!   whose user never chose runs what it ran before.
 //! - [`dotnet`]: the environment of every .NET process WEEP starts
-//!   ([`environment_of`] by name), where the .NET SDK's kind will live.
+//!   ([`environment_of`] and [`environment_of_at`] by name), and the .NET
+//!   SDK's kind.
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -89,7 +91,7 @@ pub struct Kind {
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 3] = [rust::KIND, node::KIND, python::KIND];
+    static KINDS: [Kind; 4] = [rust::KIND, node::KIND, python::KIND, dotnet::KIND];
     &KINDS
 }
 
@@ -101,6 +103,16 @@ pub fn kinds() -> &'static [Kind] {
 pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment(),
+        _ => Vec::new(),
+    }
+}
+
+/// [`environment_of`] for a process started in `dir`: the toolchain
+/// chosen for the workspace holding it is kept (the .NET SDK's install as
+/// `DOTNET_ROOT`, [`dotnet::environment_at`]).
+pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)> {
+    match name {
+        "dotnet" => dotnet::environment_at(dir),
         _ => Vec::new(),
     }
 }
