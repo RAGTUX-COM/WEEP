@@ -631,6 +631,13 @@ pub const SECTIONS: &[Section] = &[
                         "true",
                         "Show spaces and tabs inside a selection while Show whitespace is None",
                     ),
+                    // WEEP's own: selected text dragged with the mouse.
+                    described(
+                        "Move selected text by dragging",
+                        "weep.editor.dragAndDrop",
+                        "true",
+                        "Drag selected text to move it; hold Ctrl (Option on macOS) at the drop to copy it",
+                    ),
                 ],
             },
             Group {

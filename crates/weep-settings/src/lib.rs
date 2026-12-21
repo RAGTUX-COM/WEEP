@@ -544,6 +544,14 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.dragAndDrop`: selected text is moved by dragging it
+    /// with the mouse, copied with Ctrl (VS Code's `editor.dragAndDrop`; the
+    /// JetBrains IDEs' "Move code fragments with drag-and-drop"). Fleet has
+    /// no such key. On by default, the owner's request of 2026-12-21.
+    pub fn weep_editor_drag_and_drop(&self) -> bool {
+        self.bool("weep.editor.dragAndDrop").unwrap_or(true)
+    }
+
     /// `weep.editor.whitespaceInSelection`: spaces and tabs shown inside
     /// selected text while `editor.renderWhitespace` is off (VS Code's
     /// `"editor.renderWhitespace": "selection"`, its default; Fleet has no
@@ -1777,6 +1785,10 @@ mod tests {
         assert!(Settings::parse("{}")
             .unwrap()
             .weep_editor_whitespace_in_selection());
+        assert!(Settings::parse("{}").unwrap().weep_editor_drag_and_drop());
+        assert!(!Settings::parse(r#"{"weep.editor.dragAndDrop": false}"#)
+            .unwrap()
+            .weep_editor_drag_and_drop());
         assert!(
             !Settings::parse(r#"{"weep.editor.whitespaceInSelection": false}"#)
                 .unwrap()

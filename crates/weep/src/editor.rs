@@ -31,6 +31,7 @@ pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
+mod text_drag; // selected text dragged with the mouse (`weep.editor.dragAndDrop`)
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel;
 mod wrap_marks; // `weep.editor.softWrapMarks`: the marks at a soft wrap // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
@@ -1147,6 +1148,8 @@ pub struct EditorView {
     options: ViewOptions,
     focus_handle: FocusHandle,
     dragging: bool,
+    /// A press on selected text and the drag it became (`editor/text_drag.rs`).
+    text_drag: Option<text_drag::TextDrag>,
     marked: Option<Range<usize>>,
     /// The find bar's matches, when one is open on this view.
     pub search: Option<Search>,
@@ -1396,6 +1399,7 @@ impl EditorView {
             options,
             focus_handle: cx.focus_handle(),
             dragging: false,
+            text_drag: None,
             marked: None,
             search: None,
             search_generation: 0,
@@ -3446,6 +3450,10 @@ impl EditorView {
         if self.close_problems(cx) {
             return;
         }
+        if self.cancel_text_drag() {
+            cx.notify();
+            return;
+        }
         self.go(cx, |c, b| {
             let head = c.selection.head;
             c.clear_extra();
@@ -4338,6 +4346,12 @@ impl EditorView {
                     cx.notify();
                     return;
                 }
+                // A plain press on selected text holds it for a drag.
+                if clicks < 2 && !shift && !alt && self.press_selection(offset, event.position, cx)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.go(cx, |c, b| match clicks {
                     2 => {
                         let range = c.word_range_at(b, offset);
@@ -4393,6 +4407,14 @@ impl EditorView {
             }
             return;
         }
+        if self.text_drag.is_some() {
+            let over = match self.hit(event.position, window, cx) {
+                Hit::Text(offset) => Some(offset),
+                _ => None,
+            };
+            self.drag_selection(event.position, over, cx);
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -4405,10 +4427,17 @@ impl EditorView {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
+        // Selected text let go: moved, or copied with Ctrl (Option on macOS).
+        let copy = if cfg!(target_os = "macos") {
+            event.modifiers.alt
+        } else {
+            event.modifiers.control
+        };
+        self.drop_selection(copy, cx);
         // Vim mode: a drag's selection is visual mode, a click normal mode.
         self.vim_observe(cx);
         cx.notify();
@@ -6650,6 +6679,10 @@ impl Element for EditorElement {
             options.caret_shape = shape;
             options.caret_blink = blink;
         }
+        // Carried text: the caret where it would land stays lit.
+        if self.editor.read(cx).carries_text() {
+            options.caret_blink = false;
+        }
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -6749,6 +6782,16 @@ impl Element for EditorElement {
                         .collect()
                 }
                 _ => selections,
+            };
+            // Carried text: a caret where it would land.
+            let selections = match editor.text_drop() {
+                Some(drop) => {
+                    let b = &editor.document.read(cx).buffer;
+                    let mut selections = selections;
+                    selections.push((weep_text::Selection::caret(drop), b.offset_to_point(drop)));
+                    selections
+                }
+                None => selections,
             };
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
@@ -7611,7 +7654,12 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        let pointer = if self.editor.read(cx).carries_text() {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::IBeam
+        };
+        window.set_cursor_style(pointer, &prepaint.hitbox);
 
         let origin_x = bounds.origin.x + prepaint.text_offset;
         let text_x = origin_x + px(tm.gutter_width) - prepaint.scroll_x;

@@ -7755,6 +7755,13 @@ left edge, as RustRover draws it (the owner's request, 2026-12-21).
 | tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
 
 
+## Selected text dragged with the mouse (`weep.editor.dragAndDrop`, 2026-12-21)
+
+WEEP's own, the behaviour from the owner's recording of RustRover (a press on a selection, the
+pointer a hand, a caret at the drop, the text moved and left selected). Estimates: the pointer
+carries the text once it is more than 4 px from its press (`text_drag::SLOP`); the pointer's look
+while it does is gpui's `ClosedHand`.
+
 ## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
 
 Fleet 1.48 in Preview (no Smart Mode), Dark, a scratch `cases.md` with every case (emphasis,

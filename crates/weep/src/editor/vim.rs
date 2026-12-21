@@ -600,8 +600,9 @@ impl EditorView {
             .as_ref()
             .map_or(weep_vim::CaretShape::Block, |s| s.view.caret_shape());
         // Still while the mouse drags: the bar is where the selection ends.
-        let blink = blink && !self.dragging;
-        Some(match held_shape(shape, self.dragging) {
+        let held = self.dragging || self.carries_text();
+        let blink = blink && !held;
+        Some(match held_shape(shape, held) {
             weep_vim::CaretShape::Block => (CaretShape::Block, false),
             weep_vim::CaretShape::Bar => (CaretShape::Line, blink),
             weep_vim::CaretShape::Underline => (CaretShape::Underline, blink),
