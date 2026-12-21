@@ -748,6 +748,13 @@
     "link": {
       "foregroundColor": "#1D61BA"
     },
+    "link.always.visible": {
+      "textDecoration": {
+        "style": "SOLID",
+        "type": "UNDERLINE",
+        "thickness": 1.0
+      }
+    },
     "link.hovered": {
       "foregroundColor": "#1D61BA",
       "textDecoration": {

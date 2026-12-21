@@ -34,8 +34,9 @@
 //!   and a comment toggle there takes the host's marks.
 //!
 //! Which hosts are followed is [`embeds`]: a grammar whose injections
-//! WEEP never coloured (Rust's macro bodies, a Markdown fence, a
-//! JavaScript regex) has none, as before.
+//! WEEP never coloured (Rust's macro bodies, a JavaScript regex) has none,
+//! as before. Markdown is a host of its own queries (`crate::markdown`): its
+//! inlines, fences and HTML.
 //!
 //! Through edits: a layer's tree is told every edit the host is
 //! ([`Layer::edit`]), which also moves the ranges it was parsed in, so its
@@ -182,6 +183,7 @@ impl Language {
             "less" | "text/less" => Language::Less,
             "html" | "htm" | "text/html" => Language::Html,
             "markdown" | "md" => Language::Markdown,
+            "markdown_inline" => Language::MarkdownInline,
             "rust" | "rs" => Language::Rust,
             "c" => Language::C,
             "cpp" | "c++" | "cxx" => Language::Cpp,
@@ -191,12 +193,41 @@ impl Language {
             "fsharp" | "fs" | "f#" => Language::FSharp,
             "razor" | "cshtml" => Language::Razor,
             "sql" => Language::Sql,
+            "vue" => Language::Vue,
+            "svelte" => Language::Svelte,
+            "astro" => Language::Astro,
+            "jig" => Language::Jig,
             _ => return None,
         })
         // A disabled pack's language (`weep.packs.disabled`) is no layer:
         // its row, which the layer's comments and name are read from, is
         // not in the table.
         .filter(|l| weep_lang::language(l.row_id()).is_some())
+    }
+}
+
+impl Language {
+    /// The grammar a Markdown fence's info string names (```` ```rust ````,
+    /// ```` ```c++ ````): an injection's name ([`Language::from_injection`]),
+    /// else a language of the table by its id or one of its extensions
+    /// (`h`, `hpp`, `pyi`, `fsx`, a pack's language), when its grammar is
+    /// one WEEP has. `None` for a name nothing knows (`sh`, `text`): the
+    /// fence stays the code block's colour.
+    pub fn from_fence(name: &str) -> Option<Language> {
+        let name = name
+            .trim()
+            .trim_start_matches(['{', '.'])
+            .trim_end_matches('}');
+        if let Some(language) = Language::from_injection(name) {
+            return Some(language);
+        }
+        let name = name.to_ascii_lowercase();
+        let row = weep_lang::language(&name).or_else(|| {
+            weep_lang::LANGUAGES
+                .iter()
+                .find(|row| row.grammar.is_some() && row.extensions.contains(&name.as_str()))
+        })?;
+        Language::from_grammar(row.grammar?)
     }
 }
 
@@ -209,6 +240,8 @@ pub(crate) fn embeds(language: Language) -> &'static str {
         Language::Svelte => crate::svelte::INJECTIONS,
         Language::Astro => crate::astro::INJECTIONS,
         Language::Razor => crate::dotnet::RAZOR_INJECTIONS,
+        Language::Markdown => crate::markdown::INJECTIONS,
+        Language::MarkdownInline => crate::markdown::INLINE_INJECTIONS,
         _ => "",
     }
 }
@@ -349,10 +382,12 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
                     .collect();
                 String::from_utf8_lossy(&bytes).into_owned()
             });
-        let language = named
-            .as_deref()
-            .or(fixed.as_deref())
-            .and_then(Language::from_injection);
+        let resolve = if host == Language::Markdown {
+            Language::from_fence
+        } else {
+            Language::from_injection
+        };
+        let language = named.as_deref().or(fixed.as_deref()).and_then(resolve);
         let mut ranges = Vec::new();
         if *include_children || content.child_count() == 0 {
             ranges.push(content.range());
@@ -384,6 +419,17 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
             }
         }
         ranges.retain(|r| r.start_byte < r.end_byte);
+        // Pieces that touch are one range (a fence's lines between the
+        // grammar's empty line continuations): typing a new line keeps
+        // the layer's ranges, so it is parsed again from its old tree.
+        ranges.dedup_by(|next, last| {
+            let touch = last.end_byte == next.start_byte;
+            if touch {
+                last.end_byte = next.end_byte;
+                last.end_point = next.end_point;
+            }
+            touch
+        });
         let one = Found {
             node: content.byte_range(),
             pattern: m.pattern_index,
@@ -480,11 +526,16 @@ pub(crate) fn parse<S: Source + ?Sized>(
                 {
                     continue;
                 }
-                let parsed = parser.parse_with_options(
-                    &mut |byte, _| source.piece_at(byte),
-                    continued.as_ref().map(|l| &l.tree),
-                    None,
-                );
+                // Markdown's inline grammar, continued from an old tree,
+                // did not always come out as a fresh parse does (a `*`
+                // read as emphasis's after an edit near it, `tests/trees.rs`):
+                // a paragraph is short, so a touched one is parsed afresh.
+                let old = continued
+                    .as_ref()
+                    .filter(|_| language != Language::MarkdownInline)
+                    .map(|l| &l.tree);
+                let parsed =
+                    parser.parse_with_options(&mut |byte, _| source.piece_at(byte), old, None);
                 let Some(parsed) = parsed else {
                     continue;
                 };

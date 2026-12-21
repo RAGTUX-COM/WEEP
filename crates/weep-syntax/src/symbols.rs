@@ -1046,7 +1046,10 @@ impl SyntaxTree {
         // around it (a `<style>`'s rules under the `style` row).
         // A fragment (Svelte's or Astro's `{…}`) declares nothing of the file's:
         // an arrow function in `on:click={() => …}` is no symbol.
-        for layer in self.layers().iter().filter(|l| !l.fragment) {
+        // A Markdown file's symbols are its headings (Fleet's rows): a
+        // fence's functions are an excerpt's, not the file's.
+        let markdown = self.language() == Language::Markdown;
+        for layer in self.layers().iter().filter(|l| !l.fragment && !markdown) {
             let at = layer.ranges()[0].start;
             let around = out
                 .iter()
@@ -1093,6 +1096,7 @@ impl SyntaxTree {
             }
             Language::Toml => walk_toml(root, text, &mut out),
             Language::Markdown => walk_markdown(root, text, &mut out),
+            Language::MarkdownInline => {}
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 crate::script::walk(root, text, &mut out)
             }

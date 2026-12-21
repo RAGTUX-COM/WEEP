@@ -59,6 +59,7 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
         | Language::Json
         | Language::Toml
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -111,6 +112,7 @@ impl SyntaxTree {
             | Language::Json
             | Language::Toml
             | Language::Markdown
+            | Language::MarkdownInline
             | Language::Html
             | Language::Css
             | Language::Scss

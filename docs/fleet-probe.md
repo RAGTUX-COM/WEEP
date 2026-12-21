@@ -7729,3 +7729,40 @@ against it: every value is an estimate on the grid soft wrap already has.
 | the arrows (`icons/weep/wrap-end.svg`, `wrap-start.svg`) | an 8 x 16 box drawn as wide as the cell and twice as tall (at most the row), centred on the row; a 1-unit stroke | |
 | colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
 | tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
+||||||| a1cba38
+
+
+## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
+
+Fleet 1.48 in Preview (no Smart Mode), Dark, a scratch `cases.md` with every case (emphasis,
+links of each kind, inline and block HTML, fences in six languages, lists, a quote, setext
+headings). What it paints in the editor half (colours read off the shot, keys by the theme's
+values; where two keys share a colour in Dark the key is an estimate, marked so):
+
+| Part | Fleet | WEEP (lane md) |
+|---|---|---|
+| a heading's text, ATX and setext | `markup.heading` (#EBC88D) | the same |
+| `#` marks, a setext underline, list marks, `>`, emphasis's `*` `_` `~` | one colour, #82D2CE: `keyword` or `string.escape` (**estimate: `keyword`**) | `keyword`; emphasis's marks also in their emphasis' face |
+| `**bold**`, `__bold__` | bold | `markup.bold` (Fleet's key: `fontWeight` BOLD) |
+| `*italic*`, `_italic_` | italic | `markup.italic` |
+| `***both***`, nested | bold italic | both keys at once |
+| `~~struck~~` | its text grey (#A4A4A5), no line | struck through (the owner asked): `weep.markup.strikethrough`, by default as Fleet's `problem.deprecated` (`LINE_THROUGH` in the text's colour) |
+| a code span | its text `markup.code.block`, the backticks the text's | the same |
+| a link `[t](u "x")`, an image, references, a definition | all of it `link` (#4B8DEC), the title `string`'s pink, no underline, no italics | RustRover's form (the owner asked; a probe gives behaviour only): text, brackets and address in `link` with Fleet's `link.always.visible` underline and `markup.italic`; `(` `)` in `weep.markup.link.bracket` (by default `metadata`'s colour: **estimate**); the title `string` |
+| `<https://…>`, `<a@b.c>` | the address `link`, `<` `>` the text's | the address as a link's, `<` `>` as the parentheses |
+| a bare `https://…` | `link` | as a link's address (GFM's rule for its end) |
+| a fence | its delimiters the text's, the info string #EBC88D (**estimate: `markup.heading`**), the code `markup.code.block` whatever the language | the info string the same; the code in its own language's colours when WEEP has its grammar (the owner asked; Fleet's own setting `markdown.code.fence.editor.highlighting` says Fleet does this with its backend), else `markup.code.block` |
+| an HTML block, an inline tag | `markup.code.block` whole | HTML's own keys (the owner asked), the text between tags the editor's |
+| a quote's text | `markup.code.block` | the same |
+| `&amp;`, `\*` | not seen apart | `entityReference.html`, `string.escape` |
+
+Folds (the chevrons on hover): every heading's section (ATX and setext, a section nested in
+the one above it), each fence, each HTML block, a list, a quote. WEEP folds the same; a section
+runs to the next heading of its level or a higher one, trailing blank lines left out; an HTML
+block that opens an element folds as that element (`<details>` over the Markdown inside it up
+to `</details>`), where Fleet folds the block's own lines. Fleet also showed a chevron on one
+paragraph line (`**bold with *italic* inside**, …`), not understood and not copied.
+
+Bundled themes: `link.always.visible` (Fleet's key, its value in all three Fleet themes) is now
+kept by `make-weep-themes.py`. Shots: `before-cases-1.png`, `after-cases-*.png` and
+`fleet-cases-*.png` in the lane's scratch folder (not kept).
