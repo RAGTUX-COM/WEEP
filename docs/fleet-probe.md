@@ -7266,6 +7266,26 @@ no theme key for them.
 | Another match of the selected text | `editor.selection.focused` at 0.45 of its opacity, with the occurrence box's inset and corners; fainter than the selection, stronger than `identifier.underCaret`'s box, the order VS Code keeps (its Dark 2026 theme: the word box 0x50, the matches 0x60 and the selection 0xDD alpha of one blue) | `SELECTION_MATCH_ALPHA` 0.45 (estimate) |
 | Longest selection matched | VS Code's `editor.selectionHighlightMaxLength` default | `analysis::SELECTION_MATCH_MAX_CHARS` 200 |
 
+**The word box under a selection** (2026-12-20, from the owner's screen recording of VS Code,
+`Screencast_20261220_223321.webm`, 2 frames a second, and VS Code's documented
+`editor.occurrencesHighlight`): two layers stack. With "wat" or "ate" selected inside the last
+"waters" of `waters` / `testing the Waters` / `WATer my Plants` / `Ants in the waters`, the
+selection highlight boxes every other case-insensitive match ("ate" in "Waters", "AT" in
+"WATer", "at" in "that"), and the occurrence highlight boxes the whole word holding the
+selection, case kept and whole words only: "waters" on its own line and the selected word
+itself, not "Waters" nor "WATer". Where both fall on one char the match's box lies over the
+word's ("wat" of line 3 reads darker than its "ers"); the selection is drawn over both. A
+selection over more than one word, or starting or ending outside the word, has no word box
+(VS Code's `wordHighlighter`: the word at the selection's start must hold the whole
+selection); an empty selection boxes the word at the caret as before. The recording shows no
+frame of a caret alone after VS Code's delay, nor several carets: WEEP keeps its caret rule and
+boxes no word while there are several carets. Neither layer has a scrollbar mark in WEEP (none
+was drawn before either). Colours are WEEP's own as before (`identifier.underCaret`'s box under
+`SELECTION_MATCH_ALPHA`'s): read off the compressed video over the background `#181A1C` the
+word box was about `#20363A`, a match alone about `#1E3740`, both stacked about `#264755` and
+the selection about `#2A6176`, the word box and a match about as strong as each other, so
+nothing of VS Code's is taken. Rule: `analysis::occurrence_word`.
+
 ## The Plugins tab (Linux, `xprobe.py` display 171, scale 2, 2026-12-19)
 
 Fleet 1.48.261 headless and offline, the fixture open, the tab opened through the gear's
