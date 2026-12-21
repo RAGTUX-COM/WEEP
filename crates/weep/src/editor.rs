@@ -1250,6 +1250,10 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// Where the bar's track starts below the view's top: under the "ide"
+    /// corner's row, which ends over the bar's column (`corner::track_top`),
+    /// else 0. Set as the corner renders, read by the bar's paint and pointer.
+    bar_top: Pixels,
     /// The bar along the view's bottom, there while a line is longer than
     /// the text area (never with soft wrap): its drag and fades, whether
     /// the pointer is on it, and the longest line's chars at a buffer
@@ -1430,6 +1434,7 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
             longest: None,
@@ -1735,6 +1740,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
+        // The bar's track starts under the "ide" corner's row, set below
+        // while that row shows.
+        self.bar_top = px(0.);
         if !self.options.file_status {
             return out;
         }
@@ -1852,7 +1860,29 @@ impl EditorView {
                 }
             };
             let hover = theme.problems_weak_tag_bg;
+            // The row runs to the view's edge, its last button over the
+            // scroll bar's column (RustRover's form); the bar's track starts
+            // under it.
+            let row_right = corner::row_right(
+                crate::scrollbar::zone(self.tm.scrollbar_thumb, &m),
+                m.file_status_size,
+            );
+            let row_bottom = status_top
+                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
+            if self.status_beside.get().is_none() {
+                self.bar_top = px(corner::track_top(
+                    Some(f32::from(row_bottom)),
+                    f32::from(self.last_bounds.size.height),
+                ));
+            }
+            // A press on the row is the row's: it neither sets the caret in
+            // the text under it (Next went from line 1 again, no further than
+            // the first problem) nor reaches the bar.
             let row = cutout(ui(div()))
+                .right(px(row_right) - shift)
+                .pr(px(0.))
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .rounded_b(px(m.file_status_radius))
                 .gap(px(m.corner_gap))
                 .map(|d| {
@@ -1942,9 +1972,13 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
-            let top = status_top
-                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
-            let right = px(m.file_status_right - m.file_status_margin) - shift;
+            let top = row_bottom;
+            let right = px(corner::under_right(
+                row_right,
+                !compact && !counters.is_empty(),
+                m.file_status_size,
+                m.corner_gap,
+            )) - shift;
             // Under the counters, the popup over it when both show.
             out.extend(self.render_reload_projects(
                 top + px(m.file_status_margin),
@@ -4039,12 +4073,12 @@ impl EditorView {
             return None;
         }
         self.sync_map(cx);
-        let track = f32::from(self.last_bounds.size.height);
+        let view = f32::from(self.last_bounds.size.height);
         crate::scrollbar::thumb(
             f32::from(self.scroll_y + self.top_inset),
             f32::from(self.content_height() + self.top_inset),
-            track,
-            track,
+            view,
+            view - f32::from(self.bar_top),
             self.tm.scrollbar_thumb_min,
         )
     }
@@ -4138,6 +4172,7 @@ impl EditorView {
         let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
         let across = f32::from(bounds.origin.x + bounds.size.width - position.x);
         bounds.contains(&position)
+            && position.y >= bounds.origin.y + self.bar_top
             && crate::scrollbar::in_zone(across, zone)
             && self.bar_thumb(cx).is_some()
     }
@@ -4161,7 +4196,7 @@ impl EditorView {
         let Some(thumb) = self.bar_thumb(cx) else {
             return false;
         };
-        let at = f32::from(event.position.y - self.last_bounds.origin.y);
+        let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
         let (grab, jump) = thumb.press(at);
         self.bar.drag = Some(grab);
         if let Some(scroll) = jump {
@@ -4317,7 +4352,7 @@ impl EditorView {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
             if let Some(thumb) = self.bar_thumb(cx) {
-                let at = f32::from(event.position.y - self.last_bounds.origin.y);
+                let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
                 self.bar_scroll_to(thumb.drag(at, grab), cx);
             }
             return;
@@ -8342,16 +8377,24 @@ impl Element for EditorElement {
             // the content it measures includes the overscroll past the last line.
             // While the find bar is open its band is part of the range (Fleet's thumb
             // for `main.rs` shrinks from 522.5 to 495 and starts at 113, M10).
-            let inset = self.editor.read(cx).top_inset;
+            let (inset, bar_top) = {
+                let e = self.editor.read(cx);
+                (e.top_inset, e.bar_top.min(bounds.size.height))
+            };
             let total =
                 prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
-            let track_h = bounds.size.height;
+            // The track starts under the "ide" corner's row (`bar_top`).
+            let bar_bounds = Bounds::new(
+                point(bounds.origin.x, bounds.origin.y + bar_top),
+                size(bounds.size.width, bounds.size.height - bar_top),
+            );
+            let track_h = bar_bounds.size.height;
             // Under the pointer, or held, the thumb is wider on a track, the colours
             // fading in (`scrollbar.rs`); the track goes under the marks.
             let bar = crate::scrollbar::thumb(
                 f32::from(prepaint.scroll_y + inset),
                 f32::from(total),
-                f32::from(track_h),
+                f32::from(bounds.size.height),
                 f32::from(track_h),
                 tm.scrollbar_thumb_min,
             )
@@ -8374,7 +8417,7 @@ impl Element for EditorElement {
                 let short = m.scrollbar_track_end;
                 crate::scrollbar::paint_track(
                     window,
-                    bounds,
+                    bar_bounds,
                     gpui::Axis::Vertical,
                     &look,
                     (wide, short),
@@ -8387,7 +8430,7 @@ impl Element for EditorElement {
             if options.scrollbar_marks {
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
-                    let y = bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
+                    let y = bar_bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(right - px(tm.scrollbar_mark_width), y),
@@ -8417,7 +8460,7 @@ impl Element for EditorElement {
             if let Some((thumb, look, wide)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
-                    bounds,
+                    bar_bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
