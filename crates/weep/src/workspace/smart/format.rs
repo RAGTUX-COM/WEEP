@@ -85,9 +85,9 @@ pub(super) struct FormatState {
     /// By document: a new reformat of it takes the place of the last.
     running: HashMap<EntityId, Run>,
     serial: u64,
-    /// The workspace holds a file some tool's row runs on by its default
-    /// glob (from the file index): the "On reformat" settings rows show.
-    present: bool,
+    /// The tools' rows whose default glob takes a file of the workspace
+    /// (from the file index): their "On reformat" settings rows show.
+    present: Vec<&'static str>,
 }
 
 /// What a row's settings say for a file.
@@ -119,12 +119,12 @@ impl Workspace {
     /// show (rule 4 of admission).
     pub(in crate::workspace) fn formatting_indexed(&mut self) {
         let entries = self.file_index.entries().iter().map(String::as_str);
-        self.smart.format.present = weep_format::present(entries);
+        self.smart.format.present = weep_format::present_rows(entries);
     }
 
-    /// Whether the "On reformat" settings rows show here.
-    pub(in crate::workspace) fn formatting_present(&self) -> bool {
-        self.smart.format.present
+    /// The tools whose "On reformat" settings rows show here.
+    pub(in crate::workspace) fn formatting_present(&self) -> Vec<&'static str> {
+        self.smart.format.present.clone()
     }
 
     /// `reformat-code`, and a save with `editor.formatOnSave` on: the
@@ -407,8 +407,11 @@ impl Workspace {
             let doc = editor.read(cx).document.read(cx);
             (doc.buffer.text(), doc.buffer.version())
         };
-        // The workspace's Node.js (chosen or pinned), with its `PATH`.
-        let runtime = weep_format::node_runtime(&self.root);
+        // The workspace's Node.js (chosen or pinned), with its `PATH`, for
+        // an npm package's tool; a .NET tool has its row's environment
+        // (`Found::env`).
+        let npm = cli.source == weep_lang::formatters::Source::Npm;
+        let runtime = npm.then(|| weep_format::node_runtime(&self.root)).flatten();
         let (node, env) = match runtime {
             Some(r) => (Some(r.node), r.env),
             None => (None, Vec::new()),

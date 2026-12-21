@@ -14,10 +14,10 @@
 
 use globset::{GlobBuilder, GlobMatcher};
 use std::path::{Path, PathBuf};
-use weep_lang::formatters::{Cli, Mode};
+use weep_lang::formatters::{Cli, Mode, Source};
 
 /// A tool found for a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     /// What runs: a script (run by `node`) or a program.
     pub program: PathBuf,
@@ -25,8 +25,15 @@ pub struct Found {
     pub script: bool,
     /// The folder it runs in: the project's, else the file's.
     pub cwd: PathBuf,
-    /// The `package.json` folder that lists it, when the project does.
+    /// The folder whose `package.json`, tool manifest or configuration
+    /// file makes it the project's, when one does.
     pub project: Option<PathBuf>,
+    /// Arguments before the row's: a project's .NET tool is `dotnet tool
+    /// run <command> --`.
+    pub prefix: Vec<String>,
+    /// The row's family's environment (`weep_toolchain::environment_of`):
+    /// each variable set, or taken away with `None`.
+    pub env: Vec<(String, Option<String>)>,
 }
 
 /// What a look for a tool found.
@@ -43,55 +50,155 @@ pub enum Lookup {
 /// Looks for `cli` for `file`: the program the user named (`specific`,
 /// Fleet's absolute path), else the project's own, else, where the mode is
 /// `Enabled`, one installed above the file or on `PATH`.
+///
+/// The C# and F# pack: a .NET tool's own copy is the one a tool manifest
+/// lists ([`Source::DotnetTool`]), and a configuration file of the row's
+/// (`configs`) makes the one on `PATH` the project's too under `Auto`.
 pub fn find(cli: &Cli, file: &Path, specific: Option<&str>, mode: Mode) -> Lookup {
+    let env = cli
+        .environment
+        .map(weep_toolchain::environment_of)
+        .unwrap_or_default();
+    match find_bare(cli, file, specific, mode) {
+        Lookup::Found(found) => Lookup::Found(Found { env, ..found }),
+        other => other,
+    }
+}
+
+fn find_bare(cli: &Cli, file: &Path, specific: Option<&str>, mode: Mode) -> Lookup {
     if mode == Mode::Disabled {
         return Lookup::NotHere;
     }
     let folder = file.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let program_at = |program: PathBuf, cwd: PathBuf, project: Option<PathBuf>| {
+        Lookup::Found(Found {
+            script: is_script(&program),
+            program,
+            cwd,
+            project,
+            ..Found::default()
+        })
+    };
     if let Some(named) = specific.map(str::trim).filter(|s| !s.is_empty()) {
         let program = PathBuf::from(named);
         if !program.is_file() {
             return Lookup::Missing;
         }
-        return Lookup::Found(Found {
-            script: is_script(&program),
-            program,
-            cwd: folder,
-            project: None,
-        });
+        return program_at(program, folder, None);
     }
-    for dir in folder.ancestors() {
-        if lists(&dir.join("package.json"), cli.package) {
-            if let Some((program, _)) = installed(cli, dir) {
-                return Lookup::Found(Found {
-                    script: is_script(&program),
-                    program,
-                    cwd: dir.to_path_buf(),
-                    project: Some(dir.to_path_buf()),
-                });
+    match cli.source {
+        Source::Npm => {
+            for dir in folder.ancestors() {
+                if lists(&dir.join("package.json"), cli.package) {
+                    if let Some((program, _)) = installed(cli, dir) {
+                        return program_at(program, dir.to_path_buf(), Some(dir.to_path_buf()));
+                    }
+                }
             }
+        }
+        Source::DotnetTool => {
+            if let Some(found) = dotnet_local_tool(cli, &folder, &nuget_packages()) {
+                return Lookup::Found(found);
+            }
+        }
+    }
+    let configured = folder
+        .ancestors()
+        .find(|dir| cli.configs.iter().any(|name| dir.join(name).is_file()));
+    if let Some(dir) = configured {
+        if let Some(program) = on_path(cli.program) {
+            return program_at(program, dir.to_path_buf(), Some(dir.to_path_buf()));
         }
     }
     if mode != Mode::Enabled {
         return Lookup::NotHere;
     }
-    if let Some((program, at)) = installed(cli, &folder) {
-        return Lookup::Found(Found {
-            script: is_script(&program),
-            program,
-            cwd: at,
-            project: None,
-        });
+    if cli.source == Source::Npm {
+        if let Some((program, at)) = installed(cli, &folder) {
+            return program_at(program, at, None);
+        }
     }
     match on_path(cli.program) {
-        Some(program) => Lookup::Found(Found {
-            script: is_script(&program),
-            program,
-            cwd: folder,
-            project: None,
-        }),
+        Some(program) => program_at(program, folder, None),
         None => Lookup::Missing,
     }
+}
+
+/// The C# and F# pack: the .NET local tool `cli.package` as `dotnet tool
+/// run` finds it from `folder`: the nearest tool manifest that lists it
+/// (`.config/dotnet-tools.json`, then `dotnet-tools.json`, in each folder
+/// from `folder` up, no further than one marked `"isRoot": true`), when it
+/// is restored into `packages` (the NuGet packages folder: `dotnet tool
+/// run` of a tool not restored says "Run dotnet tool restore" and reaches
+/// nothing, and WEEP never restores). Run as `dotnet tool run <command>
+/// --` in the manifest's folder.
+pub fn dotnet_local_tool(cli: &Cli, folder: &Path, packages: &[PathBuf]) -> Option<Found> {
+    for dir in folder.ancestors() {
+        for manifest in [
+            dir.join(".config").join("dotnet-tools.json"),
+            dir.join("dotnet-tools.json"),
+        ] {
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let entry = json
+                .get("tools")
+                .and_then(|t| t.as_object())
+                .and_then(|tools| {
+                    tools
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case(cli.package))
+                        .map(|(_, entry)| entry)
+                });
+            if let Some(entry) = entry {
+                let version = entry.get("version").and_then(|v| v.as_str())?;
+                let id = cli.package.to_ascii_lowercase();
+                let restored = packages
+                    .iter()
+                    .any(|p| p.join(&id).join(version.to_ascii_lowercase()).is_dir());
+                if !restored {
+                    return None;
+                }
+                let command = entry
+                    .get("commands")
+                    .and_then(|c| c.as_array())
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.as_str())
+                    .unwrap_or(cli.program);
+                let dotnet = on_path("dotnet")?;
+                return Some(Found {
+                    program: dotnet,
+                    script: false,
+                    cwd: dir.to_path_buf(),
+                    project: Some(dir.to_path_buf()),
+                    prefix: ["tool", "run", command, "--"].map(String::from).to_vec(),
+                    env: Vec::new(),
+                });
+            }
+            if json.get("isRoot").and_then(|r| r.as_bool()) == Some(true) {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// The NuGet packages folder a restore puts tools in: `NUGET_PACKAGES`,
+/// else `.nuget/packages` in the home folder. A `globalPackagesFolder` a
+/// `NuGet.Config` names elsewhere is not read: a tool restored there is
+/// not found under `Auto` (named by `weep.csharpier.specificBinary`, or on
+/// `PATH` beside a configuration file, it still runs).
+pub fn nuget_packages() -> Vec<PathBuf> {
+    if let Some(folder) = std::env::var_os("NUGET_PACKAGES").filter(|f| !f.is_empty()) {
+        return vec![PathBuf::from(folder)];
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| vec![PathBuf::from(home).join(".nuget").join("packages")])
+        .unwrap_or_default()
 }
 
 /// Whether the `package.json` at `path` lists `package` among its
@@ -233,14 +340,35 @@ impl Glob {
 /// root) has one some tool's row runs on by its default glob: what makes
 /// the tools' settings rows show (rule 4 of admission).
 pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
-    let globs: Vec<Glob> = weep_lang::formatters::FORMATTERS
+    !present_rows(paths).is_empty()
+}
+
+/// The tools' rows (their ids, in the table's order) whose default glob
+/// takes one of the files at `paths`: each row's settings show only where
+/// it may run (CSharpier's in a workspace with a C# file, not in a web
+/// one).
+pub fn present_rows<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    let rows: Vec<(&'static str, Glob)> = weep_lang::formatters::FORMATTERS
         .iter()
-        .filter_map(|row| Glob::new(row.glob_default))
+        .filter_map(|row| Some((row.id, Glob::new(row.glob_default)?)))
         .collect();
+    let mut found = vec![false; rows.len()];
     let root = Path::new("");
-    paths
-        .into_iter()
-        .any(|p| globs.iter().any(|g| g.matches(root, Path::new(p))))
+    for path in paths {
+        for (ix, (_, glob)) in rows.iter().enumerate() {
+            if !found[ix] && glob.matches(root, Path::new(path)) {
+                found[ix] = true;
+            }
+        }
+        if found.iter().all(|f| *f) {
+            break;
+        }
+    }
+    rows.iter()
+        .zip(found)
+        .filter(|(_, f)| *f)
+        .map(|((id, _), _)| *id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -269,6 +397,16 @@ mod tests {
         assert!(Glob::new("{**/*").is_none());
         // What shows the rows: a web file or a stylesheet, not a Rust one.
         assert!(present(["src/main.rs", "web/app.tsx"]));
+        // Each row's own: CSharpier's by a C# file, Prettier's not.
+        assert_eq!(
+            present_rows(["web/app.tsx", "src/Program.cs", "x.css"]),
+            ["stylelint", "eslint", "prettier", "csharpier"]
+        );
+        assert_eq!(
+            present_rows(["App/Program.cs", "App/App.csproj"]),
+            ["csharpier"]
+        );
+        assert!(present_rows(["App/App.csproj", "Lib/Lib.fs", "global.json"]).is_empty());
         assert!(present(["styles/site.scss"]));
         assert!(!present(["src/main.rs", "Cargo.toml", "README.md"]));
     }
@@ -292,6 +430,8 @@ mod tests {
             ("App.vue", "vue"),
             ("App.svelte", "svelte"),
             ("index.astro", "astro"),
+            // The C# and F# pack: CSharpier by a C# source.
+            ("Program.cs", "csharp"),
         ];
         for (file, id) in formatted {
             let ids: Vec<&str> = weep_lang::present([file]).iter().map(|l| l.id).collect();
@@ -307,7 +447,9 @@ mod tests {
         ] {
             assert!(!present([file]), "{file}");
         }
-        for file in ["a.mjs", "a.cts"] {
+        // A C# script and F# files: CSharpier takes `.cs` alone (F# is
+        // FsAutoComplete's, through Fantomas).
+        for file in ["a.mjs", "a.cts", "a.csx", "a.fs"] {
             assert!(
                 !weep_lang::present([file]).is_empty() && !present([file]),
                 "{file}"
@@ -409,6 +551,95 @@ mod tests {
         // An empty key is no name.
         assert_eq!(
             find(prettier(), &file, Some(" "), Mode::Auto),
+            Lookup::NotHere
+        );
+    }
+
+    /// The C# and F# pack: CSharpier is the project's when a tool manifest
+    /// lists it and it is restored, run as `dotnet tool run`; a manifest
+    /// marked as the root stops the search; one not restored is not run
+    /// (`dotnet tool run` would only say to restore).
+    #[test]
+    fn a_dotnet_local_tool_is_the_nearest_manifests_once_restored() {
+        let csharpier = formatter("csharpier").unwrap().cli().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let packages = dir.path().join("nuget");
+        let manifest = |at: &Path, tools: &str, root: bool| {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(
+                at.join("dotnet-tools.json"),
+                format!("{{\"version\": 1, \"isRoot\": {root}, \"tools\": {{{tools}}}}}"),
+            )
+            .unwrap();
+        };
+        let listed =
+            r#""CSharpier": {"version": "1.2.6", "commands": ["csharpier"], "rollForward": false}"#;
+        manifest(&root.join(".config"), listed, true);
+        let file = root.join("src").join("App").join("Program.cs");
+        let look = || {
+            dotnet_local_tool(
+                csharpier,
+                file.parent().unwrap(),
+                std::slice::from_ref(&packages),
+            )
+        };
+        assert_eq!(look(), None, "not restored");
+        std::fs::create_dir_all(packages.join("csharpier").join("1.2.6")).unwrap();
+        if on_path("dotnet").is_none() {
+            return; // the rest needs a `dotnet` to run it
+        }
+        let found = look().unwrap();
+        assert_eq!(found.prefix, ["tool", "run", "csharpier", "--"]);
+        assert_eq!(
+            (found.cwd.as_path(), found.project.as_deref()),
+            (root.as_path(), Some(root.as_path()))
+        );
+        assert!(!found.script);
+        // A root manifest nearer the file that does not list it hides the
+        // one above, as `dotnet tool run` would.
+        let app = root.join("src").join("App");
+        manifest(
+            &app,
+            r#""dotnet-ef": {"version": "10.0.2", "commands": ["dotnet-ef"]}"#,
+            true,
+        );
+        assert_eq!(look(), None);
+        manifest(
+            &app,
+            r#""dotnet-ef": {"version": "10.0.2", "commands": ["dotnet-ef"]}"#,
+            false,
+        );
+        assert_eq!(look().unwrap().cwd, root);
+        // Through `find`, under Auto, with .NET's environment.
+        let Lookup::Found(found) = find(csharpier, &file, None, Mode::Auto) else {
+            return; // this machine's own NuGet folder holds no CSharpier 1.2.6
+        };
+        assert!(found
+            .env
+            .contains(&("DOTNET_CLI_TELEMETRY_OPTOUT".into(), Some("1".into()))));
+    }
+
+    /// A configuration file of the row's makes the program on `PATH` the
+    /// project's; without one, or with the mode off, nothing runs.
+    #[test]
+    fn a_csharpier_configuration_alone_needs_a_program_on_path() {
+        let csharpier = formatter("csharpier").unwrap().cli().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("src").join("a.cs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert_eq!(find(csharpier, &file, None, Mode::Auto), Lookup::NotHere);
+        std::fs::write(dir.path().join(".csharpierrc.yaml"), "printWidth: 90\n").unwrap();
+        match find(csharpier, &file, None, Mode::Auto) {
+            Lookup::Found(found) => {
+                assert_eq!(found.project.as_deref(), Some(dir.path()));
+                assert_eq!(Some(found.program), on_path("csharpier"));
+                assert!(found.prefix.is_empty());
+            }
+            other => assert!(on_path("csharpier").is_none(), "{other:?}"),
+        }
+        assert_eq!(
+            find(csharpier, &file, None, Mode::Disabled),
             Lookup::NotHere
         );
     }

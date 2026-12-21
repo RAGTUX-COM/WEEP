@@ -3080,11 +3080,12 @@ impl Workspace {
         };
         let root = self.root.clone();
         // The web pack's step 2: the "On reformat" rows, where a tool may run.
-        let formatting: std::rc::Rc<dyn Fn(&App) -> bool> = {
+        let formatting: crate::settings_view::FormattingPresent = {
             let this = cx.weak_entity();
             std::rc::Rc::new(move |cx: &App| {
                 this.upgrade()
-                    .is_some_and(|w| w.read(cx).formatting_present())
+                    .map(|w| w.read(cx).formatting_present())
+                    .unwrap_or_default()
             })
         };
         // The registry lookups' rows, where their build tool is.
