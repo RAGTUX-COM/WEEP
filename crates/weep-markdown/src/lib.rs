@@ -13,6 +13,9 @@
 //! - [`edit`]: Fleet's `markdown/*` actions (toggle bold, italic and
 //!   strikethrough, create code and link) as plain edits on the text, as
 //!   Fleet 1.48 makes them.
+//! - [`table`]: a GFM table at a caret, its rows and cells, and the edits
+//!   on it (cell navigation, rows and columns, alignment, formatting) as
+//!   RustRover makes them.
 //! - [`select`]: the preview's text selection: places in its painted text,
 //!   words, and the plain text a selection copies.
 
@@ -21,6 +24,7 @@ pub mod edit;
 pub mod html;
 pub mod select;
 pub mod svg;
+pub mod table;
 
 pub use blocks::{
     changed_blocks, parse, slug, Align, Block, Image, Inline, Item, Kind, Markdown, Run, Style,
