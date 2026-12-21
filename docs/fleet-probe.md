@@ -7729,7 +7729,6 @@ against it: every value is an estimate on the grid soft wrap already has.
 | the arrows (`icons/weep/wrap-end.svg`, `wrap-start.svg`) | an 8 x 16 box drawn as wide as the cell and twice as tall (at most the row), centred on the row; a 1-unit stroke | |
 | colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
 | tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
-||||||| a1cba38
 
 
 ## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
