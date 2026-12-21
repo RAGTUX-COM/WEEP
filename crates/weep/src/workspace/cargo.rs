@@ -102,11 +102,51 @@ pub(super) struct CargoState {
     loading: u64,
     /// The manifests' documents whose saves are watched.
     manifests: HashSet<gpui::EntityId>,
+    /// Every manifest last read with its time on disk then, and whether one
+    /// has changed since by another program's hand: the "ide" corner's
+    /// Reload Projects (`editor/corner.rs`). WEEP's own save of one reads
+    /// the projects again, so it never counts.
+    stamps: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    stale: bool,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
     /// The open manifests whose own text names what to run (the web
     /// pack), each followed through its edits.
     places: Vec<(gpui::WeakEntity<Document>, Subscription, Subscription)>,
+}
+
+/// A file's time on disk, none when it cannot be read.
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Whether a manifest changed since it was read: its time on disk is not
+/// the one taken then.
+fn manifests_changed(stamps: &[(PathBuf, Option<std::time::SystemTime>)]) -> bool {
+    stamps.iter().any(|(path, at)| modified(path) != *at)
+}
+
+impl Workspace {
+    /// On the disk poll: a manifest changed by another program marks the
+    /// projects stale, for the "ide" corner's Reload Projects; its ✕ (the
+    /// root taken out of `corner::StaleProjects`) takes the change as seen.
+    pub(super) fn check_manifests(&mut self, cx: &mut Context<Self>) {
+        if self.cargo.stale && !crate::editor::corner::is_stale(cx, &self.root) {
+            for (path, at) in &mut self.cargo.stamps {
+                *at = modified(path);
+            }
+            self.cargo.stale = false;
+            return;
+        }
+        if !self.cargo.stale && manifests_changed(&self.cargo.stamps) {
+            self.set_projects_stale(true, cx);
+        }
+    }
+
+    fn set_projects_stale(&mut self, stale: bool, cx: &mut Context<Self>) {
+        self.cargo.stale = stale;
+        crate::editor::corner::set_stale(cx, &self.root, stale);
+    }
 }
 
 /// The lane's actions on the workspace's root.
@@ -424,6 +464,15 @@ impl Workspace {
     /// tool's manifest has none).
     fn load_build_projects(&mut self, cx: &mut Context<Self>) {
         let found = self.build_manifests();
+        self.cargo.stamps = found
+            .iter()
+            .flat_map(|m| m.paths.iter().map(|p| self.root.join(p)))
+            .map(|p| {
+                let at = modified(&p);
+                (p, at)
+            })
+            .collect();
+        self.set_projects_stale(false, cx);
         self.cargo.read = found
             .iter()
             .map(|m| (m.tool.id.to_string(), m.paths.clone()))
@@ -965,6 +1014,30 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_touched_since_its_read_is_a_change() {
+        let dir = std::env::temp_dir().join(format!("weep-stamps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Cargo.toml");
+        std::fs::write(&file, "[package]").unwrap();
+        let stamps = vec![(file.clone(), modified(&file))];
+        assert!(!manifests_changed(&stamps));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(manifests_changed(&stamps));
+        std::fs::remove_file(&file).unwrap();
+        assert!(
+            manifests_changed(&stamps),
+            "a manifest gone is a change too"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use serde_json::{json, Value};
     use weep_cargo::build::LineHits;
     use weep_cargo::project::{FEATURES_KEY, NO_DEFAULT_KEY};

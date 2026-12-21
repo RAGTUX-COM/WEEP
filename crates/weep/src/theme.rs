@@ -619,6 +619,14 @@ pub mod metrics {
     /// The count tag's side padding past its text (the "2 errors" tag is
     /// 53.33 wide around 48 of text; a single digit sits in the 20 box).
     pub const FILE_STATUS_TAG_PAD_X: f32 = 2.67;
+    /// `weep.editor.corner` "ide" (`editor/corner.rs`), WEEP's estimates on
+    /// the badge's grid: between the counters, and between the counters and
+    /// the previous and next buttons; between a counter's icon and its number.
+    pub const CORNER_GAP: f32 = 6.;
+    pub const CORNER_COUNT_GAP: f32 = 2.;
+    /// The layout toggles at the end of an editor's tab row: a 24 px cell
+    /// each (`MD_LAYOUT_CELL`'s), 2 apart, the current one on a 4-round wash.
+    pub const CORNER_TOGGLE_GAP: f32 = 2.;
     /// The expanded widget's header: two 20 px icon buttons after the tag,
     /// 2 apart, the tag 8 before them (sliders ink 1212-1226.67, cross
     /// 1236-1246.67).
@@ -2388,6 +2396,9 @@ scaled_metrics!(
     file_status_margin = FILE_STATUS_MARGIN,
     file_status_radius = FILE_STATUS_RADIUS,
     file_status_tag_pad_x = FILE_STATUS_TAG_PAD_X,
+    corner_gap = CORNER_GAP,
+    corner_count_gap = CORNER_COUNT_GAP,
+    corner_toggle_gap = CORNER_TOGGLE_GAP,
     problems_header_gap = PROBLEMS_HEADER_GAP,
     problems_button_gap = PROBLEMS_BUTTON_GAP,
     problems_card_width = PROBLEMS_CARD_WIDTH,
