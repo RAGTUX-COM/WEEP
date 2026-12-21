@@ -334,6 +334,16 @@ come with the rungs that do what they name. Names of WEEP's own it adds:
 | `fsharp_signature` | grammar name | The F# row's signature twin (`.fsi`), chosen by the file's extension (`weep_syntax::Language::from_path`); no row names it |
 | `weep/file-csharp`, `weep/file-fsharp`, `weep/file-razor` | icon names | WEEP's own outline drawings, a C and an F with a sharp and an `@` (`crates/weep/assets/icons/weep/`) |
 
+Rung 1, F#'s server (`docs/csharp.md`, "Rung 1: F#'s server"):
+
+| Id | Kind | What |
+|---|---|---|
+| `fsautocomplete` | server row id | FsAutoComplete, F#'s only server (`packs/dotnet/languages.toml`) |
+| `weep.fsautocomplete.*` | settings prefix | FsAutoComplete's settings, sent as its `initializationOptions` and pushed as its `FSharp` section (it never asks): `weep.fsautocomplete.inlayHints.typeAnnotations`, `weep.fsautocomplete.enableAnalyzers` and the rest of its keys, matched without regard to case. WEEP's defaults: `AutomaticWorkspaceInit` on, `EnableAnalyzers` and `GenerateBinlog` off |
+| `weep.http.*` | settings prefix (the web pack's, reused) | FsAutoComplete's process runs with the dead proxy too (its row's `http` section), so Source Link's fetches and a script's `#r "nuget: ..."` restore reach no network unless the user's own `weep.json.schemaDownload.enable` is on |
+| `cache/server-state/<row>/<root>-<hash>/` | file location | A server's own state folder, one per server row and root, in WEEP's cache folder (the temporary folder's `weep/` where there is none): FsAutoComplete's `--state-directory`, whose default is the project. A row names the argument in `state_folder_arg` |
+| `state_folder_arg`, `semantic_keys` | language table fields (`[[server]]` keys of a pack) | The argument a server takes its state folder after; a server's own rules for its semantic tokens before the common mapping onto Fleet's keys (`kind`, `modifier`, `key`; `*` any kind, no key the grammar's colour) |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file

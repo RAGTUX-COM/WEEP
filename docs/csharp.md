@@ -477,7 +477,7 @@ rung 1 is the cheapest of the pack.
 | Rung | What | Open tool (licence, version the probe ran) | Size | State |
 |---|---|---|---|---|
 | 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M | Built 2026-12-20 (`lane/dotnet0`, "Rung 0: text" below): tree-sitter-c-sharp 0.25.0, tree-sitter-fsharp 0.3.13, Razor too (tree-sitter-razor-modern 1.2.1); colours measured against Fleet; project files without a row until rung 5 |
-| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | Not started |
+| 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | F#'s half built 2026-12-20 (`lane/fs-server`, "Rung 1: F#'s server" below): FsAutoComplete 0.83.0 with Fantomas 7.0.3 through it, its state in WEEP's cache, the dead proxy; C#'s servers and the installs on their lanes |
 | 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Not started |
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Not started |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
@@ -595,6 +595,149 @@ are unsaid, but its colours there may be off until the grammar grows); the inher
 (`relations.rs`) wait for rung 1's type hierarchy, as do test calls (rung 3). Rung 1 next:
 roslyn-ls (else csharp-ls) and FsAutoComplete on a file of theirs with Smart Mode on.
 
+### Rung 1: F#'s server
+
+Built 2026-12-20 on `lane/fs-server` (from `dotnet1`), F#'s half of rung 1; C#'s servers and
+`dotnet tool` as an install manager are the sibling lanes `cs-server` and `dotnet-tools`.
+Checked against nixpkgs' FsAutoComplete 0.83.0 (Apache-2.0), Fantomas 7.0.3 (Apache-2.0) and
+the .NET SDK 10.0.404 (MIT), `nix-shell -p fsautocomplete fantomas dotnet-sdk_10`.
+
+**The row** (`packs/dotnet/languages.toml`, `fsautocomplete`): F#'s only server (decision 2),
+on `.fs`, `.fsi`, `.fsx` and `.fsscript` files.
+
+- **Started** as `fsautocomplete --state-directory <folder>` (the flags checked against its
+  `--help`; it has no `--stdio`, standard input is its default). Its help says the state folder
+  "should be a per-workspace location" and defaults it to the working folder, the project, so
+  the row names the argument (`state_folder_arg`) and WEEP gives it
+  `server-state/fsautocomplete/<root>-<hash>` in WEEP's cache (`servers::state_folder`): one per
+  server and root, made before the start, the same at every start. Tested: the folder is made
+  and nothing new appears in the project but what MSBuild's design-time build writes into
+  `obj/` (`App.AssemblyInfo.fs` and its kin, as every IDE's evaluation does) and an empty
+  `bin/Debug/<framework>/` (seen in the Files panel of the screen check).
+- **Once a workspace** (`roots = "workspace"`, no root markers): it peeks below the root for
+  solutions and projects itself (`AutomaticWorkspaceInit`, its `WorkspaceModePeekDeepLevel`),
+  loads a script with no project, and its state folder is per workspace by its own help; root
+  markers are exact names, and a project file is `<name>.fsproj`. A workspace of several
+  solutions gets FsAutoComplete's own choice (not tried).
+- **Settings** under `weep.fsautocomplete.*`, the flat object of its `FSharpConfigDto` sent as
+  `initializationOptions` and pushed in `workspace/didChangeConfiguration` as `{"FSharp":
+  ...}` (`init_from_settings`, `push_settings`: it never asks). Defaults:
+  `AutomaticWorkspaceInit` on (no `fsharp/workspacePeek` and `fsharp/workspaceLoad` from WEEP,
+  rule 5), `EnableAnalyzers` off (they load analyzer assemblies from the project's packages,
+  `AnalyzersPath`), `GenerateBinlog` off (it writes a binary log). Tested: a user's
+  `weep.fsautocomplete.inlayHints.typeAnnotations: false` takes the type hint away. The keys it
+  reads (its 0.83 assembly's record fields, read off the binary's metadata, so names only):
+  `AutomaticWorkspaceInit`, `WorkspaceModePeekDeepLevel`, `ExcludeProjectDirectories`,
+  `KeywordsAutocomplete`, `ExternalAutocomplete`, `FullNameExternalAutocomplete`,
+  `ResolveNamespaces`, `SimplifyNameAnalyzer` (with `...Exclusions`), `UnusedOpensAnalyzer`,
+  `UnusedDeclarationsAnalyzer`, `UnnecessaryParenthesesAnalyzer`, `EnableAnalyzers`,
+  `AnalyzersPath`, `IncludeAnalyzers`, `ExcludeAnalyzers`, `DisableInMemoryProjectReferences`,
+  `LineLens`, `EnableReferenceCodeLens`, `CodeLenses`, `PipelineHints`, `InlayHints`,
+  `InlineValues`, `Linter`, `LinterConfig`, `UseSdkScripts`, `DotNetRoot`,
+  `FSIExtraParameters` (and the shared and interactive ones), `FSICompilerToolLocations`,
+  `TooltipMode`, `GenerateBinlog`, `AbstractClassStubGeneration`, `InterfaceStubGeneration`,
+  `RecordStubGeneration`, `UnionCaseStubGeneration` (with their bodies and identifiers),
+  `AddPrivateAccessModifier`, `Notifications`, `Fsac` (`CachedTypeCheckCount`,
+  `ParallelReferenceResolution`, ...), `Debug`. **FSharpLint**: this build carries no
+  FSharpLint assembly (no `FSharpLint*.dll` beside it), so `Linter` does nothing here;
+  decision 2's "its own default" stands. **Telemetry**: none but OpenTelemetry's exporter,
+  off unless `--otel-exporter-enabled`.
+- **The network** (rule 4): no setting turns off Source Link, which on go to definition into a
+  library fetches the library's source from the address the PDB names (its log: "attempting
+  SourceLink"; the SDK's FSharp.Core in nixpkgs names no address, so the test saw it fail
+  locally), nor the F# Compiler Service's restore of a script's `#r "nuget: ..."`, which runs
+  as soon as the script is read (into `~/.packagemanagement`). So the row takes the web pack's
+  dead proxy as an `http` section (`weep.http.*`, `http://127.0.0.1:9`, step 7's decision 3),
+  which `set_proxy_env` puts into its process's `HTTP_PROXY` and kin; the user's own
+  `weep.json.schemaDownload.enable` takes it away as for Volar's servers. Tested: a script's
+  `#r "nuget: Newtonsoft.Json"` fails at `127.0.0.1:9`; the whole module run under `strace -e
+  connect` in a network namespace with no route made no connection but to that proxy and local
+  sockets. Its MSBuild evaluation did not restore (an `obj/` removed stayed without
+  `project.assets.json`) and loaded the project anyway.
+- **Install line**: `dotnet tool install --global fsautocomplete` (recalled: the package is a
+  .NET tool on nuget.org; not run, rule 4). No `into_folder` yet: `dotnet` as the third
+  manager is the `dotnet-tools` lane's; at the merge the row takes `into_folder = { manager =
+  "dotnet", packages = ["fsautocomplete"] }`.
+- **Its environment**: the shared helper giving every .NET process WEEP's environment
+  (`DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_NOLOGO`, a short `TMPDIR`) is the `dotnet-tools`
+  lane's; at the merge the start in `workspace/smart.rs` hands the command to it. The tests
+  set the two variables on the command themselves and run under a short `TMPDIR`.
+
+**Fantomas** (decision 5): Reformat Code on an F# file reaches FsAutoComplete's
+`textDocument/formatting` through the common steps (`workspace/smart/format.rs`; no formatter
+row, as for Ruff's), off on save by default (`editor.formatOnSave`). FsAutoComplete runs
+Fantomas in its daemon mode through `Fantomas.Client`: the project's `dotnet tool` (its
+`.config/dotnet-tools.json`), else a global one, else `fantomas` on `PATH` (the last checked:
+the test's Fantomas is nixpkgs' on `PATH`; the first two from its messages, "fantomas was
+installed locally" and "...globally"). With none it asks the client, `window/showMessageRequest`
+"No Fantomas install was found." with "Install locally" and "Install globally", which would run
+`dotnet tool install fantomas` (`-g`). WEEP never answers a server's question with one of its
+choices (`client.rs`: the answer is `null`), and now says the question as the server's message;
+the row's `messages` say it in WEEP's words once a session, with the install lines. Tested with
+`PATH` holding no `fantomas` and a scratch home: the words come, and no tool manifest and no
+global tool appear.
+
+**Its own notifications**: `fsharp/notifyWorkspace` (the projects loading and loaded, the
+workspace's load finished), `fsharp/fileParsed`, `fsharp/documentAnalyzed` and
+`fsharp/testDetected` arrive as the client's `Event::Notification` and are read by nobody: the
+loading also comes as `$/progress` ("Loading 1 Projects", then "Typechecking <file>"), which the
+status bar's lightning already shows. **`fsharp/testDetected` is left to rung 3**: it arrives for
+every file the project holds, each with its `tests` (empty for the fixture's), and the Tests
+tool's gutter will read it there. Diagnostics are pushed (`publishDiagnostics`), the client's
+default; the compiler's code comes as a number (`FS0039` as `39`, source "F# Compiler").
+
+**Semantic tokens** (`semantic_keys`, a field of the table any server row may use): its legend
+is LSP's types and modifiers plus `member`, `cexpr`, `text`, `module`, `regexp` and the
+modifiers `mutable`, `disposable`, `extension`. Laid on rung 0's file (`SHAPES_FS`), the common
+mapping would paint over what tree-sitter paints as Fleet does: a function's and a member's
+declaration come as `function` and `method` (a call's colour, not the declaration's), a
+namespace as a plain name, a union case in a pattern as a constant, `this` and `_` as values, a
+constructor's call as a type, a computation expression's builder as a value. So the row paints
+only what the grammar cannot know, a mutable value's underline (`identifier.variable.mutable`,
+Fleet's key), and leaves every other token (`*`) to the grammar. Tested on `SHAPES_FS`: of its
+tokens only `count`'s four paint.
+
+**Tests** (`crates/weep-lsp/src/fsharp.rs`, seven, against the real servers; skipped with a
+message without `fsautocomplete` or `dotnet`, or when the offline restore fails): a project of
+two files (`Lib.fs`, `Program.fs`) and rung 0's `Shapes.fs`, and a script, made in a temporary
+folder with a `nuget.config` that clears every package source, restored offline (FSharp.Core
+comes from the SDK's own `library-packs` folder; checked in a network namespace with no route).
+Covered: diagnostics pushed (FS0039 on the right line), its loading as progress and its own
+notifications, hover with the doc comment, completion after `Lib.`, go to definition into the
+other file, rename across both files, the code action "Replace with 'total'", the inlay type
+hint, the state folder and an untouched project; a script with no project (hover, no error);
+the semantic tokens as above; formatting through Fantomas; a missing Fantomas said and never
+installed; a script's package reference meeting the dead proxy; the user's settings reaching
+it. Run with a scratch `HOME`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES`,
+`DOTNET_CLI_TELEMETRY_OPTOUT=1`, `DOTNET_NOLOGO=1` and `TMPDIR=/tmp/claude-1000/fs`: build
+with `cargo test -p weep-lsp --no-run`, then `nix-shell -p fsautocomplete fantomas
+dotnet-sdk_10 --run '<those variables> <test binary> fsharp::'`. Rule 4 in `pack.rs`
+(`fsautocomplete_starts_for_an_fsharp_file_alone`): its server is F# files' alone, a solution,
+project or other .NET file opened starts nothing.
+
+**Seen** (release build, `xprobe.py` display 381, scale 2, a scratch home, the tools from
+nixpkgs on `PATH`, a project of three files restored offline): with `Program.fs` open the
+server loaded the project in seconds; FS0039 underlined with its message at the line's end and
+the problem badge, the inlay type hints (`: int`), the code vision row of `main` ("[]<string>
+-> int | 0 References"), the mutable `Lib.count` underlined, the grammar's colours otherwise
+untouched; hover on `Lib.add` with its signature and doc comment (its last line was
+FsAutoComplete's raw `<a href='command:fsharp.showDocumentation?...'>`, now dropped by
+`markup.rs`; the fix is tested, not seen again on screen); Alt+Enter on `totl`: "Replace with
+'total'" with its preview; Reformat Code (Alt+Shift+F) on `Messy.fs`: `let x = 1` and `let f a
+= a + 1` through Fantomas; no notification of FsAutoComplete's. The same in the tui skin (the
+quick fixes and preview on cells). Not seen: a missing Fantomas's notification (tested only).
+
+**What FsAutoComplete lacks** against Rider's F#: a type hierarchy (decision 2; the inheritance
+marks stay tree-sitter's), its decompiled view of a library without Source Link (it answers
+"MissingSourceFile" where Source Link has nothing), a restore (WEEP's rung 5 offers it on the
+click), a solution chosen among several by the user (rung 5, decision 6).
+
+**Left after F#'s rung 1**: `fsharp/testDetected` for rung 3; the install on a click and the
+.NET environment at the merge with `dotnet-tools`; its code lenses (references, signatures)
+and call hierarchy reach the common tools as any server's and were not looked at one by one;
+inline values (`textDocument/inlineValue`) have no client side in WEEP; `fsharp/signature`,
+`fsharp/documentation` and its other requests are not asked; F# Interactive is rung 6.
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -669,7 +812,8 @@ reaches the network: test packages come from a variable naming a local folder, a
   `DOTNET_CLI_HOME` (or the home), `.templateengine/` and the tools' path marker (seen with a
   scratch home on 2026-12-20). The pack's tests run with a scratch `DOTNET_CLI_HOME` and
   `NUGET_PACKAGES`, as the probe's harness did.
-- **FsAutoComplete's state folder** defaults to the working folder (decision 2).
+- **FsAutoComplete's state folder** defaults to the working folder (decision 2); WEEP gives it
+  one in its cache ("Rung 1: F#'s server").
 - **What Rider writes into a solution** (`.idea/.idea.<Solution>/`, `*.sln.DotSettings.user`,
   `obj/rider.project.restore.info`): WEEP writes none of it; restore's own `obj/` files are
   the user's restore's.
