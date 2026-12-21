@@ -20,7 +20,9 @@
 //!   against stdout. WEEP's helper ([`super::command`]) therefore prints a
 //!   marker line on stdout as it starts each binary. Without the helper
 //!   the stderr lines are taken one per suite, in order, and a suite whose
-//!   line has not come yet waits for it.
+//!   line has not come yet waits for it. Each is named when its suite
+//!   starts, not when it is read: the build's artifacts, which say its
+//!   package, come on stdout and may be read after it.
 //!
 //! Every other line is passed on as [`TestEvent::Text`].
 
@@ -104,6 +106,17 @@ impl BinaryKind {
 }
 
 impl Binary {
+    /// A suite nothing named.
+    fn unnamed() -> Binary {
+        Binary {
+            package: None,
+            manifest_dir: None,
+            name: "tests".into(),
+            kind: BinaryKind::Unknown,
+            executable: None,
+        }
+    }
+
     /// The binary as the suite of the run it is: under its package's row,
     /// a crate's doctests named as such.
     pub fn suite(&self) -> Suite {
@@ -264,6 +277,21 @@ pub enum TestEvent {
     },
 }
 
+/// A binary cargo announced on stderr, as its line names it. Which
+/// package it is comes from the build's artifacts, which arrive on stdout
+/// through another pipe: a line of stderr may be read before the stdout
+/// lines cargo wrote ahead of it. So it is named when its suite starts,
+/// after every stdout line before that suite's has been read.
+#[derive(Debug)]
+enum Announced {
+    /// `Running <what> (<executable>)`.
+    Executable(PathBuf),
+    /// `Doc-tests <crate>`.
+    Doctests(String),
+    /// A suite that started with no announcement at all.
+    Unnamed,
+}
+
 /// Reads the lines of one run of libtest's (or nextest's).
 #[derive(Debug, Default)]
 pub struct Parser {
@@ -279,7 +307,7 @@ pub struct Parser {
     /// It was announced and its suite has not started.
     fresh: bool,
     /// Binaries cargo announced on stderr whose suites have not started.
-    announced: VecDeque<Binary>,
+    announced: VecDeque<Announced>,
     /// Stdout lines of a suite whose announcement has not come.
     held: Vec<String>,
     /// Inside a suite of the text format.
@@ -335,13 +363,7 @@ impl Parser {
     pub fn finish(&mut self) -> Vec<TestEvent> {
         let mut out = Vec::new();
         while !self.held.is_empty() {
-            self.announced.push_back(Binary {
-                package: None,
-                manifest_dir: None,
-                name: "tests".into(),
-                kind: BinaryKind::Unknown,
-                executable: None,
-            });
+            self.announced.push_back(Announced::Unnamed);
             self.release(&mut out);
         }
         self.close_block(true, &mut out);
@@ -369,10 +391,10 @@ impl Parser {
             let announced = if let Some(rest) = text.strip_prefix("Running ") {
                 rest.strip_suffix(')')
                     .and_then(|r| r.rsplit_once(" ("))
-                    .map(|(_, exe)| self.executable(PathBuf::from(exe), None, None))
+                    .map(|(_, exe)| Announced::Executable(PathBuf::from(exe)))
             } else {
                 text.strip_prefix("Doc-tests ")
-                    .map(|name| self.doctests(name.trim(), None, None))
+                    .map(|name| Announced::Doctests(name.trim().to_string()))
             };
             if let Some(binary) = announced {
                 self.announced.push_back(binary);
@@ -515,21 +537,19 @@ impl Parser {
             self.fresh = false;
             return self.current;
         }
-        if let Some(binary) = self.announced.pop_front() {
+        if let Some(announced) = self.announced.pop_front() {
+            let binary = match announced {
+                Announced::Executable(exe) => self.executable(exe, None, None),
+                Announced::Doctests(name) => self.doctests(&name, None, None),
+                Announced::Unnamed => Binary::unnamed(),
+            };
             let index = self.announce(binary, out);
             self.fresh = false;
             return Some(index);
         }
         if self.markers {
             // A suite the helper did not mark: no name to give it.
-            let binary = Binary {
-                package: None,
-                manifest_dir: None,
-                name: "tests".into(),
-                kind: BinaryKind::Unknown,
-                executable: None,
-            };
-            let index = self.announce(binary, out);
+            let index = self.announce(Binary::unnamed(), out);
             self.fresh = false;
             return Some(index);
         }
@@ -1146,6 +1166,41 @@ mod tests {
         "test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.25s",
         "",
     ];
+
+    /// cargo writes the artifacts on stdout before it announces a binary
+    /// on stderr, but the two pipes are read apart: the announcement may
+    /// be read first. The binary is still its package's.
+    #[test]
+    fn an_announcement_read_before_the_artifacts_is_still_named_by_them() {
+        let mut parser = Parser::new(false, false);
+        let lines = [
+            (
+                Stream::Stderr,
+                "     Running unittests src/lib.rs (target/debug/deps/fx_a-a31b3bb8b9b812c7)",
+            ),
+            (Stream::Stderr, "   Doc-tests fx_a"),
+            (Stream::Stdout, ARTIFACT),
+            (Stream::Stdout, LIB),
+            (Stream::Stdout, "running 1 test"),
+            (Stream::Stdout, "test tests::a ... ok"),
+            (Stream::Stdout, "running 1 test"),
+            (Stream::Stdout, "test a/src/lib.rs - add (line 3) ... ok"),
+        ];
+        let suites: Vec<(Vec<String>, String)> = feed_all(&mut parser, &lines)
+            .into_iter()
+            .filter_map(|e| match e {
+                TestEvent::Suite { info, .. } => Some((info.above, info.label)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            suites,
+            [
+                (vec!["fx-a".to_string()], "fx_a".to_string()),
+                (vec!["fx-a".to_string()], "fx_a (doc-tests)".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn the_text_format_gives_the_same_events() {
