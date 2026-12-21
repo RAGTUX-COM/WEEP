@@ -93,12 +93,13 @@ pub(super) fn row_marks(
     (shown && continuation, shown && continues)
 }
 
-/// How far left of a row's text a selection's fill starts: over the start
-/// mark's room (`mark`) on a row that shows its start mark (`continuation`) and the selection comes into from
-/// the row before (`crosses`), so a wholly selected line is filled whole.
-pub(super) fn selection_lead(continuation: bool, crosses: bool, mark: f32) -> f32 {
+/// How far left of a row's text a selection's fill starts: the whole wrap
+/// indent (`indent`, the start mark's room in it) on a continuation row the
+/// selection comes into from the row before (`crosses`), so the fill's left
+/// edge is the line's own, as the IDEs draw it.
+pub(super) fn selection_lead(continuation: bool, crosses: bool, indent: f32) -> f32 {
     if continuation && crosses {
-        mark
+        indent
     } else {
         0.
     }
@@ -309,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_over_a_wrap_covers_the_start_mark() {
+    fn a_selection_over_a_wrap_fills_the_wrap_indent() {
         assert_eq!(selection_lead(true, true, 7.8), 7.8);
         assert_eq!(
             selection_lead(true, false, 7.8),

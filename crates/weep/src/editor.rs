@@ -9397,12 +9397,12 @@ fn selection_pieces(
                 } else {
                     text_x
                 };
-                // A selection that comes over the wrap covers the row's
-                // start mark too, where the row shows one.
+                // A selection that comes over the wrap fills the row from
+                // the text's left: its wrap indent and start mark too.
                 let lead = wrap_marks::selection_lead(
-                    laid.wrap_marks.0,
+                    laid.continuation,
                     range.start < line_start,
-                    tm.wrap_mark,
+                    tm.wrap_indent,
                 );
                 (x1 > x0).then(|| selection_shape::Span {
                     left: f32::from(row_x + x0) - lead,
