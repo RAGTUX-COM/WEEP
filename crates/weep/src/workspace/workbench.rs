@@ -260,6 +260,9 @@ impl Workspace {
                 // The web pack's step 7: the markers, the plugins, the
                 // watched files (`smart/frameworks.rs`).
                 this.frameworks_indexed(before.entries(), found.languages, cx);
+                // The C# and F# pack's rung 1: a server told its projects
+                // hears of new ones (`smart/projects.rs`).
+                this.projects_indexed();
                 // The index replaced is freed off the main thread too.
                 cx.background_spawn(async move { drop(before) }).detach();
                 cx.notify();

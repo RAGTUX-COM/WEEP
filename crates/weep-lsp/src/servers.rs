@@ -1948,12 +1948,16 @@ mod tests {
         let root = Path::new("/w");
         let line = "[project/open] [LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
         let (_, says) = logged(row, line, root).unwrap();
-        assert!(says.starts_with("/w/App/App.csproj is not restored"), "{says}");
+        assert!(
+            says.starts_with("/w/App/App.csproj is not restored"),
+            "{says}"
+        );
         assert!(says.contains("dotnet restore"), "{says}");
         // Its own project for loose files, in the temporary folder.
         let misc = "[LanguageServerProjectLoader] Project /tmp/roslyn-canonical-misc/1/Canonical.csproj has unresolved dependencies";
         assert_eq!(logged(row, misc, root), None);
-        let other = "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
+        let other =
+            "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
         assert_eq!(logged(row, other, root), None);
     }
 

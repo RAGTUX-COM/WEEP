@@ -43,7 +43,10 @@ pub fn cache_path(cache: &Path, row: &str, uri: &str) -> PathBuf {
     let rest = uri.split_once(':').map_or(uri, |(_, r)| r);
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let mut path = cache.join(safe(row));
-    for part in rest.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..") {
+    for part in rest
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+    {
         path.push(safe(&percent_decoded(part)));
     }
     path

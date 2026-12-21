@@ -163,8 +163,17 @@ defaults = '''{
   "navigation": {"dotnet_navigate_to_source_link_and_embedded_sources": false, "dotnet_navigate_to_decompiled_sources": true},
   "csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_parameters": true, "dotnet_enable_inlay_hints_for_literal_parameters": true, "csharp_enable_inlay_hints_for_types": true, "csharp_enable_inlay_hints_for_implicit_variable_types": true}
 }'''
+# The web pack's dead proxy (`docs/web/frameworks.md`, decision 3) in its
+# process's environment, as FsAutoComplete's: neither server was seen to
+# reach the network (no connection but its own sockets under `strace`
+# through a load, the diagnostics, a hover, completion and a declaration
+# in the runtime's metadata), but Source Link turned on in a workspace's
+# settings, or MSBuild's NuGet SDK resolver for a project naming an SDK
+# the install lacks, would; they reach none unless the user's own
+# settings turn downloads on.
 more_sections = [
     { settings = "weep.csharp-ls", section = "csharp", defaults = "{}" },
+    { settings = "weep.http", section = "http", defaults = '{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}' },
 ]
 # roslyn-ls has no stable release on nuget.org: the install pins the
 # prerelease that was run (5.8.0-1.26252.1: its shim is

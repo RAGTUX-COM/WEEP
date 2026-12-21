@@ -127,7 +127,9 @@ impl Fixture {
             ("NUGET_PACKAGES", format!("{home}/nuget")),
             ("TMPDIR", self.temp.display().to_string()),
         ];
-        command.env.retain(|(k, _)| !vars.iter().any(|(v, _)| v == k));
+        command
+            .env
+            .retain(|(k, _)| !vars.iter().any(|(v, _)| v == k));
         for (k, v) in vars {
             command.env.push((k.to_string(), Some(v)));
         }
@@ -219,11 +221,11 @@ fn pulled(
     let mut last = Vec::new();
     while std::time::Instant::now() < deadline {
         if crate::pull::pulls(&h.client) {
-            let id = h
-                .client
-                .request::<crate::pull::DocumentDiagnosticRequest>(crate::pull::params(
-                    fx.program.clone(),
-                ));
+            let id =
+                h.client
+                    .request::<crate::pull::DocumentDiagnosticRequest>(crate::pull::params(
+                        fx.program.clone(),
+                    ));
             if let Ok(answer) = h.response(id, 60) {
                 last = crate::pull::items(&answer).unwrap_or_default();
                 let published = h.events.iter().rev().find_map(|e| match e {
@@ -350,8 +352,9 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
         .filter_map(|a| a["title"].as_str())
         .collect();
     assert!(
-        titles.iter().any(|t| t.to_lowercase().contains("unused")
-            || t.to_lowercase().contains("unnecessary")),
+        titles.iter().any(
+            |t| t.to_lowercase().contains("unused") || t.to_lowercase().contains("unnecessary")
+        ),
         "{titles:?}"
     );
     // Inlay hints, on by the row's defaults: `radius:` before `2.0`.
@@ -371,7 +374,11 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
     );
     assert!(hints.to_string().contains("radius:"), "{hints}");
     // Semantic tokens through the row's keys.
-    let legend = h.client.semantic_tokens_legend().cloned().expect("a legend");
+    let legend = h
+        .client
+        .semantic_tokens_legend()
+        .cloned()
+        .expect("a legend");
     assert!(
         h.client.provides("textDocument/semanticTokens/full"),
         "tokens not offered"
@@ -385,7 +392,11 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
             work_done_progress_params: no_progress(),
             partial_result_params: Default::default(),
         },
-        |v| v.get("data").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+        |v| {
+            v.get("data")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        },
     );
     let data = serde_json::from_value::<lsp_types::SemanticTokens>(tokens)
         .unwrap()
@@ -415,7 +426,11 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
         ("Math", 0, Some("identifier.type")),
     ] {
         let found = key_at(at(needle, nth, 0));
-        assert_eq!(found.as_ref().map(|f| f.1), Some(key), "{needle}: {found:?}");
+        assert_eq!(
+            found.as_ref().map(|f| f.1),
+            Some(key),
+            "{needle}: {found:?}"
+        );
     }
 }
 
@@ -467,7 +482,10 @@ fn roslyn_ls_gives_csharp_smart_mode() {
             .any(|s| s.contains("Probe.csproj is not restored")),
         "{said:?} {about:?}"
     );
-    assert!(!fx.root.join("obj/project.assets.json").exists(), "restored");
+    assert!(
+        !fx.root.join("obj/project.assets.json").exists(),
+        "restored"
+    );
     // It told the project's load as done.
     assert!(h.events.iter().any(|e| matches!(
         e,
@@ -515,15 +533,24 @@ fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
     });
     let codes: Vec<String> = diagnostics.iter().map(code).collect();
     assert!(
-        !codes.iter().any(|c| c.starts_with("IDE") || c.starts_with("CA")),
+        !codes
+            .iter()
+            .any(|c| c.starts_with("IDE") || c.starts_with("CA")),
         "{codes:?}"
     );
-    assert!(!fx.root.join("obj/project.assets.json").exists(), "restored");
+    assert!(
+        !fx.root.join("obj/project.assets.json").exists(),
+        "restored"
+    );
     common_requests(&mut h, &fx, &diagnostics);
     // Declaration into the runtime: a `csharp:` document (with
     // `metadata-uris`), its text through `csharp/metadata`.
     let targets = definition(&mut h, &fx, at("WriteLine", 0, 2), false);
     assert!(targets[0].starts_with("csharp:"), "{targets:?}");
     let text = document_text(&mut h, &targets[0]);
-    assert!(text.contains("class Console"), "{}", &text[..200.min(text.len())]);
+    assert!(
+        text.contains("class Console"),
+        "{}",
+        &text[..200.min(text.len())]
+    );
 }
