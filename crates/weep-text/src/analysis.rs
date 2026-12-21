@@ -32,6 +32,17 @@ pub fn identifier_at(buffer: &Buffer, offset: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+/// The word whose whole-word occurrences are boxed for `selection` (VS
+/// Code's occurrence highlight, `wordHighlighter`): with an empty selection
+/// the identifier the caret touches; with a selection, the word at its start
+/// when the selection lies inside that word (all of it or a part), else none,
+/// so a selection over a space or across words boxes no word.
+pub fn occurrence_word(buffer: &Buffer, selection: Range<usize>) -> Option<Range<usize>> {
+    let word = identifier_at(buffer, selection.start)?;
+    (selection.is_empty() || (word.start <= selection.start && selection.end <= word.end))
+        .then_some(word)
+}
+
 /// Every whole-word occurrence of `word` in the text, as char ranges.
 /// The text is searched by bytes and the offsets counted between matches
 /// (a scan of every char was 6-12 ms in a 40,000-line file). `word` is an
@@ -328,6 +339,37 @@ mod tests {
             vec![4..10, 37..43],
             "whole words only: not Record, not record_id"
         );
+    }
+
+    #[test]
+    fn occurrence_word_is_the_word_holding_the_selection() {
+        // The owner's VS Code recording (2026-12-20): "waters" is 19..25.
+        let b = Buffer::new("waters\nAnts in the waters\n");
+        let w = Some(19..25);
+        assert_eq!(occurrence_word(&b, 21..21), w, "a caret");
+        assert_eq!(occurrence_word(&b, 25..25), w, "a caret after it");
+        assert_eq!(occurrence_word(&b, 19..22), w, "its start");
+        assert_eq!(occurrence_word(&b, 20..23), w, "inside");
+        assert_eq!(occurrence_word(&b, 22..25), w, "its end");
+        assert_eq!(occurrence_word(&b, 19..25), w, "the whole word");
+        assert_eq!(occurrence_word(&b, 18..22), None, "a space before it");
+        assert_eq!(occurrence_word(&b, 19..26), None, "past its end");
+        assert_eq!(occurrence_word(&b, 15..25), None, "two words");
+        assert_eq!(
+            occurrence_word(&b, 11..13),
+            None,
+            "a word ending at the start"
+        );
+        assert_eq!(
+            occurrence_word(&b, 11..11),
+            Some(7..11),
+            "a caret after a word"
+        );
+        assert_eq!(occurrence_word(&b, 6..6), Some(0..6), "the end of a line");
+        // Its boxes: whole words, case kept ("Waters" and "WATer" have none).
+        let b = Buffer::new("waters\ntesting the Waters\nWATer\nAnts in the waters");
+        let w = occurrence_word(&b, 44..47).unwrap();
+        assert_eq!(whole_word_occurrences(&b, &b.slice(w)), vec![0..6, 44..50]);
     }
 
     #[test]

@@ -775,7 +775,8 @@ fn the_bundled_grammars_are_unchanged() {
             "csharp",
             "fsharp",
             "fsharp_signature",
-            "razor"
+            "razor",
+            "markdown_inline"
         ]
     );
     let _ = jsonw();

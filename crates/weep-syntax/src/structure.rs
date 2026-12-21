@@ -71,6 +71,7 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::Json => tree_sitter_json::LANGUAGE.into(),
         Language::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
         Language::Markdown => tree_sitter_md::LANGUAGE.into(),
+        Language::MarkdownInline => tree_sitter_md::INLINE_LANGUAGE.into(),
         Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -327,8 +328,9 @@ impl SyntaxTree {
     /// closer (rust blocks, declaration lists, struct bodies, enum variant
     /// lists, match blocks, use lists, arrays, call arguments, parameter lists;
     /// json objects and arrays; toml arrays and inline tables), or it is a
-    /// language-specific region: rust `block_comment`, markdown `section`
-    /// (one with a heading), toml `table` and `table_array_element`.
+    /// language-specific region: rust `block_comment`, markdown's heading
+    /// sections (`markdown::section_folds`), fences, HTML blocks, lists and
+    /// quotes, toml `table` and `table_array_element`.
     fn folds_in(language: Language, tree: &Tree, text: &str) -> Vec<Fold> {
         let mut folds = Vec::new();
         walk(tree.root_node(), |node| {
@@ -345,6 +347,9 @@ impl SyntaxTree {
         });
         if let Language::Pack(grammar) = language {
             folds.extend(grammar.folds(tree, text));
+        }
+        if language == Language::Markdown {
+            folds.extend(crate::markdown::section_folds(tree, text));
         }
         sort_folds(&mut folds);
         if language == Language::Sql {
@@ -545,6 +550,12 @@ impl SyntaxTree {
                 folds.extend(Self::folds_in(layer.language, &layer.tree, text));
             }
             sort_folds(&mut folds);
+            if self.language == Language::Markdown {
+                // One fold a row: an HTML block that starts an element
+                // folds as the element (a `<details>` with the Markdown
+                // up to its `</details>`), the widest first.
+                folds.dedup_by(|a, b| a.start_row == b.start_row);
+            }
         }
         folds
     }
@@ -562,7 +573,7 @@ impl SyntaxTree {
         let mut errors = Self::errors_in(self.language, &self.tree);
         if !self.layers.is_empty() {
             // A fragment's pieces are no whole program: unsaid.
-            for layer in self.layers.iter().filter(|l| !l.fragment) {
+            for layer in self.layers.iter().filter(|l| self.says_errors_of(l)) {
                 errors.extend(Self::errors_in(layer.language, &layer.tree));
             }
             errors.sort_by_key(|r| (r.start, r.end));
@@ -578,6 +589,18 @@ impl SyntaxTree {
                 out.extend(Self::comments_in(layer.language, &layer.tree, text));
             }
             out.sort_by_key(|r| (r.start, r.end));
+            if self.language == Language::Markdown {
+                // A `<!-- -->` block is Markdown's comment and its HTML
+                // layer's: once, as the block.
+                let mut kept: Vec<Range<usize>> = Vec::with_capacity(out.len());
+                for r in out {
+                    match kept.last() {
+                        Some(last) if r.start < last.end => {}
+                        _ => kept.push(r),
+                    }
+                }
+                out = kept;
+            }
         }
         out
     }
@@ -607,12 +630,21 @@ impl SyntaxTree {
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let mut problems = Self::problems_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in self.layers.iter().filter(|l| !l.fragment) {
+            for layer in self.layers.iter().filter(|l| self.says_errors_of(l)) {
                 problems.extend(Self::problems_in(layer.language, &layer.tree));
             }
             problems.sort_by_key(|p| (p.range.start, p.range.end));
         }
         problems
+    }
+}
+
+impl SyntaxTree {
+    /// Whether a layer's syntax errors are said: not a fragment's, and not
+    /// a Markdown file's code (a fence holds an excerpt more often than a
+    /// whole program: `fn main() { … }`, a signature alone).
+    fn says_errors_of(&self, layer: &Layer) -> bool {
+        !layer.fragment && self.language != Language::Markdown
     }
 }
 
@@ -765,11 +797,9 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
         }
         // Svelte's blocks and their branches (`{#if}`, `{:else}`).
         (Language::Svelte, _) => crate::svelte::fold(node),
-        (Language::Markdown, "section") => {
-            let heading = node.named_child(0)?;
-            if !matches!(heading.kind(), "atx_heading" | "setext_heading") {
-                return None;
-            }
+        // A fence, an HTML block, a list and a quote over several rows, from
+        // the end of the first (Fleet 1.48 folds these, seen on Linux).
+        (Language::Markdown, "fenced_code_block" | "html_block" | "list" | "block_quote") => {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),

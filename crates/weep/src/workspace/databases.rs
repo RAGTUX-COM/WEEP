@@ -347,6 +347,8 @@ impl Workspace {
         let mut hidden = hidden(self.databases.shown, self.databases.tables);
         // M12: the actions of a tool on a rung no language present has.
         hidden.extend(self.present.hidden_actions());
+        // A language's own actions where no file of it is (a Markdown table's).
+        hidden.extend(self.present.hidden_language_actions());
         hidden
     }
 

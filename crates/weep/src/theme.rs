@@ -3257,8 +3257,37 @@ pub struct Syntax {
     pub weight: FontWeight,
     pub italic: bool,
     pub underline: Option<Hsla>,
+    /// An underline in the text's own colour (`textDecoration` of type
+    /// `UNDERLINE` with no colour: Fleet's `link.always.visible`,
+    /// `markup.href`).
+    pub underlined: bool,
+    /// `textDecoration` of type `LINE_THROUGH`: struck through, in its
+    /// colour or else the text's.
+    pub strikethrough: Option<Option<Hsla>>,
     /// `scrollbarMarkColor`: the mark this attribute leaves on the scrollbar.
     pub scrollbar_mark: Option<Hsla>,
+}
+
+impl Syntax {
+    /// `over` laid on `self`, as a span with several keys (`markup.bold+
+    /// markup.italic`, Markdown's nesting): `over`'s colour where it has
+    /// one, the heavier weight, either's slant and lines.
+    fn under(self, over: Syntax) -> Syntax {
+        Syntax {
+            color: over.color.or(self.color),
+            background: over.background.or(self.background),
+            weight: if over.weight.0 > self.weight.0 {
+                over.weight
+            } else {
+                self.weight
+            },
+            italic: self.italic || over.italic,
+            underline: over.underline.or(self.underline),
+            underlined: self.underlined || over.underlined,
+            strikethrough: over.strikethrough.or(self.strikethrough),
+            scrollbar_mark: over.scrollbar_mark.or(self.scrollbar_mark),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3855,14 +3884,41 @@ impl Theme {
                     _ => FontWeight::NORMAL,
                 },
                 italic: a.italic,
-                underline: a.decoration.and_then(|d| d.color.map(to_hsla)),
+                underline: a
+                    .decoration
+                    .filter(|d| d.kind != Some(weep_theme::DecorationType::Strikethrough))
+                    .and_then(|d| d.color.map(to_hsla)),
+                underlined: a
+                    .decoration
+                    .is_some_and(|d| d.kind == Some(weep_theme::DecorationType::Underline)),
+                strikethrough: a
+                    .decoration
+                    .filter(|d| d.kind == Some(weep_theme::DecorationType::Strikethrough))
+                    .map(|d| d.color.map(to_hsla)),
                 scrollbar_mark: a.scrollbar_mark.map(to_hsla),
             })
         };
-        let syntax = t
+        let mut syntax: HashMap<String, Syntax> = t
             .attribute_keys()
             .filter_map(|k| Some((k.to_string(), attr(k)?)))
             .collect();
+        // WEEP's own keys (`docs/weep-ids.md`), which Fleet's themes do
+        // not have: a theme that names one is taken at its word, else each
+        // paints as the Fleet key nearest it (estimates, `docs/fleet-probe.md`,
+        // "Markdown's source: colours and folds").
+        for (own, fleet) in [
+            // A Markdown link's parentheses: the colour of metadata,
+            // apart from the link's.
+            ("weep.markup.link.bracket", "metadata"),
+            // `~~struck~~`: Fleet's strike line (its deprecated code's).
+            ("weep.markup.strikethrough", "problem.deprecated"),
+        ] {
+            if !syntax.contains_key(own) {
+                if let Some(a) = attr(fleet) {
+                    syntax.insert(own.to_string(), a);
+                }
+            }
+        }
         let selection_attr = |key: &str| t.attributes(key).and_then(|a| a.background).map(to_hsla);
         let border_attr = |key: &str| t.attributes(key).and_then(|a| a.border).map(to_hsla);
 
@@ -4508,6 +4564,18 @@ impl Theme {
 
     fn with_transparent_fallbacks(self, _t: Color) -> Theme {
         self
+    }
+
+    /// The attribute of a span whose key may be several joined by `+`
+    /// (`weep-syntax`'s Markdown: `markup.bold+markup.italic`), each laid
+    /// over the one before; a lone key's as [`Theme::syntax`].
+    pub fn syntax_mixed(&self, key: &str) -> Option<Syntax> {
+        if !key.contains('+') {
+            return self.syntax(key).copied();
+        }
+        key.split('+')
+            .filter_map(|part| self.syntax(part).copied())
+            .reduce(Syntax::under)
     }
 
     /// The attribute a highlighter capture paints as, by Fleet key, with the

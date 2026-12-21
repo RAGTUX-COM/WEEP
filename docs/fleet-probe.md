@@ -7266,6 +7266,26 @@ no theme key for them.
 | Another match of the selected text | `editor.selection.focused` at 0.45 of its opacity, with the occurrence box's inset and corners; fainter than the selection, stronger than `identifier.underCaret`'s box, the order VS Code keeps (its Dark 2026 theme: the word box 0x50, the matches 0x60 and the selection 0xDD alpha of one blue) | `SELECTION_MATCH_ALPHA` 0.45 (estimate) |
 | Longest selection matched | VS Code's `editor.selectionHighlightMaxLength` default | `analysis::SELECTION_MATCH_MAX_CHARS` 200 |
 
+**The word box under a selection** (2026-12-20, from the owner's screen recording of VS Code,
+`Screencast_20261220_223321.webm`, 2 frames a second, and VS Code's documented
+`editor.occurrencesHighlight`): two layers stack. With "wat" or "ate" selected inside the last
+"waters" of `waters` / `testing the Waters` / `WATer my Plants` / `Ants in the waters`, the
+selection highlight boxes every other case-insensitive match ("ate" in "Waters", "AT" in
+"WATer", "at" in "that"), and the occurrence highlight boxes the whole word holding the
+selection, case kept and whole words only: "waters" on its own line and the selected word
+itself, not "Waters" nor "WATer". Where both fall on one char the match's box lies over the
+word's ("wat" of line 3 reads darker than its "ers"); the selection is drawn over both. A
+selection over more than one word, or starting or ending outside the word, has no word box
+(VS Code's `wordHighlighter`: the word at the selection's start must hold the whole
+selection); an empty selection boxes the word at the caret as before. The recording shows no
+frame of a caret alone after VS Code's delay, nor several carets: WEEP keeps its caret rule and
+boxes no word while there are several carets. Neither layer has a scrollbar mark in WEEP (none
+was drawn before either). Colours are WEEP's own as before (`identifier.underCaret`'s box under
+`SELECTION_MATCH_ALPHA`'s): read off the compressed video over the background `#181A1C` the
+word box was about `#20363A`, a match alone about `#1E3740`, both stacked about `#264755` and
+the selection about `#2A6176`, the word box and a match about as strong as each other, so
+nothing of VS Code's is taken. Rule: `analysis::occurrence_word`.
+
 ## The Plugins tab (Linux, `xprobe.py` display 171, scale 2, 2026-12-19)
 
 Fleet 1.48.261 headless and offline, the fixture open, the tab opened through the gear's
@@ -7692,6 +7712,9 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 | `corner::CLOSE_AFTER_MS` | 300 | how long the popup over the counters stays once the pointer has left it and them |
 | the popup | `FILE_STATUS_MARGIN` under the counters' cut-out, at least three quarters of `PROBLEMS_CARD_WIDTH`, rows `FILE_STATUS_SIZE` + 8 (+ 4 in its lists), the problems card's shadow, `popup.*` colours, the level in `link` | |
 | Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow | |
+| the row's right end (`corner::row_right`) | 0: the row runs to the view's right edge with no margin on that side, its last box (Next; the check with no problems; the worst kind's icon in Compact View) over the scroll bar's column, centred on it when the column (`scrollbar::zone`, 12) is at least the box's 20, else on the edge, its centre 4 left of the column's (2026-12-20, the owner's request, behaviour from RustRover: its ˅ sits over the error stripe, about 4 px in from the editor's edge in `07-widget-hovers.png`) | was `FILE_STATUS_RIGHT` (21 on Linux) from the edge, left of the bar |
+| the bar's track under the row (`corner::track_top`) | while the row shows, the scroll bar's track (thumb, hovered track, marks, the pointer's zone) starts at the row's cut-out's bottom (`FILE_STATUS_SIZE` + the margins under the first line's middle, about 32 at zoom 1; under the find bar when it is open), as RustRover's error stripe starts under its widget; the thumb's length and the marks' places are scaled to that shorter track. The row takes the pointer (`occlude`): a press on it neither sets the caret in the text under it nor reaches the bar | WEEP's estimate (no RustRover size taken) |
+| what hangs under the counters (`corner::under_right`) | the popup and Reload Projects end under the counters' own end, the previous and next buttons and their gaps (2 × (20 + `CORNER_GAP`)) left over the bar, as RustRover's popup keeps off its stripe; in Compact View at the row's end | |
 
 Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
 and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
@@ -7707,3 +7730,79 @@ over WEEP's documents and the probes' reports (2026-12-20), so a rule that never
 counts as grammar until it is added. A Harper typo on a word the spellchecker also marks counts
 once. Seen headless with `harper-ls` on PATH: "6 grammar errors, 2 typos, 1 style suggestion" on
 the fixture's README.
+
+## The marks at a soft wrap (`weep.editor.softWrapMarks`, 2026-12-20)
+
+The owner asked for the marks the JetBrains IDEs draw at a soft wrap (a RustRover screenshot:
+a dim arrow after a wrapped row's last glyph, another before its continuation's text); the
+behaviour is the IDEs' (their "Show soft wrap indicators for current line only" is `caretLine`),
+the drawings, sizes and colour WEEP's own. Fleet draws no marks, so nothing here is measured
+against it: every value is an estimate on the grid soft wrap already has.
+
+| constant | value | what |
+|---|---|---|
+| a mark's cell | one column (a space's advance; a cell on the tui grid) | the start mark's room before a continuation row's text, added to `WRAP_INDENT`; the end mark's after the row's last glyph |
+| the wrap width with the marks | the width less a column, less what `WRAP_RESERVE` cannot hold of the end mark beside the scrollbar's zone, the strip its thumb and marks are drawn in (`scrollbar::zone`, 12: 4.3 at 13 px, so the mark never touches the bar's marks; a cell on the tui grid, whose reserve is 0); by a guide, a column before it | |
+| the arrows (`icons/weep/wrap-end.svg`, `wrap-start.svg`) | an 8 x 16 box drawn as wide as the cell and twice as tall (at most the row), centred on the row; a 1-unit stroke | |
+| colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
+| tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
+
+
+## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
+
+Fleet 1.48 in Preview (no Smart Mode), Dark, a scratch `cases.md` with every case (emphasis,
+links of each kind, inline and block HTML, fences in six languages, lists, a quote, setext
+headings). What it paints in the editor half (colours read off the shot, keys by the theme's
+values; where two keys share a colour in Dark the key is an estimate, marked so):
+
+| Part | Fleet | WEEP (lane md) |
+|---|---|---|
+| a heading's text, ATX and setext | `markup.heading` (#EBC88D) | the same |
+| `#` marks, a setext underline, list marks, `>`, emphasis's `*` `_` `~` | one colour, #82D2CE: `keyword` or `string.escape` (**estimate: `keyword`**) | `keyword`; emphasis's marks also in their emphasis' face |
+| `**bold**`, `__bold__` | bold | `markup.bold` (Fleet's key: `fontWeight` BOLD) |
+| `*italic*`, `_italic_` | italic | `markup.italic` |
+| `***both***`, nested | bold italic | both keys at once |
+| `~~struck~~` | its text grey (#A4A4A5), no line | struck through (the owner asked): `weep.markup.strikethrough`, by default as Fleet's `problem.deprecated` (`LINE_THROUGH` in the text's colour) |
+| a code span | its text `markup.code.block`, the backticks the text's | the same |
+| a link `[t](u "x")`, an image, references, a definition | all of it `link` (#4B8DEC), the title `string`'s pink, no underline, no italics | RustRover's form (the owner asked; a probe gives behaviour only): text, brackets and address in `link` with Fleet's `link.always.visible` underline and `markup.italic`; `(` `)` in `weep.markup.link.bracket` (by default `metadata`'s colour: **estimate**); the title `string` |
+| `<https://…>`, `<a@b.c>` | the address `link`, `<` `>` the text's | the address as a link's, `<` `>` as the parentheses |
+| a bare `https://…` | `link` | as a link's address (GFM's rule for its end) |
+| a fence | its delimiters the text's, the info string #EBC88D (**estimate: `markup.heading`**), the code `markup.code.block` whatever the language | the info string the same; the code in its own language's colours when WEEP has its grammar (the owner asked; Fleet's own setting `markdown.code.fence.editor.highlighting` says Fleet does this with its backend), else `markup.code.block` |
+| an HTML block, an inline tag | `markup.code.block` whole | HTML's own keys (the owner asked), the text between tags the editor's |
+| a quote's text | `markup.code.block` | the same |
+| `&amp;`, `\*` | not seen apart | `entityReference.html`, `string.escape` |
+
+Folds (the chevrons on hover): every heading's section (ATX and setext, a section nested in
+the one above it), each fence, each HTML block, a list, a quote. WEEP folds the same; a section
+runs to the next heading of its level or a higher one, trailing blank lines left out; an HTML
+block that opens an element folds as that element (`<details>` over the Markdown inside it up
+to `</details>`), where Fleet folds the block's own lines. Fleet also showed a chevron on one
+paragraph line (`**bold with *italic* inside**, …`), not understood and not copied.
+
+Bundled themes: `link.always.visible` (Fleet's key, its value in all three Fleet themes) is now
+kept by `make-weep-themes.py`. Shots: `before-cases-1.png`, `after-cases-*.png` and
+`fleet-cases-*.png` in the lane's scratch folder (not kept).
+
+
+## Markdown tables (WEEP's own, the `md-tables` lane, 2026-12-21)
+
+The behaviour is from a live probe of RustRover 2026.3 (`rust-rover-probe/reports/live-mdtable.md`;
+ids and settings `docs/weep-ids.md`, "A Markdown table"). Fleet 1.48 has nothing of it, so
+every value is WEEP's estimate (`editor/md_table.rs`), seen headless at scale 2 (`xprobe.py`
+display 251).
+
+| constant | value | what |
+|---|---|---|
+| `md_table::HANDLE` | 3 | a handle bar's thickness; a quarter cell in the tui skin |
+| `md_table::HANDLE_GAP` | 2 | between a bar and the text (none on the grid) |
+| `md_table::HANDLE_HIT` | 9 | what the pointer hits across a bar; half a cell on the grid |
+| `md_table::TOOLBAR_GAP` | 3 | between the toolbar and the bar or row it is on |
+| the toolbar | `FILE_STATUS_SIZE` buttons, `CORNER_COUNT_GAP` padding, `CORNER_GAP`/2 apart, 1 px `popup.border` separators three quarters of a button high; the Reload Projects box's `popup.*` colours, radius and shadow; the hover `problemsWidget.tag.weak`; tui: a row of cells on `popup.background` with marks `← → +← +→ ↑ ↓ +↑ +↓ ⊡ L C R ×` | |
+
+Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer,
+`border.focused` while their toolbar is open. Icons: WEEP's own `weep/arrow-left`,
+`weep/arrow-right`, `weep/table-column-before`, `weep/table-column-after`,
+`weep/table-row-above`, `weep/table-row-below`, `weep/align-left`, `weep/align-center`,
+`weep/align-right`, with `weep/arrow-up`, `weep/arrow-down` and expui's `inSelection` and
+`delete`. The cells lined up as drawn are inlay text of spaces with no pixel gaps, so a wide
+char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.

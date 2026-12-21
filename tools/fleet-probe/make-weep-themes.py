@@ -29,7 +29,7 @@ ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","edi
   "identifier.interface","identifier.typeParameter","identifier.namedArgument","identifier.this",
   "punctuation","punctuation.operator","key.json","key.yaml","value.yaml","tagName.html",
   "attributeName.html","attributeValue.html","markup.heading","markup.bold","markup.italic",
-  "markup.code.block","markup.href","link","link.hovered","problem.error","problem.warning",
+  "markup.code.block","markup.href","link","link.always.visible","link.hovered","problem.error","problem.warning",
   "problem.info","problem.unused","problem.deprecated","diff.added","diff.deleted","diff.modified",
   "diff.added.word","diff.deleted.word","diff.modified.word","target.match","target.match.word",
   "snippet","snippet.selected","ai.generated","debug.currentFrame",

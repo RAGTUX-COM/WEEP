@@ -1324,7 +1324,8 @@ impl Painter<'_> {
                 if span.range.start > at {
                     runs.push(plain(span.range.start - at));
                 }
-                let syntax = theme.syntax(span.attribute);
+                let syntax = theme.syntax_mixed(span.attribute);
+                let syntax = syntax.as_ref();
                 runs.push(TextRun {
                     len: span.range.len(),
                     font: self.font(

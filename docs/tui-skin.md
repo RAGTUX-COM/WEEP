@@ -180,7 +180,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Sticky lines:** the top rows of the body, filled with the editor background, with a `─` rule
   painted along the bottom edge of the last sticky row (no shadow).
 - **Soft wrap:** continuation rows show `↪` in the fold cell's column, and the wrap indent is
-  whole cells.
+  whole cells. With `weep.editor.softWrapMarks` (on by default) a wrapped row ends in `↩` in the
+  cell after its last glyph and its continuation starts with `↪` in the cell before its text,
+  in `editor.whitespaceIndicator` (the gutter's `↪` then gives way on that row).
 - **Blame:** a column of cells left of the gutter, as wide as its words: each chunk's date in
   Fleet's forms (`16:21` today, `Jan 1` this year, `Dec 31, 2025` before) right-aligned in the
   widest date's cells, two blank cells, the author (cut with `…` at 16 cells), one blank cell;

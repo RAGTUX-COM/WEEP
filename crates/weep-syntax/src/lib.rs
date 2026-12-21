@@ -21,6 +21,7 @@ pub mod grammars;
 mod highlight;
 pub mod indent;
 pub mod layers;
+mod markdown;
 mod markup;
 pub mod outline;
 mod python;
@@ -86,6 +87,11 @@ pub enum Language {
     /// Razor and Blazor (`.razor`, `.cshtml`, decision 10): C# with HTML's
     /// elements as a layer.
     Razor,
+    /// Markdown's inline grammar (tree-sitter-md's second): emphasis, links,
+    /// code spans and inline HTML inside a paragraph or a heading. Never a
+    /// file's own grammar: a layer of a Markdown file per `inline` node
+    /// (`crate::markdown`), the Markdown row's (its comments, its name).
+    MarkdownInline,
     /// A grammar a pack brought (`docs/plugins.md`, step 2): colours and
     /// folds from its queries, the rest of what is written per grammar
     /// (symbols, completion's rules, relations) left out.
@@ -93,7 +99,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 23;
+pub(crate) const LANGUAGES: usize = 24;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -171,6 +177,7 @@ impl Language {
             Language::FSharp => "fsharp",
             Language::FSharpSignature => "fsharp_signature",
             Language::Razor => "razor",
+            Language::MarkdownInline => "markdown_inline",
             Language::Pack(grammar) => grammar.name(),
         }
     }
@@ -189,6 +196,7 @@ impl Language {
         match self {
             Language::Tsx => "typescriptreact",
             Language::FSharpSignature => "fsharp",
+            Language::MarkdownInline => "markdown",
             other => other.grammar(),
         }
     }
@@ -315,6 +323,7 @@ impl Language {
             Language::FSharp,
             Language::FSharpSignature,
             Language::Razor,
+            Language::MarkdownInline,
         ]
     }
 }
@@ -400,6 +409,22 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     // `identifier.method.static`, the colour of a call, in italics).
     ("type.value", "identifier.typeParameter"),
     ("function.static", "identifier.method.static"),
+    // Markdown (`markdown`): WEEP's own capture names, on the keys Fleet
+    // paints a Markdown editor with (`docs/fleet-probe.md`, "Markdown's
+    // source: colours and folds"); a link's and its parts' keys are several at once.
+    ("markdown.heading", "markup.heading"),
+    ("markdown.mark", markdown::MARK),
+    ("markdown.info", "markup.heading"),
+    ("markdown.code", "markup.code.block"),
+    ("markdown.quote", "markup.code.block"),
+    ("markdown.plain", "punctuation"),
+    ("markdown.link", markdown::LINK),
+    ("markdown.title", "string"),
+    ("markdown.escape", "string.escape"),
+    ("markdown.entity", "entityReference.html"),
+    ("markdown.italic", "markup.italic"),
+    ("markdown.bold", "markup.bold"),
+    ("markdown.strike", markdown::STRIKE),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.
@@ -528,7 +553,14 @@ fn compile(language: Language) -> Option<Compiled> {
         Language::Markdown => HighlightConfiguration::new(
             tree_sitter_md::LANGUAGE.into(),
             "markdown",
-            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+            markdown::BLOCK_HIGHLIGHTS,
+            injections(language),
+            "",
+        ),
+        Language::MarkdownInline => HighlightConfiguration::new(
+            tree_sitter_md::INLINE_LANGUAGE.into(),
+            "markdown_inline",
+            markdown::INLINE_HIGHLIGHTS,
             injections(language),
             "",
         ),
@@ -774,16 +806,31 @@ impl Highlighter {
         };
         // An embedded language's spans over the host's, a layer's layer
         // over its own.
+        let markdown = tree.language() == Language::Markdown;
         for layer in tree.layers() {
             let Some((config, query)) = compiled(layer.language()) else {
                 continue;
             };
             for part in layer.ranges() {
                 let part = part.start.max(range.start)..part.end.min(range.end);
-                if part.start < part.end {
-                    let over = highlight::highlight_tree(config, query, layer.tree(), source, part);
-                    spans = highlight::overlay(spans, over);
+                if part.start >= part.end {
+                    continue;
                 }
+                if layer.language() == Language::MarkdownInline {
+                    // A paragraph's inlines nest in the block round them (a
+                    // heading's bold text): their keys joined.
+                    let over = markdown::inline_spans(layer.tree(), source, part);
+                    spans = markdown::merge(spans, over);
+                    continue;
+                }
+                let over =
+                    highlight::highlight_tree(config, query, layer.tree(), source, part.clone());
+                if markdown {
+                    // A fence's code and an HTML block are their own
+                    // grammar's colours, their plain text the editor's.
+                    spans = markdown::cut(spans, std::slice::from_ref(&part));
+                }
+                spans = highlight::overlay(spans, over);
             }
         }
         spans
@@ -795,14 +842,17 @@ impl Highlighter {
 fn injections(language: Language) -> &'static str {
     match language {
         Language::Rust => tree_sitter_rust::INJECTIONS_QUERY,
-        Language::Markdown => tree_sitter_md::INJECTION_QUERY_BLOCK,
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             tree_sitter_javascript::INJECTIONS_QUERY
         }
         // The injections WEEP follows into layers (`layers::embeds`).
-        Language::Html | Language::Vue | Language::Svelte | Language::Astro | Language::Razor => {
-            layers::embeds(language)
-        }
+        Language::Html
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Razor
+        | Language::Markdown
+        | Language::MarkdownInline => layers::embeds(language),
         Language::Json
         | Language::C
         | Language::Cpp
@@ -1236,6 +1286,12 @@ mod tests {
             // (`a_signature_file_is_parsed_with_the_twin`).
             if l == Language::FSharpSignature {
                 assert_eq!(l.row().id, "fsharp");
+                continue;
+            }
+            // Markdown's inline grammar is no file's: a layer of the
+            // Markdown row's files.
+            if l == Language::MarkdownInline {
+                assert_eq!(l.row().id, "markdown");
                 continue;
             }
             assert_eq!(l.row().grammar, Some(l.grammar()));

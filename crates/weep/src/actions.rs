@@ -18,6 +18,32 @@ actions!(
     ]
 );
 
+// WEEP's own (`docs/weep-ids.md`): a Markdown table's column and row
+// actions, as RustRover has them (`editor/md_table.rs`), run by the
+// workspace on a Markdown file's editor (`workspace/markdown.rs`).
+actions!(
+    markdown,
+    [
+        MdTableMoveColumnLeft,
+        MdTableMoveColumnRight,
+        MdTableInsertColumnLeft,
+        MdTableInsertColumnRight,
+        MdTableSelectColumn,
+        MdTableAlignColumnLeft,
+        MdTableAlignColumnCenter,
+        MdTableAlignColumnRight,
+        MdTableDeleteColumn,
+        MdTableMoveRowUp,
+        MdTableMoveRowDown,
+        MdTableInsertRowAbove,
+        MdTableInsertRowBelow,
+        MdTableSelectRow,
+        MdTableDeleteRow,
+        MdTableFormat,
+        MdTableInsert
+    ]
+);
+
 actions!(
     workspace,
     [

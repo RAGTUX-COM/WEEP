@@ -705,7 +705,11 @@ impl EditorView {
     }
 
     pub(super) fn smart_newline(&mut self, a: &Newline, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.quick_fix_accept(cx) && !self.accept_completion(cx) {
+        // A Markdown table's cell: Enter's `<br/>`, Shift+Enter's new row.
+        if !self.quick_fix_accept(cx)
+            && !self.accept_completion(cx)
+            && !self.md_table_newline(w.modifiers().shift, cx)
+        {
             self.newline(a, w, cx);
         }
     }
@@ -714,7 +718,11 @@ impl EditorView {
     /// next tabstop, then the snippet whose prefix ends at the caret
     /// (Fleet's `insert-snippet`), then the indent.
     pub(super) fn smart_tab(&mut self, a: &Tab, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.accept_completion(cx) && !self.snippet_step(true, cx) && !self.expand_prefix(cx) {
+        if !self.accept_completion(cx)
+            && !self.snippet_step(true, cx)
+            && !self.expand_prefix(cx)
+            && !self.md_table_tab(true, cx)
+        {
             self.tab(a, w, cx);
         }
     }
@@ -728,6 +736,10 @@ impl EditorView {
         }
         // M10: the quick fixes popup.
         if self.close_quick_fixes(cx) {
+            return;
+        }
+        // A Markdown table's toolbar (`editor/md_table.rs`).
+        if self.md_table_close(cx) {
             return;
         }
         if self.smart.completion.take().is_some() {

@@ -265,7 +265,9 @@ impl Theme {
                             .kind
                             .as_deref()
                             .map(|k| match k.to_ascii_uppercase().as_str() {
-                                "STRIKETHROUGH" => DecorationType::Strikethrough,
+                                // Fleet's themes write `LINE_THROUGH`
+                                // (`problem.deprecated`).
+                                "STRIKETHROUGH" | "LINE_THROUGH" => DecorationType::Strikethrough,
                                 "OVERLINE" => DecorationType::Overline,
                                 _ => DecorationType::Underline,
                             }),
@@ -445,6 +447,23 @@ mod tests {
         let a = t.attributes("snippet.selected").unwrap();
         assert_eq!(a.border, Some(Color::rgb(0x2A, 0x7D, 0xEB)));
         assert_eq!(a.background, None);
+    }
+
+    /// Fleet's themes strike `problem.deprecated` through with
+    /// `LINE_THROUGH`.
+    #[test]
+    fn line_through_is_a_strikethrough() {
+        let t = Theme::parse(
+            r##"{ "textAttributes": { "problem.deprecated": { "textDecoration":
+                 { "color": "#E0E1E4", "style": "SOLID", "type": "LINE_THROUGH", "thickness": 1.0 } } } }"##,
+        )
+        .unwrap();
+        let d = t
+            .attributes("problem.deprecated")
+            .unwrap()
+            .decoration
+            .unwrap();
+        assert_eq!(d.kind, Some(DecorationType::Strikethrough));
     }
 
     #[test]

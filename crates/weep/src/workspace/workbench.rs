@@ -2311,6 +2311,8 @@ impl Workspace {
             ));
             entries.push(MenuEntry::Separator);
         }
+        // A Markdown table at the caret: its actions (`workspace/markdown.rs`).
+        entries.extend(Self::markdown_table_menu(editor, cx));
         entries.extend(Self::editor_menu(cx));
         self.open_menu(entries, position, Some(focus), cx);
     }

@@ -191,6 +191,12 @@ const fn guides() -> Item {
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
 // WEEP's own (`weep.editor.highlightStyle`).
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
+// WEEP's own (`weep.editor.softWrapMarks`).
+const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
+    ("\"all\"", "On every wrapped line"),
+    ("\"caretLine\"", "On the caret's line only"),
+    ("\"off\"", "Off"),
+];
 // WEEP's own (`weep.keymap.style`).
 const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
 // The databases pack's step 14, WEEP's own (`weep.database.mcp.permissions.*`):
@@ -608,6 +614,16 @@ pub const SECTIONS: &[Section] = &[
                         "\"vscode\"",
                     )
                     .centred(),
+                    // WEEP's own, after Fleet's rows (so not beside "Enable soft
+                    // wraps"): the marks at a soft wrap (the IDEs' soft
+                    // wrap indicators, `editor/wrap_marks.rs`).
+                    item(
+                        "Show soft wrap marks",
+                        "weep.editor.softWrapMarks",
+                        Kind::Dropdown(SOFT_WRAP_MARKS),
+                        "\"all\"",
+                    )
+                    .centred(),
                 ],
             },
             Group {
@@ -688,6 +704,48 @@ pub const SECTIONS: &[Section] = &[
                     .enabled_if("spellchecker.daemon.enable", "true"),
                     item("Custom dictionaries", "spellchecker.dictionaries.hunspell", Kind::Link, "[]"),
                     item("Autocorrect replacements", "weep.autocorrect.replacements", Kind::Link, "{}"),
+                ],
+            },
+            // WEEP's own: a Markdown table's keys and handles (Fleet has
+            // none; RustRover's Smart Keys, `editor/md_table.rs`). The
+            // labels are WEEP's words.
+            Group {
+                title: Some("Markdown Tables"),
+                items: &[
+                    check(
+                        "Move between cells with Tab and Shift+Tab",
+                        "weep.markdown.tableCellNavigation",
+                        "true",
+                    ),
+                    check(
+                        "Add a row with Shift+Enter",
+                        "weep.markdown.tableNewRow",
+                        "true",
+                    ),
+                    described(
+                        "Enter in a cell breaks the line with <br/>",
+                        "weep.markdown.tableLineBreak",
+                        "true",
+                        "A table's row is one line; a new line would end the table",
+                    ),
+                    described(
+                        "Format the table while typing",
+                        "weep.markdown.tableFormatOnType",
+                        "false",
+                        "Pad every cell to its column's width, in tables whose rows all have both pipes",
+                    ),
+                    described(
+                        "Line up the cells as drawn",
+                        "weep.markdown.tableAlignVisually",
+                        "true",
+                        "Draw each cell as wide as its column's widest, the text left as it is",
+                    ),
+                    described(
+                        "Show column and row handles",
+                        "weep.markdown.tableHandles",
+                        "true",
+                        "A click on a handle opens the column's or row's toolbar",
+                    ),
                 ],
             },
             // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
@@ -1382,6 +1440,7 @@ mod tests {
                 "Caret",
                 "New File",
                 "Spelling",
+                "Markdown Tables",
                 "Smart Mode"
             ]
         );

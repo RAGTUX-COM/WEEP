@@ -636,6 +636,11 @@ pub enum Rung {
 /// id for clangd's switch between a source and its header.
 pub const SERVER_ACTIONS: &[(&str, &str)] = &[("weep/switch-source-header", "clangd")];
 
+/// The starts of the action ids that are a language's own, each with the
+/// language: Goto leaves them out of a workspace with no file of it
+/// (rule 4 of admission). A Markdown table's actions (`editor/md_table.rs`).
+pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[("weep/markdown/", "markdown")];
+
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
 /// has the rung (rule 4 of admission). An old id (`weep/cargo/*`) is
@@ -759,6 +764,16 @@ impl Present {
                     .filter(|(_, server)| !has_server(server))
                     .map(|(id, _)| *id),
             )
+            .collect()
+    }
+
+    /// The starts of the action ids of [`LANGUAGE_ACTIONS`] whose language
+    /// is not here.
+    pub fn hidden_language_actions(&self) -> Vec<&'static str> {
+        LANGUAGE_ACTIONS
+            .iter()
+            .filter(|(_, id)| !self.0.iter().any(|row| row.id == *id))
+            .map(|(start, _)| *start)
             .collect()
     }
 
@@ -1963,5 +1978,15 @@ mod tests {
         assert_eq!(args(clangd, &own), own);
         let ra = weep_lang::server("rust-analyzer").unwrap();
         assert!(args(ra, &[]).is_empty());
+    }
+
+    /// A Markdown table's actions only where a Markdown file is.
+    #[test]
+    fn markdown_actions_wait_for_a_markdown_file() {
+        assert_eq!(
+            present(&["src/main.rs"]).hidden_language_actions(),
+            ["weep/markdown/"]
+        );
+        assert!(present(&["README.md"]).hidden_language_actions().is_empty());
     }
 }

@@ -22,6 +22,7 @@ mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
 mod markers; // M10: a conflicted file's marker blocks and their chips
+mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
@@ -31,7 +32,8 @@ pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
-mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
+mod wheel;
+mod wrap_marks; // `weep.editor.softWrapMarks`: the marks at a soft wrap // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
 use crate::breakpoints::{BreakpointStore, Look};
@@ -253,6 +255,9 @@ pub struct TextMetrics {
     pub wrap_indent: f32,
     /// Soft wrap's free width at the text area's right.
     pub wrap_reserve: f32,
+    /// The start mark's room before a continuation row's text, already in
+    /// `wrap_indent` (`editor/wrap_marks.rs`; none while the marks are off).
+    pub wrap_mark: f32,
     pub centered_columns: f32,
     /// The tui skin's cell while that skin is on: the editor then sits on
     /// its grid (`on_grid`), and this is the frame's cached skin.
@@ -365,6 +370,8 @@ struct ViewOptions {
     show_guides: bool,
     soft_wrap: bool,
     wrap_by_guide: bool,
+    /// WEEP's own `weep.editor.softWrapMarks` (`editor/wrap_marks.rs`).
+    wrap_marks: wrap_marks::WrapMarks,
     sticky_lines: bool,
     sticky_max: usize,
     distraction_free: bool,
@@ -449,6 +456,7 @@ impl ViewOptions {
             show_guides: settings.editor_show_visual_guides(),
             soft_wrap: settings.editor_soft_wrap_enabled(),
             wrap_by_guide: settings.editor_guide_to_soft_wrap_by(),
+            wrap_marks: wrap_marks::WrapMarks::from_setting(settings.weep_editor_soft_wrap_marks()),
             sticky_lines: settings.editor_show_sticky_lines(),
             sticky_max: settings.editor_sticky_lines_max_count(),
             distraction_free: settings.editor_distraction_free_mode(),
@@ -569,6 +577,7 @@ impl TextMetrics {
             sticky_shadow: m.sticky_shadow,
             wrap_indent: m.wrap_indent,
             wrap_reserve: m.wrap_reserve,
+            wrap_mark: 0.,
             centered_columns: m.centered_columns,
             cell: None,
         }
@@ -1250,6 +1259,10 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// Where the bar's track starts below the view's top: under the "ide"
+    /// corner's row, which ends over the bar's column (`corner::track_top`),
+    /// else 0. Set as the corner renders, read by the bar's paint and pointer.
+    bar_top: Pixels,
     /// The bar along the view's bottom, there while a line is longer than
     /// the text area (never with soft wrap): its drag and fades, whether
     /// the pointer is on it, and the longest line's chars at a buffer
@@ -1296,6 +1309,8 @@ pub struct EditorView {
     markers: Option<(u64, Vec<weep_git::MarkerBlock>)>,
     /// Vim mode's state in this view, while the mode is on (`editor/vim.rs`).
     vim: Option<vim::VimState>,
+    /// A Markdown table's handles, toolbar and typing (`editor/md_table.rs`).
+    md_table: md_table::TableState,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1430,6 +1445,7 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
             longest: None,
@@ -1449,6 +1465,7 @@ impl EditorView {
             embed_reveal: std::cell::Cell::new(None),
             markers: None,
             vim: None,
+            md_table: Default::default(),
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -1735,6 +1752,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
+        // The bar's track starts under the "ide" corner's row, set below
+        // while that row shows.
+        self.bar_top = px(0.);
         if !self.options.file_status {
             return out;
         }
@@ -1852,7 +1872,29 @@ impl EditorView {
                 }
             };
             let hover = theme.problems_weak_tag_bg;
+            // The row runs to the view's edge, its last button over the
+            // scroll bar's column (RustRover's form); the bar's track starts
+            // under it.
+            let row_right = corner::row_right(
+                crate::scrollbar::zone(self.tm.scrollbar_thumb, &m),
+                m.file_status_size,
+            );
+            let row_bottom = status_top
+                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
+            if self.status_beside.get().is_none() {
+                self.bar_top = px(corner::track_top(
+                    Some(f32::from(row_bottom)),
+                    f32::from(self.last_bounds.size.height),
+                ));
+            }
+            // A press on the row is the row's: it neither sets the caret in
+            // the text under it (Next went from line 1 again, no further than
+            // the first problem) nor reaches the bar.
             let row = cutout(ui(div()))
+                .right(px(row_right) - shift)
+                .pr(px(0.))
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .rounded_b(px(m.file_status_radius))
                 .gap(px(m.corner_gap))
                 .map(|d| {
@@ -1942,9 +1984,13 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
-            let top = status_top
-                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
-            let right = px(m.file_status_right - m.file_status_margin) - shift;
+            let top = row_bottom;
+            let right = px(corner::under_right(
+                row_right,
+                !compact && !counters.is_empty(),
+                m.file_status_size,
+                m.corner_gap,
+            )) - shift;
             // Under the counters, the popup over it when both show.
             out.extend(self.render_reload_projects(
                 top + px(m.file_status_margin),
@@ -2247,15 +2293,19 @@ impl EditorView {
     }
 
     /// The whole-word occurrences of the identifier under the caret (its own
-    /// included), cached per buffer version and word.
+    /// included), cached per buffer version and word. Fleet boxes them for a
+    /// caret only; VS Code (`weep.editor.highlightStyle`) also for a
+    /// selection inside one word, under its selection highlight's boxes
+    /// (`analysis::occurrence_word`).
     fn occurrences(&mut self, cx: &App) -> Vec<Range<usize>> {
         let vscode = self.options.vscode_highlight;
         let doc = self.document.read(cx);
         self.cursor.sync(&doc.buffer);
-        if !self.cursor.selection.is_empty() || self.cursor.has_multiple() {
+        let selection = self.cursor.selection.range();
+        if (!vscode && !selection.is_empty()) || self.cursor.has_multiple() {
             return Vec::new();
         }
-        let Some(range) = analysis::identifier_at(&doc.buffer, self.cursor.selection.head) else {
+        let Some(range) = analysis::occurrence_word(&doc.buffer, selection) else {
             return Vec::new();
         };
         // Fleet boxes identifiers in code only: none in a plain-text file, none
@@ -2553,13 +2603,23 @@ impl EditorView {
             parameter: self.tm.inlay_hint_gap_parameter,
             cell: f32::from(self.space_width()),
         };
-        let hints_for = shown.then(|| {
+        // A Markdown table's cells drawn padded (`editor/md_table.rs`).
+        let tables = md_table::aligns_visually(self, cx);
+        let hints_for = (shown || tables).then(|| {
             let key = [pads.before, pads.after, pads.parameter, pads.cell].map(f32::to_bits);
-            (doc.inlay_generation(), version, wrap_cols, key)
+            let generation = doc.inlay_generation() ^ (u64::from(tables) << 63);
+            (generation, version, wrap_cols, key)
         });
         let mut rewrap = false;
         if self.map.hints_for != hints_for {
             let hints = if shown { doc.inlay_hints() } else { &[] };
+            let with_tables;
+            let hints = if tables {
+                with_tables = md_table::with_pads(hints, buffer, wrap_cols);
+                &with_tables[..]
+            } else {
+                hints
+            };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
             rewrap = wrap_cols.is_some() && self.map.hints != hints;
             self.map.hints = hints;
@@ -2579,7 +2639,7 @@ impl EditorView {
         }
         if self.options.wrap_by_guide {
             if let Some(g) = self.options.guides.first() {
-                return Some((*g).max(1));
+                return Some(wrap_marks::guide_columns(*g, self.tm.wrap_mark));
             }
         }
         let space = self.space_width();
@@ -2589,6 +2649,7 @@ impl EditorView {
         let width = self.last_bounds.size.width
             - px(self.tm.gutter_width)
             - px(self.tm.wrap_reserve)
+            - px(self.tm.wrap_mark)
             - self.text_offset();
         Some(((width / space).floor() as usize).max(8))
     }
@@ -4035,12 +4096,12 @@ impl EditorView {
             return None;
         }
         self.sync_map(cx);
-        let track = f32::from(self.last_bounds.size.height);
+        let view = f32::from(self.last_bounds.size.height);
         crate::scrollbar::thumb(
             f32::from(self.scroll_y + self.top_inset),
             f32::from(self.content_height() + self.top_inset),
-            track,
-            track,
+            view,
+            view - f32::from(self.bar_top),
             self.tm.scrollbar_thumb_min,
         )
     }
@@ -4134,6 +4195,7 @@ impl EditorView {
         let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
         let across = f32::from(bounds.origin.x + bounds.size.width - position.x);
         bounds.contains(&position)
+            && position.y >= bounds.origin.y + self.bar_top
             && crate::scrollbar::in_zone(across, zone)
             && self.bar_thumb(cx).is_some()
     }
@@ -4157,7 +4219,7 @@ impl EditorView {
         let Some(thumb) = self.bar_thumb(cx) else {
             return false;
         };
-        let at = f32::from(event.position.y - self.last_bounds.origin.y);
+        let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
         let (grab, jump) = thumb.press(at);
         self.bar.drag = Some(grab);
         if let Some(scroll) = jump {
@@ -4313,7 +4375,7 @@ impl EditorView {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
             if let Some(thumb) = self.bar_thumb(cx) {
-                let at = f32::from(event.position.y - self.last_bounds.origin.y);
+                let at = f32::from(event.position.y - self.last_bounds.origin.y - self.bar_top);
                 self.bar_scroll_to(thumb.drag(at, grab), cx);
             }
             return;
@@ -5330,6 +5392,7 @@ impl EntityInputHandler for EditorView {
         let pairs = self.language(cx).is_some_and(Language::auto_pairs);
         let indenter = self.options.indenter;
         let mut chars = text.chars();
+        let md_mark = self.md_table_mark(cx);
         match (chars.next(), chars.next()) {
             (Some(c), None) => {
                 self.edit(cx, |cur, b| cur.type_char(b, c, pairs, indenter));
@@ -5339,6 +5402,8 @@ impl EntityInputHandler for EditorView {
             _ => self.edit(cx, |c, b| c.insert(b, text)),
         }
         self.after_edit(cx);
+        // A Markdown table formatted as one types (`editor/md_table.rs`).
+        self.md_table_typed(md_mark, cx);
         self.smart_typed(text, cx);
     }
 
@@ -5805,6 +5870,7 @@ impl EditorView {
         let expansion = self.render_macro_expansion(window, cx);
         let read_only_card = self.render_read_only_hint(window, cx);
         let marker_chips = self.render_marker_chips(window, cx);
+        let md_table = self.render_md_table(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
@@ -5905,6 +5971,7 @@ impl EditorView {
             .children(expansion)
             .children(read_only_card)
             .children(marker_chips)
+            .children(md_table)
     }
 }
 
@@ -6077,24 +6144,28 @@ fn line_runs(
     let plain = editor_font(base_weight, false, theme, options);
     let mut runs: Vec<TextRun> = Vec::new();
     let mut cursor = 0;
-    let push =
-        |runs: &mut Vec<TextRun>, len: usize, font: Font, color: Hsla, underline: Option<Hsla>| {
-            if len == 0 {
-                return;
-            }
-            runs.push(TextRun {
-                len,
-                font,
-                color,
-                background_color: None,
-                underline: underline.map(|color| gpui::UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                strikethrough: None,
-            });
-        };
+    // A run's underline and strike line, each in its colour.
+    type Lines = (Option<Hsla>, Option<Hsla>);
+    let push = |runs: &mut Vec<TextRun>, len: usize, font: Font, color: Hsla, lines: Lines| {
+        if len == 0 {
+            return;
+        }
+        runs.push(TextRun {
+            len,
+            font,
+            color,
+            background_color: None,
+            underline: lines.0.map(|color| gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: lines.1.map(|color| gpui::StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(color),
+            }),
+        });
+    };
     for (range, attribute) in spans {
         let start = line.display_byte_for_source_byte(range.start).max(cursor);
         let end = line
@@ -6108,9 +6179,11 @@ fn line_runs(
             start - cursor,
             plain.clone(),
             theme.editor_text,
-            None,
+            (None, None),
         );
-        let style = theme.syntax(attribute);
+        // A key may be several (`markup.bold+markup.italic`).
+        let style = theme.syntax_mixed(attribute);
+        let style = style.as_ref();
         let color = style.and_then(|s| s.color).unwrap_or(theme.editor_text);
         let font = match style {
             Some(s) => {
@@ -6123,13 +6196,11 @@ fn line_runs(
             }
             None => plain.clone(),
         };
-        push(
-            &mut runs,
-            end - start,
-            font,
-            color,
-            style.and_then(|s| s.underline),
-        );
+        let lines = style.map_or((None, None), |s| {
+            let underline = s.underline.or(s.underlined.then_some(color));
+            (underline, s.strikethrough.map(|c| c.unwrap_or(color)))
+        });
+        push(&mut runs, end - start, font, color, lines);
         cursor = end;
     }
     push(
@@ -6137,7 +6208,7 @@ fn line_runs(
         line.text.len() - cursor,
         plain.clone(),
         theme.editor_text,
-        None,
+        (None, None),
     );
     if runs.is_empty() {
         runs.push(TextRun {
@@ -6320,6 +6391,8 @@ struct LaidOutRow {
     continuation: bool,
     /// The row goes on on the next display row.
     continues: bool,
+    /// The soft wrap's marks the row shows: before its text, after it.
+    wrap_marks: (bool, bool),
     /// The blame column's bar colour for this row and, on a chunk's first
     /// row, its label.
     blame: Option<BlameLayout>,
@@ -6502,6 +6575,25 @@ impl Element for EditorElement {
         if let Some(embed) = &embed {
             tm = embed::embed_metrics(tm, embed);
         }
+        // The marks at a soft wrap: a column before a continuation row's
+        // text (in the wrap indent, so every mapping follows) and what the
+        // free width at the right cannot hold of the end mark.
+        let mark_room = wrap_marks::room(
+            options.wrap_marks,
+            options.soft_wrap,
+            f32::from(space_width),
+            tm.wrap_reserve,
+            // Clear of the whole strip the bar's marks are drawn in, not
+            // only of its thumb.
+            if tm.scrollbar_thumb > 0. {
+                crate::scrollbar::zone(tm.scrollbar_thumb, cx.global::<Metrics>())
+            } else {
+                0.
+            },
+        );
+        tm.wrap_indent += mark_room.start;
+        tm.wrap_reserve += mark_room.end;
+        tm.wrap_mark = mark_room.start;
         // The blame column follows its text (M10 git pass): laid out before
         // the view reads its text offset.
         let blame_now = blame::now();
@@ -7281,6 +7373,13 @@ impl Element for EditorElement {
                     spaces,
                     continuation: seg > 0,
                     continues: map.continues(row, seg),
+                    wrap_marks: wrap_marks::row_marks(
+                        options.wrap_marks,
+                        seg > 0,
+                        map.continues(row, seg),
+                        options.wrap_marks == wrap_marks::WrapMarks::CaretLine
+                            && selections.iter().any(|(_, head)| head.row == row),
+                    ),
                     blame,
                 });
                 d += 1;
@@ -8172,6 +8271,23 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
+                    // The soft wrap's marks beside the row's text.
+                    if laid.wrap_marks != (false, false) {
+                        wrap_marks::paint_fleet(
+                            &wrap_marks::RowMarks {
+                                start: laid.wrap_marks.0,
+                                end: laid.wrap_marks.1,
+                                text_x: row_text_x,
+                                text_width: laid_text_width(laid, prepaint.space_width, &tm),
+                                y,
+                                line_height: lh,
+                                cell: prepaint.space_width,
+                                color: theme.whitespace_indicator,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
                     // M9: the row's notes after its last glyph.
                     if let Some((x, note)) = &laid.end_note {
                         let _ = note.paint(
@@ -8338,16 +8454,24 @@ impl Element for EditorElement {
             // the content it measures includes the overscroll past the last line.
             // While the find bar is open its band is part of the range (Fleet's thumb
             // for `main.rs` shrinks from 522.5 to 495 and starts at 113, M10).
-            let inset = self.editor.read(cx).top_inset;
+            let (inset, bar_top) = {
+                let e = self.editor.read(cx);
+                (e.top_inset, e.bar_top.min(bounds.size.height))
+            };
             let total =
                 prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
-            let track_h = bounds.size.height;
+            // The track starts under the "ide" corner's row (`bar_top`).
+            let bar_bounds = Bounds::new(
+                point(bounds.origin.x, bounds.origin.y + bar_top),
+                size(bounds.size.width, bounds.size.height - bar_top),
+            );
+            let track_h = bar_bounds.size.height;
             // Under the pointer, or held, the thumb is wider on a track, the colours
             // fading in (`scrollbar.rs`); the track goes under the marks.
             let bar = crate::scrollbar::thumb(
                 f32::from(prepaint.scroll_y + inset),
                 f32::from(total),
-                f32::from(track_h),
+                f32::from(bounds.size.height),
                 f32::from(track_h),
                 tm.scrollbar_thumb_min,
             )
@@ -8370,7 +8494,7 @@ impl Element for EditorElement {
                 let short = m.scrollbar_track_end;
                 crate::scrollbar::paint_track(
                     window,
-                    bounds,
+                    bar_bounds,
                     gpui::Axis::Vertical,
                     &look,
                     (wide, short),
@@ -8383,7 +8507,7 @@ impl Element for EditorElement {
             if options.scrollbar_marks {
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
-                    let y = bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
+                    let y = bar_bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(right - px(tm.scrollbar_mark_width), y),
@@ -8413,7 +8537,7 @@ impl Element for EditorElement {
             if let Some((thumb, look, wide)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
-                    bounds,
+                    bar_bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
@@ -8611,6 +8735,8 @@ fn paint_tui(
     let open_glyph = glyph("▾", theme.fold_icon, window);
     let folded_glyph = glyph("▸", theme.fold_icon, window);
     let wrap_glyph = glyph("↪", theme.text_tertiary, window);
+    let wrap_start_glyph = glyph(wrap_marks::TUI_START, theme.whitespace_indicator, window);
+    let wrap_end_glyph = glyph(wrap_marks::TUI_END, theme.whitespace_indicator, window);
     // M12: a bookmark, `■` in the bookmark's yellow.
     let bookmark_glyph = glyph(bookmarks::GLYPH, theme.icon_yellow, window);
     let in_cell = |g: &ShapedLine, x: Pixels| x + ((w - g.width) / 2.).max(px(0.));
@@ -8933,7 +9059,8 @@ fn paint_tui(
         let fold_mark = match laid.chevron {
             Some(true) => Some(&folded_glyph),
             Some(false) => Some(&open_glyph),
-            None if laid.continuation => Some(&wrap_glyph),
+            // (Not where the row shows its own mark before its text.)
+            None if laid.continuation && !laid.wrap_marks.0 => Some(&wrap_glyph),
             None if bookmark_spot == Some(bookmarks::Spot::Fold) => Some(&bookmark_glyph),
             None => None,
         };
@@ -8992,6 +9119,25 @@ fn paint_tui(
                 let _ = folded
                     .tail
                     .paint(point(x + w, y), lh, TextAlign::Left, None, window, cx);
+            }
+            // The soft wrap's marks: `↪` before the row's text, `↩` after it.
+            if laid.wrap_marks != (false, false) {
+                wrap_marks::paint_tui(
+                    &wrap_marks::RowMarks {
+                        start: laid.wrap_marks.0,
+                        end: laid.wrap_marks.1,
+                        text_x: row_text_x,
+                        text_width: laid_text_width(laid, prepaint.space_width, &tm),
+                        y,
+                        line_height: lh,
+                        cell: px(cell.w),
+                        color: theme.whitespace_indicator,
+                    },
+                    &wrap_start_glyph,
+                    &wrap_end_glyph,
+                    window,
+                    cx,
+                );
             }
             // M9: the row's notes after its last glyph.
             if let Some((x, note)) = &laid.end_note {
@@ -9301,6 +9447,17 @@ fn paint_selection_piece(
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
+    }
+}
+
+/// How far a laid row's drawing reaches from its text's left: its text, and
+/// on a folded head the mark and the block's tail after it.
+fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> Pixels {
+    match &laid.folded {
+        Some(f) => {
+            laid.shaped.x_for_index(f.at) + space_width * tm.folded_mark_cells + f.tail.width
+        }
+        None => laid.shaped.width,
     }
 }
 
