@@ -131,6 +131,10 @@ pub struct Program {
     /// ([`Server::ts_plugin`]): vtsls' `tsserver.globalPlugins`. `None`
     /// for a program that takes none.
     pub plugins_at: Option<&'static str>,
+    /// The C# and F# pack's rung 1: the projects the program is told to
+    /// load after the handshake, for one that finds none by itself
+    /// (roslyn-ls'). `None` for a program that looks for them itself.
+    pub open_projects: Option<OpenProjects>,
 }
 
 impl Program {
@@ -140,8 +144,42 @@ impl Program {
             name,
             args,
             plugins_at: None,
+            open_projects: None,
         }
     }
+}
+
+/// The C# and F# pack's rung 1: how a server is told which projects to
+/// load (`weep_lsp::projects`). The workspace's one solution, where it has
+/// exactly one, is sent as `{"solution": <uri>}`; else every project file
+/// as `{"projects": [<uri>, ...]}` (roslyn-ls' `solution/open` and
+/// `project/open`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenProjects {
+    /// A solution's file name patterns (`*.sln`; `*` any run of chars).
+    pub solutions: &'static [&'static str],
+    /// The notification that opens one solution.
+    pub solution_method: &'static str,
+    /// A project's file name patterns (`*.csproj`).
+    pub projects: &'static [&'static str],
+    /// The notification that opens projects.
+    pub projects_method: &'static str,
+}
+
+/// The C# and F# pack's rung 1: a document a server hands out that is no
+/// file (a decompiled type, a source generator's output): its URI's
+/// scheme, and the request that gives its text. WEEP shows it read-only
+/// (`weep_lsp::documents`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Documents {
+    pub scheme: &'static str,
+    pub request: &'static str,
+    /// Where the request's parameters hold the URI, a dotted path:
+    /// `textDocument.uri` (csharp-ls' `csharp/metadata`) or `uri` (LSP
+    /// 3.18's `workspace/textDocumentContent`, roslyn-ls').
+    pub uri_at: &'static str,
+    /// The answer's field that holds the text.
+    pub text: &'static str,
 }
 
 /// The web pack's step 7: a plugin a framework's server needs inside the
@@ -190,8 +228,32 @@ pub struct ToldOf {
 pub struct Reworded {
     /// How the server's message starts.
     pub starts: &'static str,
-    /// WEEP's words for it; `None` drops it.
+    /// The C# and F# pack's rung 1: how it ends, where the middle varies
+    /// (roslyn-ls' "Project <path> has unresolved dependencies"); empty
+    /// for any end.
+    pub ends: &'static str,
+    /// WEEP's words for it; `None` drops it. A `{}` in them is the
+    /// message's middle, between `starts` and `ends`.
     pub says: Option<&'static str>,
+}
+
+impl Reworded {
+    /// The message's middle, between [`Reworded::starts`] and
+    /// [`Reworded::ends`], when `text` is this one (trimmed).
+    pub fn middle<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let rest = text.trim().strip_prefix(self.starts)?;
+        if self.ends.is_empty() {
+            return Some(rest);
+        }
+        rest.strip_suffix(self.ends)
+    }
+
+    /// WEEP's words for `text`, `{}` filled with its middle. `None` for
+    /// another message, or one this drops.
+    pub fn words(&self, text: &str) -> Option<String> {
+        let middle = self.middle(text)?;
+        Some(self.says?.replace("{}", middle.trim()))
+    }
 }
 
 /// What a project must hold for a server to run in it at all (rule 4 of
@@ -319,7 +381,9 @@ pub struct Install {
 /// What a package manager installs into WEEP's own folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
-    /// The program that installs (`npm`).
+    /// The program that installs: `npm`, `uv`, or `dotnet` (the C# and F#
+    /// pack: `dotnet tool install --tool-path <folder> <id>`, one package,
+    /// pinned as `<id>@<version>`).
     pub manager: &'static str,
     /// The packages, as the manager names them.
     pub packages: &'static [&'static str],
@@ -370,6 +434,12 @@ pub struct Server {
     /// The toolchain kind that may carry the program and under which it
     /// starts (rustup's `rust-analyzer` component).
     pub toolchain: Option<&'static str>,
+    /// The C# and F# pack's rung 1: the environment of a family of tools
+    /// the server's process gets, by name (`dotnet`: the variables every
+    /// .NET process WEEP starts gets, `weep_toolchain::environment_of`),
+    /// set after the chosen toolchain's variables. `None`: the
+    /// process inherits WEEP's environment as it is.
+    pub environment: Option<&'static str>,
     /// rust-analyzer's own requests and client capabilities
     /// (`experimental/*`, `rust-analyzer/*`) are sent to this server.
     pub rust_analyzer: bool,
@@ -422,6 +492,46 @@ pub struct Server {
     /// The web pack's step 7: the server's messages said otherwise
     /// ([`Reworded`]; Astro's warnings of a missing Astro or Prettier).
     pub messages: &'static [Reworded],
+    /// The C# and F# pack's rung 1: lines of the server's log
+    /// (`window/logMessage`) said to the user, once a session ([`Reworded`]:
+    /// roslyn-ls' word that a project is not restored, which it says only
+    /// there).
+    pub logged: &'static [Reworded],
+    /// The C# and F# pack's rung 1: the documents the server hands out
+    /// that are no files ([`Documents`]).
+    pub documents: &'static [Documents],
+    /// The argument a server takes a folder of its own state after
+    /// (FsAutoComplete's `--state-directory`, whose default is the working
+    /// folder, so the project): it is given a folder of WEEP's cache, one
+    /// per server and root, and never writes its state into the project.
+    pub state_folder_arg: Option<&'static str>,
+    /// How the server's semantic tokens paint, before the common mapping
+    /// onto Fleet's keys (`weep_lsp::semantic`): the first rule that takes
+    /// a token decides. A server whose tokens would paint over colours
+    /// tree-sitter already gives as Fleet does (FsAutoComplete's: a
+    /// function's declaration sent as its call, a module as a plain name)
+    /// names the few it adds and leaves the rest (`*`) to the grammar.
+    pub semantic_keys: &'static [SemanticKey],
+}
+
+/// A rule of [`Server::semantic_keys`]: a token of the legend's type
+/// `kind` (`*` any), carrying `modifier` when one is named, paints as
+/// `key`; with no key it paints nothing, the grammar's colour staying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticKey {
+    pub kind: &'static str,
+    pub modifier: Option<&'static str>,
+    pub key: Option<&'static str>,
+}
+
+impl SemanticKey {
+    /// Whether the rule takes a token of `kind` with `modifiers`.
+    pub fn takes(&self, kind: &str, modifiers: &[String]) -> bool {
+        (self.kind == "*" || self.kind == kind)
+            && self
+                .modifier
+                .is_none_or(|m| modifiers.iter().any(|x| x == m))
+    }
 }
 
 /// The language with this id.
@@ -682,6 +792,7 @@ impl Server {
         init_options: "",
         init_settings_at: None,
         toolchain: None,
+        environment: None,
         rust_analyzer: false,
         install: None,
         push_settings: false,
@@ -696,6 +807,10 @@ impl Server {
         arguments_key: None,
         colours_again: &[],
         messages: &[],
+        logged: &[],
+        documents: &[],
+        state_folder_arg: None,
+        semantic_keys: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1486,11 +1601,11 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server and Svelte's never ask for their
-            // settings; Svelte's takes them at the start too.
+            // Only the JSON server, Svelte's and FsAutoComplete never ask
+            // for their settings; Svelte's takes them at the start too.
             assert_eq!(
                 s.push_settings,
-                ["json", "svelte"].contains(&s.id),
+                ["json", "svelte", "fsautocomplete"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1584,7 +1699,7 @@ mod tests {
     }
 
     /// The C# and F# pack's rung 0 (`docs/csharp.md`): two rows with their
-    /// grammars and comment marks and nothing else, and nothing of either
+    /// grammars and comment marks (and rung 1's server), and nothing of either
     /// present without one of their files: the solution and project files,
     /// `global.json` and the rest of a .NET folder bring no row (rule 4).
     #[test]
@@ -1610,12 +1725,71 @@ mod tests {
             assert_eq!(of_path(Path::new(path)), Some(row), "{path}");
             assert_eq!(present([path]), [row], "{path}");
         }
+        // Rung 1: C#'s server row, roslyn-ls else csharp-ls; nothing else.
+        assert_eq!(cs.servers, ["roslyn"]);
+        let roslyn = server("roslyn").unwrap();
+        let programs: Vec<&str> = roslyn.programs.iter().map(|p| p.name).collect();
+        assert_eq!(
+            programs,
+            [
+                "roslyn-language-server",
+                "Microsoft.CodeAnalysis.LanguageServer",
+                "csharp-ls"
+            ]
+        );
+        // Its tokens keep rung 0's key of each kind: a namespace in a
+        // type's colour, a static method a call's, a struct's name left to
+        // the grammar, what it does not name the common mapping's.
+        let taken = |kind: &str, m: &[String]| {
+            roslyn
+                .semantic_keys
+                .iter()
+                .find(|k| k.takes(kind, m))
+                .map(|k| k.key)
+        };
+        assert_eq!(taken("namespace", &[]), Some(Some("identifier.type")));
+        assert_eq!(
+            taken("method", &["static".to_string()]),
+            Some(Some("identifier.function.call"))
+        );
+        assert_eq!(taken("struct", &[]), Some(None));
+        assert_eq!(taken("parameter", &[]), None);
+        // Rung 1: F#'s server is FsAutoComplete, started once a
+        // workspace in a state folder of WEEP's, saying a missing Fantomas
+        // in WEEP's words.
+        assert_eq!(fs.servers, ["fsautocomplete"]);
+        let fsac = server("fsautocomplete").unwrap();
+        assert_eq!(fsac.roots, Roots::Workspace);
+        assert_eq!(fsac.state_folder_arg, Some("--state-directory"));
+        assert_eq!(fsac.environment, Some("dotnet"));
+        let package = fsac.install.as_ref().and_then(|i| i.into_folder.as_ref());
+        assert_eq!(
+            package.map(|p| (p.manager, p.packages)),
+            Some(("dotnet", &["fsautocomplete"][..]))
+        );
+        assert!(fsac.init_from_settings && fsac.push_settings);
+        assert_eq!(
+            (fsac.settings, fsac.section),
+            ("weep.fsautocomplete", "FSharp")
+        );
+        assert!(fsac.messages[0]
+            .says
+            .unwrap()
+            .contains("dotnet tool install"));
+        let mutable = ["mutable".to_string()];
+        let taken = |kind: &str, m: &[String]| {
+            fsac.semantic_keys
+                .iter()
+                .find(|k| k.takes(kind, m))
+                .map(|k| k.key)
+        };
+        assert_eq!(
+            taken("variable", &mutable),
+            Some(Some("identifier.variable.mutable"))
+        );
+        assert_eq!(taken("function", &[]), Some(None));
         for row in [cs, fs] {
-            assert!(
-                row.servers.is_empty() && row.toolchain.is_none(),
-                "{}",
-                row.id
-            );
+            assert!(row.toolchain.is_none(), "{}", row.id);
             assert!(
                 row.adapter.is_none() && row.build_tool.is_none(),
                 "{}",

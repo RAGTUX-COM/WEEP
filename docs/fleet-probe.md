@@ -7526,6 +7526,31 @@ Symbols tool (Fleet's tool not seen on .NET files), C#'s `complete-statement` (I
 as JavaScript's), F#'s folds of a declaration over several lines, the tui glyphs (`C` in
 `icon_green`, `F` in `icon_blue`, `@` in `icon_green`) and the icons' drawings.
 
+## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
+
+The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on
+ReSharper's backend, never on this disk, so nothing here was seen in Fleet; every value is an
+estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| FsAutoComplete's semantic tokens | only `variable` with `mutable` paints, as `identifier.variable.mutable` (Fleet's key: the theme's underline); every other token keeps the grammar's colour of "C# and F#: the colours of a file" | `packs/dotnet/languages.toml`, `semantic_keys`; on `SHAPES_FS` the common mapping would paint a declaration as a call, a namespace and `this` as plain names, a pattern's union case as a constant (`weep-lsp/src/fsharp.rs`, `semantic_tokens_leave_the_grammars_colours`) |
+| A missing Fantomas | "Fantomas is not installed, so F# files are not reformatted: dotnet tool install fantomas (in the project), or dotnet tool install --global fantomas", once a session, as a notification of FsAutoComplete's | the row's `messages`, in place of its "No Fantomas install was found." and its two install buttons |
+| The state folder | `server-state/<row>/<root's name>-<FNV-1a of its path>` in WEEP's cache | `weep-lsp/src/servers.rs`, `state_folder` |
+
+## C#'s server: what it paints and says (WEEP's own, the `cs-server` lane, 2026-12-20)
+
+The C# and F# pack's rung 1 for C# (`docs/csharp.md`, "Rung 1: C#'s server"). Fleet ran C# on
+ReSharper's backend, never on this disk, so nothing here was seen in Fleet; every value is an
+estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| roslyn-ls' and csharp-ls' semantic tokens | each kind on rung 0's key for it ("C# and F#: the colours of a file"): `namespace`, `type`, `class`, `recordClass`, `interface`, `delegate`, `typeParameter` as `identifier.type`; `method` and `extensionMethod` as `identifier.function.call` (static too, not italic); `property`, `field`, `event`, `constant` as `identifier.field`; `controlKeyword` as `keyword`; `stringVerbatim` and `stringEscapeCharacter` as `string`; the `xmlDocComment*` kinds as `comment.doc`; `excludedCode` as `comment`; `struct`, `recordStruct`, `enum` left to the grammar (a struct's and an enum's name where declared is `identifier.typeParameter`'s colour in Fleet); the rest the common mapping | `packs/dotnet/languages.toml`, `semantic_keys`; `weep-lsp/src/csharp.rs` checks seven tokens of each server. What changes against rung 0: names the grammar could not tell (`Console` and `Math` before a `.` in a type's colour, a field read alone in a field's), by rung 0's own rule of kinds; kept by the owner on 2026-12-21 (a `{ kind = "*" }` rule would leave every colour to the grammar, as F#'s row does) |
+| The project not restored | "<path of the project> is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself", once a session, as a warning of the server's | the row's `logged`, from roslyn-ls' log line "Project <path> has unresolved dependencies" (it says it nowhere else) |
+| Inlay hints on by default | parameter names (literal arguments too) and types (`var`'s, implicit ones) | the row's `defaults`; Rider shows parameter-name hints by default (the probe), roslyn-ls' own defaults are off |
+| A server's documents | kept as read-only files in `server-documents/<row>/` of WEEP's cache, the read-only card on an edit | `smart/documents.rs` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project

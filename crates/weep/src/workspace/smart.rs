@@ -58,9 +58,11 @@ use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 mod format; // the web pack's step 2: a reformat's steps, before a save too
 mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
 pub(in crate::workspace) use frameworks::index_languages;
+mod documents; // the C# and F# pack's rung 1: a server's documents that are no files of the user's
 mod inlay;
 pub(super) mod install; // M11: a missing server, and its install on a click (a pack's missing programs too)
 mod markup; // the web pack: schemas, colours, links
+mod projects; // the C# and F# pack's rung 1: projects a server is told, its log said
 mod rename;
 pub(super) mod source_header; // C and C++: clangd's switch between source and header
 
@@ -279,6 +281,13 @@ pub(super) struct Server {
     /// (`smart/frameworks.rs`): `exited` for everything else, still polled
     /// until its process ends so `exit` follows `shutdown`'s answer.
     stopping: bool,
+    /// The C# and F# pack's rung 1: what its program is told to load
+    /// (`smart/projects.rs`), and what it was last told.
+    opens: Option<&'static weep_lang::OpenProjects>,
+    opened: Option<(&'static str, Value)>,
+    /// Its temporary folder (`TMPDIR` as it was started), where it may
+    /// write files for the user to read (`smart/documents.rs`).
+    temp: PathBuf,
     _pump: Task<()>,
 }
 
@@ -367,6 +376,12 @@ pub(super) struct SmartMode {
     format: format::FormatState,
     /// The web pack's step 7 (`smart/frameworks.rs`).
     frameworks: frameworks::FrameworkState,
+    /// The C# and F# pack's rung 1: the log lines said (a row's id and its
+    /// entry's start), once a session (`smart/projects.rs`).
+    logged: std::collections::HashSet<(&'static str, &'static str)>,
+    /// The files servers wrote or handed out for the user to read
+    /// (`smart/documents.rs`): their documents are read-only.
+    handed_out: std::collections::HashSet<PathBuf>,
 }
 
 impl SmartMode {
@@ -400,6 +415,8 @@ impl SmartMode {
             synced: HashMap::new(),
             format: Default::default(),
             frameworks: Default::default(),
+            logged: Default::default(),
+            handed_out: Default::default(),
         }
     }
 }
@@ -1116,6 +1133,11 @@ impl Workspace {
         };
         // C and C++: clangd told of a CMake build folder it would not find.
         crate::pack::server_arguments(row, &root, &mut command.args);
+        // The C# and F# pack's rung 1: a server's state in WEEP's cache,
+        // never in the project (FsAutoComplete's `--state-directory`), the
+        // temporary folder's where the machine names no cache.
+        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
+        command.set_state_folder(&cache, &root);
         // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
@@ -1136,6 +1158,17 @@ impl Workspace {
         // Decision 3: the `http` section's proxy also in the environment,
         // read before the section is asked for.
         command.set_proxy_env(&sections);
+        // The C# and F# pack's rung 1: what its program is told to load,
+        // and its temporary folder.
+        let opens = command.program_row().and_then(|p| p.open_projects.as_ref());
+        let temp = command
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "TMPDIR")
+            .and_then(|(_, v)| v.clone())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -1171,6 +1204,9 @@ impl Workspace {
             pending: HashMap::new(),
             plugins,
             stopping: false,
+            opens,
+            opened: None,
+            temp,
             _pump: pump,
         });
         let ix = self.smart.servers.len() - 1;
@@ -1212,6 +1248,8 @@ impl Workspace {
         match event {
             Event::Ready => {
                 self.smart.servers[ix].ready = true;
+                // The C# and F# pack's rung 1: the projects it loads.
+                self.open_projects(ix);
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
                     self.request_run_icons(&path, cx);
@@ -1276,6 +1314,8 @@ impl Workspace {
                 self.notify(level, name, Some(text), cx);
             }
             Event::Log(line) => {
+                // The C# and F# pack's rung 1: a line its row says.
+                self.server_logged(ix, &line, cx);
                 let log = &mut self.smart.servers[ix].log;
                 log.push_back(line);
                 while log.len() > 200 {
@@ -1321,6 +1361,14 @@ impl Workspace {
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
                     self.request_inlay_hints(&path, cx);
+                }
+            }
+            // The C# and F# pack's rung 1: roslyn-ls' first answers are of
+            // a file it had not yet found in a project.
+            Event::RefreshDiagnostics => {
+                let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
+                for path in paths {
+                    self.request_pulled_diagnostics(&path, cx);
                 }
             }
             Event::Content { id, uri } => self.content_requested(ix, id, uri, cx),
@@ -1441,6 +1489,11 @@ impl Workspace {
         // Read only for a server that opens it: a document offered again
         // to servers that all have it copies nothing.
         let mut text: Option<String> = None;
+        // The C# and F# pack's rung 1: a file a server wrote for the user
+        // to read is read-only.
+        if self.smart.handed_out.contains(&path) {
+            doc.update(cx, |d, cx| d.hold_read_only(cx));
+        }
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
@@ -1906,6 +1959,8 @@ impl Workspace {
                     return;
                 };
                 let enc = server.client.encoding();
+                // The C# and F# pack's rung 1: the row's own rules first.
+                let row = server.row;
                 let Some(synced) = server.open.get(&path) else {
                     return;
                 };
@@ -1930,8 +1985,11 @@ impl Workspace {
                     let spans: Vec<SemanticSpan> = weep_lsp::semantic::decode(&data, &legend)
                         .into_iter()
                         .filter_map(|t| {
-                            let attribute =
-                                weep_lsp::semantic::fleet_attribute(&t.kind, &t.modifiers)?;
+                            let attribute = weep_lsp::semantic::server_attribute(
+                                Some(row),
+                                &t.kind,
+                                &t.modifiers,
+                            )?;
                             let line = index.line(t.line as usize)?;
                             let start = index.offset(lsp::Position::new(t.line, t.start), enc);
                             let end_col = weep_lsp::column_from_lsp(line, t.start + t.len, enc);
@@ -2888,7 +2946,9 @@ impl Workspace {
                 return;
             }
             let enc = this.encoding_of(server);
-            this.open_targets(title, targets, enc, cx);
+            // The C# and F# pack's rung 1: a decompiled type or a
+            // generated source the server hands out, read-only.
+            this.open_server_targets(server, title, targets, enc, cx);
         };
         let (servers, reply) = (servers.into(), Box::new(reply));
         if type_def {

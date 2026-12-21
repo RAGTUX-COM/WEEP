@@ -128,7 +128,7 @@ impl Workspace {
     /// the open files.
     fn install_server(&mut self, row: &'static weep_lang::Server, cx: &mut Context<Self>) {
         let Some(own) = servers_dir() else { return };
-        let Some((program, args)) = weep_lsp::servers::install_command(row, &own) else {
+        let Some(install) = weep_lsp::servers::install_command(row, &own) else {
             return;
         };
         if !self.smart.installing.insert(row.id) {
@@ -136,14 +136,25 @@ impl Workspace {
         }
         let name = row.name;
         self.notify(Level::Info, format!("Installing {name}..."), None, cx);
-        let folder = weep_lsp::servers::own_folder(&own, row);
         cx.spawn(async move |this, cx| {
-            let shown = program.display().to_string();
+            let shown = install.program.display().to_string();
             let done = cx
                 .background_spawn(async move {
-                    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-                    let mut command = std::process::Command::new(&program);
-                    command.args(&args).stdin(std::process::Stdio::null());
+                    // Made first: the install runs in it (`InstallCommand::cwd`).
+                    std::fs::create_dir_all(&install.cwd).map_err(|e| e.to_string())?;
+                    let mut command = std::process::Command::new(&install.program);
+                    command
+                        .args(&install.args)
+                        .current_dir(&install.cwd)
+                        .stdin(std::process::Stdio::null());
+                    // The C# and F# pack: `dotnet`'s environment (no
+                    // telemetry, no first-run certificate).
+                    for (name, value) in &install.env {
+                        match value {
+                            Some(value) => command.env(name, value),
+                            None => command.env_remove(name),
+                        };
+                    }
                     // `npm.cmd` runs in cmd.exe, a console program, and a
                     // release WEEP has no console: without CREATE_NO_WINDOW
                     // the install would show a console window of its own.

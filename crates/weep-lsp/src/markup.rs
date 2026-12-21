@@ -59,7 +59,9 @@ pub fn lines(markdown: &str) -> Vec<Line> {
             continue;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        // A line of nothing but what goes (a command's link) is blank.
+        let gone = !trimmed.is_empty() && strip_inline(trimmed).trim().is_empty();
+        if trimmed.is_empty() || gone {
             if out.last().is_some_and(|l| !l.text.is_empty() || l.code) {
                 out.push(Line {
                     text: String::new(),
@@ -98,9 +100,15 @@ pub fn lines(markdown: &str) -> Vec<Line> {
 }
 
 /// Inline markers removed: backticks, `**`, `__`, single `*` and `_` around
-/// words, and `[text](url)` reduced to its text.
+/// words, and `[text](url)` and an HTML anchor `<a href=...>text</a>`
+/// reduced to their text. A link to a `command:` address (an editor's
+/// command of the server's client, FsAutoComplete's "Open the
+/// documentation") is no text WEEP can follow: it goes whole.
 fn strip_inline(text: &str) -> String {
-    let mut s = text.replace("**", "").replace("__", "").replace('`', "");
+    let mut s = anchors(text)
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
     // Links.
     while let Some(open) = s.find("](") {
         let Some(start) = s[..open].rfind('[') else {
@@ -118,7 +126,8 @@ fn strip_inline(text: &str) -> String {
             continue;
         }
         let label = s[start + 1..open].to_string();
-        s.replace_range(start..open + close + 1, &label);
+        let command = s[open + 2..].starts_with("command:");
+        s.replace_range(start..open + close + 1, if command { "" } else { &label });
     }
     // Emphasis around a word: `*word*` or `_word_`.
     let chars: Vec<char> = s.chars().collect();
@@ -139,12 +148,74 @@ fn strip_inline(text: &str) -> String {
         out.push(c);
         i += 1;
     }
+    unescaped(&out)
+}
+
+/// The C# and F# pack's rung 1: Markdown's backslash escapes of
+/// punctuation (`stream\.`) and HTML's character references roslyn-ls
+/// writes in its hovers (`&nbsp;&nbsp;IOException`) as the characters they
+/// stand for.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            out.extend(chars.next());
+            continue;
+        }
+        out.push(c);
+    }
+    for (entity, char) in [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ] {
+        out = out.replace(entity, char);
+    }
     out
+}
+
+/// HTML anchors in `text` as their label, or gone when they lead to a
+/// `command:` address.
+fn anchors(text: &str) -> String {
+    let mut s = text.to_string();
+    let mut from = 0;
+    while let Some(at) = s[from..].find("<a ").map(|i| from + i) {
+        let Some(gt) = s[at..].find('>').map(|i| at + i) else {
+            break;
+        };
+        let Some(end) = s[gt..].find("</a>").map(|i| gt + i) else {
+            break;
+        };
+        let tag = &s[at..gt];
+        let command = tag.contains("href='command:") || tag.contains("href=\"command:");
+        let label = if command {
+            String::new()
+        } else {
+            s[gt + 1..end].to_string()
+        };
+        s.replace_range(at..end + "</a>".len(), &label);
+        from = at + label.len();
+    }
+    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// roslyn-ls' hover on `Console.WriteLine`, as it sends it.
+    #[test]
+    fn escapes_and_entities_are_their_characters() {
+        let md = "```csharp\nvoid Console.WriteLine(string? value)\n```\n  \nWrites the specified string value, followed by the current line terminator, to the standard output stream\\.  \n  \nExceptions:  \n&nbsp;&nbsp;IOException  \n";
+        let text: Vec<String> = lines(md).into_iter().map(|l| l.text).collect();
+        assert!(text[2].ends_with("output stream."), "{text:?}");
+        assert_eq!(text.last().unwrap(), "  IOException");
+        assert_eq!(unescaped(r"a \* b &lt;T&gt; c\\d"), "a * b <T> c\\d");
+    }
 
     #[test]
     fn code_blocks_rules_and_markers() {
@@ -198,6 +269,20 @@ mod tests {
         );
         // A `!` that ends a sentence before a link stays.
         assert_eq!(strip_inline("Done! [more](u)"), "Done! more");
+    }
+
+    #[test]
+    fn a_command_link_goes_and_an_anchor_is_its_text() {
+        // FsAutoComplete 0.83's hover ends so.
+        let md = "Adds two numbers.\n\n<a href='command:fsharp.showDocumentation?%5B%5D'>Open the \
+                  documentation</a>\n\nFull name: Lib.add";
+        let texts: Vec<String> = lines(md).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["Adds two numbers.", "", "Full name: Lib.add"]);
+        assert_eq!(
+            strip_inline("see <a href=\"https://x\">docs</a>."),
+            "see docs."
+        );
+        assert_eq!(strip_inline("[Run](command:x.run) it"), " it");
     }
 
     #[test]

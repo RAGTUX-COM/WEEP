@@ -11,6 +11,10 @@ publish.workspace = true
 # `package.json`'s `engines` and `volta`, Volta's own default (the Node.js kind).
 serde_json.workspace = true
 
+# The .NET short temporary folder's owner check (`dotnet.rs`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 # A process and all it starts as one Job Object on Windows (`job.rs`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

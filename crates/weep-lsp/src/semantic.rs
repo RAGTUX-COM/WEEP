@@ -126,6 +126,20 @@ pub fn fleet_attribute(kind: &str, modifiers: &[String]) -> Option<&'static str>
     })
 }
 
+/// The key a token of `row`'s server paints as: the row's own rules
+/// first ([`weep_lang::Server::semantic_keys`]), else
+/// [`fleet_attribute`].
+pub fn server_attribute(
+    row: Option<&weep_lang::Server>,
+    kind: &str,
+    modifiers: &[String],
+) -> Option<&'static str> {
+    match row.and_then(|r| r.semantic_keys.iter().find(|k| k.takes(kind, modifiers))) {
+        Some(rule) => rule.key,
+        None => fleet_attribute(kind, modifiers),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +241,42 @@ mod tests {
             Some("comment.doc")
         );
         assert_eq!(fleet_attribute("unresolvedReference", &[]), None);
+    }
+
+    /// A row's own rules come first, in order; a rule with no key leaves
+    /// the grammar's colour; a row with none, or no row, is the common
+    /// mapping.
+    #[test]
+    fn a_rows_rules_come_first() {
+        use weep_lang::SemanticKey;
+        let m = |s: &str| vec![s.to_string()];
+        let row = weep_lang::Server {
+            semantic_keys: &[
+                SemanticKey {
+                    kind: "variable",
+                    modifier: Some("mutable"),
+                    key: Some("identifier.variable.mutable"),
+                },
+                SemanticKey {
+                    kind: "*",
+                    modifier: None,
+                    key: None,
+                },
+            ],
+            ..weep_lang::Server::BLANK
+        };
+        assert_eq!(
+            server_attribute(Some(&row), "variable", &m("mutable")),
+            Some("identifier.variable.mutable")
+        );
+        assert_eq!(server_attribute(Some(&row), "variable", &[]), None);
+        assert_eq!(server_attribute(Some(&row), "function", &[]), None);
+        let blank = weep_lang::Server::BLANK;
+        for row in [None, Some(&blank)] {
+            assert_eq!(
+                server_attribute(row, "function", &[]),
+                Some("identifier.function.call")
+            );
+        }
     }
 }

@@ -5,7 +5,9 @@
 //! - [`find`]: a project's own copy of a tool (the package its
 //!   `package.json` lists, installed in a `node_modules` at or above it),
 //!   the program the user names, or one on `PATH`, and Fleet's glob of the
-//!   files a tool runs on ([`Glob`]).
+//!   files a tool runs on ([`Glob`]); the C# and F# pack: a .NET local tool
+//!   a tool manifest lists, restored, run as `dotnet tool run` (CSharpier),
+//!   and a configuration file that makes the one on `PATH` the project's.
 //! - [`run`]: a tool's command line on unsaved text through standard input,
 //!   on a worker thread answered through [`Running::poll`], with a timeout
 //!   and a cancel that kills it, its errors read into one [`Failure`].
@@ -22,9 +24,11 @@ pub mod plan;
 pub mod run;
 
 pub use edit::{minimal_edits, tool_text};
-pub use find::{find, node_runtime, present, Found, Glob, Lookup};
+pub use find::{find, node_runtime, present, present_rows, Found, Glob, Lookup};
 pub use plan::{plan, Notices, Step};
 pub use run::{start, Cancel, Failure, FailureKind, Outcome, Request, Running};
 
 #[cfg(test)]
 mod real;
+#[cfg(test)]
+mod real_dotnet;

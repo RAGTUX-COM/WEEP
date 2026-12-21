@@ -260,6 +260,9 @@ impl Workspace {
                 // The web pack's step 7: the markers, the plugins, the
                 // watched files (`smart/frameworks.rs`).
                 this.frameworks_indexed(before.entries(), found.languages, cx);
+                // The C# and F# pack's rung 1: a server told its projects
+                // hears of new ones (`smart/projects.rs`).
+                this.projects_indexed();
                 // The index replaced is freed off the main thread too.
                 cx.background_spawn(async move { drop(before) }).detach();
                 cx.notify();
@@ -3080,11 +3083,12 @@ impl Workspace {
         };
         let root = self.root.clone();
         // The web pack's step 2: the "On reformat" rows, where a tool may run.
-        let formatting: std::rc::Rc<dyn Fn(&App) -> bool> = {
+        let formatting: crate::settings_view::FormattingPresent = {
             let this = cx.weak_entity();
             std::rc::Rc::new(move |cx: &App| {
                 this.upgrade()
-                    .is_some_and(|w| w.read(cx).formatting_present())
+                    .map(|w| w.read(cx).formatting_present())
+                    .unwrap_or_default()
             })
         };
         // The registry lookups' rows, where their build tool is.
