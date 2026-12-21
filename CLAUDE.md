@@ -7,7 +7,7 @@ base, phase 2 the IDEs' tools).
 
 ## Ground rules
 
-- Fleet is the reference. Sizes and colours come from measurements and from Fleet's own
+- Fleet is the reference. Sizes and colors come from measurements and from Fleet's own
   theme files, never from memory; `docs/fleet-probe.md` records each value's source and
   which are still estimates. When WEEP and Fleet disagree, measure again and fix the constant
   in `crates/weep/src/theme.rs` (`metrics`).
