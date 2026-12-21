@@ -16,6 +16,7 @@
 mod annotate; // M9: line-end notes, gutter marks, coverage stripes
 mod blame; // M10: the blame column in Fleet's form
 mod bookmarks; // M12: the toggle, the gutter mark
+pub(crate) mod corner; // `weep.editor.corner` "ide": the problem counters at the top right
 pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
@@ -1528,6 +1529,17 @@ impl EditorView {
                 .rposition(|p| p.range.start < head)
                 .unwrap_or(problems.len() - 1)
         };
+        // The "ide" corner's previous and next only move the caret: its
+        // counters stay, as the IDEs' do (`editor/corner.rs`).
+        if corner::is_ide(cx) {
+            let at = self
+                .document
+                .read(cx)
+                .buffer
+                .offset_to_point(problems[ix].range.start);
+            self.goto(at.row, at.column, cx);
+            return;
+        }
         self.show_problem(ix, &problems, cx);
     }
 
@@ -1777,7 +1789,96 @@ impl EditorView {
         } else {
             count
         };
-        if !self.problems_open || count == 0 {
+        // `weep.editor.corner` "ide": a counter per kind present, then the
+        // previous and next buttons (`editor/corner.rs`).
+        if corner::is_ide(cx) && !self.problems_open {
+            let typos = self.document.update(cx, |d, cx| d.misspellings(cx).len());
+            let counters = corner::counters(&problems, typos);
+            let summary = corner::summary(&counters);
+            let row = cutout(ui(div()))
+                .rounded_b(px(m.file_status_radius))
+                .gap(px(m.corner_gap))
+                .map(|d| {
+                    if counters.is_empty() {
+                        return d.child(
+                            box_20(div().id("file-status"))
+                                .bg(theme.problems_success_bg)
+                                .tooltip(Tooltip::text(summary.clone()))
+                                .child(crate::assets::icon(
+                                    "weep/check",
+                                    m.icon_size,
+                                    theme.problems_success_fg,
+                                )),
+                        );
+                    }
+                    let counts = counters.iter().map(|(kind, n)| {
+                        let glyph = match kind {
+                            corner::Kind::Problem(s) => {
+                                crate::editor::problems::severity_icon(*s, false, &theme, &m)
+                            }
+                            corner::Kind::Typo => {
+                                crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
+                                    .into_any_element()
+                            }
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(m.corner_count_gap))
+                            .child(glyph)
+                            .child(n.to_string())
+                    });
+                    let hover = theme.problems_weak_tag_bg;
+                    let arrow = |id: &'static str, icon: &'static str, forward: bool, chord| {
+                        let title = if forward {
+                            "Next Problem"
+                        } else {
+                            "Previous Problem"
+                        };
+                        box_20(div().id(id))
+                            .hover(move |s| s.bg(hover))
+                            .map(|d| match chord {
+                                Some(chord) => d.tooltip(Tooltip::with_shortcut(title, chord)),
+                                None => d.tooltip(Tooltip::text(title)),
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.go_to_problem(forward, cx)),
+                            )
+                            .child(crate::assets::icon(icon, m.icon_size, theme.text_secondary))
+                    };
+                    d.child(
+                        box_20(div().id("file-status"))
+                            .px(px(m.file_status_tag_pad_x))
+                            .gap(px(m.corner_gap))
+                            .text_color(theme.text_secondary)
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(Tooltip::text(summary.clone()))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(crate::actions::ProblemsJumpToTool),
+                                    cx,
+                                )
+                            })
+                            .children(counts),
+                    )
+                    .when(count > 0, |d| {
+                        d.child(arrow(
+                            "corner-previous",
+                            "expui/general/chevronUp",
+                            false,
+                            prev_chord.clone(),
+                        ))
+                        .child(arrow(
+                            "corner-next",
+                            "expui/general/chevronDown",
+                            true,
+                            next_chord.clone(),
+                        ))
+                    })
+                })
+                .into_any_element();
+            out.push(row);
+        } else if !self.problems_open || count == 0 {
             let title = if count == 0 {
                 "No problems found"
             } else {

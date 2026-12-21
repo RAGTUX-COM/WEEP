@@ -71,10 +71,51 @@ impl PreviewLayout {
     }
 }
 
+/// The "ide" corner's layout toggles (`layout_toggles`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    Text,
+    TextAndPreview,
+    Preview,
+}
+
+impl Toggle {
+    const ALL: [Toggle; 3] = [Toggle::Text, Toggle::TextAndPreview, Toggle::Preview];
+
+    /// WEEP's words.
+    fn title(self) -> &'static str {
+        match self {
+            Toggle::Text => "Show Text Only",
+            Toggle::TextAndPreview => "Show Text and Preview",
+            Toggle::Preview => "Show Preview Only",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Toggle::Text => "weep/text-only",
+            Toggle::TextAndPreview => "expui/general/splitVertically",
+            Toggle::Preview => "weep/preview-only",
+        }
+    }
+}
+
+/// The toggle that is on for a preview `shown` (or not) in `layout`.
+fn toggle_of(shown: bool, layout: PreviewLayout) -> Toggle {
+    match (shown, layout) {
+        (false, _) => Toggle::Text,
+        (true, PreviewLayout::Only) => Toggle::Preview,
+        (true, _) => Toggle::TextAndPreview,
+    }
+}
+
 struct Preview {
     view: Entity<MarkdownPreview>,
     shown: bool,
     layout: PreviewLayout,
+    /// The last split of the two (Right or Below), for the "ide" corner's
+    /// "Editor and Preview" toggle after "Preview" (`weep.editor.corner`).
+    split: PreviewLayout,
     /// The text half's share of the room beside (Right) and above (Below)
     /// the preview, each kept while the other layout shows (in memory, as
     /// the rest of the preview's state).
@@ -180,6 +221,7 @@ impl Workspace {
                 view,
                 shown: true,
                 layout: PreviewLayout::default(),
+                split: PreviewLayout::default(),
                 ratio_right: 0.5,
                 ratio_below: 0.5,
                 line: Rc::new(Cell::new(Bounds::default())),
@@ -308,6 +350,9 @@ impl Workspace {
         p.shown = shown;
         if let Some(layout) = layout {
             p.layout = layout;
+            if layout != PreviewLayout::Only {
+                p.split = layout;
+            }
         }
         if shown && p.layout == PreviewLayout::Only {
             p.view.read(cx).focus_handle(cx).focus(window, cx);
@@ -381,7 +426,12 @@ impl Workspace {
             .then(|| crate::skin::Cell::current(cx));
         let shown = preview.shown;
         let layout = preview.layout;
-        let beside = shown && layout == PreviewLayout::Right && tui.is_none();
+        // The "ide" corner's counters stay over the text half, as the IDEs'
+        // do; Fleet's badge goes over the preview.
+        let beside = shown
+            && layout == PreviewLayout::Right
+            && tui.is_none()
+            && !crate::editor::corner::is_ide(cx);
         // The badge goes past the text half by the line and the preview:
         // the editor adds its own width, so the preview's excess over it
         // (last frame's, as the editor's width is) goes in the gap.
@@ -394,8 +444,11 @@ impl Workspace {
             }
         };
         editor.read(cx).set_status_beside(beside.then_some(gap));
+        // The "ide" corner has its toggles at the end of the tab row instead
+        // (`layout_toggles`).
         let buttons = match tui {
             Some(_) => None,
+            None if crate::editor::corner::is_ide(cx) => None,
             None => Some(self.layout_buttons(editor, shown, layout, theme, m, window, cx)),
         };
         let body = if !shown {
@@ -767,6 +820,95 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// `weep.editor.corner` "ide": a Markdown editor's three layouts as
+    /// toggles at the end of its tab row, as the JetBrains IDEs have them
+    /// (`rust-rover-probe/reports/live-corner.md`): the text alone, the text
+    /// and the preview (in the split last used, Right at first), the preview
+    /// alone; the current one on a wash. None for any other tab, in the tui
+    /// skin, or in the "fleet" corner.
+    pub(super) fn layout_toggles(
+        &self,
+        editor: Option<&Entity<EditorView>>,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let editor = editor?;
+        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui
+            || !crate::editor::corner::is_ide(cx)
+            || !is_markdown(editor, cx)
+            || editor.read(cx).document.read(cx).too_big().is_some()
+        {
+            return None;
+        }
+        let p = self.markdown.views.get(&editor.entity_id())?;
+        let now = toggle_of(p.shown, p.layout);
+        let chord = crate::keymap::hint_for(cx, "toggle-split-preview");
+        let workspace = cx.entity();
+        let cell = |t: Toggle| {
+            let editor = editor.clone();
+            let workspace = workspace.clone();
+            let on = t == now;
+            let hover = theme.problems_weak_tag_bg;
+            let title = t.title();
+            div()
+                .id(ElementId::NamedInteger(
+                    SharedString::from(format!("corner-layout-{title}")),
+                    editor.entity_id().as_u64(),
+                ))
+                .size(px(m.md_layout_cell))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.md_layout_radius))
+                .cursor_pointer()
+                .when(on, |d| d.bg(hover))
+                .hover(move |s| s.bg(hover))
+                // The toggle that comes back with Alt+P says so.
+                .map(|d| match (&chord, t) {
+                    (Some(chord), Toggle::TextAndPreview) => {
+                        d.tooltip(crate::tooltip::Tooltip::with_shortcut(title, chord.clone()))
+                    }
+                    _ => d.tooltip(crate::tooltip::Tooltip::text(title)),
+                })
+                .child(crate::assets::icon(
+                    t.icon(),
+                    m.icon_size,
+                    if on {
+                        theme.text_primary
+                    } else {
+                        theme.text_tertiary
+                    },
+                ))
+                .on_click(move |_, window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        let split = this
+                            .markdown
+                            .views
+                            .get(&editor.entity_id())
+                            .map_or(PreviewLayout::Right, |p| p.split);
+                        let (shown, layout) = match t {
+                            Toggle::Text => (false, None),
+                            Toggle::TextAndPreview => (true, Some(split)),
+                            Toggle::Preview => (true, Some(PreviewLayout::Only)),
+                        };
+                        this.set_preview(&editor, shown, layout, window, cx);
+                    });
+                })
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(m.corner_toggle_gap))
+                .pl(px(m.corner_gap))
+                .children(Toggle::ALL.into_iter().map(cell))
+                .into_any_element(),
+        )
+    }
+
     /// The `markdown/*` handlers, for the workspace's root element.
     pub(super) fn markdown_actions<E: InteractiveElement>(e: E, cx: &mut Context<Self>) -> E {
         e.on_action(cx.listener(Self::toggle_split_preview))
@@ -818,7 +960,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::PreviewLayout::{Below, Only, Right};
-    use super::{split_handle, split_ratio};
+    use super::{split_handle, split_ratio, toggle_of, Toggle};
 
     /// The layout's own button swapped to the right end.
     #[test]
@@ -833,6 +975,14 @@ mod tests {
 
     /// The line's centre follows the pointer: a 1002 wide body with a 2 px
     /// line has 1000 of room, so the pointer at 301 gives the text 300.
+    #[test]
+    fn the_lit_toggle_follows_the_preview() {
+        assert_eq!(toggle_of(false, Only), Toggle::Text);
+        assert_eq!(toggle_of(true, Right), Toggle::TextAndPreview);
+        assert_eq!(toggle_of(true, Below), Toggle::TextAndPreview);
+        assert_eq!(toggle_of(true, Only), Toggle::Preview);
+    }
+
     #[test]
     fn split_ratio_follows_the_pointer() {
         assert_eq!(split_ratio(1002., 2., 501., 73.), 0.5);

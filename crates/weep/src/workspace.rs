@@ -4075,6 +4075,9 @@ impl Workspace {
                     -120. * m.zoom,
                 ))
             })
+            // `weep.editor.corner` "ide": the active file's layouts at the
+            // row's end (`markdown::layout_toggles`).
+            .children(self.layout_toggles(pane.active_tab().and_then(|t| t.editor()), theme, m, cx))
     }
 
     /// What a tab shows, in its split or (an editor tab dropped on a

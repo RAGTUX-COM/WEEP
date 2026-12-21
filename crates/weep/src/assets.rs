@@ -152,6 +152,9 @@ bundle!(
     // The Markdown preview's layouts (`workspace/markdown.rs`).
     "icons/expui/general/splitHorizontally.svg",
     "icons/weep/preview-only.svg",
+    // `weep.editor.corner` "ide": the text-only layout toggle and the typo counter.
+    "icons/weep/text-only.svg",
+    "icons/weep/typo.svg",
     "icons/weep/badge-diamond.svg", // a constant's badge in the symbol rows
     "icons/expui/general/copy.svg",
     "icons/expui/general/export.svg", // the data grid's Export to CSV

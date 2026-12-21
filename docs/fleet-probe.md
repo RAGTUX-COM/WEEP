@@ -7614,3 +7614,21 @@ the last cut at 680), the current guide `#555557`, the scroll moving the dashes 
 (416 → 312, 548 → 444). Left open: Fleet's guide is 2 device px wide at scale 2 (906-907) where
 WEEP's `INDENT_GUIDE_WIDTH` paints 1 (907); Fleet's solid non-current `#2C2D2F`.
 
+
+## The editor's corner, ide form (`weep.editor.corner`, 2026-12-20)
+
+The owner chose the JetBrains IDEs' corner over Fleet's (`docs/weep-ids.md`,
+`weep.editor.corner`); the behaviour is from a live probe of RustRover 2026.3
+(`rust-rover-probe/reports/live-corner.md`). Nothing of it is measured against Fleet, which
+has no such form: every value is WEEP's estimate on the badge's grid.
+
+| constant | value | what |
+|---|---|---|
+| `CORNER_GAP` | 6 | between the counters, between them and the previous and next buttons, before the layout toggles in the tab row |
+| `CORNER_COUNT_GAP` | 2 | between a counter's icon and its number |
+| `CORNER_TOGGLE_GAP` | 2 | between the layout toggles (each a `MD_LAYOUT_CELL` square, `MD_LAYOUT_RADIUS` round) |
+
+Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
+and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
+the severities' outline icons as the problems widget's rows have them; WEEP's own
+`weep/typo` and `weep/text-only` icons.
