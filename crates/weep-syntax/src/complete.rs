@@ -163,6 +163,7 @@ fn inside_string_or_comment(
                     | "format_triple_quoted_string"
             ),
             Language::Markdown
+            | Language::MarkdownInline
             | Language::Html
             | Language::Css
             | Language::Scss
@@ -355,6 +356,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         | Language::Json
         | Language::Toml
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -424,6 +426,7 @@ fn statement_start(
             | Language::FSharpSignature
             | Language::Razor
             | Language::Markdown
+            | Language::MarkdownInline
             | Language::Html
             | Language::Css
             | Language::Scss
@@ -666,6 +669,7 @@ fn several_lines(
         | Language::Razor
         | Language::Toml
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -866,6 +870,7 @@ fn complete_line(
         | Language::Razor
         | Language::Toml
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -928,6 +933,7 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         Language::Python | Language::FSharp | Language::FSharpSignature => false,
         Language::Razor
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -1014,6 +1020,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
         | Language::Json
         | Language::Toml
         | Language::Markdown
+        | Language::MarkdownInline
         | Language::Html
         | Language::Css
         | Language::Scss
@@ -1237,6 +1244,7 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 .line_comment()
                 .is_some_and(|c| rest.starts_with(c.trim_end())),
             Language::Markdown
+            | Language::MarkdownInline
             | Language::Html
             | Language::Css
             | Language::Scss

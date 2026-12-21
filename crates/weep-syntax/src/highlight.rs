@@ -11,9 +11,10 @@
 //! dropped whole. Several patterns capturing one node: the last one wins
 //! and the earlier matches are dropped whole. A capture whose name maps to
 //! no attribute opens nothing. WEEP's injection callback answers no
-//! language, so tree-sitter-highlight never opens a second layer: the
-//! code in a Markdown fence and Rust's macro bodies were never coloured
-//! by another grammar, and are not here.
+//! language, so tree-sitter-highlight never opens a second layer: Rust's
+//! macro bodies were never coloured by another grammar, and are not here.
+//! The layers of a host (`crate::layers`, a Markdown fence's among them)
+//! are laid over its spans by `Highlighter::highlight_tree`.
 
 use crate::source::{NodeText, Source};
 use crate::{Span, CAPTURES};

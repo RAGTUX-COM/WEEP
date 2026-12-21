@@ -782,6 +782,10 @@ fn reference(
 /// Nor Razor's: its elements' layer leaves out only their named children
 /// (`weep.named-children`), which tree-sitter-highlight does not know, so
 /// its reference paints no tag (`tests/dotnet.rs` holds those colours).
+/// Nor Markdown's: its inlines' spans nest (bold in a heading, italics in
+/// a link) and join their keys, which tree-sitter-highlight's one key a
+/// span cannot say, and a fence's code takes the place of the code block's
+/// colour round it (`tests/markdown.rs` holds those colours).
 #[test]
 fn spans_from_the_tree_equal_tree_sitter_highlights() {
     let mut h = Highlighter::new();
@@ -789,7 +793,6 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Rust, RUST),
         (Language::Json, JSON),
         (Language::Toml, TOML),
-        (Language::Markdown, MARKDOWN),
         (Language::JavaScript, JAVASCRIPT),
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
