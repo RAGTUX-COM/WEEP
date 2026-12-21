@@ -531,6 +531,21 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.underlineTags`: a markup tag's name (HTML's, JSX's)
+    /// underlined in its own colour, as the JetBrains IDEs draw it. True.
+    pub fn weep_editor_underline_tags(&self) -> bool {
+        self.bool("weep.editor.underlineTags").unwrap_or(true)
+    }
+
+    /// `weep.editor.documentationZoom`: the documentation card's text size
+    /// against the interface's (its menu's font size rows), 0.5 to 2. 1.
+    pub fn weep_editor_documentation_zoom(&self) -> f32 {
+        let zoom = self
+            .get("weep.editor.documentationZoom")
+            .and_then(|v| v.as_f64());
+        zoom.map_or(1., |z| (z as f32).clamp(0.5, 2.))
+    }
+
     /// `weep.editor.softWrapMarks`: where a soft-wrapped line shows its wrap
     /// marks (a mark after a wrapped row's last glyph and one before its
     /// continuation's text), `all` (every wrapped line), `caretLine` (the

@@ -392,6 +392,8 @@ struct ViewOptions {
     markup: bool,
     file_status: bool,
     problem_tooltip: bool,
+    /// `weep.editor.underlineTags`: a markup tag's name underlined.
+    underline_tags: bool,
     /// M7: `editor.showCodeVision`.
     code_vision: bool,
     /// M7: `editor.showInlayHints`.
@@ -475,6 +477,7 @@ impl ViewOptions {
             markup: settings.editor_markup_without_smart_mode(),
             file_status: settings.editor_show_file_status(),
             problem_tooltip: settings.editor_show_tooltip_on_hover(),
+            underline_tags: settings.weep_editor_underline_tags(),
             code_vision: settings.editor_show_code_vision(),
             inlay_hints: settings.editor_show_inlay_hints(),
             show_breakpoints: settings.editor_show_breakpoints(),
@@ -705,6 +708,23 @@ struct RowInfo {
     /// The row's own indent in columns, which its continuation rows keep
     /// under soft wrap (0 where it does not wrap).
     indent: usize,
+}
+
+/// A tag name's underline: its thickness, and how far above a problem
+/// underline's place it lies, nearer the letters (estimates after
+/// RustRover, the owner's eye of 2026-12-21; at zoom 1).
+const TAG_UNDERLINE: f32 = 1.5;
+const TAG_UNDERLINE_RISE: f32 = 1.5;
+
+/// Whether a highlight key is a markup tag's name (HTML's, a custom
+/// element's, JSX's): what `weep.editor.underlineTags` underlines, with a
+/// line of the editor's own under the name's letters alone
+/// (`BoxKind::Tag`; a text run's underline is a hair and runs wide).
+fn is_tag_key(key: &str) -> bool {
+    // Fleet's keys, as the spans carry them: `tagName.html` and
+    // `tagName.custom.html` (the brackets are `tag.html`).
+    key.split('+')
+        .any(|k| k == "tagName" || k.starts_with("tagName."))
 }
 
 /// The columns a wrapped row's continuations are indented by: the line's
@@ -3329,6 +3349,11 @@ impl EditorView {
         self.after_edit(cx);
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        // A selection in the documentation card is what is copied.
+        if let Some(text) = self.hover_selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
         let text = self.selected_or_line(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         cx.emit(EditorEvent::Copied(text));
@@ -4517,6 +4542,7 @@ impl EditorView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         self.smart.hover_drag = None;
+        self.smart.hover_selecting = false;
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
@@ -6459,6 +6485,9 @@ enum BoxKind {
     /// M10: the name being renamed, framed over the rows
     /// (`rename::paint_rename`).
     Rename,
+    /// A markup tag's name, underlined in its own colour
+    /// (`weep.editor.underlineTags`).
+    Tag,
     /// The web pack: a colour written in the text
     /// (`annotations::ColourSwatch`), underlined in itself: red, green,
     /// blue and alpha.
@@ -6491,6 +6520,7 @@ impl BoxKind {
             BoxKind::Problem(_)
                 | BoxKind::Related(_)
                 | BoxKind::Colour(_)
+                | BoxKind::Tag
                 | BoxKind::Typo
                 | BoxKind::Proof(_)
         )
@@ -7161,6 +7191,14 @@ impl Element for EditorElement {
                 match boxes.last_mut() {
                     Some((last, _)) if last.end == range.start => last.end = range.end,
                     _ => boxes.push((range, BoxKind::CodeSpan)),
+                }
+            }
+            // A tag's name, underlined (`weep.editor.underlineTags`).
+            if options.underline_tags {
+                for span in spans.iter().filter(|s| is_tag_key(s.attribute)) {
+                    let range = doc.buffer.byte_to_char(span.range.start)
+                        ..doc.buffer.byte_to_char(span.range.end);
+                    boxes.push((range, BoxKind::Tag));
                 }
             }
             boxes.extend(
@@ -8264,6 +8302,7 @@ impl Element for EditorElement {
                             | BoxKind::Snippet(_)
                             | BoxKind::Rename
                             | BoxKind::Colour(_)
+                            | BoxKind::Tag
                             | BoxKind::Typo
                             | BoxKind::Proof(_) => unreachable!(),
                         };
@@ -8314,6 +8353,24 @@ impl Element for EditorElement {
                             window.paint_quad(fill(
                                 Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
                                 theme.problem_info_underline,
+                            ));
+                            continue;
+                        }
+                        // A tag's name: a problem's thickness, in the
+                        // name's own colour, under its letters alone.
+                        if *kind == BoxKind::Tag {
+                            let zoom = tm.problem_underline / 2.;
+                            let thickness = px(TAG_UNDERLINE * zoom);
+                            let top = y + lh
+                                - thickness
+                                - px(tm.problem_underline_bottom + TAG_UNDERLINE_RISE * zoom);
+                            let color = theme
+                                .syntax("tagName.html")
+                                .and_then(|s| s.color)
+                                .unwrap_or(theme.editor_text);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                color,
                             ));
                             continue;
                         }
@@ -9227,6 +9284,7 @@ fn paint_tui(
                     | BoxKind::Snippet(_)
                     | BoxKind::Rename
                     | BoxKind::Colour(_)
+                    | BoxKind::Tag
                     | BoxKind::Typo
                     | BoxKind::Proof(_) => continue,
                 };
@@ -9993,6 +10051,20 @@ mod tests {
         map.rebuild(&buffer, None);
         assert_eq!(map.total, 3);
         assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 4);
+    }
+
+    #[test]
+    fn a_tags_name_is_underlined_its_brackets_not() {
+        // The keys HTML's spans carry, from the highlighter itself.
+        let html = "<p align=\"x\"><my-el></my-el></p>";
+        let spans =
+            weep_syntax::Highlighter::new().highlight(weep_syntax::Language::Html, html.as_bytes());
+        let named: Vec<&str> = spans
+            .iter()
+            .filter(|s| is_tag_key(s.attribute))
+            .map(|s| &html[s.range.clone()])
+            .collect();
+        assert_eq!(named, ["p", "my-el", "my-el", "p"]);
     }
 
     #[test]
