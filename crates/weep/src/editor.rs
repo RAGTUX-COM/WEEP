@@ -44,8 +44,8 @@ use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
-        CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
-        EDITOR_SCROLL_MARGIN_COLUMNS, EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        CARET_BLINK_MS, EDITOR_SCROLL_MARGIN_BOTTOM_LINES, EDITOR_SCROLL_MARGIN_COLUMNS,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -3021,13 +3021,14 @@ impl EditorView {
         }
     }
 
-    /// The scrollable extent: the display rows plus Fleet's overscroll past the end.
-    fn content_height(&self) -> Pixels {
+    /// The scrollable extent: the display rows plus the overscroll past the end
+    /// (Fleet's, or Vim's with vim mode on: `editor/vim.rs`).
+    fn content_height(&self, cx: &App) -> Pixels {
         if self.embed.is_some() {
             // A hosted view is as tall as its rows (`editor/embed.rs`).
             return self.map.top(self.map.total);
         }
-        self.map.top(self.map.total) + self.line_height() * EDITOR_OVERSCROLL_LINES
+        self.map.top(self.map.total) + self.overscroll(cx)
     }
 
     fn max_scroll_y(&mut self, cx: &App) -> Pixels {
@@ -3035,7 +3036,7 @@ impl EditorView {
         if self.embed.is_some() {
             return px(0.);
         }
-        (self.content_height() - self.last_bounds.size.height).max(px(0.))
+        (self.content_height(cx) - self.last_bounds.size.height).max(px(0.))
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -4217,7 +4218,7 @@ impl EditorView {
         let view = f32::from(self.last_bounds.size.height);
         crate::scrollbar::thumb(
             f32::from(self.scroll_y + self.top_inset),
-            f32::from(self.content_height() + self.top_inset),
+            f32::from(self.content_height(cx) + self.top_inset),
             view,
             view - f32::from(self.bar_top),
             self.tm.scrollbar_thumb_min,
@@ -6416,7 +6417,30 @@ fn shape_glyph(
     )
 }
 
-// ---- the element -------------------------------------------------------------
+/// Vim's `~` at `x` on each row in view past the text's last (vim mode's
+/// overscroll, `EditorView::overscroll`); nothing with vim mode off.
+fn paint_end_marks(
+    prepaint: &Prepaint,
+    bounds: Bounds<Pixels>,
+    x: Pixels,
+    lh: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(mark) = &prepaint.end_mark else {
+        return;
+    };
+    let bottom = bounds.origin.y + bounds.size.height;
+    for display in prepaint.total_rows.. {
+        let y = bounds.origin.y + prepaint.map.top(display) - prepaint.scroll_y;
+        if y >= bottom {
+            break;
+        }
+        if y + lh > bounds.origin.y {
+            let _ = mark.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
+        }
+    }
+}
 
 pub struct EditorElement {
     editor: Entity<EditorView>,
@@ -6671,6 +6695,10 @@ pub struct Prepaint {
     focused: bool,
     caret_visible: bool,
     total_rows: usize,
+    /// The room scrolled past the last row, and with vim mode on the `~`
+    /// each row of it starts with.
+    overscroll: Pixels,
+    end_mark: Option<ShapedLine>,
     tm: TextMetrics,
     options: ViewOptions,
     /// One space's advance, for guide columns past a line's end.
@@ -7861,6 +7889,15 @@ impl Element for EditorElement {
             .iter()
             .map(|(_, p)| map.display_row(p.row, p.column))
             .collect();
+        // Vim's rows past the end, each starting with `~` (`editor/vim.rs`).
+        let (overscroll, end_marks) = {
+            let e = self.editor.read(cx);
+            (e.overscroll(cx), e.vim_active(cx))
+        };
+        let end_mark = end_marks.then(|| {
+            let mark = crate::vim::effects::END_OF_BUFFER.to_string();
+            shape_number(mark, theme.line_number, window)
+        });
         self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
@@ -7890,7 +7927,7 @@ impl Element for EditorElement {
                 editor.tui_bar = TuiBar {
                     offset: scroll_y / lh,
                     visible: bounds.size.height / lh,
-                    total: total_rows as f32 + EDITOR_OVERSCROLL_LINES,
+                    total: total_rows as f32 + overscroll / lh,
                     rows: total_rows,
                     marks,
                 };
@@ -7908,6 +7945,8 @@ impl Element for EditorElement {
             line_wash,
             caret_visible,
             total_rows,
+            overscroll,
+            end_mark,
             tm,
             options,
             space_width,
@@ -8101,6 +8140,8 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
+            let end_x = origin_x + px(tm.gutter_number_left);
+            paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
                 let row_text_x = text_x + px(laid.wrap_x);
@@ -8891,8 +8932,7 @@ impl Element for EditorElement {
                 let e = self.editor.read(cx);
                 (e.top_inset, e.bar_top.min(bounds.size.height))
             };
-            let total =
-                prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
+            let total = prepaint.map.top(prepaint.total_rows) + prepaint.overscroll + inset;
             // The track starts under the "ide" corner's row (`bar_top`).
             let bar_bounds = Bounds::new(
                 point(bounds.origin.x, bounds.origin.y + bar_top),
@@ -9224,6 +9264,8 @@ fn paint_tui(
             }
         });
     }
+    // Vim's `~` in the gutter's first cell.
+    paint_end_marks(prepaint, bounds, origin_x, lh, window, cx);
     for (i, (laid, (line_start, line_end))) in prepaint
         .rows
         .iter()
