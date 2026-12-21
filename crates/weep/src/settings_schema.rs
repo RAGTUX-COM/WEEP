@@ -191,6 +191,12 @@ const fn guides() -> Item {
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
 // WEEP's own (`weep.editor.highlightStyle`).
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
+// WEEP's own (`weep.editor.softWrapMarks`).
+const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
+    ("\"all\"", "On every wrapped line"),
+    ("\"caretLine\"", "On the caret's line only"),
+    ("\"off\"", "Off"),
+];
 // WEEP's own (`weep.keymap.style`).
 const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
 // The databases pack's step 14, WEEP's own (`weep.database.mcp.permissions.*`):
@@ -606,6 +612,16 @@ pub const SECTIONS: &[Section] = &[
                         "weep.editor.highlightStyle",
                         Kind::Dropdown(HIGHLIGHT_STYLES),
                         "\"vscode\"",
+                    )
+                    .centred(),
+                    // WEEP's own, after Fleet's rows (so not beside "Enable soft
+                    // wraps"): the marks at a soft wrap (the IDEs' soft
+                    // wrap indicators, `editor/wrap_marks.rs`).
+                    item(
+                        "Show soft wrap marks",
+                        "weep.editor.softWrapMarks",
+                        Kind::Dropdown(SOFT_WRAP_MARKS),
+                        "\"all\"",
                     )
                     .centred(),
                 ],

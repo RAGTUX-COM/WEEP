@@ -83,6 +83,9 @@ bundle!(
     "icons/weep/circle.svg",
     "icons/weep/exclamation.svg",
     "icons/weep/run-gutter.svg",
+    // A soft wrap's marks (`editor/wrap_marks.rs`, WEEP's own drawings).
+    "icons/weep/wrap-end.svg",
+    "icons/weep/wrap-start.svg",
     // M8 (batch 13): the toolbar's Run & Debug button, outlined as Fleet draws it.
     "icons/weep/run-outline.svg",
     // M8: the Debug tool's watch rows (Fleet's `debugger-nodes/watch`).

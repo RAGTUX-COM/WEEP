@@ -7690,3 +7690,19 @@ over WEEP's documents and the probes' reports (2026-12-20), so a rule that never
 counts as grammar until it is added. A Harper typo on a word the spellchecker also marks counts
 once. Seen headless with `harper-ls` on PATH: "6 grammar errors, 2 typos, 1 style suggestion" on
 the fixture's README.
+
+## The marks at a soft wrap (`weep.editor.softWrapMarks`, 2026-12-20)
+
+The owner asked for the marks the JetBrains IDEs draw at a soft wrap (a RustRover screenshot:
+a dim arrow after a wrapped row's last glyph, another before its continuation's text); the
+behaviour is the IDEs' (their "Show soft wrap indicators for current line only" is `caretLine`),
+the drawings, sizes and colour WEEP's own. Fleet draws no marks, so nothing here is measured
+against it: every value is an estimate on the grid soft wrap already has.
+
+| constant | value | what |
+|---|---|---|
+| a mark's cell | one column (a space's advance; a cell on the tui grid) | the start mark's room before a continuation row's text, added to `WRAP_INDENT`; the end mark's after the row's last glyph |
+| the wrap width with the marks | the width less a column, less what `WRAP_RESERVE` cannot hold of the end mark beside the scrollbar's thumb (nothing at 13 px: 15.5 − 6 ≥ 7.8; 0.1 at 16 px; a cell on the tui grid, whose reserve is 0); by a guide, a column before it | |
+| the arrows (`icons/weep/wrap-end.svg`, `wrap-start.svg`) | an 8 x 16 box drawn as wide as the cell and twice as tall (at most the row), centred on the row; a 1-unit stroke | |
+| colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
+| tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
