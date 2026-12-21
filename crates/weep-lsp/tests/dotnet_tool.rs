@@ -68,7 +68,10 @@ fn a_dotnet_tool_is_installed_into_weeps_folder_and_found_there() {
     )
     .unwrap();
     let mut pack = Command::new(&dotnet);
-    pack.args(["pack", "-o"]).arg(&feed).current_dir(&project);
+    // No compiler server or MSBuild node outlives the test.
+    pack.args(["pack", "--disable-build-servers", "-o"])
+        .arg(&feed)
+        .current_dir(&project);
     let packed = run(scratch(&mut pack, &home), "dotnet pack");
     if !packed.status.success() {
         // An SDK without net10.0's packs, say: not this test's matter.
