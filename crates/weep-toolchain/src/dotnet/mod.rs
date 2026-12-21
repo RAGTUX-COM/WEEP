@@ -1,9 +1,10 @@
 //! The .NET SDK (the C# and F# pack, `docs/csharp.md`, "Rung 1: the shared
 //! .NET plumbing"): the environment every .NET process WEEP starts gets,
-//! its servers, its formatters, the installs of its tools and, at the
-//! later rungs, its builds, tests and debugger. The SDK becomes a toolchain
-//! kind here at rung 2 (the owner's decision 7); this is where that kind
-//! will live, and its choice of install will add to what is set here.
+//! its servers, its formatters, the installs of its tools, its runs and, at
+//! the later rungs, its builds, tests and debugger. Rung 2 made the SDK a
+//! toolchain kind ([`sdk`], the owner's decision 7): an install chosen for
+//! a workspace is the `DOTNET_ROOT` [`environment_at`] gives every .NET
+//! process under it.
 //!
 //! What is set, and why (each checked against SDK 10.0.404 in nixpkgs):
 //!
@@ -38,6 +39,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+
+pub mod sdk;
+pub use sdk::KIND;
 
 /// The variables set on every .NET process, in order.
 pub const SET: &[(&str, &str)] = &[
@@ -89,12 +93,30 @@ pub fn needs_short_temp(tmpdir: Option<&OsStr>) -> bool {
 
 /// The environment of every .NET process WEEP starts: each variable set,
 /// or taken away with `None`. Variables of a chosen toolchain and of the
-/// caller go after it and win.
+/// caller go after it and win. Knows no workspace: [`environment_at`]
+/// is the one for a process started in a folder.
 pub fn environment() -> Vec<(String, Option<String>)> {
     environment_from(
         |name| std::env::var_os(name),
         || crate::find_on("dotnet", std::env::var_os("PATH").as_deref()),
         short_temp,
+        None,
+    )
+}
+
+/// [`environment`] for a process started in `dir`: where the .NET SDK's
+/// kind has an install chosen for the workspace holding it
+/// ([`crate::activate`]), that install is its `DOTNET_ROOT` (and its
+/// architecture's twin, where WEEP inherited one), whatever WEEP's own
+/// environment says. A row's environment is applied after the toolchain's
+/// variables, so it must say the same root as the toolchain does.
+pub fn environment_at(dir: &Path) -> Vec<(String, Option<String>)> {
+    let chosen = crate::active_of(sdk::ID, dir).and_then(|t| t.home);
+    environment_from(
+        |name| std::env::var_os(name),
+        || crate::find_on("dotnet", std::env::var_os("PATH").as_deref()),
+        short_temp,
+        chosen,
     )
 }
 
@@ -109,11 +131,13 @@ pub fn apply(command: &mut std::process::Command) {
 }
 
 /// [`environment`] from an inherited environment (`var`), the `dotnet` on
-/// `PATH` and the short temporary folder, each asked for only when needed.
+/// `PATH` and the short temporary folder, each asked for only when needed,
+/// and the install root `chosen` for the workspace, which wins.
 pub fn environment_from(
     var: impl Fn(&str) -> Option<OsString>,
     dotnet_on_path: impl FnOnce() -> Option<PathBuf>,
     short: impl FnOnce() -> Option<PathBuf>,
+    chosen: Option<PathBuf>,
 ) -> Vec<(String, Option<String>)> {
     let mut env: Vec<(String, Option<String>)> = SET
         .iter()
@@ -134,6 +158,13 @@ pub fn environment_from(
             ),
         }
     }
+    if let Some(root) = chosen.and_then(|r| r.into_os_string().into_string().ok()) {
+        env.push(("DOTNET_ROOT".into(), Some(root.clone())));
+        if var(root_of_arch()).is_some_and(|v| !v.is_empty()) {
+            env.push((root_of_arch().into(), Some(root)));
+        }
+        return env;
+    }
     let rooted = ["DOTNET_ROOT", root_of_arch()]
         .iter()
         .any(|name| var(name).is_some_and(|v| !v.is_empty()));
@@ -149,7 +180,7 @@ pub fn environment_from(
 
 /// The architecture's own `DOTNET_ROOT_<ARCH>`, which an apphost reads
 /// before `DOTNET_ROOT`.
-fn root_of_arch() -> &'static str {
+pub(crate) fn root_of_arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86" => "DOTNET_ROOT_X86",
         "aarch64" => "DOTNET_ROOT_ARM64",
@@ -173,7 +204,7 @@ pub fn install_root(dotnet: &Path) -> Option<PathBuf> {
 /// WEEP's own short temporary folder for .NET processes, `/tmp/weep-<uid>`,
 /// made once a run, private to the user (mode 0700, owned by the user and
 /// no link, else refused: `/tmp` is everyone's).
-fn short_temp() -> Option<PathBuf> {
+pub(crate) fn short_temp() -> Option<PathBuf> {
     static SHORT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     SHORT.get_or_init(make_short_temp).clone()
 }
@@ -216,6 +247,7 @@ mod tests {
             |name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
             || dotnet,
             || short.map(PathBuf::from),
+            None,
         )
     }
 
@@ -315,5 +347,55 @@ mod tests {
         let lone = dir.path().join("lone-dotnet");
         std::fs::write(&lone, "").unwrap();
         assert_eq!(get(&env_of(&[], Some(lone), None), "DOTNET_ROOT"), None);
+    }
+    /// Rung 2: an install chosen for the workspace is every .NET process's
+    /// `DOTNET_ROOT` there, over the user's own and the `PATH`'s, so a
+    /// server's row environment, applied after the toolchain's variables,
+    /// keeps the choice; elsewhere nothing changes.
+    #[test]
+    fn the_chosen_install_is_dotnet_root_under_its_workspace() {
+        let vars = [("DOTNET_ROOT", "/opt/user"), (root_of_arch(), "/opt/arch")];
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        let env = environment_from(
+            |name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
+            || None,
+            || None,
+            Some(PathBuf::from("/chosen/dotnet")),
+        );
+        assert_eq!(
+            get(&env, "DOTNET_ROOT"),
+            Some(&Some("/chosen/dotnet".into()))
+        );
+        assert_eq!(
+            get(&env, root_of_arch()),
+            Some(&Some("/chosen/dotnet".into()))
+        );
+        for (name, value) in SET {
+            assert_eq!(get(&env, name), Some(&Some(value.to_string())));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let chosen = crate::Toolchain {
+            kind: sdk::ID,
+            key: "/chosen/dotnet".into(),
+            home: Some(PathBuf::from("/chosen/dotnet")),
+            ..crate::Toolchain::default()
+        };
+        crate::activate(&root, sdk::ID, Some(chosen));
+        let inside = environment_at(&root.join("src"));
+        assert_eq!(
+            get(&inside, "DOTNET_ROOT"),
+            Some(&Some("/chosen/dotnet".into()))
+        );
+        let outside = environment_at(dir.path());
+        assert_ne!(
+            get(&outside, "DOTNET_ROOT"),
+            Some(&Some("/chosen/dotnet".into()))
+        );
+        crate::deactivate(&root);
     }
 }

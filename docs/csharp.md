@@ -484,7 +484,7 @@ rung 1 is the cheapest of the pack.
 |---|---|---|---|---|
 | 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M | Built 2026-12-20 (`lane/dotnet0`, "Rung 0: text" below): tree-sitter-c-sharp 0.25.0, tree-sitter-fsharp 0.3.13, Razor too (tree-sitter-razor-modern 1.2.1); colours measured against Fleet; project files without a row until rung 5 |
 | 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | F#'s half built 2026-12-20 (`lane/fs-server`, "Rung 1: F#'s server" below): FsAutoComplete 0.83.0 with Fantomas 7.0.3 through it, its state in WEEP's cache, the dead proxy; the shared .NET plumbing (environment, `dotnet` as install manager, CSharpier) built on `lane/dotnet-tools` ("Rung 1: the shared .NET plumbing"); C#'s half built 2026-12-20 (`lane/cs-server`, "Rung 1: C#'s server" below): roslyn-ls 5.7.0 (5.8.0 the install's pin), else csharp-ls 0.24.0, pull diagnostics, the projects told, no restore of its own and its log said, documents that are no files read-only, the dead proxy; Razor left at rung 0 |
-| 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Not started |
+| 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Built 2026-12-20 (`lane/dotnet2`, "Rung 2: run" below): the kind `dotnet` (an install root; `dotnet --version` in the root, `--list-sdks`; a `global.json` no SDK satisfies said with its line), Fleet's two types and WEEP's `weep.dotnet-fsi`, `weep.dotnet-file`, `weep.dotnet-watch`, every line with `--no-restore`, the icons on `Main`, top-level statements, `[<EntryPoint>]`, a script and launch profiles, rows offered per executable project; tested against SDK 10.0.404 offline |
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Not started |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
 | 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Not started |
@@ -1048,6 +1048,193 @@ server's and were not looked at one by one; roslyn-ls' `_vs_onAutoInsert` (`///`
 its `"..."` refactorings' options (D.2); Razor (decision 10); the install on a click not run
 against nuget.org by WEEP (rule 4; the package was installed by hand once).
 
+### Rung 2: run
+
+Built 2026-12-20 on `lane/dotnet2` (from `main` with rungs 0 and 1). Checked against nixpkgs'
+.NET SDK 10.0.404 (`dotnet-sdk_10`, and the system's on this machine, the same build).
+
+**The SDK's kind** (decision 7; `weep_toolchain::dotnet::sdk`, the fourth kind after Rust's,
+Node.js's and Python's; the C# and F# rows name it, `toolchain = "dotnet"`, Razor's does not).
+
+- **Its choice is an install root**: the folder of a `dotnet` host with its `host/fxr`. Which
+  SDK of it runs is the host's to pick from `global.json`; WEEP never reads `global.json` to
+  choose, and never downloads an SDK.
+- **Found from files** (`discover`): the install of the `dotnet` on `PATH` (links followed:
+  `/run/current-system/sw/bin/dotnet` and nixpkgs' wrapper resolve to the unwrapped
+  `share/dotnet`), `DOTNET_ROOT` and `DOTNET_ROOT_<ARCH>`, `~/.dotnet`, the usual folders
+  (Linux `/usr/share/dotnet`, `/usr/lib/dotnet`, `/usr/lib64/dotnet`, `/opt/dotnet`; macOS
+  `/usr/local/share/dotnet`; Windows `Program Files\dotnet` and its kin and
+  `%LOCALAPPDATA%\Microsoft\dotnet`), and Fleet's `dotnet.dotnetCli` (its sentence names "a
+  full path to the executable"; an entry is the executable or its folder, an array or one
+  string, through the kind's `list_key`). Each row's SDKs from its `sdk/` folders.
+- **Detected**: the `PATH`'s install, else the first found. The kind does not follow a pin
+  (`follows_pin` false, as Rust's: the host reads `global.json` itself), so with nothing
+  chosen nothing changes and every .NET process keeps rung 1's `DOTNET_ROOT` (the `PATH`'s
+  install).
+- **The probe** (on Smart Mode or the selector, rule 4): `<root>/dotnet --version` in the
+  workspace's root, with WEEP's .NET environment and the install as its root, a 15 s timeout
+  (an estimate), and `--list-sdks` for the row's SDKs. The item shows ".NET 10.0.404". A
+  `global.json` that no SDK satisfies makes the host fail (exit 155) with "Requested SDK
+  version: 99.0.100" (seen): that version is the discovery's missing one, the item reads ".NET
+  99.0.100: not installed", the selector has its row "not installed (global.json)", whose
+  click says "WEEP installs no toolchain. To install it: dotnet-install.sh --version 99.0.100
+  (or, on Windows: dotnet-install.ps1 -Version 99.0.100)" (the scripts' form recalled).
+- **The choice reaches every .NET process**: through the resolver, the chosen root first on
+  `PATH` and as `DOTNET_ROOT` (the toolchain's variables); and, since a row's environment is
+  applied after them (rung 1's "left" note), `weep_toolchain::environment_of_at(name, dir)`
+  and `dotnet::environment_at(dir)` give the same root to the servers' rows
+  (`servers::row_environment(row, root)`, `find` and `find_for_user`), the formatters' rows
+  (CSharpier, at the file's folder) and the runs. Tested: an activated install is
+  `DOTNET_ROOT` inside its workspace and not outside (`dotnet::tests`). The install manager's
+  command (decision 9) still takes the `PATH`'s `dotnet`: it runs in WEEP's own folder, under
+  no workspace (left).
+
+**Fleet's run types** (rule 1; the names and sentences from Fleet 1.48's
+`documentation.yaml`, the .NET frontend plugin's `runConfigurations`, in
+`tools/fleet-probe/out/documentation.yaml.md`), in `weep_run::dotnet`:
+
+| Type | Fields (source) | Command line |
+|---|---|---|
+| `dotnet` (".NET Project") | `projectPath`, `solutionPath`, `targetFramework`, `args` (Fleet's); `workingDir`, `environment`, `environmentFile`, `dependsOn` (Fleet's common ones) | `dotnet run --project <p> --no-restore --no-launch-profile [--framework <tfm>] [-- <args>]` |
+| `dotnet-launch-settings` (".NET Launch Settings") | `projectPath`, `solutionPath`, `targetFramework`, `profileName` (Fleet's) | `dotnet run --project <p> --no-restore --launch-profile <name> [--framework <tfm>]` |
+
+- Fleet's `args` is a string ("Multiple arguments should be separated with whitespaces"):
+  run.json's `args` is now read as an array or as one string of words (shell-split, as the
+  web rows' strings), so a Fleet file with a string no longer fails to parse; a rewrite writes
+  an array.
+- `--no-launch-profile` on a `dotnet` row: without it `dotnet run` applies the launch
+  settings' first profile, its arguments and variables (seen: `args=[one,two] WHO=profile`),
+  and that is the other type's. `solutionPath` is kept and not passed (`dotnet run` builds the
+  project and its references).
+- A profile's `commandLineArgs` and `environmentVariables` are applied by the SDK itself
+  (checked: `dotnet run -lp Hello` gave `[one,two] WHO=profile`; arguments after `--` replace
+  the profile's). Only `commandName: Project` runs; a row naming another (`IISExpress`,
+  `Executable`, `Docker`, ...) is refused in words before the start, as is a profile the file
+  lacks. An `Executable` profile is a `command` row's (left).
+- The folder a row runs in when it names no `workingDir`: the project's (as `cd <project>;
+  dotnet run`), an estimate; a profile's own `workingDirectory` is the SDK's to apply.
+- Every process of a .NET row gets WEEP's .NET environment at its folder (the chosen install
+  as `DOTNET_ROOT`), under the row's own variables; a variable WEEP takes away (Hot Reload's,
+  inherited) is set empty, which the runtime reads as unset (a run's command only sets).
+
+**WEEP's own types** (Fleet has none; `docs/weep-ids.md`):
+
+| Type | Fields | Command line |
+|---|---|---|
+| `weep.dotnet-fsi` (on F#'s row) | `file`, `arguments` (Fleet's `python` row's names) | `dotnet fsi <file> [<arguments>]`, in the script's folder; `dotnet fsi` has no restore of its own (a script's `#r "nuget: ..."` is the user's, and the user's run reaches what it reaches) |
+| `weep.dotnet-file` | `file`, `arguments` | `dotnet run --file <file> --no-restore [-- <arguments>]` (SDK 10's `--file`, checked in its help), in the file's folder |
+| `weep.dotnet-watch` | `projectPath`, `targetFramework`, `profileName`, `args` (the `dotnet` type's), `noHotReload` (WEEP's, default `true`) | `dotnet watch --project <p> --no-restore --no-hot-reload [--framework <tfm>] [--launch-profile <n> \| --no-launch-profile] [-- <args>]`; `noHotReload: false` arms Hot Reload, with `--non-interactive` (a run's input is closed) |
+
+**No restore** ("The network"). Every line carries `--no-restore` where the command takes it.
+A project never restored fails with `NETSDK1004` ("Assets file ... not found. Run a NuGet
+package restore", the project in brackets at the line's end): a run step's line of that kind
+(`pack::run_notice`, `weep_run::dotnet::restore_words`) is said when the step fails, as the
+notification "The run failed": "<project> is not restored, so it cannot be built: dotnet
+restore <project>. WEEP does not restore by itself" (the run tab's `RunViewEvent::Said`). The
+Restore click is rung 5's. A file-based program keeps its own project in the SDK's
+`~/.local/share/dotnet/runfile/<name>-<hash>/`: on a fresh home its `--no-restore` run failed
+with `NETSDK1004` (said with `dotnet restore <file>`, which works, checked); where the home had
+run another file-based program it ran unrestored (SDK 10 builds a plain one without MSBuild
+where it can), so the test takes either.
+
+**Run icons** (rule 2, no language's name in the common code): the entry points are the syntax
+tree's (`weep_syntax`'s `entry.rs`, `SyntaxTree::entry_points`, which also took C and C++'s
+top-level `main` out of `main_icons.rs`): a C# `static` method `Main` in a class, struct or
+record (an instance `Main`, an interface's, or a `Run` none); else the start of the file's first
+top-level statement; F#'s function a `[<EntryPoint>]` attribute marks (among others, dotted
+or not). An F# script's icon stands on its first line (`pack::program_entries`, Rider's mark on
+a script, as behaviour). What an icon starts is `pack::program_launch`'s, now also for C# and
+F# (`weep_run::dotnet::launch_of`): a script runs under `dotnet fsi`; a file in an executable
+project runs that project (`dotnet` row by the project's name); a library's `Main` gets no
+icon; a C# file in no project is a file-based program. **The project of a file**: the nearest
+folder from the file's up to the workspace's root holding a `.csproj` or `.fsproj`; with
+several there, the one whose text names the file (an F# `<Compile Include>`), else the one of
+the file's language, else the one named as the folder, else the first by name.
+`launchSettings.json` (in a project's `Properties`) gets an icon on each `commandName:
+Project` profile's name (`pack::file_places`, beside a build tool's manifest places in
+`workspace/cargo.rs`), its row `dotnet-launch-settings` of the project above `Properties`.
+The icons follow edits as C's do and are read again on save.
+
+**Rows offered** (`pack::offered_runs`, Rider's generated rows as behaviour: one per executable
+project, none for a library or a test project, live probe): beside run.json's rows the Run &
+Debug popup, Goto's run configurations and run-in-context list a `dotnet` row for each
+`.csproj` or `.fsproj` in the file index (not under `bin` or `obj`) whose `OutputType` is
+`Exe` or `WinExe` (read as text; no MSBuild evaluation), named by the project (its relative
+path where two share a name), with `targetFramework` the first of several
+`TargetFrameworks` (`dotnet run` refuses to choose). A project run.json already runs (a
+`dotnet` row with its `projectPath`), or a name it already has, is not offered again. Nothing
+is written until the user edits one: "Edit Configuration" on an offered row appends it to
+`.weep/run.json` (through the open document when it is open) and opens it there; "Delete" does
+nothing to one. Rider also makes one per launch profile (help page); here the profiles have
+their icons in their file instead.
+
+**Debug** is rung 4's: the rows carry no adapter, the gutter's icons offer Run alone, and a
+Debug asked for one (the popup's debug action) is refused in words: "WEEP has no debugger for
+C# yet: 'dotnet' configurations ('App') run, and are not debugged" (`pack::adapter`, for any
+language's type with no adapter).
+
+**Rule 4** (`pack.rs`' `dotnets_runs_wait_for_a_csharp_or_fsharp_file`): a solution, a project
+and a `launchSettings.json` alone bring no kind, no status item, no offered row and no profile
+icon; a C# or F# file (or a script) brings them all (`Present::runs_type`: an F# file brings
+the `dotnet` rows C#'s row holds, both running under the .NET SDK). A `.csproj` alone: nothing
+at this rung, by decision 6 and "What makes the tools show" (it brings the build tool's tool,
+which is rung 5's). A Razor page brings none (its row has no toolchain).
+
+**Tests**: `weep-toolchain` (discovery on fake installs: `PATH` through a link, `DOTNET_ROOT`,
+`~/.dotnet`, the usual folders, duplicates, an install with no SDK, a folder that is none, an
+install named by its executable; the host's words; the chosen root as `DOTNET_ROOT`; the probe
+against the real SDK: the version in an empty folder, then `global.json` asking 99.0.100 said
+missing); `weep-run`'s `dotnet::tests` (every type's command line, `args` as a string, the
+profile checks, `OutputType` and `TargetFrameworks`, the project of a file and its rule, the
+offered rows, the profiles' places with an escaped name, the restore words; and against the
+real SDK in a temporary folder with an empty `nuget.config`: a C# project run before its
+restore fails and is said with `dotnet restore` and nothing was restored, then restored
+offline: the C# project with arguments and no profile applied, its launch profile with the
+profile's arguments and variable, the F# project, the script with arguments, the file-based
+program (restored where it needs it), and `dotnet watch` without Hot Reload running the program
+and waiting, stopped); `weep-syntax`'s `entry::tests`; the app's toolchain words and `pack.rs`'
+rule 4 test. Run with a scratch `HOME`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES` and a short
+`TMPDIR` (skipped without `DOTNET_CLI_HOME` or a `dotnet`): `cargo test -p weep-run --no-run`,
+then `nix-shell -p dotnet-sdk_10 --run 'HOME=<s> DOTNET_CLI_HOME=<s> NUGET_PACKAGES=<s>/nuget
+TMPDIR=/tmp/<short> <test binary> dotnet::'`; also run whole in a network namespace with no
+route (`unshare -rn`) on a fresh home: it passed.
+
+**Seen** (2026-12-20, this branch's release build under `xprobe.py`, displays 401 and 402,
+scale 2, the system's SDK 10.0.404 on `PATH`, a scratch `HOME`, `DOTNET_CLI_HOME` and
+`NUGET_PACKAGES`, a short `TMPDIR`; a workspace of a C# console with a launch profile, an F#
+console, an F# script and a file-based program, the projects restored offline; no
+FsAutoComplete on `PATH`, so its missing notification came, as rung 1 says): the status item
+".NET 10.0.404" at the bar's right end (on a C#, F# or JSON file alike); `select-toolchain`
+from Goto's actions: "Toolchains" with "Add .NET SDK..." and "Edit in settings.json", the
+install checked with its `dotnet`'s path; the run icon on `Main` (line 5, not on the class);
+Run in context there: the tab "App", `dotnet run --project .../App.csproj --no-restore
+--no-launch-profile` and "Hello from App, nobody: []" (no profile applied); the Run & Debug
+popup with the offered rows "App" and "Tool" and no run.json written; `launchSettings.json`
+with an icon on the `App` profile and none on `IIS Express`, its run: "Using launch settings
+from ...", "Hello from App, the profile: [one, two]"; F#'s icon on `main` under
+`[<EntryPoint>]`; the script's icon on its first line and its run, `dotnet fsi
+.../hello.fsx`, "Hello, F# Interactive"; the file-based program's icon on its first
+statement and its run failing with `NETSDK1004` (a fresh home: its project under the run's
+`XDG_DATA_HOME`, `dotnet/runfile/`), the tab's failure badge, and in the Notifications popup
+"The run failed": "<...>/scripts/hello.cs is not restored, so it cannot be built: dotnet
+restore ...". The tui skin: the run icons, the popup's two rows, the selector. Not seen: a
+Debug refused in words (Alt+Enter on a row of the popup did nothing: the popup offers Debug
+only for a type of a language with an adapter; the words are tested only), a `global.json`
+no SDK satisfies on screen (tested), `dotnet watch` on screen (tested). After the runs the
+SDK's compiler server (`VBCSCompiler`, started by `dotnet run`'s build) stayed, as it does
+after a user's own `dotnet build`; it was stopped by hand.
+
+**Left after rung 2**: Debug (rung 4: netcoredbg; the rows' `debug` then true); the Restore
+click on the notification and `dotnet.build.restoreBeforeBuild` (rung 5); an offered row's
+icon is C#'s whatever the project's language (the type's row's, `file_of_run_type`); a run
+tab of a launch profile named as its project's row shares that tab's name (both "App"); a
+profile's own `workingDirectory` and `applicationUrl` left to the SDK and not checked; an
+`Executable` profile as a `command` row; the install manager's command under the chosen SDK;
+`dotnet watch` of a file-based program; `--list-sdks`' versions shown only in the toolchain's
+name (no row of the selector shows it); C# scripts (`.csx`) have no runner (no REPL in the SDK,
+D.4); the SDK's compiler server and MSBuild nodes outliving a run (`--disable-build-servers`
+or `DOTNET_CLI_USE_MSBUILD_SERVER` not passed: the user's own builds share them).
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -1143,7 +1330,9 @@ engine and have no open meaning), the 6 keys `dotnet.dotnetCli`, `dotnet.msbuild
 **WEEP's own, likely** (to be fixed in the lanes and listed in `docs/weep-ids.md`): settings
 prefixes for the servers' sections (`weep.roslyn.*`, `weep.csharp-ls.*`,
 `weep.fsautocomplete.*`), `weep.nuget.registryLookups`, run types for F# scripts, file-based
-programs and `dotnet watch`, the folders `servers/<row>` and `adapters/netcoredbg`.
+programs and `dotnet watch` (rung 2: `weep.dotnet-fsi`, `weep.dotnet-file`,
+`weep.dotnet-watch`, and the toolchain kind `dotnet`), the folders `servers/<row>` and
+`adapters/netcoredbg`.
 
 ## Not determined
 

@@ -4,7 +4,9 @@
 //! ([`Command`]: `command` rows run their program, `cargo` rows run `cargo`
 //! with their `cargoArgs`, `npm` and `node` rows their package manager and
 //! Node.js, [`node`], `python` and `python-tests` rows the
-//! workspace's Python, [`python`]), and a running process whose output
+//! workspace's Python, [`python`], Fleet's `dotnet` and
+//! `dotnet-launch-settings` rows and WEEP's own .NET rows the SDK's
+//! `dotnet`, [`dotnet`]), and a running process whose output
 //! arrives line by line ([`Run`]); debugging a `cargo` row builds it with
 //! cargo's JSON messages and picks the executable from its artifacts
 //! ([`cargo`], M8); `dependsOn`'s order ([`chain`]). Fleet's field names
@@ -16,6 +18,7 @@ pub mod cargo;
 pub mod chain;
 pub mod cmake;
 pub mod config;
+pub mod dotnet;
 pub mod node;
 pub mod process;
 pub mod python;

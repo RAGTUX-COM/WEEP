@@ -371,6 +371,19 @@ Rung 1, C#'s server (`docs/csharp.md`, "Rung 1: C#'s server"):
 | `cache/server-documents/<row>/<the URI's path>` | file location | A document a server hands out that is no file (csharp-ls' `csharp:` decompiled types, roslyn-ls' `roslyn-source-generated:` sources), its text kept in WEEP's cache folder as a read-only file and opened there |
 | `open_projects`, `logged`, `documents`; `ends` | language table fields (`[[server]]` keys of a pack; `open_projects` a program's); a key of a `Reworded` entry | What a program is told to load (`solutions`, `solution_method`, `projects`, `projects_method`); a server's log lines said to the user once a session (`starts`, `ends`, `says` with `{}` for the middle); a server's documents that are no files (`scheme`, `request`, `uri_at`, `text`) |
 
+Rung 2, the SDK and the runs (`docs/csharp.md`, "Rung 2: run"). Fleet's own taken: the key
+`dotnet.dotnetCli` (the selector's further installs, each a `dotnet` executable or its folder;
+a lone path too) and the run.json types `dotnet` and `dotnet-launch-settings` with their fields
+(`projectPath`, `solutionPath`, `targetFramework`, `args`, `profileName`). WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dotnet` | toolchain kind (`toolchains` entry's `kind`) | The .NET SDK (decision 7, `weep_toolchain::dotnet::sdk`): its key an install root (the folder of a `dotnet` with its `host/fxr`), whose `dotnet` runs first on `PATH` and as `DOTNET_ROOT` for every process under the workspace; the SDK of that install is the host's to pick from `global.json`. The item reads ".NET 10.0.404", ".NET 99.0.100: not installed" for a `global.json` no SDK satisfies; "Select .NET SDK...", "Add .NET SDK..." (estimates) |
+| `weep.dotnet-fsi` | run.json type | An F# script: `dotnet fsi <file> [<arguments>]`; fields `file`, `arguments` (Fleet's `python` row's names), and Fleet's common ones; run in the script's folder by default. Fleet has none |
+| `weep.dotnet-file` | run.json type | A file-based C# program (SDK 10): `dotnet run --file <file> --no-restore [-- <arguments>]`; fields `file`, `arguments`; run in the file's folder by default |
+| `weep.dotnet-watch` | run.json type | `dotnet watch --project <projectPath> --no-restore --no-hot-reload [--framework <targetFramework>] [--launch-profile <profileName> \| --no-launch-profile] [-- <args>]`; Fleet's `dotnet` fields, and WEEP's `noHotReload` (default `true`: no Hot Reload armed unasked; `false` runs Hot Reload with `--non-interactive`) |
+| `noHotReload` | a field of `weep.dotnet-watch` rows | Above. Not a setting |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file

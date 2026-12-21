@@ -83,6 +83,10 @@ pub enum RunViewEvent {
     DependenciesDone(RunConfig, Then),
     /// A link clicked: a URL for the desktop, a file for the editor.
     OpenLink(Target),
+    /// The C# and F# pack: a step that failed said why in a line its type
+    /// knows (`pack::run_notice`: a .NET build for want of a restore); the
+    /// workspace says it as a notification, once a run.
+    Said(String),
 }
 
 /// What starts after a tab's steps, which are then only the
@@ -203,6 +207,10 @@ pub struct RunView {
     /// C and C++: the step's compiler messages read from its text (a
     /// CMake build's), with the folder their files are under.
     text_messages: Option<(weep_cmake::messages::Reader, PathBuf)>,
+    /// The step's command line and what a line of its output said of a
+    /// failure (`pack::run_notice`), said when the step fails.
+    step_args: Vec<String>,
+    notice: Option<String>,
     exit: Option<Option<i32>>,
     error: Option<String>,
     focus_handle: FocusHandle,
@@ -273,6 +281,8 @@ impl RunView {
             roots: HashMap::new(),
             compiler: None,
             text_messages: None,
+            step_args: Vec::new(),
+            notice: None,
             exit: None,
             error: None,
             focus_handle: cx.focus_handle(),
@@ -830,6 +840,8 @@ impl RunView {
             self.compiler.get_or_insert_with(Vec::new);
             (reader, command.cwd.clone())
         });
+        self.step_args = command.args.clone();
+        self.notice = None;
         // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {
@@ -947,8 +959,22 @@ impl RunView {
         let mut go_on = true;
         for event in events {
             match &event {
-                Event::Line(line) | Event::Stderr(line) => self.read_text_messages(Some(line)),
-                Event::Exited(_) => self.read_text_messages(None),
+                Event::Line(line) | Event::Stderr(line) => {
+                    self.read_text_messages(Some(line));
+                    if self.notice.is_none() {
+                        let kind = self.steps.get(self.at).map(|s| s.kind.as_str());
+                        self.notice = kind
+                            .and_then(|kind| crate::pack::run_notice(kind, line, &self.step_args));
+                    }
+                }
+                Event::Exited(code) => {
+                    self.read_text_messages(None);
+                    if *code != Some(0) {
+                        if let Some(notice) = self.notice.take() {
+                            cx.emit(RunViewEvent::Said(notice));
+                        }
+                    }
+                }
             }
             match event {
                 Event::Line(line) if self.json => self.json_line(line),

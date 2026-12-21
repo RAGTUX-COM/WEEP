@@ -55,9 +55,12 @@ pub enum Lookup {
 /// lists ([`Source::DotnetTool`]), and a configuration file of the row's
 /// (`configs`) makes the one on `PATH` the project's too under `Auto`.
 pub fn find(cli: &Cli, file: &Path, specific: Option<&str>, mode: Mode) -> Lookup {
+    // The toolchain chosen for the file's workspace kept (the .NET SDK's
+    // install as `DOTNET_ROOT`).
+    let dir = file.parent().unwrap_or(Path::new("/"));
     let env = cli
         .environment
-        .map(weep_toolchain::environment_of)
+        .map(|name| weep_toolchain::environment_of_at(name, dir))
         .unwrap_or_default();
     match find_bare(cli, file, specific, mode) {
         Lookup::Found(found) => Lookup::Found(Found { env, ..found }),

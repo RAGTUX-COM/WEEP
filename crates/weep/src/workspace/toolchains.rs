@@ -128,14 +128,29 @@ pub(in crate::workspace) fn status_words(
     let text = if found.chosen_missing(chosen) {
         format!("{}: not found", kind.name)
     } else {
-        match found.effective(chosen) {
-            Some(t) => display_name(kind, t.version.as_deref()),
-            None => format!("No {} {}", kind.name, kind.noun.to_lowercase()),
+        match (found.effective(chosen), &found.missing) {
+            // The .NET SDK's kind: the workspace's `global.json` asks for an
+            // SDK the install lacks, so the host resolves none.
+            (Some(t), Some(missing)) if t.version.is_none() => {
+                format!("{} {missing}: not installed", kind.name)
+            }
+            (Some(t), _) => display_name(kind, t.version.as_deref()),
+            (None, _) => format!("No {} {}", kind.name, noun_in_text(kind)),
         }
     };
     ToolchainStatus {
         text: text.into(),
         tooltip,
+    }
+}
+
+/// A kind's noun inside a sentence: lower case, but for an acronym (the
+/// .NET SDK's "SDK").
+fn noun_in_text(kind: &Kind) -> String {
+    if kind.noun.chars().any(char::is_lowercase) {
+        kind.noun.to_lowercase()
+    } else {
+        kind.noun.to_string()
     }
 }
 
@@ -202,15 +217,21 @@ pub(in crate::workspace) fn no_toolchain_words(kind: &Kind, folder: &Path) -> St
 /// interpreters", not the entries' shape, so this is an estimate: each
 /// entry a path as a string, or an object with a `path`.
 pub(in crate::workspace) fn listed_paths(value: Option<&serde_json::Value>) -> Vec<PathBuf> {
+    // Fleet's `dotnet.dotnetCli` says "One or more": a lone path too.
+    let one = value.filter(|v| v.is_string()).cloned().map(|v| vec![v]);
     value
         .and_then(serde_json::Value::as_array)
+        .cloned()
+        .or(one)
         .into_iter()
         .flatten()
-        .filter_map(|entry| match entry {
-            serde_json::Value::String(path) => Some(path.as_str()),
-            other => other.get("path").and_then(serde_json::Value::as_str),
+        .filter_map(|entry| match &entry {
+            serde_json::Value::String(path) => Some(path.trim().to_string()),
+            other => other
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(|p| p.trim().to_string()),
         })
-        .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .collect()
@@ -685,7 +706,7 @@ impl Workspace {
         let folder = typed_folder(text, &self.root);
         let Some(toolchain) = (kind.from_folder)(&folder) else {
             self.notify_error(
-                &format!("No {} {} there", kind.name, kind.noun.to_lowercase()),
+                &format!("No {} {} there", kind.name, noun_in_text(kind)),
                 no_toolchain_words(kind, &folder),
                 cx,
             );
@@ -951,6 +972,49 @@ mod tests {
         assert_eq!(applied(node, None, None, true), None);
     }
 
+    /// The .NET SDK's kind: an install whose host resolves no SDK for
+    /// the workspace's `global.json` shows the version asked for, missing.
+    #[test]
+    fn a_global_json_no_sdk_satisfies_is_the_items_words() {
+        let kind = weep_toolchain::kind("dotnet").unwrap();
+        let t = Toolchain {
+            kind: "dotnet",
+            key: "/usr/share/dotnet".into(),
+            ..Toolchain::default()
+        };
+        let mut found = Discovery {
+            toolchains: vec![t],
+            detected: Some("/usr/share/dotnet".into()),
+            ..Discovery::default()
+        };
+        assert_eq!(status_words(kind, &found, None).text.as_ref(), ".NET");
+        assert_eq!(
+            status_words(kind, &found, None).tooltip.as_ref(),
+            "Select .NET SDK..."
+        );
+        found.missing = Some("99.0.100".into());
+        found.reason = Some("global.json".into());
+        assert_eq!(
+            status_words(kind, &found, None).text.as_ref(),
+            ".NET 99.0.100: not installed"
+        );
+        let items = popup_items(kind, &found, None);
+        assert_eq!(items[1].name, ".NET 99.0.100");
+        assert_eq!(items[1].path, "not installed (global.json)");
+        found.toolchains[0].version = Some("10.0.404".into());
+        assert_eq!(
+            status_words(kind, &found, None).text.as_ref(),
+            ".NET 10.0.404"
+        );
+        assert_eq!(
+            status_words(kind, &Discovery::default(), None)
+                .text
+                .as_ref(),
+            "No .NET SDK"
+        );
+        assert_eq!(kind.list_key, Some("dotnet.dotnetCli"));
+    }
+
     #[test]
     fn fleets_interpreters_key_lists_paths() {
         let value = serde_json::json!([
@@ -968,7 +1032,12 @@ mod tests {
             ]
         );
         assert!(listed_paths(None).is_empty());
-        assert!(listed_paths(Some(&serde_json::json!("x"))).is_empty());
+        // "One or more" (Fleet's `dotnet.dotnetCli`): a lone path is one.
+        assert_eq!(
+            listed_paths(Some(&serde_json::json!(" /usr/bin/dotnet "))),
+            [PathBuf::from("/usr/bin/dotnet")]
+        );
+        assert!(listed_paths(Some(&serde_json::json!(7))).is_empty());
         assert_eq!(
             weep_toolchain::kind("node").unwrap().list_key,
             Some("nodejs.interpreters")

@@ -7551,6 +7551,26 @@ estimate.
 | Inlay hints on by default | parameter names (literal arguments too) and types (`var`'s, implicit ones) | the row's `defaults`; Rider shows parameter-name hints by default (the probe), roslyn-ls' own defaults are off |
 | A server's documents | kept as read-only files in `server-documents/<row>/` of WEEP's cache, the read-only card on an edit | `smart/documents.rs` |
 
+## C# and F#: the SDK and the runs (WEEP's own, the `dotnet2` lane, 2026-12-20)
+
+The C# and F# pack's rung 2 (`docs/csharp.md`, "Rung 2: run"). Fleet's .NET selector, its
+`dotnet` rows' output and Rider's generated rows were not seen on this disk; Fleet's data gives
+the type and field names (`documentation.yaml`), Rider's probe the behaviour only. Every value
+below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The status item | ".NET 10.0.404" (the version `dotnet --version` answers in the root), ".NET" before the probe, ".NET 99.0.100: not installed" for a `global.json` no SDK of the install satisfies, "No .NET SDK" with no install | `weep_toolchain::dotnet::sdk::KIND` (`name` ".NET", `noun` "SDK"), `workspace/toolchains.rs`' `status_words` (a noun in capitals stays so) |
+| The selector's words | "Select .NET SDK...", "Add .NET SDK...", a row ".NET <version>" with its `dotnet`'s path; the missing one ".NET 99.0.100", "not installed (global.json)" | Node's form with .NET's name |
+| The missing SDK's line | "dotnet-install.sh --version <v> (or, on Windows: dotnet-install.ps1 -Version <v>)" | Microsoft's install scripts (recalled form); WEEP runs neither |
+| The probe's timeout | 15 s for each of `dotnet --version` and `--list-sdks` | `sdk.rs`, `PROBE_TIMEOUT`: a first `dotnet` run on a cold disk is slow (Python's is 5 s) |
+| The usual install folders | Linux `/usr/share/dotnet`, `/usr/lib/dotnet`, `/usr/lib64/dotnet`, `/opt/dotnet`; macOS `/usr/local/share/dotnet`; Windows `%ProgramFiles%\dotnet`, `%ProgramFiles(x86)%\dotnet`, `%ProgramW6432%\dotnet`, `%LOCALAPPDATA%\Microsoft\dotnet`; every system `~/.dotnet` | `sdk.rs`, `usual_folders` (recalled installers' places) |
+| A row's folder when it names no `workingDir` | the project's for `dotnet`, `dotnet-launch-settings`, `weep.dotnet-watch`; the file's for `weep.dotnet-fsi`, `weep.dotnet-file` | `weep_run::dotnet`; Rider's default not seen |
+| An offered row's name | the project file's name without its extension; its path relative to the workspace where two projects share a name | `weep_run::dotnet::offered_rows` |
+| A run that wanted a restore | the notification "The run failed": "<project or file> is not restored, so it cannot be built: dotnet restore <it>. WEEP does not restore by itself" | `restore_words`, `pack::run_notice`, `RunViewEvent::Said` |
+| A Debug on a .NET row | "Cannot debug": "WEEP has no debugger for C# yet: 'dotnet' configurations ('<name>') run, and are not debugged" | `pack::adapter`, any language's type with no adapter |
+| The run icons | on a C# `static Main`'s name in a class, struct or record, else at the start of the first top-level statement; on F#'s `[<EntryPoint>]` function's name; at an F# script's first line; on each `commandName: Project` profile's name in `Properties/launchSettings.json` | `weep_syntax`'s `entry.rs`, `pack::program_entries`, `pack::file_places` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project

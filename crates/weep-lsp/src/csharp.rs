@@ -149,7 +149,7 @@ impl Fixture {
                     args: program.args.iter().map(|a| a.to_string()).collect(),
                     row: Some(row),
                     init_patch: None,
-                    env: servers::row_environment(row),
+                    env: servers::row_environment(row, None),
                 }
             }
         };

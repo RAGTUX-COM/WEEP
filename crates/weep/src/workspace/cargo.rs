@@ -349,11 +349,7 @@ impl Workspace {
         let path = doc.read(cx).path.clone();
         // A manifest read here (rule 4: one that waits for its language's
         // file waits for it here too).
-        let names_places = path
-            .as_deref()
-            .filter(|p| self.present.reads_manifest(p))
-            .and_then(crate::pack::build_tool_of_manifest)
-            .is_some_and(|tool| tool.places.is_some());
+        let names_places = path.as_deref().is_some_and(|p| self.places_of(p).is_some());
         if !names_places {
             return;
         }
@@ -374,6 +370,19 @@ impl Workspace {
         self.set_manifest_places(doc, cx);
     }
 
+    /// What names the places in the text of the file at `path`: its build
+    /// tool, for a manifest read here (rule 4: one that waits for its
+    /// language's file waits for it here too); else the file's own kind of
+    /// places (`pack::file_places`: a .NET project's `launchSettings.json`
+    /// while C# or F# is present).
+    fn places_of(&self, path: &Path) -> Option<weep_cargo::build::Places> {
+        Some(path)
+            .filter(|p| self.present.reads_manifest(p))
+            .and_then(crate::pack::build_tool_of_manifest)
+            .and_then(|tool| tool.places)
+            .or_else(|| crate::pack::file_places(path, &self.present))
+    }
+
     /// Reads a manifest's text for what it starts and hands the document
     /// the run icons.
     fn set_manifest_places(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
@@ -384,7 +393,7 @@ impl Workspace {
             };
             (path, d.buffer.version(), d.buffer.text())
         };
-        let Some(places) = crate::pack::build_tool_of_manifest(&path).and_then(|t| t.places) else {
+        let Some(places) = self.places_of(&path) else {
             return;
         };
         let icons = crate::run_icons::RunIcons::of_places(

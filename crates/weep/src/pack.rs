@@ -92,8 +92,15 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<weep_cmake::messag
 
 /// C and C++: the languages whose program a build tool builds from their
 /// sources, so that a source's `main` gets a run icon: each with that
-/// build tool.
-const SOURCE_PROGRAMS: &[(&str, &str)] = &[("c", "cmake"), ("cpp", "cmake")];
+/// build tool. The C# and F# pack's rung 2: C#'s and F#'s entry points
+/// (`weep_syntax`'s `entry_points`) run their project, a script or a
+/// file-based program through the .NET SDK (`weep_run::dotnet`).
+const SOURCE_PROGRAMS: &[(&str, &str)] = &[
+    ("c", "cmake"),
+    ("cpp", "cmake"),
+    ("csharp", "dotnet"),
+    ("fsharp", "dotnet"),
+];
 
 /// Whether a file's `main` may get a run icon ([`program_launch`]).
 pub fn runs_programs(path: &Path) -> bool {
@@ -108,8 +115,72 @@ pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Lau
     let (_, tool) = SOURCE_PROGRAMS.iter().find(|(id, _)| *id == row.id)?;
     match *tool {
         "cmake" => weep_cmake::places::program(path, root),
+        // No adapter yet (rung 4): the icon runs, it does not debug.
+        "dotnet" => weep_run::dotnet::launch_of(path, root)
+            .map(|row| weep_cargo::build::Launch { row, debug: false }),
         _ => None,
     }
+}
+
+/// The places in a source file's text where its run icon stands (char
+/// offsets of the bytes the tree gives): its entry points
+/// (`SyntaxTree::entry_points`), or its first line for a file that runs
+/// whole (an F# script).
+pub fn program_entries(
+    path: &Path,
+    tree: &weep_syntax::SyntaxTree,
+    text: &str,
+) -> Vec<std::ops::Range<usize>> {
+    if weep_run::dotnet::runs_whole(path) {
+        return std::iter::once(0..0).collect();
+    }
+    tree.entry_points(text)
+}
+
+/// The run icons of a file that is no build tool's manifest but names in
+/// its text what it starts: a .NET project's `launchSettings.json`, its
+/// `Project` profiles (the C# and F# pack's rung 2), while a language
+/// whose rows run them is present (rule 4).
+pub fn file_places(path: &Path, present: &Present) -> Option<weep_cargo::build::Places> {
+    let launches = present.runs_type(weep_run::dotnet::LAUNCH_SETTINGS);
+    (launches && weep_run::dotnet::is_launch_settings(path)).then_some(dotnet_launch_places)
+}
+
+fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo::build::Place> {
+    weep_run::dotnet::launch_places(path, root, text)
+        .into_iter()
+        .map(|(name, row)| weep_cargo::build::Place {
+            name,
+            launch: weep_cargo::build::Launch { row, debug: false },
+        })
+        .collect()
+}
+
+/// The run configurations offered beside run.json's own (`existing`), by
+/// the languages present (rule 4): the C# and F# pack's rung 2 offers a
+/// `dotnet` row for each executable project among the workspace's files
+/// (`entries`, relative to `root`), as Rider makes one, written into
+/// run.json only once the user edits it.
+pub fn offered_runs(
+    root: &Path,
+    entries: &[String],
+    existing: &[weep_run::RunConfig],
+    present: &Present,
+) -> Vec<weep_run::RunConfig> {
+    if !present.runs_type(weep_run::dotnet::PROJECT) {
+        return Vec::new();
+    }
+    let files: Vec<&str> = entries.iter().map(String::as_str).collect();
+    weep_run::dotnet::offered_rows(root, &files, existing)
+}
+
+/// What a line of a run step's output says of the step's failure, in
+/// WEEP's words, by the step's type: a .NET build that wants a restore
+/// (`NETSDK1004`) and the line that restores it. `None` for any other.
+pub fn run_notice(kind: &str, line: &str, args: &[String]) -> Option<String> {
+    weep_run::dotnet::is_row(kind)
+        .then(|| weep_run::dotnet::restore_words(line, args))
+        .flatten()
 }
 
 /// C and C++: whether a run of this `"type"` can leave its build tool's
@@ -359,6 +430,14 @@ pub fn adapter(
     root: &Path,
 ) -> Result<AdapterCommand, Refusal> {
     let Some(adapter) = adapter_name(kind) else {
+        // A language's own type whose debugger is not there yet (the C#
+        // and F# pack before rung 4).
+        if let Some(row) = weep_lang::of_run_type(kind) {
+            return Err(Refusal::Type(format!(
+                "WEEP has no debugger for {} yet: '{kind}' configurations ('{name}') run, and are not debugged",
+                row.name
+            )));
+        }
         return Err(Refusal::Type(format!(
             "WEEP debugs {} configurations, not '{kind}' ('{name}')",
             present.debug_types()
@@ -618,6 +697,17 @@ impl Present {
         }
     }
 
+    /// Whether rows of the run.json type `kind` are a present language's:
+    /// its own, or one sharing its toolchain (an F# file brings the
+    /// `dotnet` rows C#'s row holds, as both run under the .NET SDK).
+    pub fn runs_type(&self, kind: &str) -> bool {
+        let owner = weep_lang::of_run_type(kind);
+        self.0.iter().any(|here| {
+            here.run_types.contains(&kind)
+                || owner.is_some_and(|o| here.toolchain.is_some() && here.toolchain == o.toolchain)
+        })
+    }
+
     /// Whether a file of the language `id` is here (a pack's parts behind
     /// the seams wait for one, `workspace/packs.rs`).
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
@@ -801,12 +891,98 @@ mod tests {
         assert!(here.has_language("razor"));
         for id in ["csharp", "fsharp", "razor"] {
             let row = weep_lang::language(id).unwrap();
-            assert!(row.toolchain.is_none() && row.adapter.is_none(), "{id}");
+            assert!(row.adapter.is_none(), "{id}");
         }
+        // Rung 2: C# and F# run under the .NET SDK's kind; Razor is text.
+        assert_eq!(weep_lang::language("razor").unwrap().toolchain, None);
         // No adapter among them: the native debugger's tools (Memory,
         // Disassembly) are a folder's whose languages have none, as plain
         // text's are; rung 4 brings netcoredbg.
         assert!(here.has(Rung::NativeDebug));
+    }
+
+    /// The C# and F# pack's rung 2 (rule 4): the .NET SDK's kind, its
+    /// status item and its rows, the rows offered for projects, the
+    /// launch profiles' icons and the entry points' icons come with a C# or
+    /// F# file alone; a solution, a project or a `launchSettings.json`
+    /// alone brings none of them (the project files' tool is rung 5's).
+    #[test]
+    fn dotnets_runs_wait_for_a_csharp_or_fsharp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let exe = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>";
+        write("App.sln", "");
+        write("src/App/App.csproj", exe);
+        let settings = "{\"profiles\": {\"App\": {\"commandName\": \"Project\"}}}";
+        write("src/App/Properties/launchSettings.json", settings);
+        write("src/App/Program.cs", "System.Console.WriteLine(1);\n");
+        let alone = [
+            "App.sln",
+            "src/App/App.csproj",
+            "src/App/Properties/launchSettings.json",
+            "global.json",
+        ];
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let quiet = present(&alone);
+        let kind = weep_toolchain::kind("dotnet").unwrap();
+        assert!(toolchain_kinds().iter().any(|k| k.id == "dotnet"));
+        assert!(alone.iter().all(|f| !kind_owns(kind, f)));
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        let settings_path = root.join("src/App/Properties/launchSettings.json");
+        assert!(file_places(&settings_path, &quiet).is_none());
+
+        for file in ["src/App/Program.cs", "src/Lib/Lib.fs", "s.fsx"] {
+            assert!(kind_owns(kind, file), "{file}");
+            let with: Vec<&str> = alone.iter().copied().chain([file]).collect();
+            let here = present(&with);
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            assert_eq!(offered.len(), 1, "{file}");
+            assert_eq!(offered[0].kind, "dotnet");
+            assert_eq!(offered[0].rest["projectPath"], "src/App/App.csproj");
+            let places = file_places(&settings_path, &here).expect("profiles' icons");
+            assert_eq!(places(&settings_path, root, settings).len(), 1);
+        }
+        // A Razor page is no C# file of the kind's.
+        assert!(!kind_owns(kind, "Pages/Index.razor"));
+
+        // The entry points' icons: what they start, and that they run
+        // without a debugger yet (rung 4), said in words on a Debug.
+        let program = root.join("src/App/Program.cs");
+        assert!(runs_programs(&program));
+        let launch = program_launch(&program, root).unwrap();
+        assert_eq!(launch.row["type"], "dotnet");
+        assert!(!launch.debug && !debuggable("dotnet") && !debugs_its_language("dotnet"));
+        let here = present(&["src/App/Program.cs"]);
+        let refusal = adapter("dotnet", "App", &here, root).unwrap_err();
+        assert_eq!(
+            refusal.words().1,
+            "WEEP has no debugger for C# yet: 'dotnet' configurations ('App') run, and are not debugged"
+        );
+        assert_eq!(file_of_run_type("weep.dotnet-fsi").as_deref(), Some("a.fs"));
+        let text = "System.Console.WriteLine(1);\n";
+        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::CSharp, text).unwrap();
+        assert_eq!(
+            program_entries(&program, &tree, text),
+            vec![std::ops::Range { start: 0, end: 0 }]
+        );
+        let script = root.join("s.fsx");
+        let tree =
+            weep_syntax::SyntaxTree::parse(weep_syntax::Language::FSharp, "let x = 1\n").unwrap();
+        assert_eq!(
+            program_entries(&script, &tree, "let x = 1\n"),
+            vec![std::ops::Range { start: 0, end: 0 }]
+        );
+        // A failed .NET run's restore said; another type's line is not read.
+        let line = "error NETSDK1004: Assets file 'x' not found. [/w/App.csproj]";
+        assert!(run_notice("dotnet", line, &[])
+            .unwrap()
+            .contains("dotnet restore /w/App.csproj"));
+        assert_eq!(run_notice("command", line, &[]), None);
     }
 
     /// F#'s rung 1 (rule 4): a server starts only for a file of a language
@@ -904,7 +1080,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
-        assert_eq!(kinds, ["rust", "node", "python"]);
+        assert_eq!(kinds, ["rust", "node", "python", "dotnet"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {

@@ -1,10 +1,13 @@
 //! C and C++ (`docs/c-cpp.md`): a run icon on a source file's `main`, where
 //! no language server names a file's programs (clangd names none). The
-//! function is the syntax tree's (`weep_syntax`'s symbols: a `main` at the
-//! file's top level); what it starts is the build tool's to say
-//! (`pack::program_launch`: CMake's executable target that compiles the
-//! file), read from files when the file opens and when it is saved, never
-//! at every edit. The icons follow edits (their anchors move through the
+//! entry point is the syntax tree's (`SyntaxTree::entry_points`: a `main`
+//! at the file's top level; C#'s static `Main` or its first top-level
+//! statement, F#'s `[<EntryPoint>]`, an F# script's first line,
+//! `pack::program_entries`); what it starts is the build tool's or the
+//! language's to say (`pack::program_launch`: CMake's executable target
+//! that compiles the file; the .NET project that holds it, a script, a
+//! file-based program), read from files when the file opens and when it
+//! is saved, never at every edit. The icons follow edits (their anchors move through the
 //! edit log) and are placed anew 250 ms after the last one. They take the
 //! document's server slot (`Document::set_run_icons`), which no server
 //! fills for these languages; Smart Mode going off clears that slot, and
@@ -31,18 +34,6 @@ struct Watched {
 #[derive(Default)]
 pub(super) struct State {
     docs: HashMap<EntityId, Watched>,
-}
-
-/// The chars of each top-level `main`'s name in `text`.
-fn mains(
-    symbols: &[weep_syntax::Symbol],
-    buffer: &weep_text::Buffer,
-) -> Vec<std::ops::Range<usize>> {
-    symbols
-        .iter()
-        .filter(|s| s.depth == 0 && s.name == "main" && s.kind == weep_syntax::SymbolKind::Function)
-        .map(|s| buffer.byte_to_char(s.range.start)..buffer.byte_to_char(s.range.end))
-        .collect()
 }
 
 impl Workspace {
@@ -138,13 +129,17 @@ impl Workspace {
         doc.update(cx, |d, cx| {
             let Some(path) = d.path.clone() else { return };
             let text = d.buffer.text();
-            let Some(symbols) = d.syntax().map(|tree| tree.symbols(&text)) else {
+            let Some(entries) = d
+                .syntax()
+                .map(|tree| crate::pack::program_entries(&path, tree, &text))
+            else {
                 return;
             };
-            let places: Vec<Place> = mains(&symbols, &d.buffer)
+            let buffer = &d.buffer;
+            let places: Vec<Place> = entries
                 .into_iter()
-                .map(|name| Place {
-                    name,
+                .map(|bytes| Place {
+                    name: buffer.byte_to_char(bytes.start)..buffer.byte_to_char(bytes.end),
                     launch: launch.clone(),
                 })
                 .collect();
@@ -154,26 +149,5 @@ impl Workspace {
             let icons = RunIcons::of_places(&path, d.buffer.version(), place_icons(places));
             d.set_run_icons(icons, cx);
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_top_level_main_is_a_program() {
-        let text = "namespace x { int main() { return 1; } }\nstruct S { int main(); };\nint helper(void);\nint main(int argc, char **argv) {\n  return helper();\n}\n";
-        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::Cpp, text).unwrap();
-        let symbols = tree.symbols(text);
-        let buffer = weep_text::Buffer::new(text);
-        let found = mains(&symbols, &buffer);
-        assert_eq!(found.len(), 1);
-        let chars: Vec<char> = text.chars().collect();
-        assert_eq!(chars[found[0].clone()].iter().collect::<String>(), "main");
-        assert_eq!(buffer.offset_to_point(found[0].start).row, 3);
-        let c = "int main(void) { return 0; }\n";
-        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::C, c).unwrap();
-        assert_eq!(mains(&tree.symbols(c), &weep_text::Buffer::new(c)).len(), 1);
     }
 }

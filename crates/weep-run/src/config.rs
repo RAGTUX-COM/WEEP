@@ -25,8 +25,16 @@ pub struct RunConfig {
     /// `command`: "Name of the shell program which will be executed."
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
-    /// `command`: "List of the args passed to program."
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// `command`: "List of the args passed to program." Also Fleet's
+    /// `dotnet` field "Arguments that will be passed to the executable ...
+    /// Multiple arguments should be separated with whitespaces": a string
+    /// is read as its words (`node::split_words`), an array as it is; a
+    /// rewrite writes an array.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "list_or_words"
+    )]
     pub args: Vec<String>,
     /// `cargo`: the arguments after `cargo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -58,6 +66,22 @@ pub struct RunConfig {
     /// when it has none), where the gutter's run icon goes. Not in the file.
     #[serde(skip)]
     pub line: Option<usize>,
+}
+
+/// `args` as an array of strings, or as one string of words.
+fn list_or_words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Args {
+        List(Vec<String>),
+        Words(String),
+        Nothing(()),
+    }
+    Ok(match Args::deserialize(d)? {
+        Args::List(list) => list,
+        Args::Words(text) => crate::node::split_words(&text),
+        Args::Nothing(()) => Vec::new(),
+    })
 }
 
 /// The whole file: the configurations and whatever else it holds.
@@ -337,6 +361,13 @@ impl RunConfig {
                 let line = crate::python::row_line(self, root, &x)?;
                 (line.program, line.args)
             }
+            // The C# and F# pack: Fleet's `dotnet` and
+            // `dotnet-launch-settings` rows and WEEP's own (`dotnet.rs`).
+            kind if crate::dotnet::is_row(kind) => {
+                let line = crate::dotnet::row_line(self, root, &x)?;
+                default_cwd = line.dir;
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program
@@ -368,7 +399,14 @@ impl RunConfig {
                 ))
             }
         };
-        let (cwd, env) = self.place_with_home(root, default_env_file, default_cwd, home);
+        let (cwd, mut env) = self.place_with_home(root, default_env_file, default_cwd, home);
+        // .NET's environment under the row's own variables.
+        if crate::dotnet::is_row(&self.kind) {
+            let mut all = crate::dotnet::environment(&cwd);
+            all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
+            all.append(&mut env);
+            env = all;
+        }
         let display = display.unwrap_or_else(|| {
             std::iter::once(program.as_str())
                 .chain(args.iter().map(String::as_str))
