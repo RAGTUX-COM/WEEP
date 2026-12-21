@@ -254,7 +254,7 @@ fn plan_for(fixture: &Fixture, config: &RunConfig, cache: Option<&Path>) -> Box<
     let source = config.command(&fixture.root, None).unwrap();
     let claims: Vec<String> = crate::testing::runners()
         .iter()
-        .filter(|r| (r.is_test)(&source))
+        .filter(|r| !r.own_rows_only && (r.is_test)(&source))
         .map(|r| r.id.to_string())
         .collect();
     assert_eq!(claims, [ID], "{source:?}");
@@ -896,10 +896,13 @@ fn the_runner_takes_pytest_and_unittest_runs_however_started() {
     ))
     .unwrap();
     assert!(is_test(&row.command(Path::new("/w"), None).unwrap()));
-    // No other runner takes them.
+    // No other runner takes them. A runner that takes only its own rows
+    // (a pack's, which another test may have registered meanwhile) is
+    // never asked about another's command, here as in the app
+    // (`weep::pack::runner_claiming`).
     let claims: Vec<String> = crate::testing::runners()
         .iter()
-        .filter(|r| (r.is_test)(&command("python", &["-m", "pytest"])))
+        .filter(|r| !r.own_rows_only && (r.is_test)(&command("python", &["-m", "pytest"])))
         .map(|r| r.id.to_string())
         .collect();
     assert_eq!(claims, [ID]);
