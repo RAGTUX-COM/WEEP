@@ -1482,7 +1482,17 @@ mod tests {
         for s in SERVERS {
             assert_eq!(
                 s.optional,
-                ["clangd", "jig", "html", "css", "json", "tailwind", "ruff"].contains(&s.id),
+                [
+                    "clangd",
+                    "jig",
+                    "html",
+                    "css",
+                    "json",
+                    "tailwind",
+                    "ruff",
+                    "harper-ls"
+                ]
+                .contains(&s.id),
                 "{}",
                 s.id
             );

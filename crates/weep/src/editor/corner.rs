@@ -161,8 +161,81 @@ fn stale_root(cx: &App, path: &std::path::Path) -> Option<std::path::PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Problem(Severity),
-    /// The spellchecker's misspelt words (`spellchecker.*`).
+    /// A proofreader's grammar error (Harper's, `PROOFREADER`).
+    Grammar,
+    /// The spellchecker's misspelt words (`spellchecker.*`), and a
+    /// proofreader's typos.
     Typo,
+    /// A proofreader's style suggestion.
+    Style,
+}
+
+/// The proofreading server whose diagnostics the corner counts as grammar,
+/// typos and style (`packs/markdown`'s `harper-ls` row): its `source`.
+pub(crate) const PROOFREADER: &str = "Harper";
+
+/// Harper's rules of the kinds Style, Readability, Redundancy, Formatting,
+/// Regionalism and Usage: style suggestions. Harper's server sends no kind
+/// beside a rule's name (its `code`), so the kinds were read from
+/// `harper-cli lint --format json` (Harper 2.3.0) over WEEP's own documents;
+/// a rule not listed here or in `HARPER_TYPOS` is a grammar error.
+const HARPER_STYLE: &[&str] = &[
+    "AvoidAndAlso",
+    "CondenseAllThe",
+    "Dashes",
+    "EllipsisLength",
+    "ExpandAlloc",
+    "ExpandArgument",
+    "ExpandControl",
+    "ExpandDependencies",
+    "ExpandDeref",
+    "ExpandMinimum",
+    "ExpandParameter",
+    "ExpandPointer",
+    "ExpandPrevious",
+    "ExpandStandardInputAndOutput",
+    "LongSentences",
+    "MoreAdjective",
+    "MultipleFrequencyAdverbs",
+    "NumericRangeEnDash",
+    "OxfordComma",
+    "Regionalisms",
+    "Spaces",
+    "UnclosedQuotes",
+    "UseEllipsisCharacter",
+];
+
+/// Harper's rules of the kinds Typo and Spelling (`SpellCheck` is off in
+/// WEEP's row: WEEP's own spellchecker owns misspelt words).
+const HARPER_TYPOS: &[&str] = &[
+    "DisjointPrefixes",
+    "OkToOkay",
+    "SpellCheck",
+    "SplitWords",
+    "The",
+];
+
+/// The kind a problem counts as: a proofreader's by its rule, any other by
+/// its severity.
+fn kind_of(p: &Problem) -> Kind {
+    let Some(d) = p
+        .diagnostic
+        .as_ref()
+        .filter(|d| d.source.as_deref() == Some(PROOFREADER))
+    else {
+        return Kind::Problem(p.severity);
+    };
+    let rule = match &d.code {
+        Some(weep_lsp::lsp_types::NumberOrString::String(rule)) => rule.as_str(),
+        _ => "",
+    };
+    if HARPER_TYPOS.contains(&rule) {
+        Kind::Typo
+    } else if HARPER_STYLE.contains(&rule) {
+        Kind::Style
+    } else {
+        Kind::Grammar
+    }
 }
 
 impl Kind {
@@ -173,27 +246,48 @@ impl Kind {
             Kind::Problem(Severity::Warning) => ("warning", "warnings"),
             Kind::Problem(Severity::Weak) => ("weak warning", "weak warnings"),
             Kind::Problem(Severity::Info) => ("info", "infos"),
+            Kind::Grammar => ("grammar error", "grammar errors"),
             Kind::Typo => ("typo", "typos"),
+            Kind::Style => ("style suggestion", "style suggestions"),
         }
     }
 }
 
 /// The counters in the order they show, worst first, each kind at nought
 /// left out.
-pub(crate) fn counters(problems: &[Problem], typos: usize) -> Vec<(Kind, usize)> {
-    let severities = [
-        Severity::Error,
-        Severity::Warning,
-        Severity::Weak,
-        Severity::Info,
+/// `typos` are the spellchecker's: a proofreader's typo on the same word
+/// counts once.
+pub(crate) fn counters(
+    problems: &[Problem],
+    typos: &[std::ops::Range<usize>],
+) -> Vec<(Kind, usize)> {
+    let order = [
+        Kind::Problem(Severity::Error),
+        Kind::Problem(Severity::Warning),
+        Kind::Problem(Severity::Weak),
+        Kind::Problem(Severity::Info),
+        Kind::Grammar,
+        Kind::Typo,
+        Kind::Style,
     ];
-    severities
+    order
         .into_iter()
-        .map(|s| {
-            let n = problems.iter().filter(|p| p.severity == s).count();
-            (Kind::Problem(s), n)
+        .map(|kind| {
+            let mut n = problems
+                .iter()
+                .filter(|p| kind_of(p) == kind)
+                .filter(|p| {
+                    kind != Kind::Typo
+                        || !typos
+                            .iter()
+                            .any(|t| t.start < p.range.end && p.range.start < t.end)
+                })
+                .count();
+            if kind == Kind::Typo {
+                n += typos.len();
+            }
+            (kind, n)
         })
-        .chain(std::iter::once((Kind::Typo, typos)))
         .filter(|(_, n)| *n > 0)
         .collect()
 }
@@ -521,7 +615,7 @@ mod tests {
             problem(Severity::Info),
         ];
         assert_eq!(
-            counters(&problems, 3),
+            counters(&problems, &[0..1, 2..3, 4..5]),
             vec![
                 (Kind::Problem(Severity::Error), 1),
                 (Kind::Problem(Severity::Warning), 2),
@@ -529,8 +623,8 @@ mod tests {
                 (Kind::Typo, 3),
             ]
         );
-        assert!(counters(&[], 0).is_empty());
-        assert_eq!(counters(&[], 1), vec![(Kind::Typo, 1)]);
+        assert!(counters(&[], &[]).is_empty());
+        assert_eq!(counters(&[], &[0..1]), vec![(Kind::Typo, 1)]);
     }
 
     #[test]
@@ -564,11 +658,55 @@ mod tests {
         assert_eq!(step(&[], 2, false), None);
     }
 
+    fn harper(rule: &str) -> Problem {
+        let mut p = problem(Severity::Weak);
+        p.diagnostic = Some(weep_lsp::lsp_types::Diagnostic {
+            source: Some(PROOFREADER.into()),
+            code: Some(weep_lsp::lsp_types::NumberOrString::String(rule.into())),
+            ..Default::default()
+        });
+        p
+    }
+
+    #[test]
+    fn a_proofreaders_rules_count_as_grammar_typos_and_style() {
+        let problems = [
+            harper("PronounVerbAgreement"),
+            harper("LongSentences"),
+            harper("SplitWords"),
+            harper("SomeRuleNotSeenYet"),
+            problem(Severity::Weak),
+        ];
+        // The spellchecker's typo on another word than Harper's.
+        assert_eq!(
+            counters(&problems, &[7..9]),
+            vec![
+                (Kind::Problem(Severity::Weak), 1),
+                (Kind::Grammar, 2),
+                (Kind::Typo, 2),
+                (Kind::Style, 1),
+            ]
+        );
+        assert_eq!(
+            summary(&counters(&problems[..2], &[])),
+            "1 grammar error, 1 style suggestion"
+        );
+    }
+
+    #[test]
+    fn a_word_both_find_misspelt_counts_once() {
+        // Harper's typo on 0..1, the spellchecker's on the same word.
+        assert_eq!(
+            counters(&[harper("SplitWords")], &[0..1]),
+            vec![(Kind::Typo, 1)]
+        );
+    }
+
     #[test]
     fn summary_says_each_count_in_words() {
         let problems = [problem(Severity::Error), problem(Severity::Weak)];
         assert_eq!(
-            summary(&counters(&problems, 2)),
+            summary(&counters(&problems, &[3..4, 5..6])),
             "1 error, 1 weak warning, 2 typos"
         );
         assert_eq!(summary(&[]), "No problems found");

@@ -1828,8 +1828,9 @@ impl EditorView {
         // `weep.editor.corner` "ide": a counter per kind present, then the
         // previous and next buttons (`editor/corner.rs`).
         if corner::is_ide(cx) && !self.problems_open {
-            let typos = self.shown_typos(cx).len();
-            let counters = corner::counters(&problems, typos);
+            let typos = self.shown_typos(cx);
+            let counters = corner::counters(&problems, &typos);
+            let typos = typos.len();
             let summary = corner::summary(&counters);
             let compact = corner::is_compact(cx);
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
@@ -1839,6 +1840,14 @@ impl EditorView {
                 }
                 corner::Kind::Typo => {
                     crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
+                        .into_any_element()
+                }
+                corner::Kind::Grammar => {
+                    crate::assets::icon("weep/grammar", m.icon_size, theme.icon_red)
+                        .into_any_element()
+                }
+                corner::Kind::Style => {
+                    crate::assets::icon("weep/style", m.icon_size, theme.icon_blue)
                         .into_any_element()
                 }
             };
