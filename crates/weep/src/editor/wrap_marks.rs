@@ -99,6 +99,17 @@ pub(super) fn touches(anchor: usize, head: usize, row: usize) -> bool {
     (anchor.min(head)..=anchor.max(head)).contains(&row)
 }
 
+/// How far left of a row's text a selection's fill starts: over the start
+/// mark's room (`mark`) on a continuation row the selection comes into from
+/// the row before (`crosses`), so a wholly selected line is filled whole.
+pub(super) fn selection_lead(continuation: bool, crosses: bool, mark: f32) -> f32 {
+    if continuation && crosses {
+        mark
+    } else {
+        0.
+    }
+}
+
 /// The whitespace shown at display byte `at` of a row: all of it with
 /// `editor.renderWhitespace`, else, with `weep.editor.whitespaceInSelection`,
 /// what lies in one of the row's `selected` display ranges.
@@ -308,5 +319,17 @@ mod tests {
             !whitespace_shown(false, false, &selected, 5),
             "the setting off"
         );
+    }
+
+    #[test]
+    fn a_selection_over_a_wrap_covers_the_start_mark() {
+        assert_eq!(selection_lead(true, true, 7.8), 7.8);
+        assert_eq!(
+            selection_lead(true, false, 7.8),
+            0.,
+            "it starts on this row"
+        );
+        assert_eq!(selection_lead(false, true, 7.8), 0., "a line's first row");
+        assert_eq!(selection_lead(true, true, 0.), 0., "the marks off");
     }
 }

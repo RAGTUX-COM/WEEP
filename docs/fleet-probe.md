@@ -7742,6 +7742,8 @@ Since 2026-12-21 the default is `caretLine` (the owner's choice): the lines a ca
 selection touches, `wrap_marks::touches`. The same day, WEEP's own `weep.editor.whitespaceInSelection`
 (on by default): the whitespace dots and tab arrows inside selected text while `editor.renderWhitespace`
 is off, the behaviour VS Code's `renderWhitespace` "selection" has; the marks are Fleet's own.
+A selection that comes over a wrap fills the continuation row's start mark too (`wrap_marks::selection_lead`),
+so a wholly selected line is one block (the owner's request, 2026-12-21).
 
 | constant | value | what |
 |---|---|---|
