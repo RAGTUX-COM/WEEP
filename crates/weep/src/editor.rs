@@ -1865,18 +1865,25 @@ impl EditorView {
                 corner::Kind::Problem(s) => {
                     crate::editor::problems::severity_icon(s, false, &theme, &m)
                 }
-                corner::Kind::Typo => {
-                    crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
-                        .into_any_element()
-                }
-                corner::Kind::Grammar => {
-                    crate::assets::icon("weep/grammar", m.icon_size, theme.icon_red)
-                        .into_any_element()
-                }
-                corner::Kind::Style => {
-                    crate::assets::icon("weep/style", m.icon_size, theme.icon_blue)
-                        .into_any_element()
-                }
+                // The IDEs' own icons (Apache 2.0), in their colours.
+                corner::Kind::Typo => crate::assets::icon(
+                    "expui/general/inspections/inspectionsTypos",
+                    m.icon_size,
+                    theme.icon_secondary,
+                )
+                .into_any_element(),
+                corner::Kind::Grammar => crate::assets::icon(
+                    "expui/general/inspections/inspectionsGrammar",
+                    m.icon_size,
+                    theme.icon_red,
+                )
+                .into_any_element(),
+                corner::Kind::Style => crate::assets::icon(
+                    "expui/grazie/styleSuggestion",
+                    m.icon_size,
+                    theme.icon_blue,
+                )
+                .into_any_element(),
             };
             let hover = theme.problems_weak_tag_bg;
             // The row runs to the view's edge, its last button over the
@@ -6363,6 +6370,35 @@ enum BoxKind {
     /// A misspelled word (Fleet's spellchecker): `problem.info`'s 1 px
     /// line, lower than a problem's.
     Typo,
+    /// The proofreader's and the spellchecker's lines in the IDEs' form
+    /// (`weep.editor.corner` "ide"): a wave or bold dots in its own colour.
+    Proof(Proof),
+}
+
+/// What the IDEs' form underlines of prose, each in its own line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// A green wave.
+    Typo,
+    /// A red wave.
+    Grammar,
+    /// Bold blue dots.
+    Style,
+}
+
+impl BoxKind {
+    /// A line under the text, drawn over the selections so it shows on
+    /// selected text.
+    fn is_underline(&self) -> bool {
+        matches!(
+            self,
+            BoxKind::Problem(_)
+                | BoxKind::Related(_)
+                | BoxKind::Colour(_)
+                | BoxKind::Typo
+                | BoxKind::Proof(_)
+        )
+    }
 }
 
 /// A Markdown code span's wash, from its key.
@@ -6371,6 +6407,47 @@ fn code_span_bg(theme: &Theme) -> Hsla {
         .syntax(weep_syntax::MARKDOWN_CODE_SPAN)
         .and_then(|s| s.background)
         .unwrap_or(theme.occurrence_bg)
+}
+
+/// A proofreader's line in the IDEs' form from `x0` to `x1`, its bottom at
+/// `bottom`: a wave `t` thick for a typo or a grammar error, bold dots for
+/// a style suggestion (the IntelliJ Platform's `WAVE` and
+/// `BOLD_DOTTED_LINE`).
+fn paint_proof_line(
+    proof: Proof,
+    x0: Pixels,
+    x1: Pixels,
+    bottom: Pixels,
+    t: Pixels,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let color = match proof {
+        Proof::Typo => theme.proof_typo,
+        Proof::Grammar => theme.proof_grammar,
+        Proof::Style => theme.proof_style,
+    };
+    if proof == Proof::Style {
+        // Dots as wide as they are thick, a dot apart.
+        let mut x = x0;
+        while x < x1 {
+            window.paint_quad(fill(
+                Bounds::new(point(x, bottom - t), size(t.min(x1 - x), t)),
+                color,
+            ));
+            x += t * 2.;
+        }
+        return;
+    }
+    window.paint_underline(
+        point(x0, bottom - t * 2.),
+        x1 - x0,
+        &gpui::UnderlineStyle {
+            thickness: t / 2.,
+            color: Some(color),
+            wavy: true,
+        },
+    );
 }
 
 /// A swatch's bytes as the colour it is painted in.
@@ -6941,6 +7018,8 @@ impl Element for EditorElement {
         });
         // The "ide" corner's highlighting level of the file (`editor/corner.rs`).
         let level = corner::level(cx, document.entity_id());
+        // The IDEs' form of the proofreader's lines goes with their corner.
+        let ide_proof = corner::is_ide(cx);
         document.update(cx, |doc, cx| {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
@@ -7101,7 +7180,29 @@ impl Element for EditorElement {
                 } else {
                     p.range.clone()
                 };
-                boxes.push((range, BoxKind::Problem(p.severity)));
+                // The IDEs' form: the proofreader's kinds in their own
+                // lines, a long sentence under its last word alone.
+                let proof = match corner::kind_of(&p) {
+                    _ if !ide_proof => None,
+                    corner::Kind::Grammar => Some(Proof::Grammar),
+                    corner::Kind::Typo => Some(Proof::Typo),
+                    corner::Kind::Style => Some(Proof::Style),
+                    corner::Kind::Problem(_) => None,
+                };
+                match proof {
+                    Some(proof) => {
+                        let range = if corner::is_long_sentence(&p)
+                            && range.end <= doc.buffer.len_chars()
+                        {
+                            let word = corner::last_word(&doc.buffer.slice(range.clone()));
+                            range.start + word.start..range.start + word.end
+                        } else {
+                            range
+                        };
+                        boxes.push((range, BoxKind::Proof(proof)));
+                    }
+                    None => boxes.push((range, BoxKind::Problem(p.severity))),
+                }
                 let pt = doc.buffer.offset_to_point(p.range.start);
                 problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
             }
@@ -7120,7 +7221,14 @@ impl Element for EditorElement {
                 let pt = doc.buffer.offset_to_point(typo.start);
                 problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
                 if typo.start <= shown_chars.end && shown_chars.start <= typo.end {
-                    boxes.push((typo, BoxKind::Typo));
+                    boxes.push((
+                        typo,
+                        if ide_proof {
+                            BoxKind::Proof(Proof::Typo)
+                        } else {
+                            BoxKind::Typo
+                        },
+                    ));
                 }
             }
             // The worst severity of a row marks it.
@@ -7963,63 +8071,9 @@ impl Element for EditorElement {
                     for (range, kind) in &laid.boxes {
                         let x0 = laid.shaped.x_for_index(range.start);
                         let x1 = laid.shaped.x_for_index(range.end);
-                        // The web pack: a colour's underline, a problem's
-                        // thickness and place.
-                        if *kind == BoxKind::Typo {
-                            let thickness = px(tm.typo_underline);
-                            let top = y + lh - thickness - px(tm.typo_underline_bottom);
-                            window.paint_quad(fill(
-                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
-                                theme.problem_info_underline,
-                            ));
-                            continue;
-                        }
-                        if let BoxKind::Colour(rgba) = kind {
-                            let thickness = px(tm.problem_underline);
-                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
-                            window.paint_quad(fill(
-                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
-                                swatch_color(*rgba),
-                            ));
-                            continue;
-                        }
-                        let underline = match kind {
-                            BoxKind::Problem(severity) => Some((severity, false)),
-                            BoxKind::Related(severity) => Some((severity, true)),
-                            _ => None,
-                        };
-                        if let Some((severity, related)) = underline {
-                            let x1 = if x1 <= x0 {
-                                x0 + prepaint.space_width
-                            } else {
-                                x1
-                            };
-                            let (color, thickness) = match severity {
-                                Severity::Error => {
-                                    (theme.problem_error_underline, tm.problem_underline)
-                                }
-                                Severity::Warning => {
-                                    (theme.problem_warning_underline, tm.problem_underline)
-                                }
-                                Severity::Weak => {
-                                    (theme.problem_weak_underline, tm.problem_underline)
-                                }
-                                // `problem.info` is 1 px thick in Fleet's theme.
-                                Severity::Info => {
-                                    (theme.problem_info_underline, tm.problem_underline / 2.)
-                                }
-                            };
-                            // M9: a related span's is half as thick.
-                            let thickness = px(if related {
-                                tm.problem_underline / 2.
-                            } else {
-                                thickness
-                            });
-                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
-                            window.paint_quad(fill(
-                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
-                                color,
-                            ));
+                        // The lines under the text are drawn over the
+                        // selections, below.
+                        if kind.is_underline() {
                             continue;
                         }
                         // M10: a tabstop's frame as Fleet draws it (the
@@ -8093,7 +8147,8 @@ impl Element for EditorElement {
                             | BoxKind::Snippet(_)
                             | BoxKind::Rename
                             | BoxKind::Colour(_)
-                            | BoxKind::Typo => unreachable!(),
+                            | BoxKind::Typo
+                            | BoxKind::Proof(_) => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -8116,6 +8171,83 @@ impl Element for EditorElement {
                     };
                     for piece in selection_pieces.get(ix).into_iter().flatten() {
                         paint_selection_piece(piece, y, lh, color, window);
+                    }
+                    // The lines under the text, over the selections so they
+                    // show on selected text.
+                    for (range, kind) in laid.boxes.iter().filter(|(_, k)| k.is_underline()) {
+                        let x0 = laid.shaped.x_for_index(range.start);
+                        let x1 = laid.shaped.x_for_index(range.end);
+                        if let BoxKind::Proof(proof) = kind {
+                            paint_proof_line(
+                                *proof,
+                                row_text_x + x0,
+                                row_text_x + x1,
+                                y + lh - px(tm.problem_underline_bottom),
+                                px(tm.problem_underline),
+                                &theme,
+                                window,
+                            );
+                            continue;
+                        }
+                        // The web pack: a colour's underline, a problem's
+                        // thickness and place.
+                        if *kind == BoxKind::Typo {
+                            let thickness = px(tm.typo_underline);
+                            let top = y + lh - thickness - px(tm.typo_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                theme.problem_info_underline,
+                            ));
+                            continue;
+                        }
+                        if let BoxKind::Colour(rgba) = kind {
+                            let thickness = px(tm.problem_underline);
+                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                swatch_color(*rgba),
+                            ));
+                            continue;
+                        }
+                        let underline = match kind {
+                            BoxKind::Problem(severity) => Some((severity, false)),
+                            BoxKind::Related(severity) => Some((severity, true)),
+                            _ => None,
+                        };
+                        if let Some((severity, related)) = underline {
+                            let x1 = if x1 <= x0 {
+                                x0 + prepaint.space_width
+                            } else {
+                                x1
+                            };
+                            let (color, thickness) = match severity {
+                                Severity::Error => {
+                                    (theme.problem_error_underline, tm.problem_underline)
+                                }
+                                Severity::Warning => {
+                                    (theme.problem_warning_underline, tm.problem_underline)
+                                }
+                                Severity::Weak => {
+                                    (theme.problem_weak_underline, tm.problem_underline)
+                                }
+                                // `problem.info` is 1 px thick in Fleet's theme.
+                                Severity::Info => {
+                                    (theme.problem_info_underline, tm.problem_underline / 2.)
+                                }
+                            };
+                            // M9: a related span's is half as thick.
+                            let thickness = px(if related {
+                                tm.problem_underline / 2.
+                            } else {
+                                thickness
+                            });
+                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                color,
+                            ));
+                            continue;
+                        }
                     }
                     // Indent guides: one device pixel at each tab stop before the
                     // indent; the caret block's in `.current` alone (Fleet's
@@ -8982,7 +9114,8 @@ fn paint_tui(
                     | BoxKind::Snippet(_)
                     | BoxKind::Rename
                     | BoxKind::Colour(_)
-                    | BoxKind::Typo => continue,
+                    | BoxKind::Typo
+                    | BoxKind::Proof(_) => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -9306,6 +9439,8 @@ fn paint_tui(
                     BoxKind::Related(severity) => (severity, true),
                     // Fleet's spellchecker: `problem.info`'s line.
                     BoxKind::Typo => (&Severity::Info, false),
+                    // No wave on the grid: the same stroke.
+                    BoxKind::Proof(_) => (&Severity::Info, false),
                     _ => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);

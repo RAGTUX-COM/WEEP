@@ -3448,6 +3448,13 @@ pub struct Theme {
     pub problem_weak_underline: Hsla,
     pub problem_weak_mark: Hsla,
     pub problem_info_underline: Hsla,
+    /// The proofreader's lines in the IDEs' form (`weep.editor.corner`
+    /// "ide"): WEEP's own keys `weep.proofreading.typo`, `.grammar`,
+    /// `.style`, else the IntelliJ Platform's open-source schemes' colours
+    /// (`docs/fleet-probe.md`, "The proofreader's lines").
+    pub proof_typo: Hsla,
+    pub proof_grammar: Hsla,
+    pub proof_style: Hsla,
     pub problem_unused_text: Hsla,
     pub problem_deprecated_line: Hsla,
     /// `problemsWidget.tag.warning.background.hovered`, the warning and
@@ -4109,6 +4116,30 @@ impl Theme {
             problem_weak_mark: attr("problem.warning.weak")
                 .and_then(|a| a.scrollbar_mark)
                 .unwrap_or_else(|| to_hsla(Color::rgb(0x7A, 0x7F, 0x86))),
+            proof_typo: c(
+                "weep.proofreading.typo",
+                if dark {
+                    Color::rgb(0x7E, 0xC4, 0x82)
+                } else {
+                    Color::rgb(0xB0, 0xD1, 0xAB)
+                },
+            ),
+            proof_grammar: c(
+                "weep.proofreading.grammar",
+                if dark {
+                    Color::rgb(0xDB, 0x5C, 0x5C)
+                } else {
+                    Color::rgb(0xDB, 0x3B, 0x4B)
+                },
+            ),
+            proof_style: c(
+                "weep.proofreading.style",
+                if dark {
+                    Color::rgb(0x35, 0x92, 0xC4)
+                } else {
+                    Color::rgb(0x38, 0x9F, 0xD6)
+                },
+            ),
             problem_info_underline: attr("problem.info")
                 .and_then(|a| a.underline)
                 .unwrap_or_else(|| to_hsla(Color::rgb(0xA3, 0x66, 0xC4))),

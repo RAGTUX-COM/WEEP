@@ -7719,7 +7719,7 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
 and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
 the severities' outline icons as the problems widget's rows have them; WEEP's own
-`weep/typo`, `weep/grammar` (in `icon.red`), `weep/style` (in `icon.blue`) and
+the proofreading counters' icons (since 2026-12-21 the IDEs' own, below; WEEP's `weep/typo`, `weep/grammar`, `weep/style` no longer drawn) and
 `weep/text-only` icons; the tab row's ⋮ is expui's `moreVertical` in a `MD_LAYOUT_CELL`.
 
 Harper (`harper-ls` 2.3.0, the Markdown pack's optional server) sends each rule's name as a
@@ -7762,6 +7762,26 @@ pointer a hand, a caret at the drop, the text moved and left selected). Estimate
 carries the text once it is more than 4 px from its press (`text_drag::SLOP`); the pointer's look
 while it does is gpui's `ClosedHand`, `DragCopy` (the system's copy pointer, a plus on it) while the copy's
 key is held, as RustRover shows a plus then.
+
+## The proofreader's lines (2026-12-21)
+
+The owner's request: grammar, spelling and style marked as the JetBrains IDEs mark them, with
+their colours and icons. Nothing here is from a probe or from memory: every value is read from
+intellij-community (Apache 2.0) at commit ae6940298913bf34889b21af4c90de83ce835473. They go
+with `weep.editor.corner` `ide`; `fleet` keeps Fleet's straight lines in `problem.*`.
+
+| What | Value | Source |
+|---|---|---|
+| a typo's line | a wave, dark `#7EC482`, light `#B0D1AB` | `TYPO` (`EFFECT_TYPE` 2, the wave) in platform/platform-resources/src/themes/expUI/expUI_darkScheme.xml and DefaultColorSchemesManager.xml |
+| a grammar error's line | a wave, dark `#DB5C5C`, light `#DB3B4B` | the form is `GRAMMAR_ERROR`'s `WAVE` (plugins/grazie/src/main/resources/colorSchemes); the colour is the squiggle's in `inspectionsGrammar_dark.svg` and `inspectionsGrammar.svg`, since the schemes' own (`#713D40` dark, `#E99BA0` light) cannot be read on a selection (WEEP's choice) |
+| a style suggestion's line | bold dots, dark `#3592C4`, light `#389FD6` | `TEXT_STYLE_SUGGESTION` (`BOLD_DOTTED_LINE`) in GrazieDarcula.xml and GrazieDefault.xml |
+| the counters' icons | `inspectionsTypos`, `inspectionsGrammar`, `StyleSuggestion`, each with its `_dark` variant, in their own colours | platform/icons/src/expui/general/inspections and plugins/grazie/src/main/resources/icons (`assets/icons/expui/LICENSE.txt`) |
+
+WEEP's estimates: the wave is gpui's wavy underline at half `PROBLEM_UNDERLINE`'s thickness, the
+dots `PROBLEM_UNDERLINE` square and one apart. Behaviour (the owner's observation of RustRover):
+a long sentence (Harper's `LongSentences`, whose range is the sentence) is underlined under its
+last word alone, `corner::last_word`. Every line under the text (problems, typos, colours) is
+painted after the selections, so it shows on selected text. The tui grid keeps its strokes.
 
 ## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
 

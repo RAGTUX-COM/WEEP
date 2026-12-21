@@ -169,6 +169,13 @@ bundle!(
     "icons/weep/preview-only.svg",
     // `weep.editor.corner` "ide": the text-only layout toggle and the typo counter.
     "icons/weep/text-only.svg",
+    // The IDEs' proofreading icons, in their own colours (`COLOUR_ICONS`).
+    "icons/expui/general/inspections/inspectionsTypos.svg",
+    "icons/expui/general/inspections/inspectionsTypos_dark.svg",
+    "icons/expui/general/inspections/inspectionsGrammar.svg",
+    "icons/expui/general/inspections/inspectionsGrammar_dark.svg",
+    "icons/expui/grazie/styleSuggestion.svg",
+    "icons/expui/grazie/styleSuggestion_dark.svg",
     "icons/weep/typo.svg",
     "icons/weep/grammar.svg",       // a proofreader's grammar errors
     "icons/weep/style.svg",         // and its style suggestions
@@ -457,6 +464,9 @@ pub static COLOUR_ICONS: &[ColourIcon] = &[
     colour("expui/fileTypes/editorConfig", true),
     colour("expui/fileTypes/vue", false),
     colour("expui/python/python", true),
+    colour("expui/general/inspections/inspectionsTypos", true),
+    colour("expui/general/inspections/inspectionsGrammar", true),
+    colour("expui/grazie/styleSuggestion", true),
 ];
 
 impl ColourIcon {

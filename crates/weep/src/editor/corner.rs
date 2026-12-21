@@ -217,7 +217,7 @@ const HARPER_TYPOS: &[&str] = &[
 
 /// The kind a problem counts as: a proofreader's by its rule, any other by
 /// its severity.
-fn kind_of(p: &Problem) -> Kind {
+pub(crate) fn kind_of(p: &Problem) -> Kind {
     let Some(d) = p
         .diagnostic
         .as_ref()
@@ -236,6 +236,37 @@ fn kind_of(p: &Problem) -> Kind {
     } else {
         Kind::Grammar
     }
+}
+
+/// Harper's rule for a sentence too long: its range is the whole sentence.
+const LONG_SENTENCE: &str = "LongSentences";
+
+/// Whether a problem is the proofreader's long sentence, which the IDEs'
+/// form underlines under its last word alone.
+pub(crate) fn is_long_sentence(p: &Problem) -> bool {
+    p.diagnostic.as_ref().is_some_and(|d| {
+        d.source.as_deref() == Some(PROOFREADER)
+            && matches!(&d.code, Some(weep_lsp::lsp_types::NumberOrString::String(rule)) if rule == LONG_SENTENCE)
+    })
+}
+
+/// The last word of `text` as a range of its chars (letters, digits, `'`
+/// and `-` inside it); the whole text when it has none.
+pub(crate) fn last_word(text: &str) -> std::ops::Range<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let Some(last) = chars.iter().rposition(|c| c.is_alphanumeric()) else {
+        return 0..chars.len();
+    };
+    let mut start = last;
+    while start > 0
+        && (chars[start - 1].is_alphanumeric()
+            || (matches!(chars[start - 1], '\'' | '’' | '-')
+                && start > 1
+                && chars[start - 2].is_alphanumeric()))
+    {
+        start -= 1;
+    }
+    start..last + 1
 }
 
 impl Kind {
@@ -688,6 +719,16 @@ mod tests {
         assert_eq!(step(&starts, 10, false), Some(4));
         assert_eq!(step(&starts, 2, false), Some(20));
         assert_eq!(step(&[], 2, false), None);
+    }
+
+    #[test]
+    fn a_long_sentence_is_underlined_under_its_last_word() {
+        assert_eq!(last_word("It goes on and on."), 15..17);
+        assert_eq!(last_word("it is well-known!\" "), 6..16);
+        assert_eq!(last_word("don't"), 0..5);
+        assert_eq!(last_word("..."), 0..3, "no word: the whole");
+        assert!(is_long_sentence(&harper("LongSentences")));
+        assert!(!is_long_sentence(&harper("OxfordComma")));
     }
 
     fn harper(rule: &str) -> Problem {

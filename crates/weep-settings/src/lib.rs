@@ -520,6 +520,8 @@ impl Settings {
     /// the owner's choice 2026-12-20): a counter per kind of problem present
     /// with buttons to the previous and next one, and a file's layouts (text,
     /// text and preview, preview) as toggles at the end of its tab row.
+    /// With `ide` the proofreader's and spellchecker's lines are the IDEs'
+    /// too (waves and dots in their colours, `docs/fleet-probe.md`).
     /// `fleet` is Fleet's: one status badge, the layout button under it. An
     /// unknown value is `ide`.
     pub fn weep_editor_corner(&self) -> &str {
