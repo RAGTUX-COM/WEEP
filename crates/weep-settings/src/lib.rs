@@ -514,6 +514,28 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.corner`: what an editor shows at its top right, `ide`
+    /// (the default) or `fleet`. `ide` is the JetBrains IDEs' form (taken
+    /// from a live probe of RustRover, `rust-rover-probe/reports/live-corner.md`,
+    /// the owner's choice 2026-12-20): a counter per kind of problem present
+    /// with buttons to the previous and next one, and a file's layouts (text,
+    /// text and preview, preview) as toggles at the end of its tab row.
+    /// `fleet` is Fleet's: one status badge, the layout button under it. An
+    /// unknown value is `ide`.
+    pub fn weep_editor_corner(&self) -> &str {
+        match self.str("weep.editor.corner") {
+            Some(s @ ("ide" | "fleet")) => s,
+            _ => "ide",
+        }
+    }
+
+    /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
+    /// kind's icon, no numbers and no previous and next (the IDEs' "Compact
+    /// View", toggled in the popup over the counters). Off by default.
+    pub fn weep_editor_corner_compact(&self) -> bool {
+        self.bool("weep.editor.cornerCompact").unwrap_or(false)
+    }
+
     /// `animationEnabled` (Fleet's "Enable UI animations", on by default):
     /// a panel opened or closed slides to its size like a drawer.
     pub fn animation_enabled(&self) -> bool {
@@ -1703,6 +1725,19 @@ mod tests {
         assert_eq!(style("{}"), "table");
         assert_eq!(style(r#"{"weep.keymap.style": "fleet"}"#), "fleet");
         assert_eq!(style(r#"{"weep.keymap.style": "vscode"}"#), "table");
+    }
+
+    #[test]
+    fn editor_corner_defaults_to_ide() {
+        let corner = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_editor_corner()
+                .to_string()
+        };
+        assert_eq!(corner("{}"), "ide");
+        assert_eq!(corner(r#"{"weep.editor.corner": "fleet"}"#), "fleet");
+        assert_eq!(corner(r#"{"weep.editor.corner": "rider"}"#), "ide");
     }
 
     #[test]

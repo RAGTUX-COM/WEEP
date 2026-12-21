@@ -7639,3 +7639,34 @@ the last cut at 680), the current guide `#555557`, the scroll moving the dashes 
 (416 → 312, 548 → 444). Left open: Fleet's guide is 2 device px wide at scale 2 (906-907) where
 WEEP's `INDENT_GUIDE_WIDTH` paints 1 (907); Fleet's solid non-current `#2C2D2F`.
 
+
+## The editor's corner, ide form (`weep.editor.corner`, 2026-12-20)
+
+The owner chose the JetBrains IDEs' corner over Fleet's (`docs/weep-ids.md`,
+`weep.editor.corner`); the behaviour is from a live probe of RustRover 2026.3
+(`rust-rover-probe/reports/live-corner.md`). Nothing of it is measured against Fleet, which
+has no such form: every value is WEEP's estimate on the badge's grid.
+
+| constant | value | what |
+|---|---|---|
+| `CORNER_GAP` | 6 | between the counters, between them and the previous and next buttons, before the layout toggles in the tab row |
+| `CORNER_COUNT_GAP` | 2 | between a counter's icon and its number |
+| `CORNER_TOGGLE_GAP` | 2 | between the layout toggles (each a `MD_LAYOUT_CELL` square, `MD_LAYOUT_RADIUS` round) |
+| `corner::CLOSE_AFTER_MS` | 300 | how long the popup over the counters stays once the pointer has left it and them |
+| the popup | `FILE_STATUS_MARGIN` under the counters' cut-out, at least three quarters of `PROBLEMS_CARD_WIDTH`, rows `FILE_STATUS_SIZE` + 8 (+ 4 in its lists), the problems card's shadow, `popup.*` colours, the level in `link` | |
+| Reload Projects | a `FILE_STATUS_MARGIN` under the popup's place: two 20 px buttons (refresh in `icon.blue`, ✕ in `text.tertiary`) on a `popup.*` box with the card's shadow | |
+
+Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
+and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
+the severities' outline icons as the problems widget's rows have them; WEEP's own
+`weep/typo`, `weep/grammar` (in `icon.red`), `weep/style` (in `icon.blue`) and
+`weep/text-only` icons; the tab row's ⋮ is expui's `moreVertical` in a `MD_LAYOUT_CELL`.
+
+Harper (`harper-ls` 2.3.0, the Markdown pack's optional server) sends each rule's name as a
+diagnostic's `code` and no kind, at severity hint. `corner.rs` counts its rules of Harper's kinds
+Typo and Spelling as typos and of Style, Readability, Redundancy, Formatting, Regionalism and
+Usage as style, any other as grammar; the two lists were read off `harper-cli lint --format json`
+over WEEP's documents and the probes' reports (2026-12-20), so a rule that never fired there
+counts as grammar until it is added. A Harper typo on a word the spellchecker also marks counts
+once. Seen headless with `harper-ls` on PATH: "6 grammar errors, 2 typos, 1 style suggestion" on
+the fixture's README.

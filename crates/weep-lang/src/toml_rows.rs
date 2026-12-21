@@ -884,7 +884,14 @@ mod tests {
         assert_eq!(sql.line_comment, Some("-- "));
         for id in ["toml", "markdown", "sql", "csv", "tsv"] {
             let row = crate::language(id).unwrap();
-            assert!(row.servers.is_empty() && row.toolchain.is_none(), "{id}");
+            assert!(row.toolchain.is_none(), "{id}");
+            // Markdown alone has a server: Harper's proofreading.
+            let servers: &[&str] = if id == "markdown" {
+                &["harper-ls"]
+            } else {
+                &[]
+            };
+            assert_eq!(row.servers, servers, "{id}");
         }
         assert_eq!(crate::language("csv").unwrap().grammar, None);
         // The order the table had: the packs' rows where theirs stood.
@@ -1008,6 +1015,7 @@ mod tests {
                 "css",
                 "tailwind",
                 "json",
+                "harper-ls",
                 "vue",
                 "svelte",
                 "astro",

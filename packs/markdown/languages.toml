@@ -1,7 +1,28 @@
-# Markdown: a grammar and HTML's comment marks, no server.
+# Markdown: a grammar and HTML's comment marks; Harper's proofreading
+# where its server is on the machine.
 [[language]]
 id = "markdown"
 name = "Markdown"
 extensions = ["md", "markdown"]
 grammar = "markdown"
 block_comment = ["<!--", "-->"]
+servers = ["harper-ls"]
+
+# Harper (Apache-2.0, a grammar checker in Rust): its grammar errors and
+# style suggestions, which the "ide" corner counts as such
+# (`weep.editor.corner`, `crates/weep/src/editor/corner.rs`, by the rule in
+# each diagnostic's `code`). Optional, quiet when missing: a Markdown file
+# reads well without it. It asks for its settings with no section and reads
+# them under `harper-ls`, so they answer from `weep.harper.harper-ls.*`;
+# its own spell check is off, WEEP's spellchecker owning misspelt words.
+# On PATH, with no install into WEEP's folder (Harper is not on npm or
+# PyPI); the line says how.
+[[server]]
+id = "harper-ls"
+name = "Harper"
+programs = [{ name = "harper-ls", args = ["--stdio"] }]
+roots = "workspace"
+settings = "weep.harper"
+defaults = '{"harper-ls": {"linters": {"SpellCheck": false}}}'
+optional = true
+install = { line = "cargo install harper-ls --locked (or your system's harper package)" }

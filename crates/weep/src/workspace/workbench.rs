@@ -1636,6 +1636,7 @@ impl Workspace {
         }
         self.auto_fetch(cx);
         self.watch_folders(cx);
+        self.check_manifests(cx); // the "ide" corner's Reload Projects
         self.refresh_authors(cx); // M12
         let mut changed = false;
         for doc in self.documents.clone() {
@@ -2202,6 +2203,39 @@ impl Workspace {
         let movable = !self.pane_movable_tabs(cx).is_empty();
         let focus = self.active_editor().map(|e| e.read(cx).focus_handle(cx));
         let entries = Self::tab_row_menu(movable, cx);
+        self.open_menu(entries, position, focus, cx);
+    }
+
+    /// `weep.editor.corner` "ide": the ⋮ at the end of a split's tab row,
+    /// as the JetBrains IDEs have one: going to files and places, then the
+    /// split's tabs, then splitting (`rust-rover-probe/reports/live-corner.md`;
+    /// WEEP's actions and words).
+    pub(super) fn tab_row_more_menu(
+        &mut self,
+        p: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.panes.get(p).and_then(|pane| pane.active) {
+            self.activate_tab(p, ix, window, cx);
+        }
+        let focus = self.active_editor().map(|e| e.read(cx).focus_handle(cx));
+        let entries = Self::entries(
+            &[
+                "Recent Files=goto/recent-file",
+                "Recent Locations=weep/recent-locations",
+                "Go to File...=goto/file",
+                "-",
+                "Close All Tabs=tabs/close-all-tabs",
+                "Close Other Tabs=tabs/close-other-tabs",
+                "Reopen Closed Tab=tabs/reopen-closed-tab",
+                "-",
+                "split-right",
+                "split-down",
+            ],
+            cx,
+        );
         self.open_menu(entries, position, focus, cx);
     }
 

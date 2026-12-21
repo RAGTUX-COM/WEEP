@@ -4075,6 +4075,43 @@ impl Workspace {
                     -120. * m.zoom,
                 ))
             })
+            // `weep.editor.corner` "ide": the active file's layouts at the
+            // row's end (`markdown::layout_toggles`).
+            .children(self.layout_toggles(pane.active_tab().and_then(|t| t.editor()), theme, m, cx))
+            // Then the row's ⋮ (`tab_row_more_menu`).
+            .when(
+                crate::editor::corner::is_ide(cx)
+                    && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui,
+                |d| {
+                    let more = cx.entity();
+                    d.child(
+                        div()
+                            .id(ElementId::NamedInteger("tab-row-more".into(), p as u64))
+                            .ml(px(m.corner_gap))
+                            .size(px(m.md_layout_cell))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(m.md_layout_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.problems_weak_tag_bg))
+                            .tooltip(crate::tooltip::Tooltip::text("Recent Files, Tabs and More"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |event, window, cx| {
+                                let position = event.position();
+                                more.update(cx, |this, cx| {
+                                    this.tab_row_more_menu(p, position, window, cx)
+                                });
+                            })
+                            .child(icon(
+                                "expui/general/moreVertical",
+                                m.icon_size,
+                                theme.text_tertiary,
+                            )),
+                    )
+                },
+            )
     }
 
     /// What a tab shows, in its split or (an editor tab dropped on a
