@@ -361,7 +361,10 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
             text_document: TextDocumentIdentifier {
                 uri: fx.program.clone(),
             },
-            range: Range::new(Position::new(0, 0), Position::new(40, 0)),
+            range: Range::new(
+                Position::new(0, 0),
+                Position::new(PROGRAM.lines().count() as u32, 0),
+            ),
             work_done_progress_params: no_progress(),
         },
         |v| v.as_array().is_some_and(|a| !a.is_empty()),
@@ -451,10 +454,18 @@ fn roslyn_ls_gives_csharp_smart_mode() {
             _ => None,
         })
         .collect();
+    let about: Vec<&String> = h
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Log(line) if line.contains("Probe.csproj") => Some(line),
+            _ => None,
+        })
+        .collect();
     assert!(
         said.iter()
             .any(|s| s.contains("Probe.csproj is not restored")),
-        "{said:?}"
+        "{said:?} {about:?}"
     );
     assert!(!fx.root.join("obj/project.assets.json").exists(), "restored");
     // It told the project's load as done.

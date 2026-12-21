@@ -259,13 +259,17 @@ impl Missing {
 /// says each once a session), for a server started at `root`. A line
 /// whose middle is a path outside `root` is not about the user's project
 /// (roslyn-ls' own project for loose files, in the temporary folder) and
-/// says nothing.
+/// says nothing. Whatever comes before the entry's start in the line (its
+/// time, its context) is passed over.
 pub fn logged(
     server: &'static weep_lang::Server,
     line: &str,
     root: &Path,
 ) -> Option<(&'static weep_lang::Reworded, String)> {
     server.logged.iter().find_map(|entry| {
+        // A log line carries a prefix of the server's own before its words
+        // (roslyn-ls': the request it was in, `[project/open] `).
+        let line = &line[line.find(entry.starts)?..];
         let middle = entry.middle(line)?.trim();
         let path = Path::new(middle);
         if path.is_absolute() && !path.starts_with(root) {
@@ -1942,7 +1946,7 @@ mod tests {
     fn a_projects_missing_restore_is_said_from_the_log() {
         let row = weep_lang::server("roslyn").unwrap();
         let root = Path::new("/w");
-        let line = "[LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
+        let line = "[project/open] [LanguageServerProjectLoader] Project /w/App/App.csproj has unresolved dependencies";
         let (_, says) = logged(row, line, root).unwrap();
         assert!(says.starts_with("/w/App/App.csproj is not restored"), "{says}");
         assert!(says.contains("dotnet restore"), "{says}");
