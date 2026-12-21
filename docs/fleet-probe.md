@@ -7738,8 +7738,8 @@ a dim arrow after a wrapped row's last glyph, another before its continuation's 
 behaviour is the IDEs' (their "Show soft wrap indicators for current line only" is `caretLine`),
 the drawings, sizes and colour WEEP's own. Fleet draws no marks, so nothing here is measured
 against it: every value is an estimate on the grid soft wrap already has.
-Since 2026-12-21 the default is `caretLine` (the owner's choice): the lines a caret is on or a
-selection touches, `wrap_marks::touches`. The same day, WEEP's own `weep.editor.whitespaceInSelection`
+Since 2026-12-21 the default is `caretLine` (the owner's choice): the carets' own lines and no other line
+of a selection, as RustRover in the owner's recording of that day. The same day, WEEP's own `weep.editor.whitespaceInSelection`
 (on by default): the whitespace dots and tab arrows inside selected text while `editor.renderWhitespace`
 is off, the behaviour VS Code's `renderWhitespace` "selection" has; the marks are Fleet's own.
 A selection that comes over a wrap fills the continuation row's start mark too (`wrap_marks::selection_lead`),

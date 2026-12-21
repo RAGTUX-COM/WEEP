@@ -193,7 +193,7 @@ const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (
 const HIGHLIGHT_STYLES: &[(&str, &str)] = &[("\"vscode\"", "VS Code"), ("\"fleet\"", "Fleet")];
 // WEEP's own (`weep.editor.softWrapMarks`).
 const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
-    ("\"caretLine\"", "On the caret's and the selection's lines"),
+    ("\"caretLine\"", "On the caret's line only"),
     ("\"all\"", "On every wrapped line"),
     ("\"off\"", "Off"),
 ];

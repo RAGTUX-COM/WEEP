@@ -532,8 +532,8 @@ impl Settings {
     /// `weep.editor.softWrapMarks`: where a soft-wrapped line shows its wrap
     /// marks (a mark after a wrapped row's last glyph and one before its
     /// continuation's text), `all` (every wrapped line), `caretLine` (the
-    /// default, the owner's choice of 2026-12-21: the lines a caret is on or
-    /// a selection touches, the JetBrains IDEs' "Show soft wrap indicators
+    /// default, the owner's choice of 2026-12-21: the carets' own lines, whatever
+    /// a selection covers, the JetBrains IDEs' "Show soft wrap indicators
     /// for current line only") or `off`. The marks' room is
     /// kept whenever they are not `off`, so the rows wrap alike as the caret
     /// moves. An unknown value is `caretLine`.

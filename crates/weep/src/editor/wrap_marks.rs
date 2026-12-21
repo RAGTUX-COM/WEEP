@@ -24,7 +24,7 @@ use gpui::{point, px, size, Hsla, Pixels, SharedString, Window};
 pub(super) enum WrapMarks {
     /// Every wrapped line's rows.
     All,
-    /// The rows of the lines a caret is on or a selection touches (the
+    /// The rows of the carets' lines only, whatever a selection covers (the
     /// default; the IDEs' "Show soft wrap
     /// indicators for current line only").
     CaretLine,
@@ -93,14 +93,8 @@ pub(super) fn row_marks(
     (shown && continuation, shown && continues)
 }
 
-/// Whether a selection from `anchor`'s row to `head`'s touches `row`: its
-/// caret's line and every line it selects text on.
-pub(super) fn touches(anchor: usize, head: usize, row: usize) -> bool {
-    (anchor.min(head)..=anchor.max(head)).contains(&row)
-}
-
 /// How far left of a row's text a selection's fill starts: over the start
-/// mark's room (`mark`) on a continuation row the selection comes into from
+/// mark's room (`mark`) on a row that shows its start mark (`continuation`) and the selection comes into from
 /// the row before (`crosses`), so a wholly selected line is filled whole.
 pub(super) fn selection_lead(continuation: bool, crosses: bool, mark: f32) -> f32 {
     if continuation && crosses {
@@ -298,13 +292,6 @@ mod tests {
         // A row lower than two columns: the row's height, the width half.
         let (_, y, w, h) = icon_box(0., 0., 10., 16.);
         assert_eq!((y, w, h), (0., 8., 16.));
-    }
-
-    #[test]
-    fn a_selection_touches_every_row_from_its_anchor_to_its_head() {
-        assert!(touches(3, 3, 3), "a caret's own line");
-        assert!(touches(2, 5, 4) && touches(5, 2, 2) && touches(5, 2, 5));
-        assert!(!touches(2, 5, 1) && !touches(2, 5, 6));
     }
 
     #[test]

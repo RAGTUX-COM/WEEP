@@ -7417,13 +7417,9 @@ impl Element for EditorElement {
                         seg > 0,
                         map.continues(row, seg),
                         options.wrap_marks == wrap_marks::WrapMarks::CaretLine
-                            && selections.iter().any(|(sel, head)| {
-                                wrap_marks::touches(
-                                    doc.buffer.offset_to_point(sel.anchor).row,
-                                    head.row,
-                                    row,
-                                )
-                            }),
+                            // The caret's line alone, as the IDEs: a selection's
+                            // other lines show none.
+                            && selections.iter().any(|(_, head)| head.row == row),
                     ),
                     blame,
                 });
@@ -9402,9 +9398,9 @@ fn selection_pieces(
                     text_x
                 };
                 // A selection that comes over the wrap covers the row's
-                // start mark too.
+                // start mark too, where the row shows one.
                 let lead = wrap_marks::selection_lead(
-                    laid.continuation,
+                    laid.wrap_marks.0,
                     range.start < line_start,
                     tm.wrap_mark,
                 );
