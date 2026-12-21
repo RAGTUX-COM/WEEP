@@ -122,6 +122,41 @@ pub(crate) fn by_level(problems: Vec<Problem>, level: Level) -> Vec<Problem> {
     }
 }
 
+/// The workspaces (by root) whose projects' manifests changed on disk by
+/// another program's hand since they were read (`workspace/cargo.rs`,
+/// `check_manifests`): their editors show Reload Projects under the
+/// counters, as the IDEs' floating "sync" button.
+#[derive(Default)]
+struct StaleProjects(Vec<std::path::PathBuf>);
+
+impl Global for StaleProjects {}
+
+pub(crate) fn is_stale(cx: &App, root: &std::path::Path) -> bool {
+    cx.try_global::<StaleProjects>()
+        .is_some_and(|s| s.0.iter().any(|r| r == root))
+}
+
+pub(crate) fn set_stale(cx: &mut App, root: &std::path::Path, stale: bool) {
+    if is_stale(cx, root) == stale {
+        return;
+    }
+    let roots = &mut cx.default_global::<StaleProjects>().0;
+    roots.retain(|r| r != root);
+    if stale {
+        roots.push(root.to_path_buf());
+    }
+    cx.refresh_windows();
+}
+
+/// The stale root a file at `path` is under, if any.
+fn stale_root(cx: &App, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    cx.try_global::<StaleProjects>()?
+        .0
+        .iter()
+        .find(|r| path.starts_with(r))
+        .cloned()
+}
+
 /// A kind of problem the corner counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -205,6 +240,83 @@ pub(crate) fn step(starts: &[usize], head: usize, forward: bool) -> Option<usize
 const CLOSE_AFTER_MS: u64 = 300;
 
 impl EditorView {
+    /// Reload Projects under the counters while the projects of this file's
+    /// workspace are stale: a button that reads them again
+    /// (`weep/build/refresh`) and a ✕ that takes the change as seen.
+    pub(super) fn render_reload_projects(
+        &self,
+        top: Pixels,
+        right: Pixels,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let path = self.path(cx)?;
+        let root = stale_root(cx, &path)?;
+        let hover = theme.problems_weak_tag_bg;
+        let chord = crate::keymap::hint_for(cx, "weep/build/refresh");
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .size(px(m.file_status_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.file_status_radius))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+        };
+        Some(
+            div()
+                .id("reload-projects")
+                .absolute()
+                .top(top)
+                .right(right)
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .p(px(m.corner_count_gap))
+                .flex()
+                .items_center()
+                .gap(px(m.corner_gap))
+                .rounded(px(m.file_status_radius * 1.5))
+                .bg(theme.popup_bg)
+                .border_1()
+                .border_color(theme.popup_border)
+                .shadow(super::problems::shadow(theme, m))
+                .child(
+                    button("reload-projects-run")
+                        .map(|d| match chord {
+                            Some(chord) => d.tooltip(Tooltip::with_shortcut(
+                                "Reload Projects: the manifests changed on disk",
+                                chord,
+                            )),
+                            None => d.tooltip(Tooltip::text(
+                                "Reload Projects: the manifests changed on disk",
+                            )),
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::CargoRefresh), cx)
+                        })
+                        .child(crate::assets::icon(
+                            "expui/general/refresh",
+                            m.icon_size,
+                            theme.icon_blue,
+                        )),
+                )
+                .child(
+                    button("reload-projects-close")
+                        .tooltip(Tooltip::text("Dismiss"))
+                        .on_click(move |_, _, cx| set_stale(cx, &root, false))
+                        .child(crate::assets::icon(
+                            "expui/general/closeSmall",
+                            m.icon_size,
+                            theme.text_tertiary,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Shuts the popup a moment after the pointer has left the counters and
     /// the popup, unless it has come back by then.
     pub(super) fn corner_close_later(&mut self, cx: &mut Context<Self>) {

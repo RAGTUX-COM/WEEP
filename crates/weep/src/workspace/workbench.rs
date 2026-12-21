@@ -1633,6 +1633,7 @@ impl Workspace {
         }
         self.auto_fetch(cx);
         self.watch_folders(cx);
+        self.check_manifests(cx); // the "ide" corner's Reload Projects
         self.refresh_authors(cx); // M12
         let mut changed = false;
         for doc in self.documents.clone() {

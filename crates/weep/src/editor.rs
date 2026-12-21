@@ -1933,10 +1933,18 @@ impl EditorView {
                 })
                 .into_any_element();
             out.push(row);
+            let top = status_top
+                + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
+            let right = px(m.file_status_right - m.file_status_margin) - shift;
+            // Under the counters, the popup over it when both show.
+            out.extend(self.render_reload_projects(
+                top + px(m.file_status_margin),
+                right,
+                &theme,
+                &m,
+                cx,
+            ));
             if popup {
-                let top = status_top
-                    + px(margin_top + margin_pad + m.file_status_size + m.file_status_margin);
-                let right = px(m.file_status_right - m.file_status_margin) - shift;
                 out.push(self.render_corner_popup(&summary, compact, top, right, &theme, &m, cx));
             }
         } else if !self.problems_open || count == 0 {
