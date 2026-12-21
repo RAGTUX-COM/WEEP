@@ -158,6 +158,48 @@ impl ServerCommand {
     pub fn rust_analyzer(&self) -> bool {
         self.row.is_none_or(|r| r.rust_analyzer)
     }
+
+    /// A row that keeps a state of its own (`Server::state_folder_arg`,
+    /// FsAutoComplete's `--state-directory`) is given its [`state_folder`]
+    /// under `cache`, made here: never the working folder, which is the
+    /// project. Nothing for any other row.
+    pub fn set_state_folder(&mut self, cache: &Path, root: &Path) {
+        let Some(row) = self.row else {
+            return;
+        };
+        let Some(arg) = row.state_folder_arg else {
+            return;
+        };
+        let folder = state_folder(cache, row, root);
+        let _ = std::fs::create_dir_all(&folder);
+        self.args.push(arg.to_string());
+        self.args.push(folder.display().to_string());
+    }
+}
+
+/// The folder in WEEP's cache (`cache`) where `server` started at `root`
+/// keeps its state: `server-state/<row>/<root's name>-<hash of its path>`,
+/// one per server and root, the same at every start.
+pub fn state_folder(cache: &Path, server: &weep_lang::Server, root: &Path) -> PathBuf {
+    // FNV-1a over the path's text: the same in every build of WEEP.
+    let hash = root
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let name: String = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(40)
+        .collect();
+    cache
+        .join("server-state")
+        .join(server.id)
+        .join(format!("{name}-{hash:016x}"))
 }
 
 /// A server that is not on this machine: its row, the programs that
@@ -809,6 +851,47 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row that keeps a state is given a folder of the cache, one per
+    /// root, the same at every start; any other row gets no argument.
+    #[test]
+    fn a_state_folder_is_the_caches_one_per_root() {
+        static ROW: weep_lang::Server = weep_lang::Server {
+            id: "keeper",
+            state_folder_arg: Some("--state-directory"),
+            ..weep_lang::Server::BLANK
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let one = state_folder(&cache, &ROW, Path::new("/w/one"));
+        assert_eq!(one, state_folder(&cache, &ROW, Path::new("/w/one")));
+        assert_ne!(one, state_folder(&cache, &ROW, Path::new("/v/one")));
+        assert!(one.starts_with(cache.join("server-state").join("keeper")));
+        assert!(one
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("one-"));
+        let command = |row| ServerCommand {
+            name: "x".into(),
+            program: PathBuf::from("x"),
+            args: Vec::new(),
+            row,
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let mut keeper = command(Some(&ROW));
+        keeper.set_state_folder(&cache, Path::new("/w/one"));
+        assert_eq!(
+            keeper.args,
+            ["--state-directory".to_string(), one.display().to_string()]
+        );
+        assert!(one.is_dir());
+        static OTHER: weep_lang::Server = weep_lang::Server::BLANK;
+        let mut other = command(Some(&OTHER));
+        other.set_state_folder(&cache, Path::new("/w/one"));
+        assert!(other.args.is_empty());
+    }
 
     #[test]
     fn cargo_is_on_the_path() {

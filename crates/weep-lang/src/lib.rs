@@ -422,6 +422,38 @@ pub struct Server {
     /// The web pack's step 7: the server's messages said otherwise
     /// ([`Reworded`]; Astro's warnings of a missing Astro or Prettier).
     pub messages: &'static [Reworded],
+    /// The argument a server takes a folder of its own state after
+    /// (FsAutoComplete's `--state-directory`, whose default is the working
+    /// folder, so the project): it is given a folder of WEEP's cache, one
+    /// per server and root, and never writes its state into the project.
+    pub state_folder_arg: Option<&'static str>,
+    /// How the server's semantic tokens paint, before the common mapping
+    /// onto Fleet's keys (`weep_lsp::semantic`): the first rule that takes
+    /// a token decides. A server whose tokens would paint over colours
+    /// tree-sitter already gives as Fleet does (FsAutoComplete's: a
+    /// function's declaration sent as its call, a module as a plain name)
+    /// names the few it adds and leaves the rest (`*`) to the grammar.
+    pub semantic_keys: &'static [SemanticKey],
+}
+
+/// A rule of [`Server::semantic_keys`]: a token of the legend's type
+/// `kind` (`*` any), carrying `modifier` when one is named, paints as
+/// `key`; with no key it paints nothing, the grammar's colour staying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticKey {
+    pub kind: &'static str,
+    pub modifier: Option<&'static str>,
+    pub key: Option<&'static str>,
+}
+
+impl SemanticKey {
+    /// Whether the rule takes a token of `kind` with `modifiers`.
+    pub fn takes(&self, kind: &str, modifiers: &[String]) -> bool {
+        (self.kind == "*" || self.kind == kind)
+            && self
+                .modifier
+                .is_none_or(|m| modifiers.iter().any(|x| x == m))
+    }
 }
 
 /// The language with this id.
@@ -696,6 +728,8 @@ impl Server {
         arguments_key: None,
         colours_again: &[],
         messages: &[],
+        state_folder_arg: None,
+        semantic_keys: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1486,11 +1520,11 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server and Svelte's never ask for their
-            // settings; Svelte's takes them at the start too.
+            // Only the JSON server, Svelte's and FsAutoComplete never ask
+            // for their settings; Svelte's takes them at the start too.
             assert_eq!(
                 s.push_settings,
-                ["json", "svelte"].contains(&s.id),
+                ["json", "svelte", "fsautocomplete"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1610,12 +1644,36 @@ mod tests {
             assert_eq!(of_path(Path::new(path)), Some(row), "{path}");
             assert_eq!(present([path]), [row], "{path}");
         }
+        // Rung 1: F#'s server is FsAutoComplete, started once a
+        // workspace in a state folder of WEEP's, saying a missing Fantomas
+        // in WEEP's words.
+        assert_eq!(fs.servers, ["fsautocomplete"]);
+        let fsac = server("fsautocomplete").unwrap();
+        assert_eq!(fsac.roots, Roots::Workspace);
+        assert_eq!(fsac.state_folder_arg, Some("--state-directory"));
+        assert!(fsac.init_from_settings && fsac.push_settings);
+        assert_eq!(
+            (fsac.settings, fsac.section),
+            ("weep.fsautocomplete", "FSharp")
+        );
+        assert!(fsac.messages[0]
+            .says
+            .unwrap()
+            .contains("dotnet tool install"));
+        let mutable = ["mutable".to_string()];
+        let taken = |kind: &str, m: &[String]| {
+            fsac.semantic_keys
+                .iter()
+                .find(|k| k.takes(kind, m))
+                .map(|k| k.key)
+        };
+        assert_eq!(
+            taken("variable", &mutable),
+            Some(Some("identifier.variable.mutable"))
+        );
+        assert_eq!(taken("function", &[]), Some(None));
         for row in [cs, fs] {
-            assert!(
-                row.servers.is_empty() && row.toolchain.is_none(),
-                "{}",
-                row.id
-            );
+            assert!(row.toolchain.is_none(), "{}", row.id);
             assert!(
                 row.adapter.is_none() && row.build_tool.is_none(),
                 "{}",

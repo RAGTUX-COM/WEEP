@@ -765,9 +765,22 @@ impl Client {
                 }
                 self.respond(id, Ok(Value::Null));
             }
-            "window/workDoneProgress/create"
-            | "window/showMessageRequest"
-            | "workspace/diagnostic/refresh" => self.respond(id, Ok(Value::Null)),
+            "window/workDoneProgress/create" | "workspace/diagnostic/refresh" => {
+                self.respond(id, Ok(Value::Null))
+            }
+            // A server's question is said as its message, and none of its
+            // answers is chosen: an answer may install or download
+            // something (FsAutoComplete's offer to install Fantomas), which
+            // WEEP never does unasked (rule 4 of admission).
+            "window/showMessageRequest" => {
+                self.respond(id, Ok(Value::Null));
+                if let Ok(p) = serde_json::from_value::<ShowMessageParams>(params) {
+                    events.push(Event::Message {
+                        level: MessageLevel::from(p.typ),
+                        text: p.message,
+                    });
+                }
+            }
             "workspace/semanticTokens/refresh" => {
                 self.respond(id, Ok(Value::Null));
                 events.push(Event::RefreshSemanticTokens);
