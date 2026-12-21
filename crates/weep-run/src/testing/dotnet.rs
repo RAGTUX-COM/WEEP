@@ -504,11 +504,29 @@ impl DotnetReader {
             }
             let assembly = &mut self.assemblies[suite];
             let live = assembly.finished.contains(&result.name);
-            let stdout = result
-                .stdout
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| if s.ends_with('\n') { s } else { s + "\n" });
+            // What the output pane shows: the test's own output, then a
+            // failure's message and stack as the console prints them.
+            let mut text = String::new();
+            for part in [
+                result.stdout.as_deref(),
+                (outcome == Outcome::Failed)
+                    .then_some(result.message.as_deref())
+                    .flatten(),
+                (outcome == Outcome::Failed)
+                    .then_some(result.stack.as_deref())
+                    .flatten(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let part = part.replace("\r\n", "\n");
+                let part = part.trim_end();
+                if !part.trim().is_empty() {
+                    text.push_str(part);
+                    text.push('\n');
+                }
+            }
+            let stdout = (!text.is_empty()).then_some(text);
             if live {
                 // A skipped test's reason, which its line did not give.
                 if outcome == Outcome::Ignored && result.message.is_some() {

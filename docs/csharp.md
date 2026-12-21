@@ -1252,7 +1252,7 @@ types); WEEP reads them as their names say (`weep_run::dotnet::test_line`):
 |---|---|
 | `path` | The project, solution or folder `dotnet test` is given, against the root; none: the root |
 | `testId` | One test by its full name: `--filter FullyQualifiedName=<id>` (VSTest's operators escaped) |
-| `namespace` | The tests whose full name starts with it: `FullyQualifiedName~<namespace>.` (also a class's full name, the gutter's group rows) |
+| `namespace` | The tests whose full name starts with it: `FullyQualifiedName~<namespace>.\|FullyQualifiedName~<namespace>+` (also a class's full name, the gutter's group rows, whose nested classes follow it with `+`: seen missing on screen before the `+` was added) |
 | `category` | `TestCategory=<c>\|Category=<c>` (NUnit's and MSTest's category, xUnit's trait) |
 | `items` | More `namespace`s and `category`s of the same `path`, any of which; an item naming another path is refused in words (one `dotnet test` a row) |
 | `targetFramework` | `--framework` |
@@ -1293,7 +1293,8 @@ code):
   framework's names read `<namespace>.<class>.<method>[<arguments>]`: outcome (`NotExecuted` and
   `Inconclusive` as skipped, its reason the message), duration, standard output (NUnit's and
   MSTest's; xUnit v2 keeps none of a test's `Console` output), the message, the stack and the
-  place of its first frame with a file (`at M() in /w/Tests.cs:line 9`).
+  place of its first frame with a file (`at M() in /w/Tests.cs:line 9`). A failed test's
+  output pane shows its output, then the message and the stack, as the console prints them.
 - **A failed equality's sides** (`run/test/show-comparison-failure`, "expected" and "actual"),
   from the frameworks' messages as printed:
 
@@ -1401,6 +1402,31 @@ Microsoft.ApplicationInsights 2.23.0, Microsoft.Bcl.AsyncInterfaces 6.0.0,
 Microsoft.Extensions.DependencyModel 8.0.2, Microsoft.Win32.Registry 5.0.0,
 System.Security.AccessControl 6.0.1; FSharp.Core 10.1.404 came from the SDK's own
 `library-packs`. 188 MB. Nothing of it is in the repository.
+
+**Seen** (2026-12-20, this branch's release build under `xprobe.py`, display 411, scale 2, the
+system's SDK 10.0.404, a scratch `HOME`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES` (the primed
+folder), a workspace of the xUnit, NUnit and MSTest C# projects and the xUnit F# project,
+restored offline): on `Tests.cs` the run icons on the class and on each test method (one on the
+line of a nested class and its test), its menu "Run 'Demo.X.MathTests'" alone (no Debug); the
+class's run: the Tests tool with "3 failed 2 passed 1 ignored 6 tests", the tree `XCs` ›
+`Demo.X` › `MathTests` › `Even` › `Even(a: 1, b: 2)` and `Even(a: 2, b: 3)`, `Adds`, `Fails`. Two
+faults seen there and fixed: the class's icon left out its nested class (the filter now takes
+`+` too: then 7 tests with `Inner` › `Nested`), and a failed test's pane said "No output" (its
+message and stack now come in its output: "inner says no", the frames with `Tests.cs:line
+18`). Show Difference on `Fails`: a tab "Demo.X.MathTests.Fails: expected and actual" with
+`expected text` against `actual text`, the quotes off. Rerun Failed Tests: the failed tests
+and the theory's passing row ran again (1.74 s), `Adds` kept its result. On `Tests.fs`: icons
+on the module (its first line), each `[<Fact>]` and `[<Theory>]` function and the type
+`Holder`; the module's run: "2 failed 3 passed 1 ignored 6 tests" with `Holder` › `in a class`
+and `even` › `even(n: 1)` (its sides "Expected: 0", "Actual: 1" and `Tests.fs:line 17`). The
+tui skin: the icons, the tree with its marks, the failure text and the buttons in brackets
+(`± Diff`, `Debug` greyed). FsAutoComplete was not on `PATH`, so rung 1's notification came.
+Not seen: an MSTest or NUnit run on screen (tested), the platform's refusal on screen (tested),
+the offered test rows in the Run & Debug popup (tested). A probe artefact met on the way: WEEP
+started from a `nix-shell --run` kept that shell's `TMPDIR`, removed when it exited, and F#'s
+build then failed in MSBuild ("MSB1025 ... FileNotFoundException"); started with a lasting
+`TMPDIR` it ran (WEEP's .NET environment replaces a `TMPDIR` only when it is too long, not when
+it is gone: left).
 
 **Left after rung 3**: Debug of a test (rung 4: `VSTEST_HOST_DEBUG=1` and netcoredbg's attach,
 decision 4); Microsoft.Testing.Platform's runs (above); a test's place before it runs (TRX has

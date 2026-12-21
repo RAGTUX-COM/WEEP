@@ -809,7 +809,8 @@ pub fn filter_value(value: &str) -> String {
 /// (its `documentation.yaml` names them and says nothing more; read as
 /// their names say): `testId`, one test by its full name
 /// (`FullyQualifiedName=`); `namespace`, the tests whose full name starts
-/// with it (`FullyQualifiedName~<namespace>.`); `category`, a category or
+/// with it (`FullyQualifiedName~<namespace>.`, or `+` for a type's nested
+/// types); `category`, a category or
 /// trait (`TestCategory=` for NUnit and MSTest, `Category=` for xUnit's
 /// trait); `items`, more namespaces and categories of the same `path`,
 /// any of which. Each given part narrows: they are joined with `&`.
@@ -818,11 +819,11 @@ fn test_filter(row: &RunConfig, x: &dyn Fn(&str) -> String) -> Result<Option<Str
     if let Some(id) = text(row, "testId", x) {
         parts.push(format!("FullyQualifiedName={}", filter_value(&id)));
     }
+    // A type's nested types follow it with `+`; a namespace is never
+    // followed so.
     let namespace = |ns: &str| {
-        format!(
-            "FullyQualifiedName~{}.",
-            filter_value(ns.trim_end_matches('.'))
-        )
+        let ns = filter_value(ns.trim_end_matches('.'));
+        format!("FullyQualifiedName~{ns}.|FullyQualifiedName~{ns}+")
     };
     let category = |c: &str| {
         let c = filter_value(c);

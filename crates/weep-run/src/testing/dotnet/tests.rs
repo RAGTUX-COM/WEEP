@@ -376,6 +376,13 @@ fn xunits_run_reads_live_and_then_from_its_file() {
         ("expected text".into(), "actual text".into())
     );
     assert_eq!(failure.location.unwrap().line, 9);
+    // The output pane shows the message and the stack.
+    let output = &tree.node(fails).test.as_ref().unwrap().output;
+    assert!(
+        output.starts_with("Assert.Equal() Failure: Strings differ\n"),
+        "{output}"
+    );
+    assert!(output.contains("in /w/XCs/Tests.cs:line 9"), "{output}");
     let skipped = by_name(&tree, "Demo.X.MathTests.Skipped");
     assert_eq!(
         tree.node(skipped).test.as_ref().unwrap().message.as_deref(),
@@ -513,7 +520,7 @@ fn the_gutters_tests_are_rows_of_their_test_project() {
     let command = configs[0].as_ref().unwrap().command(root, None).unwrap();
     assert_eq!(
         command.args.last().unwrap(),
-        "FullyQualifiedName~Demo.MathTests."
+        "FullyQualifiedName~Demo.MathTests.|FullyQualifiedName~Demo.MathTests+"
     );
 }
 

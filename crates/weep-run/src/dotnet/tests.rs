@@ -427,17 +427,17 @@ fn fleets_test_rows_are_dotnet_test_with_their_filter() {
     );
     assert_eq!(
         filter(json!({"type": TEST, "name": "ns", "path": "T/T.csproj", "namespace": "Demo.T"})),
-        "FullyQualifiedName~Demo.T."
+        "FullyQualifiedName~Demo.T.|FullyQualifiedName~Demo.T+"
     );
     assert_eq!(
         filter(json!({"type": TEST, "name": "c", "category": "Slow", "namespace": "Demo"})),
-        "(FullyQualifiedName~Demo.)&(TestCategory=Slow|Category=Slow)"
+        "(FullyQualifiedName~Demo.|FullyQualifiedName~Demo+)&(TestCategory=Slow|Category=Slow)"
     );
     assert_eq!(
         filter(
             json!({"type": TEST, "name": "i", "path": "T/T.csproj", "items": [{"namespace": "A"}, {"path": "T/T.csproj", "category": "B"}]})
         ),
-        "FullyQualifiedName~A.|TestCategory=B|Category=B"
+        "FullyQualifiedName~A.|FullyQualifiedName~A+|TestCategory=B|Category=B"
     );
     let err = line(json!({"type": TEST, "name": "i", "path": "T/T.csproj", "items": [{"path": "U/U.csproj", "namespace": "A"}]})).unwrap_err();
     assert!(err.contains("one path a row"), "{err}");
