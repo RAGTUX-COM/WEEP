@@ -5,7 +5,8 @@
 //! `.only`, `.skip`, `.todo`, `.concurrent`, `.each(table)(title, fn)` and
 //! the tagged form). For the JavaScript and TypeScript grammars, and for
 //! Python's (the Python pack: pytest's and unittest's test functions,
-//! classes and methods, and the main guard, `crate::python`); another
+//! classes and methods, and the main guard, `crate::python`), and C#'s and
+//! F#'s (the test frameworks' attributes, `crate::dotnettests`); another
 //! grammar has none. The gutter's run icons stand on them where no
 //! language server names a file's tests (the web pack, `docs/roadmap.md`).
 //!
@@ -60,6 +61,8 @@ pub fn reads(language: Language) -> bool {
             | Language::Tsx
             | Language::Cpp
             | Language::Python
+            | Language::CSharp
+            | Language::FSharp
     )
 }
 
@@ -67,8 +70,11 @@ impl SyntaxTree {
     /// The test calls of `text`, in source order, a group before what is
     /// in it.
     pub fn test_calls(&self, text: &str) -> Vec<TestCall> {
-        if self.language() == Language::Cpp {
-            return crate::cctests::test_calls(self.tree().root_node(), text);
+        match self.language() {
+            Language::Cpp => return crate::cctests::test_calls(self.tree().root_node(), text),
+            Language::CSharp => return crate::dotnettests::csharp(self.tree().root_node(), text),
+            Language::FSharp => return crate::dotnettests::fsharp(self.tree().root_node(), text),
+            _ => {}
         }
         let mut out = Vec::new();
         if self.language() == Language::Python {
@@ -83,7 +89,8 @@ impl SyntaxTree {
     /// `export ... from 'x'` and `require('x')`, in source order; in C++
     /// the files `#include` names.
     /// Python's `import a.b` and `from a.b import c` as the module's dotted
-    /// name, a relative one as written (`.`, `..pkg`).
+    /// name, a relative one as written (`.`, `..pkg`). C# and F# none: a
+    /// test project's references say its framework.
     pub fn imports(&self, text: &str) -> Vec<String> {
         if self.language() == Language::Cpp {
             return crate::cctests::includes(self.tree().root_node(), text);
@@ -91,7 +98,9 @@ impl SyntaxTree {
         let mut out = Vec::new();
         if self.language() == Language::Python {
             crate::python::imports(self.tree().root_node(), text, &mut out);
-        } else if reads(self.language()) {
+        } else if reads(self.language())
+            && !matches!(self.language(), Language::CSharp | Language::FSharp)
+        {
             imports(self.tree().root_node(), text, &mut out);
         }
         out
