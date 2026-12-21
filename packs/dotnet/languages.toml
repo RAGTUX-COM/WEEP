@@ -22,6 +22,7 @@ extensions = ["fs", "fsi", "fsx", "fsscript"]
 grammar = "fsharp"
 line_comment = "// "
 block_comment = ["(*", "*)"]
+servers = ["fsautocomplete"]
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its
@@ -39,6 +40,60 @@ block_comment = ["@*", "*@"]
 # text, and a folder of them alone makes nothing of the pack present (rule
 # 4). Their row is rung 5's, with the build tool (decision 6), as CMake's
 # is C and C++'s.
+
+# F#'s server (rung 1, decision 2): FsAutoComplete (Apache-2.0), on the F#
+# Compiler Service as Rider's F# is, its formatter Fantomas (decision 5).
+# One a workspace: it looks for the solutions and projects below the root
+# itself (`AutomaticWorkspaceInit`), loads a script (`.fsx`) with no
+# project, and its state folder is "per-workspace" by its own help. That
+# folder is WEEP's (`state_folder_arg`): its default is the working
+# folder, the project. It reads its settings as `initializationOptions`
+# (the flat object) and in `workspace/didChangeConfiguration` under
+# `FSharp`, never asking. The defaults keep it from what reaches the
+# network or writes into the project: no analyzers loaded from the
+# project's packages, no binary log, no external completion's assembly
+# reads (`docs/csharp.md`, "Rung 1: F#'s server"). Reformat Code goes to
+# it and it to Fantomas (the project's `dotnet tool`, else a global one,
+# else `fantomas` on `PATH`): a missing Fantomas is said with its install
+# line, and its offer to install it is never taken (WEEP answers no
+# server's question).
+[[server]]
+id = "fsautocomplete"
+name = "FsAutoComplete"
+programs = [{ name = "fsautocomplete", args = [] }]
+roots = "workspace"
+settings = "weep.fsautocomplete"
+section = "FSharp"
+defaults = '{"AutomaticWorkspaceInit": true, "EnableAnalyzers": false, "GenerateBinlog": false}'
+init_from_settings = true
+push_settings = true
+# The web pack's dead proxy (`docs/web/frameworks.md`, decision 3), in
+# its process's environment: Source Link's fetch of a library's source on
+# go to definition and a script's `#r "nuget: ..."` restore reach no
+# network unless the user's own settings turn downloads on.
+more_sections = [
+    { settings = "weep.http", section = "http", defaults = '{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}' },
+]
+state_folder_arg = "--state-directory"
+# Under WEEP's .NET environment (`weep_toolchain::dotnet::environment`:
+# telemetry and first-run off, `DOTNET_ROOT`, no startup hooks, a short
+# `TMPDIR`), and installed on the user's click as a .NET tool into WEEP's
+# folder (`dotnet tool install --tool-path`).
+environment = "dotnet"
+install = { line = "dotnet tool install --global fsautocomplete", into_folder = { manager = "dotnet", packages = ["fsautocomplete"] } }
+# Its semantic tokens would paint over what the grammar paints as Fleet
+# does (`docs/fleet-probe.md`, "C# and F#: the colours of a file"): a
+# function's or a member's declaration comes as its call, a namespace as a
+# plain name, a union case in a pattern as a constant, `this` as a value,
+# a constructor's call as a type. So only what the grammar cannot know
+# paints: a mutable value's underline. The rest keeps the grammar's colour.
+semantic_keys = [
+    { kind = "variable", modifier = "mutable", key = "identifier.variable.mutable" },
+    { kind = "*" },
+]
+messages = [
+    { starts = "No Fantomas install was found", says = "Fantomas is not installed, so F# files are not reformatted: dotnet tool install fantomas (in the project), or dotnet tool install --global fantomas" },
+]
 
 # CSharpier (MIT), the owner's decision 5: C# is formatted by its server
 # (roslyn-ls, rung 1), or by CSharpier where the project has it: a local
@@ -135,34 +190,35 @@ documents = [
 # field, an event and a constant a field's, an escape the string's, a
 # documentation comment's parts the comment's, an `#if` branch not taken a
 # comment's.
-[server.semantic_tokens]
-namespace = "identifier.type"
-type = "identifier.type"
-class = "identifier.type"
-recordClass = "identifier.type"
-interface = "identifier.type"
-delegate = "identifier.type"
-typeParameter = "identifier.type"
-struct = ""
-recordStruct = ""
-enum = ""
-method = "identifier.function.call"
-extensionMethod = "identifier.function.call"
-property = "identifier.field"
-field = "identifier.field"
-event = "identifier.field"
-constant = "identifier.field"
-controlKeyword = "keyword"
-stringVerbatim = "string"
-stringEscapeCharacter = "string"
-excludedCode = "comment"
-xmlDocCommentAttributeName = "comment.doc"
-xmlDocCommentAttributeQuotes = "comment.doc"
-xmlDocCommentAttributeValue = "comment.doc"
-xmlDocCommentCDataSection = "comment.doc"
-xmlDocCommentComment = "comment.doc"
-xmlDocCommentDelimiter = "comment.doc"
-xmlDocCommentEntityReference = "comment.doc"
-xmlDocCommentName = "comment.doc"
-xmlDocCommentProcessingInstruction = "comment.doc"
-xmlDocCommentText = "comment.doc"
+semantic_keys = [
+    { kind = "namespace", key = "identifier.type" },
+    { kind = "type", key = "identifier.type" },
+    { kind = "class", key = "identifier.type" },
+    { kind = "recordClass", key = "identifier.type" },
+    { kind = "interface", key = "identifier.type" },
+    { kind = "delegate", key = "identifier.type" },
+    { kind = "typeParameter", key = "identifier.type" },
+    { kind = "struct" },
+    { kind = "recordStruct" },
+    { kind = "enum" },
+    { kind = "method", key = "identifier.function.call" },
+    { kind = "extensionMethod", key = "identifier.function.call" },
+    { kind = "property", key = "identifier.field" },
+    { kind = "field", key = "identifier.field" },
+    { kind = "event", key = "identifier.field" },
+    { kind = "constant", key = "identifier.field" },
+    { kind = "controlKeyword", key = "keyword" },
+    { kind = "stringVerbatim", key = "string" },
+    { kind = "stringEscapeCharacter", key = "string" },
+    { kind = "excludedCode", key = "comment" },
+    { kind = "xmlDocCommentAttributeName", key = "comment.doc" },
+    { kind = "xmlDocCommentAttributeQuotes", key = "comment.doc" },
+    { kind = "xmlDocCommentAttributeValue", key = "comment.doc" },
+    { kind = "xmlDocCommentCDataSection", key = "comment.doc" },
+    { kind = "xmlDocCommentComment", key = "comment.doc" },
+    { kind = "xmlDocCommentDelimiter", key = "comment.doc" },
+    { kind = "xmlDocCommentEntityReference", key = "comment.doc" },
+    { kind = "xmlDocCommentName", key = "comment.doc" },
+    { kind = "xmlDocCommentProcessingInstruction", key = "comment.doc" },
+    { kind = "xmlDocCommentText", key = "comment.doc" },
+]

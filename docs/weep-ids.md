@@ -347,6 +347,16 @@ Rung 1's shared .NET plumbing (`docs/csharp.md`, "Rung 1: the shared .NET plumbi
 | `servers/<row>` (a .NET tool) | folder in WEEP's config folder | Where a click installs a .NET tool server (the sibling lanes' rows): its shim at the top, the package under `.store/` |
 | `/tmp/weep-<uid>` | folder | The short `TMPDIR` of every .NET process WEEP starts where the inherited one would push .NET's sockets past 107 bytes (Linux; 103 on macOS); made once a run, mode 0700, refused unless the user's own and no link |
 
+Rung 1, F#'s server (`docs/csharp.md`, "Rung 1: F#'s server"):
+
+| Id | Kind | What |
+|---|---|---|
+| `fsautocomplete` | server row id | FsAutoComplete, F#'s only server (`packs/dotnet/languages.toml`) |
+| `weep.fsautocomplete.*` | settings prefix | FsAutoComplete's settings, sent as its `initializationOptions` and pushed as its `FSharp` section (it never asks): `weep.fsautocomplete.inlayHints.typeAnnotations`, `weep.fsautocomplete.enableAnalyzers` and the rest of its keys, matched without regard to case. WEEP's defaults: `AutomaticWorkspaceInit` on, `EnableAnalyzers` and `GenerateBinlog` off |
+| `weep.http.*` | settings prefix (the web pack's, reused) | FsAutoComplete's process runs with the dead proxy too (its row's `http` section), so Source Link's fetches and a script's `#r "nuget: ..."` restore reach no network unless the user's own `weep.json.schemaDownload.enable` is on |
+| `cache/server-state/<row>/<root>-<hash>/` | file location | A server's own state folder, one per server row and root, in WEEP's cache folder (the temporary folder's `weep/` where there is none): FsAutoComplete's `--state-directory`, whose default is the project. A row names the argument in `state_folder_arg` |
+| `state_folder_arg`, `semantic_keys` | language table fields (`[[server]]` keys of a pack) | The argument a server takes its state folder after; a server's own rules for its semantic tokens before the common mapping onto Fleet's keys (`kind`, `modifier`, `key`; `*` any kind, no key the grammar's colour) |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file

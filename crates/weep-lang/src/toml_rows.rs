@@ -16,9 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
     AtRule, Documents, Install, Language, Marker, OpenProjects, Package, Program, Reworded, Roots,
-    Rows, Section, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
+    Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
 };
-use std::collections::BTreeMap;
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
 /// reader's message, with its line and column).
@@ -282,10 +281,19 @@ struct ServerDoc {
     messages: Vec<RewordedDoc>,
     #[serde(default)]
     logged: Vec<RewordedDoc>,
-    #[serde(default, rename = "semantic_tokens")]
-    token_keys: BTreeMap<String, String>,
     #[serde(default)]
     documents: Vec<DocumentsDoc>,
+    state_folder_arg: Option<String>,
+    #[serde(default)]
+    semantic_keys: Vec<SemanticKeyDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticKeyDoc {
+    kind: String,
+    modifier: Option<String>,
+    key: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -496,14 +504,17 @@ impl ServerDoc {
             colours_again: texts(self.colours_again),
             messages: all(self.messages, RewordedDoc::leak),
             logged: all(self.logged, RewordedDoc::leak),
-            token_keys: all(self.token_keys.into_iter().collect(), |(k, v)| {
-                (text(k), text(v))
-            }),
             documents: all(self.documents, |d| Documents {
                 scheme: text(d.scheme),
                 request: text(d.request),
                 uri_at: text(d.uri_at),
                 text: text(d.text),
+            }),
+            state_folder_arg: opt(self.state_folder_arg),
+            semantic_keys: all(self.semantic_keys, |k| SemanticKey {
+                kind: text(k.kind),
+                modifier: opt(k.modifier),
+                key: opt(k.key),
             }),
         }
     }
@@ -713,7 +724,6 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 colours_again: v(r.colours_again),
                 messages: r.messages.iter().map(reworded).collect(),
                 logged: r.logged.iter().map(reworded).collect(),
-                token_keys: r.token_keys.iter().map(|(k, x)| (s(k), s(x))).collect(),
                 documents: r
                     .documents
                     .iter()
@@ -722,6 +732,16 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                         request: s(d.request),
                         uri_at: s(d.uri_at),
                         text: s(d.text),
+                    })
+                    .collect(),
+                state_folder_arg: o(r.state_folder_arg),
+                semantic_keys: r
+                    .semantic_keys
+                    .iter()
+                    .map(|k| SemanticKeyDoc {
+                        kind: s(k.kind),
+                        modifier: o(k.modifier),
+                        key: o(k.key),
                     })
                     .collect(),
             })
@@ -993,6 +1013,7 @@ mod tests {
                 "astro",
                 "pyright",
                 "ruff",
+                "fsautocomplete",
                 "roslyn",
             ]
         );

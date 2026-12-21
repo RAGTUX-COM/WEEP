@@ -232,18 +232,12 @@ fn pulled(
                 });
                 last.extend(published.unwrap_or_default());
                 let codes: Vec<String> = last.iter().map(code).collect();
-                eprintln!("DEBUG codes {codes:?}");
                 if good(&codes) {
                     return last;
                 }
             }
         }
         h.settle(1);
-    }
-    for e in &h.events {
-        if let Event::Log(l) = e {
-            eprintln!("DEBUGLOG {}", l.chars().take(300).collect::<String>());
-        }
     }
     panic!("the diagnostics never were what was wanted: {last:#?}");
 }
@@ -402,7 +396,7 @@ fn common_requests(h: &mut Harness, fx: &Fixture, diagnostics: &[Diagnostic]) {
             .map(|t| {
                 (
                     t.kind.clone(),
-                    crate::semantic::row_attribute(row.token_keys, &t.kind, &t.modifiers),
+                    crate::semantic::server_attribute(Some(row), &t.kind, &t.modifiers),
                 )
             })
     };
@@ -521,8 +515,4 @@ fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
     assert!(targets[0].starts_with("csharp:"), "{targets:?}");
     let text = document_text(&mut h, &targets[0]);
     assert!(text.contains("class Console"), "{}", &text[..200.min(text.len())]);
-}
-#[test]
-fn zz_print_caps() {
-    println!("CAPS {}", serde_json::to_string(&crate::client::client_capabilities(false)).unwrap());
 }

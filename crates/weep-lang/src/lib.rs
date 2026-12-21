@@ -497,15 +497,41 @@ pub struct Server {
     /// roslyn-ls' word that a project is not restored, which it says only
     /// there).
     pub logged: &'static [Reworded],
-    /// The C# and F# pack's rung 1: semantic token types painted otherwise
-    /// than `weep_lsp::semantic`'s common mapping says: a token type and
-    /// Fleet's `textAttributes` key, empty to leave the tree-sitter colour.
-    /// What rung 0 paints as Fleet does is not painted again (a C#
-    /// namespace in a type's colour, a struct's name left as it was).
-    pub token_keys: &'static [(&'static str, &'static str)],
     /// The C# and F# pack's rung 1: the documents the server hands out
     /// that are no files ([`Documents`]).
     pub documents: &'static [Documents],
+    /// The argument a server takes a folder of its own state after
+    /// (FsAutoComplete's `--state-directory`, whose default is the working
+    /// folder, so the project): it is given a folder of WEEP's cache, one
+    /// per server and root, and never writes its state into the project.
+    pub state_folder_arg: Option<&'static str>,
+    /// How the server's semantic tokens paint, before the common mapping
+    /// onto Fleet's keys (`weep_lsp::semantic`): the first rule that takes
+    /// a token decides. A server whose tokens would paint over colours
+    /// tree-sitter already gives as Fleet does (FsAutoComplete's: a
+    /// function's declaration sent as its call, a module as a plain name)
+    /// names the few it adds and leaves the rest (`*`) to the grammar.
+    pub semantic_keys: &'static [SemanticKey],
+}
+
+/// A rule of [`Server::semantic_keys`]: a token of the legend's type
+/// `kind` (`*` any), carrying `modifier` when one is named, paints as
+/// `key`; with no key it paints nothing, the grammar's colour staying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticKey {
+    pub kind: &'static str,
+    pub modifier: Option<&'static str>,
+    pub key: Option<&'static str>,
+}
+
+impl SemanticKey {
+    /// Whether the rule takes a token of `kind` with `modifiers`.
+    pub fn takes(&self, kind: &str, modifiers: &[String]) -> bool {
+        (self.kind == "*" || self.kind == kind)
+            && self
+                .modifier
+                .is_none_or(|m| modifiers.iter().any(|x| x == m))
+    }
 }
 
 /// The language with this id.
@@ -782,8 +808,9 @@ impl Server {
         colours_again: &[],
         messages: &[],
         logged: &[],
-        token_keys: &[],
         documents: &[],
+        state_folder_arg: None,
+        semantic_keys: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1574,11 +1601,11 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server and Svelte's never ask for their
-            // settings; Svelte's takes them at the start too.
+            // Only the JSON server, Svelte's and FsAutoComplete never ask
+            // for their settings; Svelte's takes them at the start too.
             assert_eq!(
                 s.push_settings,
-                ["json", "svelte"].contains(&s.id),
+                ["json", "svelte", "fsautocomplete"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1710,6 +1737,57 @@ mod tests {
                 "csharp-ls"
             ]
         );
+        // Its tokens keep rung 0's key of each kind: a namespace in a
+        // type's colour, a static method a call's, a struct's name left to
+        // the grammar, what it does not name the common mapping's.
+        let taken = |kind: &str, m: &[String]| {
+            roslyn
+                .semantic_keys
+                .iter()
+                .find(|k| k.takes(kind, m))
+                .map(|k| k.key)
+        };
+        assert_eq!(taken("namespace", &[]), Some(Some("identifier.type")));
+        assert_eq!(
+            taken("method", &["static".to_string()]),
+            Some(Some("identifier.function.call"))
+        );
+        assert_eq!(taken("struct", &[]), Some(None));
+        assert_eq!(taken("parameter", &[]), None);
+        // Rung 1: F#'s server is FsAutoComplete, started once a
+        // workspace in a state folder of WEEP's, saying a missing Fantomas
+        // in WEEP's words.
+        assert_eq!(fs.servers, ["fsautocomplete"]);
+        let fsac = server("fsautocomplete").unwrap();
+        assert_eq!(fsac.roots, Roots::Workspace);
+        assert_eq!(fsac.state_folder_arg, Some("--state-directory"));
+        assert_eq!(fsac.environment, Some("dotnet"));
+        let package = fsac.install.as_ref().and_then(|i| i.into_folder.as_ref());
+        assert_eq!(
+            package.map(|p| (p.manager, p.packages)),
+            Some(("dotnet", &["fsautocomplete"][..]))
+        );
+        assert!(fsac.init_from_settings && fsac.push_settings);
+        assert_eq!(
+            (fsac.settings, fsac.section),
+            ("weep.fsautocomplete", "FSharp")
+        );
+        assert!(fsac.messages[0]
+            .says
+            .unwrap()
+            .contains("dotnet tool install"));
+        let mutable = ["mutable".to_string()];
+        let taken = |kind: &str, m: &[String]| {
+            fsac.semantic_keys
+                .iter()
+                .find(|k| k.takes(kind, m))
+                .map(|k| k.key)
+        };
+        assert_eq!(
+            taken("variable", &mutable),
+            Some(Some("identifier.variable.mutable"))
+        );
+        assert_eq!(taken("function", &[]), Some(None));
         for row in [cs, fs] {
             assert!(row.toolchain.is_none(), "{}", row.id);
             assert!(

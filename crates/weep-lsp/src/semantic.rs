@@ -52,22 +52,6 @@ pub fn decode(data: &[SemanticToken], legend: &SemanticTokensLegend) -> Vec<Toke
     out
 }
 
-/// The Fleet attribute key a token paints as under a server row's own
-/// keys (`weep_lang::Server::token_keys`: a type the row names paints as
-/// it says, an empty key leaves the tree-sitter colour), else the common
-/// mapping ([`fleet_attribute`]).
-pub fn row_attribute(
-    keys: &[(&'static str, &'static str)],
-    kind: &str,
-    modifiers: &[String],
-) -> Option<&'static str> {
-    match keys.iter().find(|(k, _)| *k == kind) {
-        Some((_, "")) => None,
-        Some((_, key)) => Some(key),
-        None => fleet_attribute(kind, modifiers),
-    }
-}
-
 /// The Fleet attribute key a token paints as, or `None` to leave the
 /// tree-sitter colour (an unresolved reference, a token Fleet has no key
 /// for). The names are rust-analyzer's (the standard set plus its own),
@@ -140,6 +124,20 @@ pub fn fleet_attribute(kind: &str, modifiers: &[String]) -> Option<&'static str>
         | "semicolon" | "dot" => "punctuation",
         _ => return None,
     })
+}
+
+/// The key a token of `row`'s server paints as: the row's own rules
+/// first ([`weep_lang::Server::semantic_keys`]), else
+/// [`fleet_attribute`].
+pub fn server_attribute(
+    row: Option<&weep_lang::Server>,
+    kind: &str,
+    modifiers: &[String],
+) -> Option<&'static str> {
+    match row.and_then(|r| r.semantic_keys.iter().find(|k| k.takes(kind, modifiers))) {
+        Some(rule) => rule.key,
+        None => fleet_attribute(kind, modifiers),
+    }
 }
 
 #[cfg(test)]
@@ -245,37 +243,40 @@ mod tests {
         assert_eq!(fleet_attribute("unresolvedReference", &[]), None);
     }
 
-    /// The C# and F# pack's rung 1: C#'s row keeps rung 0's colours where
-    /// the common mapping would repaint them (`packs/dotnet`).
+    /// A row's own rules come first, in order; a rule with no key leaves
+    /// the grammar's colour; a row with none, or no row, is the common
+    /// mapping.
     #[test]
-    fn a_rows_own_keys_come_first() {
-        let keys = weep_lang::server("roslyn").unwrap().token_keys;
+    fn a_rows_rules_come_first() {
+        use weep_lang::SemanticKey;
         let m = |s: &str| vec![s.to_string()];
-        // A namespace and a type parameter in a type's colour, not the
-        // text's and not a type parameter's.
-        assert_eq!(row_attribute(keys, "namespace", &[]), Some("identifier.type"));
-        assert_eq!(fleet_attribute("namespace", &[]), Some("identifier"));
+        let row = weep_lang::Server {
+            semantic_keys: &[
+                SemanticKey {
+                    kind: "variable",
+                    modifier: Some("mutable"),
+                    key: Some("identifier.variable.mutable"),
+                },
+                SemanticKey {
+                    kind: "*",
+                    modifier: None,
+                    key: None,
+                },
+            ],
+            ..weep_lang::Server::BLANK
+        };
         assert_eq!(
-            row_attribute(keys, "typeParameter", &[]),
-            Some("identifier.type")
+            server_attribute(Some(&row), "variable", &m("mutable")),
+            Some("identifier.variable.mutable")
         );
-        // A static method a call's colour (Fleet paints `Main` so), a
-        // static property a field's, not italic.
-        assert_eq!(
-            row_attribute(keys, "method", &m("static")),
-            Some("identifier.function.call")
-        );
-        assert_eq!(
-            row_attribute(keys, "property", &m("static")),
-            Some("identifier.field")
-        );
-        // A struct's name left as rung 0 paints it (declared or used).
-        assert_eq!(row_attribute(keys, "struct", &[]), None);
-        // What the row does not name goes the common way.
-        assert_eq!(
-            row_attribute(keys, "parameter", &[]),
-            Some("identifier.parameter")
-        );
-        assert_eq!(row_attribute(&[], "namespace", &[]), Some("identifier"));
+        assert_eq!(server_attribute(Some(&row), "variable", &[]), None);
+        assert_eq!(server_attribute(Some(&row), "function", &[]), None);
+        let blank = weep_lang::Server::BLANK;
+        for row in [None, Some(&blank)] {
+            assert_eq!(
+                server_attribute(row, "function", &[]),
+                Some("identifier.function.call")
+            );
+        }
     }
 }

@@ -1116,6 +1116,11 @@ impl Workspace {
         };
         // C and C++: clangd told of a CMake build folder it would not find.
         crate::pack::server_arguments(row, &root, &mut command.args);
+        // The C# and F# pack's rung 1: a server's state in WEEP's cache,
+        // never in the project (FsAutoComplete's `--state-directory`), the
+        // temporary folder's where the machine names no cache.
+        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
+        command.set_state_folder(&cache, &root);
         // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
@@ -1906,6 +1911,8 @@ impl Workspace {
                     return;
                 };
                 let enc = server.client.encoding();
+                // The C# and F# pack's rung 1: the row's own rules first.
+                let row = server.row;
                 let Some(synced) = server.open.get(&path) else {
                     return;
                 };
@@ -1930,8 +1937,11 @@ impl Workspace {
                     let spans: Vec<SemanticSpan> = weep_lsp::semantic::decode(&data, &legend)
                         .into_iter()
                         .filter_map(|t| {
-                            let attribute =
-                                weep_lsp::semantic::fleet_attribute(&t.kind, &t.modifiers)?;
+                            let attribute = weep_lsp::semantic::server_attribute(
+                                Some(row),
+                                &t.kind,
+                                &t.modifiers,
+                            )?;
                             let line = index.line(t.line as usize)?;
                             let start = index.offset(lsp::Position::new(t.line, t.start), enc);
                             let end_col = weep_lsp::column_from_lsp(line, t.start + t.len, enc);

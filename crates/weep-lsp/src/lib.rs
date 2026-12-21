@@ -133,6 +133,10 @@ mod python;
 #[cfg(test)]
 mod csharp;
 
+// The C# and F# pack's rung 1: FsAutoComplete against the real server.
+#[cfg(test)]
+mod fsharp;
+
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]
 mod frameworks;

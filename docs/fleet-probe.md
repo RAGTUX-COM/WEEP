@@ -7526,6 +7526,18 @@ Symbols tool (Fleet's tool not seen on .NET files), C#'s `complete-statement` (I
 as JavaScript's), F#'s folds of a declaration over several lines, the tui glyphs (`C` in
 `icon_green`, `F` in `icon_blue`, `@` in `icon_green`) and the icons' drawings.
 
+## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
+
+The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on
+ReSharper's backend, never on this disk, so nothing here was seen in Fleet; every value is an
+estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| FsAutoComplete's semantic tokens | only `variable` with `mutable` paints, as `identifier.variable.mutable` (Fleet's key: the theme's underline); every other token keeps the grammar's colour of "C# and F#: the colours of a file" | `packs/dotnet/languages.toml`, `semantic_keys`; on `SHAPES_FS` the common mapping would paint a declaration as a call, a namespace and `this` as plain names, a pattern's union case as a constant (`weep-lsp/src/fsharp.rs`, `semantic_tokens_leave_the_grammars_colours`) |
+| A missing Fantomas | "Fantomas is not installed, so F# files are not reformatted: dotnet tool install fantomas (in the project), or dotnet tool install --global fantomas", once a session, as a notification of FsAutoComplete's | the row's `messages`, in place of its "No Fantomas install was found." and its two install buttons |
+| The state folder | `server-state/<row>/<root's name>-<FNV-1a of its path>` in WEEP's cache | `weep-lsp/src/servers.rs`, `state_folder` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project
