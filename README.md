@@ -232,7 +232,7 @@ Fleet distribution ships except the openly licensed fonts.
 
 | Fleet | WEEP |
 | --- | --- |
-| TextMate grammars | tree-sitter, mapped onto the same `textAttributes` keys |
+| TextMate grammars| tree-sitter, mapped onto the same `textAttributes` keys |
 | The IntelliJ backend | LSP and DAP servers; the lightning and its states stay Fleet's |
 | A Chromium (JCEF) Markdown preview | Markdown painted natively |
 | JVM, account, telemetry | None of them |
