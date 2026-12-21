@@ -2247,15 +2247,19 @@ impl EditorView {
     }
 
     /// The whole-word occurrences of the identifier under the caret (its own
-    /// included), cached per buffer version and word.
+    /// included), cached per buffer version and word. Fleet boxes them for a
+    /// caret only; VS Code (`weep.editor.highlightStyle`) also for a
+    /// selection inside one word, under its selection highlight's boxes
+    /// (`analysis::occurrence_word`).
     fn occurrences(&mut self, cx: &App) -> Vec<Range<usize>> {
         let vscode = self.options.vscode_highlight;
         let doc = self.document.read(cx);
         self.cursor.sync(&doc.buffer);
-        if !self.cursor.selection.is_empty() || self.cursor.has_multiple() {
+        let selection = self.cursor.selection.range();
+        if (!vscode && !selection.is_empty()) || self.cursor.has_multiple() {
             return Vec::new();
         }
-        let Some(range) = analysis::identifier_at(&doc.buffer, self.cursor.selection.head) else {
+        let Some(range) = analysis::occurrence_word(&doc.buffer, selection) else {
             return Vec::new();
         };
         // Fleet boxes identifiers in code only: none in a plain-text file, none
