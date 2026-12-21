@@ -1789,15 +1789,27 @@ mod tests {
         );
         assert_eq!(taken("function", &[]), Some(None));
         for row in [cs, fs] {
-            assert!(row.toolchain.is_none(), "{}", row.id);
+            // Rung 2: both run under the .NET SDK's kind.
+            assert_eq!(row.toolchain, Some("dotnet"), "{}", row.id);
             assert!(
                 row.adapter.is_none() && row.build_tool.is_none(),
                 "{}",
                 row.id
             );
-            assert!(row.test_runners.is_empty() && row.run_types.is_empty());
+            assert!(row.test_runners.is_empty());
             assert!(row.manifests.is_empty());
         }
+        assert_eq!(
+            cs.run_types,
+            [
+                "dotnet",
+                "dotnet-launch-settings",
+                "weep.dotnet-file",
+                "weep.dotnet-watch"
+            ]
+        );
+        assert_eq!(fs.run_types, ["weep.dotnet-fsi"]);
+        assert_eq!(of_run_type("dotnet").map(|r| r.id), Some("csharp"));
         let folder = [
             "App.sln",
             "App.slnx",

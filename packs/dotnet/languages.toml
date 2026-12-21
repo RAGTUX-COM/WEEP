@@ -1,7 +1,17 @@
 # The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
-# marks, rung 1's servers ("Rung 1: C#'s server"); no toolchain, adapter,
-# test runner or build tool yet (the later rungs add them). The ids are VS
-# Code's and the language servers', `csharp` and `fsharp`.
+# marks, rung 1's servers ("Rung 1: C#'s server"), rung 2's toolchain and
+# runs ("Rung 2: run"); no adapter, test runner or build tool yet (the
+# later rungs add them). The ids are VS Code's and the language servers',
+# `csharp` and `fsharp`.
+#
+# Rung 2: both run under the .NET SDK's install (the toolchain kind
+# `dotnet`, `weep_toolchain::dotnet::sdk`; its choice an install root,
+# `global.json` left to the host). C#'s row holds the run.json types of a
+# project, Fleet's `dotnet` and `dotnet-launch-settings`, and WEEP's own
+# `weep.dotnet-file` (a file-based program, `dotnet run --file`) and
+# `weep.dotnet-watch` (`dotnet watch`); F#'s holds WEEP's `weep.dotnet-fsi`
+# (a script under `dotnet fsi`). An F# project's row is a `dotnet` row too
+# (`weep_run::dotnet`).
 #
 # C#'s scripts (`.csx`) are C#.
 [[language]]
@@ -12,6 +22,8 @@ grammar = "csharp"
 line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["roslyn"]
+toolchain = "dotnet"
+run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch"]
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -23,6 +35,8 @@ grammar = "fsharp"
 line_comment = "// "
 block_comment = ["(*", "*)"]
 servers = ["fsautocomplete"]
+toolchain = "dotnet"
+run_types = ["weep.dotnet-fsi"]
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its
