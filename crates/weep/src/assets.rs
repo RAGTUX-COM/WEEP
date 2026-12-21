@@ -66,6 +66,18 @@ bundle!(
     "icons/weep/warning-filled.svg",
     "icons/weep/arrow-up.svg",
     "icons/weep/arrow-down.svg",
+    // A Markdown table's toolbar (`editor/md_table.rs`, WEEP's own drawings
+    // but for the expui select and delete).
+    "icons/weep/arrow-left.svg",
+    "icons/weep/arrow-right.svg",
+    "icons/weep/table-column-before.svg",
+    "icons/weep/table-column-after.svg",
+    "icons/weep/table-row-above.svg",
+    "icons/weep/table-row-below.svg",
+    "icons/weep/align-left.svg",
+    "icons/weep/align-center.svg",
+    "icons/weep/align-right.svg",
+    "icons/expui/actions/inSelection.svg",
     "icons/weep/match-case.svg",
     "icons/weep/whole-word.svg",
     "icons/weep/regex.svg",

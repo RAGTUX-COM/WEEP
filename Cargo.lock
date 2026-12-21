@@ -7831,6 +7831,7 @@ name = "weep-markdown"
 version = "0.7.0"
 dependencies = [
  "pulldown-cmark",
+ "unicode-width",
 ]
 
 [[package]]

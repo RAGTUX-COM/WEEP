@@ -19,9 +19,12 @@
 
 use super::*;
 use crate::markdown_preview::{MarkdownPreview, PreviewEvent};
+use crate::menu::MenuEntry;
 use gpui::{AnyElement, InteractiveElement};
 use std::collections::HashMap;
 use std::ops::Range;
+use weep_markdown::table::Op;
+use weep_markdown::Align;
 use weep_syntax::Language;
 
 /// Where the preview goes in the tab.
@@ -929,6 +932,157 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &MarkdownCreateLink, window, cx| {
                 this.markdown_edit(window, cx, weep_markdown::create_link)
             }))
+            .on_action(cx.listener(|this, _: &MdTableMoveColumnLeft, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::MoveColumn(-1), None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableMoveColumnRight, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::MoveColumn(1), None, None, cx)
+                })
+            }))
+            .on_action(
+                cx.listener(|this, _: &MdTableInsertColumnLeft, window, cx| {
+                    this.markdown_table(window, cx, |v, cx| {
+                        v.md_table_op(Op::InsertColumn { after: false }, None, None, cx)
+                    })
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MdTableInsertColumnRight, window, cx| {
+                    this.markdown_table(window, cx, |v, cx| {
+                        v.md_table_op(Op::InsertColumn { after: true }, None, None, cx)
+                    })
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MdTableSelectColumn, window, cx| {
+                this.markdown_table(window, cx, |v, cx| v.md_table_select(true, None, None, cx))
+            }))
+            .on_action(cx.listener(|this, _: &MdTableAlignColumnLeft, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::Align(Align::Left), None, None, cx)
+                })
+            }))
+            .on_action(
+                cx.listener(|this, _: &MdTableAlignColumnCenter, window, cx| {
+                    this.markdown_table(window, cx, |v, cx| {
+                        v.md_table_op(Op::Align(Align::Center), None, None, cx)
+                    })
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MdTableAlignColumnRight, window, cx| {
+                    this.markdown_table(window, cx, |v, cx| {
+                        v.md_table_op(Op::Align(Align::Right), None, None, cx)
+                    })
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MdTableDeleteColumn, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::DeleteColumn, None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableMoveRowUp, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::MoveRow(-1), None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableMoveRowDown, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::MoveRow(1), None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableInsertRowAbove, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::InsertRow { below: false }, None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableInsertRowBelow, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::InsertRow { below: true }, None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableSelectRow, window, cx| {
+                this.markdown_table(window, cx, |v, cx| v.md_table_select(false, None, None, cx))
+            }))
+            .on_action(cx.listener(|this, _: &MdTableDeleteRow, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::DeleteRow, None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableFormat, window, cx| {
+                this.markdown_table(window, cx, |v, cx| {
+                    v.md_table_op(Op::Format, None, None, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdTableInsert, window, cx| {
+                this.markdown_table(window, cx, |v, cx| v.md_table_insert(cx))
+            }))
+    }
+
+    /// The editor menu's Table row while the caret is in a Markdown table's
+    /// cell (RustRover's editor menu has one): the column's and row's
+    /// actions, then a separator.
+    pub(super) fn markdown_table_menu(
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
+        if !editor.update(cx, |e, cx| e.md_table_at_caret(cx)) {
+            return Vec::new();
+        }
+        let rows = [
+            "weep/markdown/insert-column-left",
+            "weep/markdown/insert-column-right",
+            "weep/markdown/insert-row-above",
+            "weep/markdown/insert-row-below",
+            "-",
+            "weep/markdown/align-column-left",
+            "weep/markdown/align-column-center",
+            "weep/markdown/align-column-right",
+            "-",
+            "weep/markdown/move-column-left",
+            "weep/markdown/move-column-right",
+            "weep/markdown/move-row-up",
+            "weep/markdown/move-row-down",
+            "-",
+            "weep/markdown/select-column",
+            "weep/markdown/select-row",
+            "-",
+            "weep/markdown/delete-column",
+            "weep/markdown/delete-row",
+            "-",
+            "weep/markdown/format-table",
+        ]
+        .iter()
+        .filter_map(|id| match *id {
+            "-" => Some(MenuEntry::Separator),
+            id => MenuEntry::action(id, cx),
+        })
+        .collect();
+        vec![MenuEntry::submenu("Table", rows), MenuEntry::Separator]
+    }
+
+    /// A table action (`weep/markdown/...`, `editor/md_table.rs`) on the
+    /// focused Markdown editor; elsewhere, or with no table at its caret,
+    /// the key goes on.
+    fn markdown_table(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut EditorView, &mut Context<EditorView>) -> bool,
+    ) {
+        let editor = self.active_editor().cloned().filter(|e| {
+            let view = e.read(cx);
+            view.focus_handle(cx).is_focused(window) && !view.read_only && is_markdown(e, cx)
+        });
+        let Some(editor) = editor else {
+            cx.propagate();
+            return;
+        };
+        if !editor.update(cx, act) {
+            cx.propagate();
+        }
     }
 
     /// One `markdown/*` edit on each of the focused Markdown editor's

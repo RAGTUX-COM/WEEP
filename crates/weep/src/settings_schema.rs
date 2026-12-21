@@ -706,6 +706,48 @@ pub const SECTIONS: &[Section] = &[
                     item("Autocorrect replacements", "weep.autocorrect.replacements", Kind::Link, "{}"),
                 ],
             },
+            // WEEP's own: a Markdown table's keys and handles (Fleet has
+            // none; RustRover's Smart Keys, `editor/md_table.rs`). The
+            // labels are WEEP's words.
+            Group {
+                title: Some("Markdown Tables"),
+                items: &[
+                    check(
+                        "Move between cells with Tab and Shift+Tab",
+                        "weep.markdown.tableCellNavigation",
+                        "true",
+                    ),
+                    check(
+                        "Add a row with Shift+Enter",
+                        "weep.markdown.tableNewRow",
+                        "true",
+                    ),
+                    described(
+                        "Enter in a cell breaks the line with <br/>",
+                        "weep.markdown.tableLineBreak",
+                        "true",
+                        "A table's row is one line; a new line would end the table",
+                    ),
+                    described(
+                        "Format the table while typing",
+                        "weep.markdown.tableFormatOnType",
+                        "false",
+                        "Pad every cell to its column's width, in tables whose rows all have both pipes",
+                    ),
+                    described(
+                        "Line up the cells as drawn",
+                        "weep.markdown.tableAlignVisually",
+                        "true",
+                        "Draw each cell as wide as its column's widest, the text left as it is",
+                    ),
+                    described(
+                        "Show column and row handles",
+                        "weep.markdown.tableHandles",
+                        "true",
+                        "A click on a handle opens the column's or row's toolbar",
+                    ),
+                ],
+            },
             // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
             // 1.48.261 probe); the labels are estimates, the keys and
             // defaults from `documentation.yaml`.
@@ -1398,6 +1440,7 @@ mod tests {
                 "Caret",
                 "New File",
                 "Spelling",
+                "Markdown Tables",
                 "Smart Mode"
             ]
         );

@@ -7765,3 +7765,27 @@ paragraph line (`**bold with *italic* inside**, …`), not understood and not co
 Bundled themes: `link.always.visible` (Fleet's key, its value in all three Fleet themes) is now
 kept by `make-weep-themes.py`. Shots: `before-cases-1.png`, `after-cases-*.png` and
 `fleet-cases-*.png` in the lane's scratch folder (not kept).
+
+
+## Markdown tables (WEEP's own, the `md-tables` lane, 2026-12-21)
+
+The behaviour is from a live probe of RustRover 2026.3 (`rust-rover-probe/reports/live-mdtable.md`;
+ids and settings `docs/weep-ids.md`, "A Markdown table"). Fleet 1.48 has nothing of it, so
+every value is WEEP's estimate (`editor/md_table.rs`), seen headless at scale 2 (`xprobe.py`
+display 251).
+
+| constant | value | what |
+|---|---|---|
+| `md_table::HANDLE` | 3 | a handle bar's thickness; a quarter cell in the tui skin |
+| `md_table::HANDLE_GAP` | 2 | between a bar and the text (none on the grid) |
+| `md_table::HANDLE_HIT` | 9 | what the pointer hits across a bar; half a cell on the grid |
+| `md_table::TOOLBAR_GAP` | 3 | between the toolbar and the bar or row it is on |
+| the toolbar | `FILE_STATUS_SIZE` buttons, `CORNER_COUNT_GAP` padding, `CORNER_GAP`/2 apart, 1 px `popup.border` separators three quarters of a button high; the Reload Projects box's `popup.*` colours, radius and shadow; the hover `problemsWidget.tag.weak`; tui: a row of cells on `popup.background` with marks `← → +← +→ ↑ ↓ +↑ +↓ ⊡ L C R ×` | |
+
+Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer,
+`border.focused` while their toolbar is open. Icons: WEEP's own `weep/arrow-left`,
+`weep/arrow-right`, `weep/table-column-before`, `weep/table-column-after`,
+`weep/table-row-above`, `weep/table-row-below`, `weep/align-left`, `weep/align-center`,
+`weep/align-right`, with `weep/arrow-up`, `weep/arrow-down` and expui's `inSelection` and
+`delete`. The cells lined up as drawn are inlay text of spaces with no pixel gaps, so a wide
+char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.

@@ -146,14 +146,26 @@ impl Hints {
             if previous.is_none_or(|p| (p.offset, p.side) != (hint.offset, hint.side)) {
                 room = most;
             }
-            let (before, after) = pads.of(hint.side);
+            // A Markdown table's room (`editor/md_table.rs`): spaces with no
+            // gap round them, never cut short, taking no hint's room.
+            let room_only = !hint.label.is_empty() && hint.label.bytes().all(|b| b == b' ');
+            let (before, after) = if room_only {
+                (0., 0.)
+            } else {
+                pads.of(hint.side)
+            };
             let gaps = if pads.cell > 0. {
                 (before + after) / pads.cell
             } else {
                 0.
             };
-            let Some(label) = hint_text(hint, room.saturating_sub(cells_of(gaps))) else {
-                continue;
+            let label = if room_only {
+                hint.label.clone()
+            } else {
+                match hint_text(hint, room.saturating_sub(cells_of(gaps))) {
+                    Some(label) => label,
+                    None => continue,
+                }
             };
             let width = label.chars().count() as f32 + gaps;
             let mut text = String::with_capacity(label.len() + 2);
@@ -173,7 +185,9 @@ impl Hints {
                 pads: (before, after),
                 width,
             };
-            room = room.saturating_sub(line_hint.cells());
+            if !room_only {
+                room = room.saturating_sub(line_hint.cells());
+            }
             list.push(line_hint);
         }
         Hints {
