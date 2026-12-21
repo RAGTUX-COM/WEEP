@@ -485,7 +485,7 @@ rung 1 is the cheapest of the pack.
 | 0 Text | C# (`.cs`, `.csx`), F# (`.fs`, `.fsi`, `.fsx`, `.fsscript`): highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for C#, icons; the colours measured against Fleet on a `.cs` and an `.fs` file with Smart Mode off (Fleet had .NET). Project files: WEEP has no XML grammar, so their row is plain text until one is added (tree-sitter-xml, recalled MIT) | tree-sitter-c-sharp 0.23.1 (MIT), tree-sitter-fsharp 0.3.0-unstable (MIT) | M | Built 2026-12-20 (`lane/dotnet0`, "Rung 0: text" below): tree-sitter-c-sharp 0.25.0, tree-sitter-fsharp 0.3.13, Razor too (tree-sitter-razor-modern 1.2.1); colours measured against Fleet; project files without a row until rung 5 |
 | 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | F#'s half built 2026-12-20 (`lane/fs-server`, "Rung 1: F#'s server" below): FsAutoComplete 0.83.0 with Fantomas 7.0.3 through it, its state in WEEP's cache, the dead proxy; the shared .NET plumbing (environment, `dotnet` as install manager, CSharpier) built on `lane/dotnet-tools` ("Rung 1: the shared .NET plumbing"); C#'s half built 2026-12-20 (`lane/cs-server`, "Rung 1: C#'s server" below): roslyn-ls 5.7.0 (5.8.0 the install's pin), else csharp-ls 0.24.0, pull diagnostics, the projects told, no restore of its own and its log said, documents that are no files read-only, the dead proxy; Razor left at rung 0 |
 | 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Built 2026-12-20 (`lane/dotnet2`, "Rung 2: run" below): the kind `dotnet` (an install root; `dotnet --version` in the root, `--list-sdks`; a `global.json` no SDK satisfies said with its line), Fleet's two types and WEEP's `weep.dotnet-fsi`, `weep.dotnet-file`, `weep.dotnet-watch`, every line with `--no-restore`, the icons on `Main`, top-level statements, `[<EntryPoint>]`, a script and launch profiles, rows offered per executable project; tested against SDK 10.0.404 offline |
-| 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Not started |
+| 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Built 2026-12-20 (`lane/dotnet3`, "Rung 3: tests" below): `dotnet test --no-restore` with the console logger live and a TRX file per project in WEEP's cache, xUnit 2.9.3, NUnit 5.0.0 and MSTest 4.5.3 in C# and F#, a failed equality's sides, rerun failed and one test by `--filter`, test rows offered per test project, the gutter's icons from the tree; Microsoft.Testing.Platform projects (xUnit v3 among them) detected and said not supported yet; `fsharp/testDetected` left |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
 | 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Not started |
 | 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Not started |
@@ -1235,6 +1235,207 @@ name (no row of the selector shows it); C# scripts (`.csx`) have no runner (no R
 D.4); the SDK's compiler server and MSBuild nodes outliving a run (`--disable-build-servers`
 or `DOTNET_CLI_USE_MSBUILD_SERVER` not passed: the user's own builds share them).
 
+### Rung 3: tests
+
+Built 2026-12-20 on `lane/dotnet3` (from `main` with rungs 0 to 2). Decision 4, option 1:
+`dotnet test` through VSTest, the console logger's lines live and a TRX file at the end, read
+by WEEP; option 2 (a VSTest logger of WEEP's own) stays in reserve. Checked against nixpkgs'
+.NET SDK 10.0.404 with the packages restored once from nuget.org ("What was fetched").
+
+**Fleet's type** (rule 1): `dotnet-test-experimental` on C#'s row, both C#'s and F#'s rows
+naming the runner `dotnet-test` (`packs/dotnet/languages.toml`), so an F# file's tests get
+icons and an F# file brings the rows (`Present::runs_type`, rung 2's rule). Fleet's
+`documentation.yaml` names its fields and says nothing of them (no sentence, unlike the other
+types); WEEP reads them as their names say (`weep_run::dotnet::test_line`):
+
+| Field | Read as |
+|---|---|
+| `path` | The project, solution or folder `dotnet test` is given, against the root; none: the root |
+| `testId` | One test by its full name: `--filter FullyQualifiedName=<id>` (VSTest's operators escaped) |
+| `namespace` | The tests whose full name starts with it: `FullyQualifiedName~<namespace>.\|FullyQualifiedName~<namespace>+` (also a class's full name, the gutter's group rows, whose nested classes follow it with `+`: seen missing on screen before the `+` was added) |
+| `category` | `TestCategory=<c>\|Category=<c>` (NUnit's and MSTest's category, xUnit's trait) |
+| `items` | More `namespace`s and `category`s of the same `path`, any of which; an item naming another path is refused in words (one `dotnet test` a row) |
+| `targetFramework` | `--framework` |
+| `pathType`, `provider`, `list`, `groupings` | Kept, not read: `dotnet test` tells a project from a solution itself, the adapter is the project's, and the last two are the IDE's view |
+
+The command: `dotnet test [<path>] --no-restore [--framework <tfm>] [--filter <f>] [<args>]`,
+in the project's folder (the root without a `path`), under WEEP's .NET environment. Each given
+part of the filter narrows (`&`). **Never `--no-build`**: WEEP does not know that the build is
+current, and `dotnet test` builds only what changed (decided here). Where the folder's
+`global.json` asks for Microsoft.Testing.Platform, the path is given as `--project` or
+`--solution` (that `dotnet test` takes no positional path) and a filter is refused in words.
+
+**The runner** (`weep_run::testing::dotnet`, behind the seam, no language's name in common
+code):
+
+- **What it follows**: a `dotnet test` (any row resolving to it, a `command` row too), not a
+  listing (`--list-tests`) or the help, and not a run on Microsoft.Testing.Platform.
+- **The plan** adds `--logger "console;verbosity=normal"` (a line per result: `  Passed <name>
+  [6 ms]`, `  Failed ...` with its `Error Message:` and `Stack Trace:` block, `  Skipped ...`),
+  `--logger "trx;LogFilePrefix=weep"` and `--results-directory <cache>/test-reports/weep-dotnet-<pid>-<n>`
+  (a TRX file per project and framework, `weep_net10.0_<time>.trx`; never the project's
+  `TestResults`), and after `--` the run setting `NUnit.DisplayName=FullName` (NUnit's lines
+  then name the class, as xUnit's do; the other adapters ignore it). The user's own console
+  logger and results folder are taken out, other loggers kept. `DOTNET_CLI_UI_LANGUAGE=en` and
+  `VSLANG=1033`: the reader reads English words. `LogFileName` takes no `{assembly}` token
+  (checked: written literally), so each project's file is read when its `Results File: <path>`
+  line comes, and any left at the end.
+- **What the lines carry** (seen): xUnit 2.9.3's names are full (`Demo.X.MathTests.Even(a: 2, b:
+  3)`, a nested class after `+`); NUnit's are the method's (`Even(2,3)`) unless told the full
+  name; MSTest 4.5.3's are the method's with a space before a data row's arguments (`Even
+  (2,3)`), and MSTest has no setting to change that. The results come in batches, not one by
+  one, as the test host hands them to the console logger. A solution's projects build and run
+  in parallel and their lines name no assembly.
+- **The reader** (`DotnetReader`): `Test run for <assembly> (<framework>)` opens a suite (the
+  assembly's name, the framework as `net10.0`); a result line whose name is full becomes the
+  test's result at once while one assembly runs; every other (MSTest's, a solution's) waits for
+  the project's TRX file. The TRX gives every test its class (`TestMethod className`), so every
+  framework's names read `<namespace>.<class>.<method>[<arguments>]`: outcome (`NotExecuted` and
+  `Inconclusive` as skipped, its reason the message), duration, standard output (NUnit's and
+  MSTest's; xUnit v2 keeps none of a test's `Console` output), the message, the stack and the
+  place of its first frame with a file (`at M() in /w/Tests.cs:line 9`). A failed test's
+  output pane shows its output, then the message and the stack, as the console prints them.
+- **A failed equality's sides** (`run/test/show-comparison-failure`, "expected" and "actual"),
+  from the frameworks' messages as printed:
+
+  | Framework | Its lines |
+  |---|---|
+  | xUnit 2.9.3 (and v3's MTP output, the same) | `Assert.Equal() Failure: Strings differ`, `↓ (pos 0)`, `Expected: "expected text"`, `Actual:   "actual text"`, `↑ (pos 0)` |
+  | NUnit 5.0.0 | `Assert.That("actual text", Is.EqualTo("expected text"))`, `Expected string length 13 but was 11. Strings differ at index 0.`, `Expected: "expected text"`, `But was:  "actual text"`, `-----------^` |
+  | MSTest 4.5.3 | `Assertion failed. Expected strings to be equal.`, ..., `expected:   "expected text"`, `actual:     "actual text"`, `difference: -^`, `Assert.AreEqual("expected text", "actual text")` |
+
+  MSTest before 4's one line (`Expected:<4>. Actual:<3>.`, recalled) is read too. A string's
+  quotes are taken off for the diff.
+- **The tree**: project, namespace, class, nested class, test; a theory's, test case's or data
+  row's rows under their method's row.
+- **Rerun failed and one test**: `--filter` with `FullyQualifiedName=<class>.<method>` for each
+  (the source's own filter replaced). VSTest's `FullyQualifiedName` of xUnit's and MSTest's rows
+  is the method's, so a failed row reruns its method's rows; NUnit's filter takes the method's
+  for all its cases too (checked: `FullyQualifiedName=Demo.N.MathTests.Even` ran both cases;
+  `...Even\(2,3\)` the one). A test with a custom display name (xUnit's `DisplayName`) reruns by
+  the name the tree has, which is no method's (left).
+- **Not restored**: SDK 10's `dotnet test --no-restore` on a test project never restored builds
+  nothing, says nothing and exits 0 (seen: the test SDK's targets come with the restore). The
+  reader says at the end, where no assembly ran and the project's `obj/project.assets.json` is
+  missing, "WEEP: <project> is not restored, so it cannot be built: dotnet restore <project>.
+  WEEP does not restore by itself", and the build failed. A `NETSDK1004` line is said the same
+  way.
+- **No listing**: `--list-tests` prints display names alone, no places (`Plan::list` none).
+
+**Microsoft.Testing.Platform** (checked, the decision's last point): with SDK 10, a project on
+the platform under VSTest's `dotnet test` fails at build with the platform's own error
+("Testing with VSTest target is no longer supported by Microsoft.Testing.Platform on .NET 10
+SDK and later. If you use dotnet test, you should opt-in to the new dotnet test experience",
+`Microsoft.Testing.Platform.MSBuild.targets`). xunit.v3 4.0.4 is such a project whatever its
+`UseMicrosoftTestingPlatformRunner` (seen: `false` still fails). The other `dotnet test`, opted
+into by `global.json`'s `"test": {"runner": "Microsoft.Testing.Platform"}`, takes `--project`,
+`--solution`, `--no-progress`, `--no-ansi`, `--output Detailed`, prints `passed <name> (16ms)`,
+`failed ...` with `  from <assembly> (net10.0|x64)` and the message, and writes a TRX only
+through an extension the project references (`--report-trx` refused without
+Microsoft.Testing.Extensions.TrxReport; xUnit v3's own `--report-xunit-trx` worked). WEEP
+**does not support it yet** and says so: such a project (its `global.json`, an `xunit.v3`
+reference, `MSTest.Sdk`, `TestingPlatformDotnetTestSupport`, `UseMicrosoftTestingPlatformRunner`,
+`EnableMSTestRunner` or `EnableNUnitRunner` true; `weep_run::dotnet::testing_platform`) gets no
+gutter icons and no offered row, its run goes to a run tab, and the platform's refusal is said
+in WEEP's words (`testing_platform_words`, through `pack::run_notice` and the reader). Its own
+output is readable and is the route for later (a reader of those lines, the frameworks' own
+filters: xUnit v3's `--filter-method`, MSTest's and NUnit's `--treenode-filter`, recalled).
+
+**The gutter** (rule 2): `weep-syntax`'s `dotnettests` reads C#'s and F#'s test attributes
+through the common test-calls seam (`SyntaxTree::test_calls`, `testcalls::reads`): xUnit's
+`Fact` and `Theory`, NUnit's `Test`, `TestCase` and `TestCaseSource`, MSTest's `TestMethod` and
+`DataTestMethod`, by the attribute's last name, qualified or not, with or without `Attribute`,
+on C# methods, F# module functions and F# members; their classes, structs, records, modules and
+types as groups (an outermost one titled by its full name with its namespace, a nested one by
+its own, as .NET nests them with `+`). An xUnit `Skip =` or an `Ignore` attribute marks a test
+skipped. The runner claims a C# or F# file in a test project VSTest runs (`Runner::claims_source`:
+the file's project by rung 2's rule, a test project by its text) and makes each icon a
+`dotnet-test-experimental` row in memory: a test's `testId` its full name, a group's
+`namespace` its full name. A class's or module's icon runs its tests, a theory's its rows.
+**FsAutoComplete's `fsharp/testDetected`** (rung 1 receives it and leaves it unread): left. The
+tree gives the same tests for the attribute forms, and what the notification adds (tests the
+tree cannot name: an attribute behind an alias, Expecto's lists) runs under no VSTest adapter
+WEEP drives (Expecto needs its own adapter or runner) and would need the server, which runs only
+in Smart Mode while the icons stand without it.
+
+**Rows offered** (`pack::offered_runs`, rung 2's form): a `dotnet-test-experimental` row per
+test project VSTest runs (a `.csproj` or `.fsproj` referencing Microsoft.NET.Test.Sdk, xunit,
+xunit.v3, NUnit, MSTest's packages or the MSTest SDK, or with `IsTestProject` true; read as
+text), named by the project, written on Edit; a test project is no longer offered as a `dotnet`
+run row (xUnit v3's are executables).
+
+**Debug** is rung 4's: `Runner::debug_one` gives nothing, the gutter's icons offer Run alone,
+and a Debug of a test row is refused in rung 2's words ("WEEP has no debugger for C# yet").
+
+**Rule 4** (`pack.rs`' `dotnets_tests_wait_for_a_csharp_or_fsharp_file`): a test project and
+its solution alone bring no Tests tool, no runner and no offered row; a C# or F# file brings
+them; nothing runs until the user asks.
+
+**Tests**: `weep-syntax`'s `dotnettests::tests` (both languages, both namespace forms, nested
+types, modules, skips); `weep-run`'s `dotnet::tests` (the type's command lines and filters,
+test projects and the platform's projects as text, the offered rows, the refusal's words) and
+`testing::dotnet::tests`: the plan's arguments, the names in parts, each framework's sides,
+the reader on console lines and TRX files captured from real runs of WEEP's own test projects
+(`testing/dotnet/fixtures/`, paths shortened to `/w`, stacks to one frame), the gutter's rows;
+and against the real SDK, in a temporary folder with an empty `nuget.config`, the packages from
+`WEEP_TEST_NUGET_PACKAGES` (skipped with how to prime it, or without a `dotnet` or a scratch
+`DOTNET_CLI_HOME`): xUnit, NUnit and MSTest each in C# and in F#, each with a passing test that
+prints, a failing string equality (its sides and its file and line), a skipped test and a
+theory, test case or data row of two, then rerun failed (only the failed one) and one test by
+its row's `testId`; a test project not restored (said, nothing restored); xUnit v3 refused by
+the platform and said. Run as `cargo test -p weep-run --no-run`, then `nix-shell -p
+dotnet-sdk_10 --run 'HOME=<s> DOTNET_CLI_HOME=<s> WEEP_TEST_NUGET_PACKAGES=<primed>
+TMPDIR=/tmp/<short> <test binary> testing::dotnet::'` (45 s).
+
+**What was fetched** (once, for this lane's runs: a plain restore of public packages from
+nuget.org into a scratch `NUGET_PACKAGES`, scratch `HOME`, no credentials, as the Rider live
+probe did; floating versions resolved 2026-12-20): Microsoft.NET.Test.Sdk 18.13.0
+(Microsoft.TestPlatform.TestHost and ObjectModel 18.13.0, ObjectModel 18.10.2,
+Microsoft.CodeCoverage 18.13.0), xunit 2.9.3 (xunit.core, assert, extensibility.core and
+execution 2.9.3, xunit.abstractions 2.0.3, xunit.analyzers 1.18.0), xunit.runner.visualstudio
+4.0.2, xunit.v3 4.0.4 (its assert, common, core.mtp-v2, extensibility.core, mtp-v2,
+runner.common, runner.inproc.console 4.0.4, xunit.analyzers 2.4.0), NUnit 5.0.0,
+NUnit3TestAdapter 6.4.0, MSTest.TestAdapter, MSTest.TestFramework and MSTest.Analyzers 4.5.3,
+Microsoft.Testing.Platform, .MSBuild, Extensions.Telemetry, Extensions.TrxReport.Abstractions
+and Extensions.VSTestBridge 2.5.3, Microsoft.TestPlatform.AdapterUtilities 18.12.0,
+Microsoft.ApplicationInsights 2.23.0, Microsoft.Bcl.AsyncInterfaces 6.0.0,
+Microsoft.Extensions.DependencyModel 8.0.2, Microsoft.Win32.Registry 5.0.0,
+System.Security.AccessControl 6.0.1; FSharp.Core 10.1.404 came from the SDK's own
+`library-packs`. 188 MB. Nothing of it is in the repository.
+
+**Seen** (2026-12-20, this branch's release build under `xprobe.py`, display 411, scale 2, the
+system's SDK 10.0.404, a scratch `HOME`, `DOTNET_CLI_HOME` and `NUGET_PACKAGES` (the primed
+folder), a workspace of the xUnit, NUnit and MSTest C# projects and the xUnit F# project,
+restored offline): on `Tests.cs` the run icons on the class and on each test method (one on the
+line of a nested class and its test), its menu "Run 'Demo.X.MathTests'" alone (no Debug); the
+class's run: the Tests tool with "3 failed 2 passed 1 ignored 6 tests", the tree `XCs` ›
+`Demo.X` › `MathTests` › `Even` › `Even(a: 1, b: 2)` and `Even(a: 2, b: 3)`, `Adds`, `Fails`. Two
+faults seen there and fixed: the class's icon left out its nested class (the filter now takes
+`+` too: then 7 tests with `Inner` › `Nested`), and a failed test's pane said "No output" (its
+message and stack now come in its output: "inner says no", the frames with `Tests.cs:line
+18`). Show Difference on `Fails`: a tab "Demo.X.MathTests.Fails: expected and actual" with
+`expected text` against `actual text`, the quotes off. Rerun Failed Tests: the failed tests
+and the theory's passing row ran again (1.74 s), `Adds` kept its result. On `Tests.fs`: icons
+on the module (its first line), each `[<Fact>]` and `[<Theory>]` function and the type
+`Holder`; the module's run: "2 failed 3 passed 1 ignored 6 tests" with `Holder` › `in a class`
+and `even` › `even(n: 1)` (its sides "Expected: 0", "Actual: 1" and `Tests.fs:line 17`). The
+tui skin: the icons, the tree with its marks, the failure text and the buttons in brackets
+(`± Diff`, `Debug` greyed). FsAutoComplete was not on `PATH`, so rung 1's notification came.
+Not seen: an MSTest or NUnit run on screen (tested), the platform's refusal on screen (tested),
+the offered test rows in the Run & Debug popup (tested). A probe artefact met on the way: WEEP
+started from a `nix-shell --run` kept that shell's `TMPDIR`, removed when it exited, and F#'s
+build then failed in MSBuild ("MSB1025 ... FileNotFoundException"); started with a lasting
+`TMPDIR` it ran (WEEP's .NET environment replaces a `TMPDIR` only when it is too long, not when
+it is gone: left).
+
+**Left after rung 3**: Debug of a test (rung 4: `VSTEST_HOST_DEBUG=1` and netcoredbg's attach,
+decision 4); Microsoft.Testing.Platform's runs (above); a test's place before it runs (TRX has
+none, `--list-tests` none; the gutter has the tree's); live results for MSTest and a solution's
+projects (option 2's logger would give them); a custom display name's rerun; xUnit v2's
+`ITestOutputHelper` output is in TRX's `StdOut` (recalled, not checked); Coverage (rung 5,
+D.11); the compiler server (`VBCSCompiler`) outliving a run as it does after the user's own
+`dotnet test` (rung 2's note); Fleet's `provider`, `list` and `groupings` unread.
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -1347,8 +1548,8 @@ To settle before the rung that needs it:
   its workspace diagnostics (seen offered, not asked).
 - netcoredbg's `justMyCode` and step filtering, return values, `DebuggerDisplay`, per-type
   exception breakpoints (rung 4).
-- `dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
-  (rung 3; needs test packages from a local feed).
+- ~~`dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
+  (rung 3; needs test packages from a local feed).~~ Settled at rung 3 ("Rung 3: tests").
 - MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
   reference coverlet's collector.
 - ~~Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools

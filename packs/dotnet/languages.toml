@@ -1,7 +1,7 @@
 # The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
 # marks, rung 1's servers ("Rung 1: C#'s server"), rung 2's toolchain and
-# runs ("Rung 2: run"); no adapter, test runner or build tool yet (the
-# later rungs add them). The ids are VS Code's and the language servers',
+# runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"); no adapter or
+# build tool yet (the later rungs add them). The ids are VS Code's and the language servers',
 # `csharp` and `fsharp`.
 #
 # Rung 2: both run under the .NET SDK's install (the toolchain kind
@@ -13,6 +13,11 @@
 # (a script under `dotnet fsi`). An F# project's row is a `dotnet` row too
 # (`weep_run::dotnet`).
 #
+# Rung 3: Fleet's `dotnet-test-experimental` type on C#'s row, run by the
+# test runner `dotnet-test` (`weep_run::testing::dotnet`: `dotnet test`
+# through VSTest, its console lines and TRX file); both rows name the
+# runner, so that an F# file's tests get their run icons as a C# file's.
+#
 # C#'s scripts (`.csx`) are C#.
 [[language]]
 id = "csharp"
@@ -23,7 +28,8 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["roslyn"]
 toolchain = "dotnet"
-run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch"]
+run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch", "dotnet-test-experimental"]
+test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -37,6 +43,7 @@ block_comment = ["(*", "*)"]
 servers = ["fsautocomplete"]
 toolchain = "dotnet"
 run_types = ["weep.dotnet-fsi"]
+test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its

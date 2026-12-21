@@ -7571,6 +7571,23 @@ below is an estimate.
 | A Debug on a .NET row | "Cannot debug": "WEEP has no debugger for C# yet: 'dotnet' configurations ('<name>') run, and are not debugged" | `pack::adapter`, any language's type with no adapter |
 | The run icons | on a C# `static Main`'s name in a class, struct or record, else at the start of the first top-level statement; on F#'s `[<EntryPoint>]` function's name; at an F# script's first line; on each `commandName: Project` profile's name in `Properties/launchSettings.json` | `weep_syntax`'s `entry.rs`, `pack::program_entries`, `pack::file_places` |
 
+## C# and F#: the tests (WEEP's own, the `dotnet3` lane, 2026-12-20)
+
+The C# and F# pack's rung 3 (`docs/csharp.md`, "Rung 3: tests"). Rider's test runner was seen
+by the live probe for behaviour only; Fleet's `dotnet-test-experimental` rows were not run on
+this disk. The Tests tool's surfaces are the common ones already measured; every value below
+is an estimate or WEEP's reading of the tools' own output.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A test's rows in the tree | the project (its assembly's name; its framework, `net10.0`, the suite's kind), the namespace, the class, a nested class, the test; a theory's, test case's or data row's rows under their method's row, each named as its framework names it (`Even(a: 2, b: 3)`, `Even(2,3)`, `Even (2,3)`) | `weep_run::testing::dotnet::path`; Rider's grouping by project and namespace as behaviour (live probe) |
+| The comparison's sides | "expected" and "actual" (Python's words); xUnit's `Expected:`/`Actual:`, NUnit's `Expected:`/`But was:`, MSTest 4's `expected:`/`actual:` lines, a string's quotes taken off for the diff | `testing/dotnet/failures.rs` |
+| Live results | each test as its console line comes where the line names it in full (xUnit's names; NUnit's with `NUnit.DisplayName=FullName`) and one project runs; MSTest's lines name the method alone, so its tests, and a solution's projects running together, come with each project's TRX file as its run ends | `DotnetReader` |
+| The words of a test project not restored | "WEEP: <project> is not restored, so it cannot be built: dotnet restore <project>. WEEP does not restore by itself" in the tool's console, and the build failed | `DotnetReader::finish` (SDK 10 runs nothing and says nothing there) |
+| The words of a Microsoft.Testing.Platform project | "<project> runs its tests on Microsoft.Testing.Platform, which the .NET SDK's dotnet test runs only when global.json asks for it ({"test": {"runner": "Microsoft.Testing.Platform"}}); WEEP's Tests tool does not read those runs yet", as a run step's notification and in the tool's console | `weep_run::dotnet::testing_platform_words` |
+| An offered test row's name | the test project file's name without its extension (its path where two share a name) | `weep_run::dotnet::offered_test_rows` |
+| A gutter row's name | the test's method name, or the class's or module's own (an outermost one by its full name) | `testing::dotnet::from_source` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project
