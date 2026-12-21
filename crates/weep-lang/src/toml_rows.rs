@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::formatters::{Cli, Formatter, Mode, Runs};
+use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
     AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Rows, Section, Server,
     Text, Then, ToldOf, TsPlugin, Tsdk,
@@ -234,6 +234,7 @@ struct ServerDoc {
     init_options: String,
     init_settings_at: Option<String>,
     toolchain: Option<String>,
+    environment: Option<String>,
     #[serde(default)]
     rust_analyzer: bool,
     install: Option<InstallDoc>,
@@ -287,6 +288,19 @@ struct CliDoc {
     unconfigured_exit: Option<i32>,
     #[serde(default)]
     empty_is_unchanged: bool,
+    #[serde(default)]
+    source: SourceDoc,
+    #[serde(default)]
+    configs: Vec<String>,
+    environment: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceDoc {
+    #[default]
+    Npm,
+    DotnetTool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -421,6 +435,7 @@ impl ServerDoc {
             init_options: text(self.init_options),
             init_settings_at: opt(self.init_settings_at),
             toolchain: opt(self.toolchain),
+            environment: opt(self.environment),
             rust_analyzer: self.rust_analyzer,
             install: self.install.map(InstallDoc::leak),
             push_settings: self.push_settings,
@@ -476,6 +491,12 @@ impl FormatterDoc {
                     text_exits: Vec::leak(c.text_exits),
                     unconfigured_exit: c.unconfigured_exit,
                     empty_is_unchanged: c.empty_is_unchanged,
+                    source: match c.source {
+                        SourceDoc::Npm => Source::Npm,
+                        SourceDoc::DotnetTool => Source::DotnetTool,
+                    },
+                    configs: texts(c.configs),
+                    environment: opt(c.environment),
                 }),
                 RunsDoc::Server { server, kind } => Runs::Server {
                     server: text(server),
@@ -603,6 +624,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 init_options: s(r.init_options),
                 init_settings_at: o(r.init_settings_at),
                 toolchain: o(r.toolchain),
+                environment: o(r.environment),
                 rust_analyzer: r.rust_analyzer,
                 install: r.install.as_ref().map(install),
                 push_settings: r.push_settings,
@@ -661,6 +683,12 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                         text_exits: c.text_exits.to_vec(),
                         unconfigured_exit: c.unconfigured_exit,
                         empty_is_unchanged: c.empty_is_unchanged,
+                        source: match c.source {
+                            Source::Npm => SourceDoc::Npm,
+                            Source::DotnetTool => SourceDoc::DotnetTool,
+                        },
+                        configs: v(c.configs),
+                        environment: o(c.environment),
                     }),
                     Runs::Server { server, kind } => RunsDoc::Server {
                         server: s(server),

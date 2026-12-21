@@ -595,6 +595,132 @@ are unsaid, but its colours there may be off until the grammar grows); the inher
 (`relations.rs`) wait for rung 1's type hierarchy, as do test calls (rung 3). Rung 1 next:
 roslyn-ls (else csharp-ls) and FsAutoComplete on a file of theirs with Smart Mode on.
 
+### Rung 1: the shared .NET plumbing
+
+Built 2026-12-20 on `lane/dotnet-tools`, beside the servers' lanes (`lane/cs-server`: roslyn-ls
+and csharp-ls; `lane/fs-server`: FsAutoComplete and Fantomas through it), which use what is
+here and write no plumbing of their own. Checked against the SDK and CSharpier in nixpkgs
+(`dotnet-sdk_10`, SDK 10.0.404; `csharpier` 1.2.6).
+
+**The environment of every .NET process WEEP starts** (`weep_toolchain::dotnet::environment()`,
+by name `weep_toolchain::environment_of("dotnet")`, in the crate where the SDK's toolchain kind
+comes at rung 2; `dotnet::apply(&mut Command)` sets it on a command). Each variable, and why:
+
+| Variable | Why |
+|---|---|
+| `DOTNET_CLI_TELEMETRY_OPTOUT=1` | Every `dotnet` command sends telemetry otherwise ("The network") |
+| `DOTNET_NOLOGO=1` | No welcome banner in output WEEP reads |
+| `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` | No background check of the workload manifests (network) |
+| `DOTNET_GENERATE_ASPNET_CERTIFICATE=false` | The first run makes an HTTPS development certificate otherwise: seen on a scratch home, a `.pfx` in `~/.dotnet/corefx/cryptography/x509stores/my` and an `aspNetCertificateSentinel` |
+| `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` | The first run adds the global tools' folder to the user's `PATH` otherwise (seen: its `toolpath.sentinel`) |
+| `DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=true` | The first run's check of the installed workloads (the name is in the SDK's `dotnet.dll`) |
+| `DOTNET_STARTUP_HOOKS`, `DOTNET_MODIFIABLE_ASSEMBLIES` taken away when inherited | Hot Reload is never armed by WEEP ("Environment notes from the live lane") |
+| `TMPDIR` set to `/tmp/weep-<uid>` when needed | Below |
+| `DOTNET_ROOT`, when neither it nor `DOTNET_ROOT_<ARCH>` is set | The install of the `dotnet` on `PATH` (its folder, links followed, when it holds `host/fxr`): a tool's apphost shim does not look on `PATH`, and on NixOS it said "You must install .NET to run this application" without it |
+
+`DOTNET_SKIP_FIRST_TIME_EXPERIENCE` is not set: SDK 10 reads it nowhere (its name, in UTF-8 or
+UTF-16, is in none of the SDK's files); the three first-run variables above are what is left of
+that experience. With them, a first run on a scratch home wrote only
+`10.0.404.dotnetFirstUseSentinel` and NuGet's migration marker.
+
+**The temporary folder, exactly.** .NET puts its Unix sockets in `Path.GetTempPath()`: `TMPDIR`
+with a `/` after it, or `/tmp/` where it is unset or empty. A program of WEEP's own made
+`NamedPipeServerStream`s with ever longer names: under a 58-byte `TMPDIR` the last that worked
+gave a 107-byte path, the next threw "is of an invalid length for use with domain sockets"
+(Linux's `sun_path` is 108 bytes with its NUL; macOS's 104). The longest name .NET makes there
+is the runtime's diagnostics socket, `dotnet-diagnostic-<pid>-<key>-socket` (seen:
+`dotnet-diagnostic-265259-24502467-socket`), at most 53 bytes (a pid of 7 digits, a key of 20);
+Hot Reload's pipe is `CoreFxPipe_` and a GUID, 47. MSBuild's and the compiler server's pipes go
+to `/tmp` itself. Under a 102-byte `TMPDIR` the diagnostics socket was silently not made. So the
+rule (`dotnet::needs_short_temp`): when the temporary folder with its `/` plus 53 bytes passes
+107 (103 on macOS), the process gets `/tmp/weep-<uid>` (made once a run, mode 0700, used only
+if the user's own and no link; else the inherited one stays and stderr says so). Never on
+Windows.
+
+**How a row gets it.** A `[[server]]` row says `environment = "dotnet"`
+(`weep_lang::Server::environment`, a new field of the pack format, `docs/plugins.md`): the
+server's command (`weep_lsp::servers::find`, `configured`, through `find_for_user`) carries
+`weep_lsp::servers::row_environment(row)` in its `env`, applied after the chosen toolchain's
+variables when `Client::spawn` starts it (so it wins: the SDK's kind at rung 2 must hand its
+chosen install to `dotnet::environment` as `DOTNET_ROOT`, not set it beside). A formatter's `runs.cli` takes the same key. Rows of
+the Python and Node.js kinds keep their toolchains' environments as before (the kind's own
+variables through the resolver); the SDK's kind at rung 2 adds its install's to this.
+
+**`dotnet`, the third install manager** (decision 9). A server row's
+`install.into_folder = { manager = "dotnet", packages = ["<id>"] }` makes the missing-server
+notification's link run, on the click only, `dotnet tool install --tool-path
+<servers/<row>> <id>` (`--version <v>` added for a package written `<id>@<version>`; one
+package an install, a row with more gets no link), in that folder (so a cloned repository's
+`NuGet.Config` does not choose where a program WEEP runs comes from; the user's own does) and
+under the environment above (`weep_lsp::servers::install_command` returns an `InstallCommand`
+with `program`, `args`, `env` and `cwd`, for every manager: npm and uv now also run in their
+folder). The tool's shim is put in the folder itself (`<folder>/<command>`, `.exe` on Windows),
+the package under `<folder>/.store/<id>/<version>`; the server finding looks there after the
+toolchain (none yet) and before `PATH`, never in a project's folder (a project's .NET tool
+runs through `dotnet tool run`). Tested against the real SDK with no network
+(`crates/weep-lsp/tests/dotnet_tool.rs`): a tiny tool packed with `dotnet pack` into a folder
+that a `NuGet.Config` makes the only source, installed by the composed command (0.4 s), found,
+run through its shim under the environment; a package the source lacks fails with its name in
+the output (by hand: an `http:` source was refused at once, NuGet asking for HTTPS). The siblings' install lines should say what a
+user types (`dotnet tool install --global csharp-ls`).
+
+**nuget.org** (checked 2026-12-20 by a plain HTTPS GET, no credentials, of
+`https://api.nuget.org/v3-flatcontainer/<id>/index.json` for the versions and of the newest
+version's `.nuspec` for its `packageType` and licence):
+
+| Id | On nuget.org | Package type | Newest (stable) | Licence |
+|---|---|---|---|---|
+| `csharp-ls` | yes, 51 versions | `DotnetTool` | 0.30.0 | MIT |
+| `fsautocomplete` | yes, 110 | `DotnetTool` | 0.88.3 | Apache-2.0 |
+| `csharpier` | yes, 106 | `DotnetTool` | 1.4.3 | MIT |
+| `fantomas` | yes, 377 | `DotnetTool` | 8.1.3 (9.0.0-alpha-003 newest) | Apache-2.0 |
+| `roslyn-language-server` | yes, 12, **prereleases only** (5.5.0-2.26078.4 to 5.13.0-1.26514.10) | `DotnetTool` | none stable | MIT; authors Microsoft, repository dotnet/roslyn |
+
+So roslyn-ls is a .NET tool on nuget.org (decision 9's check), but `dotnet tool install` finds
+no stable version of it: its row must pin one (`roslyn-language-server@<version>`, which
+installs a prerelease) or WEEP must add `--prerelease` (not done here). The id
+`Microsoft.CodeAnalysis.LanguageServer` is not on nuget.org; a
+`Microsoft.CodeAnalysis.LanguageServer.linux-x64` is (one version, no tool type), the VS Code
+extension's form. The commands each package installs (its `DotnetToolSettings.xml`) were not
+read: the rows' program names are the servers' lanes'.
+
+**CSharpier** (decision 5), a `[[formatter]]` row of `packs/dotnet/languages.toml` on WEEP's
+own keys named as Prettier's (`weep.csharpier.mode`, default `Auto`;
+`weep.csharpier.applicableFilesGlob`, default `{**/*,*}.cs`; `weep.csharpier.specificBinary`),
+`reformats = true` (it stands in for roslyn-ls's formatting where it runs, as Prettier does for
+the web's servers). Found (`weep_format::find`): the program the user names; else the
+project's local tool, the nearest tool manifest (`.config/dotnet-tools.json`, then
+`dotnet-tools.json`, from the file's folder up, stopping at `"isRoot": true`) that lists
+`csharpier`, once restored into the NuGet folder (`NUGET_PACKAGES`, else
+`~/.nuget/packages`; a `globalPackagesFolder` elsewhere is not read), run as `dotnet tool run
+csharpier -- ...` in the manifest's folder (one not restored is not run: `dotnet tool run` only
+says "Run dotnet tool restore", reaching nothing, and WEEP never restores); else a
+`.csharpierrc`, `.csharpierrc.json`, `.csharpierrc.yaml` or `.csharpierrc.yml` in the file's
+folder or above with a `csharpier` on `PATH`; under `Enabled`, `PATH`, else said missing with
+`dotnet tool install csharpier` (the project's line; WEEP never installs it). It runs on the
+unsaved text as `csharpier format --write-stdout --stdin-path <file>` (CSharpier 1.x's help;
+0.x's `dotnet-csharpier` is not supported), with the reformat's timeout, under .NET's
+environment, its answer as minimal edits: about 0.4 s a run on this machine, 0.5 s through
+`dotnet tool run`; a file its `.csharpierignore` names prints nothing (the text is left), a
+syntax error exits 1 with the compiler's line (`CS1026`) on standard error, said once a file;
+CRLF in gives CRLF out (read as the buffer's ending). No range: a selection's reformat formats
+the whole file, as Stylelint's. Its "On reformat" rows show only where a `.cs` file is: the
+rows' presence is now per formatter (`weep_format::present_rows`; Prettier's no longer show in
+a C#-only workspace, nor CSharpier's in a web one). Tested against the real CSharpier both ways
+(`crates/weep-format/src/real_dotnet.rs`, `nix-shell -p csharpier dotnet-sdk_10`): beside a
+`.csharpierrc.json` (its `printWidth` read), and as a local tool restored from the `.nupkg`
+nixpkgs' CSharpier carries, as a folder source, into a scratch NuGet folder.
+
+**Rule 4.** Nothing of this runs or shows without a C# file: the environment is used only by
+rows and installs of .NET's, the install only on the click, CSharpier only on a `.cs` file's
+reformat and its settings only with a `.cs` file in the index.
+
+**Left**: `--allow-roll-forward` on installs (a tool built for an older runtime on a machine
+with only a newer one; the flag is SDK 9's and later, so not passed); `--prerelease` for
+roslyn-ls; a `globalPackagesFolder` from `NuGet.Config`; the SDK's toolchain kind (rung 2)
+choosing which `dotnet` installs and runs; CSharpier's `server` mode (one process for many
+files) if the per-file start is too slow; the probe of Fleet's own words for these rows.
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -707,8 +833,8 @@ To settle before the rung that needs it:
   (rung 3; needs test packages from a local feed).
 - MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
   reference coverlet's collector.
-- Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
-  (decision 9).
+- ~~Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
+  (decision 9).~~ Checked 2026-12-20: all five ("Rung 1: the shared .NET plumbing", "nuget.org").
 - Razor's three routes (decision 10).
 - `vsdbg`'s licence text, read by the owner once.
 
