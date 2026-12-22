@@ -56,8 +56,12 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
         | Language::TypeScript
         | Language::Tsx
         | Language::Python
-        | Language::Go => Some(SuperVia::Supertypes),
+        | Language::Go
+        | Language::Java => Some(SuperVia::Supertypes),
         Language::GoMod | Language::GoSum | Language::GoWork => None,
+        // Kotlin's waits for a server that answers a type hierarchy
+        // (`docs/java.md`, "Rung 1").
+        Language::Kotlin | Language::Groovy | Language::Properties => None,
         Language::C
         | Language::Cpp
         | Language::Json
@@ -112,6 +116,8 @@ impl SyntaxTree {
             }
             Language::Python => crate::python::declarations(root, text, &mut out),
             Language::Go => crate::go::declarations(root, text, &mut out),
+            Language::Java => crate::jvm::java_declarations(root, text, &mut out),
+            Language::Kotlin | Language::Groovy | Language::Properties => {}
             Language::GoMod | Language::GoSum | Language::GoWork => {}
             Language::C
             | Language::Cpp
@@ -206,6 +212,8 @@ fn is_type_kind(language: Language, kind: &str) -> bool {
                 | "abstract_class_declaration"
                 | "class"
                 | "class_definition"
+                | "enum_declaration"
+                | "record_declaration"
         ),
     }
 }

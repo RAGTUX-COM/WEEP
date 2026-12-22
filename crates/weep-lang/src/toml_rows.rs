@@ -279,6 +279,7 @@ struct ServerDoc {
     settings_in_change: bool,
     program_key: Option<String>,
     arguments_key: Option<String>,
+    network_key: Option<String>,
     #[serde(default)]
     colours_again: Vec<String>,
     #[serde(default)]
@@ -524,6 +525,7 @@ impl ServerDoc {
             settings_in_change: self.settings_in_change,
             program_key: opt(self.program_key),
             arguments_key: opt(self.arguments_key),
+            network_key: opt(self.network_key),
             colours_again: texts(self.colours_again),
             messages: all(self.messages, RewordedDoc::leak),
             logged: all(self.logged, RewordedDoc::leak),
@@ -755,6 +757,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 settings_in_change: r.settings_in_change,
                 program_key: o(r.program_key),
                 arguments_key: o(r.arguments_key),
+                network_key: o(r.network_key),
                 colours_again: v(r.colours_again),
                 messages: r.messages.iter().map(reworded).collect(),
                 logged: r.logged.iter().map(reworded).collect(),
@@ -858,7 +861,8 @@ mod tests {
                 "web-frameworks",
                 "python",
                 "dotnet",
-                "go"
+                "go",
+                "jvm"
             ]
         );
         for pack in crate::bundled_packs() {
@@ -1052,6 +1056,11 @@ mod tests {
                 "go.mod",
                 "go.work",
                 "go.sum",
+                "java",
+                "kotlin",
+                "kotlinscript",
+                "groovy",
+                "java-properties",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
@@ -1073,6 +1082,8 @@ mod tests {
                 "fsautocomplete",
                 "roslyn",
                 "gopls",
+                "jdtls",
+                "kotlin-lsp",
             ]
         );
     }

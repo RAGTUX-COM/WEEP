@@ -463,6 +463,10 @@ mod corpus {
                     | Language::FSharp
                     | Language::FSharpSignature
                     | Language::Razor
+                    | Language::Java
+                    | Language::Kotlin
+                    | Language::Groovy
+                    | Language::Properties
                     | Language::GoMod
                     | Language::GoSum
                     | Language::GoWork

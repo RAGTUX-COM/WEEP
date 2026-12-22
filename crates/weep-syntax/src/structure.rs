@@ -90,6 +90,10 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::FSharpSignature => tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
         Language::Razor => tree_sitter_razor_modern::LANGUAGE.into(),
         Language::Go => tree_sitter_go::LANGUAGE.into(),
+        Language::Java => tree_sitter_java::LANGUAGE.into(),
+        Language::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        Language::Groovy => tree_sitter_groovy::LANGUAGE.into(),
+        Language::Properties => tree_sitter_properties::LANGUAGE.into(),
         Language::GoMod => tree_sitter_go_modules::LANGUAGE_GOMOD.into(),
         Language::GoSum => tree_sitter_go_modules::LANGUAGE_GOSUM.into(),
         Language::GoWork => tree_sitter_go_modules::LANGUAGE_GOWORK.into(),
@@ -876,6 +880,11 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             | Language::Less,
             "comment",
         ) => block_comment_fold(node, text),
+        // Java's, Kotlin's and Groovy's `/* */` and `/** */` comments.
+        (Language::Java | Language::Kotlin, "block_comment")
+        | (Language::Groovy, "comment" | "groovy_doc") => block_comment_fold(node, text),
+        // Kotlin's `when`: its braces follow its subject.
+        (Language::Kotlin, "when_expression") => crate::jvm::braces_fold(node),
         // C#'s `///` lines over several rows, from the end of the first.
         (Language::CSharp, "documentation_comment") => line_region_fold(node, text),
         // F#: a `(* *)` comment between its marks, `///` lines from the end

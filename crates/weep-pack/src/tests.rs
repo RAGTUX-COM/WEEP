@@ -780,6 +780,10 @@ fn the_bundled_grammars_are_unchanged() {
             "gomod",
             "gosum",
             "gowork",
+            "java",
+            "kotlin",
+            "groovy",
+            "properties",
             "markdown_inline"
         ]
     );

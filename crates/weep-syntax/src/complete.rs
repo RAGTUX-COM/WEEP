@@ -150,6 +150,13 @@ fn inside_string_or_comment(
                 "interpreted_string_literal" | "raw_string_literal" | "rune_literal"
             ),
             Language::GoMod | Language::GoSum | Language::GoWork => false,
+            Language::Java => matches!(kind, "string_literal" | "character_literal"),
+            Language::Kotlin => matches!(
+                kind,
+                "string_literal" | "multiline_string_literal" | "character_literal"
+            ),
+            Language::Groovy => kind == "string",
+            Language::Properties => false,
             Language::CSharp | Language::Razor => matches!(
                 kind,
                 "string_literal"
@@ -374,6 +381,52 @@ const CSHARP_ROOTS: &[&str] = &[
     "switch_section",
 ];
 
+/// Java's lists: their items end `,` (an enum's constants among them).
+const JAVA_LISTS: &[&str] = &[
+    "argument_list",
+    "formal_parameters",
+    "array_initializer",
+    "element_value_array_initializer",
+    "annotation_argument_list",
+    "type_arguments",
+    "type_parameters",
+    "enum_body",
+];
+
+/// Java's blocks: their statements and members end `;`.
+const JAVA_BLOCKS: &[&str] = &[
+    "block",
+    "class_body",
+    "interface_body",
+    "annotation_type_body",
+    "constructor_body",
+    "switch_block",
+    "module_body",
+    "enum_body_declarations",
+];
+
+/// What holds Java's statements without a closer of its own: the file and
+/// a `case`.
+const JAVA_ROOTS: &[&str] = &["program", "switch_block_statement_group"];
+
+/// Kotlin's lists: their items end `,` (the trailing comma its style
+/// guide asks for where the closer stands on a line of its own).
+const KOTLIN_LISTS: &[&str] = &[
+    "value_arguments",
+    "function_value_parameters",
+    "class_parameters",
+    "type_arguments",
+    "type_parameters",
+    "collection_literal",
+    "enum_class_body",
+];
+
+/// Kotlin's blocks: their statements end nothing.
+const KOTLIN_BLOCKS: &[&str] = &["block", "class_body", "when_expression", "lambda_literal"];
+
+/// What holds Kotlin's statements without a closer of its own: the file.
+const KOTLIN_ROOTS: &[&str] = &["source_file"];
+
 /// The nearest list or block around the line that starts at byte `first`
 /// (only one around it counts, not one it starts), by its kind.
 fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Option<&'static str> {
@@ -385,7 +438,10 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::Python => [PYTHON_LISTS, &[], PYTHON_ROOTS],
         Language::CSharp => [CSHARP_LISTS, CSHARP_BLOCKS, CSHARP_ROOTS],
         Language::Go => [GO_LISTS, GO_BLOCKS, GO_ROOTS],
+        Language::Java => [JAVA_LISTS, JAVA_BLOCKS, JAVA_ROOTS],
+        Language::Kotlin => [KOTLIN_LISTS, KOTLIN_BLOCKS, KOTLIN_ROOTS],
         Language::GoMod | Language::GoSum | Language::GoWork => return None,
+        Language::Groovy | Language::Properties => return None,
         Language::C
         | Language::Cpp
         | Language::FSharp
@@ -462,7 +518,16 @@ fn statement_start(
                 GO_ROOTS.contains(&kind),
                 GO_BLOCKS.contains(&kind) || GO_LISTS.contains(&kind),
             ),
+            Language::Java => (
+                JAVA_ROOTS.contains(&kind),
+                JAVA_BLOCKS.contains(&kind) || JAVA_LISTS.contains(&kind),
+            ),
+            Language::Kotlin => (
+                KOTLIN_ROOTS.contains(&kind),
+                KOTLIN_BLOCKS.contains(&kind) || KOTLIN_LISTS.contains(&kind),
+            ),
             Language::GoMod | Language::GoSum | Language::GoWork => return None,
+            Language::Groovy | Language::Properties => return None,
             Language::C
             | Language::Cpp
             | Language::FSharp
@@ -602,6 +667,8 @@ fn several_lines(
     if (language == Language::Rust
         || is_web(language)
         || language == Language::CSharp
+        || language == Language::Java
+        || language == Language::Kotlin
         || language == Language::Go)
         && outer.iter().any(|&&(open, at)| {
             let before = text[line_bounds(text, at).0..at].trim();
@@ -645,7 +712,13 @@ fn several_lines(
     }
     let trailing_comma = matches!(
         language,
-        Language::Rust | Language::Toml | Language::Python | Language::CSharp | Language::Go
+        Language::Rust
+            | Language::Toml
+            | Language::Python
+            | Language::CSharp
+            | Language::Go
+            | Language::Java
+            | Language::Kotlin
     ) || is_web(language);
     let mut tail_at = None;
     for &&(open, at) in outer.iter().rev() {
@@ -679,7 +752,8 @@ fn several_lines(
         | Language::JavaScript
         | Language::TypeScript
         | Language::Tsx
-        | Language::CSharp => {
+        | Language::CSharp
+        | Language::Java => {
             if takes_body(language, Some(tree), item, head) {
                 insert.push_str(&format!(" {{\n{item_indent}{unit}"));
                 let caret = insert.len() + tail_len;
@@ -694,8 +768,8 @@ fn several_lines(
                 ';'
             });
         }
-        // Go ends no statement; a list's item takes its `,`.
-        Language::Go => {
+        // Go ends no statement; a list's item takes its `,`. Kotlin too.
+        Language::Go | Language::Kotlin => {
             if takes_body(language, Some(tree), item, head) {
                 insert.push_str(&format!(" {{\n{item_indent}{unit}"));
                 let caret = insert.len() + tail_len;
@@ -740,6 +814,8 @@ fn several_lines(
         | Language::GoMod
         | Language::GoSum
         | Language::GoWork
+        | Language::Groovy
+        | Language::Properties
         | Language::Pack(_)
         | Language::Sql => {}
     }
@@ -863,7 +939,8 @@ fn complete_line(
         | Language::JavaScript
         | Language::TypeScript
         | Language::Tsx
-        | Language::CSharp => {
+        | Language::CSharp
+        | Language::Java => {
             let first = start + indent.len();
             if takes_body(language, tree, first, &finished)
                 && !ends_with_any(&finished, &[";", "}", "{"])
@@ -886,6 +963,11 @@ fn complete_line(
                     finished.starts_with(['[', '#']) || web_complete(&finished)
                 }
                 (Language::CSharp, false) => finished.starts_with(['[', '#']),
+                // An annotation on a line of its own ends nothing.
+                (Language::Java, _) => {
+                    java_annotation_line(&finished)
+                        || (insert.is_empty() && web_complete(&finished))
+                }
                 (_, true) => web_complete(&finished),
                 (_, false) => finished.starts_with('@'),
             };
@@ -898,8 +980,8 @@ fn complete_line(
             }
         }
         // Go: a head takes its body; a list's item its `,`; nothing ends a
-        // statement (gofmt writes no `;`).
-        Language::Go => {
+        // statement (gofmt writes no `;`). Kotlin likewise.
+        Language::Go | Language::Kotlin => {
             let first = start + indent.len();
             if takes_body(language, tree, first, &finished)
                 && !ends_with_any(&finished, &["}", "{"])
@@ -965,6 +1047,8 @@ fn complete_line(
         | Language::GoMod
         | Language::GoSum
         | Language::GoWork
+        | Language::Groovy
+        | Language::Properties
         | Language::Pack(_)
         | Language::Sql => {}
     }
@@ -1010,7 +1094,11 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         | Language::JavaScript
         | Language::TypeScript
         | Language::Tsx
-        | Language::CSharp => open == '{',
+        | Language::CSharp
+        | Language::Java
+        | Language::Kotlin
+        | Language::Groovy => open == '{',
+        Language::Properties => false,
         // Go's `{`, and the `(` of a grouped `import`, `const`, `var` or
         // `type`.
         Language::Go => {
@@ -1095,6 +1183,8 @@ fn list_item(language: Language, tree: Option<&SyntaxTree>, first: usize) -> boo
                 || WEB_LISTS.contains(&kind)
                 || CSHARP_LISTS.contains(&kind)
                 || (language == Language::Go && GO_LISTS.contains(&kind))
+                || (language == Language::Java && JAVA_LISTS.contains(&kind))
+                || (language == Language::Kotlin && KOTLIN_LISTS.contains(&kind))
         })
 }
 
@@ -1114,7 +1204,16 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
             is_csharp_head(code, member)
         }
         Language::Go => is_go_head(code),
+        Language::Java => {
+            let member = tree.and_then(|t| java_member_of(t, first));
+            is_java_head(code, member)
+        }
+        Language::Kotlin => {
+            let interface = tree.and_then(|t| kotlin_in_interface(t, first));
+            is_kotlin_head(code, interface == Some(true))
+        }
         Language::GoMod | Language::GoSum | Language::GoWork => false,
+        Language::Groovy | Language::Properties => false,
         Language::C
         | Language::Cpp
         | Language::FSharp
@@ -1191,6 +1290,136 @@ fn is_go_head(code: &str) -> bool {
         "if" | "for" | "switch" | "select" | "func" => true,
         "else" => rest.is_empty() || is_go_head(rest),
         "type" => code.ends_with("struct") || code.ends_with("interface"),
+        _ => false,
+    }
+}
+
+/// Where a Java line starting at byte `first` stands: `Some(false)` among
+/// a class's, an enum's or a record's members, `Some(true)` among an
+/// interface's (whose methods have no body unless they say `default`,
+/// `static` or `private`), `None` elsewhere (a method's body, the file).
+fn java_member_of(tree: &SyntaxTree, first: usize) -> Option<bool> {
+    match container_around(Language::Java, tree, first)? {
+        "class_body" | "enum_body_declarations" => Some(false),
+        "interface_body" | "annotation_type_body" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a line is annotations alone (`@Override`, `@Test(timeout = 5)`).
+fn java_annotation_line(code: &str) -> bool {
+    code.starts_with('@') && !code.starts_with("@interface") && {
+        let rest = code
+            .trim_start_matches(|c: char| c == '@' || c == '.' || c.is_alphanumeric() || c == '_');
+        rest.is_empty() || after_parens(rest).is_some_and(|after| after.trim().is_empty())
+    }
+}
+
+/// Java's block heads: a line starting with one of these (after a `}` and
+/// the modifiers) takes a body, unless a statement already follows its
+/// condition; among a type's members a method's or a constructor's head
+/// (a `(` before any `=`, no `->`) does too. Nothing abstract or native
+/// does, nor an interface's method without `default`, `static` or
+/// `private`. A record always has a body.
+fn is_java_head(code: &str, member: Option<bool>) -> bool {
+    let closed = code.starts_with('}');
+    let mut code = code.trim_start_matches('}').trim_start();
+    let mut bodiless = member == Some(true);
+    loop {
+        let word = first_word(code);
+        let rest = code[word.len()..].trim_start();
+        match word {
+            "public" | "protected" | "final" | "sealed" | "strictfp" | "transient" | "volatile" => {
+            }
+            "default" | "private" => bodiless = bodiless && member != Some(true),
+            // `static {` is an initializer, `synchronized (x)` a statement.
+            "static" if !rest.is_empty() => bodiless = bodiless && member != Some(true),
+            "synchronized" if !rest.starts_with('(') => {}
+            "abstract" | "native" => bodiless = true,
+            _ => break,
+        }
+        code = rest;
+    }
+    let word = first_word(code);
+    let rest = code[word.len()..].trim_start();
+    match word {
+        // A do-while's `} while (x)` ends `;`.
+        "while" if closed => false,
+        "if" | "for" | "while" | "switch" | "catch" | "synchronized" => {
+            after_parens(rest).is_none_or(|after| after.trim().is_empty())
+        }
+        // `try` alone, or with its resources.
+        "try" => rest.is_empty() || after_parens(rest).is_some_and(|a| a.trim().is_empty()),
+        "else" => rest.is_empty() || is_java_head(rest, None),
+        "do" | "finally" | "static" => rest.is_empty(),
+        "class" | "interface" | "enum" | "record" | "@interface" => true,
+        _ if member.is_none() || bodiless => false,
+        _ if code.contains("->") => false,
+        _ => match (code.find('('), code.find('=')) {
+            (Some(paren), Some(eq)) => paren < eq,
+            (Some(_), None) => true,
+            _ => false,
+        },
+    }
+}
+
+/// Whether a Kotlin line starting at byte `first` stands among an
+/// interface's members (whose functions need no body); `None` outside a
+/// class's body.
+fn kotlin_in_interface(tree: &SyntaxTree, first: usize) -> Option<bool> {
+    if container_around(Language::Kotlin, tree, first) != Some("class_body") {
+        return None;
+    }
+    let mut node = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(first, first)?;
+    while node.kind() != "class_body" || node.start_byte() >= first {
+        node = node.parent()?;
+    }
+    let holder = node.parent()?;
+    let mut cursor = holder.walk();
+    let interface = holder
+        .children(&mut cursor)
+        .any(|c| c.kind() == "interface");
+    Some(interface)
+}
+
+/// Kotlin's block heads: `if`, `for`, `while`, `when` and `catch` with
+/// their parentheses closed and nothing after them, `else`, `try`,
+/// `finally`, `do` and `init` alone, and a `fun` with no expression body
+/// (`=`), unless it is abstract, external, expected or an interface's. A
+/// class needs no body, so its head takes none. The line that already
+/// holds its `{` is no head.
+fn is_kotlin_head(code: &str, in_interface: bool) -> bool {
+    let closed = code.starts_with('}');
+    let mut code = code.trim_start_matches('}').trim_start();
+    if code.contains('{') {
+        return false;
+    }
+    let mut bodiless = in_interface;
+    loop {
+        let word = first_word(code);
+        match word {
+            "public" | "private" | "protected" | "internal" | "open" | "override" | "final"
+            | "inline" | "suspend" | "operator" | "infix" | "tailrec" | "actual" => {}
+            "abstract" | "external" | "expect" => bodiless = true,
+            _ => break,
+        }
+        code = code[word.len()..].trim_start();
+    }
+    let word = first_word(code);
+    let rest = code[word.len()..].trim_start();
+    match word {
+        // A do-while's `} while (x)` ends there.
+        "while" if closed => false,
+        "if" | "for" | "while" | "catch" => {
+            after_parens(rest).is_some_and(|after| after.trim().is_empty())
+        }
+        "when" => rest.is_empty() || after_parens(rest).is_some_and(|a| a.trim().is_empty()),
+        "else" => rest.is_empty() || is_kotlin_head(rest, false),
+        "try" | "finally" | "do" | "init" => rest.is_empty(),
+        "fun" => !bodiless && !code.contains('=') && code.contains('('),
         _ => false,
     }
 }
@@ -1360,9 +1589,14 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Go
             | Language::GoMod
             | Language::GoWork
+            | Language::Java
+            | Language::Kotlin
+            | Language::Groovy
             | Language::FSharp
             | Language::FSharpSignature => rest.starts_with("//"),
             Language::GoSum => false,
+            // A properties file's `#` is a comment only at a line's start.
+            Language::Properties => b == b'#' && line[..i].trim().is_empty(),
             Language::Toml | Language::Jig | Language::Python => b == b'#',
             Language::Sql => rest.starts_with("--"),
             // A pack's grammar: its row's line comment.
@@ -1391,6 +1625,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Cpp
             | Language::Sql
             | Language::CSharp
+            | Language::Java
+            | Language::Kotlin
+            | Language::Groovy
             | Language::Go => Some(("/*", "*/")),
             _ if is_web(language) => Some(("/*", "*/")),
             _ => None,
@@ -1457,6 +1694,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 Language::Toml
                 | Language::Python
                 | Language::CSharp
+                | Language::Java
+                | Language::Kotlin
+                | Language::Groovy
                 | Language::FSharp
                 | Language::FSharpSignature,
                 _,
@@ -1485,9 +1725,14 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 | Language::TypeScript
                 | Language::Tsx
                 | Language::Python
-                | Language::CSharp,
+                | Language::CSharp
+                | Language::Java
+                | Language::Kotlin
+                | Language::Groovy,
                 b'\'',
             ) => Some((1, "'", true)),
+            // A properties file has no strings.
+            (Language::Properties, _) => None,
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {
                 Some((1, "`", true))
             }

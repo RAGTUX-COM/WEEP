@@ -1,0 +1,691 @@
+# Java and Kotlin: the pack
+
+The roadmap's pack 7 (IntelliJ IDEA's ground, size XL): Java and Kotlin on the JVM, with
+Gradle and Maven. This file is the plan, the list of what will be missing, and the record of
+the rungs built. Rungs 0 and 1 were built with the plan (`lane/java0`, 2026-12-22); rungs 2 to
+6 are planned here and split into lanes ("The lanes for rungs 2 to 5").
+
+The owner was away when the plan was written: where a choice was the owner's, the lane took the
+recommended option and went on, as the Go pack did. Each such choice is in "For the owner".
+
+Claims carry the probe's tags where it matters: **read** (a file or a public page),
+**observed** (seen or captured running here), **inferred**, **recalled** (from memory,
+unchecked).
+
+## Sources
+
+- The probe of IntelliJ IDEA 2026.3.1 (IU-263.8311.190): `jetbrains-probe/idea/reports/`
+  `00-synthesis.md` (start there), `01-static.md` (the install read), `02-live.md` (the IDE
+  watched; its Maven pass was not reached). Clean room: no class file opened.
+- The open tools, each run on this machine on 2026-12-22 in scratch folders (NixOS, nixpkgs'
+  packages unless said), most under `strace`:
+
+  | Tool | Version | Licence | Checked how |
+  |---|---|---|---|
+  | Eclipse JDT LS | 1.58.0 | EPL-2.0 | run: requests, network, files written, imports |
+  | java-debug (JDT LS plugin) | 0.53.2, of vscode-java-debug 0.59.0 | MIT | run: a launch, a breakpoint, a step |
+  | vscode-java-test (JDT LS plugin) | 0.43.1, of 0.45.0 | MIT | read: its jars; not run |
+  | JetBrains `kotlin-lsp` | 271.4960.0 (its own release archive, SHA-256 `97f7b150...ee5ebaf`, 380 MB) | repository Apache-2.0; "partially closed-source" (read, its README) | run: requests, network, files |
+  | fwcd `kotlin-language-server` | 1.3.13 | MIT | read: deprecated by its authors; not run |
+  | OpenJDK | 21.0.13 (and 25.0.5 present) | GPL-2.0 with the Classpath exception | run |
+  | Gradle | 8.14.4 | Apache-2.0 | run: offline, init scripts, tests, JaCoCo |
+  | Maven | 3.9.12 | Apache-2.0 | run: offline, Surefire's reports |
+  | google-java-format | 1.35.0 | Apache-2.0 | run |
+  | ktfmt | 0.61 | Apache-2.0 | run |
+  | ktlint | 1.8.0 | MIT | run |
+  | JaCoCo | 0.8.14 (0.8.13 through Gradle) | EPL-2.0 | run through Gradle's plugin |
+  | tree-sitter-java | 0.23.5 | MIT | built in |
+  | tree-sitter-kotlin-ng | 1.1.0 | MIT | built in, vendored compact |
+  | tree-sitter-groovy (murtaza64's, commit `2a6ddd5`) | ABI 15 | MIT | built in, vendored compact |
+  | tree-sitter-properties | 0.3.0 | MIT | built in |
+
+  Not in nixpkgs, so not run: `kotlin-debug-adapter` (fwcd's, recalled MIT), a standalone
+  java-debug, JUnit's console launcher, palantir-java-format.
+- Fleet 1.48: its id lists (`tools/fleet-probe/out/`), and a `.java`, a `.kt`, a
+  `build.gradle`, a `settings.gradle.kts`, a `.properties` file and a `pom.xml` measured with
+  Smart Mode off (`docs/fleet-probe.md`, "Java and Kotlin: the colours of a file").
+
+## The fact that sorts everything
+
+**IDEA has no language server and no debug adapter for Java or Kotlin** (read). Its analysis
+runs in the IDE's own JVM; its builds run in a Gradle daemon, a Maven server or its own JPS; its
+programs run under its own agents. Nothing of that engine can be carried. What the pack gets is
+what the open tools give: JDT LS (Eclipse's compiler and its refactorings, which are many),
+java-debug, the build tools' own command lines and reports, JaCoCo, and for Kotlin a server
+that JetBrains ships itself, Alpha and partly closed.
+
+**Fleet ran Java and Kotlin on an IntelliJ backend.** Its Smart Mode for the JVM was IDEA's
+engine behind Fleet's window, so Fleet's Smart Mode cannot be compared feature for feature: the
+backend is the thing WEEP cannot have. What can be compared, and was: Fleet with Smart Mode off
+(the colours, the status bar's names, the "Select JDK" item, the tree's icons), and Fleet's
+forms as data (run types, settings keys, action ids).
+
+## The probe in brief
+
+- 170 feature rows: **81 Tier 1** (the open tools give it), **52 Tier 2** (buildable from open
+  data), **37 Tier 3** (IDEA's engine or a paid plugin). About 20 of the Tier 1 rows carry a
+  Tier 3 remainder ("JDT's set, not IDEA's breadth").
+- By area: build tools, JDK, run and test are Tier 1 and 2; Java editing is Tier 1 over JDT LS;
+  the debugger is half and half; Kotlin is Tier 2 on a server of uncertain future; Groovy and
+  every framework (Spring, Jakarta EE, Quarkus, Micronaut, Ktor: 27 of IDEA's 59 own plugins
+  need Ultimate) are Tier 3.
+- IDEA's classes of things, not rows: inspections Java 941, Kotlin 316, UAST 172, Groovy 141;
+  intentions 484; live templates 108, postfix 96; about 45 Java and 20 Kotlin refactorings; 21
+  run configuration types; 10 breakpoint types.
+- Surprises: Kotlin's K1 is gone (K2 only); the Stream Debugger is no longer bundled; JUnit 6
+  is supported; IDEA's default coverage runner is JaCoCo and never runs through Gradle; IDEA
+  connects to JetBrains before its data-sharing dialog is answered; JetBrains' Kotlin server
+  now has options for an EULA, licence keys and a licence server.
+
+## What the roadmap's rules already decide
+
+- **No project model** (rule 5): no modules, facets, SDK table or `.idea`. The build files are
+  the model; JDT LS and the build tools read them.
+- **Open data only** (rule 3): LSP, DAP, the build tools' command lines and report files. No
+  JPS, no IDEA runners or agents.
+- **Quiet until needed** (rule 4): nothing shows before a `.java` or `.kt` file is in the
+  workspace; no server before Smart Mode; nothing on the network but on a `weep.` key of the
+  user's own settings; an install only on the user's click, into WEEP's folder.
+- **Fleet's forms first** (rule 1): the run types `gradle`, `maven`, `maven-run`,
+  `java-source-run`; the keys `java.runtimes`, `gradle.autoImportOnSave`, `maven.home`,
+  `maven.user.settings`, `java.debugger.reloadClassesAfterCompilation`; the action ids
+  `choose-jdk`, `import-gradle-project`, `maven/import-project`,
+  `debug/reload-changed-classes`. Fleet's `jps-*` types are IntelliJ's own build and stay out;
+  `kmp-*` and `amper` are decision 12.
+- **Android is out**: no Android plugin is bundled in IDEA 2026.3 either (read).
+
+## Decisions
+
+Each with its options, the evidence and what the lane proceeded on.
+
+### 1. Java's server: Eclipse JDT LS
+
+Options: JDT LS; none other is open and complete (Oracle's `javac`-based server for NetBeans
+is tied to its VS Code extension, recalled).
+
+Evidence (observed, 1.58.0): diagnostics, completion, hover, signature help, definition,
+implementations, references, rename, formatting, code actions (quick fixes, generate accessors,
+sort members, organise imports), semantic tokens, code lenses, inlay hints, both hierarchies as
+dynamic registrations, 32 commands of its own. It imports Gradle (Buildship, the Tooling API
+8.9 inside it) and Maven (m2e, in its own process) projects. It is the server of VS Code's Java
+extension, so its plugins (debug, test) come for it.
+
+**Recommended and proceeded on: JDT LS**, started through its own launcher `jdtls` (a Python
+script its releases carry, which every package manager puts on `PATH`), with the three guards of
+"What makes the tools show".
+
+### 2. Kotlin's server: JetBrains' `kotlin-lsp`, the user's own install
+
+| Option | State | For | Against |
+|---|---|---|---|
+| JetBrains `kotlin-lsp` | Alpha; 271.4960.0 of 2026-12-21 | K2, IntelliJ's own analysis; runs standalone over `--stdio` (observed); hover, definition, completion, rename, code actions, hierarchies, formatting | "partially closed-source" (read); 380 MB with its own JDK 25; its options name an EULA hash, licence keys, a licence server, telemetry (off by default); no licence text for the archive itself; its diagnostics are pull-only and came back empty on a folder with no build file (observed) |
+| fwcd `kotlin-language-server` 1.3.13 | deprecated by its authors in favour of the above (read) | MIT, in nixpkgs | K1-era, slow, unmaintained |
+| No Kotlin server | | nothing closed | Kotlin stays at rung 0 |
+
+Rule 3 asks for open *data*, which LSP is; the server itself is the user's program, as
+`roslyn-language-server` is Microsoft's. But WEEP should not fetch a partly closed product with
+an EULA on its own offer.
+
+**Recommended and proceeded on: a row for `kotlin-lsp` (and its entry `intellij-server`) found
+on `PATH`; WEEP installs none and shows the install line only.** fwcd's server is not listed.
+If JetBrains closes the server behind a licence, Kotlin falls back to rung 0 and the pack loses
+nothing else.
+
+### 3. The debug adapter: java-debug inside JDT LS
+
+Options: Microsoft's java-debug as a JDT LS plugin (MIT); fwcd's `kotlin-debug-adapter` for
+Kotlin (not in nixpkgs, tied to the deprecated server); JDWP spoken by WEEP itself (large).
+
+Evidence (observed, plugin 0.53.2 loaded through `initializationOptions.bundles`, on a Gradle
+project imported offline): `vscode.java.resolveMainClass` and `resolveClasspath` answered,
+`vscode.java.startDebugSession` gave a TCP port, and over it DAP launched the program, verified
+a line breakpoint, stopped, listed variables, evaluated, stepped and gave the stack. It declares
+conditional, hit-count, log, function and data breakpoints, step-in targets, restart frame, set
+variable, completions, exception filters `caught` and `uncaught`. It is one jar (a pinned
+download from Maven Central or its GitHub release with size and SHA-256, on the user's click).
+
+For Kotlin: java-debug debugs any JVM class by JDWP; line breakpoints in `.kt` files are
+recalled to work when JDT LS knows the class path, unchecked. Kotlin evaluation and coroutines
+are Tier 3.
+
+**Recommended: java-debug**; the adapter is reached through the Java server (a new seam: a DAP
+session whose address comes from an LSP command). Kotlin's debugging is checked in rung 4's
+lane before it is promised.
+
+### 4. Tests: the build tool's own run, read live
+
+| Option | For | Against |
+|---|---|---|
+| **Gradle's `test` task with an init script of WEEP's own** (a test listener printing a line an event), and JUnit's XML as the fallback; **Maven's Surefire** with its XML reports and its console lines | Runs what the project's build runs (IDEA's own default route is the Gradle task); no class path for WEEP to compute; needs no server | Maven gives no live event stream (reports at the end of each class) |
+| vscode-java-test inside JDT LS | Live events for JUnit 4, 5, 6 and TestNG; finds tests by the compiler | Needs JDT LS up and the project imported; a second protocol of its own (`vscode.java.test.*` commands and a socket); not run here |
+| JUnit's console launcher | Simple | WEEP would compute the class path itself |
+
+Evidence (observed, Gradle 8.14.4): the init script's `beforeTest` and `afterTest` printed a
+line for each test with its result, its time and the failure's first line; `--tests
+'demo.AppTest.doubles'` ran one test; `build/test-results/test/TEST-*.xml` is JUnit's XML. Maven
+3.9.12 wrote `target/surefire-reports/TEST-*.xml`.
+
+**Recommended: the build tools' own runs** behind Fleet's `gradle` and `maven` types, with the
+runner seam's `External`-style readers `gradle-test` and `surefire`; the gutter's icons from the
+syntax tree (`@Test`, `@ParameterizedTest`, Kotlin's `@Test fun`). vscode-java-test stays a
+later option for a project with no build tool.
+
+### 5. Formatters
+
+Options for Java: JDT LS' own formatter (Eclipse's, settings-driven, through LSP: observed);
+google-java-format (stdin to stdout, observed; `--aosp` for four spaces); palantir-java-format
+(not checked). For Kotlin: ktfmt (`--kotlinlang-style`, stdin, observed), ktlint (`--stdin -F`,
+observed; it also lints), the Kotlin server's own (observed to answer).
+
+**Recommended:** Java is formatted by JDT LS, or by google-java-format where the project names
+it (a `google-java-format` or Spotless line in the build file is the marker; a formatter row
+with a marker, as CSharpier's); Kotlin by ktfmt or ktlint where found on `PATH` and named by
+the project (`.editorconfig` with ktlint's keys, a `ktfmt` plugin line), else by the server.
+No formatter is installed by WEEP.
+
+### 6. Gradle and Maven: two build tools
+
+Options: one build tool "jvm" over both; two, as Cargo and npm are two.
+
+They share nothing but the JVM: other files (`build.gradle[.kts]`, `settings.gradle[.kts]`,
+`gradle/libs.versions.toml`, the wrapper; `pom.xml`, `.mvn/`, `mvnw`), other trees (projects
+and tasks; modules, lifecycle phases, plugins' goals), other offline switches (`--offline`;
+`-o`), other reports. IDEA has two tool windows; Fleet has two run types and two actions.
+
+**Recommended: two build tools, `gradle` and `maven`, the sixth and seventh.** Each reads its
+files as text for the tree (Gradle's projects from `settings.gradle*`'s `include` lines, Maven's
+modules from `pom.xml`'s `<modules>`); the task list is Gradle's own (`gradle tasks --all`, run
+on the user's click on the tool's reload, offline) and Maven's fixed lifecycle. The wrapper
+(`gradlew`, `mvnw`) is the program when the project has one and its distribution is already
+downloaded; else the `gradle` or `mvn` on `PATH` or under Fleet's `maven.home`.
+
+### 7. The JDK as a toolchain kind, at rung 2
+
+A toolchain is a **Java home**: a folder with `bin/java` and a `release` file, whose
+`JAVA_VERSION` and `IMPLEMENTOR` lines name it with no process started (observed: nixpkgs'
+OpenJDK has it under `lib/openjdk`).
+
+Found from files alone: `JAVA_HOME`; the `java` on `PATH` (links followed); Fleet's
+**`java.runtimes`** ("List of JDKs/JREs homes on the local machine"); `/usr/lib/jvm/*`,
+`/Library/Java/JavaVirtualMachines/*/Contents/Home`, `C:\Program Files\Java\*` and the vendors'
+folders; `~/.jdks/*` (IDEA's and Gradle's downloads); `~/.sdkman/candidates/java/*`;
+`~/.asdf/installs/java/*` and mise's; `~/.gradle/jdks/*` (Gradle's toolchains).
+
+The pin: `.sdkmanrc`'s `java=`, `.tool-versions`' `java` line (IDEA reads both, read),
+`.java-version` (jenv's; IDEA does not read it), Gradle's `java.toolchain.languageVersion` and
+Maven's `maven.compiler.release` read as text. A pinned version no home satisfies is said with
+what is installed; **WEEP downloads no JDK** (IDEA offers Temurin into `~/.jdks`: Tier 3 by
+rule 4, the install line is shown instead).
+
+Chosen: `JAVA_HOME` and its `bin` first on `PATH` for every process under the workspace, and
+handed to JDT LS as `java.configuration.runtimes` and `java.import.gradle.java.home`. The
+status bar's item is Fleet's "Select JDK" (observed), the action Fleet's `choose-jdk`.
+
+**Recommended: the kind `jdk`, at rung 2** (the Go pack's order). Until then JDT LS runs on the
+`java` its launcher finds, which rung 1's row leaves alone.
+
+### 8. Maven Central help behind a key
+
+As npm's and Go's: with **`weep.maven.registryLookups`** true in the user's own settings, a
+dependency's line in `pom.xml`, `build.gradle[.kts]` or `libs.versions.toml` gets its newest
+version (inlay and a quick fix) and completion of versions, from Maven Central's
+`maven-metadata.xml` (`repo.maven.apache.org/maven2/<group path>/<artifact>/`), a plain file
+per artifact. Never for a coordinate a private repository of the build file would serve (any
+`repositories` entry but Central and Google's makes the file's lookups stop unless the group
+is on a list of the user's), never for a `SNAPSHOT`, never from a workspace's settings.
+
+**Recommended: one key for both build tools, off by default**, at rung 5.
+
+### 9. Installs
+
+Nothing has a package manager that installs into a folder: JDT LS is an archive
+(`download.eclipse.org/jdtls/milestones/<version>/`, with a `.sha256`), java-debug a jar,
+`kotlin-lsp` an archive of JetBrains'.
+
+**Recommended:**
+- **JDT LS**: found on `PATH` (`jdtls`); rung 1 shows the install line. A pinned archive with
+  size and SHA-256 on the user's click into WEEP's folder is the rule's route and needs a
+  common seam the server rows lack (`weep-dap`'s `install.rs` has it for adapters): listed for
+  the owner, built with rung 2's lane or after it.
+- **java-debug**: the pinned jar on the click, through `weep-dap`'s installer (rung 4).
+- **`kotlin-lsp`**: never by WEEP (decision 2).
+- **A JDK, Gradle, Maven**: never by WEEP. The wrapper's own download of a Gradle or Maven
+  distribution is the user's click (decision 10).
+
+### 10. What a click may fetch
+
+The Go pack's decision 12, kept: what WEEP starts on its own (servers, imports, probes) fetches
+nothing; what the user starts by a click (a run, a test run, a debug session, a build tool's
+row, "Reload project") runs the build tool as the user's own shell would, with the user's own
+network. So a `gradle` or `maven` row is not given `--offline`; JDT LS' import is.
+
+One addition the JVM needs: JDT LS' import is WEEP's start, not the user's click, and with a
+cold cache it fails offline (observed: Gradle says "No cached version of ... available for
+offline mode", Maven "Cannot access central ... in offline mode"; a Maven project then gets no
+help at all, a Gradle one only its own sources). The card's line says so with the click that
+fixes it: the build tool's own `gradle build` or `mvn dependency:go-offline`-style row, run as
+the user's act, after which the offline import finds everything.
+
+### 11. One pack; scripts; Groovy
+
+- **One pack, `jvm`** ("Java and Kotlin"): the two languages share the JDK kind, both build
+  tools, the adapter and the test readers. Two packs would each need the other's rows.
+- **Groovy** is rung 0 only: text for `build.gradle`, `settings.gradle`, `Jenkinsfile` and
+  `.groovy` files. No server (the open ones are unmaintained, recalled), no run type.
+- **Kotlin scripts** (`.kts`): a row of their own, "Kotlin Script" as Fleet names it, with
+  Kotlin's grammar and **no server**: a Java project's `build.gradle.kts` must not start
+  Kotlin's server. Whether the Kotlin server serves Gradle's Kotlin DSL is checked at rung 5.
+- **`pom.xml`**: WEEP's main has no XML grammar, so it has no row and stays plain text. A
+  bundled `xml` pack of its own (tree-sitter-xml, recalled MIT) serves it and C#'s project
+  files; not this pack's to add.
+- **`.properties`**: a row, text only.
+
+### 12. Kotlin Multiplatform, Amper, Android: out
+
+Fleet's `kmp-app`, `kmp-test` and `amper` types and its Xcode link are a product of their own;
+Android needs its SDK and plugin. A KMP project's JVM target still works as a Gradle project.
+
+### For the owner
+
+Choices the lane made with the owner away:
+
+1. **Decision 2**: Kotlin's server is JetBrains' partly closed `kotlin-lsp`, the user's own
+   install, never fetched by WEEP. The alternative is no Kotlin server at all.
+2. **The network guard is `-Djdk.net.hosts.file`** in `JAVA_TOOL_OPTIONS` ("What makes the
+   tools show"), and the key that lifts it is **`weep.jvm.network`**, the user's own. It is a
+   blunt switch: with it off the JVM resolves no host name at all.
+3. **JDT LS imports run by default, offline** (decision 10): a Gradle import starts a daemon
+   and runs the project's build scripts once Smart Mode is on, as gopls runs `go list` and
+   roslyn-ls evaluates MSBuild. The alternative (imports off until a click) keeps help to one
+   file at a time.
+4. **A Gradle import writes `.gradle/` and `bin/` into the project, a Maven one `target/`**
+   (the build tools' and JDT's own output; the Eclipse files are kept out). Not avoidable short
+   of imports off.
+5. **`java.configuration.updateBuildConfiguration` is `automatic`**: a saved build file is
+   imported again, offline. Fleet's `gradle.autoImportOnSave` takes this over at rung 5.
+6. **Java's syntax errors are not problems** (rung 0): tree-sitter-java lags the language
+   (Java 25's `import module` reads as an error), and JDT LS reports syntax errors itself.
+7. **No JDT LS install on a click yet** (decision 9): the line only.
+8. **Rows' names and ids**: the pack `jvm`; rows `java`, `kotlin`, `kotlinscript`, `groovy`,
+   `java-properties` (VS Code's ids); servers `jdtls`, `kotlin-lsp`.
+9. **Two leaks into the real home happened during the probe** ("Environment notes").
+
+## The list of what will be missing
+
+What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
+has instead, if anything.
+
+### A. Needs IDEA's engine (rule 3)
+
+1. Most of the 941 Java inspections (data flow, nullability by `@Nullable` inference,
+   probable bugs, performance, migration aids): Eclipse's compiler warnings (about 150
+   settings) and JDT's clean-ups through JDT LS; the overlap is not counted.
+2. The 316 Kotlin and 172 UAST inspections: the Kotlin server's diagnostics and quick fixes;
+   ktlint's and detekt's rules where the project runs them.
+3. Data flow analysis ("DFA Analysis" plugin: constant conditions, value ranges, "find cause"):
+   none.
+4. About 300 of the 484 intentions: JDT LS' assists (on the order of 100) and the Kotlin
+   server's.
+5. Java's wider refactorings (change signature with preview, type migration, extract
+   superclass or delegate, replace inheritance with delegation, make static, invert boolean,
+   safe delete across languages): JDT LS' rename, extract method, variable, constant, field
+   and interface, inline, move, change signature (its own form), pull up.
+6. Kotlin's refactorings (extract function to scope, introduce property or type alias, move
+   declarations): the Kotlin server's rename, extract variable, safe delete.
+7. Java to Kotlin conversion: none.
+8. Structural search and replace: none.
+9. Language injections driven by frameworks; regex and SQL in annotated strings: none at first.
+10. Code vision as IDEA's (usages, inheritors, problems, the JDK status lens): JDT LS'
+    references and implementations lenses.
+11. The 108 live and 96 postfix templates: JDT LS' snippets and its postfix completions for
+    Java; none for Kotlin.
+12. Analyze: dependencies, cyclic dependencies, backward dependencies, the dependency matrix,
+    data flow to and from here, stack trace analysis: a stack trace's lines as links (rung 6).
+13. UML class diagrams: none.
+14. Kotlin's K2 specifics: compiler plugins in the editor (all-open, no-arg, serialization,
+    Parcelize, Power-assert), the compiler reference index, code migrations, "Configure Kotlin
+    in project": whatever the Kotlin server does of them, unchecked.
+15. Groovy as a language: 141 inspections, 152 intentions, Spock: text only.
+16. Gradle's DSL completion in `build.gradle` and `build.gradle.kts`: text; versions' help
+    behind a key (decision 8).
+17. Javadoc rendered in the editor, quick documentation with external docs: hover's Javadoc.
+18. Java's and Kotlin's exact formatter (317 and 188 code style options): Eclipse's formatter
+    with its settings, google-java-format, ktfmt, ktlint.
+
+### B. Needs JetBrains' own tools: nothing open does it
+
+1. JPS, IDEA's own build, with its incremental compiler and the "IntelliJ IDEA" build-and-run
+   route: the build tool's own build.
+2. IDEA's runners and agents (`idea_rt`, `junit-rt`): the build tools' runs.
+3. The debugger's memory view, object counts and retention paths (the memory agent): none.
+4. Async stack traces and their capture points (the debugger agent): none.
+5. Custom data renderers, collection and stream views in the variables: java-debug's own
+   renderings (collections, maps, `toString`).
+6. Kotlin's debugger: coroutine dumps and stacks, inline frames, Kotlin evaluation, smart step
+   into for lambdas: line breakpoints and stepping through java-debug, if the check holds.
+7. Kotlin/JS, Wasm and Native debugging: none.
+8. Method breakpoints with wildcards, field watchpoints as IDEA's, collection breakpoints:
+   java-debug's function and data breakpoints.
+9. DFA-assisted debugging (values predicted ahead of the stop): none.
+10. Hot swap as IDEA's (reload after compile, with its dialog): java-debug's hot code replace,
+    behind Fleet's `java.debugger.reloadClassesAfterCompilation`.
+11. The profiler (async-profiler's flame graphs, JFR snapshots, the live charts, heap dump
+    analysis): none; `jcmd` and JFR files are the user's.
+12. The decompiler (Fernflower) and the bytecode viewer: JDT LS' own decompiled class contents
+    (it bundles a decompiler: recalled, to check at rung 6).
+13. IntelliJ's coverage agent with per-test coverage and hit counts: JaCoCo's line and branch
+    coverage.
+14. Shared indexes and the JDK index: none needed.
+15. The JDK download dialog (vendors' list, into `~/.jdks`): the install line (decision 7).
+16. Kotlin scratch files with per-line results, the Kotlin notebook: none.
+17. The Maven server's own import and its "Maven" tool window's profiles, repositories and
+    dependency diagram: the tree of modules and phases, m2e's import inside JDT LS.
+
+### C. Out by scope or by WEEP's rules
+
+1. Spring (9 plugins), Jakarta EE, JPA, Hibernate, Flyway, Liquibase, Tomcat and TomEE (16),
+   Quarkus, Micronaut, Ktor: paid in IDEA too; out.
+2. Android: not in IDEA 2026.3 either.
+3. Kotlin Multiplatform, Compose Multiplatform, Amper (decision 12).
+4. The project model: modules, facets, libraries, the Project Structure dialog, `.idea`
+   (rule 5).
+5. The New Project wizard and the 82 file templates (rule 5): none.
+6. Run configuration dialogs with their modal editors: `run.json`.
+7. Application servers, Docker and remote JDKs as run targets: out.
+8. JavaFX, Eclipse project import, Lombok's own plugin (JDT LS handles Lombok by its agent:
+   recalled): out.
+9. TestNG, Spock and Kotest as named frameworks in the Tests tool: they run through the build
+   tool's test task as any test does; no gutter icons of their own at first.
+10. A JDK, Gradle, Maven or a server downloaded unasked (rule 4).
+11. Fleet's `jps-build`, `jps-run`, `jps-test` types and the `jps.*` keys: IntelliJ's own
+    build.
+
+### D. Waiting on a decision or a check
+
+1. Kotlin's server at all (decision 2): the owner's word; and its diagnostics on a Gradle
+   project, unchecked.
+2. Kotlin debugging through java-debug: a check in rung 4's lane.
+3. vscode-java-test for projects with no build tool: not run.
+4. JDT LS installed on a click: a common seam (decision 9).
+5. The Kotlin server on Gradle's Kotlin DSL scripts (decision 11).
+6. Maven in IDEA: the probe's live lane did not reach it; the Maven tool's form is IDEA's by
+   the help pages only.
+7. An XML grammar for `pom.xml`: a pack of its own.
+8. JDT LS' decompiled sources and its `jdt://` documents as read-only documents: rung 6.
+9. Windows and macOS: every check here ran on Linux; `jdtls` needs Python 3 there too, and
+   the guard's `NUL` on Windows is unchecked.
+
+### The counts
+
+| Group | Lines |
+|---|---|
+| A. Needs IDEA's engine | 18 |
+| B. Needs JetBrains' own tools | 17 |
+| C. Out by scope or rules | 11 |
+| D. Waiting on a decision or a check | 9 |
+| **All** | **55** |
+
+### What WEEP keeps, for balance
+
+For Java: the compiler's diagnostics with quick fixes, completion with imports, hover with
+Javadoc, signature help, navigation, references, rename, both hierarchies, inlay hints, code
+lenses, semantic tokens, JDT's refactorings and generators, organise imports, Eclipse's
+formatter or google-java-format; Gradle and Maven projects imported; run, tests in the Tests
+tool, coverage by JaCoCo, a debugger with conditional, hit-count, log, function, data and
+exception breakpoints, evaluation, set value, step-in targets and hot code replace. For Kotlin:
+what JetBrains' own server gives, on the user's install. For both: Fleet's colours, the JDK
+chosen in the status bar, the build tools' trees and tasks.
+
+## Rungs
+
+Sizes as the roadmap's; the pack as a whole is XL.
+
+| Rung | What | Open tool | Size | Needs from the common seams | State |
+|---|---|---|---|---|---|
+| 0 Text | Java, Kotlin (`.kt`), Kotlin scripts (`.kts`), Groovy (`build.gradle`, `Jenkinsfile`), `.properties`: highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for Java and Kotlin, Java's inheritance marks, icons | tree-sitter-java, -kotlin-ng, -groovy, -properties | M | A pack's rows; `weep-syntax`'s language table | **Built 2026-12-22** ("Rung 0: text") |
+| 1 Smart | Decisions 1 and 2: JDT LS and `kotlin-lsp` rows, the network guard, the state folders, the settings | JDT LS 1.58.0, `kotlin-lsp` 271.4960.0 | M | `Server::network_key` (new), `state_folder_arg`, `init_settings_at`, `environment` | **Built 2026-12-22** ("Rung 1: the servers"); no install on a click; no JDT LS extras (its own notifications, `jdt://` documents) |
+| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | Not started |
+| 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | Not started |
+| 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
+| 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row | Not started |
+| 6 IDEA's own | Candidates, each small: a stack trace's lines as links; JDT LS' decompiled classes read-only; "Generate" as a list (JDT's source actions); JDT's `java.project.*` class path view; Javadoc preview; `.sdkmanrc` written by "Select JDK"; type hierarchy's subtypes tree; ktlint as a linter | | item by item | | Not started |
+
+Each rung ends as the roadmap's "When a phase 2 milestone ends" asks.
+
+## The lanes for rungs 2 to 5
+
+Rungs 2 to 5 split into five lanes; A goes first and alone for its common part, then B, C, D
+and E run side by side. Each lane's own files are new files; the shared ones are named so that
+two lanes do not edit the same lines.
+
+| Lane | Rung | Scope | Its own files (new) | Shared files it edits | Must not touch |
+|---|---|---|---|---|---|
+| **A `java-jdk`** (first) | 2, toolchain half | The kind `jdk`: discovery, the pins, the probe (`java -version`), "Select JDK", `java.runtimes`; the chosen JDK into JDT LS' settings and the launcher's `JAVA_HOME`; **the JDT LS install on a click if the owner wants it** (decision 9) | `crates/weep-toolchain/src/jdk/` | `weep-toolchain/src/lib.rs` (the kinds' list), `packs/jvm/languages.toml` (the `toolchain` lines), `weep-lsp/src/servers.rs` (the kind's value into settings), `workspace/toolchains.rs` (words only) | `weep-run`, `weep-dap`, the build tool's tool |
+| **B `java-run`** | 2, run half | Fleet's four types, entry points, offered rows | `crates/weep-run/src/jvm.rs`, `crates/weep-syntax/src/jvm_entry.rs` | `weep-run/src/lib.rs` and `config.rs` (the types' table), `weep-syntax/src/entry.rs` (two arms), `packs/jvm/languages.toml` (`run_types`), `crates/weep/src/pack.rs` (`offered_runs`' arm) | The test readers, `weep-dap` |
+| **C `java-test`** | 3 | The two readers, the init script, filters, gutter icons, JaCoCo | `crates/weep-run/src/testing/gradle.rs`, `testing/surefire.rs`, `testing/jacoco.rs`, `crates/weep-syntax/src/jvm_tests.rs` | `weep-run/src/testing/mod.rs` (the runners' table), `packs/jvm/languages.toml` (`test_runners`), `pack.rs` (the test rows' arm) | `weep-run/src/jvm.rs` (B's: it calls B's command builders once B lands, until then its own stand-in in its test module) |
+| **D `java-debug`** | 4 | java-debug through JDT LS, its install, attach, hot code replace, the Kotlin check | `crates/weep-dap/src/jvm.rs`, `crates/weep/src/workspace/debug_jvm.rs`, `crates/weep-lsp/src/jdt.rs` (the plugin's commands) | `weep-dap/src/install.rs` (one pinned jar), `weep-lang` (a row's `bundles`), `weep-lsp/src/servers.rs` (bundles into `initializationOptions`), `packs/jvm/languages.toml` (`adapter`), `pack.rs` (`debug_start`'s arm) | The Tests tool, the build tool's tool |
+| **E `java-build`** | 5 | The two build tools, their trees and clicks, Maven Central help, the keys | `crates/weep-gradle/`, `crates/weep-maven/` (as `weep-gomod`) | `Cargo.toml` (the members), `packs/jvm/languages.toml` (`build_tool`, `manifests`), `weep-cargo/src/build.rs` (`TextLines`' patterns), `pack.rs` (the build tool's arms), the lookups row | `weep-run` beyond reading rows |
+
+What each needs installed: a JDK 21, Gradle and Maven for B, C and E; JDT LS and the java-debug
+jar for D; all are in nixpkgs but the jar, which is inside
+`vscode-extensions.vscjava.vscode-java-debug`.
+
+Traps, for every lane:
+
+- **A JVM's home is not `HOME`.** Tests set `-Duser.home` through `JAVA_TOOL_OPTIONS` (and
+  `MAVEN_OPTS` for `mvn`), `GRADLE_USER_HOME`, and Maven's `-Dmaven.repo.local`; else `~/.m2`,
+  `~/.gradle` and `~/.eclipse` of the user's real home are written ("Environment notes").
+- **A Gradle daemon outlives its client** (three hours idle). Tests run Gradle with
+  `--no-daemon` or stop their daemon (`gradle --stop` under the same `GRADLE_USER_HOME`); the
+  app stops the daemons of servers it stops.
+- **Tests need dependencies.** A JUnit test project needs JUnit's jars: a test that would fetch
+  is gated behind an environment variable, as the web pack's `WEEP_TEST_NODE` tests are, and
+  the offline tests use projects with no dependency.
+- **`packs/jvm/languages.toml` is edited by every lane**: each adds whole lines on its own row
+  field (`toolchain`, `run_types`, `test_runners`, `adapter`, `build_tool`), so merges are
+  line merges; lane A lands first.
+- **`pack.rs`** is the one app file all touch: one arm each, in the seams the Go pack made.
+- The colours' test (`tests/jvm.rs`) asserts Fleet's measured runs: a lane that changes a query
+  re-runs it.
+- JDT LS takes 5 to 10 seconds to start and a Gradle import a daemon's start more; live tests
+  wait up to four minutes.
+
+Rung 6 is one lane of small items after the join.
+
+## What makes the tools show
+
+Rule 4, for this pack exactly.
+
+- **Nothing shows** until a file of a row is in the workspace: the icons, the status bar's
+  language. A build file alone (`build.gradle`, `settings.gradle.kts`, `pom.xml`,
+  `gradle.properties`) makes its own text row present and nothing else: no server, no
+  toolchain item, no build tool's tool (from rung 5: the tool shows with a `.java` or `.kt`
+  file beside the build file, as `go.mod` alone brings nothing).
+- **No server before Smart Mode**, and then only with a `.java` (JDT LS) or `.kt` (the Kotlin
+  server) file open. A `.kts` script, a Groovy file and a `.properties` file start nothing.
+- **A server that is missing** is said once with its install line; nothing is fetched.
+
+How a JDT LS workspace import and a Gradle daemon are kept from the network until the user
+acts (all observed, under `strace`, JDT LS 1.58.0):
+
+1. **The JVM resolves no host name.** The row's environment `jvm` adds
+   `-Djdk.net.hosts.file=/dev/null` (`NUL` on Windows) to `JAVA_TOOL_OPTIONS`, which every JVM
+   reads at its start: the server's own, and the Gradle daemon the server starts, which
+   inherits the variable. With an empty hosts file a name lookup fails at once
+   (`UnknownHostException`), so no connection is opened; `localhost` and addresses still work,
+   which the daemon's loopback socket needs. Without it JDT LS opens a connection to
+   `services.gradle.org` at every start, in a folder with no build file, with both imports
+   switched off: Buildship fetches the list of Gradle's versions, and neither a setting, nor
+   the JVM's proxy properties, nor a seeded cache stopped it. The Kotlin server fetches a
+   table of regions the same way; the guard stops that too.
+2. **The imports are told to stay offline**: `java.import.gradle.offline.enabled` and
+   `java.import.maven.offline.enabled` true, `java.maven.downloadSources`,
+   `java.eclipse.downloadSources` and `java.maven.updateSnapshots` false. These are the row's
+   defaults under `weep.jdtls.*`, and each is the user's alone (`servers::USER_ONLY`): a
+   workspace's settings file cannot turn a download on, nor name the Gradle home, Gradle's
+   arguments or its JVM's, the runtimes, or the server's own VM arguments.
+3. **A Gradle wrapper whose distribution is not downloaded** cannot be fetched (guard 1): the
+   import fails and says so. With no wrapper Buildship would fetch a Gradle of its own choice:
+   rung 2 hands it the Gradle found on `PATH` (`java.import.gradle.home`); until then such a
+   project gets help within its own sources only.
+4. **What the user does to open the network**: `"weep.jvm.network": true` in the user's own
+   settings (`Server::network_key`; never read from a workspace's file) starts the servers
+   without guard 1, and the user's own `weep.jdtls.import.gradle.offline.enabled: false` (and
+   Maven's) lifts guard 2. From rung 5 the build tool's "Download dependencies" click runs the
+   build tool itself, as the user's act (decision 10), and the offline import then finds what
+   it fetched: the usual path needs neither key.
+
+**Where the servers write** (observed): JDT LS' workspace (`-data`) and the Kotlin server's
+state (`--system-path`) are folders of WEEP's cache, one per server and root
+(`server-state/<row>/<name>-<hash>`). JDT LS' Eclipse files stay there too
+(`-Djava.import.generatesMetadataFilesAtProjectRoot=false`, a system property: the setting of
+that name is not read from LSP). A Gradle import still leaves Gradle's `.gradle/` and JDT's
+`bin/` in the project, a Maven import `target/`. The Kotlin server also writes under the
+user's `~/.cache/JetBrains` and `~/.config/JetBrains`. A folder with no build file is left
+untouched by both.
+
+## The network
+
+| What goes out | When | WEEP's guard |
+|---|---|---|
+| The list of Gradle's versions (`services.gradle.org/versions/all`) | JDT LS' every start | The `jvm` environment: no host resolves. Tested: the server's log holds `UnknownHostException: services.gradle.org` |
+| A Gradle distribution (`services.gradle.org/distributions`, then GitHub's release assets) | A Gradle import of a project whose wrapper names a version not yet downloaded, or with no wrapper | The same; the import fails and is said |
+| Gradle plugins and dependencies (`plugins.gradle.org`, `repo.maven.apache.org`, the build file's own repositories), sources too | A Gradle import, a build, a test run | The import: offline setting and the guard. The user's own runs: the user's network (decision 10) |
+| Maven plugins and dependencies | A Maven import (inside JDT LS' JVM), a build | The import: offline setting and the guard. The user's own runs: the user's network |
+| JetBrains' table of regions (a CloudFront address), then whatever the Kotlin server's imports fetch | The Kotlin server's start | The `jvm` environment (observed: no connection but the loopback's); its telemetry is off by its own default (`--data-sharing none`) |
+| Gradle's build scans, a build's own tasks | Only what the project's build does on the user's click | None: the user's act |
+| Maven Central's `maven-metadata.xml` (rung 5's help) | A build file open with `weep.maven.registryLookups` true in the user's own settings | Off by default; decision 8's exclusions |
+| A JDK | Never by WEEP | Gradle's own toolchain download (`foojay`) is the build's, on the user's click; under the import it is stopped by the guard |
+| The java-debug jar (rung 4) | The user's click | Pinned, size and SHA-256 |
+
+No test reaches the network: the live tests run under the guard with projects that need
+nothing outside them.
+
+## Environment notes
+
+- **A JVM takes `user.home` from the system's account, not from `HOME`.** Maven's `~/.m2`,
+  Eclipse's `~/.eclipse` and Java's `~/.java` follow it. During the probe, before this was
+  seen, runs wrote into the owner's real home: `~/.m2/repository` (created 2026-12-22 09:40;
+  98 MB: IDEA's own JPS Kotlin distribution from the live lane and one `mvn test` of this
+  lane), `~/IdeaProjects/IdeaHome` (empty, IDEA's first start),
+  `~/.eclipse/592496987_linux_gtk_x86_64` (15 MB, JDT LS' configuration area for the nix
+  store's install). They were left in place for the owner to remove or keep; every later run
+  and every test sets `-Duser.home`.
+- **JDT LS' launcher** is a Python script: it needs `python3` and a `java` 21 or later
+  (`JAVA_HOME`, else `PATH`); nixpkgs' wraps both in.
+- **`JAVA_TOOL_OPTIONS`** makes every JVM print "Picked up JAVA_TOOL_OPTIONS: ..." on standard
+  error: harmless for a server on standard output; a run's console would show it, which is why
+  the guard is on the servers' rows and not on runs.
+- The Kotlin server's archive unpacks to 1.2 GB and its launcher ran on NixOS as shipped.
+- The scratch tools of this lane (a small LSP client under `strace` in bubblewrap, the Gradle
+  init scripts) are described here and not kept in the repository; the Gradle test listener is
+  eight lines and is rung 3's to write again.
+
+## Rung 0: text
+
+Built 2026-12-22 (`lane/java0`).
+
+- **Pack** `packs/jvm` ("Java and Kotlin"), bundled, the thirteenth; rows `java`, `kotlin`,
+  `kotlinscript`, `groovy`, `java-properties`. Fleet's names in the status bar, as seen: "Java",
+  "Kotlin", "Kotlin Script", "Groovy", "Properties". `pom.xml` has no row (decision 11).
+- **Grammars**: tree-sitter-java 0.23.5 and tree-sitter-properties 0.3.0 from crates.io;
+  tree-sitter-kotlin-ng 1.1.0 and murtaza64's tree-sitter-groovy vendored compact
+  (`crates/tree-sitter-kotlin-ng`, `crates/tree-sitter-groovy`: `parser.c` gzipped, the tables
+  packed as the C# grammar's are; Kotlin's static library 2.3 MB against 3.5 MB as published,
+  its tree the same). crates.io's `tree-sitter-groovy` 0.1.2 was tried first and dropped: it
+  does not read Gradle's scripts (`task hello(type: Exec)`, GString templates).
+- **Colours** on Fleet's keys, measured: `tests/jvm.rs` checks every run of colour Fleet
+  painted in five files (803 runs, read off the probe's shots) against what WEEP paints, with
+  each difference named in the test:
+  - a doc comment's tag (`@param`) and a `TODO` in a comment keep the comment's colour (as in
+    every language of WEEP so far);
+  - Kotlin: `catch` and `finally` are keywords (Fleet leaves them the text's colour); a label's
+    `@` is not `metadata`; a short template `$name` is the string's (the grammar's reading);
+    a script's top-level `val` is a property's;
+  - Groovy: a call used as a command's argument (`testImplementation platform(...)`) is not
+    painted as a call; a number Fleet missed is a number;
+  - `.properties`: a `!` comment, a key before `:` and an escaped space in a key are painted
+    as the format has them (Fleet knows `#` and `=` only).
+- **Symbols**: Java's types (a record with its components in its signature), methods,
+  constructors, fields, constants and enum constants; a compact source file's top-level method is a function. Kotlin's classes,
+  interfaces, objects, type aliases, functions, properties, enum entries. A `.properties`
+  file's keys. None for Groovy.
+- **Folds** by brackets and block comments in all three languages; Kotlin's `when`.
+- **Relations** (the gutter's inheritance marks) for Java, as C#'s: `extends`, `implements`.
+  None for Kotlin yet.
+- **`complete-statement`**: Java in C#'s form (a statement its `;`, a head its braces, an
+  interface's method its `;`, an annotation's line nothing); Kotlin in Go's (a head its
+  braces, no terminator).
+- **Syntax errors** are not problems for any of the four (the owner's list, 6).
+- **Icons**: WEEP's own outlines `weep/file-java`, `weep/file-kotlin`, `weep/file-groovy`
+  (Fleet's `file-types/java.svg`, `kotlin.svg`, `gradle.svg` are its drawings and were not
+  taken); `.properties` takes expui's. In the `tui` skin: `J` (blue), `K` (red), `G` (green).
+- Tested: `cargo test -p weep-syntax` (the lib's 120 and `tests/jvm.rs`' 11), `-p weep-lang`,
+  `-p weep-pack`, `-p weep` (996).
+- **Seen** on a screen at scale 2 (`xprobe.py`): in the `fleet` skin (display 410) a Java and
+  a Kotlin file's colours, the tree's icons, the status bar's "Java" and the Smart Mode card
+  for a missing server with its install line; in the `tui` skin (display 411) the Kotlin file,
+  the glyphs and the card.
+
+## Rung 1: the servers
+
+Built 2026-12-22 (`lane/java0`), tested against JDT LS 1.58.0 on OpenJDK 21.0.13 with Gradle
+8.14.4, and against `kotlin-lsp` 271.4960.0.
+
+- **Rows** (`packs/jvm/languages.toml`): `jdtls` on `java`, `kotlin-lsp` on `kotlin`; none on
+  `kotlinscript`, `groovy`, `java-properties`.
+- **`jdtls`**: the program `jdtls` with
+  `--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false`; its workspace by
+  `-data` in WEEP's cache (`state_folder_arg`); settings `weep.jdtls.*` as the section `java`,
+  sent at the start under `initializationOptions.settings` and pushed; the defaults of "What
+  makes the tools show", 2; the environment `jvm`; the install line only.
+- **`kotlin-lsp`**: the programs `kotlin-lsp` and `intellij-server`, each with `--stdio`; its
+  state by `--system-path`; the environment `jvm`; no settings; the install line only.
+- **Common code** (three small additions): `weep_toolchain::jvm` (the environment `jvm` and
+  `jvm.online`: `JAVA_TOOL_OPTIONS` with or without the guard, the user's own options kept);
+  `weep_lang::Server::network_key` (a row's key of the user's own settings that swaps the
+  row's environment for `<name>.online`; read in `servers::find_for_user`, claimed by the pack
+  as its other keys are); thirteen `USER_ONLY` rows for `weep.jdtls`.
+- **Tests** (`crates/weep-lsp/src/jvm.rs`, skipped with a message without the tools, every
+  JVM's home in the temporary folder):
+  - the rows and their defaults; a workspace's settings cannot turn a download on;
+  - JDT LS on a folder with no build file: the type error, completion, hover, definition,
+    references, rename; its state in the cache, nothing written beside the file, and its log
+    showing the request to `services.gradle.org` stopped;
+  - JDT LS importing a Gradle project offline with the machine's Gradle: one file's use of
+    another's class resolves; no `.project`, `.classpath`, `.settings` in the project;
+  - the Kotlin server: hover, definition, completion; its state in the cache, the project
+    untouched.
+- **Seen** on a screen with `jdtls` on `PATH` (displays 412 `fleet` and 413 `tui`), a folder
+  with one file: the type error underlined with its text beside the line and the count at the
+  top right, the lenses ("0 references"), the parameter hints, the server's colours over the
+  grammar's; the project folder left as it was. The Kotlin server was not started in the app
+  (its tests are the library's).
+- **Known**: WEEP asks `textDocument/diagnostic` and JDT LS 1.58 answers an internal error
+  (`UnsupportedOperationException`); its diagnostics are pushed and show, and nothing is told
+  to the user. A row's way to not ask is not built.
+- **Not run**: `tools/windows/cross.sh check` (it ends with 2 here: no source of rustc
+  1.100.0 in the nix store); the guard's Windows form (`NUL`) is unchecked.
+- **Not built**: an install on a click (decision 9); the JDK as a kind (rung 2), so JDT LS
+  runs on the launcher's own `java` and a project with no Gradle wrapper needs
+  `weep.jdtls.import.gradle.home` set by hand; JDT LS' own notifications (`language/status`,
+  its progress is the standard one and shows) and its `jdt://` documents; the Kotlin server's
+  pull diagnostics on a real Gradle project were not seen.
+
+## Ids
+
+WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
+`weep/file-groovy`; the settings key `weep.jvm.network`; the prefix `weep.jdtls`. Planned, not
+yet in use: `weep.maven.registryLookups`; the kind `jdk`; the runners `gradle-test`,
+`surefire`.
+
+## Left
+
+- The lanes of rungs 2 to 5, and rung 6.
+- The owner's nine points.
+- Maven in IDEA (the probe's gap); vscode-java-test; Kotlin debugging; Windows and macOS.
+
+## Out, and why
+
+Android, Kotlin Multiplatform, Amper, the frameworks, JPS, the profiler, the project model and
+its dialogs: lists B and C above.

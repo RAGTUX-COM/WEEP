@@ -218,6 +218,7 @@ fn keys_outside(id: &str, rows: &Rows) -> Vec<String> {
         }
         keys.extend(s.program_key.map(|k| (s.id, k)));
         keys.extend(s.arguments_key.map(|k| (s.id, k)));
+        keys.extend(s.network_key.map(|k| (s.id, k)));
     }
     for f in &rows.formatters {
         keys.push((f.id, f.mode_key));
@@ -259,6 +260,7 @@ pub fn reserved_ids() -> Vec<String> {
         keys.extend(s.more_sections.iter().map(|m| m.settings));
         keys.extend(s.program_key);
         keys.extend(s.arguments_key);
+        keys.extend(s.network_key);
     }
     for f in &rows.formatters {
         keys.extend([f.mode_key, f.glob_key]);

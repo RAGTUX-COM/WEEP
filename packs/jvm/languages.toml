@@ -1,0 +1,125 @@
+# The Java and Kotlin pack (`docs/java.md`): rung 0's grammars and comment
+# marks, rung 1's servers. The ids are VS Code's and the servers' (`java`,
+# `kotlin`, `groovy`; `java-properties` is vscode-java's for a
+# `.properties` file); the names the status bar shows are Fleet's, as seen
+# ("Java", "Kotlin", "Kotlin Script", "Groovy", "Properties").
+#
+# The later rungs put on the `java` and `kotlin` rows: rung 2 (run) the
+# toolchain kind `jdk` and the run types; rung 3 (tests) the runners; rung
+# 4 (debug) the adapter `java-debug`; rung 5 (build) the build tools
+# `gradle` and `maven`. A build file alone (`build.gradle`, `pom.xml`,
+# `settings.gradle.kts`) makes only its own row present, which brings no
+# tool and starts nothing (`docs/java.md`, "What makes the tools show").
+[[language]]
+id = "java"
+name = "Java"
+extensions = ["java"]
+grammar = "java"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["jdtls"]
+
+[[language]]
+id = "kotlin"
+name = "Kotlin"
+extensions = ["kt"]
+grammar = "kotlin"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["kotlin-lsp"]
+
+# A Kotlin script: `build.gradle.kts`, `settings.gradle.kts`, a `.main.kts`.
+# A row of its own, so that a Java project's Gradle script in Kotlin does
+# not make Kotlin's tools present; Kotlin's grammar reads it. No server
+# (decision 11, `docs/java.md`: a script is text until rung 5).
+[[language]]
+id = "kotlinscript"
+name = "Kotlin Script"
+extensions = ["kts"]
+grammar = "kotlin"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+
+# Groovy, for Gradle's `build.gradle` and `settings.gradle` first (Fleet
+# names them "Groovy"), and Groovy's own files.
+[[language]]
+id = "groovy"
+name = "Groovy"
+extensions = ["groovy", "gradle", "gvy", "gy", "gsh"]
+file_names = ["Jenkinsfile"]
+grammar = "groovy"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+
+# `.properties` files (`gradle.properties`, `application.properties`,
+# `gradle-wrapper.properties`).
+[[language]]
+id = "java-properties"
+name = "Properties"
+extensions = ["properties"]
+grammar = "properties"
+line_comment = "# "
+
+# Eclipse JDT LS (EPL-2.0), one a workspace: it imports every Gradle and
+# Maven project below its folder itself. Started by its own launcher
+# (`jdtls`, the script its releases carry in `bin`, which package managers
+# put on `PATH`; it needs a Java 21 or later and Python 3).
+#
+# What keeps it quiet (`docs/java.md`, "What makes the tools show", all
+# checked against 1.58.0 under `strace`):
+# - the `jvm` environment: no host name resolves in its JVM or in the
+#   Gradle daemon it starts, until the user's own `weep.jvm.network` is
+#   true. Without it the server asks `services.gradle.org` for Gradle's
+#   versions at every start, whatever its settings;
+# - its imports run offline (`import.gradle.offline`, `import.maven.offline`)
+#   and download no sources;
+# - its workspace (`-data`) is a folder of WEEP's cache, and its Eclipse
+#   files (`.project`, `.classpath`, `.settings`) go there, not into the
+#   project (`java.import.generatesMetadataFilesAtProjectRoot`, a system
+#   property). A Gradle import still writes Gradle's own `.gradle` and
+#   JDT's `bin` into the project, a Maven one Maven's `target`.
+# Its settings are VS Code's `java.*`, here `weep.jdtls.*`, sent at the
+# start (`initializationOptions.settings`) and pushed.
+[[server]]
+id = "jdtls"
+name = "Eclipse JDT LS"
+programs = [{ name = "jdtls", args = ["--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false"] }]
+root_markers = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "pom.xml"]
+roots = "workspace"
+settings = "weep.jdtls"
+section = "java"
+defaults = '''{
+  "import": {"gradle": {"enabled": true, "offline": {"enabled": true}}, "maven": {"enabled": true, "offline": {"enabled": true}}},
+  "maven": {"downloadSources": false, "updateSnapshots": false},
+  "eclipse": {"downloadSources": false},
+  "configuration": {"updateBuildConfiguration": "automatic"}
+}'''
+init_settings_at = "settings"
+push_settings = true
+state_folder_arg = "-data"
+environment = "jvm"
+network_key = "weep.jvm.network"
+install = { line = "brew install jdtls (or your system's jdtls package)" }
+
+# JetBrains' Kotlin server (`kotlin-lsp`; its entry is `intellij-server`):
+# Alpha, partly closed (its repository is Apache-2.0 and says the server
+# holds proprietary parts), 380 MB with its own Java. WEEP speaks LSP to
+# one the user installed and installs none itself (decision 2,
+# `docs/java.md`). fwcd's `kotlin-language-server` is not listed: its
+# authors call it deprecated in this one's favour.
+# Under the `jvm` environment too: without it the server fetches a table
+# of its regions' addresses at its start (seen under `strace`, 271.4960.0).
+# Its state is a folder of WEEP's cache (`--system-path`).
+[[server]]
+id = "kotlin-lsp"
+name = "Kotlin LSP"
+programs = [
+    { name = "kotlin-lsp", args = ["--stdio"] },
+    { name = "intellij-server", args = ["--stdio"] },
+]
+root_markers = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "pom.xml"]
+roots = "workspace"
+state_folder_arg = "--system-path"
+environment = "jvm"
+network_key = "weep.jvm.network"
+install = { line = "brew install JetBrains/utils/kotlin-lsp (or its release, on PATH)" }

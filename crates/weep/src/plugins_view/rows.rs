@@ -339,6 +339,7 @@ mod tests {
                 "python",
                 "dotnet",
                 "go",
+                "jvm",
                 "zig",
                 "gone"
             ]

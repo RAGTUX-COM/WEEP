@@ -974,6 +974,15 @@ kind's colour, a wrapped line's link split over its rows as the run tool splits 
 - **EF Core's commands**: the prompt (a list of projects, then a field) and the run tab; nothing
   of their own.
 
+
+### Java and Kotlin (`docs/java.md`)
+
+Rungs 0 and 1 draw nothing new. The files' glyphs are letters in the icons' colours: `J` (blue)
+for Java, `K` (red) for Kotlin and a Kotlin script, `G` (green) for Groovy and a `build.gradle`
+(`skin::file_glyph`; a `.properties` file and `pom.xml` keep the plain dot). A missing server's
+card is the Smart Mode card as for any server. Seen 2026-12-22 (`xprobe.py`, display 411): the
+tree, the tab and a Kotlin file's colours, the card for a missing Kotlin server.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

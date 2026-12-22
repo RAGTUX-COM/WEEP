@@ -1110,6 +1110,10 @@ impl SyntaxTree {
             }
             Language::Jig => walk_jig(root, text, &mut out),
             Language::Go => crate::go::walk(root, text, &mut out),
+            Language::Java => crate::jvm::walk_java(root, text, &mut out),
+            Language::Kotlin => crate::jvm::walk_kotlin(root, text, &mut out),
+            Language::Properties => crate::jvm::walk_properties(root, text, &mut out),
+            Language::Groovy => {}
             // The module files list nothing (an estimate: Fleet's tool was
             // not seen on them).
             Language::GoMod | Language::GoSum | Language::GoWork => {}

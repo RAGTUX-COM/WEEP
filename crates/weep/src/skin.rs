@@ -621,6 +621,12 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         // The Go pack: its letter in the blue of Fleet's "GO" tile (an
         // estimate); the module files a text file's dot.
         Some("go") => ("G", theme.icon_blue),
+        // The Java and Kotlin pack: the letters, Java's in the blue of
+        // Fleet's "J", Kotlin's red, Groovy's green (estimates); a
+        // properties file a text file's dot.
+        Some("java") => ("J", theme.icon_blue),
+        Some("kotlin" | "kotlinscript") => ("K", theme.icon_red),
+        Some("groovy") => ("G", theme.icon_green),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),

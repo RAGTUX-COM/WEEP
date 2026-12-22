@@ -30,6 +30,8 @@
 //!   SDK's kind.
 //! - [`go`]: the environment of every Go process WEEP starts (the Go pack),
 //!   and the Go toolchain's kind.
+//! - [`jvm`]: the environment of every JVM WEEP starts for a language
+//!   server (the Java and Kotlin pack): no host name resolves.
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -41,6 +43,7 @@ pub mod dotnet;
 pub mod go;
 #[cfg(windows)]
 pub mod job;
+pub mod jvm;
 pub mod node;
 pub mod python;
 pub mod rust;
@@ -120,11 +123,15 @@ pub fn kinds() -> &'static [Kind] {
 /// a formatter's row and an install manager give: each variable set, or
 /// taken away with `None`; nothing for a name of no such family. `dotnet`
 /// is the .NET SDK's ([`dotnet::environment`]), `go` Go's
-/// ([`go::environment`]: no toolchain or module downloaded).
+/// ([`go::environment`]: no toolchain or module downloaded), `jvm` a
+/// JVM's kept off the network ([`jvm::environment`]) and `jvm.online` the
+/// same let onto it ([`jvm::online_environment`]).
 pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment(),
         "go" => go::environment(),
+        "jvm" => jvm::environment(),
+        "jvm.online" => jvm::online_environment(),
         _ => Vec::new(),
     }
 }
@@ -136,6 +143,8 @@ pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)
     match name {
         "dotnet" => dotnet::environment_at(dir),
         "go" => go::environment(),
+        "jvm" => jvm::environment(),
+        "jvm.online" => jvm::online_environment(),
         _ => Vec::new(),
     }
 }

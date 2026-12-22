@@ -493,6 +493,14 @@ pub struct Server {
     /// A user settings key for extra process arguments, as an array of
     /// strings. It belongs to the command line alone.
     pub arguments_key: Option<&'static str>,
+    /// The Java and Kotlin pack's rung 1: a key of the user's own settings
+    /// (never a workspace's) that lets the server's process reach the
+    /// network. The row's [`Server::environment`] is the one that keeps it
+    /// off (`jvm`: no host name resolves); with the key set to `true` the
+    /// process gets the environment `<name>.online` in its place
+    /// (`weep_lsp::servers::find_for_user`; rule 4 of admission: nothing
+    /// to the network but on a `weep.` key of the user's own).
+    pub network_key: Option<&'static str>,
     /// The web pack's step 7: the server's own notifications after which
     /// the colours of its open files are asked again (Tailwind's
     /// `@/tailwindCSS/projectInitialized`: its project is built after the
@@ -869,6 +877,7 @@ impl Server {
         settings_in_change: false,
         program_key: None,
         arguments_key: None,
+        network_key: None,
         colours_again: &[],
         messages: &[],
         logged: &[],
@@ -1678,18 +1687,19 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server, Svelte's and FsAutoComplete never ask
-            // for their settings; Svelte's takes them at the start too, and
-            // Ruff there alone (the Python pack), restarted on a change.
+            // Only the JSON server, Svelte's, FsAutoComplete and JDT LS take
+            // their settings pushed; Svelte's and JDT LS take them at the
+            // start too, and Ruff there alone (the Python pack), restarted
+            // on a change.
             assert_eq!(
                 s.push_settings,
-                ["json", "svelte", "fsautocomplete"].contains(&s.id),
+                ["json", "svelte", "fsautocomplete", "jdtls"].contains(&s.id),
                 "{}",
                 s.id
             );
             assert_eq!(
                 s.init_settings_at.is_some(),
-                ["svelte", "ruff"].contains(&s.id),
+                ["svelte", "ruff", "jdtls"].contains(&s.id),
                 "{}",
                 s.id
             );

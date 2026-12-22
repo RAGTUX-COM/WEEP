@@ -7611,6 +7611,66 @@ seen on Go), `complete-statement`'s Go form, Enter's indent after `case …:` an
 (`weep_syntax::indent`), the tui glyph `G` in `icon_blue`, the name "Go Checksums" for
 `go.sum`'s row.
 
+## Java and Kotlin: the colours of a file (Linux, `xprobe.py` display 410, scale 2, 2026-12-22)
+
+The Java and Kotlin pack's rung 0 (`docs/java.md`, "Rung 0: text"). Fleet 1.48 on a folder of
+`Shapes.java` (78 lines), `Shapes.kt` (81 lines), `build.gradle`, `settings.gradle.kts`,
+`application.properties` and a `pom.xml`, Smart Mode off (Escape on the Trust dialog), the dark
+theme, a 1280 x 800 window at scale 2; the two long files shot at their top, middle and end. No
+backend ran: Fleet's JVM Smart Mode is an IntelliJ backend, so what was measured is Fleet's own
+text highlighting. The five files WEEP has rows for are `crates/weep-syntax/tests/data/jvm/`,
+and beside each stands what Fleet painted, one run of one colour a line (`<name>.fleet.tsv`:
+line, column, colour, text; 803 runs), read off the shots by a script sampling each character's
+cell (kept in the lane's scratch folder, not in the repo). `tests/jvm.rs` checks every run
+against what WEEP paints and names each difference.
+
+Fleet's status bar read "Java" and "Select JDK" for the `.java` file, "Kotlin" and "Select JDK"
+for `.kt`, "Kotlin Script" and "Select JDK" for `.kts`, "Groovy" for `build.gradle`, "Properties"
+for `.properties`, "XML" for `pom.xml`. Its tree showed a blue J tile for Java, Kotlin's violet
+K, Gradle's elephant for both Gradle files, a blue hexagon for `.properties` and an orange
+`</>` for `pom.xml`. WEEP's Java, Kotlin and Groovy icons are its own outlines (`weep/file-java`,
+`weep/file-kotlin`, `weep/file-groovy`): estimates of nothing of Fleet's; a Gradle file in WEEP
+takes its language's icon (Groovy's or Kotlin's), not an elephant.
+
+| Colour | Key | Java | Kotlin |
+|---|---|---|---|
+| `#82D2CE` | `keyword` | keywords, primitive types, `this`, `true`, `false`, `null`, `var` is a type | keywords, `true`, `false`, `null`; not `catch` and `finally` |
+| `#87C3FF` | `identifier.type` | a type's name where it is declared | every type, used or declared |
+| `#ADD1DE` | `identifier.typeParameter` | every type in use (`String`, `List`, `T`) | a type parameter where it is declared |
+| `#E0E1E4` | text | a type after `extends`, `implements`, `throws`, `new`; parameters, locals, packages, operators | parameters, locals, a constructor's `val`, a label's name |
+| `#FFFFFF` semi-bold | `identifier.function.declaration` | a method's and a constructor's declared name | a function's declared name |
+| `#EBC88D` | `identifier.function.call`, `number` | a called method; numbers | a called function, a constructor's call; numbers |
+| `#AF9CFF` | `identifier.field` | a declared field | a property declared in a file or a class |
+| `#AF9CFF` italic | `identifier.field.static` | an enum's constant | an enum's entry |
+| `#A8CC7C` | `metadata` | an annotation with its `@` | an annotation; a label's `@` |
+| `#E394DC` | `string` | strings, text blocks, characters, their escapes too | strings |
+| `#82D2CE` | `string.escape` | | an escape, a template's `${`, `}` and `$` |
+| `#8F97A0` | `comment` | a `//` comment | the same |
+| `#909191` | `comment.doc` | a `/* */` and a `/** */` comment | the same |
+| `#81DE8A` | `comment.todo` | `TODO` and what follows it in a line comment | the same |
+| `#82D2CE` | `comment.doc.tag` | `@param` in a doc comment | the same |
+
+Groovy (`build.gradle`): a call with parentheses or a closure (`plugins {`, `mavenCentral()`)
+`#EBC88D`, a command without either (`id`, `implementation`, `println`) the text's; strings
+`#E394DC` with a GString's template the text's; `def`, `if`, `return`, `true`, `null` keywords; a
+`//` comment `#8F97A0` (no `TODO` colour); one number in `def limit = 10` was left the text's.
+`.properties`: a `#` comment `#8F97A0`, a key before `=` `#82D2CE`, the rest the text's; Fleet
+does not know a `!` comment, a `:` separator or an escaped space in a key. `pom.xml` (no row in
+WEEP): tag names `#87C3FF`, brackets `#545556`, attributes `#AF9CFF`, values `#E394DC`, comments
+`#909191`.
+
+**Where WEEP differs, on purpose** (each named in `tests/jvm.rs`): a doc comment's tag keeps the
+comment's colour; Kotlin's `catch` and `finally` are keywords; a Kotlin label's `@` is the
+text's and `this@name`'s whole first token a keyword; a short template `$name` is the string's;
+a script's top-level `val` is a property's; in Groovy a call that is a command's argument is the
+text's and every number is a number; a `.properties` file is painted as the format reads.
+
+**Estimates** (WEEP's own, nothing of Fleet's measured): the three icons and their `tui` glyphs
+(`J` blue, `K` red, `G` green); the symbols' kinds (a Java interface and a Kotlin interface as a
+trait, a record as a struct, a Kotlin type alias as a type); `complete-statement`'s forms for
+Java (C#'s) and Kotlin (Go's); the Smart Mode card's words for a missing JDT LS or Kotlin
+server (the common card, with the rows' install lines).
+
 ## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
 
 The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,

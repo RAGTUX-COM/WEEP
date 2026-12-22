@@ -23,6 +23,7 @@ mod gotests;
 pub mod grammars;
 mod highlight;
 pub mod indent;
+mod jvm;
 pub mod layers;
 mod markdown;
 /// A Markdown code span's key (WEEP's own, `docs/weep-ids.md`).
@@ -99,6 +100,13 @@ pub enum Language {
     GoMod,
     GoSum,
     GoWork,
+    /// The Java and Kotlin pack (`docs/java.md`): Java, Kotlin (`.kt` and
+    /// the `.kts` scripts, one grammar for both rows), Groovy for Gradle's
+    /// `build.gradle`, and `.properties` files.
+    Java,
+    Kotlin,
+    Groovy,
+    Properties,
     /// Markdown's inline grammar (tree-sitter-md's second): emphasis, links,
     /// code spans and inline HTML inside a paragraph or a heading. Never a
     /// file's own grammar: a layer of a Markdown file per `inline` node
@@ -111,7 +119,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 28;
+pub(crate) const LANGUAGES: usize = 32;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -193,6 +201,10 @@ impl Language {
             Language::GoMod => "gomod",
             Language::GoSum => "gosum",
             Language::GoWork => "gowork",
+            Language::Java => "java",
+            Language::Kotlin => "kotlin",
+            Language::Groovy => "groovy",
+            Language::Properties => "properties",
             Language::MarkdownInline => "markdown_inline",
             Language::Pack(grammar) => grammar.name(),
         }
@@ -217,6 +229,8 @@ impl Language {
             Language::GoMod => "go.mod",
             Language::GoSum => "go.sum",
             Language::GoWork => "go.work",
+            // The Java and Kotlin pack: the id vscode-java gives the files.
+            Language::Properties => "java-properties",
             other => other.grammar(),
         }
     }
@@ -306,6 +320,11 @@ impl Language {
     /// are not: their grammars lag the `go` command (`go.mod`'s has no
     /// `godebug`, `go.work`'s no `toolchain`), and gopls says what is
     /// wrong in a `go.mod`.
+    ///
+    /// Java's, Kotlin's and Groovy's are not: Java's grammar lags the
+    /// language (Java 25's `import module java.base;` reads as an error),
+    /// Kotlin's and Groovy's are younger still, and the servers say what
+    /// is wrong (`docs/java.md`, "Rung 0: text").
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
@@ -326,6 +345,10 @@ impl Language {
                 | Language::GoMod
                 | Language::GoSum
                 | Language::GoWork
+                | Language::Java
+                | Language::Kotlin
+                | Language::Groovy
+                | Language::Properties
         )
     }
 
@@ -358,6 +381,10 @@ impl Language {
             Language::GoMod,
             Language::GoSum,
             Language::GoWork,
+            Language::Java,
+            Language::Kotlin,
+            Language::Groovy,
+            Language::Properties,
             Language::MarkdownInline,
         ]
     }
@@ -447,6 +474,10 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     // The Go pack (`docs/fleet-probe.md`, "Go: the colours of a file"): a
     // struct field's tag, Fleet's own Go key (the text's colour).
     ("go.tag", "metadata.structTag.key.go"),
+    // The Java and Kotlin pack (`docs/fleet-probe.md`, "Java and Kotlin:
+    // the colours of a file"): an enum's constant where it is declared, in
+    // the italics Fleet paints it (its theme's `identifier.field.static`).
+    ("constant.enum", "identifier.field.static"),
     // Markdown (`markdown`): WEEP's own capture names, on the keys Fleet
     // paints a Markdown editor with (`docs/fleet-probe.md`, "Markdown's
     // source: colours and folds"); a link's and its parts' keys are several at once.
@@ -764,6 +795,34 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Java => HighlightConfiguration::new(
+            tree_sitter_java::LANGUAGE.into(),
+            "java",
+            jvm::JAVA_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Kotlin => HighlightConfiguration::new(
+            tree_sitter_kotlin_ng::LANGUAGE.into(),
+            "kotlin",
+            jvm::KOTLIN_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Groovy => HighlightConfiguration::new(
+            tree_sitter_groovy::LANGUAGE.into(),
+            "groovy",
+            jvm::GROOVY_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Properties => HighlightConfiguration::new(
+            tree_sitter_properties::LANGUAGE.into(),
+            "properties",
+            jvm::PROPERTIES_HIGHLIGHTS,
+            "",
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -936,6 +995,10 @@ fn injections(language: Language) -> &'static str {
         | Language::GoMod
         | Language::GoSum
         | Language::GoWork
+        | Language::Java
+        | Language::Kotlin
+        | Language::Groovy
+        | Language::Properties
         | Language::Pack(_) => "",
     }
 }

@@ -1,0 +1,8 @@
+# A bundled pack (`docs/plugins.md`): Java and Kotlin (`docs/java.md`), in
+# the format a third party writes. One pack for both (decision 11): they
+# share the JDK, Gradle and Maven, the debugger and the test runner the
+# later rungs bring.
+id = "jvm"
+name = "Java and Kotlin"
+version = "0.1.0"
+description = "Java and Kotlin: the grammars and comments of Java, Kotlin, Gradle's Groovy scripts and properties files (rung 0), Eclipse JDT LS and JetBrains' Kotlin server (rung 1); the JDK, Gradle and Maven come with the later rungs"

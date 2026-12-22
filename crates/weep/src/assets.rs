@@ -162,6 +162,11 @@ bundle!(
     // The Go pack: a G and an o, WEEP's own outline (no Fleet or GoLand
     // drawing; the expui set has none).
     "icons/weep/file-go.svg",
+    // The Java and Kotlin pack: a J, a K, and a G with a small y for
+    // Groovy, WEEP's own outlines (no Fleet or IntelliJ drawing).
+    "icons/weep/file-java.svg",
+    "icons/weep/file-kotlin.svg",
+    "icons/weep/file-groovy.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -583,6 +588,12 @@ pub fn file_icon(name: &str) -> &'static str {
         // the text icon, as Fleet shows them.
         Some("go") => "weep/file-go",
         Some("go.mod" | "go.work" | "go.sum") => TEXT_FILE_ICON,
+        // The Java and Kotlin pack: WEEP's own outlines; a Kotlin script
+        // Kotlin's, a properties file the expui set's.
+        Some("java") => "weep/file-java",
+        Some("kotlin" | "kotlinscript") => "weep/file-kotlin",
+        Some("groovy") => "weep/file-groovy",
+        Some("java-properties") => "expui/fileTypes/properties",
         Some("sql") => "expui/fileTypes/sql",
         Some("csv" | "tsv") => "expui/fileTypes/csv",
         _ => match ext.as_str() {
@@ -688,6 +699,13 @@ mod tests {
             ("go.mod", "expui/fileTypes/text"),
             ("go.work", "expui/fileTypes/text"),
             ("go.sum", "expui/fileTypes/text"),
+            ("Shapes.java", "weep/file-java"),
+            ("Shapes.kt", "weep/file-kotlin"),
+            ("build.gradle.kts", "weep/file-kotlin"),
+            ("build.gradle", "weep/file-groovy"),
+            ("Jenkinsfile", "weep/file-groovy"),
+            ("gradle.properties", "expui/fileTypes/properties"),
+            ("pom.xml", "expui/fileTypes/xml"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),

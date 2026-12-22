@@ -537,6 +537,26 @@ Rung 4 (the debugger, lane `go-debug`): no action and no setting. Names of WEEP'
 | `adapters/dlv` | folder in WEEP's config folder | Where the install link's `go install github.com/go-delve/delve/cmd/dlv@latest` puts `dlv` (`GOBIN`) |
 | `__debug_bin` | file name | The program Delve builds for a `debug` or `test` launch, named by WEEP in the session's own folder (beside the socket), removed with it |
 
+## The Java and Kotlin pack (`docs/java.md`)
+
+Rungs 0 and 1 add no action. Fleet's `java.runtimes`, `gradle.*`, `maven.*`, the action
+`choose-jdk` and the run.json types `gradle`, `maven`, `maven-run`, `java-source-run` are Fleet's
+and come with the rungs that do what they name. The rows' ids `java`, `kotlin`, `groovy` and
+`java-properties` are VS Code's. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `jvm` | bundled pack id | The pack, "Java and Kotlin" in the Plugins tab, `packs/jvm`; `weep.packs.disabled` takes it out whole |
+| `kotlinscript` | row id | A `.kts` file ("Kotlin Script", Fleet's name): Kotlin's grammar, no server |
+| `java`, `kotlin`, `groovy`, `properties` | grammar names | tree-sitter-java, `crates/tree-sitter-kotlin-ng`, `crates/tree-sitter-groovy`, tree-sitter-properties |
+| `constant.enum` | highlight capture name | `weep-syntax`'s capture table: an enum's constant, painted Fleet's `identifier.field.static` (italic, as Fleet paints it in Java and Kotlin) |
+| `weep.jdtls.*` | settings prefix | Eclipse JDT LS' own settings by VS Code's names without `java.` (`weep.jdtls.import.gradle.home`, `weep.jdtls.format.enabled`), its section `java`, sent at the start under `initializationOptions.settings` and pushed. The row's defaults keep its imports offline and download no sources; what downloads, the Gradle and the JVMs it runs are read from the user's own settings only (`servers::USER_ONLY`) |
+| `weep.jvm.network` | setting, bool, default `false` | Lets the JVM servers (JDT LS, the Kotlin server) and the Gradle daemons they start resolve host names. Read from the user's own settings only (`Server::network_key`). Off: the servers run with `-Djdk.net.hosts.file` naming the null device in `JAVA_TOOL_OPTIONS` |
+| `jvm`, `jvm.online` | environment families (`environment = "jvm"`) | `JAVA_TOOL_OPTIONS` with the option above added to the user's own, or with it taken out (`weep_toolchain::jvm`) |
+| `network_key` | server row field (pack format) | A key of the user's own settings that, set to true, starts the server under `<environment>.online` in place of its environment |
+| `server-state/jdtls`, `server-state/kotlin-lsp` | folders in WEEP's cache | JDT LS' workspace (`-data`) and the Kotlin server's state (`--system-path`), one folder per root |
+| `weep/file-java`, `weep/file-kotlin`, `weep/file-groovy` | icon names | WEEP's own outlines: a J, a K, a G with a small y (`crates/weep/assets/icons/weep/`) |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,

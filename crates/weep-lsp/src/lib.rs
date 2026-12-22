@@ -142,6 +142,10 @@ mod fsharp;
 #[cfg(test)]
 mod go;
 
+// The Java and Kotlin pack's rung 1: JDT LS and the Kotlin server.
+#[cfg(test)]
+mod jvm;
+
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]
 mod frameworks;

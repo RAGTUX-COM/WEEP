@@ -139,6 +139,7 @@ pub fn language_id(path: &Path) -> Option<&'static str> {
         "go" => "go",
         "java" => "java",
         "kt" | "kts" => "kotlin",
+        "groovy" | "gradle" | "gvy" | "gy" | "gsh" => "groovy",
         "c" | "h" => "c",
         // Every extension the language table reads as C++ (`weep_lang`'s
         // row; the two lists are held alike by a test in the app).

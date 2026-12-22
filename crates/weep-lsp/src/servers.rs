@@ -469,6 +469,12 @@ pub fn find_for_user(
     let mut command = configured(server, user).map_or_else(|| find(server, root, own), Ok)?;
     // The .NET SDK's kind: the install chosen for `root` kept.
     command.env = row_environment(server, Some(root));
+    // The Java and Kotlin pack: the network, opened by the user's own key.
+    if let (Some(name), Some(key)) = (server.environment, server.network_key) {
+        if user.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
+            command.env = weep_toolchain::environment_of_at(&format!("{name}.online"), root);
+        }
+    }
     if let Some(args) = server
         .arguments_key
         .and_then(|key| user.get(key))
@@ -975,6 +981,22 @@ pub const USER_ONLY: &[(&str, &str, bool)] = &[
     ("weep.gopls", "/buildFlags", false),
     ("weep.gopls", "/vulncheck", false),
     ("weep.gopls", "/codelenses", false),
+    // The Java and Kotlin pack: what lets JDT LS' imports download (their
+    // offline switches, the sources), the Gradle they run and what it is
+    // started with, the JVMs it knows and its own JVM's options.
+    ("weep.jdtls", "/import/gradle/offline", false),
+    ("weep.jdtls", "/import/maven/offline", false),
+    ("weep.jdtls", "/import/gradle/home", false),
+    ("weep.jdtls", "/import/gradle/java", false),
+    ("weep.jdtls", "/import/gradle/arguments", false),
+    ("weep.jdtls", "/import/gradle/jvmArguments", false),
+    ("weep.jdtls", "/import/gradle/user", false),
+    ("weep.jdtls", "/maven/downloadSources", false),
+    ("weep.jdtls", "/maven/updateSnapshots", false),
+    ("weep.jdtls", "/eclipse/downloadSources", false),
+    ("weep.jdtls", "/configuration/maven", false),
+    ("weep.jdtls", "/configuration/runtimes", false),
+    ("weep.jdtls", "/jdt/ls", false),
 ];
 
 /// The user's key that lets the servers fetch (`docs/web/markup.md`: the
