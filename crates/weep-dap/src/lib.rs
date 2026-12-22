@@ -37,6 +37,7 @@ mod server;
 pub mod transport;
 mod tree;
 
+pub use adapters::link_only as link_only_adapter;
 pub use adapters::{attach_to, find_in as find_adapter_in, has_formatters, JS_DEBUG};
 pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,

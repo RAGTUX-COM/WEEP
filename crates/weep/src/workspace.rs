@@ -45,6 +45,7 @@ mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifica
 mod problems; // M12: the Problems tool's side (the common tools)
 mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
+mod repl; // the Python pack: its consoles (Fleet's python/console/*), the editor's code sent to one
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
 mod smart;
@@ -163,6 +164,10 @@ pub enum Tool {
     ParallelStacks,
     Preview,
     Problems,
+    /// The Python pack's console, Fleet's "Python REPL" (`repl_tool.rs`):
+    /// many, told apart by `instance`, as terminals; offered only where a
+    /// Python file is (`pack::LANGUAGE_TOOLS`).
+    PythonConsole,
     /// The databases pack: what the SQL console's runs gave, the log and
     /// the results (`query_output.rs`); WEEP's own.
     QueryOutput,
@@ -191,7 +196,7 @@ pub enum Tool {
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them, ignoring case
     /// ("Terminal", "Tests", "TODO").
-    pub const ALL: [Tool; 27] = [
+    pub const ALL: [Tool; 28] = [
         Tool::Bookmarks,
         Tool::Breakpoints,
         Tool::BuildOutput,
@@ -212,6 +217,7 @@ impl Tool {
         Tool::ParallelStacks,
         Tool::Preview,
         Tool::Problems,
+        Tool::PythonConsole,
         Tool::QueryOutput,
         Tool::Run,
         Tool::Search,
@@ -243,6 +249,8 @@ impl Tool {
             Tool::ParallelStacks => "Parallel Stacks",
             Tool::Preview => "Preview",
             Tool::Problems => "Problems",
+            // Fleet's actions' word ("New Python REPL Tool").
+            Tool::PythonConsole => "Python REPL",
             Tool::QueryOutput => "Query Output",
             Tool::Run => "Run",
             Tool::Search => "Search",
@@ -279,6 +287,7 @@ impl Tool {
             Tool::ParallelStacks => "weep/stacks",
             Tool::Preview => "weep/preview",
             Tool::Problems => "expui/toolwindows/problems",
+            Tool::PythonConsole => "weep/console",
             Tool::QueryOutput => "weep/console",
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
@@ -1259,6 +1268,11 @@ pub struct Workspace {
     /// The terminals (M5), by the id their panel tab carries.
     terminals: Vec<(usize, Entity<TerminalView>)>,
     next_terminal: usize,
+    /// The Python pack's consoles, by their tabs' instance, and the one
+    /// used last (where the editor's code goes).
+    repls: Vec<(usize, Entity<crate::repl_tool::ReplView>)>,
+    next_repl: usize,
+    last_repl: Option<usize>,
     /// The run tool's tabs (M6), by the id their panel tab carries; the
     /// Run & Debug popup while open; the recent runs' names, most recent first.
     runs: Vec<(usize, Entity<RunView>)>,
@@ -1565,6 +1579,9 @@ impl Workspace {
             notifications_return: None,
             terminals: Vec::new(),
             next_terminal: 0,
+            repls: Vec::new(),
+            next_repl: 0,
+            last_repl: None,
             runs: Vec::new(),
             next_run: 0,
             run_popup: None,
@@ -3521,6 +3538,12 @@ impl Workspace {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
             return;
         }
+        if tool == Tool::PythonConsole {
+            // The last console, or a new one.
+            self.chooser = None;
+            self.python_console_jump_to_tool(&PythonConsoleJumpToTool, window, cx);
+            return;
+        }
         // A tool dragged among the editor's tabs is shown there.
         if let Some((p, ix)) = self.hosted_tool(|t| t.tool == tool) {
             self.chooser = None;
@@ -4938,6 +4961,10 @@ impl Workspace {
             Tool::Database => self.databases.tool.clone().into_any_element(),
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
+            Tool::PythonConsole => match self.repl_view(tab.instance) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
             Tool::Notifications => self.notifications_view().into_any_element(),
             Tool::Terminal => match self.terminal_view(tab.instance) {
                 Some(view) => view.clone().into_any_element(),
@@ -5495,6 +5522,9 @@ impl Workspace {
                 .map(|v| v.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
+                .map(|v| v.read(cx).tui_bars()),
+            Some(Tool::PythonConsole) => tab
+                .and_then(|t| self.repl_view(t.instance))
                 .map(|v| v.read(cx).tui_bars()),
             // M8: the debugger tools' lists.
             Some(Tool::Debug) => Some(self.debug_views.debug.read(cx).tui_bars()),
@@ -7218,6 +7248,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_breakpoints_tool))
             .on_action(cx.listener(Self::debug_console_jump_to_tool))
             .on_action(cx.listener(Self::debug_console_new_tool))
+            .on_action(cx.listener(Self::python_console_jump_to_tool))
+            .on_action(cx.listener(Self::python_console_new_tool))
+            .on_action(cx.listener(Self::python_console_send))
+            .on_action(cx.listener(Self::python_console_interrupt))
+            .on_action(cx.listener(Self::python_console_restart))
             .on_action(cx.listener(Self::diff_two_files))
             .on_action(cx.listener(Self::diff_with_clipboard))
             .on_action(cx.listener(Self::unsplit))

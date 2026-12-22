@@ -202,16 +202,45 @@ impl Workspace {
         let settings = crate::settings::for_root(cx, &self.root).values().clone();
         let user = Self::settings(cx).values().clone();
         let mut changed = false;
+        let mut restart: Vec<usize> = Vec::new();
         // M11: every server's own keys, as its row names them.
-        for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
-            let (mut config, sections) = weep_lsp::servers::trusted(server.row, &settings, &user);
+        for (ix, server) in self.smart.servers.iter_mut().enumerate() {
+            if server.exited {
+                continue;
+            }
+            let (mut config, mut sections) =
+                weep_lsp::servers::trusted(server.row, &settings, &user);
+            // The Python pack: Fleet's import paths where the row takes them.
+            weep_lsp::servers::import_paths(
+                server.row,
+                &settings,
+                &self.root,
+                &mut config,
+                &mut sections,
+            );
             // The web pack's step 7: a TypeScript server's plugins stay.
             Self::keep_plugins(server, &mut config);
             if server.client.config() != &config || server.client.sections() != sections {
+                // A server that reads its settings at the start alone
+                // (Ruff) starts again with them.
+                if server.row.restart_on_settings {
+                    restart.push(ix);
+                    continue;
+                }
                 server.client.set_sections(sections);
                 server.client.set_config(config);
                 changed = true;
             }
+        }
+        if !restart.is_empty() {
+            for ix in restart {
+                self.stop_server_because(ix, "its settings changed", cx);
+            }
+            let docs = self.documents.clone();
+            for doc in docs {
+                self.smart_document_opened(&doc, cx);
+            }
+            changed = true;
         }
         if changed {
             cx.notify();

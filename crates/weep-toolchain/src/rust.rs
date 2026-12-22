@@ -46,6 +46,9 @@ pub const KIND: Kind = Kind {
     noun: "Toolchain",
     list_key: None,
     follows_pin: false,
+    program_keys: &[],
+    terminal_key: None,
+    run_paths_key: None,
 };
 
 /// rustup's line for a toolchain it does not have.
@@ -216,6 +219,8 @@ fn folder_toolchain(dir: &Path) -> Option<Toolchain> {
         tools,
         path: vec![bin],
         env,
+        tag: None,
+        project: None,
     })
 }
 
@@ -250,6 +255,8 @@ fn on_path(cargo: &Path, rustc: Option<&Path>) -> Toolchain {
         tools,
         path: Vec::new(),
         env,
+        tag: None,
+        project: None,
     }
 }
 

@@ -19,7 +19,7 @@ servers = ["pyright", "ruff"]
 toolchain = "python"
 adapter = "debugpy"
 test_runners = [{ run_type = "python-tests", runner = "python-tests" }]
-run_types = ["python", "python-tests"]
+run_types = ["python", "python-tests", "weep.python-attach"]
 build_tool = "pyproject"
 manifests = ["pyproject.toml", "requirements.txt"]
 manifest_alone = false
@@ -53,6 +53,12 @@ more_sections = [
 ]
 defaults = "{}"
 toolchain = "python"
+# Fleet's `python.extraPaths` (and, while `python.useCommonExtraPaths` is
+# not off, the workspace's `src` and `tests`) as the checker's own
+# `analysis.extraPaths`: basedpyright reads its section's, Pyright
+# `python.analysis`'s. A change reaches the running server: it asks for
+# its sections again after `workspace/didChangeConfiguration`.
+import_paths = { key = "python.extraPaths", common_key = "python.useCommonExtraPaths", common = ["src", "tests"], into = ["analysis.extraPaths", "python.analysis.extraPaths"] }
 install = { line = "npm install -g basedpyright (or: uv tool install basedpyright, pipx install basedpyright)", into_folder = { manager = "npm", packages = ["basedpyright"] } }
 
 # Ruff's own server (`ruff server`, MIT): lint and the formatter beside the
@@ -62,7 +68,15 @@ install = { line = "npm install -g basedpyright (or: uv tool install basedpyrigh
 # every Python file; optional, a file being read well without it, so a
 # missing Ruff is said once on the machine. Reformat Code goes to it
 # (Pyright has no formatter). It is on PyPI alone: uv installs it into
-# WEEP's folder on the user's click.
+# WEEP's folder on the user's click. Ruff never asks for its settings
+# (no `workspace/configuration`) and passes over a change of them: they go
+# as `initializationOptions.settings` (Ruff's own form, `weep.ruff.*` by
+# Ruff's names: `lint.select`, `configuration`, ...), and a change
+# restarts it. Fleet's `python.extraPaths` goes into its inline
+# `configuration`'s `src` (the folders first-party imports are looked for
+# in), after Ruff's own default `.` and `src`, only where the key names a
+# folder: an editor's settings come before the project's `ruff.toml` in
+# Ruff's order.
 [[server]]
 id = "ruff"
 name = "Ruff"
@@ -70,7 +84,10 @@ programs = [{ name = "ruff", args = ["server"] }]
 root_markers = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
 roots = "workspace"
 settings = "weep.ruff"
-section = "ruff"
+section = ""
+init_settings_at = "settings"
+restart_on_settings = true
+import_paths = { key = "python.extraPaths", keep = [".", "src"], into = ["configuration.src"] }
 toolchain = "python"
 optional = true
 install = { line = "uv tool install ruff (or: pipx install ruff)", into_folder = { manager = "uv", packages = ["ruff"] } }

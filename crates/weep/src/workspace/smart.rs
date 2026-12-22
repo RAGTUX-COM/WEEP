@@ -1143,8 +1143,16 @@ impl Workspace {
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
-        let (mut config, sections) =
+        let (mut config, mut sections) =
             weep_lsp::servers::trusted(row, settings.values(), Self::settings(cx).values());
+        // The Python pack: Fleet's import paths where the row takes them.
+        weep_lsp::servers::import_paths(
+            row,
+            settings.values(),
+            &self.root,
+            &mut config,
+            &mut sections,
+        );
         // The web pack's step 7: the tsdk, the plugins, the relay's host.
         let plugins = match self.prepare_start(row, &root, &mut command, &mut config, cx) {
             Ok(plugins) => plugins,

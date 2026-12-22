@@ -598,6 +598,148 @@ pub fn config(
     config
 }
 
+/// The Python pack: the folders a language's imports are also looked for
+/// in (the row's [`weep_lang::ImportPaths`]: Fleet's `python.extraPaths`,
+/// and `src` and `tests` where the workspace at `root` has them while
+/// `python.useCommonExtraPaths` is not off), each absolute, in the order
+/// they are told. Empty when the key names none and no common folder is
+/// there; then nothing is told.
+pub fn import_folders(
+    paths: &weep_lang::ImportPaths,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    root: &Path,
+) -> Vec<PathBuf> {
+    use serde_json::Value;
+    let named: Vec<String> = match settings.get(paths.key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    };
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let absolute = |text: &str| -> Option<PathBuf> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let text = text
+            .replace("$PROJECT_DIR$", &root.display().to_string())
+            .replace("$WORKSPACE_DIR$", &root.display().to_string());
+        let path = match (text.strip_prefix("~/"), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(&text),
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        };
+        // `./lib` and `.` as the folders they are.
+        Some(
+            path.components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .collect(),
+        )
+    };
+    let mut told: Vec<PathBuf> = named.iter().filter_map(|t| absolute(t)).collect();
+    let common_on = paths
+        .common_key
+        .is_some_and(|k| settings.get(k).and_then(Value::as_bool) != Some(false));
+    if common_on {
+        told.extend(
+            paths
+                .common
+                .iter()
+                .map(|c| root.join(c))
+                .filter(|d| d.is_dir()),
+        );
+    }
+    if told.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<PathBuf> = paths.keep.iter().filter_map(|k| absolute(k)).collect();
+    for dir in told {
+        if !all.contains(&dir) {
+            all.push(dir);
+        }
+    }
+    all
+}
+
+/// [`import_folders`] put into a server's settings where its row says
+/// (`ImportPaths::into`): its own `config`, or the further section a path
+/// starts with. A list there keeps its entries first; a value there that is
+/// no list, or an object on the way that is none (Ruff's `configuration`
+/// naming a file), is left alone.
+pub fn import_paths(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    root: &Path,
+    config: &mut serde_json::Value,
+    sections: &mut [(String, serde_json::Value)],
+) {
+    use serde_json::Value;
+    let Some(paths) = &server.import_paths else {
+        return;
+    };
+    let folders = import_folders(paths, settings, root);
+    if folders.is_empty() {
+        return;
+    }
+    let values: Vec<Value> = folders
+        .iter()
+        .map(|d| Value::String(d.display().to_string()))
+        .collect();
+    for into in paths.into {
+        let (first, rest) = into.split_once('.').unwrap_or((into, ""));
+        let (tree, path) = match sections.iter_mut().find(|(name, _)| name == first) {
+            Some((_, tree)) if !rest.is_empty() => (tree, rest),
+            _ => (&mut *config, *into),
+        };
+        let parts: Vec<&str> = path.split('.').filter(|p| !p.is_empty()).collect();
+        let Some((last, on_the_way)) = parts.split_last() else {
+            continue;
+        };
+        /// The object at `path` below `node`, made where missing; `None`
+        /// where something on the way is no object.
+        fn object_at<'a>(
+            node: &'a mut Value,
+            path: &[&str],
+        ) -> Option<&'a mut serde_json::Map<String, Value>> {
+            let object = node.as_object_mut()?;
+            match path.split_first() {
+                None => Some(object),
+                Some((part, rest)) => object_at(
+                    object
+                        .entry(part.to_string())
+                        .or_insert_with(|| Value::Object(Default::default())),
+                    rest,
+                ),
+            }
+        }
+        let Some(object) = object_at(tree, on_the_way) else {
+            continue;
+        };
+        match object.get_mut(*last) {
+            Some(Value::Array(list)) => {
+                for v in &values {
+                    if !list.contains(v) {
+                        list.push(v.clone());
+                    }
+                }
+            }
+            Some(_) => {}
+            None => {
+                object.insert(last.to_string(), Value::Array(values.clone()));
+            }
+        }
+    }
+}
+
 /// The web pack's step 7: the folder of a TypeScript the server at `root`
 /// can load (`tsdk`): one holding `typescript.js` or
 /// `tsserverlibrary.js`, which TypeScript 7 no longer has. The project's
@@ -1935,6 +2077,7 @@ mod tests {
                 tools: vec![(program.into(), script.clone())],
                 path: Vec::new(),
                 env: Vec::new(),
+                ..Default::default()
             };
             weep_toolchain::activate(folder, "rust", Some(toolchain));
             script

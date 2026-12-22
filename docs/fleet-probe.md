@@ -7615,6 +7615,46 @@ is an estimate or WEEP's reading of the tools' own output.
 | An offered test row's name | the test project file's name without its extension (its path where two share a name) | `weep_run::dotnet::offered_test_rows` |
 | A gutter row's name | the test's method name, or the class's or module's own (an outermost one by its full name) | `testing::dotnet::from_source` |
 
+## Python: Fleet's REPL actions (Linux, `xprobe.py` display 320, scale 2, 2026-12-22)
+
+Fleet 1.48.261, `--trust` (Smart Mode on), offline (the sandbox's network namespace), on a
+folder holding `main.py` alone (the `py-repl` lane). Shots in the lane's scratch folder, not
+kept.
+
+| What | Seen |
+|---|---|
+| Actions, "python" | Two rows: "Jump to Python REPL Tool", "New Python REPL Tool", greyed, the selection passing over them (Enter did nothing), before the workspace settled |
+| After Fleet's backend download failed ("Failed to download IntelliJ backend: Please check your interne…", Try again; the lightning red) | "New Python REPL Tool" first and selectable, "Jump to Python REPL Tool" under a separator, greyed; the same with no editor open |
+| New Python REPL Tool chosen | Nothing shown. Fleet's log: `ERROR f.l.python.PythonConsoleEntity Couldn't find PythonService for project root <folder> intellij` |
+| The status bar on `main.py` | "Python  3.13.18 (system)" |
+| The editor's menu on `main.py` (all selected) | "Smart Mode is starting...", Quick Fixes..., AI Actions ›, Refactor ›, Go To ›, Reformat Code, Git ›, Cut, Copy, Paste, Plugins › (greyed): no row for the console |
+
+Fleet's Python is the IntelliJ backend's (`fleet-backend-252.16528`), which this machine has
+never had (403 in the owner's own log), so the console itself (its look, prompt, keys, tab)
+is unseen. WEEP takes the two titles and the tool's word "Python REPL" from this.
+
+## Python: the console (WEEP's own, the `py-repl` lane, 2026-12-22)
+
+The Debugger Console's measured form (batch 13, `metrics::CONSOLE_*`) is reused as it is. Every
+value below is WEEP's own, an estimate: Fleet's console was not seen (above) and PyCharm was
+not run.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The tool's name and tab | "Python REPL", every tab alike (as every terminal tab is "Terminal"); icon `weep/console`; the bottom panel | `workspace.rs`' `Tool::PythonConsole`, `workbench::tool_side`; the word from Fleet's two actions' titles |
+| The field's hints | "Python code"; "Running… Ctrl+C interrupts"; "Input for the program" (while `input()` waits); "Enter starts a new process" (after an exit) | `repl_tool.rs` |
+| The band's link | "Restart", in `link.text.default`, at the band's bottom right (`console_block_meta_right` in from both edges); in the tui skin inside the rule over the field | `repl_tool.rs` |
+| Notes | "Restarted"; "Process finished with exit code N" (the run tool's words); "Could not start: …"; "Could not interrupt: …"; "Older output was dropped" | `repl_tool.rs`, `weep-repl/src/transcript.rs` |
+| Over the first block | the interpreter's version line (`Python <sys.version> on <platform>`) and the interpreter's path, `text.secondary` | `repl_tool.rs` |
+| An entry's input | each line its own row on the block's band, the chevron on the first; the band's padding `(console_block_input - line height) / 2` above and below | `repl_tool.rs`; one row is the Debugger Console's band |
+| The lines being typed | above the field on the bottom band, which grows by a line height for each | `repl_tool.rs` |
+| Tab in the field | four spaces at the end of the line | `repl_tool.rs` |
+| Enter's new line's indent | the last line's, four spaces more after a `:` | `weep-repl/src/python.rs`, `next_indent` |
+| History | 1000 entries a console, not kept between runs | `weep-repl/src/history.rs` |
+| Output kept | 20 000 rows a console, the oldest dropped first | `weep-repl/src/transcript.rs` |
+| Send to Python REPL | the menu's row and the Actions title; no chord | `keymap.rs`, `workspace/repl.rs` |
+| Titles of WEEP's own | "Interrupt Python REPL", "Restart Python REPL" | `keymap.rs` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project
@@ -7636,6 +7676,46 @@ by `pyproject.toml`'s data. Every constant below is an estimate.
 | A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
 | Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
 | Coverage's options | `--cov=. --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch --source=.` (bare `--cov` and no `--source` where the project's coverage settings name a source); coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
+
+### What the `py-proj` lane added (2026-12-22)
+
+Still no surface of Fleet or PyCharm behind any of these: every value is an estimate, WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Who installs, in order | `uv.lock`, `poetry.lock`, `pdm.lock`, then `[tool.uv]`, `[tool.poetry]`, `[tool.pdm]`'s `dev-dependencies` or `scripts`, `hatch.toml`, `[tool.hatch.envs]`, else pip; a backend's table alone (`[tool.hatch.build]`, `[tool.pdm.build]`) is pip's | `project.rs`, `Manager::of`: the lock file is what the tool last wrote |
+| The install's lines | `poetry install [--with=<optional groups chosen>] [--without=<other groups not chosen>] [-E <extra>]...`; `pdm install [-G <extra>]... [--without=<dev groups not chosen>]`; `hatch env create` (Hatch's default environment, no check boxes: its own table says what it installs) | `project.rs`, `install_line`; each tried against the real tool (`tests/installers.rs`) |
+| Groups on by default | Poetry's not marked `optional`; every PDM dev group; uv's `dev` (as before) | What each tool installs with no flag |
+| New rows | PDM's scripts and a Hatch environment's scripts ("<name>", noted with the command as written, a list's joined with ` && `; "Run '<name>'"); a Hatch environment ("<name>", noted "N packages", ", extras <features>"; "Run 'hatch env create <name>'"), its scripts under it | `project.rs` |
+| The package row's tooltip | "<folder>: N dependencies" (`[project] dependencies`, else Poetry's less `python`) | `project.rs`, `package_row` |
+| The note under the tree | "Installs run through <uv, poetry, pdm or hatch> (<why>)" | `project.rs` |
+| Run icons in `pyproject.toml` | on the name of each `[project.scripts]`, `[project.gui-scripts]`, `[tool.poetry.scripts]`, `[tool.pdm.scripts]` and `[tool.hatch.envs.<env>.scripts]` entry (a dotted key or an inline table too; a string still open gives none) | `project.rs`, `places` |
+| The tree read again | when a row's install ends (Install, a requirements file's, a Hatch environment's), started from the tool or rerun from its tab | `Project::reads_again_after`, `workspace/cargo.rs` |
+| A requirement's marker | "not for Python X.Y: its marker" after the hint, where the marker leaves the interpreter out (its version from `pyvenv.cfg` or `lib/pythonX.Y`, the platform from the build); nothing installed or locked is then held against it | `spec.rs`, `marker_holds`; `help.rs` |
+| debugpy into WEEP's folder | the notification "No debug adapter found" with the missing words, then "Or install it into WEEP's own folder (<folder>): <line>", the link "Install into WEEP's folder" (the web adapters'); "Installing debugpy...", "Installed debugpy", "debugpy was not installed" | `workspace/debug.rs` |
+| The Debug tool's session icon | the file icon of the row's language (its run.json type's row), else `expui/run/debug` (also for an attach) | `debug_tool.rs`, `session_icon` |
+| Two exception filters of one label | told apart by " (<adapter>)" after the label (the group is hidden while `SHOW_BREAKPOINT_EXTRAS` is off) | `breakpoints_tool.rs`, `shown_exceptions` |
+
+## Python: environments and paths (WEEP's own, the `py-env` lane, 2026-12-22)
+
+No surface of Fleet stands behind these but the default of `python.terminal.activateVirtualEnv`
+(checked on Fleet's Settings page, above). Every other constant below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A row's tag | after the version in brackets: `venv`, `uv`, `Poetry`, `pipenv`, `PDM`, `Hatch`, `conda`, `conda: <name>`, `pyenv <name>`, `uv managed`, `asdf <name>`, `mise <name>`, `system` | `weep-toolchain/src/python/`; `workspace/toolchains.rs`' `popup_items` |
+| How long a project tool may take to answer | 15 s, then it is killed | `python/managers.rs`, `ASK_TIMEOUT` |
+| `python.useCommonExtraPaths` | on unless set false; the common folders `src` and `tests` where the workspace has them | Fleet's text names "`src` or `tests`"; its default was not seen |
+| Ruff's `src` | `.` and `src` (Ruff's own default) before Fleet's paths; only where `python.extraPaths` names a folder | `packs/python/languages.toml` |
+| The gone toolchain's words | "The Python interpreter is gone"; "<program> is gone (deleted, or a link to one that was); found again: Python <version> (<tag>), <path> (<reason>)", or "..., and none is used in its place. Choose one: Select Python Interpreter..." | `workspace/toolchains.rs`, `gone_words`; a warning, said once a gone toolchain |
+
+### What the integration added (`py-int`, 2026-12-22)
+
+| What | Value | Where, and why |
+|---|---|---|
+| The gone toolchain's card | its message shown whole in the toast and the Notifications popup's card, not cut at Fleet's three lines (`Notification::whole`): the words end in the paths that say which interpreter went and which runs now | `notifications.rs`, `show_whole`; `workspace/toolchains.rs` |
+| The console's field in the tui skin | its `›` in the first of two cells before the text, drawn by the console (the field's own prompt off), on an entry's first line; the two cells blank under typed lines: the text in the column of the entries' code | `repl_tool.rs`, `render_tui` |
+| The console's start | held while a toolchain applied in its folder is gone from the disk, until the workspace has looked for the toolchains again (`ReplEvent::ToolchainGone`), then started whatever was found | `repl_tool.rs`, `start_now`; `workspace/repl.rs` |
 
 ## File-type icons in colour (Linux, `xprobe.py` displays 93 and 94, scale 2, 2026-12-20)
 

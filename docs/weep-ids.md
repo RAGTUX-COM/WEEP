@@ -313,24 +313,35 @@ Fleet has the run.json types `python` (`file`, `module`, `arguments`) and `pytho
 (`targets`, `targetType`, `testFramework`, `arguments`), `python.interpreters`,
 `python.extraPaths` and `toolchains` (its `documentation.yaml`, `settings.txt`), so those are
 Fleet's and WEEP reads them verbatim (`python.extraPaths` goes on `PYTHONPATH` for the two
-types' runs and debugging). Fleet has no key for the type checker's or Ruff's settings, the test
-reporters or the debug adapter: those below are WEEP's own. No action id was added: the Tests
-tool's, the debugger's and `reformat-code` carry the pack.
+types' runs, debugging and Coverage, and into the type checker's and Ruff's settings;
+`python.useCommonExtraPaths`, `python.terminal.activateVirtualEnv`, `poetry.executable`,
+`pipenv.executable` and `conda.executable` are read too, the last three from the user's own
+settings alone, 2026-12-22). Fleet has no key for the type checker's or Ruff's settings, the test
+reporters or the debug adapter: those below are WEEP's own. Until the console (2026-12-22) no
+action id was added: the Tests tool's, the debugger's and `reformat-code` carried the pack. The
+console has Fleet's `python/console/new-tool` and `python/console/jump-to-tool` and adds the
+three `weep/python/console/` actions below.
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.basedpyright.*` | settings prefix | basedpyright's own section (`basedpyright`, and `basedpyright.analysis` asked as a path into it): `weep.basedpyright.analysis.typeCheckingMode` and the rest |
 | `weep.python.*` | settings prefix | The `python` section the type checker asks for (`python.analysis.*` is Pyright's own section for its settings). Not Fleet's `python.*`, which are the interpreter's and the runs' |
 | `weep.pyright.*` | settings prefix | The `pyright` section (`disableLanguageServices` and the like) |
-| `weep.ruff.*` | settings prefix | Ruff's section; Ruff reads the project's `pyproject.toml` or `ruff.toml` first |
+| `weep.ruff.*` | settings prefix | Ruff's settings by Ruff's own names (`lint.select`, `configuration`, ...), sent as `initializationOptions.settings` at its start (Ruff asks for none and passes over a change, so a change restarts it; 2026-12-22); Ruff's editor settings come before the project's `ruff.toml` |
 | `servers/pyright`, `servers/ruff` | folders in WEEP's config folder | Where a click installs basedpyright (npm) and Ruff (uv, its programs in `bin`) |
-| `adapters/debugpy` | folder in WEEP's config folder | A debugpy put there by hand (`pip install --target`) is found when the interpreter has none; WEEP installs none |
+| `adapters/debugpy` | folder in WEEP's config folder | Where debugpy is installed on the user's click when the workspace's interpreter has none (since 2026-12-22: `uv pip install --no-python-downloads --python <interpreter> --target <folder> debugpy`, else `<interpreter> -m pip install --target <folder> debugpy`; once, never updated); a debugpy put there by hand is found the same way |
+| `weep.python-attach` | run.json type | Attaches debugpy to a debuggee that listens (`python -m debugpy --listen [host:]port ...`, `debugpy.listen()`); Fleet 1.48 has no Python attach type. Fields as VS Code's for the same request: `host` (default `127.0.0.1`), `port`, `pathMappings` (`[{"localRoot", "remoteRoot"}]`, a relative `localRoot` from the workspace's root, Fleet's variables expanded). Debug only (Run says WEEP cannot run it, as `nodeAttach`); needs no debugpy in the workspace's interpreter (the debuggee's adapter is spoken to) |
 | `test-reporters/weep_pytest.py`, `weep_unittest.py`, `weep_protocol.py` | files in WEEP's cache folder | WEEP's pytest plugin (`-p weep_pytest`) and unittest runner (`python -m weep_unittest`), the folder first on the run's `PYTHONPATH`; the records' `runner` is `"pytest"` or `"unittest"` |
 | `uv:<name>`, `pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>` | `toolchains` keys | An interpreter a manager installed, by the manager's name for it; any other by its folder or file |
 | `weep.pypi.registryLookups` | setting, bool, default `false` | Lets WEEP ask PyPI (`https://pypi.org/simple/<name>/`, the simple API's JSON form) for the releases of the projects a `pyproject.toml` or requirements file lists (rung 5, as `weep.npm.registryLookups`). Read from the user's own settings. Never for a project that names another index, a name `[tool.uv.sources]` gives a source, the project's own name, a URL or a path. Its Settings row ("Look up packages on PyPI", beside npm's) shows only where the `pyproject` build tool is present |
 | `pypi/` in WEEP's cache folder | file location | Earlier PyPI answers, `pypi/simple/<name>.json` (PEP 503's name), keeping only the versions and which are yanked |
 | `pyproject` | build tool name | The Python row's `build_tool` (`weep-pyproject`): the build tool's tool ("Python") and Coverage. A manifest help registered under the same name is found by it |
-| `buildChoices.pyproject` | key in `layout.json`'s `buildChoices` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Under its own key because `buildChoices` is one value a workspace: a value without it (cargo's features) is not taken |
+| `weep/python/console/send` | action, no chord; editor | The console (`docs/python.md`, "The console"): the editor's selection (its common indent taken off), else the statement at the caret, run in the focused or last used Python console, else a new one. "Send to Python REPL" in Actions and in a Python file's editor menu. Fleet 1.48 has the console's `python/console/new-tool` and `jump-to-tool` and no id for sending code to it |
+| `weep/python/console/interrupt` | action; in a console Ctrl+C with nothing selected | SIGINT to the console's process group: the running entry ends in `KeyboardInterrupt`; between entries the lines being typed are dropped |
+| `weep/python/console/restart` | action, no chord | The console's process (and what it started) killed and a new interpreter started in the same tab; the band's "Restart" link |
+| `ReplConsole` | key context | The console's view (`repl_tool.rs`), where Ctrl+C is bound to `weep/python/console/interrupt` |
+| `\x00\x1bWEEP:<kind>:<length>\n` | the console's protocol (`weep-repl/src/frame.rs`) | What WEEP's driver writes on the interpreter's standard output: `r` ready (its version line), `o` and `e` what the code wrote to `sys.stdout` and `sys.stderr`, `i` a line asked (`input()`'s prompt), `d` an entry's end (`ok`, `error`, `interrupted`). To the driver, on standard input: `x <length>\n<code>` runs code, `l <length>\n<line>` answers `input()`. The driver is `-c` code, never a file |
+| `buildChoicesByTool.pyproject` (and the older `buildChoices.pyproject`) | key in `layout.json` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Kept under its own key inside the value, as when `buildChoices` was one value a workspace: a value without it (cargo's features) is not taken |
 
 ## The C# and F# pack (`docs/csharp.md`)
 
@@ -572,6 +583,11 @@ is not read yet; WEEP tells clangd of a CMake folder through its own argument in
 Built once, with no language's name in them (`docs/roadmap.md`, M12). `weep/goto/git`,
 `weep/type-hierarchy` and Fleet's `go-to-sub` and `go-to-super` are in the tables above, beside
 the ids they stand next to.
+
+| Id | Kind | Does |
+|---|---|---|
+| `buildChoicesByTool` | key in a `layout.json` entry | The build tools' choices, one value per build tool by its id (`{"cargo": ..., "npm": ..., "pyproject": ...}`), each written by its tool's first project (2026-12-22). The single `buildChoices` an older WEEP wrote is kept as it was and read by a build tool with no value of its own, so nobody's saved choices are lost; each build tool takes from it only what it can read |
+| `exceptionBreakpoints[].adapter` | key in a `layout.json` entry | The adapter that offered an exception filter (`debugpy`, `js-debug`, `lldb-dap`): each adapter's filter is its own, so one id two adapters offer (`uncaught`, on by default in debugpy and off in js-debug) keeps a state each (2026-12-22). An entry without it (an older WEEP's, and the Rust panic's) stands for every adapter's filter of its id until that adapter first offers it, which then takes its state |
 
 ### Symbols (Fleet's tool: `jump-to-symbols-tree-tool`, `new-symbols-tree-tool`)
 

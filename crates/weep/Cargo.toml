@@ -48,6 +48,7 @@ weep-format.workspace = true
 weep-npm.workspace = true
 # Python: `pyproject` as the fourth build tool and its manifest help (`docs/python.md`, rung 5).
 weep-pyproject.workspace = true
+weep-repl.workspace = true
 # C and C++: CMake as the third build tool (`docs/c-cpp.md`).
 weep-cmake.workspace = true
 weep-vim.workspace = true

@@ -242,6 +242,109 @@ pub fn attach_connect(name: &str, host: &str, port: u16, cwd: &Path, just_my_cod
     configured(true, m, cwd)
 }
 
+/// One of debugpy's `pathMappings`: a folder of this machine's and where
+/// the debuggee has the same files (another machine's, a container's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathMapping {
+    pub local_root: PathBuf,
+    pub remote_root: String,
+}
+
+/// `start` (an attach or a launch) with debugpy's `pathMappings`: a
+/// breakpoint in a file under a `localRoot` is set in the debuggee under
+/// its `remoteRoot`, and a frame there is shown at the local file. None
+/// given, the start is as it was.
+pub fn with_path_mappings(start: Start, mappings: &[PathMapping]) -> Start {
+    match start {
+        Start::Configured(mut c) if !mappings.is_empty() => {
+            let list: Vec<Value> = mappings
+                .iter()
+                .map(|m| {
+                    json!({
+                        "localRoot": m.local_root.display().to_string(),
+                        "remoteRoot": m.remote_root,
+                    })
+                })
+                .collect();
+            c.arguments["pathMappings"] = Value::Array(list);
+            Start::Configured(c)
+        }
+        other => other,
+    }
+}
+
+/// The adapter of a start that needs no adapter process of WEEP's: an
+/// attach by `connect` speaks to the adapter the debuggee started
+/// ([`attach_connect`]), so it is debugged without a debugpy here.
+pub fn link_only(start: &Start) -> Option<AdapterCommand> {
+    connect_address(start)?;
+    Some(AdapterCommand {
+        name: crate::adapters::DEBUGPY.into(),
+        program: PathBuf::new(),
+        args: Vec::new(),
+        server: false,
+    })
+}
+
+/// The package manager's line that installs debugpy into WEEP's own
+/// folder (`<own>/debugpy`, where [`adapter`] looks), for the
+/// interpreter of `dir`: uv where it is on `PATH` (`uv pip install
+/// --no-python-downloads --python <interpreter> --target <folder>
+/// debugpy`: the wheel for that interpreter, no Python downloaded), else
+/// that interpreter's own pip (`<interpreter> -m pip install
+/// --disable-pip-version-check --no-input --target <folder> debugpy`).
+/// What is fetched: debugpy's newest release on the package index the
+/// user's uv or pip is set to (PyPI by default), one wheel, with no
+/// dependency (debugpy has none). `None` without an interpreter, or with
+/// neither uv nor pip.
+pub fn install_command(dir: &Path, own: &Path) -> Option<crate::install::PackageInstall> {
+    let python = interpreter(dir)?;
+    let folder = own.join(OWN_FOLDER);
+    let target = folder.display().to_string();
+    let (program, args): (PathBuf, Vec<String>) = if let Some(uv) = crate::find_on_path("uv") {
+        let python = python.display().to_string();
+        let args = [
+            "pip",
+            "install",
+            "--no-python-downloads",
+            "--python",
+            &python,
+            "--target",
+            &target,
+            "debugpy",
+        ];
+        (uv, args.iter().map(|a| a.to_string()).collect())
+    } else if site_packages(&python)
+        .iter()
+        .any(|d| d.join("pip").join("__init__.py").is_file())
+    {
+        let args = [
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--target",
+            &target,
+            "debugpy",
+        ];
+        (python.clone(), args.iter().map(|a| a.to_string()).collect())
+    } else {
+        return None;
+    };
+    Some(crate::install::PackageInstall {
+        adapter: crate::adapters::DEBUGPY,
+        program,
+        args,
+        folder,
+    })
+}
+
+/// Whether debugpy is in WEEP's own folder `own` ([`install_command`]'s).
+pub fn installed_in(own: &Path) -> bool {
+    own_adapter(own).is_some()
+}
+
 /// Whether a process's program is a Python interpreter, by its name
 /// (`python`, `python3`, `python3.13`, `pythonw`, with or without a folder
 /// and `.exe`; nixpkgs' wrapped `.python3.13-wrapped` too).

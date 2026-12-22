@@ -624,3 +624,16 @@ actions!(
         BookmarksJumpToTool,
     ]
 );
+
+// The Python pack's console (`repl_tool.rs`, `workspace/repl.rs`): Fleet's
+// two ids, and WEEP's own send, interrupt and restart (`docs/weep-ids.md`).
+actions!(
+    python,
+    [
+        PythonConsoleJumpToTool,
+        PythonConsoleNewTool,
+        PythonConsoleSend,
+        PythonConsoleInterrupt,
+        PythonConsoleRestart
+    ]
+);

@@ -293,6 +293,8 @@ impl Workspace {
     /// tab ([`start_tab`]). Whether it started or waits on the "Stop and
     /// Rerun" question; a notification says why not.
     pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
+        // A toolchain gone from the disk is found again first.
+        self.toolchains_before_start(cx);
         // M9: a test configuration the Tests tool runs itself (the tests
         // lane), after its dependencies (in a run tab, through the chain's
         // gate) when it has any.
@@ -368,6 +370,7 @@ impl Workspace {
         then: Option<Then>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.toolchains_before_start(cx);
         let debug = then == Some(Then::Debug);
         let title = if debug { "Cannot debug" } else { "Cannot run" };
         let refusal = if debug {
@@ -564,7 +567,9 @@ impl Workspace {
                     // C and C++: a CMake row's configure leaves the reply
                     // its targets are read from.
                     let kind = view.read(cx).step_kind().map(str::to_string);
-                    if kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
+                    // A build tool's install: what it leaves is read again.
+                    let installed = this.reads_projects_after_run(view.read(cx).name());
+                    if installed || kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
                         this.build_projects_read_again(cx);
                     }
                     cx.notify()

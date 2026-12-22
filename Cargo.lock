@@ -7666,6 +7666,7 @@ dependencies = [
  "weep-pack-index",
  "weep-plugin",
  "weep-pyproject",
+ "weep-repl",
  "weep-run",
  "weep-search",
  "weep-settings",
@@ -7923,6 +7924,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-repl"
+version = "0.7.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "weep-toolchain",
+]
+
+[[package]]
 name = "weep-run"
 version = "0.7.0"
 dependencies = [
@@ -8029,8 +8039,10 @@ dependencies = [
 name = "weep-toolchain"
 version = "0.7.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "windows-sys 0.61.2",
 ]

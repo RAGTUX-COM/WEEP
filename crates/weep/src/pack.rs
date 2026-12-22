@@ -502,6 +502,30 @@ pub fn adapter_to_install(kind: &str) -> Option<&'static weep_dap::install::Rele
     weep_dap::install::release(name).filter(|r| r.installed(&own).is_none())
 }
 
+/// The adapter of a configuration of this `"type"` whose `start` needs
+/// no adapter process here (debugpy's attach by `connect`, which speaks
+/// to the debuggee's own adapter).
+pub fn link_only_adapter(kind: &str, start: &weep_dap::Start) -> Option<AdapterCommand> {
+    weep_dap::link_only_adapter(adapter_name(kind)?, start)
+}
+
+/// The package manager's line that installs the adapter of a
+/// configuration of this `"type"` into WEEP's own folder, on the user's
+/// click, where it is missing and comes so (debugpy). `None`: it is here,
+/// or comes otherwise ([`adapter_to_install`]), or nothing could install
+/// it.
+pub fn adapter_package_install(
+    kind: &str,
+    root: &Path,
+) -> Option<weep_dap::install::PackageInstall> {
+    let name = adapter_name(kind)?;
+    let own = adapters_dir()?;
+    if weep_dap::find_adapter_at(name, Some(&own), root).is_some() {
+        return None;
+    }
+    weep_dap::install::package_install(name, root, &own)
+}
+
 /// What makes a debug session's start out of a run.json row, for the
 /// types whose adapter takes a configuration of its own rather than a
 /// program to launch: the adapter's module, found by the adapter's name.
@@ -639,7 +663,17 @@ pub const SERVER_ACTIONS: &[(&str, &str)] = &[("weep/switch-source-header", "cla
 /// The starts of the action ids that are a language's own, each with the
 /// language: Goto leaves them out of a workspace with no file of it
 /// (rule 4 of admission). A Markdown table's actions (`editor/md_table.rs`).
-pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[("weep/markdown/", "markdown")];
+/// The Python pack: Fleet's console ids and WEEP's own beside them.
+pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
+    ("weep/markdown/", "markdown"),
+    ("python/console/", "python"),
+    ("weep/python/console/", "python"),
+];
+
+/// The tools that are a language's own, each with the language: offered
+/// (the `+` chooser, Goto's Tools) only where a file of it is (rule 4).
+/// The Python pack's console.
+pub const LANGUAGE_TOOLS: &[(Tool, &str)] = &[(Tool::PythonConsole, "python")];
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
@@ -727,7 +761,6 @@ impl Present {
 
     /// Whether a file of the language `id` is here (a pack's parts behind
     /// the seams wait for one, `workspace/packs.rs`).
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     pub fn has_language(&self, id: &str) -> bool {
         self.0.iter().any(|row| row.id == id)
     }
@@ -748,6 +781,10 @@ impl Present {
     /// has (rule 4 of admission).
     pub fn offers(&self, tool: Tool) -> bool {
         rung(tool).is_none_or(|rung| self.has(rung))
+            && LANGUAGE_TOOLS
+                .iter()
+                .filter(|(t, _)| *t == tool)
+                .all(|(_, id)| self.has_language(id))
     }
 
     /// The starts of the action ids Goto leaves out here and the keymap
@@ -1530,8 +1567,11 @@ mod tests {
             (present(&["README.md", "web/app.ts", "tsconfig.json"]), true),
         ] {
             for tool in Tool::ALL {
-                let offered = !(gated.contains(&tool) || web && native.contains(&tool))
-                    || (web && tool == Tool::Tests);
+                // No Python file in any of these: no Python console either
+                // (`LANGUAGE_TOOLS`).
+                let offered = (!(gated.contains(&tool) || web && native.contains(&tool))
+                    || (web && tool == Tool::Tests))
+                    && tool != Tool::PythonConsole;
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
             assert_eq!(here.has(Rung::TestRunner), web);
@@ -1547,10 +1587,11 @@ mod tests {
             assert_eq!(hidden.len(), if web { 8 } else { 4 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
-        // A Rust file, or its manifest alone: all of today's.
+        // A Rust file, or its manifest alone: all of today's but another
+        // language's own (the Python console).
         for here in [present(&["src/main.rs"]), present(&["Cargo.toml"])] {
             for tool in Tool::ALL {
-                assert!(here.offers(tool), "{tool:?}");
+                assert_eq!(here.offers(tool), tool != Tool::PythonConsole, "{tool:?}");
             }
             assert_eq!(here.hidden_actions(), ["weep/switch-source-header"]);
             let tools: Vec<String> = here
@@ -1789,7 +1830,10 @@ mod tests {
             here.build_tool_title(),
             Some(("Python".to_string(), "weep/file-python"))
         );
-        assert_eq!(here.debug_types(), "'python', 'python-tests' and 'command'");
+        assert_eq!(
+            here.debug_types(),
+            "'python', 'python-tests', 'weep.python-attach' and 'command'"
+        );
         for path in ["app/main.py", "stubs/x.pyi", "gui.pyw"] {
             assert!(kind_owns(kind, path), "{path}");
         }
@@ -1983,10 +2027,36 @@ mod tests {
     /// A Markdown table's actions only where a Markdown file is.
     #[test]
     fn markdown_actions_wait_for_a_markdown_file() {
-        assert_eq!(
-            present(&["src/main.rs"]).hidden_language_actions(),
-            ["weep/markdown/"]
-        );
-        assert!(present(&["README.md"]).hidden_language_actions().is_empty());
+        assert!(present(&["src/main.rs"])
+            .hidden_language_actions()
+            .contains(&"weep/markdown/"));
+        assert!(!present(&["README.md"])
+            .hidden_language_actions()
+            .contains(&"weep/markdown/"));
+    }
+
+    /// The Python pack's console (rule 4): its tool and its actions, Fleet's
+    /// ids and WEEP's own, only where a Python file is; a `pyproject.toml`
+    /// alone brings nothing.
+    #[test]
+    fn the_python_console_waits_for_a_python_file() {
+        for quiet in [
+            present(&["src/main.rs"]),
+            present(&["pyproject.toml", "requirements.txt", ".python-version"]),
+            present(&[]),
+        ] {
+            assert!(!quiet.offers(Tool::PythonConsole));
+            let hidden = quiet.hidden_language_actions();
+            assert!(hidden.contains(&"python/console/"), "{hidden:?}");
+            assert!(hidden.contains(&"weep/python/console/"), "{hidden:?}");
+        }
+        let here = present(&["app/main.py"]);
+        assert!(here.offers(Tool::PythonConsole));
+        assert!(here
+            .hidden_language_actions()
+            .iter()
+            .all(|a| !a.contains("python")));
+        // Every other tool is offered as before.
+        assert!(present(&["src/main.rs"]).offers(Tool::Terminal));
     }
 }

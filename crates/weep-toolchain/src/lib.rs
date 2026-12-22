@@ -87,6 +87,23 @@ pub struct Kind {
     /// reads `rust-toolchain.toml`), so the detected toolchain is applied
     /// where the user chose none.
     pub follows_pin: bool,
+    /// Fleet's keys naming a program the kind's discovery asks, with the
+    /// program's name (`poetry.executable`, `poetry`): read from the
+    /// user's own settings alone (a cloned repository names no program
+    /// WEEP runs) and handed in with [`set_programs`]; without one the
+    /// program is looked for on `PATH`.
+    pub program_keys: &'static [(&'static str, &'static str)],
+    /// Fleet's key that puts the workspace's toolchain into a new terminal
+    /// (`python.terminal.activateVirtualEnv`), on unless the settings turn
+    /// it off: a toolchain that sets variables of its own (an environment)
+    /// gives a new shell those variables and its folders first on `PATH`
+    /// ([`terminal_env`]).
+    pub terminal_key: Option<&'static str>,
+    /// Fleet's key listing folders the kind's runs import from
+    /// (`python.extraPaths`, put on `PYTHONPATH`): the app hands them in
+    /// per workspace ([`set_run_paths`]) for the runs a library starts by
+    /// itself (Coverage).
+    pub run_paths_key: Option<&'static str>,
 }
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
@@ -171,6 +188,15 @@ pub struct Toolchain {
     pub path: Vec<PathBuf>,
     /// Variables set for its processes.
     pub env: Vec<(String, String)>,
+    /// What tells it apart from the others of its kind in the selector's
+    /// row, where its version and path do not (the Python kind's `venv`,
+    /// `Poetry`, `conda: base`, `pyenv 3.12.4`); none for a kind whose
+    /// rows differ by their versions.
+    pub tag: Option<String>,
+    /// The project folder whose toolchain it is, where the toolchain lies
+    /// outside it (Poetry's and pipenv's environments, kept in a folder of
+    /// the tool's own): detection takes it for that project's.
+    pub project: Option<PathBuf>,
 }
 
 impl Toolchain {
@@ -227,6 +253,135 @@ impl Discovery {
     /// Whether `key` is chosen but not on this machine.
     pub fn chosen_missing(&self, chosen: Option<&str>) -> bool {
         chosen.is_some_and(|k| self.find(k).is_none())
+    }
+}
+
+// ---- programs named by the settings -----------------------------------------------
+
+/// The programs the user's settings name for the kinds' discovery
+/// ([`Kind::program_keys`]), by program name.
+static PROGRAMS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+/// Sets the programs the user's settings name (each kind's
+/// [`Kind::program_keys`], read by the app), replacing those set before.
+/// Whether anything changed.
+pub fn set_programs(programs: Vec<(String, PathBuf)>) -> bool {
+    let mut all = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *all != programs;
+    *all = programs;
+    changed
+}
+
+/// The program the settings name for `name` (`poetry`), if they do.
+pub fn program_setting(name: &str) -> Option<PathBuf> {
+    let all = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().find(|(n, _)| n == name).map(|(_, p)| p.clone())
+}
+
+/// The program a kind's discovery asks: the one the settings name when it
+/// is there, else the first `name` on `path` that is no version
+/// manager's shim.
+pub fn program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(set) = program_setting(name) {
+        let set = match set.to_str().and_then(|s| s.strip_prefix("~/")) {
+            Some(rest) => home().map(|h| h.join(rest)).unwrap_or(set),
+            None => set,
+        };
+        return if set.components().count() == 1 {
+            find_on(&set.to_string_lossy(), path)
+        } else {
+            set.is_file().then_some(set)
+        };
+    }
+    find_on(name, path).filter(|p| !python::is_shim(p))
+}
+
+// ---- folders the runs import from --------------------------------------------------
+
+/// The folders of each workspace root's runs, by kind
+/// ([`Kind::run_paths_key`]).
+static RUN_PATHS: Mutex<Vec<(PathBuf, String, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+
+/// Sets the folders the runs of `kind` under `root` import from (absolute;
+/// none takes them away).
+pub fn set_run_paths(root: &Path, kind: &str, dirs: Vec<PathBuf>) {
+    let mut all = RUN_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(r, k, _)| !(r == root && k == kind));
+    if !dirs.is_empty() {
+        all.push((root.to_path_buf(), kind.to_string(), dirs));
+    }
+}
+
+/// The folders the runs of `kind` in `dir` import from: those of the
+/// deepest root holding it.
+pub fn run_paths(kind: &str, dir: &Path) -> Vec<PathBuf> {
+    let dir = absolute(dir);
+    let all = RUN_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .filter(|(root, k, _)| k == kind && dir.starts_with(root))
+        .max_by_key(|(root, _, _)| root.components().count())
+        .map(|(_, _, dirs)| dirs.clone())
+        .unwrap_or_default()
+}
+
+// ---- the terminal ------------------------------------------------------------------
+
+/// What a new terminal in `dir` gets of the toolchains applied there, for
+/// the kinds whose [`Kind::terminal_key`] `on` says is on: each such
+/// toolchain that sets variables of its own (an environment) sets them,
+/// and its folders go first on `PATH` (`inherited_path` after them). The
+/// plain form of an environment's activation, for any shell: no script is
+/// sourced and nothing is typed into the shell.
+pub fn terminal_env(
+    toolchains: &[Toolchain],
+    on: impl Fn(&str) -> bool,
+    inherited_path: Option<OsString>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut front: Vec<PathBuf> = Vec::new();
+    for t in toolchains {
+        let Some(key) = kind(t.kind).and_then(|k| k.terminal_key) else {
+            continue;
+        };
+        if t.env.is_empty() || !on(key) {
+            continue;
+        }
+        for (k, v) in &t.env {
+            env.retain(|(o, _)| o != k);
+            env.push((k.clone(), v.clone()));
+        }
+        front.extend(t.path.iter().cloned());
+    }
+    if !front.is_empty() {
+        let rest = inherited_path
+            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut dirs = front;
+        for d in rest {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        if let Some(joined) = std::env::join_paths(dirs)
+            .ok()
+            .and_then(|p| p.into_string().ok())
+        {
+            env.push(("PATH".into(), joined));
+        }
+    }
+    env
+}
+
+/// Whether a toolchain is still on disk: the first of its kind's programs
+/// it has, else its folder (a link whose target went counts as gone).
+pub fn still_there(t: &Toolchain) -> bool {
+    let program = kind(t.kind)
+        .and_then(|k| k.programs.iter().find_map(|p| t.tool(p)))
+        .map(Path::to_path_buf);
+    match (program, &t.home) {
+        (Some(p), _) => p.exists(),
+        (None, Some(home)) => home.exists(),
+        (None, None) => true,
     }
 }
 
@@ -608,6 +763,69 @@ mod tests {
         assert_eq!(d.effective(Some("a")).unwrap().key, "a");
         assert_eq!(d.effective(Some("gone")).unwrap().key, "b");
         assert!(d.chosen_missing(Some("gone")) && !d.chosen_missing(Some("a")));
+    }
+
+    /// A new terminal gets an environment's variables and its folder first
+    /// on `PATH`, for a kind whose terminal key is on; a toolchain that
+    /// sets no variables (an interpreter of its own) and a kind without the
+    /// key give nothing.
+    #[test]
+    fn a_terminal_gets_an_environment() {
+        let venv = Toolchain {
+            kind: "python",
+            key: "/w/.venv".into(),
+            path: vec![PathBuf::from("/w/.venv/bin")],
+            env: vec![("VIRTUAL_ENV".into(), "/w/.venv".into())],
+            ..Toolchain::default()
+        };
+        let base = Toolchain {
+            kind: "python",
+            key: "pyenv:3.12.4".into(),
+            path: vec![PathBuf::from("/p/3.12.4/bin")],
+            ..Toolchain::default()
+        };
+        let rust = chain("beta", "/tc/bin");
+        let inherited = || std::env::join_paths(["/usr/bin", "/w/.venv/bin"]).ok();
+        let env = terminal_env(&[venv.clone(), rust.clone()], |_| true, inherited());
+        assert_eq!(env[0], ("VIRTUAL_ENV".to_string(), "/w/.venv".to_string()));
+        let path: Vec<PathBuf> = std::env::split_paths(&env[1].1).collect();
+        assert_eq!(
+            path,
+            [PathBuf::from("/w/.venv/bin"), PathBuf::from("/usr/bin")]
+        );
+        assert_eq!(env.len(), 2, "the Rust toolchain's kind has no key");
+        assert!(terminal_env(
+            &[venv],
+            |k| k != "python.terminal.activateVirtualEnv",
+            inherited()
+        )
+        .is_empty());
+        assert!(terminal_env(&[base], |_| true, inherited()).is_empty());
+    }
+
+    #[test]
+    fn a_toolchain_whose_program_went_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("python3");
+        std::fs::write(&python, "").unwrap();
+        let t = Toolchain {
+            kind: "python",
+            tools: vec![("python".into(), python.clone())],
+            ..Toolchain::default()
+        };
+        assert!(still_there(&t));
+        std::fs::remove_file(&python).unwrap();
+        assert!(!still_there(&t));
+        #[cfg(unix)]
+        {
+            // A link whose target went, as a venv's after its base did.
+            let target = dir.path().join("base");
+            std::fs::write(&target, "").unwrap();
+            std::os::unix::fs::symlink(&target, &python).unwrap();
+            assert!(still_there(&t));
+            std::fs::remove_file(&target).unwrap();
+            assert!(!still_there(&t));
+        }
     }
 
     #[test]

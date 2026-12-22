@@ -8,7 +8,8 @@
 //! - unittest runs under coverage.py: `python -m coverage run --branch -m
 //!   unittest ...`, then `python -m coverage lcov -o <out>`.
 //!
-//! Both under the workspace's interpreter (the toolchain resolver), with
+//! Both under the workspace's interpreter (the toolchain resolver) and
+//! with Fleet's `python.extraPaths` on `PYTHONPATH` as a run has them, with
 //! coverage.py's data file in a scratch folder (`COVERAGE_FILE`), so
 //! nothing is written into the project; the project's own coverage
 //! settings (`[tool.coverage]`, `.coveragerc`) apply. The lcov report goes
@@ -125,7 +126,13 @@ fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Coverag
         Some(row) => serde_json::from_str::<RunConfig>(row).map_err(|e| e.to_string())?,
         None => whole_project(root),
     };
-    let source = config.command(root, None)?;
+    let mut source = config.command(root, None)?;
+    // Fleet's `python.extraPaths` on `PYTHONPATH`, as a run of the row
+    // gets them (the app hands them in, `weep_toolchain::set_run_paths`).
+    weep_run::python::add_python_path(
+        &mut source,
+        &weep_toolchain::run_paths(weep_toolchain::python::KIND.id, root),
+    );
     let out = scratch();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let result = run(&source, &out);

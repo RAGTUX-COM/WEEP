@@ -46,6 +46,10 @@ impl Workspace {
                 .terminal_view(tab.instance)
                 .map(|v| v.read(cx).title())
                 .unwrap_or_else(|| Tool::Terminal.label().into()),
+            Tool::PythonConsole => self
+                .repl_view(tab.instance)
+                .map(|v| v.read(cx).title().into())
+                .unwrap_or_else(|| Tool::PythonConsole.label().into()),
             Tool::Run => self
                 .run_view(tab.instance)
                 .map(|v| v.read(cx).name().to_string().into())
@@ -96,6 +100,7 @@ impl Workspace {
             // M12: the Symbols in File tool's tree.
             Tool::Structure => self.structure.read(cx).focus_handle(cx),
             Tool::QueryOutput => self.console.output.read(cx).focus_handle(cx),
+            Tool::PythonConsole => self.repl_view(tab.instance)?.read(cx).focus_handle(cx),
             // An editor tab dropped on a panel: what it shows.
             Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),
             Tool::Pack(ix) => self.pack_tool_view(ix)?.read(cx).focus_handle(cx),
@@ -130,6 +135,10 @@ impl Workspace {
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
         }
+        // The Python pack: a console's process goes with its tab.
+        if tab.tool == Tool::PythonConsole {
+            self.drop_repl(tab.instance, cx);
+        }
         // M8: the last Debug tab takes the ended debug sessions with it.
         if tab.tool == Tool::Debug {
             self.debug_tab_closed(cx);
@@ -154,7 +163,20 @@ impl Workspace {
             return;
         };
         let root = self.root.clone();
-        let mut env = node_modules_path(&root, Self::settings(cx));
+        // The toolchain applied, where it is an environment and its kind's
+        // terminal key is on (`python.terminal.activateVirtualEnv`), then
+        // `node_modules/.bin` before its `PATH`.
+        let mut env = self.toolchain_terminal_env(cx);
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        let modules = node_modules_path(&root, Self::settings(cx), path);
+        if !modules.is_empty() {
+            env.retain(|(k, _)| k != "PATH");
+            env.extend(modules);
+        }
         // Step 14: the database server for agents, while it runs.
         env.extend(self.mcp_env());
         let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
@@ -626,12 +648,15 @@ impl Workspace {
 
 /// `nodejs.terminal.addNodeModules`: a new terminal's `PATH` starts with the
 /// workspace's `node_modules/.bin`, where it has one.
-fn node_modules_path(root: &Path, settings: &weep_settings::Settings) -> Vec<(String, String)> {
+fn node_modules_path(
+    root: &Path,
+    settings: &weep_settings::Settings,
+    path: Option<std::ffi::OsString>,
+) -> Vec<(String, String)> {
     let bin = root.join("node_modules").join(".bin");
     if !settings.nodejs_terminal_add_node_modules() || !bin.is_dir() {
         return Vec::new();
     }
-    let path = std::env::var_os("PATH");
     weep_terminal::profile::path_with(&bin, path.as_deref())
         .map(|path| vec![("PATH".to_string(), path)])
         .unwrap_or_default()

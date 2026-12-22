@@ -110,6 +110,10 @@ pub(super) struct CargoState {
     stale: bool,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
+    /// The names of the rows a build tool's action started whose end reads
+    /// the projects again (`Project::reads_again_after`: an install), kept
+    /// for a rerun from their tab too.
+    read_again_after: HashSet<String>,
     /// The open manifests whose own text names what to run (the web
     /// pack), each followed through its edits.
     places: Vec<(gpui::WeakEntity<Document>, Subscription, Subscription)>,
@@ -460,6 +464,12 @@ impl Workspace {
         self.load_build_projects(cx);
     }
 
+    /// Whether the run named `name` was started by a build tool's action
+    /// whose end reads the projects again (an install).
+    pub(super) fn reads_projects_after_run(&self, name: &str) -> bool {
+        self.cargo.read_again_after.contains(name)
+    }
+
     /// Reads the workspace's projects again (a workspace without a build
     /// tool's manifest has none).
     fn load_build_projects(&mut self, cx: &mut Context<Self>) {
@@ -565,7 +575,7 @@ impl Workspace {
                         // build tool's first project.
                         let s = settings::for_root(cx, &self.root);
                         let saved = first
-                            .then(|| Layout::load_cargo_features(&self.root))
+                            .then(|| Layout::load_build_choices(&self.root, &one.tool.id))
                             .flatten();
                         project.choices(&|key| s.get(key).cloned(), saved.as_ref())
                     }
@@ -651,7 +661,9 @@ impl Workspace {
         };
         shown.choices = choices.clone();
         if self.speaks_for_settings(ix) {
-            Layout::save_cargo_features(&self.root, choices);
+            if let Some(tool) = self.cargo.tools.get(ix) {
+                Layout::save_build_choices(&self.root, &tool.id, choices);
+            }
             self.write_choice_settings(ix, cx);
         }
         self.push_build_model(cx);
@@ -699,6 +711,15 @@ impl Workspace {
                 let Some(config) = run_config(&launch.row) else {
                     return;
                 };
+                let again = self
+                    .cargo
+                    .model
+                    .projects
+                    .get(project)
+                    .is_some_and(|shown| shown.project.reads_again_after(&node, &action));
+                if again {
+                    self.cargo.read_again_after.insert(config.name.clone());
+                }
                 if debug {
                     let debug = launch.debug;
                     self.debug_generated(Generated { config, debug }, cx);
@@ -836,6 +857,7 @@ impl Workspace {
         if self.cargo.coverage_running {
             return;
         }
+        self.toolchains_before_start(cx);
         let candidates: Vec<RunConfig> = self
             .run_icon_at_caret(cx)
             .map(|g| g.config)

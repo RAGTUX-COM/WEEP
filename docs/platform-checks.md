@@ -209,6 +209,33 @@ one by `uv venv`, `pytest` and `debugpy` in them; basedpyright and Ruff):
 macOS (Homebrew's Python and python.org's, a `.venv`): items 1 to 6 (`bin/python3`; pyenv's
 shims on `PATH` are passed over and never run). Not looked at either.
 
+The pack's last passes (2026-12-22: the project's tools, the console, environments and paths),
+on Windows:
+
+8. Poetry's, PDM's and Hatch's projects (a `pyproject.toml` with `[tool.poetry]`, one with
+   `[tool.pdm]` and a `pdm.lock`, one with `[tool.hatch.envs]`): the Python tool's tree, "Install
+   poetry install" (`pdm install`, `hatch env create`) run from its row, the tree read again when
+   it ends; `poetry.executable` set to a `poetry.exe` not on `PATH` is the program the row runs
+   (the run tab's command line).
+9. Poetry's environment (`%LOCALAPPDATA%\pypoetry\Cache\virtualenvs`) and pipenv's
+   (`%USERPROFILE%\.virtualenvs`) found and tagged in "Toolchains"; a new terminal (PowerShell
+   and `cmd`) has `VIRTUAL_ENV` and the environment's `Scripts` first on `PATH`.
+10. The environment deleted while WEEP runs, then a run, a debug start and a new console: each
+    finds the interpreter again, the warning's card shows both paths whole.
+11. The console (New Python REPL Tool): an entry, `input()`, a traceback, Ctrl+C on
+    `while True: pass` (Windows has no process group signal: note what ends it, and whether
+    `python.exe` is left in `Get-Process python`), `exit(3)` and Enter for a new process.
+12. "No debug adapter found", then its link: debugpy put into WEEP's `adapters\debugpy`
+    (uv's `--target`, or `python.exe -m pip install --target`) and the session starting
+    from it; a `weep.python-attach` row with `pathMappings` to a debuggee listening on
+    127.0.0.1 (note whether the firewall asks).
+13. `pyproject.toml`: run icons on the scripts; a requirement with
+    `; sys_platform == "win32"` gets no "not for" hint there, one with `sys_platform == "linux"`
+    does.
+
+macOS: items 8 to 13, with Poetry's `~/Library/Caches/pypoetry/virtualenvs`, the console's
+Ctrl+C (a process group's SIGINT, as Linux), and `sys_platform == "darwin"` for 13.
+
 ## Packs and the pack index
 
 Windows:

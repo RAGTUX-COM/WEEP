@@ -79,6 +79,7 @@ impl Workspace {
     /// first in a run tab, as a run's do (`runs.rs`); the session starts as
     /// they end (Fleet's own debugger could not be run here: estimate).
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
+        self.toolchains_before_start(cx);
         // A missing adapter WEEP can fetch: said with the link, before
         // anything of the row runs.
         if let Some(release) = crate::pack::adapter_to_install(&config.kind) {
@@ -112,41 +113,69 @@ impl Workspace {
     /// `command` row's program directly. Whether a session was made; a
     /// notification says why not.
     pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let adapter =
-            match crate::pack::adapter(&config.kind, &config.name, &self.present, &self.root) {
-                Ok(adapter) => adapter,
-                Err(refusal) => {
-                    let (title, text) = refusal.words();
-                    self.notify_error(title, text, cx);
-                    return false;
-                }
-            };
+        // A start from a run icon or a build tool's row comes here without
+        // `debug_config`: a toolchain gone from the disk is found again.
+        self.toolchains_before_start(cx);
         // A row its adapter's module reads (web pack): no command, the
-        // adapter's own configuration.
-        if let Some(start_of) = crate::pack::debug_start(&config.kind) {
-            let env_file = Self::settings(cx)
-                .run_environment_file()
-                .map(|f| self.root.join(f));
-            let config_dir = weep_settings::weep_config_dir();
-            let python_paths = super::runs::extra_python_paths(
-                &self.root,
-                &Self::settings(cx).python_extra_paths(),
-            );
-            let context = crate::js_debug::Context {
-                python_paths: &python_paths,
-                root: &self.root,
-                env_file: env_file.as_deref(),
-                config_dir: config_dir.as_deref(),
-                skip_dependencies: Self::settings(cx).weep_debugger_skip_dependencies_in_stepping(),
-            };
-            let start = match start_of(config, &context) {
+        // adapter's own configuration, made first: a start that is only a
+        // link to an adapter the debuggee runs needs none here.
+        let own_start = match crate::pack::debug_start(&config.kind) {
+            Some(start_of) => {
+                let env_file = Self::settings(cx)
+                    .run_environment_file()
+                    .map(|f| self.root.join(f));
+                let config_dir = weep_settings::weep_config_dir();
+                let python_paths = super::runs::extra_python_paths(
+                    &self.root,
+                    &Self::settings(cx).python_extra_paths(),
+                );
+                let context = crate::js_debug::Context {
+                    python_paths: &python_paths,
+                    root: &self.root,
+                    env_file: env_file.as_deref(),
+                    config_dir: config_dir.as_deref(),
+                    skip_dependencies: Self::settings(cx)
+                        .weep_debugger_skip_dependencies_in_stepping(),
+                };
+                Some(start_of(config, &context))
+            }
+            None => None,
+        };
+        let link_only = match &own_start {
+            Some(Ok(start)) => crate::pack::link_only_adapter(&config.kind, start),
+            _ => None,
+        };
+        let adapter = match link_only {
+            Some(adapter) => adapter,
+            None => {
+                match crate::pack::adapter(&config.kind, &config.name, &self.present, &self.root) {
+                    Ok(adapter) => adapter,
+                    Err(refusal) => {
+                        // A missing adapter a package manager can put into
+                        // WEEP's folder: said with the link that does it.
+                        if let Some(install) =
+                            crate::pack::adapter_package_install(&config.kind, &self.root)
+                        {
+                            let (_, text) = refusal.words();
+                            self.offer_package_adapter(install, text, cx);
+                            return false;
+                        }
+                        let (title, text) = refusal.words();
+                        self.notify_error(title, text, cx);
+                        return false;
+                    }
+                }
+            }
+        };
+        if let Some(start) = own_start {
+            let start = match start {
                 Ok(start) => start,
                 Err(e) => {
                     self.notify_error("Cannot debug", e, cx);
                     return false;
                 }
             };
-            let session = self.new_debug_session(config.name.clone(), cx);
+            let session = self.new_debug_session(config.name.clone(), &config.kind, cx);
             self.start_debug_run_tab(
                 session.clone(),
                 config.name.clone(),
@@ -175,7 +204,7 @@ impl Workspace {
             },
             None => None,
         };
-        let session = self.new_debug_session(config.name.clone(), cx);
+        let session = self.new_debug_session(config.name.clone(), &config.kind, cx);
         self.start_debug_run_tab(
             session.clone(),
             config.name.clone(),
@@ -235,6 +264,64 @@ impl Workspace {
         });
     }
 
+    /// A missing adapter a package manager installs into WEEP's own folder
+    /// (debugpy through uv or pip): what is missing, and a link that runs
+    /// the line once, on the click (rule 4 of admission). The words are
+    /// estimates.
+    fn offer_package_adapter(
+        &mut self,
+        install: weep_dap::install::PackageInstall,
+        missing: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.debug.installing.contains(install.adapter) {
+            let text = format!("Installing {}...", install.adapter);
+            self.notify(Level::Info, text, None, cx);
+            return;
+        }
+        let text = format!(
+            "{missing} Or install it into WEEP's own folder ({}): {}",
+            install.folder.display(),
+            install.display()
+        );
+        let weak = cx.weak_entity();
+        let install = std::rc::Rc::new(install);
+        let link: crate::notifications::LinkFn = std::rc::Rc::new(move |_, cx| {
+            let install = (*install).clone();
+            let _ = weak.update(cx, |this, cx| this.install_package_adapter(install, cx));
+        });
+        self.notifications.update(cx, |n, cx| {
+            let link = (ADAPTER_INSTALL_LINK.into(), link);
+            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
+        });
+    }
+
+    /// The link's click: the package manager's line run off the main
+    /// thread, once. The user then debugs again.
+    fn install_package_adapter(
+        &mut self,
+        install: weep_dap::install::PackageInstall,
+        cx: &mut Context<Self>,
+    ) {
+        let adapter = install.adapter;
+        if !self.debug.installing.insert(adapter) {
+            return;
+        }
+        self.notify(Level::Info, format!("Installing {adapter}..."), None, cx);
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { install.run() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.debug.installing.remove(adapter);
+                match done {
+                    Ok(()) => this.notify(Level::Success, format!("Installed {adapter}"), None, cx),
+                    Err(e) => this.notify_error(&format!("{adapter} was not installed"), e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The link's click: the release downloaded, checked and unpacked into
     /// WEEP's own folder, off the main thread. The user then debugs again.
     fn install_adapter(
@@ -268,6 +355,9 @@ impl Workspace {
 
     /// `debugger/attach-to-process`'s answer: a session on a running process.
     fn debug_attach(&mut self, pid: u32, name: String, cx: &mut Context<Self>) {
+        // An adapter run under the workspace's interpreter (debugpy's
+        // attach by pid): a toolchain gone from the disk is found again.
+        self.toolchains_before_start(cx);
         // Web pack: a process of a language present whose adapter attaches
         // to its own (Node under js-debug); else the native adapter.
         let own = crate::pack::attach_start(&self.present, &name, pid, &self.root);
@@ -298,7 +388,7 @@ impl Workspace {
         } else {
             format!("{name} ({pid})")
         };
-        let session = self.new_debug_session(label.clone(), cx);
+        let session = self.new_debug_session(label.clone(), "", cx);
         self.start_debug_run_tab(session.clone(), label, "attach".into(), cx);
         session.update(cx, |s, cx| s.start(&adapter, start, cx));
         self.reveal_debug_tool(cx);
@@ -319,12 +409,18 @@ impl Workspace {
 
     /// A session added to the Debugger (an ended one of the same name gone)
     /// and followed for its stops.
-    fn new_debug_session(&mut self, name: String, cx: &mut Context<Self>) -> Entity<DebugSession> {
+    fn new_debug_session(
+        &mut self,
+        name: String,
+        kind: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<DebugSession> {
         let debugger = Debugger::global(cx);
         debugger.update(cx, |d, cx| d.remove_ended(|s| s.name == name, cx));
         let root = self.root.clone();
         let session = cx.new(|_| {
             let mut s = DebugSession::new(name);
+            s.kind = kind.to_string();
             s.set_root(&root);
             s
         });

@@ -124,6 +124,15 @@ pub(crate) fn first_address(
     }
 }
 
+/// The adapter `name` for a start that needs no adapter process of
+/// WEEP's (debugpy's attach by `connect`): the link is all.
+pub fn link_only(name: &str, start: &crate::Start) -> Option<AdapterCommand> {
+    match name {
+        DEBUGPY => crate::python::link_only(start),
+        _ => None,
+    }
+}
+
 /// js-debug: `js-debug` on `PATH` (nixpkgs' `vscode-js-debug`: a wrapper
 /// that runs the DAP server on its own node), else the release unpacked
 /// into WEEP's own folder, run by `node`. The release is found by its

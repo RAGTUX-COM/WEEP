@@ -74,6 +74,7 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         Tool::Database => Side::Right,
         // What a run gave, below with the run-time tools (estimate).
         Tool::QueryOutput => Side::Bottom,
+        Tool::PythonConsole => Side::Bottom,
         // M12: on the left, by Files, as RustRover's Structure opens
         // (estimate: Fleet's place unseen).
         Tool::Structure => Side::Left,
@@ -2323,6 +2324,8 @@ impl Workspace {
             ));
             entries.push(MenuEntry::Separator);
         }
+        // A Python file: its code to the console (`workspace/repl.rs`).
+        entries.extend(self.python_console_menu(editor, cx));
         // A Markdown table at the caret: its actions (`workspace/markdown.rs`).
         entries.extend(Self::markdown_table_menu(editor, cx));
         entries.extend(Self::editor_menu(cx));

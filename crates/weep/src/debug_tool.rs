@@ -370,14 +370,23 @@ fn state_dot(session: &DebugSession, theme: &Theme) -> Option<Hsla> {
 }
 
 /// A session's icon: Fleet's shows the configuration's (a Rust gear for the
-/// `cargo` row). The session does not keep its configuration's type, so a
-/// launched one shows the Rust file's gear (estimate) and an attached one the
-/// debug icon (estimate).
-fn session_icon(session: &DebugSession) -> &'static str {
-    if session.attached {
-        "expui/run/debug"
-    } else {
-        "expui/language/rust"
+/// `cargo` row). A launched session shows the file icon of its row's
+/// language (the run.json type's row in the language table, as the run
+/// popup's `kind_icon`); one attached to a process, or of a type no
+/// language owns (`command`), the debug icon (estimates).
+pub fn session_icon(session: &DebugSession) -> &'static str {
+    kind_session_icon(&session.kind, session.attached)
+}
+
+/// [`session_icon`] by the row's type and whether it attached.
+pub fn kind_session_icon(kind: &str, attached: bool) -> &'static str {
+    const NEUTRAL: &str = "expui/run/debug";
+    if attached {
+        return NEUTRAL;
+    }
+    match crate::pack::file_of_run_type(kind) {
+        Some(file) => crate::assets::file_icon(&file),
+        None => NEUTRAL,
     }
 }
 
@@ -2599,6 +2608,32 @@ pub(crate) fn fake_session() -> DebugSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-22: a session's icon is its row's language's, not Rust's for
+    /// every launched one; neutral where no language owns the row.
+    #[test]
+    fn a_sessions_icon_is_its_rows_language() {
+        assert_eq!(kind_session_icon("cargo", false), "expui/language/rust");
+        assert_eq!(
+            kind_session_icon("python", false),
+            crate::assets::file_icon("a.py")
+        );
+        assert_eq!(
+            kind_session_icon("node", false),
+            crate::assets::file_icon("a.js")
+        );
+        for (kind, attached) in [("command", false), ("", false), ("cargo", true)] {
+            assert_eq!(
+                kind_session_icon(kind, attached),
+                "expui/run/debug",
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            session_icon(&DebugSession::new("x".into())),
+            "expui/run/debug"
+        );
+    }
 
     fn names(rows: &[TreeRow]) -> Vec<(usize, String)> {
         rows.iter().map(|r| (r.depth, r.name.clone())).collect()

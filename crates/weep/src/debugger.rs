@@ -719,6 +719,13 @@ pub struct DebugSession {
     pub output: Vec<RunLine>,
     /// Attached to a running process rather than launched (`debugger/attach-to-process`).
     pub attached: bool,
+    /// The adapter's name (`weep_dap::AdapterCommand::name`), set as it
+    /// starts: whose exception filters the session sends and offers.
+    pub adapter: String,
+    /// The `"type"` of the run.json row the session debugs (empty for an
+    /// attach from the dialog): what the Debug tool's row shows the icon
+    /// of (`run_popup::kind_icon`'s language).
+    pub kind: String,
     /// The adapter's thread ids are the system's and worth showing
     /// (lldb-dap's `tid=`); js-debug numbers its threads 0 and 1 per
     /// process, its thread names carry the process id instead.
@@ -827,6 +834,8 @@ impl DebugSession {
     pub fn new(name: String) -> DebugSession {
         DebugSession {
             name,
+            adapter: String::new(),
+            kind: String::new(),
             state: SessionState::Starting,
             threads: Vec::new(),
             current_thread: None,
@@ -984,6 +993,7 @@ impl DebugSession {
         // A stop detaches from what the session attached to (an adapter's
         // own configuration says which it is).
         self.attached = start.is_attach();
+        self.adapter = adapter.name.to_string();
         self.follow_breakpoints(cx);
         let store = BreakpointStore::global(cx);
         let breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)> = store
@@ -1262,7 +1272,7 @@ impl DebugSession {
     fn send_exception_breakpoints(&mut self, starting: bool, cx: &mut Context<Self>) {
         let filters = BreakpointStore::global(cx)
             .read(cx)
-            .enabled_exception_filters();
+            .enabled_exception_filters(&self.adapter);
         let Some(client) = self.client.as_mut() else {
             return;
         };
@@ -1339,7 +1349,10 @@ impl DebugSession {
         }
         if !effects.offer.is_empty() {
             let store = BreakpointStore::global(cx);
-            store.update(cx, |s, cx| s.offer_exception_filters(effects.offer, cx));
+            let adapter = self.adapter.clone();
+            store.update(cx, |s, cx| {
+                s.offer_exception_filters(&adapter, effects.offer, cx)
+            });
         }
         if let Some((title, message)) = effects.failed {
             cx.emit(DebugSessionEvent::Failed { title, message });

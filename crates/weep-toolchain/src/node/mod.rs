@@ -65,6 +65,9 @@ pub const KIND: Kind = Kind {
     noun: "Interpreter",
     list_key: Some("nodejs.interpreters"),
     follows_pin: true,
+    program_keys: &[],
+    terminal_key: None,
+    run_paths_key: None,
 };
 
 /// What installs a version the workspace pins: the managers' own lines
@@ -177,6 +180,8 @@ fn installation(dir: &Path) -> Option<Toolchain> {
         tools,
         path: vec![bin],
         env: Vec::new(),
+        tag: None,
+        project: None,
     })
 }
 
@@ -262,6 +267,8 @@ fn on_path(node: &Path, path: Option<&std::ffi::OsStr>) -> Toolchain {
         tools,
         path: Vec::new(),
         env: Vec::new(),
+        tag: None,
+        project: None,
     }
 }
 

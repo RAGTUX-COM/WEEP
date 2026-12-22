@@ -150,6 +150,45 @@ pub fn lock_for(dir: &Path, top: &Path) -> Option<Lock> {
     None
 }
 
+/// The interpreter's version as its files say, for markers: `pyvenv.cfg`'s
+/// `version` or `version_info` (an environment's, the full version), else
+/// the `lib/pythonX.Y` folder of its `site-packages` (`X.Y`). Nothing is
+/// run.
+pub fn interpreter_version(interpreter: &Path) -> crate::spec::MarkerEnv {
+    let mut env = crate::spec::MarkerEnv::default();
+    let prefix = interpreter.parent().and_then(|bin| {
+        let name = bin.file_name()?.to_string_lossy().to_ascii_lowercase();
+        if name == "bin" || name == "scripts" {
+            bin.parent().map(Path::to_path_buf)
+        } else {
+            Some(bin.to_path_buf())
+        }
+    });
+    let cfg = prefix.and_then(|p| std::fs::read_to_string(p.join("pyvenv.cfg")).ok());
+    let full = cfg.as_deref().and_then(|cfg| {
+        cfg.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            matches!(key.trim(), "version" | "version_info").then(|| value.trim().to_string())
+        })
+    });
+    if let Some(full) = full.filter(|v| Version::parse(v).is_some()) {
+        let short: Vec<&str> = full.split('.').take(2).collect();
+        env.python_version = Some(short.join("."));
+        env.python_full_version = Some(full);
+        return env;
+    }
+    env.python_version = weep_toolchain::python::site_packages(interpreter)
+        .iter()
+        .filter(|d| d.is_dir())
+        .find_map(|d| {
+            let lib = d.parent()?.file_name()?.to_string_lossy().into_owned();
+            let v = lib.strip_prefix("python")?;
+            let v = v.trim_end_matches('t');
+            (v.split('.').count() == 2 && Version::parse(v).is_some()).then(|| v.to_string())
+        });
+    env
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

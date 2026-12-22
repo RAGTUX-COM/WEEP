@@ -45,6 +45,72 @@ pub fn release(adapter: &str) -> Option<&'static Release> {
     (adapter == crate::JS_DEBUG).then_some(&JS_DEBUG_RELEASE)
 }
 
+/// An adapter installed through a package manager into WEEP's own folder
+/// (the Python pack: debugpy through uv or pip): the line the user's click
+/// runs, once. Nothing is updated afterwards: a debugpy in the folder is
+/// used as it is until the user removes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageInstall {
+    pub adapter: &'static str,
+    /// The package manager (`uv`, or the interpreter running pip).
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The folder it installs into, made first and run in, so that no
+    /// project's configuration (a `uv.toml`, a `pip.conf` of a folder)
+    /// chooses where the adapter comes from; the user's own still does.
+    pub folder: PathBuf,
+}
+
+impl PackageInstall {
+    /// The line as a notification shows it.
+    pub fn display(&self) -> String {
+        let program = self
+            .program
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!("{program} {}", self.args.join(" "))
+    }
+
+    /// Runs the line, blocking; the manager's own last lines when it
+    /// fails. Run on the user's click alone.
+    pub fn run(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.folder)
+            .map_err(|e| format!("{}: {e}", self.folder.display()))?;
+        let mut cmd = std::process::Command::new(&self.program);
+        cmd.args(&self.args)
+            .current_dir(&self.folder)
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(crate::client::CREATE_NO_WINDOW);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("{}: {e}", self.program.display()))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = text.lines().rev().take(6).collect();
+        Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+    }
+}
+
+/// The package manager's install of the adapter `adapter` into WEEP's own
+/// folder `own` for a debuggee in `dir`, where the adapter comes so and is
+/// not there yet. `None` for an adapter that comes otherwise (a pinned
+/// release, [`release`]) or when nothing could install it.
+pub fn package_install(adapter: &str, dir: &Path, own: &Path) -> Option<PackageInstall> {
+    match adapter {
+        crate::DEBUGPY if !crate::python::installed_in(own) => {
+            crate::python::install_command(dir, own)
+        }
+        _ => None,
+    }
+}
+
 /// What the user agent says ("weep/0.4.2").
 pub const USER_AGENT: &str = concat!("weep/", env!("CARGO_PKG_VERSION"));
 

@@ -61,6 +61,10 @@ pub struct Notification {
     /// A link under the text ("Restore" after a branch's Delete, M10
     /// branch-menu lane); a click runs it and the notification goes.
     pub link: Option<NotificationLink>,
+    /// The message shown whole in a card, not cut at three lines: words
+    /// whose point is a path at their end (WEEP's own; a toolchain gone
+    /// from the disk and the one found in its place).
+    pub whole: bool,
 }
 
 /// What a notification's link runs.
@@ -159,6 +163,7 @@ impl Notifications {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs() as i64),
                 link: None,
+                whole: false,
             },
         );
         if !self.muted {
@@ -208,6 +213,13 @@ impl Notifications {
             });
         }
         id
+    }
+
+    /// Shows notification `id`'s message whole in its cards.
+    pub fn show_whole(&mut self, id: u64) {
+        if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
+            n.whole = true;
+        }
     }
 
     /// The cards' stops in Tab's order, newest card first: its link, then
@@ -443,7 +455,7 @@ impl Notifications {
                             .mt(px(-m.notification_message_pad))
                             .p(px(m.notification_message_pad))
                             .rounded(px(m.button_radius))
-                            .line_clamp(3)
+                            .when(!n.whole, |d| d.line_clamp(3))
                             .group_hover(group, move |s| s.bg(hovered))
                             .child(msg)
                     }))

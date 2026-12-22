@@ -288,6 +288,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.jump_to_tool(Tool::Tests, window, cx);
+        self.toolchains_before_start(cx);
         self.tests_tool()
             .clone()
             .update(cx, |tool, cx| tool.rerun_failed(cx));

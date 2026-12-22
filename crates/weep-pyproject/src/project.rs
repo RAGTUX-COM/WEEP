@@ -99,6 +99,30 @@ impl Script {
     }
 }
 
+/// A named command of a tool's own task runner: `[tool.pdm.scripts]`
+/// (`pdm run <name>`) or a Hatch environment's `scripts` (`hatch run
+/// <env>:<name>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub name: String,
+    /// What it runs, as written (a list's commands joined with ` && `).
+    pub line: String,
+    /// The Hatch environment it belongs to; `None` for PDM's.
+    pub env: Option<String>,
+}
+
+/// A Hatch environment (`[tool.hatch.envs.<name>]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HatchEnv {
+    pub name: String,
+    /// How many requirements its `dependencies` and `extra-dependencies`
+    /// list.
+    pub dependencies: usize,
+    /// The project's extras it installs (`features`).
+    pub features: Vec<String>,
+    pub scripts: Vec<Task>,
+}
+
 /// One package: a folder with a `pyproject.toml`, or with requirements
 /// files alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +146,16 @@ pub struct Package {
     /// Requirements files, relative to `dir` (`/`-separated), each with how
     /// many requirements it lists.
     pub requirements: Vec<(String, usize)>,
+    /// How many requirements the package itself has: `[project]
+    /// dependencies`, else Poetry's `[tool.poetry.dependencies]` (less
+    /// `python`).
+    pub dependencies: usize,
+    /// Poetry's groups that `optional = true` makes wait for `--with`.
+    pub optional_groups: Vec<String>,
+    /// `[tool.pdm.scripts]`.
+    pub tasks: Vec<Task>,
+    /// `[tool.hatch.envs]`, `default` first where it is named.
+    pub hatch_envs: Vec<HatchEnv>,
 }
 
 impl Package {
@@ -141,9 +175,9 @@ impl Package {
     }
 
     /// Reads the package in `dir`: its `pyproject.toml`, else its
-    /// requirements files. `uv`: whether its project uses uv, for the
-    /// groups uv syncs by default.
-    pub fn read(dir: &Path, uv: bool) -> Result<Package, String> {
+    /// requirements files. `manager`: who installs its project, for the
+    /// groups installed by default.
+    pub fn read(dir: &Path, manager: &Manager) -> Result<Package, String> {
         let file = dir.join(MANIFEST);
         let requirements = requirement_files(dir);
         if !file.is_file() {
@@ -164,20 +198,33 @@ impl Package {
                 groups: Vec::new(),
                 default_groups: Vec::new(),
                 requirements,
+                dependencies: 0,
+                optional_groups: Vec::new(),
+                tasks: Vec::new(),
+                hatch_envs: Vec::new(),
             });
         }
         let text =
             std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let table = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        Ok(Package::of(dir, &table, uv, requirements))
+        Ok(Package::of(dir, &table, manager, requirements))
     }
 
-    /// The package of a parsed `pyproject.toml`.
-    pub fn of(dir: &Path, table: &Table, uv: bool, requirements: Vec<(String, usize)>) -> Package {
+    /// The package of a parsed `pyproject.toml`: PEP 621's `[project]`,
+    /// PEP 735's `[dependency-groups]`, and the tables of Poetry, PDM and
+    /// Hatch (`[tool.poetry]`, `[tool.pdm]`, `[tool.hatch.envs]`).
+    pub fn of(
+        dir: &Path,
+        table: &Table,
+        manager: &Manager,
+        requirements: Vec<(String, usize)>,
+    ) -> Package {
         let project = table.get("project").and_then(toml::Value::as_table);
+        let poetry = tool_table(table, &["poetry"]);
         let text = |key: &str| {
             project
                 .and_then(|p| p.get(key))
+                .or_else(|| poetry.and_then(|p| p.get(key)))
                 .and_then(toml::Value::as_str)
                 .map(str::to_string)
         };
@@ -194,63 +241,143 @@ impl Package {
                 continue;
             };
             for (name, entry) in entries {
-                let Some(entry) = entry.as_str() else {
-                    continue;
-                };
-                // `module:attr [extra]`: the extras are pip's old form.
-                let entry = entry.split('[').next().unwrap_or(entry).trim();
-                if name.is_empty() || entry.is_empty() {
-                    continue;
+                if let Some(script) = Script::of(name, entry.as_str(), gui) {
+                    scripts.push(script);
                 }
-                scripts.push(Script {
-                    name: name.clone(),
-                    entry: entry.to_string(),
-                    gui,
-                });
+            }
+        }
+        // Poetry's own entry points (`name = "module:attr"`, or Poetry 2's
+        // `{ reference = "module:attr", type = "console" }`); `[project]`'s
+        // come first and win.
+        for (name, entry) in poetry
+            .and_then(|p| p.get("scripts"))
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+        {
+            let reference = match entry {
+                toml::Value::String(s) => Some(s.as_str()),
+                toml::Value::Table(t)
+                    if t.get("type")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or("console")
+                        == "console" =>
+                {
+                    t.get("reference")
+                        .or_else(|| t.get("callable"))
+                        .and_then(toml::Value::as_str)
+                }
+                _ => None,
+            };
+            if scripts.iter().any(|s| s.name == *name) {
+                continue;
+            }
+            if let Some(script) = Script::of(name, reference, false) {
+                scripts.push(script);
             }
         }
         let counted = |t: Option<&Table>| -> Vec<(String, usize)> {
             t.into_iter()
                 .flatten()
-                .map(|(name, list)| {
-                    let n = list.as_array().map_or(0, Vec::len);
-                    (name.clone(), n)
-                })
+                .map(|(name, list)| (name.clone(), count_value(list)))
                 .collect()
         };
-        let extras = counted(
+        let mut extras = counted(
             project
                 .and_then(|p| p.get("optional-dependencies"))
                 .and_then(toml::Value::as_table),
         );
-        let groups = counted(
+        // Poetry's extras name some of its dependencies.
+        for (name, n) in counted(
+            poetry
+                .and_then(|p| p.get("extras"))
+                .and_then(|v| v.as_table()),
+        ) {
+            if !extras.iter().any(|(e, _)| *e == name) {
+                extras.push((name, n));
+            }
+        }
+        let mut groups = counted(
             table
                 .get("dependency-groups")
                 .and_then(toml::Value::as_table),
         );
-        let tool_uv = table
-            .get("tool")
-            .and_then(|t| t.get("uv"))
-            .and_then(toml::Value::as_table);
-        let default_groups = if !uv {
-            Vec::new()
-        } else {
-            match tool_uv.and_then(|t| t.get("default-groups")) {
-                Some(toml::Value::Array(names)) => names
-                    .iter()
-                    .filter_map(|n| n.as_str().map(str::to_string))
-                    .collect(),
-                // `"all"`.
-                Some(toml::Value::String(all)) if all == "all" => {
-                    groups.iter().map(|(n, _)| n.clone()).collect()
-                }
-                _ => vec!["dev".to_string()],
+        let add_group = |groups: &mut Vec<(String, usize)>, name: &str, n: usize| {
+            if !groups.iter().any(|(g, _)| g == name) {
+                groups.push((name.to_string(), n));
             }
+        };
+        // Poetry's groups (`[tool.poetry.group.<name>.dependencies]`) and
+        // its old `dev-dependencies`, which is the group `dev`.
+        let mut optional_groups = Vec::new();
+        for (name, group) in poetry
+            .and_then(|p| p.get("group"))
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+        {
+            let n = group.get("dependencies").map_or(0, count_value);
+            add_group(&mut groups, name, n);
+            if group.get("optional").and_then(toml::Value::as_bool) == Some(true) {
+                optional_groups.push(name.clone());
+            }
+        }
+        if let Some(dev) = poetry.and_then(|p| p.get("dev-dependencies")) {
+            add_group(&mut groups, "dev", count_value(dev));
+        }
+        // PDM's old `dev-dependencies` table: a group each.
+        for (name, list) in counted(tool_table(table, &["pdm", "dev-dependencies"])) {
+            add_group(&mut groups, &name, list);
+        }
+        let default_groups: Vec<String> = match manager {
+            Manager::Uv(_) => {
+                match tool_table(table, &["uv"]).and_then(|t| t.get("default-groups")) {
+                    Some(toml::Value::Array(names)) => names
+                        .iter()
+                        .filter_map(|n| n.as_str().map(str::to_string))
+                        .collect(),
+                    // `"all"`.
+                    Some(toml::Value::String(all)) if all == "all" => {
+                        groups.iter().map(|(n, _)| n.clone()).collect()
+                    }
+                    _ => vec!["dev".to_string()],
+                }
+            }
+            // Poetry installs every group not marked optional, PDM every
+            // dev group.
+            Manager::Poetry(_) => groups
+                .iter()
+                .map(|(n, _)| n.clone())
+                .filter(|n| !optional_groups.contains(n))
+                .collect(),
+            Manager::Pdm(_) => groups.iter().map(|(n, _)| n.clone()).collect(),
+            Manager::Pip | Manager::Hatch(_) => Vec::new(),
         };
         let default_groups = default_groups
             .into_iter()
             .filter(|g| groups.iter().any(|(n, _)| n == g))
             .collect();
+        let dependencies = match project.and_then(|p| p.get("dependencies")) {
+            Some(list) => count_value(list),
+            None => poetry
+                .and_then(|p| p.get("dependencies"))
+                .and_then(toml::Value::as_table)
+                .map_or(0, |t| t.keys().filter(|k| *k != "python").count()),
+        };
+        let tasks = tool_table(table, &["pdm", "scripts"])
+            .into_iter()
+            .flatten()
+            // `_` holds the options every script shares.
+            .filter(|(name, _)| *name != "_")
+            .filter_map(|(name, v)| {
+                Some(Task {
+                    name: name.clone(),
+                    line: task_line(v)?,
+                    env: None,
+                })
+            })
+            .collect();
+        let hatch_envs = hatch_envs(tool_table(table, &["hatch", "envs"]));
         Package {
             dir: dir.to_path_buf(),
             name: text("name")
@@ -258,13 +385,140 @@ impl Package {
                 .unwrap_or_else(|| Package::folder_name(dir)),
             version,
             pyproject: true,
-            installable: project.is_some(),
+            installable: project.is_some() || poetry.is_some(),
             scripts,
             extras,
             groups,
             default_groups,
             requirements,
+            dependencies,
+            optional_groups,
+            tasks,
+            hatch_envs,
         }
+    }
+}
+
+impl Script {
+    /// An entry point named `name` whose value is `entry` (`module:attr`,
+    /// with pip's old `[extra]` suffix dropped); `None` for an empty one.
+    fn of(name: &str, entry: Option<&str>, gui: bool) -> Option<Script> {
+        let entry = entry?;
+        let entry = entry.split('[').next().unwrap_or(entry).trim();
+        if name.is_empty() || entry.is_empty() {
+            return None;
+        }
+        Some(Script {
+            name: name.to_string(),
+            entry: entry.to_string(),
+            gui,
+        })
+    }
+}
+
+/// The table at `tool.<path>`.
+fn tool_table<'a>(table: &'a Table, path: &[&str]) -> Option<&'a Table> {
+    let mut at = table.get("tool")?.as_table()?;
+    for key in path {
+        at = at.get(*key)?.as_table()?;
+    }
+    Some(at)
+}
+
+/// Hatch's environments out of its `envs` table (`[tool.hatch.envs]`, or
+/// a `hatch.toml`'s `[envs]`), `default` first where it is named.
+pub fn hatch_envs(envs: Option<&Table>) -> Vec<HatchEnv> {
+    let mut found: Vec<HatchEnv> = envs
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, env)| {
+            let env = env.as_table()?;
+            let scripts = env
+                .get("scripts")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flatten()
+                .filter_map(|(task, v)| {
+                    Some(Task {
+                        name: task.clone(),
+                        line: task_line(v)?,
+                        env: Some(name.clone()),
+                    })
+                })
+                .collect();
+            let features = env
+                .get("features")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect();
+            Some(HatchEnv {
+                name: name.clone(),
+                dependencies: env.get("dependencies").map_or(0, count_value)
+                    + env.get("extra-dependencies").map_or(0, count_value),
+                features,
+                scripts,
+            })
+        })
+        .collect();
+    if let Some(ix) = found.iter().position(|e| e.name == "default") {
+        let default = found.remove(ix);
+        found.insert(0, default);
+    }
+    found
+}
+
+/// How many requirements a list or a table of them holds (PEP 621's
+/// arrays, Poetry's tables of name to constraint).
+fn count_value(v: &toml::Value) -> usize {
+    match v {
+        toml::Value::Array(a) => a.len(),
+        toml::Value::Table(t) => t.len(),
+        _ => 0,
+    }
+}
+
+/// A task's command line as written: a string, a list of commands (Hatch:
+/// run in turn), or PDM's table (`cmd`, `shell`, `call`, `composite`).
+fn task_line(v: &toml::Value) -> Option<String> {
+    let words = |v: &toml::Value| -> Option<String> {
+        match v {
+            toml::Value::String(s) => Some(s.clone()),
+            toml::Value::Array(a) => {
+                let parts: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
+                (!parts.is_empty()).then(|| parts.join(" "))
+            }
+            _ => None,
+        }
+    };
+    match v {
+        toml::Value::String(s) => Some(s.clone()),
+        toml::Value::Array(a) => {
+            let parts: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
+            (!parts.is_empty()).then(|| parts.join(" && "))
+        }
+        toml::Value::Table(t) => {
+            if let Some(line) = t.get("cmd").and_then(words) {
+                return Some(line);
+            }
+            if let Some(line) = t.get("shell").and_then(toml::Value::as_str) {
+                return Some(line.to_string());
+            }
+            if let Some(call) = t.get("call").and_then(toml::Value::as_str) {
+                return Some(format!("call {call}"));
+            }
+            t.get("composite")
+                .and_then(toml::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(toml::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" && ")
+                })
+                .filter(|s| !s.is_empty())
+        }
+        _ => None,
     }
 }
 
@@ -329,26 +583,77 @@ pub fn requirement_files(dir: &Path) -> Vec<(String, usize)> {
 pub enum Manager {
     /// uv (`uv sync`), and why: its lock file or its `[tool.uv]` table.
     Uv(&'static str),
+    /// Poetry (`poetry install`), and why: `poetry.lock` or
+    /// `[tool.poetry]`.
+    Poetry(&'static str),
+    /// PDM (`pdm install`), and why: `pdm.lock` or `[tool.pdm]`'s
+    /// dependencies or scripts.
+    Pdm(&'static str),
+    /// Hatch (`hatch env create`), and why: `hatch.toml` or
+    /// `[tool.hatch.envs]`.
+    Hatch(&'static str),
     /// pip, through the workspace's interpreter.
     Pip,
 }
 
 impl Manager {
-    /// uv where the project's root has `uv.lock` or `[tool.uv]`, else pip.
+    /// Who installs the project at `root`: a lock file says first (uv's,
+    /// Poetry's, PDM's, in that order), then the tool's own table
+    /// (`[tool.uv]`, `[tool.poetry]`, PDM's `dev-dependencies` or `scripts`,
+    /// Hatch's `hatch.toml` or `[tool.hatch.envs]`), else pip. A table a
+    /// build backend reads alone (`[tool.hatch.build]`, `[tool.pdm.build]`)
+    /// makes no installer: pip builds through the backend.
     pub fn of(root: &Path, table: Option<&Table>) -> Manager {
+        let tool = |path: &[&str]| table.is_some_and(|t| tool_table(t, path).is_some());
         if root.join("uv.lock").is_file() {
             Manager::Uv("uv.lock")
-        } else if table
-            .and_then(|t| t.get("tool"))
-            .and_then(|t| t.get("uv"))
-            .is_some()
-        {
+        } else if root.join("poetry.lock").is_file() {
+            Manager::Poetry("poetry.lock")
+        } else if root.join("pdm.lock").is_file() {
+            Manager::Pdm("pdm.lock")
+        } else if tool(&["uv"]) {
             Manager::Uv("[tool.uv]")
+        } else if tool(&["poetry"]) {
+            Manager::Poetry("[tool.poetry]")
+        } else if tool(&["pdm", "dev-dependencies"]) || tool(&["pdm", "scripts"]) {
+            Manager::Pdm("[tool.pdm]")
+        } else if root.join(HATCH).is_file() {
+            Manager::Hatch(HATCH)
+        } else if tool(&["hatch", "envs"]) {
+            Manager::Hatch("[tool.hatch.envs]")
         } else {
             Manager::Pip
         }
     }
+
+    /// The program that installs, for the tool's note.
+    pub fn program(&self) -> &'static str {
+        match self {
+            Manager::Uv(_) => "uv",
+            Manager::Poetry(_) => "poetry",
+            Manager::Pdm(_) => "pdm",
+            Manager::Hatch(_) => "hatch",
+            Manager::Pip => "pip",
+        }
+    }
+
+    /// Why it is the installer (`uv.lock`), none for pip.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            Manager::Uv(r) | Manager::Poetry(r) | Manager::Pdm(r) | Manager::Hatch(r) => Some(r),
+            Manager::Pip => None,
+        }
+    }
+
+    /// Whether the install line takes the extras and groups chosen (Hatch
+    /// installs what an environment's own table says).
+    fn takes_choices(&self) -> bool {
+        !matches!(self, Manager::Hatch(_))
+    }
 }
+
+/// Hatch's own file beside `pyproject.toml`.
+pub const HATCH: &str = "hatch.toml";
 
 /// A folder's Python project: its package and a uv workspace's members.
 #[derive(Clone, Debug)]
@@ -373,9 +678,10 @@ pub struct Chosen {
     pub groups: Vec<String>,
 }
 
-/// The key the choices are kept under: the app keeps one value per
-/// workspace for the first project of each build tool, so the value says
-/// whose it is.
+/// The key the choices are kept under. The app keeps a value per build
+/// tool now (`layout.json`'s `buildChoicesByTool`), but an older WEEP kept
+/// one a workspace, which is still read where a build tool has none of its
+/// own: the key says whose it is.
 const CHOICES_KEY: &str = "pyproject";
 
 impl PyProject {
@@ -386,8 +692,14 @@ impl PyProject {
             Err(_) => None,
         };
         let manager = Manager::of(dir, table.as_ref());
-        let uv = matches!(manager, Manager::Uv(_));
-        let package = Package::read(dir, uv)?;
+        let mut package = Package::read(dir, &manager)?;
+        // A `hatch.toml`'s environments over `[tool.hatch.envs]`' (Hatch
+        // reads only the file when there is one).
+        if let Ok(text) = std::fs::read_to_string(dir.join(HATCH)) {
+            let file = dir.join(HATCH);
+            let hatch = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+            package.hatch_envs = hatch_envs(hatch.get("envs").and_then(toml::Value::as_table));
+        }
         let workspace = table
             .as_ref()
             .and_then(|t| t.get("tool"))
@@ -408,7 +720,7 @@ impl PyProject {
         // A member that does not read is left out: the root still shows.
         let members = dirs
             .iter()
-            .filter_map(|d| Package::read(d, uv).ok())
+            .filter_map(|d| Package::read(d, &manager).ok())
             .filter(|p| p.pyproject)
             .collect();
         Ok(PyProject {
@@ -506,6 +818,65 @@ impl PyProject {
                     dir: self.package.dir.clone(),
                 }
             }
+            // Every group not marked optional is Poetry's by default: the
+            // optional ones chosen are asked `--with`, the others left
+            // out `--without`.
+            Manager::Poetry(_) => {
+                let mut args = vec!["install".to_string()];
+                let with: Vec<&String> = chosen
+                    .groups
+                    .iter()
+                    .filter(|g| package.optional_groups.contains(g))
+                    .collect();
+                let without: Vec<&String> = package
+                    .groups
+                    .iter()
+                    .map(|(g, _)| g)
+                    .filter(|g| !package.optional_groups.contains(g) && !chosen.groups.contains(g))
+                    .collect();
+                for (flag, list) in [("--with", with), ("--without", without)] {
+                    if !list.is_empty() {
+                        let names: Vec<&str> = list.iter().map(|s| s.as_str()).collect();
+                        args.push(format!("{flag}={}", names.join(",")));
+                    }
+                }
+                for extra in &chosen.extras {
+                    args.extend(["-E".to_string(), extra.clone()]);
+                }
+                InstallLine::Program {
+                    program: "poetry".into(),
+                    args,
+                    dir: package.dir.clone(),
+                }
+            }
+            // PDM installs every dev group by default: the ones not chosen
+            // are left out; an extra is a group of its own (`-G`).
+            Manager::Pdm(_) => {
+                let mut args = vec!["install".to_string()];
+                for extra in &chosen.extras {
+                    args.extend(["-G".to_string(), extra.clone()]);
+                }
+                let without: Vec<&str> = package
+                    .groups
+                    .iter()
+                    .map(|(g, _)| g.as_str())
+                    .filter(|g| !chosen.groups.iter().any(|c| c == g))
+                    .collect();
+                if !without.is_empty() {
+                    args.push(format!("--without={}", without.join(",")));
+                }
+                InstallLine::Program {
+                    program: "pdm".into(),
+                    args,
+                    dir: package.dir.clone(),
+                }
+            }
+            // Hatch's default environment, with what its own table names.
+            Manager::Hatch(_) => InstallLine::Program {
+                program: "hatch".into(),
+                args: vec!["env".into(), "create".into()],
+                dir: package.dir.clone(),
+            },
             Manager::Pip => {
                 let mut target = ".".to_string();
                 if !chosen.extras.is_empty() {
@@ -595,6 +966,46 @@ impl PyProject {
                 ..Node::default()
             });
         }
+        // A task runner's own commands: PDM's scripts, then each Hatch
+        // environment with its scripts.
+        for task in &package.tasks {
+            children.push(self.task_node(&rel, task, file.clone()));
+        }
+        for env in &package.hatch_envs {
+            let line = format!("hatch env create {}", env.name);
+            let mut note = packages_note(env.dependencies);
+            if !env.features.is_empty() {
+                note = format!("{note}, extras {}", env.features.join(", "));
+            }
+            children.push(Node {
+                id: keyed("env", &rel, &env.name),
+                label: env.name.clone(),
+                note,
+                icon: Some(Icon::Group),
+                tip: Some(format!(
+                    "Hatch's environment {}; Run: {line} (reaches the network)",
+                    env.name
+                )),
+                file: file.clone(),
+                actions: vec![Action {
+                    id: "run".into(),
+                    kind: ActionKind::Run,
+                    label: format!("Run '{line}'"),
+                }],
+                children: env
+                    .scripts
+                    .iter()
+                    .map(|t| self.task_node(&rel, t, file.clone()))
+                    .collect(),
+                ..Node::default()
+            });
+        }
+        if !self.manager.takes_choices() {
+            if rel == "." {
+                children.extend(self.members.iter().map(|m| self.package_node(m, choices)));
+            }
+            return self.package_row(package, &rel, file, children);
+        }
         let chosen = self.chosen(choices, &rel);
         let boxes = |kind: &str, list: &[(String, usize)], on: &[String]| -> Vec<Node> {
             list.iter()
@@ -639,18 +1050,57 @@ impl PyProject {
         if rel == "." {
             children.extend(self.members.iter().map(|m| self.package_node(m, choices)));
         }
+        self.package_row(package, &rel, file, children)
+    }
+
+    /// A package's own row over its `children`.
+    fn package_row(
+        &self,
+        package: &Package,
+        rel: &str,
+        file: Option<PathBuf>,
+        children: Vec<Node>,
+    ) -> Node {
+        let place = if rel == "." {
+            package.dir.display().to_string()
+        } else {
+            rel.to_string()
+        };
+        let tip = match package.dependencies {
+            0 => place,
+            1 => format!("{place}: 1 dependency"),
+            n => format!("{place}: {n} dependencies"),
+        };
         Node {
             id: format!("package:{rel}"),
             label: package.name.clone(),
             note: package.version.clone(),
             icon: Some(Icon::Unit),
-            tip: Some(if rel == "." {
-                package.dir.display().to_string()
-            } else {
-                rel.clone()
-            }),
+            tip: Some(tip),
             file,
             children,
+            ..Node::default()
+        }
+    }
+
+    /// A task's row: Run alone.
+    fn task_node(&self, rel: &str, task: &Task, file: Option<PathBuf>) -> Node {
+        let line = task_run(task).join(" ");
+        Node {
+            id: match &task.env {
+                Some(env) => keyed("hatch", rel, &format!("{env}:{}", task.name)),
+                None => keyed("task", rel, &task.name),
+            },
+            label: task.name.clone(),
+            note: task.line.clone(),
+            icon: Some(Icon::Script),
+            tip: Some(format!("Runs {line}")),
+            file,
+            actions: vec![Action {
+                id: "run".into(),
+                kind: ActionKind::Run,
+                label: format!("Run '{}'", task.name),
+            }],
             ..Node::default()
         }
     }
@@ -665,48 +1115,7 @@ impl PyProject {
             "." => script.name.clone(),
             _ => format!("{}: {}", package.name, script.name),
         };
-        let dir = package.dir.to_string_lossy().into_owned();
-        if let Some(console) = console_script(&package.dir, &script.name) {
-            let row = weep_run::python::python_row(
-                &name,
-                Some(&console.to_string_lossy()),
-                None,
-                &[],
-                &package.dir,
-            );
-            return Launch {
-                row: serde_json::to_value(row).unwrap_or(Value::Null),
-                debug: true,
-            };
-        }
-        let (module, attr) = script.target();
-        if attr.is_none() {
-            let row = weep_run::python::python_row(&name, None, Some(module), &[], &package.dir);
-            return Launch {
-                row: serde_json::to_value(row).unwrap_or(Value::Null),
-                debug: true,
-            };
-        }
-        let mut row = json!({
-            "name": name,
-            "type": "command",
-            "program": weep_run::python::PROGRAM,
-            "args": ["-c", call_entry(&script.entry)],
-            "workingDir": dir,
-        });
-        // A `src` layout's package is found where it is, as an install
-        // would find it.
-        let top = module.split('.').next().unwrap_or(module);
-        let src = package.dir.join("src");
-        if src.join(top).is_dir() || src.join(format!("{top}.py")).is_file() {
-            row["environment"] = json!({
-                weep_run::python::PYTHONPATH: weep_run::python::python_path(
-                    &[src],
-                    std::env::var_os(weep_run::python::PYTHONPATH).as_deref(),
-                )
-            });
-        }
-        Launch { row, debug: false }
+        entry_launch(&name, &package.dir, script)
     }
 
     fn requirements_launch(&self, package: &Package, file: &str) -> Launch {
@@ -721,6 +1130,166 @@ impl PyProject {
             debug: false,
         }
     }
+}
+
+/// The row an entry point's run or debug starts, named `name`, in the
+/// package's folder `dir`: the environment's console script run by its
+/// interpreter; where the project is not installed there, the entry point
+/// called through `python -c`, which runs but is not debugged. Looked up
+/// when asked: a tree's row at the click, a place when the text is read.
+pub fn entry_launch(name: &str, dir: &Path, script: &Script) -> Launch {
+    if let Some(console) = console_script(dir, &script.name) {
+        let row =
+            weep_run::python::python_row(name, Some(&console.to_string_lossy()), None, &[], dir);
+        return Launch {
+            row: serde_json::to_value(row).unwrap_or(Value::Null),
+            debug: true,
+        };
+    }
+    let (module, attr) = script.target();
+    if attr.is_none() {
+        let row = weep_run::python::python_row(name, None, Some(module), &[], dir);
+        return Launch {
+            row: serde_json::to_value(row).unwrap_or(Value::Null),
+            debug: true,
+        };
+    }
+    let mut row = json!({
+        "name": name,
+        "type": "command",
+        "program": weep_run::python::PROGRAM,
+        "args": ["-c", call_entry(&script.entry)],
+        "workingDir": dir.to_string_lossy(),
+    });
+    // A `src` layout's package is found where it is, as an install
+    // would find it.
+    let top = module.split('.').next().unwrap_or(module);
+    let src = dir.join("src");
+    if src.join(top).is_dir() || src.join(format!("{top}.py")).is_file() {
+        row["environment"] = json!({
+            weep_run::python::PYTHONPATH: weep_run::python::python_path(
+                &[src],
+                std::env::var_os(weep_run::python::PYTHONPATH).as_deref(),
+            )
+        });
+    }
+    Launch { row, debug: false }
+}
+
+/// What starts something in a `pyproject.toml`'s own text, for the
+/// gutter's run icons: each entry point of `[project.scripts]`,
+/// `[project.gui-scripts]` and `[tool.poetry.scripts]` (Run and Debug, as
+/// the tree's row), each of PDM's `[tool.pdm.scripts]` and of a Hatch
+/// environment's `scripts` (Run). Read from the text as the editor has
+/// it, tolerantly (a half-typed line costs its own entry); a key in a
+/// dotted path or an inline table counts as one under a header does.
+/// `manifest` is the file's path, `root` the workspace's. Starts nothing.
+pub fn places(manifest: &Path, _root: &Path, text: &str) -> Vec<weep_cargo::build::Place> {
+    use weep_crates::toml::{self as tolerant, Item, Pair, Value as TValue};
+    let dir = manifest.parent().unwrap_or(Path::new(""));
+    let chars = tolerant::Chars::new(text);
+    let mut out = Vec::new();
+    // Every `path = value` with the segments of its whole path (the
+    // header's, then the key's), inline tables opened.
+    type Found<'a> = Vec<(Vec<&'a tolerant::Seg>, Option<&'a TValue>)>;
+    fn walk<'a>(prefix: &[&'a tolerant::Seg], pair: &'a Pair, found: &mut Found<'a>) {
+        let mut path = prefix.to_vec();
+        path.extend(pair.key.segs.iter());
+        if let Some(TValue::Table { pairs, .. }) = &pair.value {
+            for inner in pairs {
+                walk(&path, inner, found);
+            }
+            return;
+        }
+        found.push((path, pair.value.as_ref()));
+    }
+    let items = tolerant::parse(text);
+    let mut header: Vec<&tolerant::Seg> = Vec::new();
+    let mut found: Found = Vec::new();
+    for item in &items {
+        match item {
+            Item::Header { key, array, .. } => {
+                header = if *array {
+                    Vec::new()
+                } else {
+                    key.segs.iter().collect()
+                };
+            }
+            Item::Pair(pair) => walk(&header, pair, &mut found),
+        }
+    }
+    // A string still being typed (not closed) names no entry yet.
+    let text_of = |v: Option<&TValue>| {
+        v.and_then(|v| v.as_str())
+            .filter(|s| s.closed)
+            .map(|s| s.value.clone())
+    };
+    for (segs, value) in found {
+        let p: Vec<&str> = segs.iter().map(|s| s.name.as_str()).collect();
+        // Which segment is the name the icon sits on.
+        let (at, launch) = match p.as_slice() {
+            ["project", kind @ ("scripts" | "gui-scripts"), name] => {
+                let gui = *kind == "gui-scripts";
+                let Some(script) = Script::of(name, text_of(value).as_deref(), gui) else {
+                    continue;
+                };
+                (2, entry_launch(name, dir, &script))
+            }
+            ["tool", "poetry", "scripts", name] => {
+                let Some(script) = Script::of(name, text_of(value).as_deref(), false) else {
+                    continue;
+                };
+                (3, entry_launch(name, dir, &script))
+            }
+            // Poetry 2's `{ reference = "m:f", type = "console" }`.
+            ["tool", "poetry", "scripts", name, "reference" | "callable"] => {
+                let Some(script) = Script::of(name, text_of(value).as_deref(), false) else {
+                    continue;
+                };
+                (3, entry_launch(name, dir, &script))
+            }
+            // PDM's: a string or list, or a table's command (its name
+            // marked once).
+            ["tool", "pdm", "scripts", name, rest @ ..]
+                if *name != "_"
+                    && matches!(rest, [] | ["cmd" | "shell" | "call" | "composite"]) =>
+            {
+                let task = Task {
+                    name: name.to_string(),
+                    line: String::new(),
+                    env: None,
+                };
+                (
+                    3,
+                    Launch {
+                        row: command_row(name, &task_run(&task), dir),
+                        debug: false,
+                    },
+                )
+            }
+            ["tool", "hatch", "envs", env, "scripts", name] => {
+                let task = Task {
+                    name: name.to_string(),
+                    line: String::new(),
+                    env: Some(env.to_string()),
+                };
+                (
+                    5,
+                    Launch {
+                        row: command_row(name, &task_run(&task), dir),
+                        debug: false,
+                    },
+                )
+            }
+            _ => continue,
+        };
+        out.push(weep_cargo::build::Place {
+            name: chars.range(&segs[at].range),
+            launch,
+        });
+    }
+    out.dedup_by(|a, b| a.name == b.name);
+    out
 }
 
 /// What an install runs.
@@ -759,7 +1328,7 @@ impl InstallLine {
             InstallLine::Program { program, args, dir } => json!({
                 "name": name,
                 "type": "command",
-                "program": program,
+                "program": tool_program(program),
                 "args": args,
                 "workingDir": dir.to_string_lossy(),
             }),
@@ -808,6 +1377,40 @@ pub fn call_entry(entry: &str) -> String {
     let attr = attr.trim();
     let first = attr.split('.').next().unwrap_or(attr);
     format!("import sys; from {module} import {first}; sys.exit({attr}())")
+}
+
+/// The command line that runs a task: `pdm run <name>`, `hatch run
+/// <name>` in the default environment, `hatch run <env>:<name>` in
+/// another.
+pub fn task_run(task: &Task) -> Vec<String> {
+    match &task.env {
+        None => vec!["pdm".into(), "run".into(), task.name.clone()],
+        Some(env) if env == "default" => vec!["hatch".into(), "run".into(), task.name.clone()],
+        Some(env) => vec!["hatch".into(), "run".into(), format!("{env}:{}", task.name)],
+    }
+}
+
+/// The program a row of a project tool's starts: the one the user's own
+/// settings name for it (Fleet's `poetry.executable`, through
+/// `weep_toolchain::program`, as the environments' discovery asks it),
+/// else the bare name, which the toolchain applied resolves (an
+/// environment's own copy first on its `PATH`).
+pub fn tool_program(name: &str) -> String {
+    weep_toolchain::program_setting(name)
+        .and_then(|_| weep_toolchain::program(name, std::env::var_os("PATH").as_deref()))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// A `command` row of a program and its arguments in `dir`.
+fn command_row(name: &str, line: &[String], dir: &Path) -> Value {
+    json!({
+        "name": name,
+        "type": "command",
+        "program": tool_program(&line[0]),
+        "args": &line[1..],
+        "workingDir": dir.to_string_lossy(),
+    })
 }
 
 fn keyed(kind: &str, rel: &str, name: &str) -> String {
@@ -935,7 +1538,7 @@ impl Project for PyProject {
         let has = self
             .packages()
             .any(|p| !p.extras.is_empty() || !p.groups.is_empty());
-        if !has {
+        if !has || !self.manager.takes_choices() {
             return Cow::Borrowed(&[]);
         }
         Cow::Borrowed(&[
@@ -985,6 +1588,41 @@ impl Project for PyProject {
             package.requirements.iter().find(|(n, _)| n == file)?;
             return Some(self.requirements_launch(package, file));
         }
+        if let Some((rel, name)) = unkey("task", node) {
+            let package = self.package_at(rel)?;
+            let task = package.tasks.iter().find(|t| t.name == name)?;
+            return Some(Launch {
+                row: command_row(&task.name, &task_run(task), &package.dir),
+                debug: false,
+            });
+        }
+        if let Some((rel, key)) = unkey("hatch", node) {
+            let package = self.package_at(rel)?;
+            let (env, name) = key.split_once(':')?;
+            let task = package
+                .hatch_envs
+                .iter()
+                .find(|e| e.name == env)?
+                .scripts
+                .iter()
+                .find(|t| t.name == name)?;
+            return Some(Launch {
+                row: command_row(&task.name, &task_run(task), &package.dir),
+                debug: false,
+            });
+        }
+        if let Some((rel, env)) = unkey("env", node) {
+            let package = self.package_at(rel)?;
+            package.hatch_envs.iter().find(|e| e.name == env)?;
+            let line: Vec<String> = ["hatch", "env", "create", env]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            return Some(Launch {
+                row: command_row(&format!("Create {env}"), &line, &package.dir),
+                debug: false,
+            });
+        }
         let rel = node.strip_prefix("install:")?;
         let package = self.package_at(rel)?;
         let line = self.install_line(choices, rel)?;
@@ -998,10 +1636,21 @@ impl Project for PyProject {
         })
     }
 
+    fn reads_again_after(&self, node: &str, _action: &str) -> bool {
+        // What an install leaves (a lock file, an environment, the
+        // console scripts) is read again when it ends.
+        ["install:", "requirements:", "env:"]
+            .iter()
+            .any(|kind| node.starts_with(kind))
+    }
+
     fn notes(&self, _: &Choices) -> Vec<String> {
         let mut notes = Vec::new();
-        if let Manager::Uv(from) = self.manager {
-            notes.push(format!("Installs run through uv ({from})"));
+        if let Some(from) = self.manager.reason() {
+            notes.push(format!(
+                "Installs run through {} ({from})",
+                self.manager.program()
+            ));
         }
         if self.unread > 0 {
             notes.push(format!(

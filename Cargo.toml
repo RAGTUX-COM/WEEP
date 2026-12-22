@@ -26,6 +26,7 @@ members = [
     "crates/weep-format",
     "crates/weep-npm",
     "crates/weep-pyproject",
+    "crates/weep-repl",
     "crates/weep-cmake",
     "crates/weep-vim",
     "crates/weep-spell",
@@ -73,6 +74,7 @@ weep-mcp = { path = "crates/weep-mcp" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
 weep-pyproject = { path = "crates/weep-pyproject" }
+weep-repl = { path = "crates/weep-repl" }
 weep-cmake = { path = "crates/weep-cmake" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }

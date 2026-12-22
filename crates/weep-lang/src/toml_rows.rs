@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
-    AtRule, Documents, Install, Language, Marker, OpenProjects, Package, Program, Reworded, Roots,
-    Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package, Program,
+    Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -286,6 +286,21 @@ struct ServerDoc {
     state_folder_arg: Option<String>,
     #[serde(default)]
     semantic_keys: Vec<SemanticKeyDoc>,
+    import_paths: Option<ImportPathsDoc>,
+    #[serde(default)]
+    restart_on_settings: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ImportPathsDoc {
+    key: String,
+    common_key: Option<String>,
+    #[serde(default)]
+    common: Vec<String>,
+    #[serde(default)]
+    keep: Vec<String>,
+    into: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -516,6 +531,14 @@ impl ServerDoc {
                 modifier: opt(k.modifier),
                 key: opt(k.key),
             }),
+            import_paths: self.import_paths.map(|i| ImportPaths {
+                key: text(i.key),
+                common_key: opt(i.common_key),
+                common: texts(i.common),
+                keep: texts(i.keep),
+                into: texts(i.into),
+            }),
+            restart_on_settings: self.restart_on_settings,
         }
     }
 }
@@ -744,6 +767,14 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                         key: o(k.key),
                     })
                     .collect(),
+                import_paths: r.import_paths.as_ref().map(|i| ImportPathsDoc {
+                    key: s(i.key),
+                    common_key: o(i.common_key),
+                    common: v(i.common),
+                    keep: v(i.keep),
+                    into: v(i.into),
+                }),
+                restart_on_settings: r.restart_on_settings,
             })
             .collect(),
         formatters: rows

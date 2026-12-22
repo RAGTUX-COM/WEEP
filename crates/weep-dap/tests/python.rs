@@ -965,6 +965,143 @@ fn a_debuggee_listening_for_its_client_is_attached_to_by_connect() {
     assert_eq!(status, Some(0));
 }
 
+/// 2026-12-22: the attach of WEEP's own `weep.python-attach` row: a
+/// debuggee started from another folder (as on another machine) listening,
+/// attached to with no adapter process here (`link_only`), its files
+/// mapped back to the workspace's (`pathMappings`): the breakpoint set in
+/// the local copy stops the remote one and shows the local file.
+#[test]
+fn a_listening_debuggee_elsewhere_is_mapped_to_the_workspace() {
+    let (_dir, root) = fixture(&[("local/greet.py", GREET), ("remote/greet.py", GREET)]);
+    // The debuggee needs debugpy; the client needs none.
+    if adapter(&root).is_none() {
+        return;
+    }
+    let local = root.join("local");
+    let remote = root.join("remote");
+    let port = free_port();
+    let python = python::interpreter(&root).expect("an interpreter");
+    let listening = std::process::Command::new(&python)
+        .args(["-m", "debugpy", "--listen"])
+        .arg(format!("127.0.0.1:{port}"))
+        .args(["--wait-for-client", "greet.py"])
+        .current_dir(&remote)
+        .envs(scratch_env(&root))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("python starts");
+    let mut listening = Reaped(listening);
+    let start = python::with_path_mappings(
+        python::attach_connect("mapped", "127.0.0.1", port, &root, true),
+        &[python::PathMapping {
+            local_root: local.clone(),
+            remote_root: remote.display().to_string(),
+        }],
+    );
+    let link = weep_dap::link_only_adapter(weep_dap::DEBUGPY, &start).expect("a link alone");
+    assert!(link.program.as_os_str().is_empty());
+    let source = local.join("greet.py");
+    let deadline = Instant::now() + TIMEOUT;
+    let mut s = loop {
+        let (tx, rx) = channel();
+        match Client::start(
+            &link,
+            start.clone(),
+            vec![(source.clone(), vec![at(GREET_LINE)])],
+            move || {
+                let _ = tx.send(());
+            },
+        ) {
+            Ok(client) => {
+                break Session {
+                    client,
+                    rx,
+                    seen: Vec::new(),
+                    queue: Default::default(),
+                }
+            }
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    assert_eq!(s.client.adapter_pid(), 0);
+    let (reason, thread, _) = s.stopped();
+    assert_eq!(reason, "breakpoint");
+    let (frame, name, path, line) = s.top_frame(thread);
+    assert_eq!(name, "greet");
+    // The remote file shown as the local one.
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), GREET_LINE)
+    );
+    // The debuggee runs the remote copy.
+    let cwd = s.evaluate("__import__('os').getcwd()", frame, EvalContext::Watch);
+    assert!(cwd.ends_with("remote'"), "{cwd}");
+    s.resume(thread);
+    s.terminated();
+    assert_eq!(wait_exit(&mut listening.0), Some(0));
+}
+
+/// debugpy installed into WEEP's own folder on the click, then debugging
+/// a file under an interpreter that has none. It fetches debugpy from the
+/// package index (PyPI), so it runs only with `WEEP_TEST_DEBUGPY_INSTALL=1`
+/// and an interpreter without debugpy (`nix-shell -p python3 uv`);
+/// otherwise it skips. uv's and pip's caches go to the scratch home.
+#[test]
+fn debugpy_installed_into_weeps_folder_debugs() {
+    if std::env::var_os("WEEP_TEST_DEBUGPY_INSTALL").is_none() {
+        eprintln!("skipped: set WEEP_TEST_DEBUGPY_INSTALL=1 to fetch debugpy from PyPI");
+        return;
+    }
+    let (_dir, root) = fixture(&[("greet.py", GREET)]);
+    let python = python::interpreter(&root).expect("an interpreter");
+    if python::has_debugpy(&python) {
+        eprintln!(
+            "skipped: {} has debugpy (nix-shell -p python3 uv)",
+            python.display()
+        );
+        return;
+    }
+    let own = root.join(".own");
+    assert!(python::adapter(&root, Some(&own)).is_err());
+    let install = weep_dap::install::package_install(weep_dap::DEBUGPY, &root, &own)
+        .expect("uv or pip to install with");
+    assert!(
+        install.display().ends_with(" debugpy"),
+        "{}",
+        install.display()
+    );
+    assert_eq!(install.folder, own.join(python::OWN_FOLDER));
+    // The scratch home's caches for the manager.
+    let home = root.join(".home");
+    std::env::set_var("UV_CACHE_DIR", home.join("uv-cache"));
+    std::env::set_var("PIP_CACHE_DIR", home.join("pip-cache"));
+    install.run().expect("debugpy installs");
+    // Installed: never offered again (nothing is updated).
+    assert!(weep_dap::install::package_install(weep_dap::DEBUGPY, &root, &own).is_none());
+    let adapter = python::adapter(&root, Some(&own)).expect("debugpy in WEEP's folder");
+    assert_eq!(adapter.program, python);
+    let source = root.join("greet.py");
+    let start = python::launch(&file(&root, "greet.py"));
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(GREET_LINE)])],
+    );
+    let (reason, thread, _) = s.stopped();
+    assert_eq!(reason, "breakpoint");
+    let (_, name, path, _) = s.top_frame(thread);
+    assert_eq!(
+        (name.as_str(), path.as_deref()),
+        ("greet", Some(source.as_path()))
+    );
+    s.resume(thread);
+    s.terminated();
+}
+
 /// The child's exit code, once it ended (within the timeout).
 fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
     let deadline = Instant::now() + TIMEOUT;

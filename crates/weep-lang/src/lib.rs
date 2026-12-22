@@ -512,6 +512,38 @@ pub struct Server {
     /// function's declaration sent as its call, a module as a plain name)
     /// names the few it adds and leaves the rest (`*`) to the grammar.
     pub semantic_keys: &'static [SemanticKey],
+    /// The Python pack: Fleet's keys for the folders a language's imports
+    /// are also looked for in, put into the server's settings
+    /// ([`ImportPaths`]; `weep_lsp::servers::import_paths`).
+    pub import_paths: Option<ImportPaths>,
+    /// The Python pack: the server reads its settings at the start alone
+    /// (Ruff takes them as `initializationOptions` and passes over
+    /// `workspace/didChangeConfiguration`), so a change of them restarts
+    /// it.
+    pub restart_on_settings: bool,
+}
+
+/// Fleet's keys naming more folders a language's imports are looked for in
+/// (`python.extraPaths`, `python.useCommonExtraPaths`), and where in a
+/// server's settings they go. The folders are absolute: a relative one is
+/// the workspace root's, `~` the home folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPaths {
+    /// The key listing folders (a list of strings, or one string).
+    pub key: &'static str,
+    /// The key that adds [`ImportPaths::common`] (on unless set false).
+    pub common_key: Option<&'static str>,
+    /// The common folders, each where the workspace has it (`src`,
+    /// `tests`).
+    pub common: &'static [&'static str],
+    /// Folders put first whenever any is told: the server's own defaults,
+    /// which a value of its setting replaces (Ruff's `src`: `.` and `src`).
+    pub keep: &'static [&'static str],
+    /// Where the folders go: dotted paths, each into the further section
+    /// its first part names, else into the server's own
+    /// (`python.analysis.extraPaths`, `analysis.extraPaths`). A list
+    /// already there keeps its entries first.
+    pub into: &'static [&'static str],
 }
 
 /// A rule of [`Server::semantic_keys`]: a token of the legend's type
@@ -811,6 +843,8 @@ impl Server {
         documents: &[],
         state_folder_arg: None,
         semantic_keys: &[],
+        import_paths: None,
+        restart_on_settings: false,
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1612,14 +1646,21 @@ mod tests {
                 s.id
             );
             // Only the JSON server, Svelte's and FsAutoComplete never ask
-            // for their settings; Svelte's takes them at the start too.
+            // for their settings; Svelte's takes them at the start too, and
+            // Ruff there alone (the Python pack), restarted on a change.
             assert_eq!(
                 s.push_settings,
                 ["json", "svelte", "fsautocomplete"].contains(&s.id),
                 "{}",
                 s.id
             );
-            assert_eq!(s.init_settings_at.is_some(), s.id == "svelte", "{}", s.id);
+            assert_eq!(
+                s.init_settings_at.is_some(),
+                ["svelte", "ruff"].contains(&s.id),
+                "{}",
+                s.id
+            );
+            assert_eq!(s.restart_on_settings, s.id == "ruff", "{}", s.id);
         }
         // Nothing of a schema is fetched unless the user's key says so.
         let json = server("json").unwrap();

@@ -1,0 +1,263 @@
+//! A console's process: the interpreter running its driver on pipes, under
+//! the workspace's chosen toolchain (`weep_toolchain::resolve`, as every
+//! process of a language's tools starts), in a process group of its own so
+//! that Ctrl+C reaches it and what it started, and a restart ends them all.
+//!
+//! What it writes is read on worker threads into [`Event`]s, which the
+//! owner takes with [`Session::poll`] when `wake` says something arrived.
+//! What is sent goes through a writer thread, so a long text never blocks
+//! the caller while the interpreter is busy.
+
+use crate::frame::{request, Event, Reader};
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+/// What to start: a bare program is resolved by the toolchain for `cwd`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    /// Set over the toolchain's variables (these win).
+    pub env: Vec<(String, String)>,
+}
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Session {
+    pid: u32,
+    /// The program started, as the toolchain resolved it.
+    program: PathBuf,
+    child: Arc<Mutex<Child>>,
+    input: Option<Sender<Vec<u8>>>,
+    events: Receiver<Event>,
+}
+
+impl Session {
+    /// Starts `spec`; `wake` runs on a worker thread whenever an event
+    /// arrives.
+    pub fn start(spec: &Spec, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
+        let wake: Wake = Arc::new(wake);
+        let resolved = weep_toolchain::resolve(&spec.program, &spec.args, &spec.cwd);
+        let own_path = spec
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| std::ffi::OsStr::new(v));
+        let program = resolved.spawned(own_path);
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&spec.args)
+            .envs(resolved.env.iter().map(|(k, v)| (k, v)))
+            .envs(
+                spec.env
+                    .iter()
+                    .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+            )
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        weep_toolchain::no_window(&mut cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // A group of its own: Ctrl+C goes to it alone, a restart ends
+            // what its code started. setsid is async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        }
+        let mut child = cmd.spawn().map_err(|e| {
+            if spec.cwd.is_dir() {
+                format!("could not start {}: {e}", program.display())
+            } else {
+                format!(
+                    "the working directory {} does not exist",
+                    spec.cwd.display()
+                )
+            }
+        })?;
+        let pid = child.id();
+        let (tx, rx) = channel();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdin = child.stdin.take();
+        let child = Arc::new(Mutex::new(child));
+
+        let mut readers = Vec::new();
+        if let Some(mut out) = stdout {
+            let (tx, wake) = (tx.clone(), wake.clone());
+            readers.push(std::thread::spawn(move || {
+                let mut reader = Reader::default();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = match out.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    for e in reader.feed(&buf[..n]) {
+                        let _ = tx.send(e);
+                    }
+                    wake();
+                }
+                for e in reader.finish() {
+                    let _ = tx.send(e);
+                }
+            }));
+        }
+        if let Some(mut err) = stderr {
+            let (tx, wake) = (tx.clone(), wake.clone());
+            readers.push(std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let mut pending: Vec<u8> = Vec::new();
+                loop {
+                    let n = match err.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    pending.extend_from_slice(&buf[..n]);
+                    // Whole characters only.
+                    let cut = match std::str::from_utf8(&pending) {
+                        Ok(_) => pending.len(),
+                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                        Err(_) => pending.len(),
+                    };
+                    let text = String::from_utf8_lossy(&pending[..cut]).into_owned();
+                    pending.drain(..cut);
+                    if !text.is_empty() {
+                        let _ = tx.send(Event::Output { text, error: true });
+                        wake();
+                    }
+                }
+                if !pending.is_empty() {
+                    let text = String::from_utf8_lossy(&pending).into_owned();
+                    let _ = tx.send(Event::Output { text, error: true });
+                }
+            }));
+        }
+        let input = stdin.map(|mut stdin| {
+            let (itx, irx) = channel::<Vec<u8>>();
+            std::thread::spawn(move || {
+                for bytes in irx {
+                    if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+            itx
+        });
+        // The exit, after the pipes are drained: no output comes after it.
+        let waited = child.clone();
+        std::thread::spawn(move || {
+            for r in readers {
+                let _ = r.join();
+            }
+            let code = loop {
+                let status = waited.lock().unwrap_or_else(|e| e.into_inner()).try_wait();
+                match status {
+                    Ok(Some(status)) => break status.code(),
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    Err(_) => break None,
+                }
+            };
+            let _ = tx.send(Event::Exited(code));
+            wake();
+        });
+        Ok(Session {
+            pid,
+            program,
+            child,
+            input,
+            events: rx,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The interpreter that runs, as the toolchain resolved the program.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// The events that arrived since the last poll.
+    pub fn poll(&mut self) -> Vec<Event> {
+        self.events.try_iter().collect()
+    }
+
+    /// Sends `source` to be run.
+    pub fn execute(&self, source: &str) -> Result<(), String> {
+        self.send(request('x', source))
+    }
+
+    /// Answers an `input()` with `line`.
+    pub fn answer(&self, line: &str) -> Result<(), String> {
+        self.send(request('l', line))
+    }
+
+    fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
+        self.input
+            .as_ref()
+            .ok_or("the console has no input")?
+            .send(bytes)
+            .map_err(|_| "the console has ended".to_string())
+    }
+
+    /// Ctrl+C: SIGINT to the process group. The driver turns it into a
+    /// `KeyboardInterrupt` in the running code; idle, it ignores it.
+    /// Windows has no such signal for a process without a console: `Err`.
+    pub fn interrupt(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            // Under the lock the waiter cannot reap it meanwhile, so the id
+            // is still this process's (never a reused one's).
+            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            if !matches!(child.try_wait(), Ok(None)) {
+                return Err("the console has ended".into());
+            }
+            let pid = self.pid as libc::pid_t;
+            // The group first (what the code started too), else the process.
+            if unsafe { libc::kill(-pid, libc::SIGINT) } == 0
+                || unsafe { libc::kill(pid, libc::SIGINT) } == 0
+            {
+                return Ok(());
+            }
+            Err(std::io::Error::last_os_error().to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            Err("interrupting is not possible here; restart the console".into())
+        }
+    }
+
+    /// Ends the process and its group now (a restart, the tab closed). The
+    /// exit still arrives as an event.
+    pub fn kill(&mut self) {
+        self.input = None;
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        // Reaped already: its id may be another's now.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}

@@ -166,6 +166,12 @@ fn make_fixture() -> Result<Fixture, String> {
             "fail/test_f.py",
             "def test_f():\n    assert 1 == 2\n",
         ),
+        // A test importing a module only an extra path holds.
+        ("extra/vendor/helper.py", "def two():\n    return 2\n"),
+        (
+            "extra/tests/test_helper.py",
+            "from helper import two\n\n\ndef test_two():\n    assert two() == 2\n",
+        ),
     ];
     for (file, text) in files {
         let path = root.join(file);
@@ -242,6 +248,28 @@ fn failed_tests_still_cover() {
     let said = coverage.tests_failed.clone().unwrap();
     assert!(said.contains("failed"), "{said}");
     assert!(!lines(&coverage, &f.root.join("fail/test_f.py")).is_empty());
+}
+
+/// Fleet's `python.extraPaths`, handed in for the workspace, are on the
+/// coverage run's `PYTHONPATH` as on a run's: without them the test
+/// cannot import its module.
+#[test]
+fn extra_paths_reach_a_coverage_run() {
+    let Some(f) = fixture() else { return };
+    let root = f.root.join("extra");
+    let row = json!({
+        "type": "python-tests", "name": "x", "testFramework": "pytest",
+        "targets": ["tests/test_helper.py"], "workingDir": root.to_string_lossy(),
+    });
+    let args = (COVERER.args)(&row).unwrap();
+    // pytest stops at the collection: no report, its words.
+    let without = (COVERER.run)(&root, None, &args).unwrap_err();
+    assert!(without.contains("No module named 'helper'"), "{without}");
+    weep_toolchain::set_run_paths(&root, "python", vec![root.join("vendor")]);
+    let with = (COVERER.run)(&root, None, &args);
+    weep_toolchain::set_run_paths(&root, "python", Vec::new());
+    let with = with.unwrap();
+    assert_eq!(with.tests_failed, None);
 }
 
 /// A Python without pytest-cov or coverage (a bare venv of the system's

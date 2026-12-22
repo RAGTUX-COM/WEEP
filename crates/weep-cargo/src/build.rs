@@ -218,6 +218,13 @@ pub trait Project: Send + Sync + std::fmt::Debug {
     /// What the action `action` of the node `node` starts.
     fn launch(&self, choices: &Choices, node: &str, action: &str) -> Option<Launch>;
 
+    /// Whether the projects are read again when what the action `action`
+    /// of the node `node` started ends (an install: what it leaves can
+    /// change what the tree shows).
+    fn reads_again_after(&self, _node: &str, _action: &str) -> bool {
+        false
+    }
+
     /// The settings keys the choices are written to.
     fn settings(&self, _choices: &Choices) -> Vec<Setting> {
         Vec::new()

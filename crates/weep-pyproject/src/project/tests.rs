@@ -523,3 +523,383 @@ fn the_entry_point_is_called_by_a_real_python() {
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("hello"));
 }
+
+const POETRY: &str = r#"
+[tool.poetry]
+name = "pcalc"
+version = "0.2.0"
+
+[tool.poetry.dependencies]
+python = "^3.11"
+requests = "^2.31"
+rich = { version = "^13", optional = true }
+
+[tool.poetry.extras]
+pretty = ["rich"]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8"
+
+[tool.poetry.group.docs]
+optional = true
+
+[tool.poetry.group.docs.dependencies]
+sphinx = "*"
+furo = "*"
+
+[tool.poetry.scripts]
+pcalc = "pcalc.cli:main"
+ptool = { reference = "pcalc.tool:run", type = "console" }
+pfile = { reference = "bin/x.sh", type = "file" }
+"#;
+
+/// 2026-12-22: Poetry's own tables read into the tree; `poetry install`
+/// with its groups and extras as the install's line.
+#[test]
+fn a_poetry_project_is_read_from_its_own_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "pyproject.toml", POETRY);
+    let project = PyProject::read(root).unwrap();
+    assert_eq!(project.manager(), &Manager::Poetry("[tool.poetry]"));
+    let package = project.package();
+    assert!(package.installable);
+    assert_eq!(
+        (package.name.as_str(), package.version.as_str()),
+        ("pcalc", "0.2.0")
+    );
+    assert_eq!(package.dependencies, 2, "python is no dependency");
+    assert_eq!(package.optional_groups, ["docs"]);
+    // Poetry installs every group not marked optional.
+    assert_eq!(package.default_groups, ["dev"]);
+    let tree = project.tree(&Value::Null);
+    let top = &tree[0];
+    assert_eq!((top.label.as_str(), top.note.as_str()), ("pcalc", "0.2.0"));
+    assert!(top.tip.as_deref().unwrap().ends_with("2 dependencies"));
+    assert_eq!(
+        labels(&top.children),
+        [
+            ("pcalc", "pcalc.cli:main"),
+            ("ptool", "pcalc.tool:run"),
+            ("Install", "poetry install"),
+            ("Optional dependencies", "0 of 1"),
+            ("Dependency groups", "1 of 2"),
+        ]
+    );
+    assert_eq!(
+        project.notes(&Value::Null),
+        ["Installs run through poetry ([tool.poetry])"]
+    );
+    let mut choices = Value::Null;
+    project.toggle(&mut choices, "group:.\tdocs").unwrap();
+    project.toggle(&mut choices, "extra:.\tpretty").unwrap();
+    assert_eq!(
+        project.install_line(&choices, ".").unwrap().display(),
+        "poetry install --with=docs -E pretty"
+    );
+    project.toggle(&mut choices, "group:.\tdev").unwrap();
+    assert_eq!(
+        project.install_line(&choices, ".").unwrap().display(),
+        "poetry install --with=docs --without=dev -E pretty"
+    );
+    let launch = project.launch(&choices, "install:.", "run").unwrap();
+    assert_eq!(
+        (launch.row["type"].as_str(), launch.row["program"].as_str()),
+        (Some("command"), Some("poetry"))
+    );
+    assert!(project.reads_again_after("install:.", "run"));
+    assert!(!project.reads_again_after("script:.\tpcalc", "run"));
+    // A lock file says Poetry first.
+    write(root, "poetry.lock", "");
+    assert_eq!(
+        PyProject::read(root).unwrap().manager(),
+        &Manager::Poetry("poetry.lock")
+    );
+}
+
+/// PDM's scripts as rows run by `pdm run`, its dev groups on by default
+/// and left out with `--without`.
+#[test]
+fn a_pdm_project_runs_its_scripts_and_installs_its_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "pyproject.toml",
+        r#"
+[project]
+name = "dcalc"
+version = "1.0"
+dependencies = ["httpx"]
+
+[project.optional-dependencies]
+cli = ["click"]
+
+[tool.pdm.dev-dependencies]
+test = ["pytest"]
+lint = ["ruff", "mypy"]
+
+[tool.pdm.scripts]
+_ = { env_file = ".env" }
+start = "python -m dcalc"
+lint = { cmd = ["ruff", "check", "."] }
+all = { composite = ["lint", "start"] }
+"#,
+    );
+    let project = PyProject::read(root).unwrap();
+    assert_eq!(project.manager(), &Manager::Pdm("[tool.pdm]"));
+    let package = project.package();
+    assert_eq!(package.default_groups, ["test", "lint"]);
+    let tree = project.tree(&Value::Null);
+    let rows = labels(&tree[0].children);
+    assert_eq!(
+        rows,
+        [
+            ("Install", "pdm install"),
+            ("start", "python -m dcalc"),
+            ("lint", "ruff check ."),
+            ("all", "lint && start"),
+            ("Optional dependencies", "0 of 1"),
+            ("Dependency groups", "2 of 2"),
+        ]
+    );
+    let launch = project.launch(&Value::Null, "task:.\tlint", "run").unwrap();
+    assert_eq!(launch.row["program"], "pdm");
+    assert_eq!(launch.row["args"], json!(["run", "lint"]));
+    assert!(!launch.debug);
+    let mut choices = Value::Null;
+    project.toggle(&mut choices, "group:.\tlint").unwrap();
+    project.toggle(&mut choices, "extra:.\tcli").unwrap();
+    assert_eq!(
+        project.install_line(&choices, ".").unwrap().display(),
+        "pdm install -G cli --without=lint"
+    );
+}
+
+/// Hatch's environments with their scripts; the install creates the
+/// default environment, and no check box (Hatch's own table says).
+#[test]
+fn a_hatch_project_shows_its_environments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "pyproject.toml",
+        r#"
+[project]
+name = "hcalc"
+version = "2.0"
+
+[project.optional-dependencies]
+web = ["flask"]
+
+[tool.hatch.envs.lint]
+dependencies = ["ruff"]
+[tool.hatch.envs.lint.scripts]
+check = "ruff check ."
+
+[tool.hatch.envs.default]
+dependencies = ["pytest", "coverage"]
+features = ["web"]
+scripts = { test = "pytest", cov = ["coverage run -m pytest", "coverage report"] }
+"#,
+    );
+    let project = PyProject::read(root).unwrap();
+    assert_eq!(project.manager(), &Manager::Hatch("[tool.hatch.envs]"));
+    let tree = project.tree(&Value::Null);
+    let rows = labels(&tree[0].children);
+    assert_eq!(
+        rows,
+        [
+            ("Install", "hatch env create"),
+            ("default", "2 packages, extras web"),
+            ("lint", "1 package"),
+        ]
+    );
+    assert!(project.presets().is_empty());
+    let default = find(&tree, "env:.\tdefault").unwrap();
+    assert_eq!(
+        labels(&default.children),
+        [
+            ("test", "pytest"),
+            ("cov", "coverage run -m pytest && coverage report")
+        ]
+    );
+    let test = project
+        .launch(&Value::Null, "hatch:.\tdefault:test", "run")
+        .unwrap();
+    assert_eq!(test.row["args"], json!(["run", "test"]));
+    let check = project
+        .launch(&Value::Null, "hatch:.\tlint:check", "run")
+        .unwrap();
+    assert_eq!(check.row["args"], json!(["run", "lint:check"]));
+    let create = project.launch(&Value::Null, "env:.\tlint", "run").unwrap();
+    assert_eq!(create.row["args"], json!(["env", "create", "lint"]));
+    assert!(project.reads_again_after("env:.\tlint", "run"));
+    // A `hatch.toml` is Hatch's, its `[envs]` read in their place.
+    write(
+        root,
+        "hatch.toml",
+        "[envs.docs.scripts]\nbuild = \"mkdocs build\"\n",
+    );
+    let project = PyProject::read(root).unwrap();
+    assert_eq!(project.manager(), &Manager::Hatch("hatch.toml"));
+    let tree = project.tree(&Value::Null);
+    assert!(find(&tree, "env:.\tdocs").is_some() && find(&tree, "env:.\tlint").is_none());
+    // A build backend's table alone (`[tool.hatch.build]`) is pip's.
+    let other = tempfile::tempdir().unwrap();
+    write(
+        other.path(),
+        "pyproject.toml",
+        "[project]\nname = \"b\"\n[tool.hatch.build.targets.wheel]\npackages = [\"b\"]\n\
+         [tool.pdm.build]\nincludes = []\n",
+    );
+    assert_eq!(
+        PyProject::read(other.path()).unwrap().manager(),
+        &Manager::Pip
+    );
+}
+
+/// 2026-12-22: the entry points and task runners' scripts of the text are
+/// run icons, on their names, read tolerantly.
+#[test]
+fn the_texts_scripts_are_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let text = r#"[project]
+name = "calc"
+scripts.inline = "calc.inline:go"
+gui-scripts = { cgui = "calc.gui:run" }
+
+[project.scripts]
+calc = "calc.cli:main"
+"calc-q" = "calc.cli:quiet"
+broken = "calc.cli:x
+calcmod = "calc"
+
+[tool.poetry.scripts]
+ptool = { reference = "calc.tool:run", type = "console" }
+
+[tool.pdm.scripts]
+_ = { env_file = ".env" }
+start = "python -m calc"
+lint = { cmd = "ruff check ." }
+
+[tool.hatch.envs.default.scripts]
+test = "pytest"
+"#;
+    let manifest = root.join("pyproject.toml");
+    let places = places(&manifest, &root, text);
+    let named: Vec<(String, String, bool)> = places
+        .iter()
+        .map(|p| {
+            let name: String = text.chars().skip(p.name.start).take(p.name.len()).collect();
+            let row = &p.launch.row;
+            let line = format!(
+                "{} {}",
+                row["program"]
+                    .as_str()
+                    .or(row["module"].as_str())
+                    .unwrap_or(""),
+                row["args"]
+                    .as_array()
+                    .or(row["arguments"].as_array())
+                    .map(|a| a
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .unwrap_or_default()
+            );
+            (name, line.trim().to_string(), p.launch.debug)
+        })
+        .collect();
+    let names: Vec<&str> = named.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["inline", "cgui", "calc", "calc-q", "calcmod", "ptool", "start", "lint", "test"]
+    );
+    // An entry point: called through `python -c` where not installed.
+    assert!(
+        named[2].1.contains("from calc.cli import main"),
+        "{:?}",
+        named[2]
+    );
+    // A module alone is `python -m`, debugged.
+    assert!(named[4].2 && named[4].1.contains("calc"));
+    assert_eq!(named[6].1, "pdm run start");
+    assert_eq!(named[7].1, "pdm run lint");
+    assert_eq!(named[8].1, "hatch run test");
+    assert!(!named[6].2);
+    // The rows are named by the script and run in the manifest's folder.
+    assert_eq!(places[2].launch.row["name"], "calc");
+    assert_eq!(places[6].launch.row["workingDir"], root.to_str().unwrap());
+    // Not a pyproject.toml's text: nothing.
+    assert!(super::places(&root.join("requirements.txt"), &root, "requests\n").is_empty());
+}
+
+/// Several pip projects in one workspace: each folder's own `pyproject.toml`
+/// is a project of its own whose Install is pip's, run in its folder (a
+/// member of a uv workspace is installed through uv instead).
+#[test]
+fn each_pip_project_of_a_workspace_installs_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "pyproject.toml", "[project]\nname = \"top\"\n");
+    write(
+        root,
+        "libs/a/pyproject.toml",
+        "[project]\nname = \"a\"\n[project.optional-dependencies]\nx = []\n",
+    );
+    write(root, "libs/b/requirements.txt", "requests\n");
+    let manifests: Vec<PathBuf> = discover(
+        [
+            "pyproject.toml",
+            "libs/a/pyproject.toml",
+            "libs/b/requirements.txt",
+        ],
+        &[MANIFEST, REQUIREMENTS],
+    )
+    .iter()
+    .map(|m| root.join(m))
+    .collect();
+    let (read, _) = load_all(&manifests, 8, &load);
+    assert_eq!(read.len(), 3, "none covers another");
+    let a = read[1].1.as_ref().unwrap();
+    let mut choices = Value::Null;
+    a.toggle(&mut choices, "extra:.\tx").unwrap();
+    let launch = a.launch(&choices, "install:.", "run").unwrap();
+    assert_eq!(launch.row["type"], "python");
+    assert_eq!(launch.row["module"], "pip");
+    assert_eq!(launch.row["arguments"], json!(["install", "-e", ".[x]"]));
+    assert_eq!(
+        launch.row["workingDir"],
+        root.join("libs/a").to_str().unwrap()
+    );
+    let b = read[2].1.as_ref().unwrap();
+    let tree = b.tree(&Value::Null);
+    let req = find(&tree, "requirements:.\trequirements.txt").unwrap();
+    assert!(b.reads_again_after(&req.id, "run"));
+}
+
+/// A project tool's row starts the program the user's own settings name
+/// (Fleet's `poetry.executable`, handed in through
+/// `weep_toolchain::set_programs` as for the environments' discovery);
+/// without one the bare name, which the toolchain applied resolves. A
+/// name no other test uses, since the programs are one table a process.
+#[test]
+fn a_tools_row_starts_the_program_the_settings_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let named = dir.path().join("weep-test-installer");
+    std::fs::write(&named, "").unwrap();
+    assert_eq!(tool_program("weep-test-installer"), "weep-test-installer");
+    let before = weep_toolchain::program_setting("weep-test-installer");
+    weep_toolchain::set_programs(vec![("weep-test-installer".into(), named.clone())]);
+    let set = tool_program("weep-test-installer");
+    weep_toolchain::set_programs(
+        before
+            .map(|p| vec![("weep-test-installer".into(), p)])
+            .unwrap_or_default(),
+    );
+    assert_eq!(set, named.to_string_lossy());
+}

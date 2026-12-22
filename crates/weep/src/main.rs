@@ -81,6 +81,7 @@ mod problems_tool; // M12: the Problems tool
 mod py_debug; // the Python pack: run.json's python and python-tests rows for debugpy
 mod query_output; // the databases pack: the Query Output tool (the console's log and results)
 mod recent_locations; // M12: the places the caret has been (the locations lane)
+mod repl_tool; // the Python pack: a language's console (REPL) as a tool, on weep-repl
 mod resize_line; // Fleet's resize highlight in a hovered or dragged gap
 mod run_icons;
 mod run_popup;
@@ -661,6 +662,7 @@ fn main() {
             input::bind_keys(cx);
             find::bind_keys(cx);
             terminal::bind_keys(cx);
+            repl_tool::bind_keys(cx);
             // M8: the Debug, Breakpoints and Debugger Console tools' keys.
             debug_tool::bind_keys(cx);
             // M8: the Run & Debug popup's Alt+Enter (batch 13).

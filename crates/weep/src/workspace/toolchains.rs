@@ -49,6 +49,23 @@
 //! pin** (a bare `node` reads no `.nvmrc`, so where the user chose
 //! nothing the detected toolchain is applied, once a file of the kind is
 //! in the workspace).
+//!
+//! The Python pack (`docs/python.md`, "Environments and paths") brought
+//! four more, each the kind's own data and no language's name here: the
+//! **programs a kind's discovery asks** (Fleet's `poetry.executable`,
+//! `pipenv.executable`, `conda.executable`), read from the user's own
+//! settings and handed to `weep_toolchain::set_programs`, a change finding
+//! the toolchains again; the **terminal key**
+//! (`python.terminal.activateVirtualEnv`): a new terminal gets the
+//! applied toolchain's variables and folders where it is an environment
+//! ([`Workspace::toolchain_terminal_env`]); the **run paths key**
+//! (`python.extraPaths`), handed to `weep_toolchain::set_run_paths` for
+//! the runs a library starts by itself; and **discovery again**: the
+//! selector finds the toolchains again each time it opens, and a run,
+//! test or debug session whose applied toolchain went from the disk finds
+//! them again first and says what it uses now
+//! ([`Workspace::toolchains_before_start`]). A row's tag (`Poetry`,
+//! `conda: base`) follows its version in the selector.
 
 use super::*;
 use crate::toolchain_popup::{ToolchainItem, ToolchainPopup, ToolchainPopupEvent};
@@ -71,6 +88,10 @@ pub(super) struct KindState {
     chosen_here: bool,
     /// The missing choice was said once.
     reported: Option<String>,
+    /// Counts the discoveries, so a probe of an older one is not taken.
+    generation: u64,
+    /// A toolchain found gone at a start was said once.
+    gone_reported: Option<String>,
 }
 
 /// The workspace's toolchains and the open selector.
@@ -94,6 +115,8 @@ impl Default for ToolchainsState {
                     chosen: None,
                     chosen_here: false,
                     reported: None,
+                    generation: 0,
+                    gone_reported: None,
                 })
                 .collect(),
             popup: None,
@@ -174,9 +197,14 @@ pub(in crate::workspace) fn popup_items(
                 (None, Some(home)) => weep_toolchain::tilde(home),
                 (None, None) => t.name.clone(),
             };
+            // What tells it apart, where the kind gives it (`Poetry`).
+            let name = display_name(kind, t.version.as_deref());
             ToolchainItem {
                 key: t.key.clone(),
-                name: display_name(kind, t.version.as_deref()),
+                name: match &t.tag {
+                    Some(tag) => format!("{name} ({tag})"),
+                    None => name,
+                },
                 path,
                 current: current.as_deref() == Some(t.key.as_str()),
                 missing: false,
@@ -194,6 +222,45 @@ pub(in crate::workspace) fn popup_items(
         });
     }
     items
+}
+
+/// What is said when the toolchain applied went from the disk: which one,
+/// and the one found now (with why, where nothing is chosen), or how to
+/// choose one.
+pub(in crate::workspace) fn gone_words(
+    kind: &Kind,
+    gone: &weep_toolchain::Toolchain,
+    now: Option<&weep_toolchain::Toolchain>,
+    reason: Option<&str>,
+) -> String {
+    let what = |t: &weep_toolchain::Toolchain| {
+        let program = kind.programs.iter().find_map(|p| t.tool(p));
+        match (program, &t.home) {
+            (Some(p), _) => weep_toolchain::tilde(p),
+            (None, Some(home)) => weep_toolchain::tilde(home),
+            (None, None) => t.name.clone(),
+        }
+    };
+    let head = format!(
+        "{} is gone (deleted, or a link to one that was)",
+        what(gone)
+    );
+    match now {
+        Some(t) if t.key != gone.key => {
+            let label = match (&t.version, &t.tag) {
+                (Some(v), Some(tag)) => format!("{} {v} ({tag}), ", kind.name),
+                (Some(v), None) => format!("{} {v}, ", kind.name),
+                (None, Some(tag)) => format!("{} ({tag}), ", kind.name),
+                (None, None) => String::new(),
+            };
+            let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+            format!("{head}; found again: {label}{}{why}", what(t))
+        }
+        _ => format!(
+            "{head}, and none is used in its place. Choose one: Select {} {}...",
+            kind.name, kind.noun
+        ),
+    }
 }
 
 /// What is said of a toolchain the workspace names and the machine lacks:
@@ -313,10 +380,12 @@ impl Workspace {
     /// When the workspace opens: the choices read and applied, the
     /// settings followed.
     pub(super) fn init_toolchains(&mut self, cx: &mut Context<Self>) {
+        self.follow_kind_settings(cx);
         for ix in 0..self.toolchains.kinds.len() {
             self.read_toolchain_choice(ix, cx);
         }
         cx.observe_global::<AppSettings>(|this, cx| {
+            this.follow_kind_settings(cx);
             for ix in 0..this.toolchains.kinds.len() {
                 let before = this.toolchains.kinds[ix].chosen.clone();
                 this.read_toolchain_choice(ix, cx);
@@ -326,6 +395,148 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// What the kinds read of the settings beside the choice: the programs
+    /// their discovery asks (the user's own settings alone: a cloned
+    /// repository names no program WEEP runs), a change of which finds
+    /// the toolchains again; and the folders their runs import from (the
+    /// workspace's settings).
+    fn follow_kind_settings(&mut self, cx: &mut Context<Self>) {
+        let user = Self::settings(cx);
+        let mut programs: Vec<(String, PathBuf)> = Vec::new();
+        for state in &self.toolchains.kinds {
+            for (key, name) in state.kind.program_keys {
+                if let Some(path) = user.str(key).map(str::trim).filter(|p| !p.is_empty()) {
+                    programs.push((name.to_string(), PathBuf::from(path)));
+                }
+            }
+        }
+        let here = settings::for_root(cx, &self.root);
+        for state in &self.toolchains.kinds {
+            if let Some(key) = state.kind.run_paths_key {
+                let listed: Vec<String> = listed_paths(here.get(key))
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let dirs = super::runs::extra_python_paths(&self.root, &listed);
+                weep_toolchain::set_run_paths(&self.root, state.kind.id, dirs);
+            }
+        }
+        if weep_toolchain::set_programs(programs) {
+            for ix in 0..self.toolchains.kinds.len() {
+                if self.toolchains.kinds[ix].discovery.is_some() {
+                    self.refresh_toolchains(ix, cx);
+                }
+            }
+        }
+    }
+
+    /// Finds a kind's toolchains again (files alone; the versions known
+    /// kept), applies what that says, restarts the servers when the
+    /// toolchain applied changed, and probes again where the first
+    /// discovery was probed or the selector shows the kind.
+    fn refresh_toolchains(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let state = &self.toolchains.kinds[ix];
+        let (kind, chosen) = (state.kind, state.chosen.clone());
+        let before = applied(
+            kind,
+            state.discovery.as_ref(),
+            chosen.as_deref(),
+            state.present,
+        )
+        .map(|t| t.key);
+        let was_probed = state.probed;
+        let mut found = self.discover_toolchains(kind, chosen.as_deref(), cx);
+        if let Some(old) = &self.toolchains.kinds[ix].discovery {
+            for t in &mut found.toolchains {
+                let same = old.find(&t.key).filter(|o| o.home == t.home);
+                if let Some(o) = same.filter(|_| t.version.is_none()) {
+                    t.version = o.version.clone();
+                }
+            }
+        }
+        let state = &mut self.toolchains.kinds[ix];
+        state.discovery = Some(found);
+        state.generation += 1;
+        state.probed = false;
+        state.probing = false;
+        self.apply_toolchain(ix);
+        let state = &self.toolchains.kinds[ix];
+        let after = applied(
+            kind,
+            state.discovery.as_ref(),
+            chosen.as_deref(),
+            state.present,
+        )
+        .map(|t| t.key);
+        if before != after {
+            self.restart_servers(cx);
+        }
+        let shown = self
+            .toolchains
+            .popup
+            .as_ref()
+            .is_some_and(|(_, id)| *id == kind.id);
+        if was_probed || shown {
+            self.probe_toolchains(ix, cx);
+        }
+        self.refresh_toolchain_popup(cx);
+        cx.notify();
+    }
+
+    /// Before a run, a test run or a debug session starts: a kind whose
+    /// applied toolchain went from the disk (a `.venv` deleted or made
+    /// anew, the interpreter it linked to collected) finds its toolchains
+    /// again, once, and says what the start uses now, so it does not fail
+    /// with "No such file or directory".
+    pub(super) fn toolchains_before_start(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.toolchains.kinds.len() {
+            let state = &self.toolchains.kinds[ix];
+            if !state.present {
+                continue;
+            }
+            let kind = state.kind;
+            let Some(gone) = weep_toolchain::active_of(kind.id, &self.root)
+                .filter(|t| !weep_toolchain::still_there(t))
+            else {
+                continue;
+            };
+            self.refresh_toolchains(ix, cx);
+            let state = &mut self.toolchains.kinds[ix];
+            if state.gone_reported.as_deref() == Some(gone.key.as_str()) {
+                continue;
+            }
+            state.gone_reported = Some(gone.key.clone());
+            let now = weep_toolchain::active_of(kind.id, &self.root);
+            let reason = state
+                .discovery
+                .as_ref()
+                .and_then(|d| d.reason.clone())
+                .filter(|_| state.chosen.is_none());
+            let words = gone_words(kind, &gone, now.as_ref(), reason.as_deref());
+            let noun = noun_in_text(kind);
+            // Its point is the paths at its end: shown whole, not cut at
+            // a card's three lines.
+            let title = format!("The {} {noun} is gone", kind.name);
+            self.notifications.update(cx, |n, cx| {
+                let id = n.push(Level::Warning, title, Some(words), cx);
+                n.show_whole(id);
+            });
+        }
+    }
+
+    /// A new terminal's variables from the toolchains applied in the
+    /// workspace, for the kinds whose terminal key is on (on unless the
+    /// workspace's settings turn it off): an environment's variables and
+    /// its folders first on `PATH`.
+    pub(super) fn toolchain_terminal_env(&self, cx: &App) -> Vec<(String, String)> {
+        let here = settings::for_root(cx, &self.root);
+        weep_toolchain::terminal_env(
+            &weep_toolchain::active(&self.root),
+            |key| here.bool(key).unwrap_or(true),
+            std::env::var_os("PATH"),
+        )
     }
 
     /// A kind's toolchains for this workspace: what its discovery finds
@@ -454,6 +665,7 @@ impl Workspace {
         };
         state.probing = true;
         let kind = state.kind;
+        let generation = state.generation;
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
@@ -464,6 +676,10 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.toolchains.kinds[ix];
+                // Found again meanwhile: that discovery is probed instead.
+                if state.generation != generation {
+                    return;
+                }
                 state.probing = false;
                 state.probed = true;
                 // A toolchain added meanwhile stays.
@@ -596,14 +812,12 @@ impl Workspace {
             );
             return;
         };
+        // Found again each time it opens (files alone, the versions known
+        // kept): an environment made or deleted since shows as it is.
+        self.refresh_toolchains(ix, cx);
         let state = &self.toolchains.kinds[ix];
         let kind = state.kind;
-        let found = match &state.discovery {
-            Some(found) => found.clone(),
-            None => self.discover_toolchains(kind, state.chosen.as_deref(), cx),
-        };
-        let state = &mut self.toolchains.kinds[ix];
-        state.discovery = Some(found.clone());
+        let found = state.discovery.clone().unwrap_or_default();
         let items = popup_items(kind, &found, state.chosen.as_deref());
         let add = format!("Add {} {}...", kind.name, kind.noun);
         let popup = cx.new(|cx| ToolchainPopup::new(add, items, cx));
@@ -1013,6 +1227,72 @@ mod tests {
             "No .NET SDK"
         );
         assert_eq!(kind.list_key, Some("dotnet.dotnetCli"));
+    }
+
+    /// The Python pack: a row says what tells it apart beside its version
+    /// (the kind's tag); one without a tag reads as before.
+    #[test]
+    fn a_rows_tag_follows_its_version() {
+        let python = weep_toolchain::kind("python").unwrap();
+        let t = |key: &str, tag: Option<&str>| Toolchain {
+            kind: "python",
+            key: key.into(),
+            version: Some("3.13.18".into()),
+            tag: tag.map(Into::into),
+            tools: vec![("python".into(), PathBuf::from(key).join("bin/python"))],
+            ..Toolchain::default()
+        };
+        let found = Discovery {
+            toolchains: vec![
+                t("/p/poetry-env", Some("Poetry")),
+                t("/p/pipenv-env", Some("pipenv")),
+                t("/c/envs/sci", Some("conda: sci")),
+                t("/usr", None),
+            ],
+            detected: Some("/p/poetry-env".into()),
+            ..Discovery::default()
+        };
+        let items = popup_items(python, &found, None);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Python 3.13.18 (Poetry)",
+                "Python 3.13.18 (pipenv)",
+                "Python 3.13.18 (conda: sci)",
+                "Python 3.13.18"
+            ]
+        );
+        assert!(items[0].current);
+        assert_eq!(items[1].path, "/p/pipenv-env/bin/python");
+    }
+
+    /// What a start says when the toolchain applied went: the program
+    /// gone, and the one found in its place with why, or how to choose.
+    #[test]
+    fn a_gone_toolchain_is_said_with_what_replaces_it() {
+        let python = weep_toolchain::kind("python").unwrap();
+        let t = |key: &str, version: Option<&str>, tag: Option<&str>| Toolchain {
+            kind: "python",
+            key: key.into(),
+            version: version.map(Into::into),
+            tag: tag.map(Into::into),
+            home: Some(PathBuf::from(key)),
+            tools: vec![("python".into(), PathBuf::from(key).join("bin/python3"))],
+            ..Toolchain::default()
+        };
+        let gone = t("/w/.venv", Some("3.12.4"), Some("venv"));
+        let now = t("/usr", Some("3.13.18"), Some("system"));
+        assert_eq!(
+            gone_words(python, &gone, Some(&now), Some("PATH")),
+            "/w/.venv/bin/python3 is gone (deleted, or a link to one that was); \
+             found again: Python 3.13.18 (system), /usr/bin/python3 (PATH)"
+        );
+        assert_eq!(
+            gone_words(python, &gone, None, None),
+            "/w/.venv/bin/python3 is gone (deleted, or a link to one that was), \
+             and none is used in its place. Choose one: Select Python Interpreter..."
+        );
     }
 
     #[test]

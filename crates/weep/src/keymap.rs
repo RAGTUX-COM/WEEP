@@ -443,6 +443,15 @@ action_table! {
     "debug/console/jump-to-tool" => DebugConsoleJumpToTool, WORKSPACE;
     "debug/console/new-tool" => DebugConsoleNewTool, WORKSPACE;
     "debugger/attach-to-process" => DebuggerAttachToProcess, WORKSPACE;
+    // The Python pack's console: Fleet's two ids, and WEEP's own send (the
+    // editor's selection or statement), interrupt and restart. No chord in
+    // the bundled keymap; in the console Ctrl+C interrupts
+    // (`repl_tool::bind_keys`).
+    "python/console/jump-to-tool" => PythonConsoleJumpToTool, WORKSPACE;
+    "python/console/new-tool" => PythonConsoleNewTool, WORKSPACE;
+    "weep/python/console/send" => PythonConsoleSend, EDITOR;
+    "weep/python/console/interrupt" => PythonConsoleInterrupt, WORKSPACE;
+    "weep/python/console/restart" => PythonConsoleRestart, WORKSPACE;
     // M9: the Rust tools (`docs/weep-ids.md`). Fleet's
     // id where it has one (`run/test/show-comparison-failure`), else WEEP's
     // own under `weep/`, which no Fleet id uses. None has a chord in the
@@ -847,6 +856,13 @@ pub fn action_title(id: &str) -> String {
         "debug/console/jump-to-tool" => Some("Jump to Debugger Console Tool"),
         "debug/console/new-tool" => Some("New Debugger Console Tool"),
         "debugger/attach-to-process" => Some("Attach to Process..."),
+        // Fleet 1.48's Actions list (seen 2026-12-22, `docs/fleet-probe.md`).
+        "python/console/jump-to-tool" => Some("Jump to Python REPL Tool"),
+        "python/console/new-tool" => Some("New Python REPL Tool"),
+        // WEEP's own words (estimates).
+        "weep/python/console/send" => Some("Send to Python REPL"),
+        "weep/python/console/interrupt" => Some("Interrupt Python REPL"),
+        "weep/python/console/restart" => Some("Restart Python REPL"),
         // M9: WEEP's own words (Fleet has none of these surfaces), the
         // tools' rows in the form batch 13 settled ("Jump to X Tool").
         "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
@@ -1576,7 +1592,8 @@ mod tests {
         // A Markdown table's 17 (`weep/markdown/`, `editor/md_table.rs`).
         // A Markdown line's heading levels' 7 and the lists' 3
         // (`editor/md_select.rs`).
-        assert_eq!(own.len(), 132);
+        // The Python console's send, interrupt and restart.
+        assert_eq!(own.len(), 135);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");

@@ -58,6 +58,9 @@ pub const KIND: Kind = Kind {
     list_key: Some("dotnet.dotnetCli"),
     // The host reads `global.json` itself.
     follows_pin: false,
+    program_keys: &[],
+    terminal_key: None,
+    run_paths_key: None,
 };
 
 /// How long a probe may take: a first `dotnet` run on a cold disk is slow
@@ -185,6 +188,8 @@ fn installation(root: &Path) -> Option<Toolchain> {
         tools: vec![("dotnet".into(), dotnet)],
         path: vec![root.clone()],
         env: vec![("DOTNET_ROOT".into(), root.display().to_string())],
+        tag: None,
+        project: None,
     })
 }
 

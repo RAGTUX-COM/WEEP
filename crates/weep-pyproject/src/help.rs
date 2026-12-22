@@ -113,6 +113,10 @@ impl PyHelp {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "the manifest".into());
         Beside {
+            marker_env: python
+                .as_deref()
+                .map(installed::interpreter_version)
+                .unwrap_or_default(),
             installed: python
                 .as_deref()
                 .map(installed::environment)
@@ -130,6 +134,8 @@ impl PyHelp {
 /// indexes that apply.
 #[derive(Default)]
 struct Beside {
+    /// What a requirement's marker is told against (`spec::marker_holds`).
+    marker_env: spec::MarkerEnv,
     installed: HashMap<String, String>,
     lock: Option<Lock>,
     indexes: Indexes,
@@ -243,8 +249,24 @@ fn survey(
                 None
             }
         };
+        // A marker that leaves the workspace's interpreter out: nothing
+        // installed or locked for it is checked, and the hint says why.
+        let excluded = dep.group != Group::BuildSystem
+            && req
+                .marker
+                .as_deref()
+                .is_some_and(|m| spec::marker_holds(m, &beside.marker_env) == Some(false));
+        if excluded {
+            let python = beside
+                .marker_env
+                .python_version
+                .as_deref()
+                .map(|v| format!("Python {v}"))
+                .unwrap_or_else(|| "this machine".into());
+            label.insert(0, format!("not for {python}: its marker"));
+        }
         // Build requirements go into an environment of their own.
-        let resolved = (dep.group != Group::BuildSystem)
+        let resolved = (dep.group != Group::BuildSystem && !excluded)
             .then(|| beside.resolved(&key, specs.as_ref()))
             .flatten();
         if let (Some(specs), Some((version, source))) = (&specs, &resolved) {
@@ -594,6 +616,64 @@ dependencies = [
                 (line, h.label.clone())
             })
             .collect()
+    }
+
+    /// 2026-12-22: a requirement whose marker leaves the interpreter out is
+    /// said so, and no installed or locked version is held against it.
+    #[test]
+    fn a_marker_that_excludes_the_interpreter_is_said() {
+        let text = "[project]\ndependencies = [\n    \"old==1.2.3; python_version < '3.8'\",\n    \"capped>=1,<2 ; python_version >= '3.8'\",\n    \"fresh; extra == 'x'\",\n]\n";
+        let m = Manifest::parse(Kind::Pyproject, text);
+        let mut beside = beside_with(&[("old", "3.0.1"), ("capped", "2.5")]);
+        beside.marker_env = spec::MarkerEnv {
+            python_version: Some("3.13".into()),
+            python_full_version: Some("3.13.1".into()),
+        };
+        let s = survey(&m, &beside, Network::Off, lookups);
+        let labels: Vec<String> = hints(text, &s).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(
+            labels,
+            [
+                "1.2.3, latest: 3.0.1, not for Python 3.13: its marker",
+                "2.5, latest: 3.0.1",
+                "2.3.0",
+            ]
+        );
+        // The installed 3.0.1 of `old` is not held against `==1.2.3`; the
+        // installed 2.5 of `capped`, whose marker holds, is.
+        let messages: Vec<&str> = s.findings.iter().map(|f| f.message.as_str()).collect();
+        assert!(
+            !messages.iter().any(|m| m.contains("`old`, 3.0.1")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("`capped`, 2.5")),
+            "{messages:?}"
+        );
+    }
+
+    /// The interpreter's version read from its environment's files.
+    #[test]
+    fn the_interpreters_version_comes_from_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let venv = dir.path().join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::create_dir_all(venv.join("lib/python3.12/site-packages")).unwrap();
+        let python = venv.join("bin/python");
+        assert_eq!(
+            installed::interpreter_version(&python)
+                .python_version
+                .as_deref(),
+            Some("3.12")
+        );
+        std::fs::write(
+            venv.join("pyvenv.cfg"),
+            "home = /usr/bin\nversion_info = 3.12.7\n",
+        )
+        .unwrap();
+        let env = installed::interpreter_version(&python);
+        assert_eq!(env.python_full_version.as_deref(), Some("3.12.7"));
+        assert_eq!(env.python_version.as_deref(), Some("3.12"));
     }
 
     #[test]
