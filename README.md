@@ -244,7 +244,7 @@ platform — `linux-x64.tar.gz`, `macos-universal.zip`, `windows-x64.zip` — ea
 `.sha256`. Nothing is signed; on macOS the first launch needs right-click > Open. From
 source:
 
-```
+```sh
 cargo run --release -p weep -- <folder-or-file>
 cargo run --release -p weep -- --theme dark_purple --zoom 1.5 <folder-or-file>
 nix-shell --run 'cargo run --release -p weep -- <folder-or-file>'   # NixOS: X11, Wayland and Vulkan

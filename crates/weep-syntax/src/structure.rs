@@ -726,6 +726,21 @@ impl SyntaxTree {
         out
     }
 
+    /// A Markdown text's link addresses: what the parentheses of each
+    /// inline link and image hold, in bytes, in the text's order (an
+    /// image's inside a link's text too). None in any other language.
+    pub fn link_addresses(&self) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        for layer in &self.layers {
+            if layer.language == Language::MarkdownInline {
+                crate::markdown::link_addresses_in(&layer.tree, &mut out);
+            }
+        }
+        out.sort_by_key(|r| (r.start, r.end));
+        out.dedup();
+        out
+    }
+
     /// See `strings_in`; the embedded layers' strings included.
     pub fn strings(&self) -> Vec<Range<usize>> {
         let mut out = Self::strings_in(&self.tree);

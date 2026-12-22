@@ -185,6 +185,34 @@ pub(crate) fn inline_spans<S: Source + ?Sized>(
     out
 }
 
+/// What an inline link's or an image's parentheses hold (the address and a
+/// title), in bytes, for each in an inline tree: `[text](this)`.
+pub(crate) fn link_addresses_in(tree: &Tree, out: &mut Vec<Range<usize>>) {
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if matches!(node.kind(), "inline_link" | "image") {
+            let mut inner = node.walk();
+            let children: Vec<Node> = node.children(&mut inner).collect();
+            let open = children.iter().rev().find(|n| n.kind() == "(");
+            let close = children.last().filter(|n| n.kind() == ")");
+            if let (Some(open), Some(close)) = (open, close) {
+                if open.end_byte() < close.start_byte() {
+                    out.push(open.end_byte()..close.start_byte());
+                }
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
 /// What a node adds to the keys of the nodes round it.
 fn own_key(node: Node<'_>) -> Option<&'static str> {
     let parent = node.parent().map(|p| p.kind()).unwrap_or_default();

@@ -812,12 +812,20 @@ pub const SECTIONS: &[Section] = &[
             // (`editor/md_select.rs`). The label is WEEP's words.
             Group {
                 title: Some("Markdown"),
-                items: &[described(
-                    "Show a toolbar over selected text",
-                    "weep.markdown.selectionToolbar",
-                    "true",
-                    "Heading level, bold, italic, strikethrough, code, link and lists, over a selection made with the mouse",
-                )],
+                items: &[
+                    described(
+                        "Show a toolbar over selected text",
+                        "weep.markdown.selectionToolbar",
+                        "true",
+                        "Heading level, bold, italic, strikethrough, code, link and lists, over a selection made with the mouse",
+                    ),
+                    described(
+                        "Fold link addresses",
+                        "weep.markdown.foldLinks",
+                        "true",
+                        "A link's address is drawn as \u{2026}; a click on it opens the address",
+                    ),
+                ],
             },
             // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
             // 1.48.261 probe); the labels are estimates, the keys and

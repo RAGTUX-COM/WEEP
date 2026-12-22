@@ -578,6 +578,14 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// `weep.markdown.foldLinks`: a Markdown link's address is drawn folded
+    /// in the editor, `[text](…)`, until its mark is clicked
+    /// (the owner's request of 2026-12-21, after the JetBrains IDEs' folded
+    /// link destinations). On by default; the text is never changed.
+    pub fn weep_markdown_fold_links(&self) -> bool {
+        self.bool("weep.markdown.foldLinks").unwrap_or(true)
+    }
+
     /// `weep.scrollbar.thumb`: how wide the scroll bars' thumb is, `wide`
     /// (the default, the owner's request of 2026-12-21 after VS Code's bar:
     /// 12 px, 14 under the pointer) or `fleet` (Fleet's measured 6 and 8).
@@ -1840,6 +1848,7 @@ mod tests {
     fn the_scroll_bar_is_wide_and_carries_no_proofreading_by_default() {
         let s = Settings::parse("{}").unwrap();
         assert_eq!(s.weep_scrollbar_thumb(), "wide");
+        assert!(s.weep_markdown_fold_links());
         assert!(!s.weep_editor_proofreading_marks());
         let s = Settings::parse(
             r#"{"weep.scrollbar.thumb": "fleet", "weep.editor.proofreadingMarks": true}"#,

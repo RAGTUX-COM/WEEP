@@ -21,6 +21,7 @@ pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
+mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.foldLinks`)
 mod markers; // M10: a conflicted file's marker blocks and their chips
 mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
@@ -367,6 +368,9 @@ struct ViewOptions {
     /// WEEP's own `weep.editor.proofreadingMarks`: typos and the
     /// proofreader's suggestions among the scroll bar's marks.
     proof_marks: bool,
+    /// WEEP's own `weep.markdown.foldLinks`: a Markdown link's address
+    /// drawn as a mark (`link_fold`).
+    fold_links: bool,
     line_numbers: LineNumbers,
     /// Vim's `relativenumber` without `number`: the caret's row shows `0`.
     caret_number_zero: bool,
@@ -460,6 +464,7 @@ impl ViewOptions {
             foldings: settings.editor_show_foldings(),
             scrollbar_marks: settings.editor_show_scrollbar_marks(),
             proof_marks: settings.weep_editor_proofreading_marks(),
+            fold_links: settings.weep_markdown_fold_links(),
             line_numbers: settings.editor_line_numbers(),
             caret_number_zero: false,
             caret_shape: settings.editor_caret_shape(),
@@ -773,6 +778,10 @@ struct DisplayMap {
     /// (`inlay::Pads`, as bits) (none: off).
     hints: inlay::Hints,
     hints_for: Option<(u64, u64, Option<usize>, [u32; 4])>,
+    /// The link addresses drawn folded (`link_fold`), and those the last
+    /// wraps were made with.
+    hidden: link_fold::Hidden,
+    wrapped_hidden: link_fold::Hidden,
     rows: Vec<RowInfo>,
     /// Counts the rebuilds: what is kept per layout of the rows (the find
     /// matches' scrollbar marks) is kept per generation.
@@ -810,12 +819,14 @@ struct DisplayMap {
 /// `hints` is what each char has beside it on its row, in columns
 /// (`inlay::cells_by_char`; empty: nothing).
 /// A continuation row starts `indent` columns in, so it holds that many less.
+/// `hidden` is the row's folded link addresses: each a mark's one column.
 fn wrap_points(
     line: &str,
     tab_width: usize,
     cols: usize,
     hints: &[usize],
     indent: usize,
+    hidden: &[link_fold::Fold],
 ) -> Vec<usize> {
     let cols = cols.max(1);
     let indent = indent.min(cols - 1);
@@ -828,7 +839,15 @@ fn wrap_points(
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        let c = chars[i];
+        // A folded address is its mark and nothing more.
+        let c = match link_fold::fold_at(hidden, i) {
+            Some(fold) if fold.start == i => link_fold::MARK,
+            Some(_) => {
+                i += 1;
+                continue;
+            }
+            None => chars[i],
+        };
         let width = if c == '\t' {
             tab_width - column % tab_width
         } else {
@@ -949,6 +968,7 @@ impl DisplayMap {
         let mut wide_cols = 0;
         let mut old_rows = std::mem::take(&mut self.rows);
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
+        let old_hidden = std::mem::take(&mut self.wrapped_hidden);
         let mut rows = Vec::with_capacity(line_count);
         let mut next = 0;
         let mut fold_ix = 0;
@@ -1009,6 +1029,11 @@ impl DisplayMap {
                                 let len = buffer.line_len(row);
                                 inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
                             };
+                            let same = same
+                                && link_fold::same_columns(
+                                    old_hidden.row(old),
+                                    self.hidden.row(row),
+                                );
                             same.then(|| (std::mem::take(&mut info.segments), info.indent))
                         });
                     let (segments, kept_indent) = kept.unwrap_or_else(|| {
@@ -1019,7 +1044,14 @@ impl DisplayMap {
                         };
                         let indent = wrap_indent_cols(&line, buffer.indent.width, cols);
                         (
-                            wrap_points(&line, buffer.indent.width, cols, &hints, indent),
+                            wrap_points(
+                                &line,
+                                buffer.indent.width,
+                                cols,
+                                &hints,
+                                indent,
+                                self.hidden.row(row),
+                            ),
                             indent,
                         )
                     });
@@ -1056,6 +1088,7 @@ impl DisplayMap {
         self.wrap_cols = wrap_cols;
         self.wide_cols = wide_cols;
         self.wrapped_no_wrap = self.no_wrap.clone();
+        self.wrapped_hidden = self.hidden.clone();
         self.wrapped = Some((
             buffer.version(),
             wrap_cols,
@@ -1482,6 +1515,8 @@ pub struct EditorView {
     md_table: md_table::TableState,
     /// The toolbar over a Markdown selection (`editor/md_select.rs`).
     md_select: md_select::SelectToolbar,
+    /// The folded link addresses' state (`link_fold`).
+    link_fold: link_fold::State,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1640,6 +1675,7 @@ impl EditorView {
             vim: None,
             md_table: Default::default(),
             md_select: Default::default(),
+            link_fold: Default::default(),
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -2787,6 +2823,28 @@ impl EditorView {
             self.map.hints_for = hints_for;
         }
         self.map.hints.set_color(color);
+        // A Markdown link's address drawn as a mark (`editor/link_fold.rs`).
+        let hidden = if self.options.fold_links
+            && !self.bare
+            && self.embed.is_none()
+            && doc.language == Some(Language::Markdown)
+        {
+            true
+        } else {
+            false
+        };
+        let hidden = if hidden {
+            self.settle_link_folds(cx)
+        } else {
+            Vec::new()
+        };
+        let doc = self.document.read(cx);
+        let buffer = &doc.buffer;
+        let hidden = link_fold::Hidden::new(hidden);
+        if self.map.hidden != hidden {
+            self.map.hidden = hidden;
+            rewrap |= wrap_cols.is_some();
+        }
         if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
             // The same text wrapped at another width (the window resized, a
             // panel dragged, soft wrap toggled): the text at the view's top
@@ -3822,6 +3880,11 @@ impl EditorView {
 
     /// `editor/collapse-folding`: the innermost block around the caret.
     fn collapse_folding(&mut self, _: &CollapseFolding, _: &mut Window, cx: &mut Context<Self>) {
+        // An opened link address the caret is in folds first (`link_fold`).
+        if self.fold_link_at_caret(cx) {
+            cx.notify();
+            return;
+        }
         let row = self.cursor_position(cx).row;
         let head = self.document.update(cx, |doc, _| {
             doc.exact_folds()
@@ -3838,6 +3901,10 @@ impl EditorView {
 
     /// `editor/expand-folding`: the folded block the caret is on or in.
     fn expand_folding(&mut self, _: &ExpandFolding, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open_link_at_caret(cx) {
+            cx.notify();
+            return;
+        }
         let row = self.cursor_position(cx).row;
         let head = self
             .map
@@ -4163,6 +4230,7 @@ impl EditorView {
     /// mark, or a sticky line.
     fn hit(&mut self, position: Point<Pixels>, window: &mut Window, cx: &App) -> Hit {
         self.sync_map(cx);
+        self.link_fold.on_mark = None;
         let bounds = self.last_bounds;
         let lh = self.line_height();
         let y_in = position.y - bounds.origin.y;
@@ -4279,10 +4347,19 @@ impl EditorView {
         let line = self.map.display_line(buffer, row, &line_text, &range);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
+        // On a folded link address's mark (`link_fold`): a click opens it.
+        let on_mark = line
+            .marks
+            .iter()
+            .find(|m| x >= shaped.x_for_index(m.start) && x < shaped.x_for_index(m.end))
+            .map(|m| range.start + line.char_for_display_byte(m.start));
         let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
         let continues = self.map.continues(row, seg);
         let column = line.clicked_column(disp_byte, &range, continues);
-        Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)))
+        let on_mark = on_mark.map(|c| buffer.point_to_offset(TextPoint::new(row, c)));
+        let hit = Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)));
+        self.link_fold.on_mark = on_mark;
+        hit
     }
 
     /// The Fleet skin's scroll bar: its thumb along the view's height, None
@@ -4524,6 +4601,20 @@ impl EditorView {
                 let d = self.map.display_row(row, 0);
                 self.scroll_y = self.map.top(self.map.lens_row(row).unwrap_or(d));
                 cx.notify();
+            }
+            Hit::Text(_)
+                if self.link_fold.on_mark.is_some()
+                    && clicks < 2
+                    && !shift
+                    && !alt
+                    && !event.modifiers.secondary(cx) =>
+            {
+                // A folded link address's mark: it opens (`link_fold`).
+                if let Some(start) = self.link_fold.on_mark.take() {
+                    self.open_link(start, cx);
+                    self.restart_blink(cx);
+                    cx.notify();
+                }
             }
             Hit::Text(offset) => {
                 // Ctrl+click (Cmd on macOS) goes to the declaration (M7).
@@ -6232,6 +6323,9 @@ struct DisplayLine {
     tabs: Vec<Range<usize>>,
     hints: Vec<inlay::HintSpan>,
     hint_color: Hsla,
+    /// Display byte ranges of the marks of folded link addresses
+    /// (`link_fold`).
+    marks: Vec<Range<usize>>,
 }
 
 impl DisplayLine {
@@ -6251,8 +6345,22 @@ impl DisplayLine {
         source: &str,
         start_column: usize,
         tab_width: usize,
+        hints: &[inlay::LineHint],
+        first: usize,
+    ) -> Self {
+        DisplayLine::with_hidden(source, start_column, tab_width, hints, first, &[])
+    }
+
+    /// `with_hints`, the row's folded link addresses `hidden` drawn as
+    /// their marks (`link_fold`): an address's first char is the mark, the
+    /// others no text at all, their places the mark's far side.
+    fn with_hidden(
+        source: &str,
+        start_column: usize,
+        tab_width: usize,
         mut hints: &[inlay::LineHint],
         first: usize,
+        hidden: &[link_fold::Fold],
     ) -> Self {
         let tab_width = tab_width.max(1);
         let mut text = String::with_capacity(source.len());
@@ -6260,14 +6368,25 @@ impl DisplayLine {
         let mut char_to_source = Vec::with_capacity(source.len() + 1);
         let mut tabs = Vec::new();
         let mut spans = Vec::new();
+        let mut marks = Vec::new();
         let mut column = start_column;
         for (byte, c) in source.char_indices() {
             if !hints.is_empty() {
                 let at = first + char_to_display.len();
                 inlay::put_hints(&mut text, &mut spans, &mut hints, at, first);
             }
+            let at = first + char_to_display.len();
             char_to_display.push(text.len());
             char_to_source.push(byte);
+            if let Some(fold) = link_fold::fold_at(hidden, at) {
+                if fold.start == at {
+                    let start = text.len();
+                    text.push(link_fold::MARK);
+                    marks.push(start..text.len());
+                    column += 1;
+                }
+                continue;
+            }
             if c == '\t' {
                 let width = tab_width - column % tab_width;
                 let start = text.len();
@@ -6290,6 +6409,7 @@ impl DisplayLine {
             tabs,
             hints: spans,
             hint_color: Hsla::default(),
+            marks,
         }
     }
 
@@ -6306,7 +6426,13 @@ impl DisplayLine {
             return column;
         }
         match self.char_to_display.binary_search(&byte) {
-            Ok(i) => i,
+            // Past a folded address's mark: the char after the address.
+            Ok(i) => {
+                i + self.char_to_display[i + 1..]
+                    .iter()
+                    .take_while(|b| **b == byte)
+                    .count()
+            }
             Err(i) => i.saturating_sub(1),
         }
     }
@@ -6452,13 +6578,22 @@ fn line_runs(
     if runs.is_empty() {
         runs.push(TextRun {
             len: 0,
-            font: plain,
+            font: plain.clone(),
             color: theme.editor_text,
             background_color: None,
             underline: None,
             strikethrough: None,
         });
     }
+    // A folded link address's mark, in the colours of a folded block's.
+    let runs = link_fold::style_marks(runs, &line.marks, |len| TextRun {
+        len,
+        font: plain.clone(),
+        color: theme.folded_mark_text,
+        background_color: Some(theme.folded_mark_bg),
+        underline: None,
+        strikethrough: None,
+    });
     if line.hints.is_empty() {
         return runs;
     }
@@ -10159,11 +10294,11 @@ mod tests {
         // Fleet at 104 columns: the first row ends with col015 exactly, the
         // second starts at the space before col016 and keeps its trailing
         // space, the third starts at col030.
-        assert_eq!(wrap_points(&line, 4, 104, &[], 0), vec![0, 104, 203]);
+        assert_eq!(wrap_points(&line, 4, 104, &[], 0, &[]), vec![0, 104, 203]);
         // A word longer than the row breaks hard; blanks after a full row of
         // text start the next one.
-        assert_eq!(wrap_points("abcdefghij", 4, 4, &[], 0), vec![0, 4, 8]);
-        assert_eq!(wrap_points("abcd  ef", 4, 4, &[], 0), vec![0, 4]);
+        assert_eq!(wrap_points("abcdefghij", 4, 4, &[], 0, &[]), vec![0, 4, 8]);
+        assert_eq!(wrap_points("abcd  ef", 4, 4, &[], 0, &[]), vec![0, 4]);
     }
 
     #[test]
@@ -10278,7 +10413,7 @@ mod tests {
         // A continuation holds its indent less: 10 columns, 4 of them
         // indent, so six chars a piece after the first.
         assert_eq!(
-            wrap_points("    abcdefghijklmnopqr", 4, 10, &[], 4),
+            wrap_points("    abcdefghijklmnopqr", 4, 10, &[], 4, &[]),
             vec![0, 10, 16]
         );
         let buffer = Buffer::new("    aaaa bbbb cccc dddd\nxx");

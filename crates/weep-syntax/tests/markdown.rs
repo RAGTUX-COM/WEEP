@@ -441,3 +441,15 @@ fn a_table_has_coloured_marks_and_inlines_in_its_cells() {
     assert_eq!(keys_at(text, "it", 0), ["markup.italic"]);
     assert!(keys_at(text, "x", 0).is_empty());
 }
+
+#[test]
+fn a_links_address_is_what_its_parentheses_hold() {
+    let text = "on [GPUI](https://gpui.rs), an ![a](b.png \"t\") and [![i](i.svg)](x/y)\n\n[r][ref] (no)\n";
+    let found: Vec<&str> = tree(text)
+        .link_addresses()
+        .into_iter()
+        .map(|r| &text[r])
+        .collect();
+    assert_eq!(found, ["https://gpui.rs", "b.png \"t\"", "i.svg", "x/y"]);
+    assert!(tree("fn f(a: u8) {}").link_addresses().is_empty());
+}
