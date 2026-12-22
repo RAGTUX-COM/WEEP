@@ -2342,8 +2342,7 @@ change no start and add no tool.
   10.0.2: it worked); no version is pinned for either tool.
 - Seen and not fixed, none of them the join's: the tui Tests tool's rule says "passed" over a
   run in which no test ran; a file's diagnostics stay stale for at least 45 seconds after a
-  restore (roslyn-ls falls back to its own file watcher); Drop Database's dialog has the
-  destructive button as its default; a run tab's long command line is clipped under the Rerun
+  restore (roslyn-ls falls back to its own file watcher); a run tab's long command line is clipped under the Rerun
   button; MSBuild's `file(line,col)` in a run tab is no link (the Problems tool has it); the
   deprecated package's problem has no code; a failed IL build of a project never restored
   leaves `bin/` and `obj/` folders in it; the Fleet skin's cards cut any other long message at
@@ -2403,8 +2402,13 @@ From rung 6b (recommended as built): `dotnet fsi` as it is with a sentinel; "sen
 what hangs under it; EF's commands as actions with a prompt, a build before each and
 `--no-build`; the startup project guessed; `--include-transitive` for vulnerabilities only;
 package problems as warnings with NuGet's codes; the multi-file preview in the changed-lines
-form. To decide: **Drop Database's default button** (the destructive one today; recommended:
-make Cancel the default), and EF's commands as run.json rows.
+form. **Drop Database's default button is Cancel** (the owner's choice, 2026-12-22:
+`ConfirmDialog::focus_button`; every other dialog keeps Fleet's form, the action first under
+the keys; built, not yet seen on a screen). To decide: EF's commands as run.json rows.
+
+The owner on 2026-12-22, on the join's points: 1 (the NuGet Packages tool from a project file
+alone), 2 (the check refused for another source) and 4 (the active solution before the active
+file's project) stand as built.
 
 ## What makes the tools show
 

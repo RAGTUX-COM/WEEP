@@ -318,7 +318,8 @@ The servers and the network (rungs 0 and 1):
 8. **Rows' names and ids**: the pack `jvm`; rows `java`, `kotlin`, `kotlinscript`, `groovy`,
    `java-properties` (VS Code's ids); servers `jdtls`, `kotlin-lsp`.
 9. **What the day's lanes left in the owner's real home** ("The join", "The owner's home"):
-   to remove or keep.
+   removed on the owner's word (2026-12-22): `~/.m2`, `~/IdeaProjects` and
+   `~/.eclipse/592496987_linux_gtk_x86_64`, each made that morning.
 
 The JDK (rung 2, lane A):
 
@@ -508,10 +509,14 @@ The join:
 48. **A Kotlin `main`'s run tab shows Kotlin's icon** by the class's name (`…Kt`), the row's
     type being Java's; a file class renamed with `@JvmName` shows Java's. The Run popup's
     rows keep the type's icon.
-49. **The real Maven Central test was not run** (`WEEP_MAVEN_ONLINE=1`): its user agent is
-    `weep/<version>`, the project's name, which the join's rules keep from an outside
-    service. The owner may run it, or say that lookups are to send a generic agent (crates.io
-    asks clients to name themselves; Maven Central does not).
+49. **The real Maven Central test** (`WEEP_MAVEN_ONLINE=1`): its user agent is
+    `weep/<version>`, the project's name, which the join's rules kept from an outside
+    service, so the join did not run it. The owner said the agent stands (2026-12-22); the
+    test then ran against repo.maven.apache.org and passed.
+
+The owner on 2026-12-22: points 1 (the Kotlin server), 3 (imports by default, offline), 27
+(java-debug 0.53.1 from Maven Central) and 36 (a workspace's `maven.home`) stand as built;
+10 and 39 were decided and built as their points say.
 
 ## The list of what will be missing
 
@@ -983,14 +988,14 @@ keys win and a workspace's file cannot name one, `USER_ONLY`). The JDK's
 - `configuration.runtimes`: the chosen JDK as the one default runtime under its execution
   environment's name (`JavaSE-17`, `JavaSE-1.8` up to 8);
 - `import.gradle.java.home`: the JDK a Gradle import runs Gradle on;
+- with nothing chosen, neither (point 12): JDT LS takes the JVM it runs on, the environment's;
+  only where WEEP had to move the server off that JVM (older than 21, or none) is the
+  environment's JDK told in both (`jdk::server::server_jdk`);
 - `import.gradle.home`, for a Gradle project with no wrapper
   (`gradle/wrapper/gradle-wrapper.properties`): `GRADLE_HOME` where it is a distribution, else
   the `gradle` on `PATH`'s, links followed to the folder whose `lib` has the launcher (nixpkgs'
   and Homebrew's `libexec`). This closes rung 1's by-hand `weep.jdtls.import.gradle.home`.
 
-- with nothing chosen, neither (point 12): JDT LS takes the JVM it runs on, the environment's;
-  only where WEEP had to move the server off that JVM (older than 21, or none) is the
-  environment's JDK told in both (`jdk::server::server_jdk`);
 A choice restarts the servers (as every kind's); the settings are laid at the start and at
 every settings change (through `import_paths`, which both the start and the change call).
 
@@ -1872,7 +1877,8 @@ reports and left as they are for the owner ("For the owner", 9):
   without `-Duser.home`.
 - `~/IdeaProjects/IdeaHome`: the IDEA probe's.
 
-Nothing was added to them or deleted from them by the join, and nothing read.
+Nothing was added to them or deleted from them by the join, and nothing read. The owner had all
+three removed later that day ("For the owner", 9).
 
 ### Left
 

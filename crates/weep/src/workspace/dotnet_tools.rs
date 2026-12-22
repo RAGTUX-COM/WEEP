@@ -525,6 +525,10 @@ impl Workspace {
                     }
                 },
             );
+            // Enter cancels: the owner's choice for what cannot be undone.
+            if let Some(dialog) = self.dialog.clone() {
+                dialog.update(cx, |dialog, cx| dialog.focus_button(1, cx));
+            }
             return;
         }
         self.ef_run(command, project, Vec::new(), cx);
