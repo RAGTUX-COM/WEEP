@@ -412,7 +412,9 @@ impl RunConfig {
         let (cwd, mut env) = self.place_with_home(root, default_env_file, default_cwd, home);
         // .NET's environment under the row's own variables.
         if crate::dotnet::is_row(&self.kind) {
-            let mut all = crate::dotnet::environment(&cwd);
+            // With it the switch that keeps MSBuild's NuGet SDK resolver
+            // off the network for a line that says `--no-restore`.
+            let mut all = crate::dotnet::line_environment(&args, &cwd);
             all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
             all.append(&mut env);
             env = all;

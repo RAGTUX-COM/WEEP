@@ -1039,6 +1039,7 @@ mod tests {
                 "csharp",
                 "fsharp",
                 "razor",
+                "msbuild",
                 "go",
                 "go.mod",
                 "go.work",

@@ -926,6 +926,13 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "On: the module paths you list in go.mod are sent to the module proxy GOPROXY names (proxy.golang.org by default) to show their versions, unless GOPRIVATE or GONOPROXY names them or go.mod replaces them with a folder. Off: WEEP sends nothing",
                     ),
+                    // The C# and F# pack, WEEP's own row (`docs/csharp.md`, rung 5).
+                    described(
+                        "Look up packages on nuget.org",
+                        "weep.nuget.registryLookups",
+                        "false",
+                        "On: the package ids you type or list in a project file are sent to nuget.org to complete them and to show their versions, unless a NuGet.Config or the project names another package source. Off: WEEP sends nothing",
+                    ),
                 ],
             },
             Group {

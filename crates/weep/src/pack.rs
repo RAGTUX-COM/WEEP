@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -69,13 +69,15 @@ pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
 /// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
-/// `pyproject` in `weep-pyproject`; Go's `gomod` in `weep-gomod`).
+/// `pyproject` in `weep-pyproject`; Go's `gomod` in `weep-gomod`; .NET's
+/// `dotnet` in `weep-dotnet`).
 pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name)
         .or_else(|| weep_npm::build_tool(name))
         .or_else(|| weep_cmake::build_tool(name))
         .or_else(|| weep_pyproject::build_tool(name))
         .or_else(|| weep_gomod::build_tool(name))
+        .or_else(|| weep_dotnet::build_tool(name))
 }
 
 /// What reads a run step's findings where its build tool prints them as
@@ -87,6 +89,10 @@ pub enum TextMessages {
     /// A build tool's text lines (`BuildTool::text_lines`), the files
     /// against the step's folder.
     Lines(weep_cargo::build::TextLines, PathBuf),
+    /// The C# and F# pack's rung 5: MSBuild's lines, in its own form
+    /// (`file(line,col): error CODE: message [project]`), each finding
+    /// once though the build's summary says it again.
+    Msbuild(weep_dotnet::messages::Reader),
 }
 
 impl TextMessages {
@@ -95,6 +101,7 @@ impl TextMessages {
         match self {
             TextMessages::Cmake(reader) => reader.feed(line),
             TextMessages::Lines(lines, cwd) => lines.read(line, cwd).into_iter().collect(),
+            TextMessages::Msbuild(reader) => reader.feed(line).into_iter().collect(),
         }
     }
 
@@ -102,17 +109,26 @@ impl TextMessages {
     pub fn finish(&mut self) -> Vec<weep_cargo::messages::Diagnostic> {
         match self {
             TextMessages::Cmake(reader) => reader.finish(),
-            TextMessages::Lines(..) => Vec::new(),
+            TextMessages::Lines(..) | TextMessages::Msbuild(_) => Vec::new(),
         }
     }
+}
+
+/// Whether `who` is what a build tool's text messages say reports them
+/// before the code itself (`<who>::<code>`): the Problems tool shows the
+/// two apart.
+pub fn is_message_source(who: &str) -> bool {
+    weep_cmake::messages::SOURCES.contains(&who) || who == weep_dotnet::messages::SOURCE
 }
 
 /// The reader of a run step's findings printed as text: a CMake row's
 /// build; else the text lines of the build tool of the row's type, or,
 /// for a row of no language's type (`command`), of the first build tool
 /// of the table whose `reads` takes the step's program and arguments (the
-/// Go pack's `go build` and `go vet` rows are `command` rows). `None` for
-/// any other step.
+/// Go pack's `go build` and `go vet` rows are `command` rows). A .NET
+/// row's step, or a `command` row's that runs `dotnet build` and its kin,
+/// is read as MSBuild prints, while the table has the .NET build tool.
+/// `None` for any other step.
 pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
     let own = build_tool_of_run_type(kind);
     if own.as_ref().is_some_and(|t| t.id == weep_cmake::CMAKE.id) {
@@ -120,6 +136,17 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
         return Some(TextMessages::Cmake(weep_cmake::messages::Reader::new(
             &call.source,
             &call.build,
+        )));
+    }
+    let untyped = weep_lang::of_run_type(kind).is_none();
+    if (weep_run::dotnet::is_row(kind) || untyped)
+        && weep_dotnet::messages::reads(&command.program, &command.args)
+        && LANGUAGES
+            .iter()
+            .any(|row| row.build_tool == Some(weep_dotnet::DOTNET.id.as_ref()))
+    {
+        return Some(TextMessages::Msbuild(weep_dotnet::messages::Reader::new(
+            &command.cwd,
         )));
     }
     let candidates: Vec<Arc<BuildTool>> = match own {
@@ -297,11 +324,13 @@ fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
         .or_else(|| weep_npm::manifest_help(name))
         .or_else(|| weep_pyproject::manifest_help(name))
         .or_else(|| weep_gomod::manifest_help(name))
+        .or_else(|| weep_dotnet::manifest_help(name))
 }
 
 /// Whether `key` is a manifest help's switch for its registry lookups
 /// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`,
-/// `weep.pypi.registryLookups`, `weep.go.registryLookups`): its
+/// `weep.pypi.registryLookups`, `weep.go.registryLookups`,
+/// `weep.nuget.registryLookups`): its
 /// settings row shows only where the build tool is present
 /// ([`Present::lookups_keys`], rule 4 of admission).
 pub fn is_lookups_key(key: &str) -> bool {
@@ -319,7 +348,14 @@ pub fn is_lookups_key(key: &str) -> bool {
 /// The build tools WEEP has a native manifest help for: their lookups
 /// rows are hidden until the tool is present even while no row of the
 /// table names it (a pack disabled, a row not yet merged).
-const NATIVE_HELPS: [&str; 4] = ["cargo", "npm", "pyproject", "gomod"];
+const NATIVE_HELPS: [&str; 5] = ["cargo", "npm", "pyproject", "gomod", "dotnet"];
+
+/// The C# and F# pack's rung 5: the workspace setting that names the
+/// solution a server told its projects (`weep_lsp::projects`) opens: the
+/// .NET build tool's choice.
+pub fn solution_key() -> &'static str {
+    weep_dotnet::project::SOLUTION_KEY
+}
 
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
@@ -777,6 +813,10 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     ("weep/markdown/", "markdown"),
     ("python/console/", "python"),
     ("weep/python/console/", "python"),
+    // The C# and F# pack's rung 5: Fleet's solution ids and WEEP's
+    // restore, where a solution or a project file is.
+    ("dotnet/", "msbuild"),
+    ("weep/dotnet/", "msbuild"),
 ];
 
 /// The tools that are a language's own, each with the language: offered
@@ -1019,12 +1059,14 @@ mod tests {
         weep_lang::language("rust").unwrap()
     }
 
-    /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
-    /// F# or Razor file makes nothing of the pack present, and with one the
-    /// pack brings no tool on any rung but rung 3's Tests, and rung 4's
-    /// adapter (F#'s server is rung 1's, started only for an F# file opened).
+    /// The C# and F# pack (rule 4, `docs/csharp.md`, "What makes the tools
+    /// show"): a .NET folder without a C#, F# or Razor file makes none of
+    /// the three languages present; since rung 5 its solution and project
+    /// files bring the build tool's tool and nothing else, and the files
+    /// beside them (`Directory.Build.props`, `global.json`, `NuGet.Config`)
+    /// alone bring nothing.
     #[test]
-    fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
+    fn a_dotnet_folder_brings_its_build_tool_and_nothing_else() {
         let project = [
             "App.sln",
             "src/App/App.csproj",
@@ -1039,9 +1081,50 @@ mod tests {
         for id in ["csharp", "fsharp", "razor"] {
             assert!(!quiet.has_language(id), "{id}");
         }
-        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
-        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
-        assert!(quiet.build_tools().is_empty() && build_tools_among(&project).is_empty());
+        assert!(!quiet.has(Rung::TestRunner) && quiet.has(Rung::BuildTool));
+        assert!(!quiet.offers(Tool::Tests) && quiet.offers(Tool::Cargo));
+        assert!(!quiet.has(Rung::Checker));
+        let tools: Vec<String> = quiet
+            .build_tools()
+            .iter()
+            .map(|t| t.id.to_string())
+            .collect();
+        assert_eq!(tools, ["dotnet"]);
+        assert_eq!(
+            quiet.build_tool_title(),
+            Some((".NET".to_string(), "weep/dotnet"))
+        );
+        // The manifests read: the solution and the project files, by
+        // their extensions.
+        let read = build_tools_among(&project);
+        assert_eq!(read.len(), 1);
+        let paths: Vec<&str> = read[0].paths.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            ["App.sln", "src/App/App.csproj", "src/Lib/Lib.fsproj"]
+        );
+        // No run type of C#'s, no test runner, no manifest help's row
+        // hidden: the build row and the lookups alone.
+        assert!(quiet.runs_type(weep_run::dotnet::BUILD));
+        assert!(!quiet.runs_type(weep_run::dotnet::PROJECT));
+        assert!(!quiet.runs_type(weep_run::dotnet::TEST));
+        assert!(is_lookups_key("weep.nuget.registryLookups"));
+        assert!(manifest_help(Path::new("/w/src/App/App.csproj")).is_some());
+        assert!(manifest_help(Path::new("/w/App.sln")).is_some());
+        assert!(manifest_help(Path::new("/w/Directory.Build.props")).is_none());
+        assert!(!quiet.hidden_language_actions().contains(&"dotnet/"));
+        // The files beside them bring nothing.
+        let beside = present(&[
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "global.json",
+            "NuGet.Config",
+            "src/App/Properties/launchSettings.json",
+            "src/App/obj/project.assets.json",
+        ]);
+        assert!(!beside.has(Rung::BuildTool) && beside.build_tools().is_empty());
+        assert!(beside.hidden_language_actions().contains(&"dotnet/"));
+        assert!(beside.hidden_language_actions().contains(&"weep/dotnet/"));
         for file in [
             "src/App/Program.cs",
             "src/Lib/Lib.fs",
@@ -1056,12 +1139,15 @@ mod tests {
                 !file.ends_with(".razor"),
                 "{file}"
             );
-            assert!(!here.has(Rung::BuildTool), "{file}");
+            assert!(here.has(Rung::BuildTool), "{file}");
             assert!(
-                !here.has(Rung::Coverage) && !here.has(Rung::Checker),
+                here.has(Rung::Coverage) && !here.has(Rung::Checker),
                 "{file}"
             );
-            assert!(here.build_tools().is_empty() && here.build_tool_title().is_none());
+            assert_eq!(here.build_tools().len(), 1, "{file}");
+            // Without a project file a source file brings no build tool.
+            let alone = present(&[file]);
+            assert!(!alone.has(Rung::BuildTool) && alone.build_tools().is_empty());
         }
         let here = present(&["src/App/Program.cs", "src/Lib/Lib.fs", "Pages/A.razor"]);
         assert!(here.has_language("csharp") && here.has_language("fsharp"));
@@ -1221,6 +1307,45 @@ mod tests {
             ..vet
         };
         assert!(text_messages(COMMAND, &make).is_none());
+    }
+
+    /// The C# and F# pack's rung 5: MSBuild's lines of a .NET row's step,
+    /// and of a `command` row that runs `dotnet build`, are the Problems
+    /// tool's, each finding once; who says them is shown apart from the
+    /// code.
+    #[test]
+    fn msbuilds_lines_are_read_from_dotnets_steps() {
+        let build = Command {
+            program: "dotnet".into(),
+            args: vec!["build".into(), "App.sln".into(), "--no-restore".into()],
+            cwd: PathBuf::from("/w"),
+            env: Vec::new(),
+            display: String::new(),
+        };
+        let line =
+            "/w/src/Lib/Class1.cs(25,31): error CS0029: Cannot convert [/w/src/Lib/Lib.csproj]";
+        for kind in [
+            weep_run::dotnet::BUILD,
+            "dotnet",
+            "dotnet-test-experimental",
+            COMMAND,
+        ] {
+            let mut reader = text_messages(kind, &build).unwrap_or_else(|| panic!("{kind}"));
+            let found = reader.feed(line);
+            assert_eq!(found.len(), 1, "{kind}");
+            assert_eq!(found[0].code.as_deref(), Some("dotnet::CS0029"));
+            // The summary's copy.
+            assert!(reader.feed(line).is_empty() && reader.finish().is_empty());
+        }
+        assert!(is_message_source("dotnet") && is_message_source("compiler"));
+        assert!(!is_message_source("go") && !is_message_source("clippy"));
+        // Another type's step, and a `dotnet` line that builds nothing.
+        assert!(text_messages("cargo", &build).is_none());
+        let fsi = Command {
+            args: vec!["fsi".into(), "s.fsx".into()],
+            ..build
+        };
+        assert!(text_messages("weep.dotnet-fsi", &fsi).is_none());
     }
 
     /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the

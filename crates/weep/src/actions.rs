@@ -467,6 +467,15 @@ actions!(
         CoverageRun,
         CoverageClear,
         RunApplyFix,
+        // The C# and F# pack's rung 5 (`workspace/dotnet.rs`).
+        DotnetOpenSolution,
+        DotnetSetSolution,
+        DotnetCloseSolution,
+        DotnetBuildSolution,
+        DotnetRebuildSolution,
+        DotnetCleanSolution,
+        DotnetBuildProject,
+        DotnetRestore,
     ]
 );
 

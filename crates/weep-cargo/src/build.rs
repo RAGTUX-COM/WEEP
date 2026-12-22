@@ -419,10 +419,26 @@ pub struct Coverer {
 /// What reading a manifest gives.
 pub type Loaded = Result<Arc<dyn Project>, String>;
 
+/// Whether the file name `name` is the manifest a build tool's row writes
+/// as `manifest`: the same name, or, for one written `*.<extension>`, any
+/// name ending so, whatever the case (a project file named after its
+/// project). The language table's rule, `weep_lang::manifest_named`.
+pub fn manifest_named(manifest: &str, name: &str) -> bool {
+    match manifest.strip_prefix('*') {
+        Some(end) if end.starts_with('.') && end.len() > 1 => {
+            name.len() > end.len()
+                && name.is_char_boundary(name.len() - end.len())
+                && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
+        }
+        _ => manifest == name,
+    }
+}
+
 /// The manifests among a workspace's files, shallowest first and by path
 /// within a depth, each once: the order they are read in, so that a
 /// project's root is read before its members. `names` are the file names
-/// that are manifests; `files` are paths relative to the workspace's root.
+/// that are manifests (or `*.<extension>`, [`manifest_named`]); `files`
+/// are paths relative to the workspace's root.
 pub fn discover<'a>(files: impl IntoIterator<Item = &'a str>, names: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = files
         .into_iter()
@@ -430,7 +446,7 @@ pub fn discover<'a>(files: impl IntoIterator<Item = &'a str>, names: &[&str]) ->
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| names.contains(&n))
+                .is_some_and(|n| names.iter().any(|m| manifest_named(m, n)))
         })
         .map(Path::to_path_buf)
         .collect();
@@ -667,6 +683,21 @@ mod tests {
             ]
         );
         assert!(discover(files, &["go.mod"]).is_empty());
+        // A manifest named after its project: any file of the extension.
+        let named = [
+            "App.sln",
+            "src/App/App.csproj",
+            "src/App/App.csproj.user",
+            "x/.csproj",
+        ];
+        let found = discover(named, &["*.sln", "*.csproj"]);
+        let found: Vec<&str> = found.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(found, ["App.sln", "src/App/App.csproj"]);
+        assert!(
+            manifest_named("*.SLN", "a.sln")
+                && !manifest_named("*", "a")
+                && !manifest_named("*.", "a.")
+        );
         assert_eq!(
             discover(files, &["package.json", "Cargo.toml"]).len(),
             5,

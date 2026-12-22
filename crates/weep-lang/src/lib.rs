@@ -700,7 +700,8 @@ pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Lan
         for (ix, l) in table.iter().enumerate() {
             if !seen[ix]
                 && (of == Some(l.id)
-                    || (l.manifest_alone && name.is_some_and(|n| l.manifests.contains(&n))))
+                    || (l.manifest_alone
+                        && name.is_some_and(|n| l.manifests.iter().any(|m| manifest_named(m, n)))))
             {
                 seen[ix] = true;
             }
@@ -729,7 +730,23 @@ impl Language {
     pub fn is_manifest(&self, path: &Path) -> bool {
         path.file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| self.manifests.contains(&n))
+            .is_some_and(|n| self.manifests.iter().any(|m| manifest_named(m, n)))
+    }
+}
+
+/// Whether the file name `name` is the manifest a row writes as
+/// `manifest` ([`Language::manifests`]): the same name, or, for one
+/// written `*.<extension>`, any name ending so, whatever the case (the
+/// C# and F# pack's rung 5: a project file is `<name>.csproj`, a solution
+/// `<name>.sln`). `weep_cargo::build::discover` reads the same two forms.
+pub fn manifest_named(manifest: &str, name: &str) -> bool {
+    match manifest.strip_prefix('*') {
+        Some(end) if end.starts_with('.') && end.len() > 1 => {
+            name.len() > end.len()
+                && name.is_char_boundary(name.len() - end.len())
+                && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
+        }
+        _ => manifest == name,
     }
 }
 
@@ -1831,7 +1848,7 @@ mod tests {
     }
 
     #[test]
-    fn csharp_and_fsharp_are_text_and_a_project_alone_is_nothing() {
+    fn csharp_and_fsharp_are_text_and_a_project_alone_is_its_build_tools() {
         let cs = language("csharp").unwrap();
         let fs = language("fsharp").unwrap();
         assert_eq!((cs.name, fs.name), ("C#", "F#"));
@@ -1960,13 +1977,47 @@ mod tests {
             ".config/dotnet-tools.json",
             "src/App/obj/project.assets.json",
         ];
+        // Rung 5: the solution and project files are the row `msbuild`'s
+        // manifests, by their extensions whatever the case; it has the
+        // build tool and its one run type, and no toolchain, server,
+        // runner or adapter, so a project alone brings nothing of C#'s.
         let ids: Vec<&str> = present(folder).iter().map(|l| l.id).collect();
-        assert_eq!(ids, ["json"]);
+        assert_eq!(ids, ["json", "msbuild"]);
         let ids: Vec<&str> = present(folder.into_iter().chain(["src/App/Program.cs"]))
             .iter()
             .map(|l| l.id)
             .collect();
-        assert_eq!(ids, ["json", "csharp"]);
+        assert_eq!(ids, ["json", "csharp", "msbuild"]);
+        let msbuild = language("msbuild").unwrap();
+        assert_eq!(msbuild.build_tool, Some("dotnet"));
+        assert_eq!(msbuild.run_types, ["weep.dotnet-build"]);
+        assert!(
+            msbuild.servers.is_empty()
+                && msbuild.toolchain.is_none()
+                && msbuild.test_runners.is_empty()
+                && msbuild.adapter.is_none()
+                && msbuild.grammar.is_none()
+        );
+        for (path, is) in [
+            ("App.sln", true),
+            ("a/B.SLNX", true),
+            ("a/b/C.FsProj", true),
+            ("Directory.Build.props", false),
+            ("sln", false),
+            ("notes.csproj.txt", false),
+        ] {
+            assert_eq!(msbuild.is_manifest(Path::new(path)), is, "{path}");
+            assert_eq!(
+                present([path]).iter().any(|l| l.id == "msbuild"),
+                is,
+                "{path}"
+            );
+        }
+        for path in ["global.json", "NuGet.Config", "obj/project.assets.json"] {
+            assert!(!present([path]).iter().any(|l| l.id == "msbuild"), "{path}");
+        }
+        assert!(manifest_named("*.sln", "x.sln") && !manifest_named("*.sln", ".sln"));
+        assert!(manifest_named("go.mod", "go.mod") && !manifest_named("go.mod", "a.go.mod"));
         // Razor and Blazor: a row of their own, text alike.
         let razor = language("razor").unwrap();
         assert_eq!(razor.grammar, Some("razor"));

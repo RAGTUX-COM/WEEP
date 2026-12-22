@@ -148,9 +148,10 @@ fn build_entry(root: &Path, d: &BuildDiagnostic) -> Option<(PathBuf, Entry)> {
     let span = d.primary_span()?;
     // A lint of a tool is named `tool::lint`; the rest is the compiler's.
     // C and C++: a CMake build's messages say who says them first
-    // (`compiler::-Wunused-variable`, `cmake::`), the code after it.
+    // (`compiler::-Wunused-variable`, `cmake::`), the code after it; a
+    // .NET build's too (`dotnet::CS0029`).
     let (source, code) = match d.code.as_deref().and_then(|c| c.split_once("::")) {
-        Some((who, code)) if weep_cmake::messages::SOURCES.contains(&who) => (
+        Some((who, code)) if crate::pack::is_message_source(who) => (
             who.to_string(),
             (!code.is_empty()).then(|| code.to_string()),
         ),

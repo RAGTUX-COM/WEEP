@@ -105,7 +105,10 @@ A pack is a folder:
   table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust. A
   language's `manifest_alone` (on unless set) says whether one of its `manifests` alone makes
   the language present; Python's is off (`pyproject.toml` is read only beside a `.py` file,
-  rule 4), added on branch `lane/py-build`. A server's `install.into_folder` names its
+  rule 4), added on branch `lane/py-build`. A manifest is a file's whole name, or, written
+  `*.<extension>`, any name ending so whatever the case (a file named after its project:
+  `*.csproj`, `*.sln`; `weep_lang::manifest_named`, and `weep_cargo::build::discover` reads
+  the same two forms), added on `lane/dotnet5` for the C# and F# pack's rung 5. A server's `install.into_folder` names its
   `manager`: `npm`, `uv` or `dotnet` (the C# and F# pack's rung 1, `docs/csharp.md`: `dotnet
   tool install --tool-path <WEEP's folder> <id>`, one package, a pin written `<id>@<version>`);
   another manager gives the line alone. A server's `environment` (added on branch

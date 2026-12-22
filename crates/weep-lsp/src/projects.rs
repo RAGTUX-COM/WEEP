@@ -2,10 +2,12 @@
 //! finds none by itself (the C# and F# pack's rung 1: roslyn-ls'
 //! `solution/open` and `project/open`; `weep_lang::OpenProjects`).
 //!
-//! The plainest rule, until choosing a solution is the build tool's
-//! (`docs/csharp.md`, decision 6, rung 5): the workspace's one solution
-//! where it has exactly one; else, none or several, every project file in
-//! it, so that nothing goes unloaded and nothing is chosen for the user.
+//! The rule (`docs/csharp.md`, decision 6): the solution the user chose
+//! where it is among the workspace's (rung 5: the build tool's choice, a
+//! workspace setting, [`opening_chosen`]); else the workspace's one
+//! solution where it has exactly one; else, none or several, every project
+//! file in it, so that nothing goes unloaded and nothing is chosen for the
+//! user.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -18,6 +20,18 @@ pub fn opening(
     open: &weep_lang::OpenProjects,
     root: &Path,
     files: impl IntoIterator<Item = PathBuf>,
+) -> Option<(&'static str, Value)> {
+    opening_chosen(open, root, files, None)
+}
+
+/// [`opening`], with the solution the user chose: `chosen`, where it is
+/// one of the solutions under `root`, is the one opened, however many
+/// there are.
+pub fn opening_chosen(
+    open: &weep_lang::OpenProjects,
+    root: &Path,
+    files: impl IntoIterator<Item = PathBuf>,
+    chosen: Option<&Path>,
 ) -> Option<(&'static str, Value)> {
     let named = |path: &Path, patterns: &[&str]| {
         path.file_name()
@@ -37,6 +51,9 @@ pub fn opening(
         }
     }
     let uri = |p: &Path| crate::uri(p).map(|u| u.as_str().to_string());
+    if let Some(solution) = chosen.and_then(|c| solutions.iter().find(|s| s.as_path() == c)) {
+        return Some((open.solution_method, json!({ "solution": uri(solution)? })));
+    }
     if let [solution] = solutions.as_slice() {
         return Some((open.solution_method, json!({ "solution": uri(solution)? })));
     }
@@ -99,6 +116,24 @@ mod tests {
             assert_eq!(projects.len(), 2, "{projects:?}");
             assert!(projects[0].ends_with("/src/A/A.csproj"), "{projects:?}");
         }
+    }
+
+    #[test]
+    fn the_chosen_solution_is_opened_among_several() {
+        let root = std::env::temp_dir().join("w");
+        let all = ["One.sln", "sub/Two.slnx", "src/A/A.csproj"];
+        let chosen = root.join("sub/Two.slnx");
+        let (method, params) =
+            opening_chosen(&open(), &root, files(&root, &all), Some(&chosen)).unwrap();
+        assert_eq!(method, "solution/open");
+        assert!(params["solution"]
+            .as_str()
+            .unwrap()
+            .ends_with("/w/sub/Two.slnx"));
+        // One that is not there chooses nothing.
+        let gone = root.join("Gone.sln");
+        let (method, _) = opening_chosen(&open(), &root, files(&root, &all), Some(&gone)).unwrap();
+        assert_eq!(method, "project/open");
     }
 
     #[test]

@@ -7781,6 +7781,29 @@ own.
 | A log point's line | the message with each `{expression}`'s value, a failed one's error in `<>`, as a console line in the Debugger Console | `emulate.rs`, for an adapter without `supportsLogPoints` |
 | The exception filters | netcoredbg's own ids and labels: "user-unhandled", "all", both off; an exception nothing handles stops whatever they say | netcoredbg 3.1.3's `exceptionBreakpointFilters` |
 
+## The C# and F# pack's rung 5: estimates (`lane/dotnet5`, 2026-12-22)
+
+Nothing here was measured in Fleet: its .NET plugin does not load in the probe (no ReSharper
+backend offline), so its solution view, its actions' titles and its build's lines were not
+seen. Every word and number below is WEEP's own, an estimate; the forms are the common build
+tool's tool's, measured where that was.
+
+| What | Value | Where |
+|---|---|---|
+| The build tool's tool | ".NET", the header "Solutions", the icon `weep/dotnet` (WEEP's drawing), the tui glyph `N`; "Open a folder with a solution or a project file to see its projects", "The solution was not read", "Reading the solution…" | `weep_dotnet::project::WORDS` |
+| The tree's notes and groups | a solution's "3 projects", "active · 1 project"; a project's "Program · net10.0", "Library · net8.0 · net10.0", "Tests · net10.0", "missing", "not read"; the groups "Packages" and "Projects" | `weep_dotnet::project` |
+| A row's clicks and their rows | "Build", "Rebuild", "Clean", "Restore", "Pack", "Test", "Run", "Debug", "Remove"; the rows named "Build Demo", "Restore App", "Remove xunit (Lib.Tests)" | `BUILD_ACTIONS`, `launch` |
+| The actions' titles | "Open Solution...", "Set as Active Solution", "Close Active Solution", "Build Solution", "Rebuild Solution", "Clean Solution", "Build Project", "Restore NuGet Packages" | `keymap.rs`' `action_title` |
+| The solution list | titled "Solutions", a row a solution's file name, its folder after it, "active" at the right | `workspace/dotnet.rs` |
+| What the actions say | "No solution in this workspace"; "This workspace has several solutions: choose one first (Open Solution…)"; "Select a solution file of this workspace first"; "This file is in no project" | `workspace/dotnet.rs` |
+| A not-restored notice's link | "Restore" | `notify_restorable` |
+| An SDK that is nowhere | "`<project>` names an SDK that is not on this machine, so it cannot be built: dotnet restore `<project>`. WEEP does not restore by itself" | `weep_run::dotnet::restore_words` |
+| The Problems tool's source of a .NET build's finding | "dotnet", then MSBuild's code (`dotnet CS0029`) | `weep_dotnet::messages::SOURCE` |
+| The package help's words | "latest: x", "resolved: x", "not looked up: …", "A newer version of `id` is available: x", "Update version to x", "x of `id` is deprecated: …", "x of `id` is unlisted on nuget.org", "nuget.org has no version x of `id`", "No package `id` on nuget.org"; a version's detail "latest", "restored here" | `weep_dotnet::help` |
+| The package help's answers kept | 30 minutes; a request's timeout 10 s; at most 50 ids or versions in completion, 20 asked of the autocomplete service after 2 typed letters; an answer of at most 16 MB | `weep_dotnet::registry`, `help`, as Go's, PyPI's and npm's |
+| The lookups row | "Look up packages on nuget.org", with its sentence | `settings_schema.rs` |
+| Coverage's words | "all the solution's tests", "dotnet test (coverlet)", "The tests ran without coverlet's collector, so nothing was measured. Add it to the test project: dotnet add `<project>` package coverlet.collector" | `weep_dotnet::cover` |
+
 ## The attach dialog's header by adapter (WEEP's own, the joined tree `all-int`, 2026-12-22)
 
 Batch 13 measured one group header, "LLDB", over every process (Fleet's attach lists for its

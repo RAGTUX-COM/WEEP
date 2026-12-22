@@ -1,7 +1,7 @@
 # The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
 # marks, rung 1's servers ("Rung 1: C#'s server"), rung 2's toolchain and
 # runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"), rung 4's
-# debugger ("Rung 4: debug"); no build tool yet (rung 5 adds it). The ids are VS Code's and the language servers',
+# debugger ("Rung 4: debug"), rung 5's build tool ("Rung 5: build"). The ids are VS Code's and the language servers',
 # `csharp` and `fsharp`.
 #
 # Rung 2: both run under the .NET SDK's install (the toolchain kind
@@ -62,11 +62,24 @@ extensions = ["razor", "cshtml"]
 grammar = "razor"
 block_comment = ["@*", "*@"]
 
-# The solution and project files (`.sln`, `.slnx`, `.csproj`, `.fsproj`,
-# `Directory.Build.props`, ...) have no row at this rung: they are plain
-# text, and a folder of them alone makes nothing of the pack present (rule
-# 4). Their row is rung 5's, with the build tool (decision 6), as CMake's
-# is C and C++'s.
+# Rung 5 ("Rung 5: build", decision 6): the solution and project files'
+# row, as CMake's is C and C++'s. Its build tool `dotnet` (`weep-dotnet`)
+# reads a folder's solutions (`.sln`, `.slnx`, `.slnf`) and project files
+# (`.csproj`, `.fsproj`), each a manifest by its extension (`*.<ext>`); one
+# alone brings the build tool's tool and nothing else: no toolchain kind,
+# so none of C#'s run types, no server, no test runner, no adapter. Its one
+# run type is WEEP's `weep.dotnet-build` (build, rebuild, clean, restore,
+# pack). No grammar: the files are plain text, the XML ones with XML's
+# comment marks. `Directory.Build.props`, `Directory.Packages.props`,
+# `global.json` and `NuGet.Config` have no row and bring nothing.
+[[language]]
+id = "msbuild"
+name = "MSBuild"
+extensions = ["csproj", "fsproj", "slnx"]
+block_comment = ["<!--", "-->"]
+build_tool = "dotnet"
+manifests = ["*.sln", "*.slnx", "*.slnf", "*.csproj", "*.fsproj"]
+run_types = ["weep.dotnet-build"]
 
 # F#'s server (rung 1, decision 2): FsAutoComplete (Apache-2.0), on the F#
 # Compiler Service as Rider's F# is, its formatter Fantomas (decision 5).

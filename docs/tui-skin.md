@@ -906,6 +906,17 @@ tools, the notifications, the Settings rows), filled by other data.
 - **A colour in the text** (`BoxKind::Colour`): a straight stroke along the bottom of its cells
   in the colour itself, drawn before a problem's stroke on the same cells, so a problem's lies
   over it. Seen on `red`, `#3366cc` and `rgb(…)`.
+- **A .NET solution** in the build tool's tool (the C# and F# pack's rung 5): its glyph is `N`
+  (`weep_dotnet::project::WORDS`; the app's glyph test reads every build tool's glyph, the
+  rows being in the table), drawn as every unit's is: on a row with nothing under it, a row
+  with children showing its chevron in that cell. So a solution reads `▾ Demo.sln 4 projects`,
+  its solution folders and the "Packages" and "Projects" groups a chevron and a name, a
+  project the common kinds' glyphs (`□` a library, `■` a program, `✓` tests). The active
+  solution's note begins "active ·". With solutions in more than one folder each folder is a
+  row above its own (`.` for the root's, then ".NET"), as for any build tool. The Solutions
+  list (`dotnet/open-solution`) is the declarations' list's form, a solution's folder after
+  its name and "active" at the right of the chosen one. A not-restored notice's link reads
+  `Restore`. Seen on a solution of four projects beside one of one (`xprobe.py`, display 302).
 - **npm's kind of project** in the build tool's tool: `◇` where cargo's package is `◆`
   (`Words::glyph`, in the bundled JetBrains Mono, checked by hand against its `cmap`: the
   app's glyph test does not read `weep-npm`); a script row is the build tool's `$`. In the

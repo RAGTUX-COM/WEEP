@@ -453,11 +453,15 @@ re-read when a rung is built.
    `VSTEST_HOST_DEBUG=1` and netcoredbg's attach, from the icon and the Tests tool.
 10. Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
     and TRX to check before rung 3.
-11. Coverage: coverlet's collector writes Cobertura (a reader to write; whether the SDK 10 test
+11. ~~Coverage: coverlet's collector writes Cobertura (a reader to write; whether the SDK 10 test
     templates reference it is not determined), `coverlet.msbuild` writes lcov (a package the
-    project must have); `dotnet-coverage` is closed and not used.
-12. Project SDKs fetched by MSBuild's NuGet resolver while a project is evaluated: whether
-    WEEP's evaluations and roslyn-ls's loads can be kept off the network ("The network").
+    project must have); `dotnet-coverage` is closed and not used.~~ Settled at rung 5: the
+    collector, its Cobertura report read; SDK 10.0.404's xUnit template references
+    `coverlet.collector` 6.0.4 (seen); a project without it is said with the line that adds it.
+12. ~~Project SDKs fetched by MSBuild's NuGet resolver while a project is evaluated: whether
+    WEEP's evaluations and roslyn-ls's loads can be kept off the network ("The network").~~
+    Settled at rung 5 by experiment ("Rung 5: build", "D.12"): `MSBUILDDISABLENUGETSDKRESOLVER=1`
+    on WEEP's `--no-restore` lines while a project names an SDK that is nowhere on the machine.
 
 ### The counts
 
@@ -493,7 +497,7 @@ rung 1 is the cheapest of the pack.
 | 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Built 2026-12-20 (`lane/dotnet2`, "Rung 2: run" below): the kind `dotnet` (an install root; `dotnet --version` in the root, `--list-sdks`; a `global.json` no SDK satisfies said with its line), Fleet's two types and WEEP's `weep.dotnet-fsi`, `weep.dotnet-file`, `weep.dotnet-watch`, every line with `--no-restore`, the icons on `Main`, top-level statements, `[<EntryPoint>]`, a script and launch profiles, rows offered per executable project; tested against SDK 10.0.404 offline |
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Built 2026-12-20 (`lane/dotnet3`, "Rung 3: tests" below): `dotnet test --no-restore` with the console logger live and a TRX file per project in WEEP's cache, xUnit 2.9.3, NUnit 5.0.0 and MSTest 4.5.3 in C# and F#, a failed equality's sides, rerun failed and one test by `--filter`, test rows offered per test project, the gutter's icons from the tree; Microsoft.Testing.Platform projects (xUnit v3 among them) detected and said not supported yet; `fsharp/testDetected` left |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Built 2026-12-22 (`lane/dotnet4`, "Rung 4: debug" below): netcoredbg 3.1.3 on `PATH` or its pinned release on a click (Linux x64 and arm64, macOS x64, Windows x64; none for Apple silicon, said), a project, a launch profile and a file-based program built first and launched, a test's host attached to through `VSTEST_HOST_DEBUG`, attach by pid to a .NET process, netcoredbg's exception filters, hit counts and log points kept by WEEP's client for any adapter without them; tested against the real netcoredbg; the Breakpoints tool's filters and fields stay hidden by the owner's earlier choice |
-| 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Not started |
+| 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Built 2026-12-22 (`lane/dotnet5`, "Rung 5: build" below): D.12 settled by experiment and applied; `weep-dotnet`, the sixth build tool, after Go's (a folder's `.sln`, `.slnx`, `.slnf`, `.csproj`, `.fsproj` read from files, no evaluation), WEEP's `weep.dotnet-build` type (build, rebuild, clean, restore, pack), MSBuild's lines in Problems, the active solution (`weep.dotnet.solution`, Fleet's `dotnet/open-solution`, `set-solution`, `close-active-solution`), Fleet's `dotnet/solution/*` builds and its two `dotnet.build.*` keys, the Restore link on the not-restored notices, package help on nuget.org's V3 API behind `weep.nuget.registryLookups`, coverlet's Cobertura in Coverage; tested against SDK 10.0.404 and coverlet.collector 6.0.4 |
 | 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Not started |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
@@ -1645,6 +1649,201 @@ Python's `uncaught`); a launch profile's `workingDirectory`, `executablePath` an
 `Executable` profiles; child processes (B.12: a session per process, attach by pid);
 Hot Reload with the debugger (D.3, refused); Source Link and symbol servers (B.14).
 
+### Rung 5: build
+
+Built 2026-12-22 on `lane/dotnet5`, against .NET SDK 10.0.404 and coverlet.collector 6.0.4.
+
+#### D.12: MSBuild's NuGet SDK resolver, by experiment
+
+Scratch projects under `strace -f -e trace=connect`, a scratch home and packages folder, an
+environment of `env -i`; after the first two runs every run inside a network namespace with no
+route (`unshare -rn`), so that an attempt shows as a refused connect and nothing leaves.
+
+| Case | Line | Connections to port 443 | Result |
+|---|---|---|---|
+| `<Project Sdk="X/1.0.0">`, X nowhere | `dotnet msbuild p.csproj -getProperty:TargetFramework` | to nuget.org (`api.nuget.org/v3-flatcontainer/<id>/index.json`) | exit 1, MSB4236 |
+| `<Sdk Name="X" />` with `global.json`'s `msbuild-sdks` | the same | the same | exit 1 |
+| the same two, `MSBUILDDISABLENUGETSDKRESOLVER=true` | the same | 24 attempts: `true` is not read | exit 1 |
+| the same two, `MSBUILDDISABLENUGETSDKRESOLVER=1` | the same | **0** | exit 1, "The NuGetSdkResolver did not resolve this SDK because it was disabled by the MSBUILDDISABLENUGETSDKRESOLVER environment variable." |
+| an SDK already in the global packages folder, no variable | the same | **0** | the property, exit 0 |
+| the same, `=1` | the same | 0 | exit 1: the restored SDK is refused too |
+| X nowhere, a dead proxy in one of `http_proxy`, `https_proxy`, `HTTPS_PROXY`, `ALL_PROXY` | the same | to 127.0.0.1:9 only, also with a `NuGet.Config` naming a proxy of its own or another source | exit 1; a restored SDK still resolves |
+| the same with `no_proxy` naming nuget.org | the same | direct attempts again | the proxy is defeated unless `no_proxy` is emptied |
+
+So: the resolver fetches at evaluation, whatever `--no-restore` says; the variable (found as a
+string in the SDK's `Microsoft.Build.NuGetSdkResolver.dll`) is the switch, its one value `1`;
+it switches off the folder's lookup with the fetch. Hence the rule built
+(`weep_run::dotnet::sdks`, `guard`): a `dotnet` line WEEP composes that never restores (it says
+`--no-restore`, or is `clean` or `msbuild`) gets the switch only while a project it stands for
+(the project, a solution's projects, a folder's) names an SDK, in its `Sdk` attribute, an
+`<Sdk>` or `<Import Sdk>` element or the `Directory.Build.props` and `.targets` above it,
+versions from `global.json`'s `msbuild-sdks`, that is neither in the chosen install's
+`sdk/<version>/Sdks` (or `packs`) nor in the global packages folder (`NUGET_PACKAGES`, else
+`~/.nuget/packages`). Everything else keeps the resolver, so Aspire's, MSTest's and the
+Traversal SDK build once restored. The build that gets the switch fails in the resolver's own
+line, which WEEP says as "`<project>` names an SDK that is not on this machine ...: dotnet
+restore `<project>`" with the Restore link. It is set in the one place a .NET row's
+environment is made (`RunConfig::command`), so runs, tests, the debug build and `dotnet watch`
+have it, and in the coverage run. The dead proxy was not taken for these lines: the user's
+program would inherit it.
+
+**A slip, said plainly**: the first two runs of the experiment were on the real network before
+the namespace, and sent two made-up SDK ids that began with the project's name to nuget.org
+(a lookup of an id that does not exist). The ids were renamed `Example.*` and every later run
+was in the namespace.
+
+#### What was built
+
+- **The crate `weep-dotnet`** (no gpui): `project` (a folder's solutions and project files as
+  a `weep_cargo::build::Project`), `msbuild` (an MSBuild file as written, with the chars of
+  what the help edits), `messages` (MSBuild's lines as findings), `nuget`, `registry`, `help`
+  (the package help), `cover` (coverlet). `weep_run::dotnet` got `solution` (the three
+  solution formats read as text), `sdks` (D.12) and the build row.
+- **The row** `msbuild` in `packs/dotnet/languages.toml`: `.csproj`, `.fsproj` and `.slnx` as
+  plain text with XML's comment marks, the build tool `dotnet`, the manifests `*.sln`,
+  `*.slnx`, `*.slnf`, `*.csproj`, `*.fsproj`, the run type `weep.dotnet-build`; no toolchain
+  kind, server, runner or adapter, so a project file alone brings the build tool's tool and
+  nothing else. A manifest written `*.<extension>` is new in the pack format
+  (`weep_lang::manifest_named`, `weep_cargo::build::manifest_named`; `docs/plugins.md`).
+- **The tree**, read from files alone (nothing runs when a workspace opens): each solution of
+  a folder, its solution folders as groups, each project with its kind as its text says
+  (Program by `OutputType`, Tests by the test packages, else Library) and its target
+  frameworks as written (its own, else the nearest `Directory.Build.props`'), under it
+  "Packages" and "Projects" (its references); the folder's project files no solution lists
+  beside them; a listed project that is not there noted "missing". A row's actions: Build,
+  Rebuild, Clean, Restore, Pack (and Test on a solution or a test project; Run and Debug on a
+  program), Remove on a package (`dotnet remove <project> package <id>`).
+- **`weep.dotnet-build`**: `dotnet build|clean|restore|pack [<path>] [--no-restore]
+  [--no-incremental] [-c <configuration>] --nologo -tl:off [<args>]`; fields `path`, `action`
+  (`build`, `rebuild`, `clean`, `restore`, `pack`), `configuration`, `args`. `-tl:off`:
+  MSBuild's terminal logger redraws its lines. `-clp:NoSummary` was tried and is not taken
+  (`dotnet build` asks for the summary itself), so the reader counts a finding once.
+- **MSBuild's lines as problems**: `file(line,col[,line,col]): error|warning CODE: message
+  [project]` and `file : error CODE: message` (a project's, NuGet's and the SDK's errors, on
+  the file's first line), read from any .NET row's step and from a `command` row that runs
+  `dotnet build` and its kin; the Problems tool shows `dotnet CS0029`.
+- **The active solution**: the workspace setting `weep.dotnet.solution`. Fleet's
+  `dotnet/open-solution` lists the workspace's solutions (the declarations' list's frame),
+  `dotnet/set-solution` takes the solution selected in Files or the active tab's,
+  `dotnet/close-active-solution` takes the choice away. The tree notes it "active", and
+  roslyn-ls is told to open it (`weep_lsp::projects::opening_chosen`) where there are
+  several.
+- **Fleet's ids** (rule 1): `dotnet/solution/jump-to-tool` and `new-tool` as spellings of
+  `weep/build/jump-to-tool`; `dotnet/solution/build-solution`, `rebuild-solution`,
+  `clean-up-solution` on the active solution (the only one where none is chosen),
+  `build-project` on the project of the file at hand, each with its `dotnet/solution-tree/*`
+  twin as a spelling. WEEP's own: `weep/dotnet/restore`. Fleet's keys:
+  `dotnet.build.restoreBeforeBuild` (the user's own settings alone: a build row then drops
+  `--no-restore`) and `dotnet.build.parallelProcessCount` (`-m:<n>`).
+- **Restore on the click**: the "Restore" link on rung 2's "The run failed" notice and on
+  rung 1's server notice ("`<project>` is not restored"), where the notice names a solution or
+  project file that is there; the tree's Restore; `weep/dotnet/restore`. Each a
+  `weep.dotnet-build` row with `action: restore` in a run tab: the only start of the pack that
+  fetches.
+- **Package help** in a `.csproj` or `.fsproj` (`PackageReference`, `PackageVersion`,
+  `GlobalPackageReference`; `Version`, `VersionOverride` and a `<Version>` child): beside a
+  version "latest: x", a warning with its update for a newer release, a deprecated or unlisted
+  version, a version or an id nuget.org does not have, "resolved: x" where
+  `obj/project.assets.json` resolved another; completion of ids (the autocomplete service,
+  two letters typed) and versions (newest first, prereleases once a `-` is typed). Off by
+  default behind `weep.nuget.registryLookups`; with it off the kept answers and the global
+  packages folder still complete versions. npm's rules: only nuget.org, never for a project
+  whose `NuGet.Config` chain (the folders above it, the user's own) names another source or
+  clears nuget.org away, nor one whose file sets `RestoreSources`; what is no package id
+  (a property, a half-typed tag) is never sent; a request carries the id or the typed prefix
+  and `User-Agent: weep/<version>`. Answers kept 30 minutes in WEEP's cache (`nuget/`).
+- **Coverage**: `dotnet test [<path>] --no-restore [--filter <f>] --collect:"XPlat Code
+  Coverage" --results-directory <scratch>`, each `coverage.cobertura.xml` read (the class's
+  own lines; a branch line not wholly taken is partial), through the common seam; a project
+  without the collector is said with `dotnet add <project> package coverlet.collector`.
+
+#### What was tested, and against what
+
+`weep-dotnet`'s unit tests (25) and `weep-run`'s for `solution`, `sdks` and the build row; the
+registry against an HTTP server on the machine (what is asked, what is kept, nothing with the
+lookups off). Against the real SDK 10.0.404 (`crates/weep-dotnet/tests/real.rs`, offline, the
+packages from `WEEP_TEST_NUGET_PACKAGES`): a `.slnx` of three projects read as a tree; a build
+before a restore fails and is said; the restore row; the build; a broken source's CS0029 and
+CS0168 as findings, each once; rebuild; clean; coverlet 6.0.4's report as lines (run, partial,
+not run) for the folder and for one test of a row; a package removed through its row; the
+missing collector said; a project naming an SDK that is nowhere built with the switch, MSBuild's
+"disabled" line and WEEP's words. nuget.org's three answers were read once by hand for public
+ids (`xunit`, `newtonsoft.json`, a deprecated package) to fix the shapes.
+
+#### What was seen on a screen
+
+`xprobe.py` on displays 301 (the `fleet` skin) and 302 (`tui`), scale 2, a debug build, a
+scratch home and packages folder, on a solution of four projects (a program, a C# and an F#
+library, xUnit tests) with a second solution of one project in a subfolder. In both skins:
+Goto's actions ("Build Solution", "Open Solution...", "Jump to .NET Tool", "Refresh .NET
+Projects"); the tree with its solution folders, kinds and target frameworks and a row's
+menu; a build's run tab and its CS0029 and CS0168 in Problems as `dotnet CS0029`, once each;
+the project file's hints, warnings and the deprecation of a version against nuget.org itself
+(four public ids sent), and "not looked up: NuGet.Config names another package source" with a
+local source; Run with Coverage's lines in the editor and "all the solution's tests, through
+dotnet test (coverlet)" in the Coverage tool; with two solutions the refusal to guess, the
+Solutions list, the choice written to `.weep/settings.json`, noted "active" in the tree, and
+taken out by Close Active Solution. In the `fleet` skin also: the not-restored notice with
+its Restore link, the restore it runs, and version completion ("latest" on the newest). The
+notice's card and the completion popup are the common ones and were not looked at again in
+`tui`. One fault found there and mended: with no editor open the list left the keyboard
+nowhere; it now rests where the workspace's focus rests.
+
+Seen and left: a hint sits right after the version, inside the attribute's quotes (as the
+other manifest helps place theirs after the version's text); a project file's language reads
+"Plain text" in the status bar's item, its row having no grammar.
+
+#### Left after rung 5
+
+- `tools/windows/cross.sh check` was not run in the lane: the machine's Nix store has no
+  `rustc-1.100.0-src.tar.gz` and the lane fetched nothing for it. The lane adds no
+  `cfg(windows)` code; the join should run it.
+
+- No MSBuild evaluation: a property set by a condition, an import or `Directory.Build.targets`
+  is not seen (the first written value counts); a project a solution names through a property
+  is not found; `.vbproj` and other project types are listed and built, not read.
+- Package help in `Directory.Packages.props` and `Directory.Build.props` (they have no row;
+  the reader takes `PackageVersion` already); a `packageSourceMapping` is not read (any other
+  source refuses the lookups whole); vulnerabilities (rung 6's list); floating versions and
+  ranges are not judged; a `globalPackagesFolder` of a `NuGet.Config` is not read.
+- The registration's older pages are not fetched: a deprecation or an unlisted mark is known
+  for the newest page's versions (all of them for a package of few versions).
+- Fleet's `dotnet/solution/add-package-dependency`, `add-project-dependency`,
+  `remove-*-dependency` (Remove is a tree action), `new-project`, `add-existing-project`,
+  `show-in-solution`, `run-unit-tests`, the target framework and project context selectors,
+  `reset-build-tools`, and the keys `dotnet.autoSpawnSolutionView`,
+  `dotnet.autoFocusSolutionView`, `dotnet.msbuild`: not bound.
+- A solution in a folder beside its projects' folder shows them once; a project two solutions
+  of one folder list shows under both. More than eight lone project folders: the common limit.
+- The SDK scan does not follow a project's own `<Import Project="...">`; a `command` row and
+  the terminal are the user's own and get no switch.
+- The Restore link restores what the notice names: the first project MSBuild said was not
+  restored, not the solution the build was of (the tree's Restore and `weep/dotnet/restore`
+  restore the solution).
+- The Tests tool's own not-restored words carry no Restore link (its notice is inside the
+  tool). roslyn-ls told another solution while it runs was not watched live.
+
+#### Choices made for the owner
+
+1. **The resolver's switch only where an SDK is missing**, not on every line and not a dead
+   proxy: unconditional, it breaks projects whose NuGet SDK is restored; a proxy would be
+   inherited by the user's program. Recommended as built.
+2. **No evaluation of WEEP's own** (no "Evaluate with MSBuild" action): the tree is what the
+   files say. Cheaper and quiet; the cost is conditions and imports. Recommended until a
+   user misses a target framework.
+3. **The active solution is a workspace setting**, `weep.dotnet.solution`, not a row of
+   `layout.json`: a server and a teammate can read it. Fleet's three ids write it.
+4. **`weep.dotnet-build` is one type with an `action` field**, not five types.
+5. **`dotnet.build.restoreBeforeBuild` from the user's own settings alone**, as "The network"
+   said; a workspace's file cannot make a build fetch.
+6. **A project file alone has no toolchain kind**: the row `msbuild` brings the tree and the
+   build rows, and `dotnet` is the one on `PATH` until a C# or F# file brings the kind.
+7. **Any other package source refuses the lookups whole**, a local folder too; finer
+   (`packageSourceMapping`) is left.
+8. **The action titles are WEEP's words** ("Build Solution", "Open Solution..."): Fleet's
+   .NET plugin did not load in the probe, so its titles were not seen.
+9. **The Problems tool's source is `dotnet`** for every code (CS, FS, MSB, NU, NETSDK).
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -1661,7 +1860,7 @@ CMake's and no clangd), while a configuration file with no build tool brings not
 | roslyn-ls (or csharp-ls), FsAutoComplete | A file of theirs opened in an editor with Smart Mode on |
 | Tests, `weep/tests/*`, Coverage | A C# or F# file present (their runner is the language's, as Python's) |
 | Run icons on entry points, tests, launch profiles | A file of theirs opened; nothing started |
-| `dotnet msbuild -getProperty/-getItem` | The build tool's tool opened or refreshed |
+| `dotnet msbuild -getProperty/-getItem` | Never by itself. Rung 5 reads the solution and project files as text and runs no evaluation of its own; the one `-getProperty` WEEP composes is the debug build's (rung 4), the user's act |
 | `dotnet build`, `run`, `test`, `watch`, `fsi`, `restore`, netcoredbg | The user runs, builds, tests, debugs or restores |
 | Memory, Disassembly, data breakpoints | Not in a folder whose every language with an adapter is .NET's |
 
@@ -1685,7 +1884,7 @@ What of `dotnet` reaches the network by itself, and how WEEP keeps it from happe
 | Telemetry | Every `dotnet` command unless opted out | `DOTNET_CLI_TELEMETRY_OPTOUT=1` on every .NET process WEEP starts; roslyn-ls's `--telemetryLevel` stays at its default, off (checked) |
 | Workload update checks | The CLI's background check for workload manifests | `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` |
 | Template update checks | `dotnet new` from a template package | `--no-update-check` (checked) |
-| Project SDKs from NuGet | MSBuild's NuGet SDK resolver, when a project names an SDK the install lacks (or `global.json`'s `msbuild-sdks`), at evaluation: so possibly in `dotnet msbuild -getProperty` and in a server's load (recalled) | **Not determined**: how to switch the resolver off for WEEP's evaluations; to check before rung 5 (D.12). Until then the evaluation runs only on the user's act |
+| Project SDKs from NuGet | MSBuild's NuGet SDK resolver, when a project names an SDK the install lacks (or `global.json`'s `msbuild-sdks`), at evaluation: so possibly in `dotnet msbuild -getProperty` and in a server's load (recalled) | **Determined at rung 5 (D.12, by experiment on SDK 10.0.404 under `strace`)**: the resolver does connect to the feed, in `dotnet msbuild -getProperty` and so in every evaluation, whatever `--no-restore` says; an SDK already in the global packages folder is resolved with no connection. `MSBUILDDISABLENUGETSDKRESOLVER=1` (the value must be `1`) stops it, and with it the SDKs already restored. So WEEP sets it on a command line it composes with `--no-restore` (run, test, watch, build, clean, pack, the debug build, the coverage run) **only while** a project the line stands for names an SDK that is neither the install's nor in the global packages folder (`weep_run::dotnet::sdks`, read from files); the build then fails in MSBuild's words, said with the Restore offer. A restore never gets it. The servers keep rung 1's dead proxy |
 | Source Link sources | A server's "go to definition" into a library may fetch the library's sources (recalled: the C# extension's `dotnet.navigation.navigateToSourceLinkAndEmbeddedSources`) | Off unless a `weep.` key; decompiled source instead (local) |
 | A restore roslyn-ls would run | When it loads an unrestored project it runs `dotnet restore` itself (seen, 5.7.0); it asks the client nothing | `projects.dotnet_enable_automatic_restore` false in its row's defaults: it then says so in its log, which WEEP says to the user; the Restore offer is rung 5's |
 | `#r "nuget: ..."` in an F# script; `#:package` in a file-based program | When the user runs it | The user's run reaches what it reaches; WEEP adds nothing |
@@ -1744,6 +1943,10 @@ programs and `dotnet watch` (rung 2: `weep.dotnet-fsi`, `weep.dotnet-file`,
 `weep.dotnet-watch`, and the toolchain kind `dotnet`), the folders `servers/<row>` and
 `adapters/netcoredbg` (rung 4: `adapters/netcoredbg/3.1.3-1062/`, the adapter name
 `netcoredbg`, the cache file `dotnet-debug/build-<pid>-<n>.json`; no action id or setting).
+Rung 5: the build tool `dotnet`, the language row `msbuild`, the run type `weep.dotnet-build`,
+the settings `weep.dotnet.solution` and `weep.nuget.registryLookups`, the action
+`weep/dotnet/restore`, the cache folder `nuget/`; Fleet's ids taken at rung 5 are listed in
+"Rung 5: build".
 
 ## Not determined
 
@@ -1762,8 +1965,8 @@ To settle before the rung that needs it:
   3.1.3).
 - ~~`dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
   (rung 3; needs test packages from a local feed).~~ Settled at rung 3 ("Rung 3: tests").
-- MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
-  reference coverlet's collector.
+- ~~MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates
+  reference coverlet's collector.~~ Settled at rung 5 ("Rung 5: build").
 - ~~Which of csharp-ls, FsAutoComplete, CSharpier, Fantomas and roslyn-ls install as .NET tools
   (decision 9).~~ Checked 2026-12-20: all five ("Rung 1: the shared .NET plumbing", "nuget.org").
 - Razor's three routes (decision 10).

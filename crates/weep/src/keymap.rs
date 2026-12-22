@@ -483,9 +483,21 @@ action_table! {
     "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
     // The build tool's tool, any build tool's; `weep/cargo/*` until
     // 2026-12-09, kept as aliases so a user's keymap naming them binds.
-    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    // The C# and F# pack's rung 5: Fleet's ids for its solution tool are
+    // spellings of the build tool's tool's.
+    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" | "dotnet/solution/jump-to-tool" | "dotnet/solution/new-tool" => CargoJumpToTool, WORKSPACE;
     "weep/build/refresh" | "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
     "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
+    // The C# and F# pack's rung 5 (`workspace/dotnet.rs`): Fleet's ids,
+    // the solution tree's twins as spellings; WEEP's own restore.
+    "dotnet/open-solution" => DotnetOpenSolution, WORKSPACE;
+    "dotnet/set-solution" => DotnetSetSolution, WORKSPACE;
+    "dotnet/close-active-solution" => DotnetCloseSolution, WORKSPACE;
+    "dotnet/solution/build-solution" | "dotnet/solution-tree/build-solution" => DotnetBuildSolution, WORKSPACE;
+    "dotnet/solution/rebuild-solution" | "dotnet/solution-tree/rebuild-solution" => DotnetRebuildSolution, WORKSPACE;
+    "dotnet/solution/clean-up-solution" | "dotnet/solution-tree/clean-up-solution" => DotnetCleanSolution, WORKSPACE;
+    "dotnet/solution/build-project" | "dotnet/solution-tree/build-project" => DotnetBuildProject, WORKSPACE;
+    "weep/dotnet/restore" => DotnetRestore, WORKSPACE;
     "weep/coverage/run" => CoverageRun, WORKSPACE;
     "weep/coverage/clear" => CoverageClear, WORKSPACE;
     "weep/run/apply-fix" => RunApplyFix, WORKSPACE;
@@ -861,6 +873,17 @@ pub fn action_title(id: &str) -> String {
         // Fleet 1.48's Actions list (seen 2026-12-22, `docs/fleet-probe.md`).
         "python/console/jump-to-tool" => Some("Jump to Python REPL Tool"),
         "python/console/new-tool" => Some("New Python REPL Tool"),
+        // The C# and F# pack's rung 5: Fleet's ids, whose titles were not
+        // seen (Fleet's .NET plugin does not load in the probe): WEEP's
+        // words, estimates.
+        "dotnet/open-solution" => Some("Open Solution..."),
+        "dotnet/set-solution" => Some("Set as Active Solution"),
+        "dotnet/close-active-solution" => Some("Close Active Solution"),
+        "dotnet/solution/build-solution" => Some("Build Solution"),
+        "dotnet/solution/rebuild-solution" => Some("Rebuild Solution"),
+        "dotnet/solution/clean-up-solution" => Some("Clean Solution"),
+        "dotnet/solution/build-project" => Some("Build Project"),
+        "weep/dotnet/restore" => Some("Restore NuGet Packages"),
         // WEEP's own words (estimates).
         "weep/python/console/send" => Some("Send to Python REPL"),
         "weep/python/console/interrupt" => Some("Interrupt Python REPL"),
@@ -1598,7 +1621,8 @@ mod tests {
         // (`editor/md_select.rs`).
         // The Python console's send, interrupt and restart.
         // The databases' step 17: the grid's copy as Markdown and as INSERTs.
-        assert_eq!(own.len(), 137);
+        // The C# and F# pack's rung 5: `weep/dotnet/restore`.
+        assert_eq!(own.len(), 138);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
@@ -1899,6 +1923,65 @@ mod tests {
         assert!(bindings("ai/terminal-fix-command").is_empty());
     }
 
+    /// The C# and F# pack's rung 5 (rule 1): Fleet's ids for its solution
+    /// tool are spellings of the build tool's tool's, its builds actions
+    /// of their own with the solution tree's twins as spellings.
+    #[test]
+    fn fleets_solution_ids_bind() {
+        assert_eq!(
+            aliases_of("weep/build/jump-to-tool"),
+            [
+                "weep/cargo/jump-to-tool",
+                "dotnet/solution/jump-to-tool",
+                "dotnet/solution/new-tool"
+            ]
+        );
+        let jump = action_for("weep/build/jump-to-tool").unwrap();
+        assert!(action_for("dotnet/solution/jump-to-tool")
+            .unwrap()
+            .partial_eq(&*jump));
+        for (id, twin) in [
+            (
+                "dotnet/solution/build-solution",
+                "dotnet/solution-tree/build-solution",
+            ),
+            (
+                "dotnet/solution/rebuild-solution",
+                "dotnet/solution-tree/rebuild-solution",
+            ),
+            (
+                "dotnet/solution/clean-up-solution",
+                "dotnet/solution-tree/clean-up-solution",
+            ),
+            (
+                "dotnet/solution/build-project",
+                "dotnet/solution-tree/build-project",
+            ),
+        ] {
+            assert!(
+                ACTION_IDS.contains(&id) && !ACTION_IDS.contains(&twin),
+                "{id}"
+            );
+            assert_eq!(aliases_of(id), [twin]);
+            assert!(action_for(twin)
+                .unwrap()
+                .partial_eq(&*action_for(id).unwrap()));
+            assert_ne!(action_title(id), "Jump to Tool", "{id}");
+        }
+        for id in [
+            "dotnet/open-solution",
+            "dotnet/set-solution",
+            "dotnet/close-active-solution",
+            "weep/dotnet/restore",
+        ] {
+            assert!(ACTION_IDS.contains(&id) && !is_editor_action(id), "{id}");
+        }
+        // What WEEP does not do stays unbound, never renamed.
+        for id in ["dotnet/solution/new-project", "dotnet/reset-build-tools"] {
+            assert!(bindings(id).is_empty(), "{id}");
+        }
+    }
+
     /// 2026-12-09: the build tool's tool's ids are `weep/build/*`, Goto
     /// lists them alone; a user's keymap naming the old `weep/cargo/*`
     /// still binds the same action, its chord shown beside the new id.
@@ -1910,7 +1993,7 @@ mod tests {
         ] {
             assert!(ACTION_IDS.contains(&new), "{new}");
             assert!(!ACTION_IDS.contains(&old), "{old}");
-            assert_eq!(aliases_of(new), [old]);
+            assert_eq!(aliases_of(new).first(), Some(&old));
             let (a, b) = (action_for(new).unwrap(), action_for(old).unwrap());
             assert!(a.partial_eq(&*b), "{old}");
             let bound = bindings(old);

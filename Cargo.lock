@@ -7730,6 +7730,7 @@ dependencies = [
  "weep-crates",
  "weep-dap",
  "weep-db",
+ "weep-dotnet",
  "weep-folder",
  "weep-format",
  "weep-git",
@@ -7830,6 +7831,20 @@ dependencies = [
  "ureq",
  "weep-folder",
  "zip",
+]
+
+[[package]]
+name = "weep-dotnet"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-cargo",
+ "weep-crates",
+ "weep-run",
+ "weep-toolchain",
 ]
 
 [[package]]

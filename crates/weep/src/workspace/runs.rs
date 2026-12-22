@@ -321,6 +321,11 @@ impl Workspace {
             let extra = extra_python_paths(&self.root, &Self::settings(cx).python_extra_paths());
             weep_run::python::add_python_path(&mut command, &extra);
         }
+        // The C# and F# pack's rung 5: Fleet's `dotnet.build.*` keys on a
+        // build row.
+        if config.kind == weep_run::dotnet::BUILD {
+            Self::dotnet_build_settings(&mut command, cx);
+        }
         Ok(command)
     }
 
@@ -599,8 +604,10 @@ impl Workspace {
                 }
                 RunViewEvent::OpenLink(target) => this.open_link(target.clone(), cx),
                 // The C# and F# pack: a .NET run that wanted a restore.
+                // Rung 5: with the Restore offer where it names what to
+                // restore.
                 RunViewEvent::Said(text) => {
-                    this.notify(Level::Info, "The run failed", Some(text.clone()), cx)
+                    this.notify_restorable(Level::Info, "The run failed", text.clone(), cx)
                 }
             },
         )

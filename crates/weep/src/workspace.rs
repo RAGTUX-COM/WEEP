@@ -26,6 +26,7 @@ mod debug;
 mod debug_go; // the Go pack: Delve installed by `go install` on the click
 mod debug_tools; // M9: the dap lane
 mod desktop; // Linux: the desktop entry's actions and its one offer
+mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/solution/* builds, Restore
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
@@ -7364,6 +7365,7 @@ impl Render for Workspace {
             .map(|d| smart::marks::actions(d, cx))
             .map(|d| debug_tools::actions(d, cx))
             .map(|d| cargo::actions(d, cx))
+            .map(|d| dotnet::actions(d, cx))
             .map(|d| toolchains::actions(d, cx))
             .map(|d| settings_menu::actions(d, cx))
             // The main menu's Save As... and Unsplit All (`main_menu.rs`).

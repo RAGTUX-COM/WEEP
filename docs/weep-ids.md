@@ -429,6 +429,29 @@ id or setting is added; WEEP's own:
 | `dotnet-debug/build-<pid>-<n>.json` in WEEP's cache folder | file location | The answer of a debug build (`-getResultOutputFile`): the target's path, read once and removed |
 | `VSTEST_HOST_DEBUG` | environment variable, VSTest's own | Set to `1` on the `dotnet test` of a debugged test: its host prints its process id and waits for netcoredbg |
 
+Rung 5, the build tool (`docs/csharp.md`, "Rung 5: build"). Fleet's own taken:
+`dotnet/open-solution`, `dotnet/set-solution`, `dotnet/close-active-solution`,
+`dotnet/solution/build-solution`, `rebuild-solution`, `clean-up-solution` and `build-project`
+(each `dotnet/solution-tree/*` twin a spelling of it), `dotnet/solution/jump-to-tool` and
+`new-tool` as spellings of `weep/build/jump-to-tool`, and the keys
+`dotnet.build.restoreBeforeBuild` (read from the user's own settings alone) and
+`dotnet.build.parallelProcessCount`. WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dotnet` | build tool name | The `build_tool` of the row `msbuild` (`weep-dotnet`): the build tool's tool (".NET", "Solutions") over a folder's solutions and project files, read as text. A manifest help registered under the same name |
+| `msbuild` | language id | The solution and project files' row ("MSBuild", `packs/dotnet/languages.toml`): `.csproj`, `.fsproj` and `.slnx` as plain text with XML's comment marks; its manifests `*.sln`, `*.slnx`, `*.slnf`, `*.csproj`, `*.fsproj`; no toolchain kind, server, runner or adapter |
+| `*.<extension>` | a `manifests` entry of the pack format (`docs/plugins.md`) | A manifest named after its project: any file name ending so, whatever the case (`weep_lang::manifest_named`). Not a setting |
+| `weep.dotnet-build` | run.json type | `dotnet build`, `clean`, `restore` or `pack` of a solution, a project or a folder: `dotnet <verb> [<path>] [--no-restore] [--no-incremental] [-c <configuration>] --nologo -tl:off [<args>]`; fields `path` (none: the workspace's root), `action` (`build`, the default, `rebuild`, `clean`, `restore`, `pack`), `configuration`, and Fleet's common ones. `restore` is the one line that fetches |
+| `action`, `configuration` | fields of `weep.dotnet-build` rows | Above. Not settings |
+| `weep.dotnet.solution` | setting, a path against the workspace's root; a workspace's `.weep/settings.json` | The active solution: what Fleet's `dotnet/open-solution` and `dotnet/set-solution` write and `dotnet/close-active-solution` takes out. The build tool's tool notes it "active", Fleet's solution builds act on it, and a server told its projects opens it. Unset: the workspace's only solution, where it has one |
+| `weep/dotnet/restore` | action | "Restore NuGet Packages": `dotnet restore` of the active solution in a run tab. The user's act; also the "Restore" link of a not-restored notice, on the project the notice names |
+| `weep.nuget.registryLookups` | setting, bool, default `false` | Lets WEEP ask nuget.org (its V3 API: the package base address, the registration, the autocomplete service) for the versions, deprecation and ids of the packages a project file names or the user types. Never for a project whose `NuGet.Config` chain names another source or whose file sets `RestoreSources`. Off: nothing is sent; kept answers and the global packages folder still complete versions |
+| `nuget/` in WEEP's cache folder | file location | nuget.org's answers, a file a package (`<id>.json`), taken as fresh for 30 minutes |
+| `MSBUILDDISABLENUGETSDKRESOLVER` | environment variable, MSBuild's own | Set to `1` on a `dotnet` line WEEP composes with `--no-restore` (or `clean`) while a project it stands for names an SDK that is neither the install's nor in the global packages folder: MSBuild's NuGet SDK resolver then fetches nothing (`weep_run::dotnet::sdks`) |
+| `weep-dotnet-cover-<pid>-<n>/` in the temporary folder | file location | A coverage run's `--results-directory`: coverlet's Cobertura reports, read and removed |
+| `weep/dotnet` | icon | WEEP's own drawing for a .NET solution in the build tool's tool; `N` in the tui skin |
+
 ## The Go pack (`docs/go.md`)
 
 Rungs 0, 1, 2 and 5 add no action. Fleet's `go.imports`, `go.imports.params`, `go.roots` and the

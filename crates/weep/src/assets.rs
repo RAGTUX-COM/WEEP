@@ -119,6 +119,8 @@ bundle!(
     "icons/weep/npm.svg",
     // C and C++: CMake's projects in the build tool's tool.
     "icons/weep/cmake.svg",
+    // The C# and F# pack's rung 5: .NET's solutions in the build tool's tool.
+    "icons/weep/dotnet.svg",
     "icons/weep/coverage.svg",
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",
