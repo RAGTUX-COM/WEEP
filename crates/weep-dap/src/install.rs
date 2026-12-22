@@ -1,6 +1,8 @@
 //! An adapter that comes as a release archive (web pack,
 //! `docs/web/debug.md`): vscode-js-debug publishes its DAP server on
-//! GitHub as `js-debug-dap-v<version>.tar.gz`. WEEP downloads nothing
+//! GitHub as `js-debug-dap-v<version>.tar.gz`; netcoredbg (the C# and F#
+//! pack's rung 4, `docs/csharp.md`) its builds for each system as
+//! `netcoredbg-<system>.tar.gz`, Windows' as a `.zip`. WEEP downloads nothing
 //! unasked (rule 4 of admission): [`install`] runs only on the user's
 //! click, fetches the one pinned archive, checks its size and SHA-256
 //! against the values written here, and unpacks it into WEEP's own
@@ -26,6 +28,8 @@ pub struct Release {
     pub sha256: &'static str,
     /// The file the archive must hold, relative to where it is unpacked.
     pub entry: &'static str,
+    /// The archive is a `.zip`, not a `.tar.gz`.
+    pub zip: bool,
 }
 
 /// vscode-js-debug's DAP server (MIT), 1.117.0: the version nixpkgs
@@ -38,11 +42,90 @@ pub const JS_DEBUG_RELEASE: Release = Release {
     size: 1_216_795,
     sha256: "ad8d04ede9d4b75cc290fd5438a65047a06f786d04f604b6112485b36f090772",
     entry: "js-debug/src/dapDebugServer.js",
+    zip: false,
 };
+
+/// netcoredbg (MIT, Samsung's), 3.1.3-1062: the version nixpkgs carries,
+/// the one `tests/dotnet.rs` ran against. One archive for each system it
+/// is built for; the sizes and hashes are those GitHub lists for the
+/// release's assets, and the Linux x64 and Windows archives downloaded on
+/// 2026-12-22 had them. There is none for macOS on Apple silicon (its macOS
+/// build is x64's) nor for Windows on Arm.
+pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
+    (
+        "linux",
+        "x86_64",
+        Release {
+            adapter: crate::NETCOREDBG,
+            version: "3.1.3-1062",
+            url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-linux-amd64.tar.gz",
+            size: 3_496_193,
+            sha256: "3814341c028c81ff7eea03ac316ad92e9ad7d705d2a00e3e3df269cdc241c763",
+            entry: "netcoredbg/netcoredbg",
+            zip: false,
+        },
+    ),
+    (
+        "linux",
+        "aarch64",
+        Release {
+            adapter: crate::NETCOREDBG,
+            version: "3.1.3-1062",
+            url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-linux-arm64.tar.gz",
+            size: 3_407_437,
+            sha256: "fc9efb691a53932a7fac4b9f67af68ad0c2a4cbe59cb2c1a3c44c64959df2ba4",
+            entry: "netcoredbg/netcoredbg",
+            zip: false,
+        },
+    ),
+    (
+        "macos",
+        "x86_64",
+        Release {
+            adapter: crate::NETCOREDBG,
+            version: "3.1.3-1062",
+            url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-osx-amd64.tar.gz",
+            size: 3_479_468,
+            sha256: "49459b066836b6a452f418501d7ecab57bcd7e60d8464faac21ff70b496b8634",
+            entry: "netcoredbg/netcoredbg",
+            zip: false,
+        },
+    ),
+    (
+        "windows",
+        "x86_64",
+        Release {
+            adapter: crate::NETCOREDBG,
+            version: "3.1.3-1062",
+            url: "https://github.com/Samsung/netcoredbg/releases/download/3.1.3-1062/netcoredbg-win64.zip",
+            size: 3_475_639,
+            sha256: "c67ae052e0bcb9ce37000f261e2d397a0d5b6615cafe30c868239a78598dfb37",
+            entry: "netcoredbg/netcoredbg.exe",
+            zip: true,
+        },
+    ),
+];
+
+/// netcoredbg's release for this system, when it has one.
+pub fn netcoredbg_release() -> Option<&'static Release> {
+    netcoredbg_release_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// netcoredbg's release for a system (`std::env::consts`' names).
+pub fn netcoredbg_release_for(os: &str, arch: &str) -> Option<&'static Release> {
+    NETCOREDBG_RELEASES
+        .iter()
+        .find(|(o, a, _)| *o == os && *a == arch)
+        .map(|(_, _, r)| r)
+}
 
 /// The release WEEP can install for an adapter, when it has one.
 pub fn release(adapter: &str) -> Option<&'static Release> {
-    (adapter == crate::JS_DEBUG).then_some(&JS_DEBUG_RELEASE)
+    match adapter {
+        crate::JS_DEBUG => Some(&JS_DEBUG_RELEASE),
+        crate::NETCOREDBG => netcoredbg_release(),
+        _ => None,
+    }
 }
 
 /// An adapter installed through a package manager into WEEP's own folder
@@ -114,7 +197,8 @@ pub fn package_install(adapter: &str, dir: &Path, own: &Path) -> Option<PackageI
 /// What the user agent says ("weep/0.4.2").
 pub const USER_AGENT: &str = concat!("weep/", env!("CARGO_PKG_VERSION"));
 
-/// The most an archive may be (estimate: ten times js-debug's).
+/// The most an archive may be (estimate: ten times js-debug's, four
+/// times netcoredbg's).
 const SIZE_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// How old a partial folder must be before it counts as left by an
@@ -205,12 +289,22 @@ pub fn unpack(release: &Release, bytes: &[u8], own: &Path) -> Result<PathBuf, St
     let partial = parent.join(partial_name(release.version));
     let unpacked = (|| -> Result<(), String> {
         std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
-        // `unpack` keeps every entry inside the folder (no `..`, no
-        // absolute path, no link out of it).
-        archive
-            .unpack(&partial)
-            .map_err(|e| format!("the archive did not unpack: {e}"))?;
+        if release.zip {
+            // `extract` keeps every entry inside the folder too (an entry
+            // whose name leaves it refuses the archive).
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+                .map_err(|e| format!("the archive did not unpack: {e}"))?;
+            archive
+                .extract(&partial)
+                .map_err(|e| format!("the archive did not unpack: {e}"))?;
+        } else {
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+            // `unpack` keeps every entry inside the folder (no `..`, no
+            // absolute path, no link out of it).
+            archive
+                .unpack(&partial)
+                .map_err(|e| format!("the archive did not unpack: {e}"))?;
+        }
         if !partial.join(release.entry).is_file() {
             return Err(format!("the archive has no {}", release.entry));
         }
@@ -288,7 +382,69 @@ mod tests {
             size: bytes.len() as u64,
             sha256: hash,
             entry: "x/src/server.js",
+            zip: false,
         }
+    }
+
+    /// A `.zip` holding `files`.
+    fn zip_archive(files: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (path, text) in files {
+            zip.start_file(*path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_zip_release_is_unpacked_the_same_way() {
+        let bytes = zip_archive(&[("x/x.exe", "MZ"), ("x/LICENSE", "MIT")]);
+        let hash: &'static str = Box::leak(sha256_hex(&bytes).into_boxed_str());
+        let release = Release {
+            entry: "x/x.exe",
+            zip: true,
+            ..pinned(&bytes, hash)
+        };
+        let own = tempfile::tempdir().unwrap();
+        let entry = unpack(&release, &bytes, own.path()).unwrap();
+        assert_eq!(entry, own.path().join("x-debug/1.0.0/x/x.exe"));
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), "MZ");
+        // A tar.gz said to be a zip is refused whole.
+        let tar = archive(&[("x/x.exe", "MZ")]);
+        let hash: &'static str = Box::leak(sha256_hex(&tar).into_boxed_str());
+        let other = tempfile::tempdir().unwrap();
+        let wrong = Release {
+            entry: "x/x.exe",
+            zip: true,
+            ..pinned(&tar, hash)
+        };
+        let e = unpack(&wrong, &tar, other.path()).unwrap_err();
+        assert!(e.starts_with("the archive did not unpack"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unpacked_program_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "x/prog", &b"#!"[..]).unwrap();
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        let hash: &'static str = Box::leak(sha256_hex(&bytes).into_boxed_str());
+        let release = Release {
+            entry: "x/prog",
+            ..pinned(&bytes, hash)
+        };
+        let own = tempfile::tempdir().unwrap();
+        let entry = unpack(&release, &bytes, own.path()).unwrap();
+        let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
     }
 
     #[test]
@@ -380,5 +536,26 @@ mod tests {
             .starts_with("https://github.com/microsoft/vscode-js-debug/releases/"));
         assert_eq!(r.sha256.len(), 64);
         assert_eq!(release(crate::LLDB_DAP), None);
+    }
+
+    #[test]
+    fn netcoredbgs_pins_are_one_a_system() {
+        for (os, arch, r) in &NETCOREDBG_RELEASES {
+            assert_eq!(r.adapter, crate::NETCOREDBG);
+            assert!(r.url.starts_with(&format!(
+                "https://github.com/Samsung/netcoredbg/releases/download/{}/netcoredbg-",
+                r.version
+            )));
+            assert_eq!(r.sha256.len(), 64);
+            assert_eq!(r.zip, *os == "windows");
+            assert_eq!(r.zip, r.url.ends_with(".zip"));
+            assert_eq!(r.entry.ends_with(".exe"), *os == "windows");
+            assert!(r.size < SIZE_LIMIT);
+            assert_eq!(netcoredbg_release_for(os, arch), Some(r));
+        }
+        // Apple silicon and Windows on Arm have none.
+        assert_eq!(netcoredbg_release_for("macos", "aarch64"), None);
+        assert_eq!(netcoredbg_release_for("windows", "aarch64"), None);
+        assert_eq!(release(crate::NETCOREDBG), netcoredbg_release());
     }
 }

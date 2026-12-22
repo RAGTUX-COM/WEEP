@@ -122,6 +122,52 @@ pub enum RunLineKind {
 enum Origin {
     Build(weep_run::cargo::DebugBuild, AdapterCommand),
     Start(AdapterCommand, Start),
+    Prelude(Prelude, AdapterCommand),
+}
+
+/// What a run.json row's debug session starts with, as an adapter's
+/// module makes it (`pack::debug_start`): the adapter's own start, or a
+/// process run first ([`Prelude`]).
+pub enum DebugPlan {
+    Start(Start),
+    Prelude(Prelude),
+}
+
+/// A process the session runs before its adapter (the C# and F# pack's
+/// rung 4, `dotnet_debug.rs`): a build whose output names what is
+/// launched, or a test run whose host waits for the debugger. Its lines go
+/// to the session's run tab as they come, as a cargo build's do.
+#[derive(Clone)]
+pub struct Prelude {
+    pub command: weep_run::Command,
+    pub then: Then,
+    /// What a line of its output says when the process fails (a project
+    /// not restored), said in place of the bare exit code.
+    pub words: Option<LineFn<String>>,
+}
+
+/// What a line of a [`Prelude`]'s output gives, when it gives anything.
+pub type LineFn<T> = std::sync::Arc<dyn Fn(&str) -> Option<T> + Send + Sync>;
+
+/// What the session starts once its [`Prelude`] has done its part.
+#[derive(Clone)]
+pub enum Then {
+    /// Once the process exits with 0: the start this makes (from what the
+    /// process left), or why there is none.
+    Exited(std::sync::Arc<dyn Fn() -> Result<Start, String> + Send + Sync>),
+    /// While it runs: the start one of its lines names (a process to
+    /// attach to). The process runs on beside the session, its lines
+    /// still in the run tab; the session's stop ends what it attached to,
+    /// and the process then ends by itself.
+    Line(LineFn<Start>),
+}
+
+impl std::fmt::Debug for Prelude {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prelude")
+            .field("command", &self.command.display)
+            .finish()
+    }
 }
 
 /// What the store's enabled exception filters send: the function
@@ -150,6 +196,18 @@ fn exception_requests(
 }
 
 /// The adapter's command line as the run tab prints it.
+/// A [`Prelude`]'s process as its failure names it: "dotnet build".
+fn prelude_name(prelude: &Prelude) -> String {
+    let program = Path::new(&prelude.command.program)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| prelude.command.program.clone());
+    match prelude.command.args.first() {
+        Some(first) => format!("{program} {first}"),
+        None => program,
+    }
+}
+
 fn adapter_line(adapter: &AdapterCommand) -> String {
     std::iter::once(adapter.program.display().to_string())
         .chain(adapter.args.iter().cloned())
@@ -784,6 +842,8 @@ pub struct DebugSession {
     ended: bool,
     /// A `cargo` row's build, before the adapter starts.
     build: Option<weep_run::Run>,
+    /// A [`Then::Line`] prelude's process, running on beside the session.
+    host: Option<weep_run::Run>,
     /// What [`DebugSession::restart`] starts again.
     origin: Option<Origin>,
     /// A restart waits for the stop to end the session.
@@ -826,6 +886,9 @@ impl Drop for DebugSession {
         }
         if let Some(build) = &self.build {
             build.kill();
+        }
+        if let Some(host) = &self.host {
+            host.kill();
         }
     }
 }
@@ -880,6 +943,7 @@ impl DebugSession {
             exit_code_due: true,
             _pump: None,
             _build_pump: None,
+            host: None,
             _starting: None,
             _breakpoints: None,
             data_breakpoints: Vec::new(),
@@ -1134,6 +1198,111 @@ impl DebugSession {
                                 this.build = None;
                                 done = true;
                                 this.build_finished(code, &build, &artifacts, &adapter, cx);
+                            }
+                        }
+                    }
+                    cx.emit(DebugSessionEvent::Changed);
+                    cx.notify();
+                    done
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        }));
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
+    /// Runs a [`Prelude`]'s process, its lines in the run tab, then starts
+    /// `adapter` on what it gives: at its end ([`Then::Exited`]), or at the
+    /// line that names it while the process runs on ([`Then::Line`]).
+    pub fn prelude_then_start(
+        &mut self,
+        prelude: Prelude,
+        adapter: AdapterCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.origin = Some(Origin::Prelude(prelude.clone(), adapter.clone()));
+        self.follow_breakpoints(cx);
+        self.push_output(RunLineKind::Command, prelude.command.display.clone());
+        let (tx, mut rx) = unbounded::<()>();
+        let run = match weep_run::Run::spawn(&prelude.command, move || {
+            let _ = tx.unbounded_send(());
+        }) {
+            Ok(run) => run,
+            Err(e) => {
+                self.fail(
+                    format!("{} could not start: {e}", prelude.command.program),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.build = Some(run);
+        let mut said: Option<String> = None;
+        let mut started = false;
+        self._build_pump = Some(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                let done = this.update(cx, |this, cx| {
+                    let run = match (this.build.as_mut(), this.host.as_mut()) {
+                        (Some(run), _) | (None, Some(run)) => run,
+                        (None, None) => return true,
+                    };
+                    let events = run.poll();
+                    let mut done = false;
+                    for event in events {
+                        match event {
+                            weep_run::Event::Line(line) | weep_run::Event::Stderr(line) => {
+                                if said.is_none() {
+                                    said = prelude.words.as_ref().and_then(|w| w(&line));
+                                }
+                                let named = match &prelude.then {
+                                    Then::Line(of) if !started => of(&line),
+                                    _ => None,
+                                };
+                                this.push_output(RunLineKind::Stdout, line);
+                                if let Some(start) = named {
+                                    started = true;
+                                    // The process runs on as the host.
+                                    this.host = this.build.take();
+                                    this.start(&adapter, start, cx);
+                                }
+                            }
+                            weep_run::Event::Exited(code) => {
+                                done = true;
+                                this.build = None;
+                                this.host = None;
+                                if started {
+                                    continue;
+                                }
+                                if code != Some(0) {
+                                    let message = said.clone().unwrap_or_else(|| match code {
+                                        Some(code) => {
+                                            format!(
+                                                "{} failed (exit code {code})",
+                                                prelude_name(&prelude)
+                                            )
+                                        }
+                                        None => format!("{} was stopped", prelude_name(&prelude)),
+                                    });
+                                    this.fail(message, cx);
+                                    continue;
+                                }
+                                match &prelude.then {
+                                    Then::Exited(make) => match make() {
+                                        Ok(start) => this.start(&adapter, start, cx),
+                                        Err(e) => this.fail(e, cx),
+                                    },
+                                    // estimate: the words.
+                                    Then::Line(_) => this.fail(
+                                        format!(
+                                            "{} ended before it named a process to debug",
+                                            prelude_name(&prelude)
+                                        ),
+                                        cx,
+                                    ),
+                                }
                             }
                         }
                     }
@@ -2109,6 +2278,13 @@ impl DebugSession {
     /// The session is over: what is left of the output, the verdicts cleared.
     fn finish(&mut self) -> Effects {
         self.ended = true;
+        // A prelude's process that waits for a debugger which never came
+        // (the attach failed) would wait on: it goes with the session.
+        if matches!(self.state, SessionState::Failed(_)) {
+            if let Some(host) = self.host.take() {
+                host.kill();
+            }
+        }
         // M9: a data breakpoint's address means nothing past its process.
         self.data_breakpoints.clear();
         self.hit_data_breakpoint = None;
@@ -2268,6 +2444,7 @@ impl DebugSession {
         match origin {
             Origin::Build(build, adapter) => self.build_then_start(build, adapter, cx),
             Origin::Start(adapter, start) => self.start(&adapter, start, cx),
+            Origin::Prelude(prelude, adapter) => self.prelude_then_start(prelude, adapter, cx),
         }
         cx.emit(DebugSessionEvent::Changed);
         cx.notify();
@@ -2282,6 +2459,9 @@ impl DebugSession {
         }
         if let Some(build) = self.build.take() {
             build.kill();
+        }
+        if let Some(host) = self.host.take() {
+            host.kill();
         }
         self.state = SessionState::Starting;
         self.threads.clear();

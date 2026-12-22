@@ -28,6 +28,7 @@
 //! keeps each frame's instruction pointer and each variable's memory
 //! reference until the next stop, for the disassembly and memory views.
 
+use crate::emulate::{self, Emulation, Verdict};
 use crate::eval::{self, EvalRequest, Walk};
 use crate::protocol::{self, FunctionPart, Pending};
 use crate::transport::{self, Incoming, Wake};
@@ -148,6 +149,18 @@ struct StacksJoin {
     waiting: usize,
 }
 
+/// A stop at a breakpoint held back while the client decides whether the
+/// owner sees it (`emulate.rs`: a hit count or log point the adapter
+/// lacks): the event, then the frame its message is evaluated in and the
+/// values come.
+struct Held {
+    event: Event,
+    thread_id: i64,
+    hit_breakpoint_ids: Vec<i64>,
+    parts: Vec<emulate::Part>,
+    values: Vec<Option<Result<String, String>>>,
+}
+
 /// A request made before the configuration went out.
 struct Queued {
     id: RequestId,
@@ -225,6 +238,18 @@ pub(crate) struct Connection {
     instruction_pointers: HashMap<i64, String>,
     /// ... and each variable's memory reference, by its container and name.
     memory_references: HashMap<(i64, String), String>,
+    /// ... and each frame's source file.
+    frame_paths: HashMap<i64, PathBuf>,
+    /// The adapter is in a process group of its own, its debuggee with it
+    /// (`adapters::leaves_its_debuggee`), killed whole ...
+    group: bool,
+    /// ... also when WEEP ends (`server::watchdog`).
+    watchdog: Option<Child>,
+    /// Hit counts and log points the adapter lacks, kept by the client.
+    emulation: Emulation,
+    /// Stops held back by [`Connection::emulation`], by key.
+    held: HashMap<u64, Held>,
+    next_held: u64,
 }
 
 impl Connection {
@@ -254,6 +279,19 @@ impl Connection {
                 cmd.current_dir(cwd);
             }
         }
+        if adapter.name == crate::NETCOREDBG {
+            // netcoredbg reaches a .NET process through the runtime's own
+            // pipes in the temporary folder: it gets the environment the
+            // .NET processes WEEP starts get (`TMPDIR` among it).
+            crate::dotnet::adapter_environment(&mut cmd, start.cwd());
+        }
+        let group = crate::adapters::leaves_its_debuggee(adapter);
+        #[cfg(unix)]
+        if group {
+            use std::os::unix::process::CommandExt;
+            // A group of its own: what it launches is killed with it.
+            cmd.process_group(0);
+        }
         #[allow(unused_mut)]
         let mut debuggee_path = None;
         #[cfg(windows)]
@@ -278,6 +316,11 @@ impl Connection {
         let (err_tx, err_rx) = channel::<String>();
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
         let pid = child.id();
+        let watchdog = if group {
+            crate::server::watchdog(pid)
+        } else {
+            None
+        };
         let mut connection = Connection::open(
             adapter,
             Link::Process(child),
@@ -290,6 +333,8 @@ impl Connection {
             wake,
         );
         connection.debuggee_path = debuggee_path;
+        connection.group = group;
+        connection.watchdog = watchdog;
         Ok(connection)
     }
 
@@ -373,6 +418,12 @@ impl Connection {
             stacks_joins: HashMap::new(),
             instruction_pointers: HashMap::new(),
             memory_references: HashMap::new(),
+            frame_paths: HashMap::new(),
+            group: false,
+            watchdog: None,
+            emulation: Emulation::default(),
+            held: HashMap::new(),
+            next_held: 0,
         };
         client.initial_breakpoints = breakpoints
             .into_iter()
@@ -450,7 +501,19 @@ impl Connection {
     }
 
     /// Puts a request on the wire now.
-    fn write(&mut self, id: Option<RequestId>, command: &str, arguments: Value, pending: Pending) {
+    fn write(
+        &mut self,
+        id: Option<RequestId>,
+        command: &str,
+        mut arguments: Value,
+        pending: Pending,
+    ) {
+        if let Pending::SetBreakpoints(path) = &pending {
+            // What the adapter lacks is the client's to do (`emulate.rs`).
+            let log = self.supports("supportsLogPoints");
+            let hit = self.supports("supportsHitConditionalBreakpoints");
+            self.emulation.take(path, &mut arguments, log, hit);
+        }
         if command == "threads" && self.baseline_pending {
             self.baseline_pending = false;
             if self.stopped_once {
@@ -797,6 +860,14 @@ impl Connection {
             ) {
                 self.instruction_pointers.insert(id, ip);
             }
+            if let (Some(id), Some(path)) = (
+                f.get("id").and_then(Value::as_i64),
+                f.get("source")
+                    .and_then(|s| s.get("path"))
+                    .and_then(Value::as_str),
+            ) {
+                self.frame_paths.insert(id, PathBuf::from(path));
+            }
         }
     }
 
@@ -1104,6 +1175,18 @@ impl Connection {
             Pending::AllStacksTrace { owner, index } => {
                 self.stacks_trace(owner, index, error, body, events)
             }
+            Pending::HeldStop(key) => self.held_frame(key, error, body, events),
+            Pending::HeldValue { key, index } => {
+                let value = match error {
+                    None => Ok(body
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()),
+                    Some(e) => Err(eval::clean_error(&e)),
+                };
+                self.held_value(key, index, value, events);
+            }
             Pending::Command => {
                 if let Some(id) = id {
                     let output = body.get("result").and_then(Value::as_str).unwrap_or("");
@@ -1134,6 +1217,9 @@ impl Connection {
                         for id in breakpoints.iter().filter_map(|b| b.id) {
                             self.breakpoint_paths.insert(id, path.clone());
                         }
+                        self.emulation.answered(path, breakpoints);
+                    } else if let Pending::SetBreakpoints(path) = &pending {
+                        self.emulation.answered(path, &[]);
                     }
                     events.push(Event::Response { id, result });
                 }
@@ -1167,13 +1253,14 @@ impl Connection {
                 self.disconnect();
             }
             _ => match protocol::event(name, &body) {
-                Some(Event::BreakpointChanged {
-                    path: None,
-                    breakpoint,
-                }) => {
-                    let path = breakpoint
-                        .id
-                        .and_then(|id| self.breakpoint_paths.get(&id).cloned());
+                Some(Event::BreakpointChanged { path, breakpoint }) => {
+                    self.emulation.changed(&breakpoint);
+                    // A `breakpoint` event may leave the source out.
+                    let path = path.or_else(|| {
+                        breakpoint
+                            .id
+                            .and_then(|id| self.breakpoint_paths.get(&id).cloned())
+                    });
                     events.push(Event::BreakpointChanged { path, breakpoint });
                 }
                 Some(Event::Stopped {
@@ -1190,6 +1277,7 @@ impl Connection {
                     // Frame ids and variable references are the stop's own.
                     self.instruction_pointers.clear();
                     self.memory_references.clear();
+                    self.frame_paths.clear();
                     let sigstop = reason == "exception"
                         && description
                             .as_deref()
@@ -1211,14 +1299,25 @@ impl Connection {
                     };
                     self.entry_pending = false;
                     self.pausing = false;
-                    events.push(Event::Stopped {
-                        reason,
+                    let event = Event::Stopped {
+                        reason: reason.clone(),
                         thread_id,
                         all_threads,
                         description,
-                        hit_breakpoint_ids,
-                    });
+                        hit_breakpoint_ids: hit_breakpoint_ids.clone(),
+                    };
+                    match thread_id {
+                        Some(thread_id) if reason == "breakpoint" && !self.emulation.is_empty() => {
+                            self.hold(event, thread_id, hit_breakpoint_ids)
+                        }
+                        _ => events.push(event),
+                    }
                 }
+                // netcoredbg's warning for each of the framework's
+                // assemblies (`dotnet.rs`, `is_release_warning`).
+                Some(Event::Output { text, .. })
+                    if self.name == crate::NETCOREDBG
+                        && crate::dotnet::is_release_warning(&text) => {}
                 Some(e @ Event::Exited(_)) => {
                     self.report_running(events);
                     events.push(e);
@@ -1227,6 +1326,146 @@ impl Connection {
                 None => {}
             },
         }
+    }
+
+    /// A breakpoint stop while the client keeps hit counts or log points:
+    /// held back, the stopped frame asked for (netcoredbg names no
+    /// `hitBreakpointIds`, so the frame's place says which breakpoint).
+    fn hold(&mut self, event: Event, thread_id: i64, hit_breakpoint_ids: Vec<i64>) {
+        let key = self.next_held;
+        self.next_held += 1;
+        self.held.insert(
+            key,
+            Held {
+                event,
+                thread_id,
+                hit_breakpoint_ids,
+                parts: Vec::new(),
+                values: Vec::new(),
+            },
+        );
+        let args = json!({"threadId": thread_id, "startFrame": 0, "levels": 1});
+        self.write(None, "stackTrace", args, Pending::HeldStop(key));
+    }
+
+    /// The held stop's frame: which breakpoint, and what it comes to.
+    fn held_frame(
+        &mut self,
+        key: u64,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(held) = self.held.get(&key) else {
+            return;
+        };
+        let top = match (
+            error,
+            protocol::response(&Pending::StackTrace(held.thread_id), body),
+        ) {
+            (None, Response::StackTrace { frames, .. }) => frames.into_iter().next(),
+            _ => None,
+        };
+        let ids = held.hit_breakpoint_ids.clone();
+        let rule = if ids.is_empty() {
+            top.as_ref()
+                .and_then(|f| Some((f.path.clone()?, f.line)))
+                .and_then(|(path, line)| self.emulation.at(&path, line))
+        } else {
+            self.emulation.by_id(&ids)
+        };
+        let verdict = rule.map_or(Verdict::Stop, |r| r.hit());
+        let Some(mut held) = self.held.remove(&key) else {
+            return;
+        };
+        match verdict {
+            Verdict::Stop => events.push(held.event),
+            Verdict::NotUnderstood(text) => {
+                let place = top
+                    .as_ref()
+                    .map(|f| {
+                        let file = f
+                            .path
+                            .as_deref()
+                            .and_then(Path::file_name)
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        format!(" at {file}:{}", f.line + 1)
+                    })
+                    .unwrap_or_default();
+                // estimate: the words.
+                events.push(Event::Output {
+                    category: crate::OutputCategory::Console,
+                    text: format!(
+                        "WEEP: the hit count '{text}' of the breakpoint{place} is not a count                          it reads (a number, or one after ==, >, >=, <, <= or %); it stops                          every time\n"
+                    ),
+                });
+                events.push(held.event);
+            }
+            Verdict::Go => self.go_on(held.thread_id),
+            Verdict::Log(parts) => {
+                let expressions = emulate::expressions(&parts);
+                let frame = top.as_ref().map(|f| f.id);
+                held.parts = parts;
+                held.values = vec![None; expressions.len()];
+                let thread_id = held.thread_id;
+                if expressions.is_empty() {
+                    events.push(Event::Output {
+                        category: crate::OutputCategory::Console,
+                        text: emulate::log_line(&held.parts, &[]),
+                    });
+                    self.go_on(thread_id);
+                    return;
+                }
+                self.held.insert(key, held);
+                for (index, expression) in expressions.iter().enumerate() {
+                    let mut args = json!({"expression": expression, "context": "watch"});
+                    if let Some(frame) = frame {
+                        args["frameId"] = json!(frame);
+                    }
+                    self.write(None, "evaluate", args, Pending::HeldValue { key, index });
+                }
+            }
+        }
+    }
+
+    /// One value of a held log point's message; with the last, the line is
+    /// printed and the thread goes on.
+    fn held_value(
+        &mut self,
+        key: u64,
+        index: usize,
+        value: Result<String, String>,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(held) = self.held.get_mut(&key) else {
+            return;
+        };
+        if let Some(slot) = held.values.get_mut(index) {
+            *slot = Some(value);
+        }
+        if held.values.iter().any(Option::is_none) {
+            return;
+        }
+        let Some(held) = self.held.remove(&key) else {
+            return;
+        };
+        let values: Vec<Result<String, String>> = held.values.into_iter().flatten().collect();
+        events.push(Event::Output {
+            category: crate::OutputCategory::Console,
+            text: emulate::log_line(&held.parts, &values),
+        });
+        self.go_on(held.thread_id);
+    }
+
+    /// A held thread let go, unseen by the owner.
+    fn go_on(&mut self, thread_id: i64) {
+        self.write(
+            None,
+            "continue",
+            json!({"threadId": thread_id}),
+            Pending::Ack,
+        );
     }
 
     /// `initialized`: the breakpoints, the owner's queued breakpoints, then
@@ -1725,6 +1964,13 @@ impl Connection {
                 return;
             }
         }
+        // netcoredbg's C# compiler errors for an F# frame's expression.
+        let cleaned = if self.name == crate::NETCOREDBG {
+            let path = request.frame_id.and_then(|f| self.frame_paths.get(&f));
+            crate::dotnet::evaluation_error(&cleaned, path.map(PathBuf::as_path))
+        } else {
+            cleaned
+        };
         events.push(Event::Response {
             id,
             result: Err(cleaned),
@@ -1904,9 +2150,17 @@ impl Connection {
     /// Ends the link: the adapter's process killed (`kill`) and reaped, a
     /// server's connection shut down.
     fn close_link(&mut self, kill: bool) {
+        if let Some(mut watchdog) = self.watchdog.take() {
+            // First, so it does not fire on a group id used again.
+            let _ = watchdog.kill();
+            let _ = watchdog.wait();
+        }
         match &mut self.link {
             Link::Process(child) => {
                 if kill {
+                    if self.group {
+                        crate::server::kill_group(child.id());
+                    }
                     let _ = child.kill();
                 }
                 let _ = child.wait();

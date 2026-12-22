@@ -473,7 +473,7 @@ fn socket_folder() -> Option<PathBuf> {
 /// reads a pipe only this process holds, in a group of its own (a
 /// terminal's Ctrl+C ends WEEP, not it), and kills on the pipe's end.
 #[cfg(unix)]
-fn watchdog(pgid: u32) -> Option<Child> {
+pub(crate) fn watchdog(pgid: u32) -> Option<Child> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("/bin/sh");
     cmd.args([
@@ -489,12 +489,12 @@ fn watchdog(pgid: u32) -> Option<Child> {
 }
 
 #[cfg(not(unix))]
-fn watchdog(_pgid: u32) -> Option<Child> {
+pub(crate) fn watchdog(_pgid: u32) -> Option<Child> {
     None
 }
 
 #[cfg(unix)]
-fn kill_group(pgid: u32) {
+pub(crate) fn kill_group(pgid: u32) {
     if let Ok(group) = libc::pid_t::try_from(pgid) {
         if group > 1 {
             unsafe {
@@ -505,7 +505,7 @@ fn kill_group(pgid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pgid: u32) {}
+pub(crate) fn kill_group(_pgid: u32) {}
 
 #[cfg(test)]
 mod tests {

@@ -7556,6 +7556,112 @@ Symbols tool (Fleet's tool not seen on .NET files), C#'s `complete-statement` (I
 as JavaScript's), F#'s folds of a declaration over several lines, the tui glyphs (`C` in
 `icon_green`, `F` in `icon_blue`, `@` in `icon_green`) and the icons' drawings.
 
+## Go: the colours of a file (Linux, `xprobe.py` display 310, scale 2, 2026-12-22)
+
+The Go pack's rung 0 (`docs/go.md`, "Rung 0: text"). Fleet 1.48 on a Go module of four files:
+`shapes.go` of 84 lines (`SHAPES` in `crates/weep-syntax/tests/go.rs`, which asserts every
+byte of each token below), `go.mod`, `go.work` and `go.sum` (`GO_MOD`, `GO_WORK`, `GO_SUM`
+there), Smart Mode off (Escape on the Trust dialog), the dark theme, each opened through Goto in
+a 1400 x 1500 window, the `.go` file shot at its top and at its end. No backend ran (Fleet's
+GoLand backend was never on this disk): what Fleet paints is its own text highlighting, which
+tells a type by its place. Fleet's status bar read "Go" and "Go go1.26.10 linux/amd64" (its
+toolchain item) for the `.go` file, "Go Modules" for `go.mod` and `go.work`, "Plain Text" for
+`go.sum`; its tree and tab showed a blue "GO" tile for the `.go` file and the text icon for the
+module files (WEEP's Go icon is its own outline, `weep/file-go`: an estimate of nothing of
+Fleet's). Colours read off the shots by a script sampling each token's cells (kept with the
+shots in the lane's scratch folder, not in the repo); where several keys share a colour the key
+was chosen by meaning.
+
+**Go**
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `//` comments, a doc comment, `// TODO: more` (no TODO colour here) | `#909191` | `comment` |
+| `//go:build linux && amd64` | `//` and the condition `#8F97A0`, `go:build` `#E0E1E4` | `comment` whole (Fleet's `go:build` is `comment.buildConstraint.go`, `Neutral_140`; a query cannot split the comment) |
+| `package import const var type func return if for range switch case default goto go defer select interface struct map chan`, `.(type)`'s `type` | `#82D2CE` | `keyword` |
+| `iota true nil`; a builtin where called (`len append make panic`) | `#82D2CE` | `keyword` |
+| a type where used: `int float64 string error comparable any`, `Color` in `Red Color`, `*Square` (a receiver's, a `case`'s), `Shape` in `[]Shape` and a parameter, `Canvas` in `&Canvas{…}` and an embedded field, `K`, `V`, `T` where used, `fmt.Stringer` whole | `#82D2CE` | `keyword` |
+| a type's name where declared (`Color`, `Shape`, `Square`, `Pair`, `Canvas`), a type parameter where declared (`K`, `T`) | `#E0E1E4` | the text's |
+| a constant's name where declared (`Limit`, `Red`, `Green`) | `#AF9CFF` | `identifier.constant` |
+| every other name: `shapes` (the package), `str`, `errors`, `New`, `fmt`, `Sprintf`, `Println`, `ToUpper`, a function's and a method's name where declared (`Area`, `String`, `Max`, `Add`, `main`), fields, parameters, receivers, `Limit` where used, the label `end` | `#E0E1E4` | the text's (`identifier.variable`) |
+| strings, an import's path, a rune `'x'`, a raw string over two lines; `%v` and `\n` in a string | `#E394DC` | `string` |
+| numbers (`10`, `0x1F`, `2.5`) | `#EBC88D` | `number` |
+| a struct tag `` `json:"side" xml:"s,attr"` `` | the backquotes and `xml:"s,attr"` `#E0E1E4`, `json:` `#AF9CFF`, `"side"` `#E394DC` | `metadata.structTag.key.go` whole (`Neutral_140`, the text's colour) |
+| operators and punctuation | the text's | `punctuation.operator`, `punctuation` |
+
+**`go.mod`** (and `go.work`, which Fleet reads the same way)
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `module go require replace exclude retract` | `#82D2CE` | `keyword` |
+| the module's own path after `module` | `#87C3FF` | `identifier.type` |
+| a required, replaced or excluded module's path; a replacement's folder (`../old`, `./tools`) | `#E394DC` | `string` |
+| versions (`v0.14.0`, `[v1.0.0, v1.0.5]`), the `go` line's `1.22` | `#EBC88D` | `number` |
+| `// indirect`, `// broken` | `#909191` | `comment` |
+| `=>`, `(`, `[`, `,` | the text's | `punctuation.operator`, `punctuation` |
+| `toolchain go1.22.4`; `go.work`'s `use` | the text's (Fleet's highlighting has neither word) | `keyword`, and the toolchain's name `number`: estimates |
+
+**Estimates** (Fleet's file did not show them, or WEEP differs on purpose): `go.mod`'s `tool`
+and `ignore` keywords and their paths strings; `go.sum` (Fleet: plain text) its paths
+`string`, versions `number`, `h1` `keyword`; an imaginary number `number`; `else`,
+`fallthrough`, `break`, `continue` keywords; the builtins `cap clear close complex copy delete
+imag max min new print println real recover` where called keywords, as the four seen. Also
+estimates, of the pack's other surfaces: the symbol kinds of the Symbols tool (Fleet's tool not
+seen on Go), `complete-statement`'s Go form, Enter's indent after `case …:` and `default:`
+(`weep_syntax::indent`), the tui glyph `G` in `icon_blue`, the name "Go Checksums" for
+`go.sum`'s row.
+
+## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
+
+The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,
+Breakpoints and Debugger Console tools. Fleet's own Go debugger ran on its GoLand backend, never
+on this disk: nothing of it was seen or taken. Every constant here is an estimate:
+
+| What | Value | Source |
+|---|---|---|
+| A container's elements under one node before ranges | 100 (`paging::CHUNK`), ranges of ranges past 10 000 | VS Code's chunking (behaviour only) |
+| A range's name | `[0…99]` (first and last index, an ellipsis between) | VS Code's form |
+| Delve's announcement awaited | 20 s, the server adapters' `ANNOUNCE_TIMEOUT`, reused | `server.rs` |
+| The goroutines listed | 1024 at most | Delve's own `maxGoroutines`, not WEEP's |
+| The words of a missing Delve | "Debugging Go needs Delve (dlv): none on PATH, in GOBIN, GOPATH/bin or ~/go/bin. Install it with: go install github.com/go-delve/delve/cmd/dlv@latest"; the link "Install into WEEP's folder" (the servers' and js-debug's); "Installing Delve: …", "Installed Delve (…)", "Delve was not installed" | WEEP's own |
+| A row Delve cannot debug | "'<name>': Delve debugs one package, and '<pattern>' names many" / "... the row names N: …" | WEEP's own |
+| Threads & Frames' row for a goroutine | `1: "* [Go 1] main.main (Thread 4057761)"`: Delve's name in quotes, no `tid=` | WEEP's form, as js-debug's rows |
+
+## Go: the closing pass (WEEP's own, the `go-int` lane, 2026-12-22)
+
+What the pack's closing pass added (`docs/go.md`, "The closing pass"); every value an
+estimate:
+
+| What | Value | Source |
+|---|---|---|
+| A session closed without a stop: the wait for the adapter's answer to `disconnect` before it is killed | 1.5 s (`weep_dap::client::PART_WAIT`), each session | WEEP's own |
+| A build tool's text lines in Problems | the source the build tool names (`go`), no code; every line an error | WEEP's own |
+| The Go tool's text lines | `<file>.go:<line>[:<col>]: <message>`, after `vet: ` or nothing; from `go build`, `vet`, `run`, `test`, `install` | Go 1.26.10's output, checked |
+| A range's row with no value and no type | its name alone (`[0…99]`), no `:` | WEEP's own |
+| A debug session's run tab while the debuggee is stopped at a breakpoint | the tab's running mark (Fleet skin: the green dot on its icon; tui skin: "running" under the command line) stays, as the adapter's process runs on; seen 2026-12-22 with Delve and with lldb-dap (a C program stopped in `add`). Fleet's own tab in that state is not recorded in this file (its debugger ran on its own backends), so it is left as measured | WEEP's own |
+
+## Go: the toolchain, the runs and the modules (WEEP's own, the `go-run` lane, 2026-12-22)
+
+The Go pack's rungs 2 and 5 (`docs/go.md`). Fleet's Go selector, its `go` rows' run tab and
+GoLand were not seen on this disk; Fleet's status item was (`"Go go1.26.10 linux/amd64"`, the
+colours' run above) and Fleet's data gives the type, field and key names. Every other value is
+an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The selector's words | "Select Go SDK..." (tooltip and title), "Add Go SDK..." | the kind's `noun` "SDK" (`weep_toolchain::go::toolchain::KIND`), GoLand's word for a GOROOT, in Node's form |
+| A pin nothing meets | the tooltip "Select Go SDK... (go.mod asks for go1.99, which is not installed)"; the selector's row "Go go1.99", "not installed (go.mod)" | `workspace/toolchains.rs`' `status_words` (every kind's); the install line `go install golang.org/dl/go1.99.0@latest && go1.99.0 download` |
+| `go version`'s timeout | 5 s | `PROBE_TIMEOUT`, as Python's |
+| A source file's head read for its package clause | 4 KB | `weep_run::go::read_head` |
+| An offered row's name | its folder's name (the module's last path element for the module's own folder); its path from the root where two share one | `weep_run::go::offered_rows`, as the .NET rows |
+| The build tool's tool | "Go", the header "Modules", the icon `weep/file-go`, the tui glyph `G`; "Open a folder with a go.mod to see its modules", "go.mod was not read", "Reading go.mod…" | `weep_gomod::project::WORDS` |
+| The tree's groups and notes | "Programs", "Dependencies", "Indirect", "Tools", "Replaced", "Excluded", "Retracted", each with its count; a module's note "go 1.26 · toolchain go1.26.10"; a replaced requirement's "v0.0.0 ⇒ ../lib" | `weep_gomod::project` |
+| A module's clicks and their rows | labelled by their command lines ("go mod tidy"), the row named "go mod tidy (app)" | `MODULE_ACTIONS`, `WORK_ACTIONS` |
+| The source files looked at for a module's programs | at most 5000 | `FILE_LIMIT` |
+| The lookups row | "Look up modules on the Go module proxy" | `settings_schema.rs`, beside PyPI's |
+| `go.mod` help's proxy answers kept | 30 minutes; a request's timeout 10 s; at most 60 versions in completion | `weep_gomod::registry`, `help`, as PyPI's and npm's |
+| `go.mod` help's words | "latest: vX", "not looked up: …", "`go mod tidy` adds it", "Update version to vX" | `weep_gomod::help` |
+
 ## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
 
 The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on
@@ -7657,6 +7763,55 @@ not run.
 | Output kept | 20 000 rows a console, the oldest dropped first | `weep-repl/src/transcript.rs` |
 | Send to Python REPL | the menu's row and the Actions title; no chord | `keymap.rs`, `workspace/repl.rs` |
 | Titles of WEEP's own | "Interrupt Python REPL", "Restart Python REPL" | `keymap.rs` |
+
+## C# and F#: the debugger (WEEP's own, the `dotnet4` lane, 2026-12-22)
+
+The C# and F# pack's rung 4 (`docs/csharp.md`, "Rung 4: debug"). Rider's debugger is its own
+and Fleet's .NET debugging was not run on this disk; the Debug, Breakpoints and Debugger Console
+tools are the common ones already measured. Every value below is an estimate or netcoredbg's
+own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A missing netcoredbg | "No debug adapter found": "Debugging C# and F# needs netcoredbg, Samsung's open .NET debugger: netcoredbg on PATH, or its release 3.1.3-1062 in WEEP's adapters folder (<url>)." with the link "Install into WEEP's folder"; on Apple silicon "... which has no build for Apple silicon (its macOS release is for Intel Macs), and no other open .NET debugger exists: WEEP cannot debug C# or F# on this Mac for now. Running and testing work." and no link | `weep_dap::dotnet::missing_for`, `workspace/debug.rs`' `offer_adapter` |
+| A Debug refused | "Cannot debug": "dotnet watch rows are not debugged: Hot Reload is dotnet watch's, not the debugger's. Debug the project's dotnet row instead"; "F# scripts run inside F# Interactive, which netcoredbg does not debug: run the script, or debug a project"; "this folder's tests run on Microsoft.Testing.Platform, whose tests WEEP does not debug yet" | `weep_run::dotnet::debug::debug_of` (replaces rung 2's "WEEP has no debugger for C# yet") |
+| A failed prelude | "dotnet build failed (exit code <n>)", "dotnet test ended before it named a process to debug", "<program> <first argument> was stopped"; a project not restored in rung 2's words | `debugger.rs`' `prelude_then_start`, `prelude_name` |
+| An evaluation netcoredbg cannot do | "netcoredbg evaluates C# expressions, not F#: write it as C# (x * 2, list.Length, s.ToUpper()). <its errors>" in an F# frame; "netcoredbg cannot evaluate interpolated strings ($\"...\"). <its error>" | `weep_dap::dotnet::evaluation_error` |
+| A hit condition | a bare `N`: the `N`th hit and every one after (lldb-dap's ignore count); `== N`, `= N`, `> N`, `>= N`, `< N`, `<= N`, `% N` (VS Code's JavaScript debugger's operators); one not read: "WEEP: the hit count '<text>' of the breakpoint at <file>:<line> is not a count it reads (a number, or one after ==, >, >=, <, <= or %); it stops every time", once | `weep_dap`'s `emulate.rs`, for an adapter without `supportsHitConditionalBreakpoints` |
+| A log point's line | the message with each `{expression}`'s value, a failed one's error in `<>`, as a console line in the Debugger Console | `emulate.rs`, for an adapter without `supportsLogPoints` |
+| The exception filters | netcoredbg's own ids and labels: "user-unhandled", "all", both off; an exception nothing handles stops whatever they say | netcoredbg 3.1.3's `exceptionBreakpointFilters` |
+
+## The attach dialog's header by adapter (WEEP's own, the joined tree `all-int`, 2026-12-22)
+
+Batch 13 measured one group header, "LLDB", over every process (Fleet's attach lists for its
+native debugger). With debugpy, js-debug and netcoredbg attaching to their own processes, the
+header names the debugger the selected row would be attached with; its place, size and colour
+are batch 13's.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The header's word | "LLDB" (lldb-dap, and any process no language present claims), "debugpy", "js-debug", "netcoredbg", "Delve": the adapter's own project's name; asked again when the selection moves to another pid | `weep_dap::adapters::title`, `pack::attach_title`, `attach_popup.rs`' `group`; estimates but "LLDB" |
+
+## Go: the tests (WEEP's own, the `go-test` lane, 2026-12-22)
+
+The Go pack's rung 3 (`docs/go.md`, "Rung 3: tests"). No GoLand on this disk and no probe of
+it; Fleet's `go-test` rows were not run (Fleet ran Go through its GoLand backend, not here).
+The Tests tool's and the Coverage tool's surfaces are the common ones already measured; every
+value below is an estimate or WEEP's reading of `go test`'s own output (Go 1.26.10).
+
+| What | Value | Where, and why |
+|---|---|---|
+| A test's rows in the tree | the module (left out when alone), the package by its path in the module (`geo`; the module's own package by the module's path), the test, each subtest under the test it ran in, named as `go test` reports it (`level_one`) | `weep_run::testing::go`, `TestPath::within` |
+| A cached package | its label with " (cached)" (`geo (cached)`) | the `ok … (cached)` line |
+| A build failure | a failed row "(build failed)" under the package, the compiler's lines its output, its first place its link | `GoReader::on_package_end` |
+| A package failing outside its tests | a failed row "(package failed)" with the package's output | the same |
+| The comparison's sides | "want" and "got" (Go's own words in its tests' messages and an example's failure), want on the left; testify's `expected:`/`actual  :` as want and got | `testing/go/failures.rs` |
+| A benchmark's unit | "ns/op", as `go test -bench` prints it | `DIALECT` |
+| A test's place | the line of its `func` in the package's `_test.go` files, column 6 (the name's first char) | `testing::go::declared` |
+| An offered row's name | "All tests in <module path>", "Tests in <import path>" | `go_test::offered_test_rows` |
+| A gutter row's name | the test's reported name, then its package's folder in brackets when it is not the module's own (`TestArea (geo)`) | `testing::go::from_source` |
+| Coverage's words | "go test -coverprofile" (the status line's "through"); "all the module's tests" (a run of everything) | `testing/go/cover.rs` |
+| Coverage's options | `-covermode=atomic -coverpkg=./...` unless the user's arguments set them; the profile in the system's temporary folder, removed after reading | `cover.rs`; atomic also works with `-race` |
 
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 

@@ -62,7 +62,7 @@ pub(super) struct DebugState {
     /// Sessions whose first stop has focused the Debug tool.
     stopped_once: HashSet<EntityId>,
     /// Adapters being installed from their notification's link.
-    installing: HashSet<&'static str>,
+    pub(super) installing: HashSet<&'static str>,
 }
 
 /// The link's words, when WEEP can fetch a missing adapter (the same as a
@@ -80,10 +80,7 @@ impl Workspace {
     /// they end (Fleet's own debugger could not be run here: estimate).
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
         self.toolchains_before_start(cx);
-        // A missing adapter WEEP can fetch: said with the link, before
-        // anything of the row runs.
-        if let Some(release) = crate::pack::adapter_to_install(&config.kind) {
-            self.offer_adapter(release, cx);
+        if self.offer_missing_adapter(config, cx) {
             return;
         }
         let started = if config.depends_on.is_empty() {
@@ -98,9 +95,75 @@ impl Workspace {
         }
     }
 
+    /// A missing adapter WEEP can fetch, said with its install link before
+    /// anything of the row runs: whether it was (a run.json row's debug and
+    /// a gutter icon's both ask).
+    pub(super) fn offer_missing_adapter(
+        &mut self,
+        config: &RunConfig,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // A start that is a link alone needs no adapter here (the joined
+        // tree: a remote Delve's, debugpy's `connect`).
+        if self.link_only_debug(config, cx) {
+            return false;
+        }
+        if let Some(release) = crate::pack::adapter_to_install(&config.kind) {
+            self.offer_adapter(release, cx);
+            return true;
+        }
+        // The Go pack: Delve, which `go install` puts into WEEP's folder.
+        if crate::pack::delve_to_install(&config.kind, &self.root) {
+            self.offer_delve(cx);
+            return true;
+        }
+        false
+    }
+
+    /// A row its adapter's module reads: the adapter's own configuration
+    /// (`pack::debug_start`), `None` for a row WEEP launches itself.
+    fn own_debug_plan(
+        &self,
+        config: &RunConfig,
+        cx: &App,
+    ) -> Option<Result<crate::debugger::DebugPlan, String>> {
+        let start_of = crate::pack::debug_start(&config.kind)?;
+        let env_file = Self::settings(cx)
+            .run_environment_file()
+            .map(|f| self.root.join(f));
+        let config_dir = weep_settings::weep_config_dir();
+        let python_paths =
+            super::runs::extra_python_paths(&self.root, &Self::settings(cx).python_extra_paths());
+        let cache_dir = super::tests::cache_dir();
+        let context = crate::js_debug::Context {
+            cache_dir: cache_dir.as_deref(),
+            python_paths: &python_paths,
+            root: &self.root,
+            env_file: env_file.as_deref(),
+            config_dir: config_dir.as_deref(),
+            skip_dependencies: Self::settings(cx).weep_debugger_skip_dependencies_in_stepping(),
+        };
+        Some(start_of(config, &context))
+    }
+
+    /// Whether `config` starts no adapter process here (debugpy's attach by
+    /// `connect`, Delve's attach to a headless Delve): nothing to install.
+    fn link_only_debug(&self, config: &RunConfig, cx: &App) -> bool {
+        match self.own_debug_plan(config, cx) {
+            Some(Ok(crate::debugger::DebugPlan::Start(start))) => {
+                crate::pack::link_only_adapter(&config.kind, &start).is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// Why `config` cannot be debugged, checked before its dependencies
     /// run: [`Self::launch_debug`]'s refusals, the cargo build's left to it.
-    pub(super) fn debug_refusal(&self, config: &RunConfig) -> Option<String> {
+    pub(super) fn debug_refusal(&self, config: &RunConfig, cx: &App) -> Option<String> {
+        // A start that is a link alone needs no adapter here.
+        if self.link_only_debug(config, cx) {
+            return None;
+        }
         // The adapter is the one the language of the row's type names
         // (`pack.rs`): missing words are an estimate, Fleet ships its own
         // debugger and never shows any.
@@ -119,30 +182,13 @@ impl Workspace {
         // A row its adapter's module reads (web pack): no command, the
         // adapter's own configuration, made first: a start that is only a
         // link to an adapter the debuggee runs needs none here.
-        let own_start = match crate::pack::debug_start(&config.kind) {
-            Some(start_of) => {
-                let env_file = Self::settings(cx)
-                    .run_environment_file()
-                    .map(|f| self.root.join(f));
-                let config_dir = weep_settings::weep_config_dir();
-                let python_paths = super::runs::extra_python_paths(
-                    &self.root,
-                    &Self::settings(cx).python_extra_paths(),
-                );
-                let context = crate::js_debug::Context {
-                    python_paths: &python_paths,
-                    root: &self.root,
-                    env_file: env_file.as_deref(),
-                    config_dir: config_dir.as_deref(),
-                    skip_dependencies: Self::settings(cx)
-                        .weep_debugger_skip_dependencies_in_stepping(),
-                };
-                Some(start_of(config, &context))
+        let own_plan = self.own_debug_plan(config, cx);
+        // Only a plan that starts the adapter at once can be a link: one
+        // with a prelude runs a process first.
+        let link_only = match &own_plan {
+            Some(Ok(crate::debugger::DebugPlan::Start(start))) => {
+                crate::pack::link_only_adapter(&config.kind, start)
             }
-            None => None,
-        };
-        let link_only = match &own_start {
-            Some(Ok(start)) => crate::pack::link_only_adapter(&config.kind, start),
             _ => None,
         };
         let adapter = match link_only {
@@ -167,9 +213,9 @@ impl Workspace {
                 }
             }
         };
-        if let Some(start) = own_start {
-            let start = match start {
-                Ok(start) => start,
+        if let Some(plan) = own_plan {
+            let plan = match plan {
+                Ok(plan) => plan,
                 Err(e) => {
                     self.notify_error("Cannot debug", e, cx);
                     return false;
@@ -182,7 +228,14 @@ impl Workspace {
                 config.kind.clone(),
                 cx,
             );
-            session.update(cx, |s, cx| s.start(&adapter, start, cx));
+            session.update(cx, |s, cx| match plan {
+                crate::debugger::DebugPlan::Start(start) => s.start(&adapter, start, cx),
+                // The C# and F# pack: a build first, or a test run whose
+                // host the session attaches to.
+                crate::debugger::DebugPlan::Prelude(prelude) => {
+                    s.prelude_then_start(prelude, adapter, cx)
+                }
+            });
             self.reveal_debug_tool(cx);
             return true;
         }
@@ -260,7 +313,9 @@ impl Workspace {
         });
         self.notifications.update(cx, |n, cx| {
             let link = (ADAPTER_INSTALL_LINK.into(), install);
-            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
+            // The install line and the folders looked in are read whole.
+            let id = n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx);
+            n.show_whole(id);
         });
     }
 
@@ -292,7 +347,9 @@ impl Workspace {
         });
         self.notifications.update(cx, |n, cx| {
             let link = (ADAPTER_INSTALL_LINK.into(), link);
-            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
+            // The install line and the folders looked in are read whole.
+            let id = n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx);
+            n.show_whole(id);
         });
     }
 
@@ -805,8 +862,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let on_attach = self.debug_attach_callback(cx);
-        self.debug_panel
-            .update(cx, |p, cx| p.attach_to_process(on_attach, window, cx));
+        // The header names the debugger the chosen process would be
+        // attached with, by the languages present (no language named here).
+        let present = self.present.clone();
+        let root = self.root.clone();
+        let header_of: crate::attach_popup::HeaderOf = std::rc::Rc::new(move |pid, name| {
+            crate::pack::attach_title(&present, name, pid, &root).into()
+        });
+        self.debug_panel.update(cx, |p, cx| {
+            p.attach_to_process(on_attach, header_of, window, cx)
+        });
     }
 
     /// The jump-to-tool actions: the tool's tab (made when there is none),

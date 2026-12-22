@@ -55,6 +55,8 @@
 //! (as `cd <project>; dotnet run` does), the script's or the program's
 //! file's (an estimate; Rider's own default was not seen).
 
+pub mod debug;
+
 use crate::config::RunConfig;
 use serde_json::{json, Value};
 use std::ops::Range;

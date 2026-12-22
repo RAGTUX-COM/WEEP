@@ -71,6 +71,13 @@ pub(crate) enum Pending {
     /// An LLDB command whose output is the answer: an `error:` line fails
     /// it, anything else is [`Response::Ack`].
     Command,
+    /// The frame of a stop the client holds back (`emulate.rs`) ...
+    HeldStop(u64),
+    /// ... and a value of its log point's message.
+    HeldValue {
+        key: u64,
+        index: usize,
+    },
 }
 
 /// The parts of a split `setFunctionBreakpoints`.

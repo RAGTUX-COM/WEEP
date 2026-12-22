@@ -138,6 +138,56 @@ fn a_runs_arguments_add_the_loggers_and_keep_the_users() {
 }
 
 #[test]
+fn a_test_is_debugged_as_a_row_of_its_project_narrowed_to_its_method() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("T.csproj");
+    std::fs::write(&project, "<Project />").unwrap();
+    let origin = Command {
+        program: "dotnet".into(),
+        args: strings(&[
+            "test",
+            &project.display().to_string(),
+            "--no-restore",
+            "--framework",
+            "net10.0",
+            "--filter",
+            "FullyQualifiedName~Demo.X.",
+        ]),
+        cwd: dir.path().to_path_buf(),
+        env: vec![("WHO".into(), "run".into())],
+        display: String::new(),
+    };
+    let test = TestId {
+        suite: Default::default(),
+        name: "Demo.X.MathTests.Even(a: 2, b: 3)".into(),
+    };
+    let row = (DOTNET_TEST.debug_one)(&origin, &test).unwrap();
+    assert_eq!(row.kind, crate::dotnet::TEST);
+    assert_eq!(row.name, "Even");
+    assert_eq!(row.environment.get("WHO").map(String::as_str), Some("run"));
+    let command = row.command(dir.path(), None).unwrap();
+    assert_eq!(
+        command.args,
+        strings(&[
+            "test",
+            &project.display().to_string(),
+            "--no-restore",
+            "--framework",
+            "net10.0",
+            "--filter",
+            "FullyQualifiedName=Demo.X.MathTests.Even",
+        ])
+    );
+    assert_eq!(command.cwd, dir.path());
+    // Not a test run: nothing to debug.
+    let other = Command {
+        args: strings(&["build"]),
+        ..origin
+    };
+    assert!((DOTNET_TEST.debug_one)(&other, &test).is_none());
+}
+
+#[test]
 fn reruns_filter_by_the_full_name() {
     assert_eq!(
         qualified_name("Demo.X.MathTests.Even(a: 2, b: 3)"),

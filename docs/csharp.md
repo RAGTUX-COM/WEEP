@@ -364,15 +364,17 @@ re-read when a rung is built.
 4. The LINQ debugger, collection visualisers, the debugger's data grid, "Pin to top", object
    marking: the Variables tree and evaluation.
 5. The heap Memory view (instances of a type): none.
-6. Data breakpoints: none (hidden in a .NET-only folder).
+6. Data breakpoints: none (hidden in a .NET-only folder: since rung 4, with Memory and
+   Disassembly, `Rung::NativeDebug`).
 7. Set next statement: none.
 8. Smart step into: plain step into.
 9. Freezing threads, async logical stacks, the Tasks view: threads, stacks and WEEP's Parallel
    Stacks from them.
 10. The Modules view: none.
-11. F# expressions in the debugger: C#-syntax evaluation; stepping and variables in F# code
-    work.
-12. Debugging child processes in one session: a netcoredbg session per process, attach by pid.
+11. F# expressions in the debugger: C#-syntax evaluation, its failure in an F# frame said as
+    such (rung 4); stepping and variables in F# code work (seen).
+12. Debugging child processes in one session: a netcoredbg session per process, attach by pid
+    (rung 4: a .NET process known by its host or its runtime).
 13. Crash-dump debugging: none (`dotnet-dump` in the user's terminal).
 14. Stepping into decompiled code, Source Link and symbol servers in the debugger: the user's
     own portable PDBs.
@@ -436,15 +438,19 @@ re-read when a rung is built.
    Members Up, Move to Namespace): whether roslyn-ls lets a client answer the options;
    meanwhile what it does with its defaults, or nothing.
 3. Hot Reload while debugging through `dotnet watch` with netcoredbg attached: whether the
-   runtime applies the deltas with a debugger attached is not determined.
+   runtime applies the deltas with a debugger attached is not determined. Rung 4 refuses a
+   `weep.dotnet-watch` row's Debug in words.
 4. C# Interactive: no REPL in the SDK; `dotnet-script` (MIT) or `csharprepl` (MPL-2.0) where
    the user has one, if the owner wants the row.
 5. Blazor WebAssembly debugging through Microsoft's debug proxy under js-debug: unverified.
 6. Completion and checks in project files (MSBuild properties, items, targets): a community
    MSBuild server exists (recalled, unchecked); package versions come from decision 8.
 7. Roslyn's syntax tree view: roslyn-ls's syntax-tree request (recalled) to check.
-8. The debugger on macOS Apple silicon: no netcoredbg release for it (recalled; decision 3).
-9. Debugging a test from its icon: rides on decision 4's protocol.
+8. The debugger on macOS Apple silicon: no netcoredbg release for it (checked at rung 4: the
+   3.1.3-1062 release's assets are Linux x64 and arm64, macOS x64, Windows x64); said in the
+   missing adapter's words, no install offered. Building netcoredbg from source is the later way.
+9. ~~Debugging a test from its icon: rides on decision 4's protocol.~~ Settled at rung 4:
+   `VSTEST_HOST_DEBUG=1` and netcoredbg's attach, from the icon and the Tests tool.
 10. Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
     and TRX to check before rung 3.
 11. Coverage: coverlet's collector writes Cobertura (a reader to write; whether the SDK 10 test
@@ -486,7 +492,7 @@ rung 1 is the cheapest of the pack.
 | 1 Smart | Decisions 1, 2, 5: roslyn-ls (else csharp-ls), FsAutoComplete, CSharpier, Fantomas; pull diagnostics (C#) and push (F#); the settings sections; metadata documents read-only; the "needs restore" answer; installs (decision 9) | roslyn-ls 5.7.0 (MIT), csharp-ls 0.24.0 (MIT), FsAutoComplete 0.83.0 (Apache-2.0), CSharpier 1.2.6 (MIT), Fantomas 7.0.3 (Apache-2.0) | L | F#'s half built 2026-12-20 (`lane/fs-server`, "Rung 1: F#'s server" below): FsAutoComplete 0.83.0 with Fantomas 7.0.3 through it, its state in WEEP's cache, the dead proxy; the shared .NET plumbing (environment, `dotnet` as install manager, CSharpier) built on `lane/dotnet-tools` ("Rung 1: the shared .NET plumbing"); C#'s half built 2026-12-20 (`lane/cs-server`, "Rung 1: C#'s server" below): roslyn-ls 5.7.0 (5.8.0 the install's pin), else csharp-ls 0.24.0, pull diagnostics, the projects told, no restore of its own and its log said, documents that are no files read-only, the dead proxy; Razor left at rung 0 |
 | 2 Run | The .NET SDK kind (decision 7); Fleet's `dotnet` and `dotnet-launch-settings` (profiles as run icons in `launchSettings.json`, Rider's form as behaviour); run icons on `Main`, top-level statements and F#'s `[<EntryPoint>]`; rows offered for each executable project without writing `run.json` until one is edited (Rider's generated rows, as behaviour); F# scripts by `dotnet fsi <file>` and file-based programs by `dotnet run <file>.cs` (WEEP's own types: Fleet has none); `dotnet watch` (WEEP's own type, `--no-hot-reload` a field) | .NET SDK 10.0.404 (MIT) | M | Built 2026-12-20 (`lane/dotnet2`, "Rung 2: run" below): the kind `dotnet` (an install root; `dotnet --version` in the root, `--list-sdks`; a `global.json` no SDK satisfies said with its line), Fleet's two types and WEEP's `weep.dotnet-fsi`, `weep.dotnet-file`, `weep.dotnet-watch`, every line with `--no-restore`, the icons on `Main`, top-level statements, `[<EntryPoint>]`, a script and launch profiles, rows offered per executable project; tested against SDK 10.0.404 offline |
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Built 2026-12-20 (`lane/dotnet3`, "Rung 3: tests" below): `dotnet test --no-restore` with the console logger live and a TRX file per project in WEEP's cache, xUnit 2.9.3, NUnit 5.0.0 and MSTest 4.5.3 in C# and F#, a failed equality's sides, rerun failed and one test by `--filter`, test rows offered per test project, the gutter's icons from the tree; Microsoft.Testing.Platform projects (xUnit v3 among them) detected and said not supported yet; `fsharp/testDetected` left |
-| 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Not started |
+| 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Built 2026-12-22 (`lane/dotnet4`, "Rung 4: debug" below): netcoredbg 3.1.3 on `PATH` or its pinned release on a click (Linux x64 and arm64, macOS x64, Windows x64; none for Apple silicon, said), a project, a launch profile and a file-based program built first and launched, a test's host attached to through `VSTEST_HOST_DEBUG`, attach by pid to a .NET process, netcoredbg's exception filters, hit counts and log points kept by WEEP's client for any adapter without them; tested against the real netcoredbg; the Breakpoints tool's filters and fields stay hidden by the owner's earlier choice |
 | 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Not started |
 | 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Not started |
 
@@ -1224,7 +1230,7 @@ no SDK satisfies on screen (tested), `dotnet watch` on screen (tested). After th
 SDK's compiler server (`VBCSCompiler`, started by `dotnet run`'s build) stayed, as it does
 after a user's own `dotnet build`; it was stopped by hand.
 
-**Left after rung 2**: Debug (rung 4: netcoredbg; the rows' `debug` then true); the Restore
+**Left after rung 2**: Debug (rung 4: netcoredbg; the rows' `debug` then true; built, "Rung 4: debug"); the Restore
 click on the notification and `dotnet.build.restoreBeforeBuild` (rung 5); an offered row's
 icon is C#'s whatever the project's language (the type's row's, `file_of_run_type`); a run
 tab of a launch profile named as its project's row shares that tab's name (both "App"); a
@@ -1429,12 +1435,199 @@ build then failed in MSBuild ("MSB1025 ... FileNotFoundException"); started with
 it is gone: left).
 
 **Left after rung 3**: Debug of a test (rung 4: `VSTEST_HOST_DEBUG=1` and netcoredbg's attach,
-decision 4); Microsoft.Testing.Platform's runs (above); a test's place before it runs (TRX has
+decision 4; built, "Rung 4: debug"); Microsoft.Testing.Platform's runs (above); a test's place before it runs (TRX has
 none, `--list-tests` none; the gutter has the tree's); live results for MSTest and a solution's
 projects (option 2's logger would give them); a custom display name's rerun; xUnit v2's
 `ITestOutputHelper` output is in TRX's `StdOut` (recalled, not checked); Coverage (rung 5,
 D.11); the compiler server (`VBCSCompiler`) outliving a run as it does after the user's own
 `dotnet test` (rung 2's note); Fleet's `provider`, `list` and `groupings` unread.
+
+### Rung 4: debug
+
+Built 2026-12-22 on `lane/dotnet4` (from `main` at `bfc6518`, with rungs 0 to 3). Decision 3:
+netcoredbg on its pipes. Checked against nixpkgs' netcoredbg 3.1.3-1062 (`nix-shell -p
+netcoredbg`) and the system's .NET SDK 10.0.404, the projects restored offline.
+
+**The adapter** (`weep_dap::dotnet`, `packs/dotnet/languages.toml`: `adapter = "netcoredbg"`
+on C#'s and F#'s rows; Razor's has none). `netcoredbg --interpreter=vscode` on its standard
+input and output, as lldb-dap is: no port, no server. Found as `netcoredbg` on `PATH` (nixpkgs'
+and the distributions'), else the pinned release in WEEP's adapters folder.
+
+- **The install on a click** (decision 9 and rule 4, the pattern of js-debug's): netcoredbg is
+  on no package manager WEEP drives, so a missing one is said with the link "Install into
+  WEEP's folder", which fetches GitHub's release archive for this system, checks its size and
+  SHA-256 against the pins in `weep_dap::install` and unpacks it whole into
+  `adapters/netcoredbg/3.1.3-1062/`; never updated. Pinned: Linux x64 and arm64 and macOS x64
+  (`.tar.gz`) and Windows x64 (a `.zip`, which `install.rs` now unpacks too). The sizes and
+  hashes are those GitHub lists for the assets; the Linux x64 and Windows archives were
+  downloaded once (2026-12-22) and matched. The unpack was tested on made archives (an
+  executable keeps its mode, a zip, a tar called a zip refused); the real download was not
+  run through WEEP, and the release's own Linux binary was not run on this NixOS machine
+  (nixpkgs' build is the one tested).
+- **Apple silicon** has no netcoredbg build (its macOS release is x64's) and no other open .NET
+  debugger exists: there the missing words say so, with no link: "... WEEP cannot debug C# or
+  F# on this Mac for now. Running and testing work." (D.8, decision 3: accepted for now.)
+  Windows on Arm likewise has no pin; its words name building netcoredbg from source.
+- **Its environment**: netcoredbg starts under WEEP's .NET environment for the workspace
+  (`weep_toolchain::dotnet::environment_at`). Managed debugging goes through the runtime's own
+  pipes in the temporary folder, not `ptrace`, so the adapter must have the debuggee's `TMPDIR`
+  (WEEP's short one where the inherited one is too long).
+- **Its process group**: a program netcoredbg launched outlives it when it is killed (seen:
+  left stopped at its breakpoint after the adapter died). netcoredbg therefore starts in a
+  process group of its own, which the session's kill takes whole, with the server adapters'
+  watchdog for WEEP's own end (`adapters::leaves_its_debuggee`); tested both ways (without the
+  group the program outlived the kill).
+
+**What Debug starts** (`weep_run::dotnet::debug`, read off the command line the row runs, so
+Debug starts what Run starts; `crates/weep/src/dotnet_debug.rs`):
+
+| Row | Debug |
+|---|---|
+| `dotnet` (Fleet's), an entry point's icon, an offered row | The project built as `dotnet run` builds it: `dotnet build <project> --no-restore -t:Build -getProperty:TargetPath -getResultOutputFile:<file> [--framework <tfm>]`, its output in the session's run tab; then `dotnet <assembly> <args>` launched under netcoredbg in the run's folder with its variables |
+| `dotnet-launch-settings` (Fleet's), a profile's icon in `launchSettings.json` | The same build, then the profile applied as `dotnet run` applies it (seen, SDK 10.0.404): its `commandLineArgs` (the row's after `--` replace them), its `environmentVariables`, `applicationUrl` as `ASPNETCORE_URLS`, its name as `DOTNET_LAUNCH_PROFILE`. A relative `workingDirectory` was not applied by `dotnet run` (seen) and is not here |
+| `weep.dotnet-file` | `dotnet build <file>.cs` the same way (SDK 10 builds a file-based program's own project; seen), then its assembly |
+| `dotnet-test-experimental` (Fleet's), a test's or a class's icon, the Tests tool's Debug | The row's `dotnet test` line with `VSTEST_HOST_DEBUG=1` (decision 4): its lines in the run tab; at the test host's "Process Id: <pid>, Name: dotnet" netcoredbg attaches to it, and the run goes on to its results beside the session |
+| `weep.dotnet-watch` | Refused in words: Hot Reload is `dotnet watch`'s, not the debugger's (D.3) |
+| `weep.dotnet-fsi` | Refused in words: an F# script runs inside F# Interactive, which netcoredbg does not debug; its icon offers Run alone |
+| A test project on Microsoft.Testing.Platform | Refused in words (no VSTest host waits for a debugger there) |
+
+- **Building first** is a common seam, no language named (`debugger.rs`' `DebugPlan`,
+  `Prelude`, `Then`): an adapter's module may hand back a process to run before the adapter,
+  its lines in the session's run tab as a cargo build's are, and what starts after it: at its
+  end (`Then::Exited`: the build's answer read, the assembly launched) or at one of its lines
+  (`Then::Line`: the test host's process id), the process then running on beside the session.
+  `pack::debug_start`'s functions return a `DebugPlan` (js-debug's and debugpy's a plain start).
+  A failed build says "dotnet build failed (exit code 1)", a project not restored rung 2's
+  words; `--no-restore` as everywhere ("The network").
+- **The build's answer**: MSBuild writes one asked property's value bare, several as JSON
+  (seen: the first try read JSON and failed on screen with "the build's answer is not read",
+  fixed the same day); both are read. The file lives in WEEP's cache (`dotnet-debug/`), read
+  once and removed.
+- **The launch**: `program` is the `dotnet` host the workspace's toolchain gives (nixpkgs'
+  wrapper on `PATH` worked, seen), `args` the assembly then the program's arguments.
+  `justMyCode` is `weep.debugger.skipDependenciesInStepping` (off by default, as for Python),
+  `enableStepFiltering` on. The debuggee gets WEEP's .NET environment under the row's
+  variables. Nothing of Hot Reload is armed (decision 3).
+- **Attach by process id** (`debugger/attach-to-process`, the common dialog): a process of a
+  language present whose adapter attaches to its own goes to that adapter, as Python's does
+  (`weep_dap::attach_to`); a .NET process is known by its host's name (`dotnet`) or, on Linux,
+  by the runtime in `/proc/<pid>/maps` (`libcoreclr.so`), so an apphost named as its project is
+  one too. Any other process goes to the native adapter as before. The dialog lists every
+  process under its one group header (unchanged).
+
+**Exception breakpoints**: netcoredbg's own filters as it reports them, `user-unhandled` and
+`all`, both off; the store keeps them beside every adapter's. With `all` a session stops at
+every exception thrown (a caught one too), each stop's exception info read; an exception that
+nothing handles stops whatever the filters say (seen in the tests). **Conditions** are
+netcoredbg's own (checked: `i == 3` stops on the fourth pass). **Hit counts and log points** are
+WEEP's (`weep_dap`'s `emulate.rs`, generic: any adapter that declares neither
+`supportsHitConditionalBreakpoints` nor `supportsLogPoints`): the row goes to the adapter
+without them; a breakpoint stop is held back while the client asks for the stopped frame
+(netcoredbg names no `hitBreakpointIds`, so the frame's file and line say which breakpoint);
+the stop is counted, and the owner sees it only on the hit the condition names; a log point's
+`{expression}`s are evaluated in that frame, its line printed to the Debugger Console and the
+thread let go. A bare `N` stops on the `N`th hit and every one after (lldb-dap's meaning);
+`==`, `>`, `>=`, `<`, `<=` and `%` as written; a condition not read is said once and stops
+every time.
+
+**But the Breakpoints tool hides them**: `breakpoints_tool.rs`' `SHOW_BREAKPOINT_EXTRAS` is
+false since the twenty-fourth pass (the owner's choice: Fleet's tool lists only line
+breakpoints), so the exception filters' group and the Condition, Log message and Hit count
+fields do not show in the shipped build, and nothing else in the app edits them (they can be
+set only in `layout.json`). This rung did not change that choice. They were seen working on
+screen with the flag switched on in a probe build only (below). Until the owner shows them,
+netcoredbg's unhandled-exception stop is the one exception stop a user meets.
+
+**What netcoredbg lacks, said where a user would be puzzled**:
+
+- An F# expression is compiled as C# (`x |> string` gives `error CS1525: Invalid expression
+  term '>'`): in an F# frame the failure reads "netcoredbg evaluates C# expressions, not F#:
+  write it as C# (x * 2, list.Length, s.ToUpper()). <its errors>" (B.11). Simple F# expressions
+  that are C# too (`x * 2`) work (seen).
+- Interpolated strings (`$"n{n}"`) fail with "InterpolatedStringText not implemented!": said
+  as "netcoredbg cannot evaluate interpolated strings". netcoredbg 3.1.3 also takes no member of
+  an array (`args.Length` failed, seen), its own words.
+- No data breakpoints, no memory, no disassembly: a .NET-only folder now hides Memory,
+  Disassembly and Add Data Breakpoint (`Rung::NativeDebug`: C#'s and F#'s rows have an adapter,
+  and it is not the native one; a folder of Razor pages alone keeps them, as plain text's
+  does). Drop frame says what it says for any adapter without `restartFrame`.
+- netcoredbg prints, for every optimized assembly a process loads under Just My Code, "You are
+  debugging a Release build of ... (e.g. breakpoints will not be hit)." with no line end: a
+  test host's dozen ran together over the run tab (seen, and with `justMyCode` false on an
+  attach too). The client drops these lines (`dotnet::is_release_warning`).
+
+**Rule 4** (`pack.rs`' tests): a .NET folder with no C# or F# file brings no adapter, nothing
+is looked for or started before the user debugs, and netcoredbg runs only for a Debug or an
+attach to a .NET process (the quiet test below).
+
+**Tests**: `weep-dap`'s `emulate::tests` (the hit conditions, a log message's pieces and line,
+what is taken out and kept, counts kept across a resend, a condition not read), `dotnet::tests`
+(the launch and attach configurations, the test host's line, a .NET process by name and by its
+maps, the missing words for each system, the evaluation words, the warnings dropped),
+`install::tests` (netcoredbg's pins one a system, a zip unpacked, an executable's mode kept);
+`weep-run`'s `dotnet::debug::tests` (each row's build line and launch, a profile applied, a
+test line waiting, `watch` and `fsi` refused, the build's answer bare and as JSON) and
+`testing::dotnet`'s `debug_one`; the app's `dotnet_debug::tests` and `pack.rs`' rows. Against
+the real netcoredbg and SDK (`crates/weep-dap/tests/dotnet.rs`, 7 tests, 13 s, skipped with a
+message without netcoredbg, `dotnet` or a scratch `DOTNET_CLI_HOME`; the test host's also
+without `WEEP_TEST_NUGET_PACKAGES`): a C# program stopped at a conditional breakpoint with its
+frames, locals of two frames, an evaluation, a step and its exit code and output; a hit count
+`== 4` stopping once and a log point printing five lines, one with a failed expression; the
+`all` filter's three stops (caught, thrown, unhandled) and the unhandled one with no filter;
+an F# program stopped, `x * 2` evaluated and `x |> string` said; an apphost attached to by its
+pid; an xUnit test host attached to as `VSTEST_HOST_DEBUG` makes it wait, stopped in the test,
+the run then passing; a killed session taking its launched program with it. Run as `cargo test
+-p weep-dap --test dotnet --no-run`, then `nix-shell -p netcoredbg --run 'HOME=<s>
+DOTNET_CLI_HOME=<s> TMPDIR=/tmp/<short> WEEP_TEST_NUGET_PACKAGES=<primed> <test binary>'`.
+
+**Seen** (2026-12-22, this branch's release build under `xprobe.py`, displays 300 to 303, scale
+2, the system's SDK 10.0.404, nixpkgs' netcoredbg 3.1.3 first on `PATH`, a scratch `HOME`,
+`DOTNET_CLI_HOME`, `NUGET_PACKAGES` and a short `TMPDIR`; a workspace of a C# console with a
+launch profile, an F# console and an xUnit C# test project, restored offline; roslyn-ls was on
+the machine, FsAutoComplete not, so rung 1's notification came for F#):
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| A breakpoint set by Toggle Breakpoint, Debug in Context on `Main`'s icon: the run tab's `dotnet build` and "Build succeeded", the stop on line 12 with the execution line, the Debug tool's process, thread "Main Thread", frames `Demo.Program.Square()` and `Demo.Program.Main()` | Seen | Seen on F#: `Demo.Main.square()`, the pipeline's frames, `Demo.Main.main()`; C#'s stop line in the probe build |
+| Locals of `Square` (`n`, `square`) and of `Main` (`args: {string[]} {string[0]}`, `who`, `points` expandable, `total`, `i`) | Seen | Seen (F#'s `x: {int} 1`) |
+| The Debugger Console: `x * 2` gives `2`, `x \|> string` the words above, in an F# frame | Not seen | Seen |
+| A test debugged from its icon (`Adds`): the run tab's `dotnet test`, "Host debugging is enabled", "Process Id: ...", the session "Adds" with the test platform's threads, the stop in `Demo.X.MathTests.Adds()` | Seen | Seen |
+| The test's session resumed and ended (before the warnings were dropped, the run tab was filled with netcoredbg's Release-build warnings: that shot made the fix) | Seen | Not seen |
+| The exception filters `user-unhandled` and `all` in the Breakpoints tool, `all` switched on and the stop "Exception: Exception thrown: 'System.InvalidOperationException'" at the caught `throw` | Seen, probe build with `SHOW_BREAKPOINT_EXTRAS` on | Seen (the filters' rows `◇ user-unhandled [ ]`, `◇ all [ ]`), probe build |
+| A hit count `== 3` set in the tool's field: one stop, `n: {int} 2`; a log point `i = {i}, total {total}`: its five lines in the Debugger Console | Seen, probe build | Not seen |
+| Attach by pid, a launch profile's Debug, a missing netcoredbg's words and its install link, a failed build's words, `watch` and `fsi` refused | Tested, not seen | Not seen |
+
+Also met on screen and not this rung's: the Debug tool's process row shows the Rust monogram
+for a .NET session too (`debug_tool.rs`' `session_icon`, as the Python pack noted); the run
+tab's icon of an F# project's session is C#'s (rung 2's note: the type's row's icon); a session
+stopped with Stop takes the run tab's error badge (the common rule for an end without an exit
+code).
+
+**The quiet test** (2026-12-22): `tools/fleet-probe/quiet.py` on eight scenes of the Fleet
+fixture (`editor`, `goto`, `panels`, `pack-index`, `run`, `debug`, `debug-rest`, `smart`: the
+Rust debugger's own scenes among them, its attach dialog included), this branch's release
+build against `main`'s (`bfc6518`, built from an archive of it in a scratch folder with its own
+target folder), WEEP under `strace -f -e trace=execve`, displays 300 to 309, netcoredbg and the
+system's `dotnet` on `PATH` in both runs, a scratch `HOME`, git's global and system config off.
+
+| What | Result |
+|---|---|
+| Programs | the same set from both builds, scene by scene: `git`, `cargo` (and `.cargo-wrapped`), `rustc`, `rust-analyzer` and its proc-macro server, `ps` (the attach dialog's list) and `sh`; no `netcoredbg`, no `dotnet` |
+| Shots | 90 a build: 82 the same to the pixel. The 8 others: the caret's blink (a 4 px box in `debug-rest` `quick-evaluate`, `debug` `ended` and `floating-panel-hover`, `panels` `left-hidden`, `smart` `parameter-info`), the attach dialog's process ids (`debug` `attach`), and the moment rust-analyzer and `cargo check` answered (`debug-rest` `file`: inlay hints and "cargo check" in one build's shot and not the other's; `run` `run-json`: the status bar's check) |
+
+**Left after rung 4**: the Breakpoints tool's extras (the owner's choice, above); a test host
+attached to outlives WEEP's end while stopped (seen once: the probe's window closed during a
+debugged test left `testhost.dll` waiting; the `dotnet test` WEEP started is killed with the
+session, its test host is not of netcoredbg's group nor killed with it); F# scripts
+under the debugger; attach to a process started outside WEEP with another `TMPDIR`
+(netcoredbg cannot reach its pipes; not said in WEEP's words); `justMyCode` on attach seems not
+to apply (the Release-build warnings came with it false; not checked further); netcoredbg's
+release archives through WEEP's click on a real download (tested on made archives only);
+Windows and macOS not run; exception filters per exception type (`supportsExceptionOptions`
+is false in netcoredbg 3.1.3) and the `all` id shared with js-debug's (one row for both, as
+Python's `uncaught`); a launch profile's `workingDirectory`, `executablePath` and
+`Executable` profiles; child processes (B.12: a session per process, attach by pid);
+Hot Reload with the debugger (D.3, refused); Source Link and symbol servers (B.14).
 
 ## What makes the tools show
 
@@ -1533,7 +1726,8 @@ prefixes for the servers' sections (`weep.roslyn.*`, `weep.csharp-ls.*`,
 `weep.fsautocomplete.*`), `weep.nuget.registryLookups`, run types for F# scripts, file-based
 programs and `dotnet watch` (rung 2: `weep.dotnet-fsi`, `weep.dotnet-file`,
 `weep.dotnet-watch`, and the toolchain kind `dotnet`), the folders `servers/<row>` and
-`adapters/netcoredbg`.
+`adapters/netcoredbg` (rung 4: `adapters/netcoredbg/3.1.3-1062/`, the adapter name
+`netcoredbg`, the cache file `dotnet-debug/build-<pid>-<n>.json`; no action id or setting).
 
 ## Not determined
 
@@ -1546,8 +1740,10 @@ To settle before the rung that needs it:
 - ~~roslyn-ls's settings sections, its restore request, its metadata URIs, its choice among
   several solutions under `--autoLoadProjects`~~ (settled at rung 1, "Rung 1: C#'s server");
   its workspace diagnostics (seen offered, not asked).
-- netcoredbg's `justMyCode` and step filtering, return values, `DebuggerDisplay`, per-type
-  exception breakpoints (rung 4).
+- netcoredbg's `justMyCode` and step filtering (rung 4: sent, `enableStepFiltering` on;
+  whether `justMyCode` applies on an attach not determined), return values, `DebuggerDisplay`
+  (not checked); per-type exception breakpoints: none (`supportsExceptionOptions` false in
+  3.1.3).
 - ~~`dotnet test`'s TRX and console lines in practice, `--list-tests`, Microsoft.Testing.Platform
   (rung 3; needs test packages from a local feed).~~ Settled at rung 3 ("Rung 3: tests").
 - MSBuild's NuGet SDK resolver and the network (rung 5); whether the SDK 10 test templates

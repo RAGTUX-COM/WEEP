@@ -1842,11 +1842,10 @@ mod tests {
         for row in [cs, fs] {
             // Rung 2: both run under the .NET SDK's kind.
             assert_eq!(row.toolchain, Some("dotnet"), "{}", row.id);
-            assert!(
-                row.adapter.is_none() && row.build_tool.is_none(),
-                "{}",
-                row.id
-            );
+            // Rung 4: both debugged by netcoredbg; no build tool before
+            // rung 5.
+            assert_eq!(row.adapter, Some("netcoredbg"), "{}", row.id);
+            assert!(row.build_tool.is_none(), "{}", row.id);
             // Rung 3: both name the runner of Fleet's test type.
             assert_eq!(
                 row.test_runners,

@@ -30,6 +30,10 @@ pub const JS_DEBUG: &str = "js-debug";
 /// `tree.rs`).
 pub const DEBUGPY: &str = "debugpy";
 
+/// netcoredbg (the C# and F# pack): the language table's `adapter` for C#
+/// and F#. An adapter on its pipes (`dotnet.rs`).
+pub const NETCOREDBG: &str = "netcoredbg";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
@@ -54,6 +58,7 @@ pub fn find_at(name: &str, own: Option<&Path>, dir: &Path) -> Option<AdapterComm
         LLDB_DAP => AdapterCommand::find_lldb(),
         JS_DEBUG => find_js_debug(own),
         DEBUGPY => crate::python::adapter(dir, own).ok(),
+        NETCOREDBG => crate::dotnet::find(own),
         _ => None,
     }
 }
@@ -73,6 +78,9 @@ pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crat
         DEBUGPY if crate::python::is_python(process) => {
             Some(crate::python::attach_pid(process, pid, cwd, true))
         }
+        NETCOREDBG if crate::dotnet::is_dotnet(process, pid) => {
+            Some(crate::dotnet::attach_pid(process, pid, cwd, false))
+        }
         _ => None,
     }
 }
@@ -88,7 +96,16 @@ pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY
+    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY || name == NETCOREDBG
+}
+
+/// Whether a program the adapter launches outlives it when it is killed:
+/// netcoredbg's debuggee does (seen: left stopped at its breakpoint), so
+/// netcoredbg starts in a process group of its own, which its kill (and
+/// WEEP's end, through a watchdog) takes whole (`client.rs`). lldb-dap's
+/// debuggee goes with it; debugpy's launcher kills its own.
+pub(crate) fn leaves_its_debuggee(adapter: &AdapterCommand) -> bool {
+    adapter.name == NETCOREDBG
 }
 
 /// Whether the adapter's child sessions are reached at an address its
@@ -170,6 +187,7 @@ pub fn missing(name: &str) -> String {
 pub fn missing_at(name: &str, dir: &Path) -> String {
     match name {
         DEBUGPY => crate::python::missing(dir),
+        NETCOREDBG => crate::dotnet::missing(),
         LLDB_DAP => {
             let how = if cfg!(target_os = "macos") {
                 "It comes with Xcode or its command line tools (xcode-select --install)"

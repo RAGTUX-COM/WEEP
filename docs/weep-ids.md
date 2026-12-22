@@ -418,6 +418,17 @@ WEEP's own:
 | `test-reports/weep-dotnet-<pid>-<n>/` in WEEP's cache folder | file location | A Tests tool run's `--results-directory`: its TRX files (`LogFilePrefix=weep`), each read when its `Results File:` line comes, the folder removed at the run's end. Never the project's `TestResults` |
 | `WEEP_TEST_NUGET_PACKAGES` | environment variable, for tests | A NuGet global packages folder holding Microsoft.NET.Test.Sdk, xunit 2, xunit.runner.visualstudio, xunit.v3, NUnit, NUnit3TestAdapter, MSTest.TestAdapter and MSTest.TestFramework, primed once from nuget.org; `weep-run`'s `testing::dotnet` tests against the real frameworks restore from it offline and skip with a message (saying how to prime it) without it |
 
+Rung 4, the debugger (`docs/csharp.md`, "Rung 4: debug"). Fleet's own taken: the run.json
+types `dotnet`, `dotnet-launch-settings` and `dotnet-test-experimental`, now debugged. No action
+id or setting is added; WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `netcoredbg` | adapter name (the `adapter` of `packs/dotnet`'s C# and F# rows) | netcoredbg on its pipes (`weep_dap::dotnet`): `netcoredbg` on `PATH`, else the pinned release in WEEP's adapters folder |
+| `adapters/netcoredbg/3.1.3-1062/` in WEEP's config folder | file location | netcoredbg's release for this system (Linux x64 and arm64, macOS x64, Windows x64), unpacked whole on the user's click after its size and SHA-256 were checked (`netcoredbg/netcoredbg[.exe]` in it). Never updated |
+| `dotnet-debug/build-<pid>-<n>.json` in WEEP's cache folder | file location | The answer of a debug build (`-getResultOutputFile`): the target's path, read once and removed |
+| `VSTEST_HOST_DEBUG` | environment variable, VSTest's own | Set to `1` on the `dotnet test` of a debugged test: its host prints its process id and waits for netcoredbg |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,

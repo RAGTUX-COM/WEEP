@@ -16,6 +16,8 @@ ureq.workspace = true
 sha2.workspace = true
 flate2.workspace = true
 tar.workspace = true
+# netcoredbg's Windows release is a `.zip` (the C# and F# pack's rung 4); deflate through flate2.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # A server adapter's process group, killed as a whole.
 [target.'cfg(unix)'.dependencies]

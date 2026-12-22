@@ -152,6 +152,7 @@ mod tests {
             config_dir: None,
             skip_dependencies: true,
             python_paths: paths,
+            cache_dir: None,
         }
     }
 

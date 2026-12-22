@@ -11,7 +11,10 @@
 //! socket instead of speaking on its pipes; `js` holds vscode-js-debug's
 //! configurations for Node and the browsers (`docs/web/debug.md`);
 //! `python` holds debugpy's, whose child processes are sessions the tree
-//! connects to at the address debugpy names.
+//! connects to at the address debugpy names; `dotnet` holds netcoredbg's
+//! (the C# and F# pack), and `emulate` the hit counts and log points the
+//! client keeps for an adapter that has neither; `go` holds Delve's, a
+//! `dlv dap` WEEP starts on a socket of its own for each session.
 //!
 //! Modules: `transport` (the `Content-Length` framing on worker threads),
 //! `protocol` (the JSON both ways, 0-based lines to 1-based and back),
@@ -27,10 +30,14 @@
 
 mod adapters;
 mod client;
+pub mod dotnet;
+mod emulate;
 mod eval;
+pub mod go;
 pub mod install;
 pub mod js;
 pub mod memory;
+mod paging;
 pub mod protocol;
 pub mod python;
 mod server;
@@ -38,12 +45,14 @@ pub mod transport;
 mod tree;
 
 pub use adapters::link_only as link_only_adapter;
+pub use adapters::title as adapter_title;
+pub use adapters::NETCOREDBG;
 pub use adapters::{attach_to, find_in as find_adapter_in, has_formatters, JS_DEBUG};
 pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,
     NATIVE as NATIVE_ADAPTER,
 };
-pub use adapters::{find_at as find_adapter_at, missing_at as missing_adapter_at, DEBUGPY};
+pub use adapters::{find_at as find_adapter_at, missing_at as missing_adapter_at, DEBUGPY, DLV};
 pub use adapters::{
     find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };

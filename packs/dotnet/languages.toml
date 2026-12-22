@@ -1,7 +1,7 @@
 # The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
 # marks, rung 1's servers ("Rung 1: C#'s server"), rung 2's toolchain and
-# runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"); no adapter or
-# build tool yet (the later rungs add them). The ids are VS Code's and the language servers',
+# runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"), rung 4's
+# debugger ("Rung 4: debug"); no build tool yet (rung 5 adds it). The ids are VS Code's and the language servers',
 # `csharp` and `fsharp`.
 #
 # Rung 2: both run under the .NET SDK's install (the toolchain kind
@@ -18,6 +18,10 @@
 # through VSTest, its console lines and TRX file); both rows name the
 # runner, so that an F# file's tests get their run icons as a C# file's.
 #
+# Rung 4: both are debugged by netcoredbg (decision 3; `weep_dap::dotnet`,
+# on its pipes; a project built first, a test's host attached to), so a
+# .NET-only folder has no native debugger's tools.
+#
 # C#'s scripts (`.csx`) are C#.
 [[language]]
 id = "csharp"
@@ -28,6 +32,7 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["roslyn"]
 toolchain = "dotnet"
+adapter = "netcoredbg"
 run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch", "dotnet-test-experimental"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 
@@ -42,6 +47,7 @@ line_comment = "// "
 block_comment = ["(*", "*)"]
 servers = ["fsautocomplete"]
 toolchain = "dotnet"
+adapter = "netcoredbg"
 run_types = ["weep.dotnet-fsi"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
 

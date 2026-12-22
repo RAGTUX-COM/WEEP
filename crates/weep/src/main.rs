@@ -38,6 +38,7 @@ mod dialog;
 mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod document;
+mod dotnet_debug; // the C# and F# pack's rung 4: .NET rows for netcoredbg, built first or attached
 mod drag_ghost;
 mod drawer; // the panels' drawer: a panel slides open and shut (`animationEnabled`)
 mod editor;

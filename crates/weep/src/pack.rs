@@ -115,9 +115,12 @@ pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Lau
     let (_, tool) = SOURCE_PROGRAMS.iter().find(|(id, _)| *id == row.id)?;
     match *tool {
         "cmake" => weep_cmake::places::program(path, root),
-        // No adapter yet (rung 4): the icon runs, it does not debug.
-        "dotnet" => weep_run::dotnet::launch_of(path, root)
-            .map(|row| weep_cargo::build::Launch { row, debug: false }),
+        // Rung 4: debugged under netcoredbg, but an F# script (F#
+        // Interactive is no program netcoredbg debugs).
+        "dotnet" => weep_run::dotnet::launch_of(path, root).map(|row| {
+            let debug = row.get("type").and_then(|t| t.as_str()) != Some(weep_run::dotnet::FSI);
+            weep_cargo::build::Launch { row, debug }
+        }),
         _ => None,
     }
 }
@@ -151,7 +154,7 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
         .into_iter()
         .map(|(name, row)| weep_cargo::build::Place {
             name,
-            launch: weep_cargo::build::Launch { row, debug: false },
+            launch: weep_cargo::build::Launch { row, debug: true },
         })
         .collect()
 }
@@ -531,17 +534,23 @@ pub fn adapter_package_install(
 /// program to launch: the adapter's module, found by the adapter's name.
 /// `None`: the row's command is launched (or built first, [`debug_build`]).
 pub fn debug_start(kind: &str) -> Option<DebugStart> {
+    use crate::debugger::DebugPlan;
     match weep_lang::of_run_type(kind)?.adapter? {
-        weep_dap::JS_DEBUG => Some(crate::js_debug::start),
+        weep_dap::JS_DEBUG => Some(|c, cx| crate::js_debug::start(c, cx).map(DebugPlan::Start)),
         // The Python pack: Fleet's `python` and `python-tests` rows.
-        weep_dap::DEBUGPY => Some(crate::py_debug::start),
+        weep_dap::DEBUGPY => Some(|c, cx| crate::py_debug::start(c, cx).map(DebugPlan::Start)),
+        // The C# and F# pack: a project built first, a test's host
+        // attached to (`dotnet_debug.rs`).
+        weep_dap::NETCOREDBG => Some(crate::dotnet_debug::start),
         _ => None,
     }
 }
 
 /// [`debug_start`]'s function.
-pub type DebugStart =
-    fn(&weep_run::RunConfig, &crate::js_debug::Context) -> Result<weep_dap::Start, String>;
+pub type DebugStart = fn(
+    &weep_run::RunConfig,
+    &crate::js_debug::Context,
+) -> Result<crate::debugger::DebugPlan, String>;
 
 /// The adapter that attaches to a running process, whose language nobody
 /// knows.
@@ -912,8 +921,8 @@ mod tests {
 
     /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
     /// F# or Razor file makes nothing of the pack present, and with one the
-    /// pack brings no tool on any rung but rung 3's Tests, and no adapter
-    /// (F#'s server is rung 1's, started only for an F# file opened).
+    /// pack brings no tool on any rung but rung 3's Tests, and rung 4's
+    /// adapter (F#'s server is rung 1's, started only for an F# file opened).
     #[test]
     fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
         let project = [
@@ -957,16 +966,23 @@ mod tests {
         let here = present(&["src/App/Program.cs", "src/Lib/Lib.fs", "Pages/A.razor"]);
         assert!(here.has_language("csharp") && here.has_language("fsharp"));
         assert!(here.has_language("razor"));
-        for id in ["csharp", "fsharp", "razor"] {
+        // Rung 4: C# and F# are netcoredbg's; Razor has no adapter.
+        for (id, adapter) in [
+            ("csharp", Some(weep_dap::NETCOREDBG)),
+            ("fsharp", Some(weep_dap::NETCOREDBG)),
+            ("razor", None),
+        ] {
             let row = weep_lang::language(id).unwrap();
-            assert!(row.adapter.is_none(), "{id}");
+            assert_eq!(row.adapter, adapter, "{id}");
         }
         // Rung 2: C# and F# run under the .NET SDK's kind; Razor is text.
         assert_eq!(weep_lang::language("razor").unwrap().toolchain, None);
-        // No adapter among them: the native debugger's tools (Memory,
-        // Disassembly) are a folder's whose languages have none, as plain
-        // text's are; rung 4 brings netcoredbg.
-        assert!(here.has(Rung::NativeDebug));
+        // netcoredbg is no native debugger: the native debugger's tools
+        // (Memory, Disassembly, data breakpoints) leave a .NET folder
+        // (decision 3); a folder of Razor pages alone, with no adapter,
+        // keeps them as plain text's does.
+        assert!(!here.has(Rung::NativeDebug));
+        assert!(present(&["Pages/A.razor"]).has(Rung::NativeDebug));
     }
 
     /// The C# and F# pack's rung 2 (rule 4): the .NET SDK's kind, its
@@ -1013,23 +1029,35 @@ mod tests {
             assert_eq!(offered[0].kind, "dotnet");
             assert_eq!(offered[0].rest["projectPath"], "src/App/App.csproj");
             let places = file_places(&settings_path, &here).expect("profiles' icons");
-            assert_eq!(places(&settings_path, root, settings).len(), 1);
+            let places = places(&settings_path, root, settings);
+            assert_eq!(places.len(), 1);
+            // Rung 4: a profile is debugged too.
+            assert!(places[0].launch.debug);
         }
         // A Razor page is no C# file of the kind's.
         assert!(!kind_owns(kind, "Pages/Index.razor"));
 
-        // The entry points' icons: what they start, and that they run
-        // without a debugger yet (rung 4), said in words on a Debug.
+        // The entry points' icons: what they start, debugged too under
+        // netcoredbg (rung 4) through the adapter's own start, nothing built
+        // by a build tool of the table's; an F# script's runs only.
         let program = root.join("src/App/Program.cs");
         assert!(runs_programs(&program));
         let launch = program_launch(&program, root).unwrap();
         assert_eq!(launch.row["type"], "dotnet");
-        assert!(!launch.debug && !debuggable("dotnet") && !debugs_its_language("dotnet"));
+        assert!(launch.debug && debuggable("dotnet") && debugs_its_language("dotnet"));
+        assert_eq!(adapter_name("dotnet"), Some(weep_dap::NETCOREDBG));
+        assert!(debug_start("dotnet").is_some() && debug_build("dotnet").is_none());
+        write("s.fsx", "printfn \"hi\"\n");
+        let script = program_launch(&root.join("s.fsx"), root).unwrap();
+        assert_eq!(script.row["type"], "weep.dotnet-fsi");
+        assert!(!script.debug);
+        // A .NET-only folder has no native debugger's tools (decision 3).
         let here = present(&["src/App/Program.cs"]);
-        let refusal = adapter("dotnet", "App", &here, root).unwrap_err();
-        assert_eq!(
-            refusal.words().1,
-            "WEEP has no debugger for C# yet: 'dotnet' configurations ('App') run, and are not debugged"
+        assert!(!here.has(Rung::NativeDebug));
+        assert!(
+            here.debug_types().contains("'dotnet'"),
+            "{}",
+            here.debug_types()
         );
         assert_eq!(file_of_run_type("weep.dotnet-fsi").as_deref(), Some("a.fs"));
         let text = "System.Console.WriteLine(1);\n";
@@ -1096,8 +1124,9 @@ mod tests {
             .chain(test_runners(fs))
             .all(|r| r.id == "dotnet-test"));
         assert_eq!(test_runners(fs).count(), 1);
-        // Its tests debug at rung 4: the icons run.
-        assert!(!debuggable("dotnet-test-experimental"));
+        // Rung 4: its tests are debugged (netcoredbg attached to the host).
+        assert!(debuggable("dotnet-test-experimental"));
+        assert!(debug_start("dotnet-test-experimental").is_some());
     }
 
     /// F#'s rung 1 (rule 4): a server starts only for a file of a language
