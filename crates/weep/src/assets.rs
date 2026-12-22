@@ -78,6 +78,13 @@ bundle!(
     "icons/weep/align-center.svg",
     "icons/weep/align-right.svg",
     "icons/expui/actions/inSelection.svg",
+    // A Markdown selection's toolbar (`editor/md_select.rs`, WEEP's own
+    // drawings).
+    "icons/weep/md-code.svg",
+    "icons/weep/md-link.svg",
+    "icons/weep/list-bullet.svg",
+    "icons/weep/list-numbered.svg",
+    "icons/weep/list-task.svg",
     "icons/weep/match-case.svg",
     "icons/weep/whole-word.svg",
     "icons/weep/regex.svg",

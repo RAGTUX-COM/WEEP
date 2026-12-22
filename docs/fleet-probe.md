@@ -7856,6 +7856,22 @@ Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer
 `delete`. The cells lined up as drawn are inlay text of spaces with no pixel gaps, so a wide
 char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.
 
+
+### The selection toolbar (WEEP's own, 2026-12-21)
+
+The toolbar over a Markdown selection (`editor/md_select.rs`, `weep.markdown.selectionToolbar`)
+is after the JetBrains IDEs' floating toolbar as the owner's recording of RustRover shows it
+(a selection made with the mouse, the toolbar above its first row): behaviour only. Its height,
+padding, button size, corner radius, border and shadow are the table toolbar's above; its gap to
+the selection's row, `GAP` 6 px, and its menu's row height (`file_status_size` + 2) are WEEP's
+estimates. Colours are Fleet's tokens (`popup.background`, `popup.border`, `text.secondary`, the
+hover of the problems widget's weak tag). The icons `weep/md-code`, `weep/md-link`,
+`weep/list-bullet`, `weep/list-numbered` and `weep/list-task` are WEEP's own drawings; B, I and S
+are letters in the interface font. The same day `weep.editor.currentLineHighlight` `row` washes
+only the caret's display row of a soft-wrapped line (RustRover's, from the same recording), a box
+of the current line's own radius clear of the scroll bar; `line` keeps Fleet's measured box over
+all the line's rows.
+
 ## Soft wrap's indent, the pointer on a chevron, tag pairs, the line status of unsaved edits (WEEP's own, 2026-12-21)
 
 The owner's requests, after RustRover (behaviour only); none measured against Fleet, none yet

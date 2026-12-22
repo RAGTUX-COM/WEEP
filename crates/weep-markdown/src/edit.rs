@@ -206,6 +206,212 @@ pub fn create_link(text: &str, selection: Range<usize>) -> Edit {
     }
 }
 
+// ---- lines: headings and lists ----------------------------------------------
+//
+// WEEP's own (`weep/markdown/set-heading-*`, `toggle-*-list`), for the
+// selection toolbar (`crates/weep/src/editor/md_select.rs`), after the
+// JetBrains IDEs' floating toolbar; Fleet 1.48 has no such actions.
+
+/// The chars of the line holding `at`: its start and its end before the
+/// line break.
+fn line_of(chars: &[char], at: usize) -> Range<usize> {
+    let at = at.min(chars.len());
+    let start = chars[..at]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1);
+    let end = chars[at..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(chars.len(), |i| at + i);
+    start..end
+}
+
+/// An ATX heading's marker on a line: where it starts (after up to three
+/// spaces), its level, and where the heading's text starts.
+fn heading_marker(line: &[char]) -> Option<(usize, usize, usize)> {
+    let indent = line.iter().take_while(|c| **c == ' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let level = run_after(line, indent, '#');
+    let after = indent + level;
+    if !(1..=6).contains(&level) || line.get(after).is_some_and(|c| *c != ' ' && *c != '\t') {
+        return None;
+    }
+    let text = after
+        + line[after..]
+            .iter()
+            .take_while(|c| **c == ' ' || **c == '\t')
+            .count();
+    Some((indent, level, text))
+}
+
+/// The level of the ATX heading on the line holding `at`: 1 to 6, 0 for a
+/// line that is none.
+pub fn heading_level(text: &str, at: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let line = line_of(&chars, at);
+    heading_marker(&chars[line]).map_or(0, |(_, level, _)| level)
+}
+
+/// The line the selection starts on made a heading of `level` (1 to 6),
+/// or with 0 a plain line: its `#` marker put, changed or taken off. The
+/// selection stays on its text.
+pub fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Edit {
+    let chars: Vec<char> = text.chars().collect();
+    let (start, end) = ordered(chars.len(), selection);
+    let line = line_of(&chars, start);
+    let level = level.min(6);
+    let (from, old_text) = match heading_marker(&chars[line.clone()]) {
+        Some((indent, _, text)) => (line.start + indent, line.start + text),
+        None => {
+            let indent = chars[line.clone()]
+                .iter()
+                .take_while(|c| **c == ' ')
+                .count()
+                .min(3);
+            (line.start + indent, line.start + indent)
+        }
+    };
+    let marker = if level == 0 {
+        String::new()
+    } else {
+        format!("{} ", "#".repeat(level))
+    };
+    let new_text = from + marker.chars().count();
+    // A place in the old marker goes to the text's start; one after it moves
+    // with the text.
+    let moved = |x: usize| {
+        if x >= old_text {
+            x - old_text + new_text
+        } else if x > from {
+            new_text
+        } else {
+            x
+        }
+    };
+    Edit {
+        range: from..old_text,
+        text: marker,
+        selection: moved(start)..moved(end),
+    }
+}
+
+/// A list a line can be made an item of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    /// `- item`.
+    Bullet,
+    /// `1. item`.
+    Numbered,
+    /// `- [ ] item`.
+    Task,
+}
+
+/// A list item's marker on a line: where it starts (after the indent),
+/// where the item's text starts, and its kind.
+fn list_marker(line: &[char]) -> Option<(usize, usize, ListKind)> {
+    let indent = line
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .count();
+    let rest = &line[indent..];
+    let spaces = |from: usize| rest[from..].iter().take_while(|c| **c == ' ').count();
+    if matches!(rest.first(), Some('-' | '*' | '+')) && rest.get(1) == Some(&' ') {
+        let text = 1 + spaces(1);
+        let boxed = rest.get(text) == Some(&'[')
+            && matches!(rest.get(text + 1), Some(' ' | 'x' | 'X'))
+            && rest.get(text + 2) == Some(&']')
+            && rest.get(text + 3).is_none_or(|c| *c == ' ');
+        return Some(if boxed {
+            let after = text + 3;
+            (indent, indent + after + spaces(after), ListKind::Task)
+        } else {
+            (indent, indent + text, ListKind::Bullet)
+        });
+    }
+    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=9).contains(&digits)
+        && matches!(rest.get(digits), Some('.' | ')'))
+        && rest.get(digits + 1) == Some(&' ')
+    {
+        let text = digits + 1;
+        return Some((indent, indent + text + spaces(text), ListKind::Numbered));
+    }
+    None
+}
+
+/// The lines the selection touches made items of a `kind` list, or, when
+/// every one of them is one already, plain lines again. A line that is an
+/// item of another kind changes its marker (a task keeps its box's mark);
+/// empty lines among them are left; a numbered list counts from 1. The
+/// lines stay selected, whole.
+pub fn toggle_list(text: &str, selection: Range<usize>, kind: ListKind) -> Edit {
+    let chars: Vec<char> = text.chars().collect();
+    let (start, end) = ordered(chars.len(), selection);
+    let first = line_of(&chars, start);
+    // A selection that ends at a line's start does not take that line.
+    let last_at = if end > start && end > first.end && chars[end - 1] == '\n' {
+        end - 1
+    } else {
+        end
+    };
+    let last = line_of(&chars, last_at.max(first.start));
+    let range = first.start..last.end.max(first.end);
+    let lines: Vec<&[char]> = chars[range.clone()].split(|c| *c == '\n').collect();
+    let blank = |l: &[char]| l.iter().all(|c| c.is_whitespace());
+    let one = lines.len() == 1;
+    let all = lines
+        .iter()
+        .filter(|l| one || !blank(l))
+        .all(|l| list_marker(l).is_some_and(|(_, _, k)| k == kind));
+    let mut number = 0;
+    let made: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            if !one && blank(line) {
+                return line.iter().collect();
+            }
+            let indent = line
+                .iter()
+                .take_while(|c| **c == ' ' || **c == '\t')
+                .count();
+            let found = list_marker(line);
+            let body = found.map_or(indent, |(_, text, _)| text);
+            let marker = if all {
+                String::new()
+            } else {
+                match kind {
+                    ListKind::Bullet => "- ".to_string(),
+                    ListKind::Numbered => {
+                        number += 1;
+                        format!("{number}. ")
+                    }
+                    // A task that is one keeps its box as it is.
+                    ListKind::Task => match found {
+                        Some((at, text, ListKind::Task)) => {
+                            let kept: String = line[at..text].iter().collect();
+                            format!("- {}", kept[2..].trim_start())
+                        }
+                        _ => "- [ ] ".to_string(),
+                    },
+                }
+            };
+            let head: String = line[..indent].iter().collect();
+            let tail: String = line[body..].iter().collect();
+            format!("{head}{marker}{tail}")
+        })
+        .collect();
+    let text = made.join("\n");
+    let len = text.chars().count();
+    Edit {
+        selection: range.start..range.start + len,
+        range,
+        text,
+    }
+}
+
 /// One edit per selection (several carets), as replacements to make
 /// together and the selections after them, each moved past the edits
 /// before it. `None` when two edits would overlap.
@@ -369,5 +575,82 @@ mod tests {
         assert_eq!(after, vec![10..10, 31..31]);
         // Overlapping edits are refused.
         assert!(for_each("a b", &[0..1, 0..1], |t, s| toggle_wrap(t, s, "**")).is_none());
+    }
+
+    fn applied(text: &str, e: &Edit) -> (String, String) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out: String = chars[..e.range.start].iter().collect();
+        out.push_str(&e.text);
+        out.extend(chars[e.range.end..].iter());
+        let selected: String = out
+            .chars()
+            .skip(e.selection.start)
+            .take(e.selection.len())
+            .collect();
+        (out, selected)
+    }
+
+    #[test]
+    fn a_line_is_made_a_heading_or_a_plain_line() {
+        let text = "one\ntwo words\nthree";
+        // "words" selected on the second line.
+        let (out, selected) = applied(text, &set_heading(text, 8..13, 2));
+        assert_eq!(out, "one\n## two words\nthree");
+        assert_eq!(selected, "words");
+        assert_eq!(heading_level(&out, 6), 2);
+        assert_eq!(heading_level(&out, 0), 0);
+        // Another level, then none.
+        let (h4, selected) = applied(&out, &set_heading(&out, 11..16, 4));
+        assert_eq!(h4, "one\n#### two words\nthree");
+        assert_eq!(selected, "words");
+        let (plain, selected) = applied(&h4, &set_heading(&h4, 13..18, 0));
+        assert_eq!(plain, text);
+        assert_eq!(selected, "words");
+        // A caret in the marker lands on the text; `#tag` is no heading.
+        let e = set_heading("### a", 1..1, 1);
+        assert_eq!(applied("### a", &e).0, "# a");
+        assert_eq!(e.selection, 2..2);
+        assert_eq!(heading_level("#tag", 0), 0);
+        assert_eq!(heading_level("#", 0), 1);
+        assert_eq!(applied("#tag", &set_heading("#tag", 0..0, 1)).0, "# #tag");
+    }
+
+    #[test]
+    fn lines_are_made_a_list_and_plain_again() {
+        let text = "a\nb\n\nc\nd";
+        // From inside "a" to inside "c".
+        let e = toggle_list(text, 0..6, ListKind::Bullet);
+        let (out, selected) = applied(text, &e);
+        assert_eq!(out, "- a\n- b\n\n- c\nd");
+        assert_eq!(selected, "- a\n- b\n\n- c");
+        // Numbered over them, counting past the empty line.
+        let (numbered, _) = applied(&out, &toggle_list(&out, 0..12, ListKind::Numbered));
+        assert_eq!(numbered, "1. a\n2. b\n\n3. c\nd");
+        // Tasks, then off again.
+        let (tasks, _) = applied(&numbered, &toggle_list(&numbered, 0..14, ListKind::Task));
+        assert_eq!(tasks, "- [ ] a\n- [ ] b\n\n- [ ] c\nd");
+        let (plain, selected) = applied(&tasks, &toggle_list(&tasks, 0..24, ListKind::Task));
+        assert_eq!(plain, text);
+        assert_eq!(selected, "a\nb\n\nc");
+    }
+
+    #[test]
+    fn a_list_keeps_its_indent_and_a_tasks_mark() {
+        let text = "  * a\n  - [x] b";
+        let (out, _) = applied(text, &toggle_list(text, 0..16, ListKind::Task));
+        assert_eq!(out, "  - [ ] a\n  - [x] b");
+        let (bullets, _) = applied(&out, &toggle_list(&out, 0..19, ListKind::Bullet));
+        assert_eq!(bullets, "  - a\n  - b");
+        // A selection ending at a line's start leaves that line.
+        let text = "a\nb\n";
+        assert_eq!(
+            applied(text, &toggle_list(text, 0..2, ListKind::Bullet)).0,
+            "- a\nb\n"
+        );
+        // A caret on an empty line starts an item.
+        assert_eq!(
+            applied("", &toggle_list("", 0..0, ListKind::Numbered)).0,
+            "1. "
+        );
     }
 }

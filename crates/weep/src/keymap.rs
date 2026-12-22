@@ -328,6 +328,17 @@ action_table! {
     "weep/markdown/delete-row" => MdTableDeleteRow, EDITOR;
     "weep/markdown/format-table" => MdTableFormat, EDITOR;
     "weep/markdown/insert-table" => MdTableInsert, EDITOR;
+    // WEEP's own: a line's heading level and the lists (`editor/md_select.rs`).
+    "weep/markdown/set-paragraph" => MdSetParagraph, EDITOR;
+    "weep/markdown/set-heading-1" => MdSetHeading1, EDITOR;
+    "weep/markdown/set-heading-2" => MdSetHeading2, EDITOR;
+    "weep/markdown/set-heading-3" => MdSetHeading3, EDITOR;
+    "weep/markdown/set-heading-4" => MdSetHeading4, EDITOR;
+    "weep/markdown/set-heading-5" => MdSetHeading5, EDITOR;
+    "weep/markdown/set-heading-6" => MdSetHeading6, EDITOR;
+    "weep/markdown/toggle-bullet-list" => MdToggleBulletList, EDITOR;
+    "weep/markdown/toggle-numbered-list" => MdToggleNumberedList, EDITOR;
+    "weep/markdown/toggle-task-list" => MdToggleTaskList, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
@@ -1563,7 +1574,9 @@ mod tests {
         // formats, a file's import from the tree and from the Database tool.
         // C and C++'s `weep/switch-source-header`.
         // A Markdown table's 17 (`weep/markdown/`, `editor/md_table.rs`).
-        assert_eq!(own.len(), 122);
+        // A Markdown line's heading levels' 7 and the lists' 3
+        // (`editor/md_select.rs`).
+        assert_eq!(own.len(), 132);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");

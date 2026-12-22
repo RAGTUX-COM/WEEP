@@ -44,6 +44,24 @@ actions!(
     ]
 );
 
+// WEEP's own: a Markdown line's heading level and the three lists, for the
+// selection toolbar (`editor/md_select.rs`), run the same way.
+actions!(
+    markdown,
+    [
+        MdSetParagraph,
+        MdSetHeading1,
+        MdSetHeading2,
+        MdSetHeading3,
+        MdSetHeading4,
+        MdSetHeading5,
+        MdSetHeading6,
+        MdToggleBulletList,
+        MdToggleNumberedList,
+        MdToggleTaskList
+    ]
+);
+
 actions!(
     workspace,
     [

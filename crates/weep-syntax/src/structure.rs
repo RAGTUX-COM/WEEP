@@ -620,6 +620,74 @@ impl SyntaxTree {
             .or_else(|| Self::matching_bracket_in(&self.tree, byte))
     }
 
+    /// The two quotes of the string a quote at `byte`, or just before it,
+    /// opens or closes (bytes of both, the opening one first), as the
+    /// JetBrains IDEs box a string's quotes with the caret beside one.
+    /// `char_at` reads the text's char at a byte. A string whose ends are
+    /// not one same quote (a prefixed or a triple-quoted one) has none.
+    pub fn matching_quotes(
+        &self,
+        byte: usize,
+        char_at: &dyn Fn(usize) -> Option<char>,
+    ) -> Option<(usize, usize)> {
+        let found = |at: usize| {
+            self.layer_at(at)
+                .and_then(|layer| Self::matching_quotes_in(&layer.tree, at, char_at))
+                .or_else(|| Self::matching_quotes_in(&self.tree, at, char_at))
+        };
+        found(byte).or_else(|| byte.checked_sub(1).and_then(found))
+    }
+
+    /// The quotes of the string the quote at `at` delimits.
+    fn matching_quotes_in(
+        tree: &Tree,
+        at: usize,
+        char_at: &dyn Fn(usize) -> Option<char>,
+    ) -> Option<(usize, usize)> {
+        let quote = char_at(at).filter(|c| matches!(c, '"' | '\'' | '`'))?;
+        let leaf = tree.root_node().descendant_for_byte_range(at, at + 1)?;
+        // The grammar has the quotes as tokens of their own: the first and
+        // the last of them in the string's node.
+        if !leaf.is_named() && leaf.start_byte() == at && leaf.end_byte() == at + 1 {
+            let parent = leaf.parent()?;
+            let mut cursor = parent.walk();
+            let quotes: Vec<Node> = parent
+                .children(&mut cursor)
+                .filter(|n| !n.is_named() && n.kind() == leaf.kind())
+                .collect();
+            let (first, last) = (quotes.first()?, quotes.last()?);
+            let ends = first.start_byte() != last.start_byte()
+                && (first.start_byte() == at || last.start_byte() == at);
+            return ends.then(|| (first.start_byte(), last.start_byte()));
+        }
+        // Else the string is one node, or its quotes are named ones: the
+        // nearest string that begins or ends with this quote.
+        let mut node = Some(leaf);
+        for _ in 0..4 {
+            let n = node?;
+            let kind = n.kind();
+            let (start, end) = (n.start_byte(), n.end_byte());
+            let is_string = n.is_named()
+                && (kind.contains("string") || kind.contains("char_lit"))
+                && !kind.contains("content")
+                && !kind.contains("fragment")
+                // Python's `string_start` and `string_end` are the quotes.
+                && !kind.ends_with("_start")
+                && !kind.ends_with("_end");
+            if is_string && end >= start + 2 && (start == at || end == at + 1) {
+                let whole = char_at(start) == Some(quote) && char_at(end - 1) == Some(quote);
+                let triple = end >= start + 6
+                    && char_at(start + 1) == Some(quote)
+                    && char_at(start + 2) == Some(quote);
+                if whole && !triple {
+                    return Some((start, end - 1));
+                }
+            }
+            node = n.parent();
+        }
+        None
+    }
+
     /// See `errors_in`. An embedded range's errors are its own grammar's,
     /// unless its injection says they are no problems (`weep.fragment`).
     pub fn errors(&self) -> Vec<Range<usize>> {
@@ -1286,6 +1354,69 @@ mod tests {
         }
         assert_eq!(range.start, table);
         assert!(SQL[range].starts_with("CREATE TABLE users"));
+    }
+
+    #[test]
+    fn a_strings_two_quotes_are_found_from_either() {
+        let quotes = |language: Language, text: &str, at: usize| {
+            let tree = SyntaxTree::parse(language, text).unwrap();
+            let char_at = |b: usize| {
+                text.as_bytes()
+                    .get(b)
+                    .filter(|c| c.is_ascii())
+                    .map(|c| *c as char)
+            };
+            tree.matching_quotes(at, &char_at)
+        };
+        // Rust: before the opening quote, after it, before and after the closing one.
+        let rust = "fn f() { let s = \"ab\"; let c = 'x'; let l: &'static str = s; }";
+        let (open, close) = (rust.find('"').unwrap(), rust.rfind('"').unwrap());
+        for at in [open, open + 1, close, close + 1] {
+            assert_eq!(
+                quotes(Language::Rust, rust, at),
+                Some((open, close)),
+                "{at}"
+            );
+        }
+        assert_eq!(quotes(Language::Rust, rust, open + 2), None);
+        let c = rust.find('\'').unwrap();
+        assert_eq!(quotes(Language::Rust, rust, c), Some((c, c + 2)));
+        // A lifetime's quote is no string's.
+        let life = rust.find("'static").unwrap();
+        assert_eq!(quotes(Language::Rust, rust, life), None);
+        // HTML's attribute values, and a Markdown file's HTML.
+        let html = "<img src=\"a.gif\" alt='An x'>";
+        let (open, close) = (html.find('"').unwrap(), html.rfind('"').unwrap());
+        assert_eq!(quotes(Language::Html, html, open), Some((open, close)));
+        assert_eq!(quotes(Language::Html, html, close + 1), Some((open, close)));
+        let (open, close) = (html.find('\'').unwrap(), html.rfind('\'').unwrap());
+        assert_eq!(quotes(Language::Html, html, close), Some((open, close)));
+        let md = "Text.\n\n<p align=\"center\">\n  x\n</p>\n";
+        let (open, close) = (md.find('"').unwrap(), md.rfind('"').unwrap());
+        assert_eq!(
+            quotes(Language::Markdown, md, open + 1),
+            Some((open, close))
+        );
+        // JSON, TOML, Python, JavaScript.
+        let json = "{\"k\": \"v\"}";
+        assert_eq!(quotes(Language::Json, json, 1), Some((1, 3)));
+        assert_eq!(quotes(Language::Json, json, 9), Some((6, 8)));
+        let toml = "name = \"weep\"\n";
+        assert_eq!(quotes(Language::Toml, toml, 7), Some((7, 12)));
+        let py = "x = 'a' + \"\"\"doc\"\"\"\n";
+        assert_eq!(quotes(Language::Python, py, 4), Some((4, 6)));
+        assert_eq!(
+            quotes(Language::Python, py, py.find("\"\"\"").unwrap()),
+            None
+        );
+        let js = "const a = `t` + \"u\";";
+        assert_eq!(quotes(Language::JavaScript, js, 10), Some((10, 12)));
+        assert_eq!(
+            quotes(Language::JavaScript, js, js.len() - 1),
+            Some((16, 18))
+        );
+        // No quote at the caret: nothing.
+        assert_eq!(quotes(Language::JavaScript, js, 2), None);
     }
 
     #[test]

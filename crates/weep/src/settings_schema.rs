@@ -197,6 +197,11 @@ const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
     ("\"all\"", "On every wrapped line"),
     ("\"off\"", "Off"),
 ];
+// WEEP's own (`weep.editor.currentLineHighlight`).
+const CURRENT_LINE_HIGHLIGHTS: &[(&str, &str)] = &[
+    ("\"row\"", "The caret's row"),
+    ("\"line\"", "The whole wrapped line"),
+];
 // WEEP's own (`weep.html.obsoleteAttributes`).
 const OBSOLETE_ATTRIBUTES: &[(&str, &str)] = &[
     ("\"warning\"", "Warning"),
@@ -620,6 +625,15 @@ pub const SECTIONS: &[Section] = &[
                         "\"vscode\"",
                     )
                     .centred(),
+                    // WEEP's own: the JetBrains IDEs' wash of the caret's row
+                    // alone on a soft-wrapped line, or Fleet's of the line.
+                    item(
+                        "On a wrapped line, highlight",
+                        "weep.editor.currentLineHighlight",
+                        Kind::Dropdown(CURRENT_LINE_HIGHLIGHTS),
+                        "\"row\"",
+                    )
+                    .centred(),
                     // WEEP's own, after Fleet's rows (so not beside "Enable soft
                     // wraps"): the marks at a soft wrap (the IDEs' soft
                     // wrap indicators, `editor/wrap_marks.rs`).
@@ -776,6 +790,17 @@ pub const SECTIONS: &[Section] = &[
                         "A click on a handle opens the column's or row's toolbar",
                     ),
                 ],
+            },
+            // WEEP's own: the toolbar over a Markdown selection
+            // (`editor/md_select.rs`). The label is WEEP's words.
+            Group {
+                title: Some("Markdown"),
+                items: &[described(
+                    "Show a toolbar over selected text",
+                    "weep.markdown.selectionToolbar",
+                    "true",
+                    "Heading level, bold, italic, strikethrough, code, link and lists, over a selection made with the mouse",
+                )],
             },
             // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
             // 1.48.261 probe); the labels are estimates, the keys and
@@ -1470,6 +1495,7 @@ mod tests {
                 "New File",
                 "Spelling",
                 "Markdown Tables",
+                "Markdown",
                 "Smart Mode"
             ]
         );

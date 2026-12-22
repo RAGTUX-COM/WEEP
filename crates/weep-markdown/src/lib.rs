@@ -30,5 +30,8 @@ pub use blocks::{
     changed_blocks, parse, slug, Align, Block, Image, Inline, Item, Kind, Markdown, Run, Style,
     Text,
 };
-pub use edit::{create_code, create_link, for_each, toggle_italic, toggle_wrap, Edit};
+pub use edit::{
+    create_code, create_link, for_each, heading_level, set_heading, toggle_italic, toggle_list,
+    toggle_wrap, Edit, ListKind,
+};
 pub use html::Dim;

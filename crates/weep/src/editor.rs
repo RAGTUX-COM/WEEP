@@ -22,6 +22,7 @@ mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
 mod markers; // M10: a conflicted file's marker blocks and their chips
+mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
@@ -354,6 +355,9 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq)]
 struct ViewOptions {
     active_line: bool,
+    /// WEEP's own `weep.editor.currentLineHighlight` `row`: the wash on the
+    /// caret's display row alone, not on every row of a soft-wrapped line.
+    active_row: bool,
     /// `weep.editor.highlightStyle` is `vscode`: the word at the caret in any
     /// file, the selection's other matches, no line wash under a selection.
     vscode_highlight: bool,
@@ -447,6 +451,7 @@ impl ViewOptions {
     fn from(settings: &Settings) -> ViewOptions {
         ViewOptions {
             active_line: settings.editor_active_line_highlight_enabled(),
+            active_row: settings.weep_editor_current_line_highlight() == "row",
             vscode_highlight: settings.weep_editor_highlight_style() == "vscode",
             indent_guides: settings.editor_show_indent_guides(),
             foldings: settings.editor_show_foldings(),
@@ -1471,6 +1476,8 @@ pub struct EditorView {
     vim: Option<vim::VimState>,
     /// A Markdown table's handles, toolbar and typing (`editor/md_table.rs`).
     md_table: md_table::TableState,
+    /// The toolbar over a Markdown selection (`editor/md_select.rs`).
+    md_select: md_select::SelectToolbar,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1628,6 +1635,7 @@ impl EditorView {
             markers: None,
             vim: None,
             md_table: Default::default(),
+            md_select: Default::default(),
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -4613,6 +4621,8 @@ impl EditorView {
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
+        // A Markdown selection's toolbar waits for the button's release.
+        self.md_select_mouse_up();
         // Selected text let go: moved, or copied with Ctrl (Option on macOS).
         self.drop_selection(text_drag::copies(&event.modifiers), cx);
         // Vim mode: a drag's selection is visual mode, a click normal mode.
@@ -6094,6 +6104,7 @@ impl EditorView {
         let read_only_card = self.render_read_only_hint(window, cx);
         let marker_chips = self.render_marker_chips(window, cx);
         let md_table = self.render_md_table(window, cx);
+        let md_select = self.render_md_select(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
@@ -6195,6 +6206,7 @@ impl EditorView {
             .children(read_only_card)
             .children(marker_chips)
             .children(md_table)
+            .children(md_select)
     }
 }
 
@@ -7317,6 +7329,22 @@ impl Element for EditorElement {
                 if let Some((open, close)) = pair {
                     boxes.push((open..open + 1, BoxKind::Bracket));
                     boxes.push((close..close + 1, BoxKind::Bracket));
+                } else if let Some((open, close)) = {
+                    // A rope's clone shares its text.
+                    let rope = doc.buffer.rope().clone();
+                    // Quotes are ASCII: a byte that is not is no quote.
+                    let char_at = |b: usize| rope.get_byte(b).filter(u8::is_ascii).map(char::from);
+                    doc.edited_tree()
+                        .and_then(|t| t.matching_quotes(byte, &char_at))
+                } {
+                    // The caret beside a string's quote: its two quotes,
+                    // as the IDEs box them.
+                    let (open, close) = (
+                        doc.buffer.byte_to_char(open),
+                        doc.buffer.byte_to_char(close),
+                    );
+                    boxes.push((open..open + 1, BoxKind::Bracket));
+                    boxes.push((close..close + 1, BoxKind::Bracket));
                 } else if let Some((open, close)) =
                     doc.edited_tree().and_then(|t| t.matching_tags(byte))
                 {
@@ -8228,8 +8256,13 @@ impl Element for EditorElement {
                 }
                 // The current line's wash, across gutter and text alike, under
                 // everything else on the row (it stays under a selection).
+                // With `weep.editor.currentLineHighlight` `row` (the JetBrains
+                // IDEs'), only the display row a caret is on; another view's
+                // wash (`line_wash`) stays the whole line's.
+                let row_only = options.active_row && prepaint.line_wash.is_none();
                 if (options.active_line || prepaint.line_wash.is_some())
                     && caret_rows.contains(&laid.row)
+                    && (!row_only || caret_on_display_row(prepaint, laid))
                 {
                     let color = if let Some(wash) = prepaint.line_wash {
                         wash
@@ -8245,7 +8278,10 @@ impl Element for EditorElement {
                     // Soft-wrapped, Fleet washes the line as one box over its display
                     // rows, clear of the scrollbar and rounded at both ends (M10 pass,
                     // `wrap`: 382-1266 x 98-164 for a line of three rows).
-                    if options.soft_wrap {
+                    if options.soft_wrap && row_only {
+                        // One row: a box of its own, clear of the scrollbar.
+                        wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
+                    } else if options.soft_wrap {
                         let continued = prepaint
                             .rows
                             .get(ix + 1)
@@ -9352,7 +9388,10 @@ fn paint_tui(
             );
         }
         // The current line: the row's whole cells, gutter included.
-        if options.active_line && caret_rows.contains(&laid.row) {
+        if options.active_line
+            && caret_rows.contains(&laid.row)
+            && (!options.active_row || caret_on_display_row(prepaint, laid))
+        {
             let color = if prepaint.focused {
                 theme.current_line_focused
             } else {
@@ -10004,6 +10043,16 @@ fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> 
         }
         None => laid.shaped.width,
     }
+}
+
+/// Whether a caret is on this display row of its line (the row's own
+/// segment of a soft-wrapped line; a line's only row when it has a caret).
+fn caret_on_display_row(prepaint: &Prepaint, laid: &LaidOutRow) -> bool {
+    prepaint.selections.iter().any(|(_, p)| {
+        p.row == laid.row
+            && (laid.cols.contains(&p.column)
+                || (p.column == laid.cols.end && !next_segment_owns(prepaint, laid, p.column)))
+    })
 }
 
 /// A caret at the boundary between two wrapped segments belongs to the

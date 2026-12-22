@@ -578,6 +578,19 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// `weep.editor.currentLineHighlight`: what the current line's wash
+    /// (`editor.activeLineHighlightEnabled`) covers on a soft-wrapped line,
+    /// `row` (the default, the owner's choice of 2026-12-21: the display
+    /// row the caret is on, as the JetBrains IDEs wash it) or `line`
+    /// (Fleet's: every row of the line, as one box). An unknown value is
+    /// `row`.
+    pub fn weep_editor_current_line_highlight(&self) -> &str {
+        match self.str("weep.editor.currentLineHighlight") {
+            Some(s @ ("row" | "line")) => s,
+            _ => "row",
+        }
+    }
+
     /// `weep.html.obsoleteAttributes`: how an obsolete HTML attribute
     /// (`align` on a `<p>`) is reported in HTML files and in a Markdown
     /// file's HTML, after the JetBrains IDEs' "Obsolete attribute"
@@ -1800,6 +1813,22 @@ mod tests {
         assert_eq!(corner("{}"), "ide");
         assert_eq!(corner(r#"{"weep.editor.corner": "fleet"}"#), "fleet");
         assert_eq!(corner(r#"{"weep.editor.corner": "rider"}"#), "ide");
+    }
+
+    #[test]
+    fn the_current_line_wash_is_the_carets_row_by_default() {
+        let wash = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_editor_current_line_highlight()
+                .to_string()
+        };
+        assert_eq!(wash("{}"), "row");
+        assert_eq!(
+            wash(r#"{"weep.editor.currentLineHighlight": "line"}"#),
+            "line"
+        );
+        assert_eq!(wash(r#"{"weep.editor.currentLineHighlight": 1}"#), "row");
     }
 
     #[test]

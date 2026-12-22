@@ -930,6 +930,10 @@ impl EditorView {
         if self.md_table_close(cx) {
             return;
         }
+        // A Markdown selection's toolbar (`editor/md_select.rs`).
+        if self.md_select_close(cx) {
+            return;
+        }
         if self.smart.completion.take().is_some() {
             cx.notify();
             return;
