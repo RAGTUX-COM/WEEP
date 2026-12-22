@@ -1513,7 +1513,10 @@ mod tests {
         assert_eq!(test_runner_of_run_type("jest"), Some("jest"));
         assert_eq!(test_runner_of_run_type("vitest"), Some("vitest"));
         assert_eq!(test_runner_of_run_type("node"), Some("node-test"));
-        assert_eq!(test_runner_of_run_type("gradle"), None);
+        // The Java and Kotlin pack's rung 3: Fleet's `gradle` rows are read
+        // by Gradle's runner.
+        assert_eq!(test_runner_of_run_type("gradle"), Some("gradle-test"));
+        assert_eq!(test_runner_of_run_type("maven-run"), None);
         for l in LANGUAGES {
             for (i, (kind, _)) in l.test_runners.iter().enumerate() {
                 assert!(of_run_type(kind).is_some(), "{}: {kind}", l.id);

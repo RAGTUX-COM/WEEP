@@ -370,6 +370,30 @@ Rung 5 (lane E) added these:
     file icon, the tui glyphs `▲` and `▼`; WEEP has no drawing of Gradle's or Maven's own
     (Fleet's are not taken).
 
+Rung 3 (lane C, tests) added these:
+
+16. **Gradle's test tasks run every time from the Tests tool** (the init script's
+    `upToDateWhen { false }` and no cached result), and a `--tests` filter may match nothing
+    in a project (`failOnNoMatchingTests = false`). The alternative is IDEA's
+    `cleanTest`-style task before `test` or Gradle's `--rerun`.
+17. **Every followed Gradle test run gets `--console=plain` and `--continue`**, so one
+    project's failures do not stop another's.
+18. **A test's rows**: under its test task (Gradle) or module (Maven), its outermost class,
+    nested classes and a parameterized test's invocations as groups, the display name where
+    the run gives one; passed tests shown (IDEA's Gradle route hides them by default; the
+    common tree shows all).
+19. **Coverage needs no edit of the build files**: Gradle's own `jacoco` plugin applied by the
+    init script (its agent from the project's repositories), Maven's JaCoCo plugin by its full
+    pinned name `0.8.14` with `-Dmaven.test.failure.ignore=true`. Both may fetch on the user's
+    click. IDEA's own route (its agent on a JVM it starts) is decision 4's no.
+20. **Maven runs followed**: `test`, `verify`, `integration-test` and Surefire's and Failsafe's
+    goals; `package`, `install` and `deploy` stay in a run tab though they run tests.
+21. **A Maven gutter row runs from the reactor's top** with `-pl <module> -am` (a module run
+    alone in its folder fails when it needs a sibling not installed).
+22. **The wrapper only when its distribution is downloaded** (decision 6) for the rows this
+    lane makes, else `gradle`/`mvn` on `PATH`: a check of `~/.gradle/wrapper/dists` and
+    `~/.m2/wrapper/dists`, lane B's builders to settle at the join.
+
 ## The list of what will be missing
 
 What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
@@ -506,6 +530,8 @@ Sizes as the roadmap's; the pack as a whole is XL.
 | 1 Smart | Decisions 1 and 2: JDT LS and `kotlin-lsp` rows, the network guard, the state folders, the settings | JDT LS 1.58.0, `kotlin-lsp` 271.4960.0 | M | `Server::network_key` (new), `state_folder_arg`, `init_settings_at`, `environment` | **Built 2026-12-22** ("Rung 1: the servers"); no install on a click; no JDT LS extras (its own notifications, `jdt://` documents) |
 | 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Built 2026-12-22**: the toolchain half (lane A, "Rung 2: the JDK") and the run half (lane B, "Rung 2: run") |
 | 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | Not started |
+| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Toolchain half built 2026-12-22** (lane A, "Rung 2: the JDK"); the run half (lane B) not started |
+| 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | **Built 2026-12-22** (lane C, "Rung 3: tests"); its rows are `command` rows until lane B's `gradle` and `maven` types, and Coverage reaches the app with lane E's build tools |
 | 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
 | 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row; **new: a row's `more_build_tools`** | **Built 2026-12-22** (lane E, "Rung 5: build"); `gradle.autoImportOnSave` not read; rows are `command` rows until lane B's types |
 | 6 IDEA's own | Candidates, each small: a stack trace's lines as links; JDT LS' decompiled classes read-only; "Generate" as a list (JDT's source actions); JDT's `java.project.*` class path view; Javadoc preview; `.sdkmanrc` written by "Select JDK"; type hierarchy's subtypes tree; ktlint as a linter | | item by item | | Not started |
@@ -1179,6 +1205,168 @@ key to it needs `weep-lsp`'s server settings, outside this lane.
   - Windows and macOS: the wrappers' `.bat` and `.cmd` names and the cache folders are in
     code, run only on Linux.
 
+## Rung 3: tests
+
+Built 2026-12-22 (`lane/java-test`, lane C), checked against nixpkgs' OpenJDK 21.0.13.1, Gradle
+8.14.4 and Maven 3.9.12 (Surefire 3.2.5, its default), with JUnit Jupiter 5.11.4, JUnit 4.13.2,
+TestNG 7.10.2, Kotlin 2.1.21's `kotlin.test` and JaCoCo 0.8.13 (Gradle's) and 0.8.14 (Maven's
+plugin). Two runners behind the common seam (`weep_run::testing::runner`), on the `java` and
+`kotlin` rows (`test_runners`): `gradle-test` for Fleet's `gradle` type, `surefire` for its
+`maven` type; `own_rows_only` is false, so a `command` row that runs Gradle's tests or Maven's is
+followed too. What both share is `weep_run::testing::junit`.
+
+**Gradle** (`weep_run::testing::gradle`, decision 4):
+
+- **Followed**: `gradle` or a project's `gradlew` with a test task among its tasks (`test`,
+  `:app:test`, `integrationTest`; not `cleanTest`, `compileTestJava`, `jacocoTestReport`), no
+  `--dry-run`, help or `tasks`.
+- **The init script** (`testing/gradle/weep-tests.gradle`, WEEP's own writing, built in) is
+  written into WEEP's cache (`test-reports/weep-gradle-tests.gradle`, rewritten only when it
+  differs) and passed with `--init-script`; nothing is written into the project. On every
+  `Test` task it adds a test listener and an output listener that print one line an event,
+  `##weep-test {json}`: the task with its project's folder, a class started, a test started,
+  its output, its end with result, time and failures (Gradle's own failure details since 7.6:
+  the framework's message, class, stack trace and, for an assertion, its expected and actual
+  values; the exception alone before), a class's end with a failure outside its tests, the
+  task's end. It also makes each test task run every time (`upToDateWhen { false }`, no cached
+  result: a run the user asked of the Tests tool runs the tests) and lets a `--tests` filter
+  match nothing in a project (`failOnNoMatchingTests = false`), so that a rerun naming one
+  project's tests in several tasks does not fail the others. Checked under the configuration
+  cache too (`org.gradle.configuration-cache=true`: stored, then reused, the events the same).
+- **The plan** adds `--console=plain` and `--continue` (a project's failed tests do not stop
+  another's) unless the command has them. **Nothing for the network** (decision 10): a test run
+  is the user's act and runs Gradle as the user's shell would; the live tests add `--offline`
+  themselves.
+- **The tree**: each test task (`:test`, `:app:test`; the tool leaves a lone one out), its
+  outermost classes (their `@DisplayName` as the label), a nested class (`@Nested`, a JUnit 4
+  static nested class) a group, a parameterized test's invocations under their method
+  (`positive(int)` over `[2] 2`); a test's row shows its display name where the run gave one
+  (`strings differ`, `[2] 2`; through the plan's `junit::Displays`, which its reader fills and
+  its dialect reads). A test's name, which its events carry and filters are made from, is its
+  class's binary name, `#` and Gradle's name: `demo.CalcTest$Negative#halvesDown()`.
+- **Places**: a test's row jumps to its method, read as text from its class's file
+  (`src/<set>/{java,kotlin,groovy,scala}/<package>/<Class>.java` or `.kt`, else a Kotlin file of
+  the package that declares the class); a failure's place is the stack trace's first frame in
+  the test's class (else in any class of the project's sources).
+- **Failures**: the two sides from Gradle's details, else from the message (JUnit 5's
+  `msg ==> expected: <a> but was: <b>`, JUnit 4's `expected:<a> but was:<b>`, TestNG's
+  `expected [a] but found [b]`), "expected" on the left; an exception that is no assertion
+  says its class (`java.lang.IllegalStateException: boom`). A class failing outside its tests
+  is a failed row `(class failed)`.
+- **Without the script's lines** (a Gradle that could not take it), the run's end reads
+  Gradle's own JUnit XML, `build/test-results/<task>/TEST-*.xml` written during the run,
+  four folders down (those names are display names, so such a run's rerun filters are rough).
+  A build that fails before the tests (a compiler's error) is said as the build's failure.
+- **Rerun failed**: the failed tests' tasks with `--tests <class>.<method>` each (a nested
+  class by its binary name, `demo.A$B.m`, as Gradle and IDEA's own Tooling API runs take it;
+  a parameterized test's method whole; a `(class failed)` row its class), the run's other
+  options kept, its own `--tests` dropped.
+
+**Maven** (`weep_run::testing::surefire`):
+
+- **Followed**: `mvn` or `mvnw` through `test`, `verify`, `integration-test`, `surefire:test`
+  or `failsafe:integration-test`, tests not skipped (`-DskipTests`, `-Dmaven.test.skip`).
+  `package`, `install` and `deploy` run tests too but stay in a run tab.
+- **The plan** runs the command as it is, adding only `-Dsurefire.failIfNoSpecifiedTests=false`
+  to one that names tests (`-Dtest=`), so that a module with none of them passes.
+- **The reader**: Maven gives no event a test. A class's suite comes with its `Running
+  demo.CalcTest` line; at each count line (`Tests run: …, Time elapsed: … -- in <class>`;
+  `- in` before Surefire 3.2) the module's reports written since its `T E S T S` banner
+  (`target/surefire-reports/TEST-*.xml`, Failsafe's `failsafe-reports`; the module from
+  Maven's `--- surefire:…:test (default-test) @ <artifactId> ---` line and the modules'
+  `pom.xml` files, four folders down) give the class's tests: outcome, time, output, failure,
+  skip reason. Each case goes by its own `classname`: Surefire 3.2.5 wrote a JUnit 5 class's
+  nested class's tests and its own into the nested class's file and left the outer class's
+  empty (seen). The tree: the module (left out when alone), the outermost class, as Gradle's;
+  Surefire names a test by its method (`strings`, `positive(int)[2]`), not its display name.
+- **Rerun failed and one test**: `-Dtest=<class>#<m1>+<m2>,<class>` (Surefire's own selector,
+  checked against a nested class's `demo.CalcTest$Negative#halvesDown`).
+
+**The gutter** (`weep-syntax`'s `jvm_tests`): a Java method or Kotlin function annotated `Test`,
+`ParameterizedTest`, `RepeatedTest`, `TestFactory` or `TestTemplate` (JUnit 5, JUnit 4, TestNG,
+`kotlin.test`; by the annotation's last name), in a class, at any depth; a class with a test a
+group, the outermost titled by its full name with the file's package, a nested one by its own;
+`Disabled`, `Ignore` and TestNG's `enabled = false` skipped. The runners claim a file under a
+test source set (`src/<a set whose name says test>/`) of a project whose nearest build file is
+theirs (a Gradle file beside a `pom.xml` makes it Gradle's), and make a row for each icon:
+Gradle's the set's task (`test`, `integrationTest`) in the project's folder with `--tests`,
+Maven's `test` with `-Dtest=<class>#<method>` from the reactor's top folder (`-pl <module>
+-am` for a module of several). **These rows are `command` rows** (`gradle::stand_in`,
+`surefire::stand_in`) until lane B's `gradle` and `maven` types exist; the program is the
+project's wrapper when its distribution is already downloaded (`~/.gradle/wrapper/dists`,
+`~/.m2/wrapper/dists`), else `gradle` or `mvn` on `PATH` (decision 6). `pack.rs`' `offered_runs`
+offers one row per Gradle project and test set and per Maven module with test sources ("All
+tests in app"), written into run.json only on Edit.
+
+**Coverage** (`weep_run::testing::jacoco`): JaCoCo's XML report read as per-line hits (a line
+that ran one hit, JaCoCo counting none; partial where some of its instructions or branches never
+ran), each file found by its package in the project's source folders, as the Coverage tool's
+neutral shape; two `Coverer`s, `GRADLE_COVERER` and `MAVEN_COVERER`, which lane E's build tools
+hand the tool. **No build file is edited**:
+
+- Gradle: the same init script with `-Dweep.jacoco.xml=<file>` applies Gradle's own `jacoco`
+  plugin to every project with Java's plugin, runs `jacocoTestReport` after `test` and writes
+  each project's XML report to WEEP's file in the system's temporary folder (named on the
+  script's `coverage` lines; removed after reading). Gradle's agent comes from the project's
+  repositories as any dependency does.
+- Maven: JaCoCo's Maven plugin by its full, pinned name, `org.jacoco:jacoco-maven-plugin:0.8.14`
+  (`prepare-agent`, the row's phases, `report`), with `-Dmaven.test.failure.ignore=true` so that
+  failed tests still leave their report; each module's `target/site/jacoco/jacoco.xml`.
+
+Both are the user's click with the user's network, as a test run (decision 10); they leave
+what the build tools leave (`build/jacoco/test.exec`; `target/jacoco.exec`, `target/site/jacoco`).
+IDEA's way (its JaCoCo agent on a JVM it starts itself, never through Gradle: the probe) needs a
+class path WEEP does not compute (decision 4).
+
+- **Tested** (gpui-free): `weep-run`'s `testing::junit` (names, rows, display names, the
+  messages' sides, stack frames, the declarations' scan, JUnit XML, places in a Kotlin file of
+  another name), `testing::gradle` (commands, the script written once into the cache, the
+  reader on runs captured from Gradle 8.14.4 with the script, `fixtures/`: JUnit 5, JUnit 4,
+  TestNG, Kotlin and two projects of one build; a build failing before its tests, the XML
+  read without the script; rerun's arguments; the gutter's claim and rows; the wrapper's
+  check), `testing::surefire` (the same on a captured Maven run with its two reports), and
+  `testing::jacoco` (the report, merging, the coverers' arguments and words); and against the
+  real tools, offline, every JVM's home in a temporary folder: Gradle runs the JUnit 5
+  project live, its failed tests again and one nested test by the gutter's row; Maven the same
+  by `-Dtest`; JaCoCo through each, `Calc.java`'s lines as the tests ran them. `weep-syntax`'s
+  `jvm_tests` (Java's and Kotlin's shapes); `weep`'s `pack::tests::jvm_tests_wait_for_a_java_or_kotlin_file`
+  (rule 4: build files alone offer nothing). `cargo test -p weep-run` (290), `-p weep-syntax`
+  (123), `-p weep-lang`, `-p weep-pack`, `-p weep` (998).
+- **The live tests' jars**: `WEEP_TEST_GRADLE_USER_HOME` names a Gradle user home holding JUnit
+  5.11.4 and Gradle's JaCoCo, `WEEP_TEST_MAVEN_REPO` a Maven repository holding Surefire's JUnit
+  Platform provider, JUnit 5.11.4 and `jacoco-maven-plugin` 0.8.14 (each primed once by a run of
+  the tests' own project with the network, into scratch folders); without them, or without
+  `gradle`, `mvn` and `java` on `PATH`, those tests skip with a message.
+- **Seen** on a screen at scale 2 (`xprobe.py`), OpenJDK 21.0.13.1, Gradle 8.14.4 and Maven 3.9.12
+  on `PATH`, every JVM's home and Gradle's user home in a scratch folder, a workspace of a Gradle
+  JUnit 5 project, a Gradle Kotlin project and a Maven JUnit 5 project. In the `fleet` skin
+  (display 510): the run icons on `CalcTest`'s class and each test method; its menu ("Run
+  'CalcTest'", "Debug 'CalcTest'"); the class run, the Tests tool filling as Gradle ran (4
+  failed, 4 passed, 1 ignored; `Negative > halvesDown()`, `positive(int) > [1] 1, [2] 2, [3] 3`,
+  `strings differ`), a failed invocation's pane with its trace; Rerun Failed running again; a
+  Kotlin file's icons (`` `doubles two` ``) and one test by its icon (`CalcTest.doubles two`,
+  1 passed). In the `tui` skin (display 511): the Maven project's icons (`▶` in the gutter's
+  first cell), its class run through Surefire with the same tree in method names (`[2]`, the
+  module's row left out), the failed test's trace, and `± Diff` showing expected `2` and actual
+  `3`. The daemons the app's runs left stopped after (`gradle --stop` under the scratch user
+  home); nothing written into the real home.
+- **Left** (for the owner, and the join):
+  - **Coverage is not reachable in the app yet**: the coverers are lane E's build tools' to
+    hand the Coverage tool (`coverage: Some(GRADLE_COVERER)`, `Some(MAVEN_COVERER)`); tested
+    against the real tools only, not seen on a screen.
+  - **The rows are `command` rows** (`gradle::stand_in`, `surefire::stand_in`, the offered rows
+    and the gutter's) until lane B's `gradle` and `maven` types; Fleet's `gradle` rows of a
+    run.json do not run before that.
+  - **Debug one test** (`Runner::debug_one`) is none: rung 4's (lane D).
+  - Maven's tree has no display names (Surefire's XML names methods) and no live row per test
+    (a class's tests come at its end, decision 4). Maven's offered row for a module of several
+    runs `-pl <module> -am`, so the modules it needs run their tests too.
+  - The comparison's title names the test's full name (`demo.CalcTest#positive(int)[2]`), not
+    its row's words (the common tool's form).
+  - A Gradle run read from its XML (no script lines) names tests by their display names, so
+    its rerun filters may match nothing.
+  - Not checked: Gradle before 7.6 (the script's fallback to the exception), Spock and Kotest
+    (they run through the same task and show as their engines name them), JUnit 6, Windows.
 ## Ids
 
 WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
@@ -1189,11 +1377,20 @@ tests. Rung 5: the build tool names `gradle` and `maven`, the row field `more_bu
 key `weep.maven.registryLookups`, the cache folders `maven-central/` and `gradle/`, the init
 script's tasks `weepTasks` and `weepResolve`; Fleet's `maven.home` and `maven.user.settings`
 read; `WEEP_TEST_MAVEN_REPO` and `WEEP_MAVEN_ONLINE` for the tests.
+yet in use: `weep.maven.registryLookups`. Rung 2's
+toolchain half: the kind `jdk`; Fleet's `java.runtimes` and `java.terminal.addJavaToolchain`
+read; `WEEP_TEST_JDK` for the tests. Rung 3: the runners `gradle-test` and `surefire`, the init
+script `weep-gradle-tests.gradle` and its `##weep-test` lines, the system property
+`weep.jacoco.xml`, the row names `(class failed)` and `All tests in <project>`;
+`WEEP_TEST_GRADLE_USER_HOME` and `WEEP_TEST_MAVEN_REPO` for the tests.
 
 ## Left
 
 - The lanes of rungs 3 to 5 (rung 2 built, both halves), and rung 6.
 - The owner's points (1 to 21 in "For the owner").
+- The lanes of rungs 2 (run half), 4 and 5, and rung 6; rung 3's left points ("Rung 3:
+  tests").
+- The owner's nine points.
 - Maven in IDEA (the probe's gap); vscode-java-test; Kotlin debugging; Windows and macOS.
 
 ## Out, and why

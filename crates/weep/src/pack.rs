@@ -320,6 +320,17 @@ pub fn offered_runs(
         taken.extend(out.iter().cloned());
         out.extend(weep_run::jvm::offered_rows(root, &files, &taken));
     }
+    // The Java and Kotlin pack's rung 3: a test row per Gradle project's
+    // and Maven module's test sources (Fleet's `gradle` and `maven` rows).
+    if present.runs_type("gradle") || present.runs_type("maven") {
+        use weep_run::testing::{gradle, surefire};
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        let rows = gradle::offered_test_rows(root, &files, &taken);
+        taken.extend(rows.iter().cloned());
+        out.extend(rows);
+        out.extend(surefire::offered_test_rows(root, &files, &taken));
+    }
     out
 }
 
@@ -1822,6 +1833,72 @@ mod tests {
         assert_eq!(run_notice("command", line, &[]), None);
     }
 
+    /// The Java and Kotlin pack's rung 3 (rule 4): the Tests tool, the
+    /// test rows offered for Gradle projects and Maven modules and their
+    /// runners come with a Java or Kotlin file; the build files alone
+    /// bring none of them, and nothing runs until asked.
+    #[test]
+    fn jvm_tests_wait_for_a_java_or_kotlin_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("settings.gradle", "include 'app'\n");
+        write("app/build.gradle", "plugins { id 'java' }\n");
+        write(
+            "svc/pom.xml",
+            "<project><artifactId>svc</artifactId></project>",
+        );
+        let alone = ["settings.gradle", "app/build.gradle", "svc/pom.xml"];
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let quiet = present(&alone);
+        assert!(!quiet.offers(Tool::Tests));
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        for file in [
+            "app/src/test/java/demo/ATest.java",
+            "app/src/test/kotlin/demo/ATest.kt",
+        ] {
+            let with: Vec<&str> = alone
+                .iter()
+                .copied()
+                .chain([file, "svc/src/test/java/demo/STest.java"])
+                .collect();
+            let here = present(&with);
+            assert!(here.offers(Tool::Tests), "{file}");
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            let shown: Vec<&str> = offered.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(shown, ["All tests in app", "All tests in svc"], "{file}");
+            let runners: Vec<String> = offered
+                .iter()
+                .map(|row| {
+                    let command = row.command(root, None).unwrap();
+                    test_runner_for(&row.kind, &command)
+                        .expect("the Tests tool runs it")
+                        .id
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(runners, ["gradle-test", "surefire"]);
+        }
+        let java = weep_lang::language("java").unwrap();
+        let kotlin = weep_lang::language("kotlin").unwrap();
+        let ids: Vec<String> = test_runners(java).map(|r| r.id.to_string()).collect();
+        assert_eq!(ids, ["gradle-test", "surefire"]);
+        assert_eq!(test_runners(kotlin).count(), 2);
+        // A Kotlin script or a build file of Groovy has no runner.
+        assert_eq!(
+            test_runners(weep_lang::language("kotlinscript").unwrap()).count(),
+            0
+        );
+        assert_eq!(
+            test_runners(weep_lang::language("groovy").unwrap()).count(),
+            0
+        );
+    }
+
     /// The C# and F# pack's rung 3 (rule 4): the Tests tool, the test rows
     /// offered for test projects and the runner come with a C# or F# file;
     /// a test project and its solution alone bring none of them, and
@@ -2014,7 +2091,8 @@ mod tests {
     fn a_row_without_a_rung_yields_nothing_of_it() {
         let sql = weep_lang::language("sql").unwrap();
         assert!(test_runners(sql).next().is_none());
-        assert!(test_runner_of_run_type("gradle").is_none());
+        // Fleet's `jps-run` is IntelliJ's own build, no language's here.
+        assert!(test_runner_of_run_type("jps-run").is_none());
         assert!(test_runner_of_run_type(COMMAND).is_none());
         // The web rows have a runner for each of their test types.
         let runners: Vec<String> = test_runners(web()).map(|r| r.id.to_string()).collect();

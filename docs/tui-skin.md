@@ -990,7 +990,10 @@ Rungs 0 and 1 draw nothing new. The files' glyphs are letters in the icons' colo
 for Java, `K` (red) for Kotlin and a Kotlin script, `G` (green) for Groovy and a `build.gradle`
 (`skin::file_glyph`; a `.properties` file and `pom.xml` keep the plain dot). A missing server's
 card is the Smart Mode card as for any server. Seen 2026-12-22 (`xprobe.py`, display 411): the
-tree, the tab and a Kotlin file's colours, the card for a missing Kotlin server.
+tree, the tab and a Kotlin file's colours, the card for a missing Kotlin server. Rung 3 draws
+nothing new either: a Java or Kotlin test's run icon is the gutter's `▶`, its run the Tests tool's
+tree and its `± Diff`. Seen 2026-12-22 (display 511): a Maven project's icons, its run through
+Surefire in the tree, a failed test's trace and its expected and actual in the diff.
 
 Rung 2's runs draw nothing new either: a `main`'s icon is the gutter's `▶` cell, the offered
 `gradle` and `maven-run` rows are the Run popup's rows in its box, a run's output the run tab's

@@ -31,6 +31,10 @@ build_tool = "gradle"
 manifests = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "libs.versions.toml"]
 manifest_alone = false
 more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
+# Rung 3: Gradle's test tasks read through WEEP's init script, Maven's
+# Surefire (`weep_run::testing::gradle`, `surefire`), on Fleet's `gradle`
+# and `maven` types.
+test_runners = [{ run_type = "gradle", runner = "gradle-test" }, { run_type = "maven", runner = "surefire" }]
 
 [[language]]
 id = "kotlin"
@@ -49,6 +53,7 @@ build_tool = "gradle"
 manifests = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "libs.versions.toml"]
 manifest_alone = false
 more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
+test_runners = [{ run_type = "gradle", runner = "gradle-test" }, { run_type = "maven", runner = "surefire" }]
 
 # A Kotlin script: `build.gradle.kts`, `settings.gradle.kts`, a `.main.kts`.
 # A row of its own, so that a Java project's Gradle script in Kotlin does

@@ -7706,6 +7706,29 @@ are the common ones. Every value below is an estimate.
 | `-Dexec.args`' quoting | a word with a space in `"…"`, one with `"` in `'…'` | `exec_args`, for the exec plugin's own split |
 | A Gradle build file read for `application` | the `plugins { }` blocks' statements, `apply plugin:`, comments skipped | `gradle_app` |
 
+## Java and Kotlin: the tests (WEEP's own, the `java-test` lane, 2026-12-22)
+
+The pack's rung 3 (`docs/java.md`, "Rung 3: tests"). Fleet's JVM tests ran on its IntelliJ
+backend, not on this disk; IDEA's test tree was seen in the probe (`jetbrains-probe/idea`,
+behaviour only: its Gradle route's `--tests demo.AppTest.greetsTwice` filter form). The Tests
+and Coverage tools' surfaces are the common ones; every value below is an estimate or the build
+tools' own words.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A test's rows | the test task (`:test`, `:app:test`) or the Maven module (left out when alone), the outermost class by its simple name or `@DisplayName`, a nested class, a parameterized test's method (`positive(int)`) over its invocations, the test by its display name where the run gave one (`strings differ`, `[2] 2`), else by the build tool's name (`doubles()` from Gradle, `doubles` from Surefire) | `testing::junit::path`, `Displays` |
+| A class failing outside its tests | a failed row "(class failed)" | `gradle::CLASS_FAILED` |
+| A failed test's pane | its output, then each failure's stack trace | `junit::failure_text` |
+| The comparison's sides | "expected" and "actual", expected on the left | `gradle::dialect` |
+| A test's place | its method's name in its class's file (`void name(`, `fun name(`), the name's first column | `junit::declared` |
+| A failure's place | the stack trace's first frame in the test's class, else in the project's sources | `junit::place` |
+| An offered row's name | "All tests in <project folder>", "(<set>)" after it for a set other than `test`; Maven's by `artifactId` | `gradle::offered_test_rows`, `surefire::offered_test_rows` |
+| A gutter row's name | `<Class>.<method>` or `<Class>` | `from_source` |
+| Coverage's words | "JaCoCo through Gradle", "JaCoCo through Maven"; "all the projects' tests", "all the modules' tests"; a failed Gradle test said `<Class>.<name> failed` | `testing/jacoco.rs` |
+| Coverage's hits | a line that ran is 1 (JaCoCo counts none), partial where an instruction or a branch on it never ran | `jacoco::file_hits` |
+| The report's freshness | a report written from a second before the module's `T E S T S` banner (Maven), a second before the run (Gradle's XML) | file systems' coarse times |
+| Folders searched | four levels for `pom.xml` modules and `build/test-results` | as Go's and .NET's walks |
+
 ## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
 
 The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,

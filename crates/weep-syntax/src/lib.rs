@@ -24,6 +24,7 @@ pub mod grammars;
 mod highlight;
 pub mod indent;
 mod jvm;
+mod jvm_tests;
 pub mod layers;
 mod markdown;
 /// A Markdown code span's key (WEEP's own, `docs/weep-ids.md`).

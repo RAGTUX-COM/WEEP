@@ -601,6 +601,23 @@ join). Names of WEEP's own:
 | `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A local Maven repository holding Maven's default lifecycle plugins, for `weep-maven`'s live test offline (skipped without it, or without `mvn` on `PATH`) |
 | `WEEP_MAVEN_ONLINE` | environment variable, for tests | Lets `weep-maven`'s test ask the real Maven Central for `junit:junit` (skipped without) |
 
+Rung 3, the tests (lane `java-test`, `docs/java.md` "Rung 3: tests") adds no action and no
+setting: the Tests tool, its rerun and the gutter's icons are the common ones; Fleet's `gradle`
+and `maven` types are the run half's (lane B) and the runners hang on them. Names of WEEP's
+own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-test` | test runner name (a `test_runners` entry of `packs/jvm`) | Gradle's test tasks read live through WEEP's init script (`weep_run::testing::gradle`), on Java's and Kotlin's rows for Fleet's `gradle` type and any `command` row running Gradle with a test task |
+| `surefire` | test runner name | Maven's Surefire and Failsafe: the console's class lines and each class's JUnit XML report (`weep_run::testing::surefire`), for Fleet's `maven` type and any `command` row running Maven's tests |
+| `weep-gradle-tests.gradle` | file in WEEP's cache (`test-reports/`) | WEEP's Gradle init script, passed with `--init-script`; never written into a project. A coverage run writes it into the system's temporary folder |
+| `##weep-test` | line prefix | The init script's lines on Gradle's standard output, each a JSON object (`e`: `task`, `suite`, `start`, `out`, `end`, `suite-end`, `task-end`, `coverage`) |
+| `weep.jacoco.xml` | JVM system property (`-D`), WEEP's own | Given to a Gradle coverage run: the init script applies Gradle's `jacoco` plugin and writes each project's XML report to the file it names (`<file>.<n>` after the first) |
+| `(class failed)` | test row name | A class that failed outside its tests (a `@BeforeAll`, a class not made): its row, rerun as the whole class |
+| `All tests in <project>` | offered row name | The test row offered per Gradle project's test set (`All tests in app (integrationTest)` for another set) and per Maven module (by its `artifactId`); `command` rows until the `gradle` and `maven` types are built, written into run.json only on Edit |
+| `WEEP_TEST_GRADLE_USER_HOME` | environment variable, for tests | A Gradle user home holding JUnit 5.11.4 and Gradle's JaCoCo; `weep-run`'s Gradle and JaCoCo tests run the real Gradle `--offline` with it and skip with a message without it |
+| `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A Maven local repository holding Surefire 3.2.5's providers, JUnit 5.11.4 and JaCoCo's plugin 0.8.14; `weep-run`'s Maven and JaCoCo tests run the real Maven `-o` with it and skip without it |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,
