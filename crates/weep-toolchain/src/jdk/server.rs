@@ -12,9 +12,19 @@
 //!   to set instead; the caller lays a value only where the settings have
 //!   none.
 //! - **Its own JVM** ([`environment`]): JDT LS runs on Java 21 or later
-//!   (its launcher refuses an older `JAVA_HOME`). Under a chosen JDK older
-//!   than that, the server's `JAVA_HOME` is the newest JDK found that can
-//!   run it; the project's JDK still reaches it as its runtime.
+//!   (its launcher refuses an older `JAVA_HOME`). Where the JDK it would
+//!   run on is older than that, the server's `JAVA_HOME` is the newest JDK
+//!   found that can run it; the project's JDK still reaches it as its
+//!   runtime.
+//! - **Nothing chosen** (the owner's decision of 2026-12-22, `docs/java.md`
+//!   point 10, after the .NET SDK's precedent: its servers keep the
+//!   install of the `dotnet` on `PATH`): the server is told no JDK and
+//!   finds its own from the environment, the one a shell's `java` is
+//!   (`JAVA_HOME`'s, else `PATH`'s: [`environment_jdk`]). Only where that
+//!   one cannot run the server (older than 21, or none) is the server
+//!   moved onto the newest JDK found, and then the environment's JDK, if
+//!   any, is told as its runtime and Gradle's JDK, so the project still
+//!   builds against what a shell would see ([`server_jdk`]).
 
 use super::{version_of, Toolchain};
 use serde_json::{json, Value};
@@ -65,32 +75,102 @@ pub fn settings_for(
     out
 }
 
+/// What a Java language server at a workspace is given of the JDKs
+/// ([`server_jdk`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerJdk {
+    /// The JDK told as the server's runtime and Gradle's ([`settings_for`]):
+    /// the chosen one; with nothing chosen, the environment's only where
+    /// the server was moved off it.
+    pub told: Option<Toolchain>,
+    /// The server's own `JAVA_HOME`, where the JDK it would run on cannot
+    /// run it ([`server_home`]).
+    pub home: Option<PathBuf>,
+}
+
+/// The JDK a shell's `java` is, among `found` (discovery's toolchains):
+/// `JAVA_HOME`'s where it is set (none when it names no home), else
+/// `PATH`'s. A launcher reads them in this order.
+pub fn environment_jdk(found: &[Toolchain], java_home_set: bool) -> Option<&Toolchain> {
+    let source = if java_home_set { "JAVA_HOME" } else { "PATH" };
+    found.iter().find(|t| t.source == source)
+}
+
+/// What a Java language server is given (the module's doc) under the JDK
+/// `chosen` for its workspace, or none, with the JDKs `found` and whether
+/// the environment sets `JAVA_HOME`.
+pub fn server_jdk(
+    chosen: Option<&Toolchain>,
+    found: &[Toolchain],
+    java_home_set: bool,
+) -> ServerJdk {
+    match chosen {
+        Some(chosen) => ServerJdk {
+            told: Some(chosen.clone()),
+            home: server_home(Some(chosen), found),
+        },
+        None => {
+            let own = environment_jdk(found, java_home_set);
+            let home = server_home(own, found);
+            ServerJdk {
+                told: home.as_ref().and(own).cloned(),
+                home,
+            }
+        }
+    }
+}
+
+/// [`server_jdk`] for a server started in `dir`, from the JDK chosen
+/// there and this machine's JDKs. Discovery runs (files alone) unless a
+/// JDK is chosen that runs the server.
+fn server_jdk_at(dir: &Path) -> ServerJdk {
+    let chosen = crate::active_of(super::ID, dir);
+    let runs = chosen
+        .as_ref()
+        .and_then(version_of)
+        .is_some_and(|v| v.major() >= SERVER_JAVA);
+    if runs {
+        return ServerJdk {
+            told: chosen,
+            home: None,
+        };
+    }
+    let found = super::discover(dir);
+    let java_home_set = std::env::var_os("JAVA_HOME").is_some_and(|v| !v.is_empty());
+    server_jdk(chosen.as_ref(), &found.toolchains, java_home_set)
+}
+
 /// What the JDK chosen for `dir` gives a Java language server's settings
 /// started there (the module's doc): pointers into its section and their
-/// values.
+/// values. With nothing chosen, Gradle's home alone, unless the server
+/// had to be moved off the environment's JDK ([`server_jdk`]).
 pub fn settings(dir: &Path) -> Vec<(String, Value)> {
-    let jdk = crate::active_of(super::ID, dir);
-    settings_for(jdk.as_ref(), dir, std::env::var_os("PATH").as_deref())
+    let jdk = server_jdk_at(dir);
+    settings_for(jdk.told.as_ref(), dir, std::env::var_os("PATH").as_deref())
 }
 
 /// The variables of a Java language server's process started in `dir`,
-/// over the chosen JDK's: `JAVA_HOME` the newest JDK found that runs the
-/// server where the chosen one is older than [`SERVER_JAVA`] (its version
-/// known); nothing otherwise.
+/// over the chosen JDK's (or, with none chosen, over the environment's):
+/// `JAVA_HOME` the newest JDK found that runs the server where the one it
+/// would run on is older than [`SERVER_JAVA`] or missing; nothing
+/// otherwise.
 pub fn environment(dir: &Path) -> Vec<(String, Option<String>)> {
-    let Some(chosen) = crate::active_of(super::ID, dir) else {
-        return Vec::new();
-    };
-    let found = super::discover(dir);
-    server_home(&chosen, &found.toolchains)
+    server_jdk_at(dir)
+        .home
         .map(|home| vec![("JAVA_HOME".to_string(), Some(home.display().to_string()))])
         .unwrap_or_default()
 }
 
-/// The home a server runs on under `chosen`, when not the chosen one's.
-pub fn server_home(chosen: &Toolchain, found: &[Toolchain]) -> Option<PathBuf> {
-    let old = version_of(chosen).is_some_and(|v| v.major() < SERVER_JAVA);
-    if !old {
+/// The home a server runs on when the JDK it would run on, `runs_on`,
+/// cannot run it: the newest found of [`SERVER_JAVA`] or later, where
+/// `runs_on` is older (its version known) or there is none. `None` where
+/// `runs_on` runs it, or nothing found does.
+pub fn server_home(runs_on: Option<&Toolchain>, found: &[Toolchain]) -> Option<PathBuf> {
+    let cannot = match runs_on {
+        Some(t) => version_of(t).is_some_and(|v| v.major() < SERVER_JAVA),
+        None => true,
+    };
+    if !cannot {
         return None;
     }
     found

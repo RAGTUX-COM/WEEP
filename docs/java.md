@@ -322,22 +322,38 @@ The servers and the network (rungs 0 and 1):
 
 The JDK (rung 2, lane A):
 
-10. **The kind follows the pin**: with nothing chosen, the detected JDK (the pin's, else
-    `JAVA_HOME`'s, `PATH`'s, SDKMAN's default, the newest) is applied, so every process under a
-    workspace with a Java or Kotlin file gets its `JAVA_HOME` and `bin` on `PATH`. The
-    alternative (as the .NET SDK's) changes nothing until the user chooses.
+10. **Decided by the owner (2026-12-22): the JDK aligns with the .NET SDK.** With nothing
+    chosen the detected JDK is shown, not applied: no process of the workspace and no new
+    terminal gets `JAVA_HOME` or a JDK's `bin` on `PATH` from WEEP until the user chooses a JDK
+    (the selector, `choose-jdk`, the `toolchains` setting). Built: the kind's `follows_pin` is
+    false, as the .NET SDK's, so `workspace/toolchains.rs`' `applied` gives nothing unchosen and
+    runs, tests, debugging and the build tools' rows start with the user's own environment,
+    as before the kind. The item and the selector still show the detected JDK (the pin's, else
+    `JAVA_HOME`'s, `PATH`'s, SDKMAN's default, the newest), checked in the selector, and a pin
+    nothing installed meets in the tooltip and as its row, as .NET's item shows the install
+    it detected. Choosing the detected JDK writes its `toolchains` entry
+    (`detected_runs_unchosen`), where Rust's and .NET's take it out: their detected toolchain
+    runs anyway, the JDK's does not. JDT LS with nothing chosen: point 12. Was: the kind
+    followed the pin and applied the detected JDK unchosen.
 11. **Pins in this order**: the version managers' files (nearest folder first; `.sdkmanrc`,
     `.tool-versions`, `.java-version`) over the build files (Gradle's toolchain, then Maven's
     `release`). A version manager states what runs; a build file what the code compiles for.
 12. **JDT LS runs on Java 21 or later whatever is chosen**: under an older choice its
-    `JAVA_HOME` is the newest JDK found that runs it, and the chosen one is its runtime.
+    `JAVA_HOME` is the newest JDK found that runs it, and the chosen one is its runtime. With
+    nothing chosen (point 10), after .NET's precedent (its servers keep the install of the
+    `dotnet` on `PATH`), JDT LS is told no JDK and finds its own from the environment: it runs
+    on the `java` a shell has (`JAVA_HOME`'s, else `PATH`'s), its default runtime and Gradle's
+    JDK its own. Only where that one is older than 21, or there is none, its `JAVA_HOME` is the
+    newest JDK found that runs it, and then the environment's JDK (where there is one) is told
+    as its runtime and `java.import.gradle.java.home`, so the project builds against what a
+    shell sees, not against the JDK WEEP moved the server onto.
 13. **The item's words** "Java 21.0.13.1" and "Select Java JDK..." (Node's form), not Fleet's
     bare "Select JDK"; with no JDK "No Java JDK". The action `choose-jdk` is titled "Select
     JDK" (point 45).
 14. **`java.terminal.addJavaToolchain` on by default** (Python's terminal key is): a new terminal
-    gets the JDK's `JAVA_HOME` and `bin`.
+    gets the chosen JDK's `JAVA_HOME` and `bin`; with nothing chosen (point 10) nothing.
 15. **Gradle's home from `PATH`** for a project with no wrapper, given to the offline import
-    (rung 1 needed it by hand).
+    (rung 1 needed it by hand), chosen JDK or not.
 
 Runs (rung 2, lane B):
 
@@ -930,8 +946,8 @@ SDK's and Go's). A toolchain is a **Java home**: a folder with `bin/java` and it
   Gradle's `JavaLanguageVersion.of(N)` or Kotlin's `jvmToolchain(N)` in `build.gradle.kts` or
   `build.gradle` (a commented line passed over), else `pom.xml`'s `maven.compiler.release`
   (one `${property}` of the file followed). Read as text, nothing evaluated.
-- **Detected** (`detect`), the kind follows the pin (`follows_pin`: a bare `java` reads none):
-  a manager's name is its install of that name (`.sdkmanrc`'s `21.0.2-tem` is
+- **Detected** (`detect`): shown, applied only once chosen (`follows_pin` false, as the .NET
+  SDK's, though a bare `java` reads no pin: the owner's decision, point 10). A manager's name is its install of that name (`.sdkmanrc`'s `21.0.2-tem` is
   `candidates/java/21.0.2-tem`), else the JDK whose version starts with the name's version
   (`JAVA_HOME`'s, `PATH`'s, else the newest); Gradle's toolchain wants that release exactly;
   Maven's `release` that release or later (the default where it meets it, else the lowest
@@ -949,7 +965,9 @@ SDK's and Go's). A toolchain is a **Java home**: a folder with `bin/java` and it
   the workspace (the resolver), a bare `java`, `javac`, `jar` its own; Fleet's
   **`java.terminal.addJavaToolchain`** ("Add workspace java runtime binaries to 'PATH'
   environment variable and set properly 'JAVA_HOME'") is the kind's terminal key, on unless the
-  workspace's settings turn it off, so a new terminal gets the same.
+  workspace's settings turn it off, so a new terminal gets the same. **With nothing chosen**
+  (point 10, since 2026-12-22) nothing: the processes and a new terminal have the user's own
+  environment. A choice of the detected JDK in the selector is written as any other.
 - **The item and the selector** (every kind's, `workspace/toolchains.rs`): "Java 21.0.13.1",
   the tooltip and the add row "Select Java JDK..." and "Add Java JDK..." (Node's form with
   the kind's name and noun; Fleet's own item read "Select JDK" with nothing chosen, seen in
@@ -970,13 +988,19 @@ keys win and a workspace's file cannot name one, `USER_ONLY`). The JDK's
   the `gradle` on `PATH`'s, links followed to the folder whose `lib` has the launcher (nixpkgs'
   and Homebrew's `libexec`). This closes rung 1's by-hand `weep.jdtls.import.gradle.home`.
 
+- with nothing chosen, neither (point 12): JDT LS takes the JVM it runs on, the environment's;
+  only where WEEP had to move the server off that JVM (older than 21, or none) is the
+  environment's JDK told in both (`jdk::server::server_jdk`);
 A choice restarts the servers (as every kind's); the settings are laid at the start and at
 every settings change (through `import_paths`, which both the start and the change call).
 
 **The server's own JVM** (`jdk::server::environment`, through the `jvm` environment at the
 server's root): JDT LS runs on Java 21 or later, and its launcher refuses an older `JAVA_HOME`.
 Under a chosen JDK older than 21 the server's `JAVA_HOME` is the newest JDK found that runs it;
-the project's JDK still reaches it as its runtime. nixpkgs' launcher names its own Java and
+the project's JDK still reaches it as its runtime. With nothing chosen the same holds of the
+environment's JDK (`JAVA_HOME`'s where set, else `PATH`'s, `jdk::server::environment_jdk`):
+older than 21, or a `JAVA_HOME` naming no home, or no `java` at all, and the server's
+`JAVA_HOME` is the newest JDK found that runs it. nixpkgs' launcher names its own Java and
 reads no `JAVA_HOME` at all.
 
 - **Tested** (gpui-free): `weep-toolchain`'s `jdk::tests` (fixture trees of fake homes: every
@@ -985,7 +1009,11 @@ reads no `JAVA_HOME` at all.
   terminal), and a live test against a real JDK (`WEEP_TEST_JDK` names its home, else the `java`
   on `PATH`'s; skipped without), run against OpenJDK 21.0.13.1 and 25.0.5.1; `weep-lsp`'s
   `servers::tests::jdtls_is_told_the_chosen_jdk`; `weep`'s
-  `the_jdks_item_is_its_release_files_version_and_a_pin_is_said`; `cargo test -p weep` (997),
+  `the_jdks_item_is_its_release_files_version_and_a_pin_is_said`; since point 10's decision
+  `jdk::tests::with_no_jdk_chosen_a_java_server_finds_its_own` and `weep`'s
+  `the_detected_jdk_is_shown_but_applied_only_when_chosen` (the JDK and the .NET SDK side by
+  side: nothing applied unchosen, a choice applied, the item and the selector unchanged);
+  `cargo test -p weep` (997),
   `-p weep-lsp` (218, its JVM tests with JDT LS 1.58.0 and `kotlin-lsp` 271.4960.0 on `PATH`),
   `-p weep-lang`, `-p weep-pack`; `tools/windows/cross.sh check --workspace --all-targets`
   (clean).
@@ -1048,7 +1076,8 @@ project's **wrapper** where it has one (`gradlew` in the build's root, the neare
 with `settings.gradle[.kts]`; `mvnw` in the folder of the pom or one above it in the same
 reactor; through `sh` where the script lost its mode), else `gradle` or `mvn`; for
 `java-source-run` `java`. Every one starts through the workspace's resolver, so the chosen JDK
-(lane A's kind) is `JAVA_HOME` and first on `PATH` for Gradle, Maven and `java` alike.
+(lane A's kind) is `JAVA_HOME` and first on `PATH` for Gradle, Maven and `java` alike; with
+none chosen (point 10) they run with the user's own environment.
 
 **What WEEP adds** (decision 10: a click is the user's act): nothing to any line but what the
 row's fields say. No `--offline` or `-o`, so a run fetches what the build asks for with the
@@ -1515,8 +1544,9 @@ the tui glyph `▼`):
 WEEP never starts it by itself, and while its distribution is not downloaded the tree says so
 before the click, naming the host ("gradlew downloads Gradle from services.gradle.org on the
 first click", "… (not services.gradle.org)" for another host; Maven's against Central). Each
-click is a `command` row in the build's root, under the workspace's JDK (the toolchain's
-resolver gives `JAVA_HOME`), shown in a run tab. **At the join** they become Fleet's `gradle`
+click is a `command` row in the build's root, under the workspace's chosen JDK (the
+toolchain's resolver gives `JAVA_HOME`; with none chosen the user's own environment), shown in
+a run tab. **At the join** they become Fleet's `gradle`
 and `maven` rows (lane B's types): until then a `command` row is what runs.
 
 **A build's lines in Problems** (`TextLines`, widened for all build tools, no language named
@@ -1910,7 +1940,8 @@ wanted an answer to were **39** (which Gradle or Maven starts; answered by the o
 wrapper's Gradle"), **9** (what the day's earlier lanes left in the real home)
 and **49** (the Maven Central test and the user agent). Of the lanes' points the weightiest
 remain 1 (the Kotlin server), 3 (imports that run build scripts by default), 27 (the pinned
-java-debug jar and its source) and 10 (the detected JDK applied without a choice).
+java-debug jar and its source); 10 (the detected JDK applied without a choice) was decided
+by the owner on 2026-12-22: as the .NET SDK, nothing applied until chosen.
 
 ## Ids
 

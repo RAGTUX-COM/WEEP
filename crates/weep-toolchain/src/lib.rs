@@ -96,7 +96,10 @@ pub struct Kind {
     /// A bare program of the kind does not read the workspace's pin by
     /// itself (`node` knows nothing of an `.nvmrc`; `cargo` through rustup
     /// reads `rust-toolchain.toml`), so the detected toolchain is applied
-    /// where the user chose none.
+    /// where the user chose none. False also where a bare program reads no
+    /// pin but WEEP is to change nothing unchosen: the JDK's (the owner's
+    /// decision of 2026-12-22, as the .NET SDK's), whose detected JDK is
+    /// shown and applied only once chosen.
     pub follows_pin: bool,
     /// Fleet's keys naming a program the kind's discovery asks, with the
     /// program's name (`poetry.executable`, `poetry`): read from the
@@ -151,7 +154,8 @@ pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
 /// [`environment_of`] for a process started in `dir`: the toolchain
 /// chosen for the workspace holding it is kept (the .NET SDK's install as
 /// `DOTNET_ROOT`, [`dotnet::environment_at`]); a JVM's language server
-/// runs on a JDK it can run on where the chosen one is too old for it
+/// runs on a JDK it can run on where the chosen one, or with none chosen
+/// the environment's, is too old for it or missing
 /// ([`jdk::server::environment`]).
 pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)> {
     match name {
@@ -170,8 +174,9 @@ pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)
 /// of the kind started there, by the kind's id (a server row's
 /// `toolchain`): values at JSON pointers into the server's own section,
 /// each laid where the settings hold none. The JDK's: the chosen JDK as
-/// the server's runtime and Gradle's ([`jdk::server::settings`]). Nothing
-/// for the other kinds.
+/// the server's runtime and Gradle's ([`jdk::server::settings`]; with none
+/// chosen, nothing but where the server had to leave the environment's
+/// JDK). Nothing for the other kinds.
 pub fn settings_of(kind: &str, dir: &Path) -> Vec<(String, serde_json::Value)> {
     match kind {
         jdk::ID => jdk::server::settings(dir),

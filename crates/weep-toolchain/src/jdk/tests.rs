@@ -597,14 +597,30 @@ fn a_java_server_is_told_the_chosen_jdk() {
     );
 
     // The server's JVM: the newest found that runs it, under a JDK older
-    // than 21; nothing under one that runs it.
+    // than 21 or none; nothing under one that runs it.
     let all = [jdk8.clone(), jdk17.clone(), jdk21.clone()];
     assert_eq!(
-        server::server_home(&jdk17, &all),
+        server::server_home(Some(&jdk17), &all),
         Some(PathBuf::from(&jdk21.key))
     );
-    assert_eq!(server::server_home(&jdk21, &all), None);
-    assert_eq!(server::server_home(&jdk8, &all[..2]), None, "none runs it");
+    assert_eq!(server::server_home(Some(&jdk21), &all), None);
+    assert_eq!(
+        server::server_home(Some(&jdk8), &all[..2]),
+        None,
+        "none runs it"
+    );
+    assert_eq!(
+        server::server_home(None, &all),
+        Some(PathBuf::from(&jdk21.key))
+    );
+    // Chosen: told as before, and moved onto 21 where it is older.
+    assert_eq!(
+        server::server_jdk(Some(&jdk17), &all, false),
+        server::ServerJdk {
+            told: Some(jdk17.clone()),
+            home: Some(PathBuf::from(&jdk21.key)),
+        }
+    );
 
     // Through the resolver: the JDK chosen for the folder.
     crate::activate(&root, "jdk", Some(jdk17.clone()));
@@ -619,10 +635,82 @@ fn a_java_server_is_told_the_chosen_jdk() {
     assert!(r
         .env
         .contains(&("JAVA_HOME".into(), jdk17.key.clone().into())));
+    // Nothing chosen: the chosen JDK is no longer told; a runtime is told
+    // only where this machine's own `java` cannot run the server, and then
+    // it is that `java`'s JDK (`with_no_jdk_chosen_a_java_server_finds_its_own`).
     crate::deactivate(&root);
-    assert!(crate::settings_of("jdk", &root)
-        .iter()
-        .all(|(p, _)| p != "/configuration/runtimes"));
+    let found = discover(&root);
+    let java_home_set = std::env::var_os("JAVA_HOME").is_some_and(|v| !v.is_empty());
+    let own = server::environment_jdk(&found.toolchains, java_home_set);
+    for (pointer, value) in crate::settings_of("jdk", &root) {
+        if pointer == "/configuration/runtimes" {
+            assert_ne!(value[0]["path"], serde_json::json!(jdk17.key));
+            assert_eq!(
+                Some(&value[0]["path"]),
+                own.map(|t| serde_json::json!(t.key)).as_ref()
+            );
+        }
+    }
+}
+
+/// The owner's decision of 2026-12-22 (`docs/java.md` point 10): with
+/// nothing chosen a Java server is told no JDK and runs on the
+/// environment's (`JAVA_HOME`'s, else `PATH`'s), as .NET's servers keep the
+/// `dotnet` on `PATH`; only where that one cannot run it is it moved onto
+/// the newest that can, and the environment's JDK told as its runtime.
+#[test]
+fn with_no_jdk_chosen_a_java_server_finds_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = std::fs::canonicalize(dir.path()).unwrap();
+    jdk_at(&d.join("jdk-17"), "17.0.13", "Eclipse Adoptium");
+    jdk_at(&d.join("jdk-21"), "21.0.5", "Eclipse Adoptium");
+    jdk_at(&d.join("jdk-25"), "25.0.1", "Eclipse Adoptium");
+    let tagged = |name: &str, source: &str| {
+        let mut t = from_folder(&d.join(name)).unwrap();
+        t.source = source.to_string();
+        t
+    };
+    let none = server::ServerJdk::default();
+    // `PATH`'s 21 runs it: nothing told, nothing moved, even with a newer
+    // JDK and an older one found.
+    let found = [
+        tagged("jdk-21", "PATH"),
+        tagged("jdk-25", "~/.jdks"),
+        tagged("jdk-17", "SDKMAN"),
+    ];
+    assert_eq!(server::server_jdk(None, &found, false), none);
+    // `JAVA_HOME`'s 17 is what a shell's `java` is: the server moves onto
+    // 25, the newest, and is told 17 as the project's runtime.
+    let found = [
+        tagged("jdk-17", "JAVA_HOME"),
+        tagged("jdk-21", "PATH"),
+        tagged("jdk-25", "~/.jdks"),
+    ];
+    let jdk = server::server_jdk(None, &found, true);
+    assert_eq!(
+        jdk.told.as_ref().map(|t| t.key.as_str()),
+        Some(found[0].key.as_str())
+    );
+    assert_eq!(jdk.home, Some(PathBuf::from(&found[2].key)));
+    let values = server::settings_for(jdk.told.as_ref(), &d, None);
+    assert_eq!(values[0].1[0]["name"], "JavaSE-17");
+    // A `JAVA_HOME` that names no home: the server moves, nothing told.
+    let found = [tagged("jdk-21", "PATH")];
+    assert_eq!(
+        server::server_jdk(None, &found, true),
+        server::ServerJdk {
+            told: None,
+            home: Some(PathBuf::from(&found[0].key)),
+        }
+    );
+    // No `java` at all in the environment: the server still starts on one
+    // found; nothing runs it: nothing given.
+    let found = [tagged("jdk-21", "~/.jdks"), tagged("jdk-17", "SDKMAN")];
+    assert_eq!(
+        server::server_jdk(None, &found, false).home,
+        Some(PathBuf::from(&found[0].key))
+    );
+    assert_eq!(server::server_jdk(None, &found[1..], false), none);
 }
 
 /// The kind as the table lists it, and the terminal's key.
@@ -633,6 +721,10 @@ fn the_kind_is_the_jdk() {
     assert!(!kind.owns("build.gradle.kts") && !kind.owns("pom.xml"));
     assert_eq!(kind.list_key, Some("java.runtimes"));
     assert_eq!(kind.terminal_key, Some("java.terminal.addJavaToolchain"));
+    // As the .NET SDK's: shown, never applied unchosen (`docs/java.md`
+    // point 10).
+    assert!(!kind.follows_pin);
+    assert_eq!(kind.follows_pin, crate::kind("dotnet").unwrap().follows_pin);
     let t = Toolchain {
         kind: "jdk",
         key: "/j".into(),

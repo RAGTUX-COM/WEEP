@@ -22,16 +22,22 @@
 //!   Kotlin's `jvmToolchain(N)`) or Maven's `maven.compiler.release`, read
 //!   as text. [`detect`] picks the JDK it names; a pin nothing installed
 //!   meets is [`Discovery::missing`], said with [`install`]'s line, and
-//!   **WEEP downloads no JDK**.
+//!   **WEEP downloads no JDK**. What is detected is shown (the status
+//!   item, the selector) but not applied: the kind does not follow the pin
+//!   ([`Kind::follows_pin`] false, as the .NET SDK's; the owner's decision
+//!   of 2026-12-22, `docs/java.md` point 10), so with nothing chosen WEEP
+//!   changes nothing and every process of the workspace runs the `java`
+//!   its environment gives, as before the kind.
 //! - **Probed** ([`probe`]) only where a home has no `release` file:
 //!   `bin/java -version`, with a timeout. Every other version is the file's.
-//! - **Chosen**: `JAVA_HOME` set to it and its `bin` first on `PATH` for
-//!   every process under the workspace ([`crate::resolve`]); Fleet's
+//! - **Chosen** (the selector, `choose-jdk`, the `toolchains` setting):
+//!   `JAVA_HOME` set to it and its `bin` first on `PATH` for every process
+//!   under the workspace ([`crate::resolve`]); Fleet's
 //!   `java.terminal.addJavaToolchain` gives a new terminal the same
 //!   ([`Kind::terminal_key`]). A Java language server is told of it in its
 //!   settings ([`server`]: `java.configuration.runtimes`,
-//!   `java.import.gradle.java.home`), and runs on a JDK it can run on
-//!   ([`server::environment`]).
+//!   `java.import.gradle.java.home`). Chosen or not, the server runs on a
+//!   JDK it can run on ([`server::environment`]).
 
 use crate::{Discovery, Kind, Toolchain};
 use std::cmp::Ordering;
@@ -65,9 +71,11 @@ pub const KIND: Kind = Kind {
     // form; Fleet's own item read "Select JDK" with no JDK chosen, seen).
     noun: "JDK",
     list_key: Some("java.runtimes"),
-    // A bare `java` reads no pin (only a version manager's shim does, and
-    // the chosen JDK's `bin` comes before the shims on `PATH`).
-    follows_pin: true,
+    // The owner's decision of 2026-12-22 (`docs/java.md` point 10): as the
+    // .NET SDK's, the detected JDK is shown, never applied unchosen; the
+    // workspace's processes keep the environment's `java` until the user
+    // chooses one.
+    follows_pin: false,
     program_keys: &[],
     // Fleet's: "Add workspace java runtime binaries to 'PATH' environment
     // variable and set properly 'JAVA_HOME' environment variable".

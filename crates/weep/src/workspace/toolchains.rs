@@ -35,8 +35,9 @@
 //!   file opened with `"toolchains": []` in it, the caret in the brackets),
 //!   then the toolchains of the current context's kind, the one in use
 //!   checked. A choice is written (the detected one takes the entry out
-//!   again, so the workspace follows rustup's own rules), applied, and the
-//!   language servers restart.
+//!   again, so the workspace follows rustup's own rules; not the JDK's,
+//!   whose detected JDK runs only once chosen, `detected_runs_unchosen`),
+//!   applied, and the language servers restart.
 //!
 //! The web pack (`docs/web/package.md`) brought the second kind, Node.js,
 //! and with it three things a kind now says of itself: its **noun** (the
@@ -372,6 +373,17 @@ pub(in crate::workspace) fn entry_for(
 ) -> Option<String> {
     let without = user.or(detected);
     (without != Some(key)).then(|| key.to_string())
+}
+
+/// Whether the kind's detected toolchain is what its processes run with
+/// nothing chosen, so that choosing it needs no entry: a kind that follows
+/// the pin applies it; Rust's `cargo` (rustup's rules) and the .NET host
+/// (the install on `PATH`) pick it themselves. Not the JDK's: its detected
+/// JDK may be a pin's, which a bare `java` does not read, and with nothing
+/// chosen none is applied (`docs/java.md` point 10), so a JDK picked in the
+/// selector is always written and applied.
+pub(in crate::workspace) fn detected_runs_unchosen(kind: &Kind) -> bool {
+    kind.follows_pin || kind.id != weep_toolchain::jdk::ID
 }
 
 /// A folder as typed into the prompt: `~` for the home folder, relative to
@@ -1034,7 +1046,11 @@ impl Workspace {
         let user = Self::settings(cx).toolchains();
         let user_key = setting::key_of(&user, kind_id).map(str::to_string);
         let state = &self.toolchains.kinds[ix];
-        let detected = state.discovery.as_ref().and_then(|d| d.detected.clone());
+        let detected = state
+            .discovery
+            .as_ref()
+            .and_then(|d| d.detected.clone())
+            .filter(|_| detected_runs_unchosen(state.kind));
         let entry = entry_for(key, user_key.as_deref(), detected.as_deref());
         let here = entry.is_some();
         if here == state.chosen_here && entry.clone().or(user_key.clone()) == state.chosen {
@@ -1231,6 +1247,78 @@ mod tests {
         assert_eq!(applied(node, None, None, true), None);
     }
 
+    /// The JDK aligns with the .NET SDK (the owner's decision of
+    /// 2026-12-22, `docs/java.md` point 10): with nothing chosen the
+    /// detected toolchain is shown in the item and checked in the selector
+    /// but applied to nothing, a Java file in the workspace or not; a
+    /// chosen one is applied as before.
+    #[test]
+    fn the_detected_jdk_is_shown_but_applied_only_when_chosen() {
+        for id in ["jdk", "dotnet"] {
+            let kind = weep_toolchain::kind(id).unwrap();
+            let t = |key: &str, version: &str| Toolchain {
+                kind: kind.id,
+                key: key.into(),
+                version: Some(version.into()),
+                ..Toolchain::default()
+            };
+            let found = Discovery {
+                toolchains: vec![t("/jdk-21", "21.0.5"), t("/jdk-17", "17.0.13")],
+                detected: Some("/jdk-17".into()),
+                reason: Some(".sdkmanrc".into()),
+                ..Discovery::default()
+            };
+            let key = |chosen: Option<&str>, present| {
+                applied(kind, Some(&found), chosen, present).map(|t| t.key)
+            };
+            assert_eq!(
+                key(None, true),
+                None,
+                "{id}: nothing chosen, nothing applied"
+            );
+            assert_eq!(key(None, false), None);
+            assert_eq!(key(Some("/jdk-21"), true).as_deref(), Some("/jdk-21"));
+            assert_eq!(key(Some("/jdk-17"), false).as_deref(), Some("/jdk-17"));
+            assert_eq!(key(Some("gone"), true), None);
+            // Still shown: the item's version and the selector's check are
+            // the detected one's.
+            let s = status_words(kind, &found, None);
+            assert_eq!(s.text.as_ref(), format!("{} 17.0.13", kind.name));
+            let items = popup_items(kind, &found, None);
+            assert!(items[1].current && !items[0].current);
+        }
+        // Choosing the detected JDK writes its entry (else it would stay
+        // unapplied); the detected .NET install, Rust toolchain or Node.js
+        // runs anyway, and writes none.
+        let jdk = weep_toolchain::kind("jdk").unwrap();
+        assert!(!detected_runs_unchosen(jdk));
+        for id in ["dotnet", "rust", "node", "python", "go"] {
+            assert!(
+                detected_runs_unchosen(weep_toolchain::kind(id).unwrap()),
+                "{id}"
+            );
+        }
+        // A pin nothing installed meets is still said with nothing chosen.
+        let kind = weep_toolchain::kind("jdk").unwrap();
+        let found = Discovery {
+            toolchains: vec![Toolchain {
+                kind: "jdk",
+                key: "/jdk-21".into(),
+                version: Some("21.0.5".into()),
+                ..Toolchain::default()
+            }],
+            detected: Some("/jdk-21".into()),
+            reason: Some(".sdkmanrc".into()),
+            missing: Some("17.0.12-tem".into()),
+        };
+        assert_eq!(applied(kind, Some(&found), None, true), None);
+        assert_eq!(
+            status_words(kind, &found, None).tooltip.as_ref(),
+            "Select Java JDK... (.sdkmanrc asks for 17.0.12-tem, which is not installed)"
+        );
+        assert!(popup_items(kind, &found, None)[1].missing);
+    }
+
     /// The .NET SDK's kind: an install whose host resolves no SDK for
     /// the workspace's `global.json` shows the version asked for, missing.
     #[test]
@@ -1422,7 +1510,7 @@ mod tests {
             "WEEP installs no toolchain. To install it: sdk install java 17.0.12-tem"
         );
         assert_eq!(kind.list_key, Some("java.runtimes"));
-        assert!(kind.follows_pin);
+        assert!(!kind.follows_pin);
         assert!(crate::pack::toolchain_kinds().iter().any(|k| k.id == "jdk"));
         assert!(crate::pack::kind_owns(kind, "src/Main.java"));
         assert!(crate::pack::kind_owns(kind, "src/App.kt"));
