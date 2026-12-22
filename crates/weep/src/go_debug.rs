@@ -244,6 +244,7 @@ mod tests {
 
     fn context(root: &Path) -> Context<'_> {
         Context {
+            cache_dir: None,
             root,
             env_file: None,
             config_dir: None,

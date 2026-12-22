@@ -236,6 +236,36 @@ fn what_each_node_starts() {
     assert!(load(&root.join("app/internal")).is_err());
 }
 
+/// The joined tree (2026-12-22): what changes the module files or the
+/// module cache reads the tree again when it ends (py-int's
+/// `reads_again_after`); a build, a vet, a program's run do not.
+#[test]
+fn what_changes_the_modules_reads_them_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    workspace(root);
+    let work = load(root).unwrap();
+    for (node, action) in [
+        ("mod:app", "tidy"),
+        ("mod:app", "download"),
+        ("mod:lib", "vendor"),
+        ("work", "sync"),
+        ("work", "vendor"),
+        ("req:app:golang.org/x/text", "get"),
+    ] {
+        assert!(work.reads_again_after(node, action), "{node} {action}");
+    }
+    for (node, action) in [
+        ("mod:app", "build"),
+        ("mod:app", "vet"),
+        ("mod:app", "generate"),
+        ("main:app:.", "run"),
+        ("tool:app:golang.org/x/tools/cmd/stringer", "run"),
+    ] {
+        assert!(!work.reads_again_after(node, action), "{node} {action}");
+    }
+}
+
 /// The clicks run by the real `go` (skipped without one on `PATH`), with
 /// nothing fetched: `GOPROXY=off` and modules that require nothing outside
 /// the workspace; every folder of Go's in a temporary one. The build, the

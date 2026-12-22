@@ -336,6 +336,7 @@ pub fn install_command(dir: &Path, own: &Path) -> Option<crate::install::Package
         adapter: crate::adapters::DEBUGPY,
         program,
         args,
+        env: Vec::new(),
         folder,
     })
 }

@@ -698,6 +698,50 @@ fn a_condition_is_the_adapters() {
     assert!(s.output(OutputCategory::Stdout).contains("total 10"));
 }
 
+/// The joined tree (2026-12-22): debugpy declares hit conditions and log
+/// points, so the client's emulation (`emulate.rs`, netcoredbg's) leaves
+/// them to it: the rows go as written and debugpy keeps them.
+#[test]
+fn hit_counts_and_log_points_are_the_adapters() {
+    let (_dir, root) = fixture(&[("loop.py", LOOP)]);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    let source = root.join("loop.py");
+    let rows = vec![
+        SourceBreakpoint {
+            line: LOOP_LINE,
+            hit_condition: Some("== 4".into()),
+            ..SourceBreakpoint::default()
+        },
+        SourceBreakpoint {
+            line: LOOP_LINE + 1,
+            log_message: Some("logged total {total}".into()),
+            ..SourceBreakpoint::default()
+        },
+    ];
+    let start = python::launch(&file(&root, "loop.py"));
+    let mut s = Session::start(&adapter, start, vec![(source, rows)]);
+    let (reason, thread, _) = s.stopped();
+    assert!(s.client.supports("supportsHitConditionalBreakpoints"));
+    assert!(s.client.supports("supportsLogPoints"));
+    assert_eq!(reason, "breakpoint");
+    let (frame, ..) = s.top_frame(thread);
+    assert_eq!(s.evaluate("i", frame, EvalContext::Watch), "3");
+    s.resume(thread);
+    s.terminated();
+    let all: String = s
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Output { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(all.contains("logged total 10"), "{all}");
+    assert!(all.contains("total 10"), "{all}");
+}
+
 #[test]
 fn a_child_process_stops_in_a_session_of_its_own() {
     let (_dir, root) = fixture(&[("parent.py", PARENT), ("child.py", CHILD)]);
@@ -1112,6 +1156,57 @@ fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
         assert!(Instant::now() < deadline, "the process did not end");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The joined tree (2026-12-22): the window closes on a session attached
+/// by process id: the common close path's `disconnect` (no
+/// `terminateDebuggee`) detaches debugpy, and the process runs on.
+#[test]
+fn closing_an_attached_session_leaves_the_process_running() {
+    let (_dir, root) = fixture(&[("tick.py", TICK)]);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    if weep_dap::find_on_path("gdb").is_none() {
+        eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
+        return;
+    }
+    let source = root.join("tick.py");
+    let python = python::interpreter(&root).expect("an interpreter");
+    let ticking = std::process::Command::new(&python)
+        .args(["tick.py", "tick.pid"])
+        .current_dir(&root)
+        .envs(scratch_env(&root))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("python starts");
+    let mut ticking = Reaped(ticking);
+    let pid = pid_in(&root.join("tick.pid"), None);
+    let start = weep_dap::attach_to(weep_dap::DEBUGPY, "python3", pid, &root).expect("its own");
+    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TICK_LINE)])]);
+    let found = s.next("a stop or a refusal", |e| match e {
+        Event::Stopped { .. } => Some(Ok(())),
+        Event::Error(text) | Event::Output { text, .. }
+            if text.contains("ptrace") || text.contains("Operation not permitted") =>
+        {
+            Some(Err(text.clone()))
+        }
+        _ => None,
+    });
+    if let Err(why) = found {
+        eprintln!("skipped: this machine does not let gdb trace the process: {why}");
+        return;
+    }
+    let (reason, _, _) = s.stopped_again();
+    assert_eq!(reason, "breakpoint");
+    s.client.kill();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        ticking.0.try_wait().unwrap().is_none(),
+        "the attached process died after the close"
+    );
+    assert!(alive(pid));
 }
 
 #[test]

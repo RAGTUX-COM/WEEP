@@ -65,6 +65,10 @@ pub const KIND: Kind = Kind {
     list_key: Some("go.roots"),
     // A bare `go` under `GOTOOLCHAIN=local` reads no pin.
     follows_pin: true,
+    // The Python pack's keys (the joined tree): Go has none of them.
+    program_keys: &[],
+    terminal_key: None,
+    run_paths_key: None,
 };
 
 /// How long `go version` may take (an estimate, as Python's).
@@ -302,6 +306,8 @@ fn installation(root: &Path) -> Option<Toolchain> {
             ("GOROOT".into(), root.display().to_string()),
             ("GOTOOLCHAIN".into(), "local".into()),
         ],
+        tag: None,
+        project: None,
     })
 }
 

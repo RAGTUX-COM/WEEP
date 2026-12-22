@@ -656,6 +656,7 @@ fn attach_to_a_running_process() {
 
 /// A C program that lets any process of the user trace it (Yama's
 /// `ptrace_scope` 1 lets only a parent) and loops through `spin`.
+#[cfg(target_os = "linux")]
 const C_TRACEABLE: &str = r#"#include <sys/prctl.h>
 #include <unistd.h>
 
@@ -675,6 +676,7 @@ int main(void) {
 "#;
 
 /// 0-based line of `C_TRACEABLE`'s `spins++`.
+#[cfg(target_os = "linux")]
 const C_TRACEABLE_SPIN_LINE: usize = 6;
 
 /// The common close path (the window closes, the session is dropped): an

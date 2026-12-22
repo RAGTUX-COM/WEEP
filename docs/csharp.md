@@ -1603,6 +1603,22 @@ tab's icon of an F# project's session is C#'s (rung 2's note: the type's row's i
 stopped with Stop takes the run tab's error badge (the common rule for an end without an exit
 code).
 
+**Joined with the Python pack's common changes** (`all-int`, 2026-12-22): exception filters
+belong to their adapter (`breakpoints.rs`' `offer_filters`), so netcoredbg's `all` and
+js-debug's `all` are two entries with a state each (`netcoredbgs_all_is_not_js_debugs`); the
+Debug tool's process row shows C#'s icon for a .NET session, a debugged test's attach to its
+host included (`debug_tool.rs`' `kind_session_icon`); the attach dialog's header names the
+adapter the selected process would be attached with (`pack::attach_title`, `weep_dap::title`:
+"netcoredbg" for a .NET process where C# or F# is present, "LLDB" for any process no language
+present claims, as batch 13 measured); `pack::debug_start`'s functions return a `DebugPlan`
+for debugpy and js-debug as well, and a `link_only` adapter is taken only from a plan that
+starts at once (a prelude runs a process first). With the Go pack's close path (`client.rs`'
+`part`: `disconnect` before the kill, `terminateDebuggee` false for an attach) the process
+group's kill keeps its meaning: a launched program dies with the session, a program attached to
+by its id, no member of netcoredbg's group, runs on after the window closes
+(`closing_an_attached_session_leaves_the_program_running`). Seen on screen 2026-12-22 in the
+joined tree's walk: C#'s icon for a launched and a test's session.
+
 **The quiet test** (2026-12-22): `tools/fleet-probe/quiet.py` on eight scenes of the Fleet
 fixture (`editor`, `goto`, `panels`, `pack-index`, `run`, `debug`, `debug-rest`, `smart`: the
 Rust debugger's own scenes among them, its attach dialog included), this branch's release

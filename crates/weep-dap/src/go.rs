@@ -244,6 +244,19 @@ pub fn attach_remote(
     configured(true, m, cwd)
 }
 
+/// The adapter of an attach to a headless Delve ([`attach_remote`]): no
+/// program of WEEP's, the link at the Delve's address is all
+/// (`adapters::link_only`), so a remote attach needs no `dlv` here.
+pub fn link_only(start: &Start) -> Option<AdapterCommand> {
+    remote_address(start)?;
+    Some(AdapterCommand {
+        name: crate::adapters::DLV.into(),
+        program: std::path::PathBuf::new(),
+        args: Vec::new(),
+        server: false,
+    })
+}
+
 /// Where the first session's link is when it is no Delve of WEEP's: an
 /// attach to a headless Delve ([`attach_remote`]).
 pub(crate) fn remote_address(start: &Start) -> Option<(String, u16)> {
@@ -428,20 +441,10 @@ pub fn missing() -> String {
     )
 }
 
-/// The `go install` that puts Delve into WEEP's folder on the user's click.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Install {
-    /// The workspace's chosen Go (`weep_toolchain::resolve`), else `go` on
-    /// `PATH`.
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    /// Each variable set, or taken away with `None`
-    /// (`weep_toolchain::go::install_environment`: `GOBIN` the folder,
-    /// `GOTOOLCHAIN=local`, no `GOFLAGS`, `GOWORK=off`).
-    pub env: Vec<(String, Option<String>)>,
-    /// The folder it installs into, where it runs (made first).
-    pub folder: PathBuf,
-}
+/// The `go install` that puts Delve into WEEP's folder on the user's
+/// click: an adapter's install through its language's own installer, the
+/// one shape `install.rs` keeps for every such adapter.
+pub type Install = crate::install::PackageInstall;
 
 /// The install of Delve into `<own>/dlv` with the Go SDK chosen for the
 /// workspace at `root` (its `go`, its `bin` first on `PATH`, its
@@ -464,6 +467,7 @@ pub fn install_command(own: &Path, root: &Path) -> Option<Install> {
         env.push((k, v));
     }
     Some(Install {
+        adapter: crate::adapters::DLV,
         program: go,
         args: vec!["install".into(), PACKAGE.into()],
         env,

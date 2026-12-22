@@ -922,6 +922,15 @@ mod tests {
             tool_build_choices(&entry, "pyproject"),
             Some(python.clone())
         );
+        // The joined tree: Go's `gomod` (no choices of its own yet) keys
+        // its value beside them and leaves theirs.
+        set_tool_build_choices(&mut entry, "gomod", json!({}));
+        assert_eq!(tool_build_choices(&entry, "gomod"), Some(json!({})));
+        assert_eq!(tool_build_choices(&entry, "npm"), Some(npm.clone()));
+        assert_eq!(
+            tool_build_choices(&entry, "pyproject"),
+            Some(python.clone())
+        );
         // A layout saved again carries them all.
         let again = Layout::fresh().entry_json(Some(&entry));
         assert_eq!(tool_build_choices(&again, "pyproject"), Some(python));

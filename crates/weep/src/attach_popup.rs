@@ -40,11 +40,18 @@ use weep_search::fuzzy_match;
 /// What runs when a process is chosen: its pid and its name.
 pub type OnAttach = Rc<dyn Fn(u32, String, &mut Window, &mut App)>;
 
+/// The group header for a process (its pid and its name): the debugger it
+/// would be attached with ([`GROUP`] when nothing says otherwise).
+pub type HeaderOf = Rc<dyn Fn(u32, &str) -> SharedString>;
+
 /// The field's placeholder (batch 13).
 const PLACEHOLDER: &str = "Enter host:port or search process";
 
 /// The group header over the rows: the debugger they are listed for
-/// (batch 13: "LLDB"; WEEP's adapter is lldb-dap).
+/// (batch 13: "LLDB"; WEEP's adapter is lldb-dap). Since the joined tree
+/// of 2026-12-22 the header names the adapter the selected process would
+/// be attached with ([`HeaderOf`], `pack::attach_title`): "LLDB" for
+/// every process no language present claims.
 const GROUP: &str = "LLDB";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +292,11 @@ pub struct AttachPopup {
     tui_scroll: RowScroll,
     focus_handle: FocusHandle,
     on_attach: OnAttach,
+    /// The header by the selected row's process; [`GROUP`] without one.
+    header_of: Option<HeaderOf>,
+    /// The last header asked, by pid (a .NET process is told by reading
+    /// its maps: asked once a selection, not every frame).
+    header: std::cell::RefCell<Option<(u32, SharedString)>>,
     _load: Task<()>,
 }
 
@@ -321,6 +333,8 @@ impl AttachPopup {
             tui_scroll: RowScroll::default(),
             focus_handle: cx.focus_handle(),
             on_attach,
+            header_of: None,
+            header: Default::default(),
             _load: load,
         }
     }
@@ -358,6 +372,38 @@ impl AttachPopup {
         self.tui_scroll.reset();
         self.scroll.scroll_to_item(0);
         cx.notify();
+    }
+
+    /// Sets what names the header by the selected process.
+    pub fn set_header_of(&mut self, header_of: HeaderOf) {
+        self.header_of = Some(header_of);
+    }
+
+    /// The group header over the rows: the debugger the selected process
+    /// would be attached with (batch 13 measured "LLDB", the native one's).
+    fn group(&self) -> SharedString {
+        let Some(header_of) = &self.header_of else {
+            return GROUP.into();
+        };
+        let (pid, name) = match self.rows.get(self.selected) {
+            Some(Row::Process { ix, .. }) => match &self.processes {
+                Some(Ok(list)) => match list.get(*ix) {
+                    Some(p) => (p.pid, p.name.as_str()),
+                    None => return GROUP.into(),
+                },
+                _ => return GROUP.into(),
+            },
+            Some(Row::Typed(pid)) => (*pid, ""),
+            None => return GROUP.into(),
+        };
+        if let Some((at, text)) = self.header.borrow().as_ref() {
+            if *at == pid {
+                return text.clone();
+            }
+        }
+        let text = header_of(pid, name);
+        *self.header.borrow_mut() = Some((pid, text.clone()));
+        text
     }
 
     /// The arrows around the ends, a page stopping at them (`list.rs`).
@@ -558,7 +604,7 @@ impl Render for AttachPopup {
                 .items_center()
                 .text_size(px(m.attach_header_font))
                 .text_color(theme.text_secondary)
-                .child(GROUP)
+                .child(self.group())
         });
         let close = entity.clone();
         deferred(
@@ -690,7 +736,7 @@ impl AttachPopup {
                     .flex_shrink_0()
                     .pl(cell.cols(1))
                     .text_color(theme.text_secondary)
-                    .child(GROUP)
+                    .child(self.group())
                     .into_any_element(),
             );
         }

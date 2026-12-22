@@ -831,6 +831,31 @@ dependency's version moved). What only exists once the rungs meet:
 - **A `func main` icon debugs**: its menu has Debug since Delve is Go's adapter
   (`pack::program_launch`).
 
+### Joined with the other trees (`all-int`, 2026-12-22)
+
+The Go tree joined with the Python pack's last passes, the databases' steps 16 and 17, the C#
+and F# pack's rung 4 and the Markdown link folding:
+
+- **A remote attach needs no `dlv` here**: `weep_dap::link_only` (the Python pack's seam)
+  answers Delve's `remote` attach (`go::link_only`), so a `weep.go-attach` row with a `port` is
+  neither refused nor offered Delve's install when no `dlv` is on this machine
+  (`Workspace::offer_missing_adapter` and `debug_refusal` ask `link_only_debug` first); tested in
+  `tests/go.rs`' headless test, which now attaches through the link-only adapter.
+- **What reads the tree again**: `gomod`'s `go mod tidy`, `go mod download`, `go mod vendor`,
+  `go get` and `go work sync`/`vendor` rows have `Project::reads_again_after`
+  (`what_changes_the_modules_reads_them_again`); its choices are kept under `layout.json`'s
+  `buildChoicesByTool.gomod` beside the other build tools'.
+- **Delve's install** is `weep_dap::install::PackageInstall` (`go::Install` is that type, its
+  variables a field of it), one account with debugpy's; the missing adapter's card is shown
+  whole (`Notification::show_whole`: the install line is not cut at three lines).
+- **The close path** (`client.rs`' `part`) and netcoredbg's process group agree: `disconnect`
+  first, then the group killed; a launched program is of the group and dies, an attached one is
+  not and runs on (`closing_an_attached_session_leaves_the_program_running` in `tests/dotnet.rs`,
+  `closing_an_attached_session_leaves_the_process_running` in `tests/python.rs`).
+- **On screen**: the Debug tool's session icon is Go's for `go`, `go-test` and
+  `weep.go-attach`, an attach from a row included; the attach dialog's header says "Delve" for a
+  Go process where Go is present.
+
 ### Rung 6: GoLand's own (candidates, not built)
 
 From general knowledge, each to weigh on its own: generate (`go generate`) as run icons on

@@ -601,7 +601,9 @@ Python tool.
 keeps its row's `"type"` (`DebugSession::kind`); its icon is the file icon of that type's
 language (Rust's for `cargo`, Python's for `python`, JavaScript's for `node`), and the debug
 icon for an attach or a type no language owns. In the tui skin the row shows its state's dot, no
-icon.
+icon. Since the joined tree (`all-int`, 2026-12-22) an attach that comes from a run.json row
+(`weep.python-attach`, a .NET test's host) shows its row's language too; only the attach
+dialog's sessions, which have no row, keep the debug icon.
 
 ## The console (Fleet's Python REPL)
 

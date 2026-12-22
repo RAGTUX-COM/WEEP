@@ -2824,15 +2824,10 @@ impl EditorView {
         }
         self.map.hints.set_color(color);
         // A Markdown link's address drawn as a mark (`editor/link_fold.rs`).
-        let hidden = if self.options.fold_links
+        let hidden = self.options.fold_links
             && !self.bare
             && self.embed.is_none()
-            && doc.language == Some(Language::Markdown)
-        {
-            true
-        } else {
-            false
-        };
+            && doc.language == Some(Language::Markdown);
         let hidden = if hidden {
             self.settle_link_folds(cx)
         } else {

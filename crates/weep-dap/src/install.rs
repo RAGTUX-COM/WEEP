@@ -11,6 +11,15 @@
 //!
 //! What is sent: one HTTPS GET to github.com (which redirects to its
 //! release storage) with WEEP's user agent, nothing else.
+//!
+//! An adapter that comes through a package manager or a language's own
+//! installer instead (the Python pack's debugpy through uv or pip, the Go
+//! pack's Delve through `go install` with `GOBIN` set) is a
+//! [`PackageInstall`]: the tool's own line and variables, run on the same
+//! click into the same folder, its network the tool's. [`release`] and
+//! [`package_install`] say which way an adapter comes; one comes one way
+//! only. (A language server's install, gopls' `go install` among them, is
+//! `weep-lsp`'s `servers::install_command`, the same shape for servers.)
 
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -138,6 +147,10 @@ pub struct PackageInstall {
     /// The package manager (`uv`, or the interpreter running pip).
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Each variable set, or taken away with `None` (Delve's: `GOBIN` the
+    /// folder, `GOTOOLCHAIN=local`, no `GOFLAGS`, `GOWORK=off`); none for
+    /// debugpy's.
+    pub env: Vec<(String, Option<String>)>,
     /// The folder it installs into, made first and run in, so that no
     /// project's configuration (a `uv.toml`, a `pip.conf` of a folder)
     /// chooses where the adapter comes from; the user's own still does.
@@ -164,6 +177,12 @@ impl PackageInstall {
         cmd.args(&self.args)
             .current_dir(&self.folder)
             .stdin(std::process::Stdio::null());
+        for (k, v) in &self.env {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -189,6 +208,9 @@ pub fn package_install(adapter: &str, dir: &Path, own: &Path) -> Option<PackageI
     match adapter {
         crate::DEBUGPY if !crate::python::installed_in(own) => {
             crate::python::install_command(dir, own)
+        }
+        crate::DLV if crate::adapters::find_in(crate::DLV, Some(own)).is_none() => {
+            crate::go::install_command(own, dir)
         }
         _ => None,
     }

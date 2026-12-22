@@ -374,7 +374,7 @@ impl Workspace {
         let debug = then == Some(Then::Debug);
         let title = if debug { "Cannot debug" } else { "Cannot run" };
         let refusal = if debug {
-            self.debug_refusal(config)
+            self.debug_refusal(config, cx)
         } else {
             None
         };

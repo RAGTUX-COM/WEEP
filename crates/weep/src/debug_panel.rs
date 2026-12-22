@@ -480,11 +480,16 @@ impl DebugPanel {
     pub fn attach_to_process(
         &mut self,
         on_attach: impl Fn(u32, String, &mut Window, &mut App) + 'static,
+        header_of: crate::attach_popup::HeaderOf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let on_attach: OnAttach = Rc::new(on_attach);
-        let popup = cx.new(|cx| AttachPopup::new(on_attach, cx));
+        let popup = cx.new(|cx| {
+            let mut popup = AttachPopup::new(on_attach, cx);
+            popup.set_header_of(header_of);
+            popup
+        });
         let handle = popup.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.attach_subscription = Some(cx.subscribe_in(

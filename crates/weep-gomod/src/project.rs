@@ -547,6 +547,18 @@ impl Project for GoProject {
         }
     }
 
+    fn reads_again_after(&self, node: &str, action: &str) -> bool {
+        // What changes `go.mod`, `go.sum`, `go.work` or the module cache
+        // (the joined tree, py-int's seam): the tree is read again when
+        // it ends.
+        match node {
+            "work" => matches!(action, "sync" | "vendor"),
+            _ if node.starts_with("mod:") => matches!(action, "tidy" | "download" | "vendor"),
+            _ if node.starts_with("req:") => action == "get",
+            _ => false,
+        }
+    }
+
     fn notes(&self, _: &Choices) -> Vec<String> {
         self.missing
             .iter()

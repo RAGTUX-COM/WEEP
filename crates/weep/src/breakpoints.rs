@@ -1160,6 +1160,75 @@ mod tests {
         assert_eq!(enabled_filters(&list, "js-debug"), ["uncaught"]);
     }
 
+    /// The joined tree (2026-12-22): netcoredbg's `all` (its 3.1.3
+    /// `exceptionBreakpointFilters`, beside `user-unhandled`) and
+    /// js-debug's `all` are two entries, each its adapter's, by the names
+    /// the sessions take from `weep_dap`.
+    #[test]
+    fn netcoredbgs_all_is_not_js_debugs() {
+        let mut list = vec![filter("", RUST_PANIC, false)];
+        let js = vec![
+            ("all".to_string(), "Caught Exceptions".to_string(), false),
+            (
+                "uncaught".to_string(),
+                "Uncaught Exceptions".to_string(),
+                false,
+            ),
+        ];
+        let dotnet = vec![
+            (
+                "user-unhandled".to_string(),
+                "user-unhandled".to_string(),
+                false,
+            ),
+            ("all".to_string(), "all".to_string(), false),
+        ];
+        assert!(offer_filters(&mut list, weep_dap::JS_DEBUG, js.clone()));
+        assert!(offer_filters(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            dotnet.clone()
+        ));
+        assert_eq!(list.iter().filter(|e| e.filter == "all").count(), 2);
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            "all",
+            true
+        ));
+        assert_eq!(enabled_filters(&list, weep_dap::NETCOREDBG), ["all"]);
+        assert!(enabled_filters(&list, weep_dap::JS_DEBUG).is_empty());
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::JS_DEBUG,
+            "all",
+            true
+        ));
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            "all",
+            false
+        ));
+        assert_eq!(enabled_filters(&list, weep_dap::JS_DEBUG), ["all"]);
+        assert!(enabled_filters(&list, weep_dap::NETCOREDBG).is_empty());
+        // Offered again: the choices and the labels stay each adapter's.
+        assert!(!offer_filters(&mut list, weep_dap::NETCOREDBG, dotnet));
+        assert!(!offer_filters(&mut list, weep_dap::JS_DEBUG, js));
+        let labels: Vec<_> = list
+            .iter()
+            .filter(|e| e.filter == "all")
+            .map(|e| (e.adapter.as_str(), e.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (weep_dap::JS_DEBUG, "Caught Exceptions"),
+                (weep_dap::NETCOREDBG, "all")
+            ]
+        );
+    }
+
     /// An older WEEP's entries name no adapter: their state is taken by each
     /// adapter's first offer of the id, and nothing of them is lost.
     #[test]

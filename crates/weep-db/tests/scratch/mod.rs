@@ -55,10 +55,16 @@ pub fn free_port() -> u16 {
         .port()
 }
 
+#[cfg(unix)]
 pub fn chmod(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
+
+/// Elsewhere a mode means nothing (the servers these tests make run on
+/// Unix alone; this keeps the tests compiling for Windows' check).
+#[cfg(not(unix))]
+pub fn chmod(_path: &Path, _mode: u32) {}
 
 /// A scratch PKI: the CA the servers' and the client's certificates are
 /// signed by, and another CA with a client certificate of its own.

@@ -917,9 +917,16 @@ fn a_headless_delve_is_attached_to_with_its_paths_substituted() {
         to: built.display().to_string(),
     }];
     let start = go::attach_remote("remote", "127.0.0.1", port, &maps, &here);
+    // The joined tree: the attach needs no `dlv` of WEEP's. The adapter
+    // the app takes for it is the link alone, no program to start.
+    let link = weep_dap::link_only_adapter(weep_dap::DLV, &start).expect("a link-only start");
+    assert_eq!(link.name, adapter.name);
+    assert!(link.program.as_os_str().is_empty());
+    let local = weep_dap::attach_to(weep_dap::DLV, "app", std::process::id(), &here);
+    assert!(local.is_none_or(|l| weep_dap::link_only_adapter(weep_dap::DLV, &l).is_none()));
     let main = here.join("cmd/app/main.go");
     let mut s = Session::start(
-        &adapter,
+        &link,
         start,
         vec![(main.clone(), vec![at(line(MAIN, "sum"))])],
     );

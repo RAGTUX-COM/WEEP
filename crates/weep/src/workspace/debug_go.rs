@@ -20,7 +20,9 @@ impl Workspace {
         });
         self.notifications.update(cx, |n, cx| {
             let link = ("Install into WEEP's folder".into(), install);
-            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
+            // The install line and the folders looked in are read whole.
+            let id = n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx);
+            n.show_whole(id);
         });
     }
 

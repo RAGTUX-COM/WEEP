@@ -623,6 +623,55 @@ fn a_running_program_is_attached_to_by_its_process_id() {
     s.next("the end", |e| matches!(e, Event::Terminated).then_some(()));
 }
 
+/// The joined tree (2026-12-22): the common close path says `disconnect`
+/// with `terminateDebuggee` false for an attach before it kills
+/// netcoredbg's process group, so a program attached to by its id (no
+/// member of that group) runs on after the window closes, stopped at a
+/// breakpoint as it was.
+#[test]
+fn closing_an_attached_session_leaves_the_program_running() {
+    let Some(adapter) = adapter() else { return };
+    let (_dir, root) = folder();
+    let dll = project(&root, "Loop", "csproj", EXE, &[("Program.cs", LOOP)]);
+    let source = root.join("Loop/Program.cs");
+    let pid_file = root.join("loop.pid");
+    let apphost = dll.with_extension("");
+    let mut cmd = std::process::Command::new(&apphost);
+    cmd.arg(&pid_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    for (k, v) in weep_toolchain::dotnet::environment_at(&root) {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let mut child = Reaped(cmd.spawn().unwrap());
+    let deadline = Instant::now() + TIMEOUT;
+    let pid: u32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the program never wrote its pid");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let start = weep_dap::attach_to(weep_dap::NETCOREDBG, "Loop", pid, &root)
+        .expect("netcoredbg attaches to a .NET process");
+    let mut s = Session::start(&adapter, start, vec![(source, vec![at(TICK_LINE)])], &[]);
+    let (reason, _, _) = s.stopped().expect("the breakpoint");
+    assert_eq!(reason, "breakpoint");
+    // The window closes: no stop, the client killed.
+    s.client.kill();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the attached program died after the close"
+    );
+}
+
 #[test]
 fn a_test_host_waiting_for_its_debugger_is_attached_to() {
     let Some(adapter) = adapter() else { return };
