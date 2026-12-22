@@ -442,6 +442,41 @@ fn rerun_failed_names_each_test_by_class_and_method_in_its_task() {
     assert!(plan.list().is_none());
 }
 
+/// Rung 4 through the seam (the join): one test as a `gradle` row the
+/// debugger starts, the run's line narrowed as a rerun is; a wrapper
+/// started through `sh` is not one of its words.
+#[test]
+fn debug_one_is_a_gradle_row_of_the_one_test() {
+    let origin = Command {
+        program: "sh".into(),
+        args: ["/w/gradlew", "test", "--offline"]
+            .map(String::from)
+            .to_vec(),
+        cwd: "/w/app".into(),
+        env: vec![("K".into(), "V".into())],
+        display: String::new(),
+    };
+    assert!(is_test(&origin));
+    let test = TestId {
+        suite: Suite {
+            above: vec![":app:test".into()],
+            ..Suite::named("demo.A")
+        },
+        name: "demo.A$B#m()".into(),
+    };
+    let row = (GRADLE_TEST.debug_one)(&origin, &test).unwrap();
+    assert_eq!((row.kind.as_str(), row.name.as_str()), ("gradle", "B.m"));
+    assert_eq!(row.rest["tasks"], serde_json::json!([":app:test"]));
+    assert_eq!(row.args, ["--offline", "--tests", "demo.A$B.m"]);
+    assert_eq!(row.working_dir.as_deref(), Some("/w/app"));
+    assert_eq!(row.environment.get("K").map(String::as_str), Some("V"));
+    // A rerun keeps the shell before the wrapper.
+    let plan = (GRADLE_TEST.plan)(&origin, &Prepared::nothing()).unwrap();
+    let again = plan.rerun_failed(&[test]).unwrap();
+    assert_eq!(again.command().program, "sh");
+    assert_eq!(again.command().args[..2], ["/w/gradlew", ":app:test"]);
+}
+
 #[test]
 fn junit4_testng_and_kotlin_runs_read_alike() {
     let dir = tempfile::tempdir().unwrap();
@@ -660,43 +695,27 @@ fn the_gutter_takes_a_test_set_of_a_gradle_project_and_names_each_test() {
     let made = from_source(&source, &root.join("app"), &tests);
     let rows: Vec<RunConfig> = made.into_iter().map(Option::unwrap).collect();
     assert_eq!(rows[0].name, "ATest");
-    assert_eq!(rows[0].kind, "command");
-    assert_eq!(rows[0].program.as_deref(), Some("gradle"));
-    assert_eq!(rows[0].args, ["integrationTest", "--tests", "demo.ATest"]);
-    assert_eq!(rows[1].name, "Inner.works");
+    // Fleet's `gradle` rows (the join): the task in `tasks`, its filter
+    // in `args`, the program the type's own choice.
+    assert_eq!(rows[0].kind, "gradle");
+    assert_eq!(rows[0].program, None);
     assert_eq!(
-        rows[1].args,
-        ["integrationTest", "--tests", "demo.ATest$Inner.works"]
+        rows[0].rest["tasks"],
+        serde_json::json!(["integrationTest"])
     );
+    assert_eq!(rows[0].args, ["--tests", "demo.ATest"]);
+    assert_eq!(rows[1].name, "Inner.works");
+    assert_eq!(rows[1].args, ["--tests", "demo.ATest$Inner.works"]);
     assert_eq!(
         rows[1].working_dir.as_deref(),
         Some(root.join("app").to_str().unwrap())
     );
     let own = rows[1].command(root, None).unwrap();
     assert!(is_test(&own));
-}
-
-#[test]
-fn a_wrapper_runs_only_when_its_distribution_is_downloaded() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write(
-        root,
-        &[
-            ("gradlew", "#!/bin/sh\n"),
-            (
-                "gradle/wrapper/gradle-wrapper.properties",
-                "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n",
-            ),
-        ],
+    assert_eq!(
+        own.args,
+        ["integrationTest", "--tests", "demo.ATest$Inner.works"]
     );
-    let home = root.join("gh");
-    assert!(!stand_in::wrapper_ready_in(root, &home));
-    std::fs::create_dir_all(home.join("wrapper/dists/gradle-8.14.4-bin/abc")).unwrap();
-    assert!(stand_in::wrapper_ready_in(root, &home));
-    // No wrapper at all: Gradle on `PATH`.
-    let bare = tempfile::tempdir().unwrap();
-    assert_eq!(stand_in::program(bare.path(), bare.path()), "gradle");
 }
 
 // ---- the real Gradle ------------------------------------------------------------------

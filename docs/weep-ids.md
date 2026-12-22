@@ -561,8 +561,8 @@ Rung 2's toolchain half (lane `java-jdk`, `docs/java.md` "Rung 2: the JDK") adds
 no setting of WEEP's own: it reads Fleet's `java.runtimes` (the kind's list key) and
 `java.terminal.addJavaToolchain` (its terminal key), and lays values at JDT LS' own keys
 (`java.configuration.runtimes`, `java.import.gradle.java.home`, `java.import.gradle.home`)
-where the user's `weep.jdtls.*` set none. Fleet's `choose-jdk` is not bound yet. Names of
-WEEP's own:
+where the user's `weep.jdtls.*` set none. Fleet's `choose-jdk` is bound since the join
+(below). Names of WEEP's own:
 
 | Id | Kind | What |
 |---|---|---|
@@ -599,8 +599,8 @@ Rung 5, the build tools (lane `java-build`, `docs/java.md` "Rung 5: build"), add
 the build tool's tool keeps its `weep/build/*` ids, and a tree row's "Reload project" and
 "Download dependencies" are its actions, not keymap actions. Fleet's own read: `maven.home`
 (the first of its "Additional maven homes", else one text) and `maven.user.settings` (the first
-file, given to `mvn -s`); `gradle.autoImportOnSave` is still shown and not read (left, for the
-join). Names of WEEP's own:
+file, given to `mvn -s`); `gradle.autoImportOnSave` is read since the join (below). Names of
+WEEP's own:
 
 | Id | Kind | What |
 |---|---|---|
@@ -615,8 +615,8 @@ join). Names of WEEP's own:
 
 Rung 3, the tests (lane `java-test`, `docs/java.md` "Rung 3: tests") adds no action and no
 setting: the Tests tool, its rerun and the gutter's icons are the common ones; Fleet's `gradle`
-and `maven` types are the run half's (lane B) and the runners hang on them. Names of WEEP's
-own:
+and `maven` types are the run half's and the runners hang on them; since the join the rows the
+Tests tool and the gutter make are of those two types. Names of WEEP's own:
 
 | Id | Kind | What |
 |---|---|---|
@@ -629,6 +629,19 @@ own:
 | `All tests in <project>` | offered row name | The test row offered per Gradle project's test set (`All tests in app (integrationTest)` for another set) and per Maven module (by its `artifactId`); `command` rows until the `gradle` and `maven` types are built, written into run.json only on Edit |
 | `WEEP_TEST_GRADLE_USER_HOME` | environment variable, for tests | A Gradle user home holding JUnit 5.11.4 and Gradle's JaCoCo; `weep-run`'s Gradle and JaCoCo tests run the real Gradle `--offline` with it and skip with a message without it |
 | `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A Maven local repository holding Surefire 3.2.5's providers, JUnit 5.11.4 and JaCoCo's plugin 0.8.14; `weep-run`'s Maven and JaCoCo tests run the real Maven `-o` with it and skip without it |
+
+The join (`lane/java-int`, `docs/java.md` "The join") binds Fleet's `choose-jdk` (the JDK's
+selector whatever file is in front; its title "Select JDK", the words of Fleet's status item;
+no chord; offered where a Java or Kotlin file is) and reads Fleet's `gradle.autoImportOnSave`
+(switched off, JDT LS' `java.configuration.updateBuildConfiguration` is `disabled`, unless the
+user's own `weep.jdtls.configuration.updateBuildConfiguration` says which); Fleet's
+`maven.home` and `maven.user.settings` also reach a `maven` and a `maven-run` row's line. No
+action and no setting of WEEP's own. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-daemons/` in WEEP's cache folder | file location | Where the Gradle daemons a guarded JVM server starts are listed (`-Dorg.gradle.daemon.registry.base=<it>` beside the hosts-file option in the `jvm` environment's `JAVA_TOOL_OPTIONS`), so that a user's Gradle run never reuses one; Gradle writes it, with the daemons' logs |
+| `javac` | Problems source | The findings of a `java <file>.java` step (`java-source-run`): `weep_run::jvm::JAVAC_LINES`, beside the build tools' `gradle` and `maven` |
 
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 

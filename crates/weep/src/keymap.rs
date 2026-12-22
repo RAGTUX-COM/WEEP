@@ -572,6 +572,9 @@ action_table! {
     "weep/database/history" => DatabaseHistory, WORKSPACE;
     // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
     "select-toolchain" => SelectToolchain, WORKSPACE;
+    // The Java and Kotlin pack: Fleet's own id, unbound in Fleet's keymaps;
+    // offered where a Java or Kotlin file is (`pack::LANGUAGE_ACTIONS`).
+    "choose-jdk" => ChooseJdk, WORKSPACE;
     // The databases pack, step 6: the data grid's own (`data_grid.rs`,
     // which binds their default chords in its context) and a CSV file's
     // table (`workspace/tables.rs`), WEEP's own: Fleet has no grid.
@@ -895,6 +898,8 @@ pub fn action_title(id: &str) -> String {
         "debug/drop-frame" => Some("Drop Frame"),
         // Estimate: IntelliJ's title (Fleet's unprobed).
         "debug/reload-changed-classes" => Some("Reload Changed Classes"),
+        // Fleet's status item's words for it (observed, `docs/java.md`).
+        "choose-jdk" => Some("Select JDK"),
         "debug/quick-evaluate-expression" => Some("Quick Evaluate Expression"),
         "debug/jump-to-tool" => Some("Jump to Debug Tool"),
         "debug/new-tool" => Some("New Debug Tool"),

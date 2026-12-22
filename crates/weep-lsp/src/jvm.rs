@@ -96,6 +96,11 @@ impl Fixture {
         crate::uri(&self.root.join(name)).unwrap()
     }
 
+    /// The folder the server's Gradle daemons are listed in.
+    fn daemons(&self) -> PathBuf {
+        self.cache.join("gradle-daemons")
+    }
+
     fn home(&self) -> PathBuf {
         let home = self.dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -122,8 +127,14 @@ impl Fixture {
         );
         // The JVMs' own home in the scratch folder.
         let home = self.home();
+        // As the app's guard says once it knows WEEP's cache folder: the
+        // Gradle daemons an import starts are listed there, not among
+        // the user's.
+        let registry = weep_toolchain::jvm::registry_option(&self.daemons())
+            .map(|option| format!(" {option}"))
+            .unwrap_or_default();
         let with_home = format!(
-            "{} -Duser.home={}",
+            "{}{registry} -Duser.home={}",
             options.1.as_deref().unwrap(),
             home.display()
         );
@@ -380,17 +391,11 @@ fn jdtls_checks_completes_and_navigates_a_java_file() {
     );
 }
 
-/// The folder of the `gradle` on `PATH` that holds its `lib`.
+/// The home of the `gradle` on `PATH`, as the app finds it for a project
+/// with no wrapper (`weep_toolchain::jdk::server::gradle_home_of`:
+/// the folder that holds Gradle's launcher, nixpkgs' `libexec/gradle` too).
 fn gradle_home() -> Option<PathBuf> {
-    let program = std::fs::canonicalize(servers::find_on_path("gradle")?).ok()?;
-    let above = program.parent()?.parent()?;
-    [
-        above.to_path_buf(),
-        above.join("libexec/gradle"),
-        above.join("lib/gradle"),
-    ]
-    .into_iter()
-    .find(|home| home.join("lib").is_dir() && home.join("bin/gradle").is_file())
+    weep_toolchain::jdk::server::gradle_home_of(&servers::find_on_path("gradle")?)
 }
 
 /// A Gradle project imported offline with a Gradle of the machine: one
@@ -442,6 +447,52 @@ fn jdtls_imports_a_gradle_project_offline() {
     for eclipse in [".project", ".classpath", ".settings"] {
         assert!(!written.iter().any(|n| n == eclipse), "{written:?}");
     }
+    // The join: the import's daemon is listed in WEEP's cache and not in
+    // Gradle's own registry, where a user's run would find and reuse it
+    // with the guard still in it.
+    let listed = read_dir_below(&fx.daemons(), "registry.bin");
+    assert!(listed, "no registry below {}", fx.daemons().display());
+    let users = fx.home().join(".gradle").join("daemon");
+    assert!(
+        !read_dir_below(&users, "registry.bin"),
+        "a daemon is listed in {}",
+        users.display()
+    );
+    // Daemons outlive their client: this one is stopped.
+    let home = fx.home();
+    let stopped = std::process::Command::new(servers::find_on_path("gradle").unwrap())
+        .arg(weep_toolchain::jvm::registry_option(&fx.daemons()).unwrap())
+        .arg("--stop")
+        .env("GRADLE_USER_HOME", home.join(".gradle"))
+        .env(
+            "JAVA_TOOL_OPTIONS",
+            format!("-Duser.home={}", home.display()),
+        )
+        .current_dir(&fx.root)
+        .output()
+        .unwrap();
+    assert!(
+        stopped.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&stopped.stdout),
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+}
+
+/// Whether a file named `name` is anywhere below `dir`.
+fn read_dir_below(dir: &Path, name: &str) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Hover, navigation and completion on a Kotlin file; the server's state

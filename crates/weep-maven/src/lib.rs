@@ -9,8 +9,8 @@
 //! - [`mod@project`]: a reactor as a `weep_cargo::build::Project`: modules,
 //!   the lifecycle's phases, the plugins' goals the file names,
 //!   dependencies, profiles as check boxes; the `mvn` rows a click starts.
-//! - [`program`]: which program a row starts (the wrapper first), shared
-//!   with Gradle's crate.
+//! - [`program`]: which program a row starts, `weep_run::jvm::program`'s one
+//!   rule (the wrapper only once its distribution is downloaded).
 //! - [`central`]: Maven Central's `maven-metadata.xml`, Maven's version
 //!   order, the rules that keep a coordinate from being asked.
 //! - [`help`]: `pom.xml` help behind `weep_crates::Helper`, and the part
@@ -33,14 +33,15 @@ use std::sync::{Arc, LazyLock};
 use weep_cargo::{BuildTool, Loader};
 
 /// Maven as a build tool of the common tool: no machine-read messages but
-/// the compilers' and Maven's own text lines ([`TEXT_LINES`]); no coverage
-/// of its own here (JaCoCo is rung 3's); no places in `pom.xml`'s text.
+/// the compilers' and Maven's own text lines ([`TEXT_LINES`]); coverage
+/// through JaCoCo (rung 3's coverer); no places in `pom.xml`'s text.
 pub const MAVEN: BuildTool = BuildTool {
     id: Cow::Borrowed("maven"),
     words: project::WORDS,
     loader: Loader::Native(project::load),
     with_messages: |_| None,
-    coverage: None,
+    // JaCoCo through Maven (`weep_run::testing::jacoco`, rung 3; since the join).
+    coverage: Some(weep_run::testing::jacoco::MAVEN_COVERER),
     places: None,
     text_lines: Some(TEXT_LINES),
 };
@@ -61,15 +62,7 @@ pub const TEXT_LINES: weep_cargo::build::TextLines = weep_cargo::build::TextLine
         "[WARN] ",
     ],
     extensions: &["java", "kt", "xml"],
-    reads: |program, _| {
-        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        let name = name
-            .strip_suffix(".cmd")
-            .or_else(|| name.strip_suffix(".bat"))
-            .or_else(|| name.strip_suffix(".exe"))
-            .unwrap_or(name);
-        matches!(name, "mvn" | "mvnw")
-    },
+    reads: |program, args| matches!(weep_run::jvm::tool_name(program, args), "mvn" | "mvnw"),
 };
 
 /// The manifest help of the build tool with this name, of this crate's
@@ -99,7 +92,7 @@ mod tests {
     fn the_tables_name_finds_the_build_tool_and_its_help() {
         let tool = build_tool("maven").unwrap();
         assert_eq!(tool.words.name, "Maven");
-        assert!(tool.coverage.is_none() && tool.places.is_none());
+        assert!(tool.coverage.is_some() && tool.places.is_none());
         let lines = tool.text_lines.unwrap();
         let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert!((lines.reads)("/w/mvnw", &args(&["compile"])));

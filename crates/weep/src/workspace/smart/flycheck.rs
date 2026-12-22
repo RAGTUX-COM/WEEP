@@ -192,6 +192,19 @@ impl Workspace {
         self.open_menu(entries, position, None, cx);
     }
 
+    /// A build tool's "Reload project" or "Download dependencies" ended:
+    /// the servers that import a project are told to import it again
+    /// (`pack::reimport_notification`; JDT LS, offline as before).
+    pub(in crate::workspace) fn servers_import_again(&mut self) {
+        for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
+            if let Some((method, params)) =
+                crate::pack::reimport_notification(server.row, &server.root)
+            {
+                server.client.notify_raw(method, params);
+            }
+        }
+    }
+
     /// The settings may have changed: each server whose configuration
     /// differs from what they make now is told (`Client::set_config`). Also
     /// for whoever writes a server's key (the build tool's tool's check
@@ -218,6 +231,7 @@ impl Workspace {
                 &mut config,
                 &mut sections,
             );
+            crate::pack::server_settings(server.row, &settings, &mut config);
             // The web pack's step 7: a TypeScript server's plugins stay.
             Self::keep_plugins(server, &mut config);
             if server.client.config() != &config || server.client.sections() != sections {

@@ -1,5 +1,14 @@
 use super::*;
+use serde_json::json;
 use std::process::Command;
+
+/// The command line a row resolves to: Fleet's type, through `weep_run`.
+fn line(row: &Value) -> (String, Vec<String>) {
+    let config: weep_run::RunConfig = serde_json::from_value(row.clone()).unwrap();
+    let cwd = std::path::PathBuf::from(row["workingDir"].as_str().unwrap());
+    let command = config.command(&cwd, None).unwrap();
+    (command.program, command.args)
+}
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -93,15 +102,19 @@ fn a_build_reads_as_its_projects_tasks_and_dependencies() {
         .launch(&Value::Null, "task::app:run", "run")
         .unwrap()
         .row;
-    assert_eq!(row["type"], "command");
-    assert_eq!(row["args"], json!([":app:run"]));
+    // Fleet's `gradle` row (the join): the task in `tasks`.
+    assert_eq!(row["type"], "gradle");
+    assert_eq!(row["tasks"], json!([":app:run"]));
+    assert_eq!(row["args"], json!([]));
+    assert!(row.get("program").is_none());
+    assert_eq!(line(&row).1, [":app:run"]);
     assert_eq!(row["workingDir"], root.display().to_string());
     assert_eq!(row["name"], "gradle :app:run");
     let row = project
         .launch(&Value::Null, "task::tasks", "run")
         .unwrap()
         .row;
-    assert_eq!(row["args"], json!(["tasks"]));
+    assert_eq!(row["tasks"], json!(["tasks"]));
     assert!(project
         .launch(&Value::Null, "task::app:nothing", "run")
         .is_none());
@@ -126,15 +139,13 @@ fn a_build_reads_as_its_projects_tasks_and_dependencies() {
         args[3],
         format!("-PweepOut={}", tasks::listing_file(&cache, &root).display())
     );
-    assert_eq!(args[4], "weepTasks");
+    assert_eq!(args.len(), 4);
+    assert_eq!(row["tasks"], json!(["weepTasks"]));
     let row = project
         .launch(&Value::Null, "project::", "download")
         .unwrap()
         .row;
-    assert_eq!(
-        row["args"].as_array().unwrap().last().unwrap(),
-        "weepResolve"
-    );
+    assert_eq!(row["tasks"], json!(["weepResolve"]));
     assert!(project.reads_again_after("project::", "reload"));
     assert!(!project.reads_again_after("task::build", "run"));
     assert_eq!(
@@ -259,16 +270,11 @@ fn real_gradle_lists_its_tasks_and_a_rows_errors_are_read() {
     write(&root, "app/src/main/java/demo/App.java", "package demo;\npublic class App {\n    public static void main(String[] args) {\n        System.out.println(new Greeter().hi());\n        int x = \"no\";\n    }\n}\n");
     let project = load_with(&root, Some(cache.clone())).unwrap();
     let run = |row: &Value| {
-        let mut cmd = Command::new(row["program"].as_str().unwrap());
-        cmd.args(
-            row["args"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a.as_str().unwrap()),
-        )
-        .args(["--offline", "--no-daemon", "--console=plain"])
-        .current_dir(row["workingDir"].as_str().unwrap());
+        let (program, args) = line(row);
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .args(["--offline", "--no-daemon", "--console=plain"])
+            .current_dir(row["workingDir"].as_str().unwrap());
         jvm_env(&mut cmd, &home);
         cmd.output().unwrap()
     };

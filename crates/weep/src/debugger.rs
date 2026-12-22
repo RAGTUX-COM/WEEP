@@ -190,7 +190,27 @@ pub enum Then {
     /// still in the run tab; the session's stop ends what it attached to,
     /// and the process then ends by itself.
     Line(LineFn<Start>),
+    /// While it runs, for a process that says nothing when its debuggee
+    /// waits (Maven's Surefire keeps the forked JVM's "Listening" line to
+    /// itself): after the line `after` knows, once `taken` says the port
+    /// is listened on, the start `start` makes. As [`Then::Line`] from
+    /// there on.
+    Port(PortWait),
 }
+
+/// [`Then::Port`]'s three parts.
+#[derive(Clone)]
+pub struct PortWait {
+    /// The line after which the debuggee is started (false before it).
+    pub after: LineFn<()>,
+    /// Whether something listens on the port now, asked without a
+    /// connection (a JVM waiting for a debugger takes the first one).
+    pub taken: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    pub start: std::sync::Arc<dyn Fn() -> Start + Send + Sync>,
+}
+
+/// How often a [`Then::Port`] prelude looks at its port.
+const PORT_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl std::fmt::Debug for Prelude {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -906,6 +926,8 @@ pub struct DebugSession {
     exit_code_due: bool,
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
+    /// A [`Then::Port`] prelude's wait for its port.
+    _port_wait: Option<Task<()>>,
     /// The adapter being started off the main thread ([`DebugSession::start`]).
     _starting: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
@@ -993,6 +1015,7 @@ impl DebugSession {
             exit_code_due: true,
             _pump: None,
             _build_pump: None,
+            _port_wait: None,
             host: None,
             _starting: None,
             _breakpoints: None,
@@ -1325,7 +1348,20 @@ impl DebugSession {
                                     Then::Line(of) if !started => of(&line),
                                     _ => None,
                                 };
+                                let wait = match &prelude.then {
+                                    Then::Port(wait)
+                                        if this._port_wait.is_none()
+                                            && this.host.is_none()
+                                            && (wait.after)(&line).is_some() =>
+                                    {
+                                        Some(wait.clone())
+                                    }
+                                    _ => None,
+                                };
                                 this.push_output(RunLineKind::Stdout, line);
+                                if let Some(wait) = wait {
+                                    this.wait_for_port(wait, adapter.clone(), cx);
+                                }
                                 if let Some(start) = named {
                                     started = true;
                                     // The process runs on as the host.
@@ -1335,8 +1371,12 @@ impl DebugSession {
                             }
                             weep_run::Event::Exited(code) => {
                                 done = true;
+                                // A `Then::Port` start made the process the
+                                // host without this loop's knowing.
+                                let started = started || this.host.is_some();
                                 this.build = None;
                                 this.host = None;
+                                this._port_wait = None;
                                 if started {
                                     continue;
                                 }
@@ -1359,7 +1399,7 @@ impl DebugSession {
                                         Err(e) => this.fail(e, cx),
                                     },
                                     // estimate: the words.
-                                    Then::Line(_) => this.fail(
+                                    Then::Line(_) | Then::Port(_) => this.fail(
                                         format!(
                                             "{} ended before it named a process to debug",
                                             prelude_name(&prelude)
@@ -1381,6 +1421,35 @@ impl DebugSession {
         }));
         cx.emit(DebugSessionEvent::Changed);
         cx.notify();
+    }
+
+    /// A [`Then::Port`] prelude after its line: looks at the port until
+    /// something listens there, then starts the session beside the
+    /// process. A port already taken at the line is another program's:
+    /// nothing is attached to, and the process's own end says the rest.
+    fn wait_for_port(&mut self, wait: PortWait, adapter: AdapterCommand, cx: &mut Context<Self>) {
+        if (wait.taken)() {
+            self._port_wait = Some(Task::ready(()));
+            return;
+        }
+        self._port_wait = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(PORT_LOOK).await;
+            let go = this.update(cx, |this, cx| {
+                if this.build.is_none() || this.state.is_over() {
+                    return false;
+                }
+                if !(wait.taken)() {
+                    return true;
+                }
+                // The process runs on as the host.
+                this.host = this.build.take();
+                this.start(&adapter, (wait.start)(), cx);
+                false
+            });
+            if !matches!(go, Ok(true)) {
+                break;
+            }
+        }));
     }
 
     fn build_finished(

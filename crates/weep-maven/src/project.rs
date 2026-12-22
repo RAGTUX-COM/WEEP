@@ -19,14 +19,14 @@
 //! are read again. These may use the network: they are the user's own
 //! (decision 10); what WEEP starts by itself never runs Maven.
 //!
-//! Each is a `command` row of the program [`program`] picks, in the
-//! reactor's folder, under the workspace's JDK (the toolchain's resolver
-//! gives `JAVA_HOME`). At the join these become Fleet's `maven` rows (lane
-//! B's run type).
+//! Each is Fleet's `maven` row (`weep_run::jvm`, since the join), run in
+//! the reactor's folder by the program [`program`] picks (the one rule,
+//! `weep_run::jvm::program`), under the workspace's JDK (the toolchain's
+//! resolver gives `JAVA_HOME`).
 
 use crate::pom::{Place, Pom, PHASES};
 use crate::program;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,95 +52,15 @@ pub const WORDS: Words = Words {
 /// How deep modules are followed (an estimate).
 const DEPTH: usize = 8;
 
-/// The Maven program a project's rows start.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    /// What the row names: an absolute path, or `mvn` for `PATH`'s.
-    pub program: String,
-    pub how: How,
-}
+pub use crate::program::{
+    maven_wrapper as wrapper, maven_wrapper_installed as wrapper_installed,
+    maven_wrapper_url as wrapper_url, How, Program,
+};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum How {
-    /// The project's `mvnw`, its distribution downloaded.
-    Wrapper,
-    /// The project's `mvnw`, which downloads its distribution from this
-    /// URL on the first click.
-    WrapperDownloads(String),
-    /// Fleet's `maven.home`.
-    Home,
-    /// `mvn` on `PATH` (or, found nowhere, the bare name).
-    Path,
-}
-
-/// The wrapper's script in `root`.
-pub fn wrapper(root: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "mvnw.cmd" } else { "mvnw" };
-    Some(root.join(name)).filter(|p| p.is_file())
-}
-
-/// The wrapper's distribution URL (`.mvn/wrapper/maven-wrapper.properties`).
-pub fn wrapper_url(root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(".mvn/wrapper/maven-wrapper.properties")).ok()?;
-    program::property(&text, "distributionUrl")
-}
-
-/// The wrapper's downloaded distribution's `mvn`, where it is
-/// (`$MAVEN_USER_HOME/wrapper/dists/<name>/<hash>/…`, `~/.m2` unless
-/// `MAVEN_USER_HOME` says).
-pub fn wrapper_installed(url: &str, user_home: &Path) -> Option<PathBuf> {
-    let name = program::distribution_name(url)?;
-    let dists = user_home.join("wrapper").join("dists");
-    let bare = name.strip_suffix("-bin").unwrap_or(&name).to_string();
-    [name, bare]
-        .iter()
-        .find_map(|n| program::installed_below(&dists.join(n), "mvn"))
-}
-
-fn maven_user_home() -> Option<PathBuf> {
-    std::env::var_os("MAVEN_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| program::home_dir().map(|h| h.join(".m2")))
-}
-
-/// The program for a project in `root`, `home` being Fleet's `maven.home`.
+/// The program for a project in `root`, `home` being Fleet's `maven.home`:
+/// the one rule (`weep_run::jvm::program`).
 pub fn program(root: &Path, home: Option<&str>) -> Program {
-    let wrapper = wrapper(root);
-    if let Some(w) = &wrapper {
-        let url = wrapper_url(root);
-        let installed = url
-            .as_deref()
-            .zip(maven_user_home())
-            .and_then(|(u, h)| wrapper_installed(u, &h));
-        if installed.is_some() {
-            return Program {
-                program: w.display().to_string(),
-                how: How::Wrapper,
-            };
-        }
-    }
-    let bin = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
-    if let Some(h) = home.filter(|h| !h.is_empty()) {
-        let p = Path::new(h).join("bin").join(bin);
-        if p.is_file() {
-            return Program {
-                program: p.display().to_string(),
-                how: How::Home,
-            };
-        }
-    }
-    if program::on_path("mvn").is_none() {
-        if let Some(w) = wrapper {
-            return Program {
-                program: w.display().to_string(),
-                how: How::WrapperDownloads(wrapper_url(root).unwrap_or_default()),
-            };
-        }
-    }
-    Program {
-        program: "mvn".into(),
-        how: How::Path,
-    }
+    program::maven(root, home)
 }
 
 /// A module as read.
@@ -359,8 +279,8 @@ impl MavenProject {
             args.push("-pl".into());
             args.push(rel.to_string());
         }
-        args.extend(goals.iter().map(|g| g.to_string()));
-        maven_row(&name, &self.program(choices).program, &args, &self.root)
+        let goals: Vec<String> = goals.iter().map(|g| g.to_string()).collect();
+        maven_row(&name, &goals, &args, &self.root)
     }
 
     fn module_node(&self, m: &Module, choices: &Choices) -> Node {
@@ -511,15 +431,11 @@ impl MavenProject {
     }
 }
 
-/// A `command` row of `program <args>` in `dir`.
-pub fn maven_row(name: &str, program: &str, args: &[String], dir: &Path) -> Value {
-    json!({
-        "name": name,
-        "type": "command",
-        "program": program,
-        "args": args,
-        "workingDir": dir.display().to_string(),
-    })
+/// The row of `mvn <goals> <options>` in `dir`: Fleet's `maven` row
+/// (`weep_run::jvm`), the goals and phases its `tasks`, the options its
+/// `args`. The program is the type's own choice, [`program`]'s rule.
+pub fn maven_row(name: &str, goals: &[String], options: &[String], dir: &Path) -> Value {
+    weep_run::jvm::maven_row(name, goals, options, dir)
 }
 
 fn run(id: &'static str, label: String) -> Action {

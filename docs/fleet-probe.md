@@ -7820,6 +7820,23 @@ were not seen live (the probe's Maven pass was not reached). Every value here is
 | The helps' words | "latest: x", "not looked up: the build names the repository x", "not looked up: a SNAPSHOT", "A newer version of `g:a` is available: x", "No artifact `g:a` on Maven Central", "Update version to x" | `weep_maven::help` |
 | Maven's version order | Maven's `ComparableVersion` in its main rules (qualifiers `alpha` < `beta` < `milestone` < `rc` < `snapshot` < a release < `sp` < any other word, as `-jre`); `ea`, `preview`, `dev` read as `rc`'s rank (pre-releases) | `weep_maven::central::MavenVersion` |
 
+## Java and Kotlin: the join (WEEP's own, `lane/java-int`, 2026-12-22)
+
+What the join of the pack's lanes added (`docs/java.md`, "The join"). No size and no colour;
+every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| `choose-jdk`'s title in Actions | "Select JDK" | `keymap.rs`; the words Fleet's status item read with no JDK chosen (the colours' run above). The selector it opens keeps the kind's words ("Select Java JDK...", the JDK's section above) |
+| `choose-jdk` from a key with no Java or Kotlin file here | the notification "No JDK to select", "No Java or Kotlin file is in this workspace" | `workspace/toolchains.rs`' `choose_jdk`; the action is not offered in Actions there |
+| Coverage's route words | "through Gradle's JaCoCo", "through Maven's JaCoCo plugin" | `weep_run::testing::jacoco`; after the common "all the projects' tests, through …" |
+| The folder of the servers' Gradle daemons | `gradle-daemons` in WEEP's cache folder | `workspace/smart.rs`, `weep_toolchain::jvm::set_daemon_registry`; Gradle's own name for the folder is `daemon` |
+| Maven's test under the debugger: the line waited for | `[INFO]  T E S T S` | `weep_dap::jvm::surefire_banner`; Surefire 3.2.5's banner, after which it forks the JVM |
+| The port then looked at, and how often | 5005, every 200 ms, while the Maven process runs | `SUREFIRE_DEBUG_PORT` (Surefire's default `address=localhost:5005`), `debugger.rs`' `PORT_LOOK`; no time limit of its own: the run's end or Stop ends the wait |
+| JDT LS with `gradle.autoImportOnSave` false | `java.configuration.updateBuildConfiguration` = `disabled` | `pack::server_settings`; JDT LS' values are `disabled`, `interactive`, `automatic` |
+| A Kotlin `main`'s run tab icon | Kotlin's, when the class run ends in `Kt` | `pack::file_of_step`; Kotlin's own name for a file's class |
+| Folders no Gradle or Maven project is looked for in | `build`, `target`, `out`, `node_modules`, any hidden one | `weep_run::jvm::in_build_output` |
+
 ## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
 
 The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on

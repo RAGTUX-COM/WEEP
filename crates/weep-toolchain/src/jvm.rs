@@ -23,38 +23,84 @@
 //! The network is the user's to open ([`online_environment`]): the key
 //! `weep.jvm.network` of the user's own settings
 //! (`weep_lang::Server::network_key`).
+//!
+//! **Its Gradle daemons are its own** ([`set_daemon_registry`]; the join,
+//! `docs/java.md`, "The network"): a daemon a server's import starts has
+//! the switch for its whole life, and Gradle hands a later build to any
+//! idle daemon of the same Java and JVM arguments, whoever asks: seen
+//! with Gradle 8.14.4, a `gradle` run without the variable was served by
+//! the daemon a guarded client had started, and resolved no host. So a
+//! guarded JVM is also told Gradle's `org.gradle.daemon.registry.base`
+//! (a system property every Gradle client reads, the Tooling API's in a
+//! server too): a folder of WEEP's cache where its daemons are listed. A
+//! user's run looks in Gradle's own registry and never finds them, and a
+//! server's import never borrows a daemon of the user's that has no
+//! guard. The dependency cache stays the one Gradle user home's.
+
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 /// The file no host name is found in: the null device.
 const NO_HOSTS: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// The system property that names where a Gradle client lists its daemons.
+const REGISTRY: &str = "-Dorg.gradle.daemon.registry.base=";
+
+static DAEMONS: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Names the folder the guarded JVMs' Gradle daemons are listed in (the
+/// app, once it knows WEEP's cache folder: `gradle-daemons` there). Until
+/// it is named the guard is the hosts file alone.
+pub fn set_daemon_registry(dir: &Path) {
+    *DAEMONS.write().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+}
+
+/// The folder [`set_daemon_registry`] named.
+pub fn daemon_registry() -> Option<PathBuf> {
+    DAEMONS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// The option that keeps a JVM off the network.
 pub fn offline_option() -> String {
     format!("-Djdk.net.hosts.file={NO_HOSTS}")
 }
 
-/// `JAVA_TOOL_OPTIONS` as it is, with or without [`offline_option`]: the
-/// user's own options are kept, and an option of ours left there by a
-/// WEEP above this one is not said twice (or is taken away).
-fn tool_options(current: Option<&str>, offline: bool) -> Option<String> {
+/// The option that gives a guarded JVM's Gradle clients a daemon registry
+/// of their own in `dir`; none for a folder whose name a variable's words
+/// cannot carry (white space or a quote in it).
+pub fn registry_option(dir: &Path) -> Option<String> {
+    let dir = dir.to_str()?;
+    let plain =
+        !dir.is_empty() && !dir.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+    plain.then(|| format!("{REGISTRY}{dir}"))
+}
+
+/// `JAVA_TOOL_OPTIONS` as it is, with or without the guard's options
+/// ([`offline_option`], and [`registry_option`] of `registry`): the user's
+/// own options are kept, and an option of ours left there by a WEEP above
+/// this one is not said twice (or is taken away).
+fn tool_options(current: Option<&str>, offline: bool, registry: Option<&Path>) -> Option<String> {
     let ours = offline_option();
-    let mut options: Vec<&str> = current
+    let mut options: Vec<String> = current
         .unwrap_or_default()
         .split_whitespace()
-        .filter(|option| *option != ours)
+        .filter(|option| *option != ours && !option.starts_with(REGISTRY))
+        .map(str::to_string)
         .collect();
     if offline {
-        options.push(&ours);
+        options.push(ours);
+        options.extend(registry.and_then(registry_option));
     }
     (!options.is_empty()).then(|| options.join(" "))
 }
 
 /// The variables of a JVM kept off the network: no host name resolves in
-/// it or in the JVMs it starts.
+/// it or in the JVMs it starts, and its Gradle daemons are not the user's.
 pub fn environment() -> Vec<(String, Option<String>)> {
     let current = std::env::var("JAVA_TOOL_OPTIONS").ok();
     vec![(
         "JAVA_TOOL_OPTIONS".into(),
-        tool_options(current.as_deref(), true),
+        tool_options(current.as_deref(), true, daemon_registry().as_deref()),
     )]
 }
 
@@ -64,7 +110,7 @@ pub fn online_environment() -> Vec<(String, Option<String>)> {
     let current = std::env::var("JAVA_TOOL_OPTIONS").ok();
     vec![(
         "JAVA_TOOL_OPTIONS".into(),
-        tool_options(current.as_deref(), false),
+        tool_options(current.as_deref(), false, None),
     )]
 }
 
@@ -77,21 +123,37 @@ mod tests {
         let ours = offline_option();
         assert!(ours.starts_with("-Djdk.net.hosts.file="));
         // The user's own options are kept, ours said once.
-        assert_eq!(tool_options(None, true), Some(ours.clone()));
+        assert_eq!(tool_options(None, true, None), Some(ours.clone()));
         assert_eq!(
-            tool_options(Some("-Xmx2g"), true),
+            tool_options(Some("-Xmx2g"), true, None),
             Some(format!("-Xmx2g {ours}"))
         );
         assert_eq!(
-            tool_options(Some(&format!("{ours} -Xmx2g")), true),
+            tool_options(Some(&format!("{ours} -Xmx2g")), true, None),
             Some(format!("-Xmx2g {ours}"))
         );
         // Let onto the network: ours is gone, the user's stay.
-        assert_eq!(tool_options(Some(&ours), false), None);
+        assert_eq!(tool_options(Some(&ours), false, None), None);
         assert_eq!(
-            tool_options(Some(&format!("-Xmx2g {ours}")), false),
+            tool_options(Some(&format!("-Xmx2g {ours}")), false, None),
             Some("-Xmx2g".into())
         );
+        // Its Gradle daemons listed in a folder of their own, said once;
+        // gone with the guard; a folder a variable cannot carry left out.
+        let dir = Path::new("/cache/weep/gradle-daemons");
+        let registry = registry_option(dir).unwrap();
+        assert_eq!(
+            registry,
+            "-Dorg.gradle.daemon.registry.base=/cache/weep/gradle-daemons"
+        );
+        let both = tool_options(Some("-Xmx2g"), true, Some(dir)).unwrap();
+        assert_eq!(both, format!("-Xmx2g {ours} {registry}"));
+        assert_eq!(tool_options(Some(&both), true, Some(dir)).unwrap(), both);
+        assert_eq!(
+            tool_options(Some(&both), false, None),
+            Some("-Xmx2g".into())
+        );
+        assert_eq!(registry_option(Path::new("/Users/a b/cache")), None);
         let named = crate::environment_of("jvm");
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].0, "JAVA_TOOL_OPTIONS");

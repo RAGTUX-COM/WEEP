@@ -421,3 +421,50 @@ macOS (Intel and Apple Silicon): items 1 to 11 with the paths' usual forms (the 
 F# Interactive as SIGINT, and the short `TMPDIR` .NET's sockets need (104 bytes there). Rung
 4's debugger has no adapter on Apple Silicon, which rungs 5 and 6 do not change: the tree's
 Debug says so.
+
+## Java and Kotlin
+
+Built and seen on Linux only (`docs/java.md`, "The join"); nothing of it was run on Windows or
+macOS (the workspace type-checks for Windows, `tools/windows/cross.sh check`). With a JDK 21,
+Gradle and Maven installed the usual way, Eclipse JDT LS on `PATH` (`jdtls`; it needs
+`python3` there), and for Kotlin JetBrains' `kotlin-lsp`:
+
+Windows:
+
+1. A folder with a Gradle project and a Maven one: the status item "Java 21.x", the selector
+   (`choose-jdk`, "Select JDK") listing `C:\Program Files\Java\*`, `Eclipse Adoptium`,
+   `Microsoft`, `%USERPROFILE%\.jdks` and `JAVA_HOME`'s; a `java.runtimes` entry found; a new
+   terminal's `JAVA_HOME`.
+2. JDT LS starts with no console window (its launcher `jdtls` is a Python script: note what
+   Windows needs to start it, `jdtls.bat` or `python jdtls`, and whether the row's program
+   finds it); its state in
+   `%LOCALAPPDATA%\weep\...\server-state`; **the guard**: `JAVA_TOOL_OPTIONS` holds
+   `-Djdk.net.hosts.file=NUL` (check that no host resolves: the server's log says
+   `UnknownHostException: services.gradle.org`) and `-Dorg.gradle.daemon.registry.base=<cache>\gradle-daemons`.
+   A cache path with a space in it (a user name with one) leaves the registry option out:
+   a user's Gradle run can then reuse the server's daemon, guard and all (`docs/java.md`,
+   "Left"): note it.
+3. Runs: `gradlew.bat` and `mvnw.cmd` once their distribution is under
+   `%USERPROFILE%\.gradle\wrapper\dists` or `%USERPROFILE%\.m2\wrapper\dists`, else
+   `gradle.bat` and `mvn.cmd` from `PATH` (found through the resolver: a bare `mvn` must start
+   `mvn.cmd`), Fleet's `maven.home` naming `bin\mvn.cmd`; a `main`'s run icon through the init
+   script written under `%LOCALAPPDATA%`; `java Hello.java`.
+4. Tests from the gutter and the Tests tool (Gradle's init script's lines, Surefire's reports),
+   Run with Coverage for both (JaCoCo's XML read from `%TEMP%`), javac's `C:\…\A.java:5:
+   error:` lines and Maven's `[ERROR] /C:/…/A.java:[4,13]` reaching Problems with their drive
+   letters.
+5. Debugging: java-debug's jar installed on the click into `%APPDATA%\weep\adapters`, a
+   source file launched to a stop, a Gradle test with `--debug-jvm` attached at "Listening for
+   transport dt_socket", `weep.jvm-attach`; the launched program's `JAVA_TOOL_OPTIONS` without
+   the guard.
+6. The build tool's tool: Gradle's and Maven's trees, "Reload project" (the listing file in the
+   cache), "Download dependencies"; a wrapper not yet downloaded named in the tree.
+
+macOS (Intel and Apple Silicon): items 1 to 6, with the JDKs of
+`/Library/Java/JavaVirtualMachines/*/Contents/Home`, `~/Library/Java/JavaVirtualMachines`,
+Homebrew's (`/opt/homebrew/opt/openjdk*`) and `/usr/libexec/java_home`'s answer against the
+selector's list; `/usr/bin/java` with no JDK installed is Apple's stub (it opens a dialog:
+note whether the probe's `java -version` shows one); WEEP's cache under `~/Library/Caches`
+(no space in it: the registry option is said); the Kotlin server's own JDK passes Gatekeeper
+or not.
+

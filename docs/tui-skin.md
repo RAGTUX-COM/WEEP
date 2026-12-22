@@ -1008,6 +1008,14 @@ by `weep.jvm-attach` stopped at a breakpoint, the run tab's `Eclipse JDT LS:
 vscode.java.startDebugSession` and `java-debug at 127.0.0.1:<port>` lines, Threads & Frames.
 The notification of a missing jar was seen in the Fleet skin only.
 
+The join (`docs/java.md`, "The join") draws nothing new either. Seen 2026-12-22 (`xprobe.py`,
+displays 611, 616, 618 and 621): Gradle's tests in the tree with a nested class and a
+parameterized test's invocations, Coverage's table and the gutter's stripes for Gradle and for
+Maven (the line under the title, "all the projects' tests, through …", is cut at the tool's
+width), the two build tools' trees with a task and a phase run and Reload, a build's error in
+Problems, a Java file's debug session stopped (`● Hello` in Processes, Threads & Frames, `▾
+Local`), the missing jar's card with its install link, the Kotlin server's hover card.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

@@ -284,6 +284,32 @@ fn the_selector_groups_methods_by_class_and_takes_a_whole_class() {
     );
 }
 
+/// Rung 4 through the seam (the join): one test as a `maven` row the
+/// debugger starts with `-Dmaven.surefire.debug`.
+#[test]
+fn debug_one_is_a_maven_row_of_the_one_test() {
+    let origin = Command {
+        program: "mvn".into(),
+        args: ["test", "-pl", "app", "-am", "-o"]
+            .map(String::from)
+            .to_vec(),
+        cwd: "/w".into(),
+        env: Vec::new(),
+        display: String::new(),
+    };
+    let test = TestId {
+        suite: SuiteInfo::named("demo.A"),
+        name: "demo.A#m".into(),
+    };
+    let row = (SUREFIRE.debug_one)(&origin, &test).unwrap();
+    assert_eq!((row.kind.as_str(), row.name.as_str()), ("maven", "A.m"));
+    assert_eq!(row.rest["tasks"], serde_json::json!(["test"]));
+    assert_eq!(row.args, ["-pl", "app", "-am", "-o", "-Dtest=demo.A#m"]);
+    assert!(is_test(
+        &row.command(std::path::Path::new("/w"), None).unwrap()
+    ));
+}
+
 #[test]
 fn a_build_that_fails_before_the_tests_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -344,11 +370,12 @@ fn the_gutter_takes_a_test_set_of_a_maven_module_from_its_reactors_top() {
     );
     let row = made[0].clone().unwrap();
     assert_eq!(row.name, "ATest.works");
-    assert_eq!(row.program.as_deref(), Some("mvn"));
+    // Fleet's `maven` row (the join): the phase in `tasks`.
+    assert_eq!((row.kind.as_str(), row.program.as_deref()), ("maven", None));
+    assert_eq!(row.rest["tasks"], serde_json::json!(["test"]));
     assert_eq!(
         row.args,
         [
-            "test",
             "-pl",
             "app",
             "-am",

@@ -522,6 +522,13 @@ impl RunView {
         &self.steps[self.at].kind
     }
 
+    /// The tab's icon: the current step's type's, or what its command
+    /// says (`run_popup::step_icon`).
+    pub fn icon(&self) -> &'static str {
+        let step = &self.steps[self.at];
+        crate::run_popup::step_icon(&step.kind, &step.command)
+    }
+
     /// The name a later start of the same configuration looks for to reuse
     /// a finished tab: the configuration a `dependsOn` start was for.
     pub fn start_name(&self) -> &str {

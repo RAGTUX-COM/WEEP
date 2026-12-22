@@ -20,9 +20,10 @@
 //!   an attach to a JVM's debug port, `host` (default `localhost`) and
 //!   `port`, with `projectName` for its sources when given.
 //!
-//! Lane B's `weep-run/src/jvm.rs` owns the four Fleet types' command lines;
-//! the build tools' lines here are a stand-in (`stand_in_build_line`) for
-//! the join to replace with its builders.
+//! `weep-run`'s `jvm.rs` owns the four Fleet types' command lines: a build
+//! tool's line here is the row's own (`RunConfig::command`: the one program
+//! rule, Fleet's `maven.home` and `maven.user.settings`) with the switch
+//! that makes its JVM wait put in ([`debug_build_line`]).
 //!
 //! Hot code replace: java-debug reports each JDT LS build to the session,
 //! whose client replaces the changed classes when Fleet's
@@ -34,7 +35,7 @@
 //! [`start`] by the adapter's name.
 
 use super::*;
-use crate::debugger::{DebugPlan, Prelude, ServerPlan, ServerStep, Then};
+use crate::debugger::{DebugPlan, PortWait, Prelude, ServerPlan, ServerStep, Then};
 use crate::js_debug::Context as PlanContext;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -125,27 +126,42 @@ pub fn start(config: &RunConfig, cx: &PlanContext) -> Result<DebugPlan, String> 
             Arc::new(move |answers| launch_step(&wanted, &launch, answers))
         }
         "gradle" | "maven" => {
-            let line = stand_in_build_line(config, &cwd, env, &x)?;
+            let line = debug_build_line(config, cx, &x)?;
             let name = config.name.clone();
+            let maven = config.kind == "maven";
             Arc::new(move |answers| match answers {
                 [] => Ok(ask_port()),
                 [port_answer, ..] => {
                     let address = debug_address(port_answer)?;
                     let (name, cwd) = (name.clone(), line.cwd.clone());
+                    let attach = move |port: u16| {
+                        weep_dap::jvm::attach(
+                            &name,
+                            "localhost",
+                            port,
+                            None,
+                            ATTACH_TIMEOUT_MS,
+                            &cwd,
+                            address.clone(),
+                        )
+                    };
+                    // Gradle passes the JVM's "Listening" line on; Maven's
+                    // Surefire does not, so its port is watched.
+                    let then = if maven {
+                        const PORT: u16 = weep_dap::jvm::SUREFIRE_DEBUG_PORT;
+                        Then::Port(PortWait {
+                            after: Arc::new(|l| weep_dap::jvm::surefire_banner(l).then_some(())),
+                            taken: Arc::new(|| weep_dap::jvm::port_taken(PORT)),
+                            start: Arc::new(move || attach(PORT)),
+                        })
+                    } else {
+                        Then::Line(Arc::new(move |l| {
+                            weep_dap::jvm::listening_port(l).map(&attach)
+                        }))
+                    };
                     Ok(ServerStep::Done(DebugPlan::Prelude(Prelude {
                         command: line.clone(),
-                        then: Then::Line(Arc::new(move |l| {
-                            let port = weep_dap::jvm::listening_port(l)?;
-                            Some(weep_dap::jvm::attach(
-                                &name,
-                                "localhost",
-                                port,
-                                None,
-                                ATTACH_TIMEOUT_MS,
-                                &cwd,
-                                address.clone(),
-                            ))
-                        })),
+                        then,
                         words: None,
                     })))
                 }
@@ -303,11 +319,15 @@ fn attach_address(config: &RunConfig, x: &dyn Fn(&str) -> String) -> Result<(Str
 }
 
 /// Whether a Gradle task runs a JVM that `--debug-jvm` makes wait for a
-/// debugger: the `application` plugin's `run` and the `Test` tasks
-/// (`test` and its kin, `:app:test`).
+/// debugger: the `application` plugin's `run`, the `Test` tasks (`test`
+/// and its kin, `:app:test`) and the `JavaExec` task WEEP's init script
+/// makes for a main class (`<Class>.main`, `weep_run::jvm::main_task`).
 fn gradle_debuggable(task: &str) -> bool {
     let name = task.rsplit(':').next().unwrap_or(task);
-    name == "run" || name == "test" || (name.ends_with("Test") && !name.starts_with('-'))
+    if name.starts_with('-') {
+        return false;
+    }
+    name == "run" || name == "test" || name.ends_with("Test") || name.ends_with(".main")
 }
 
 /// Whether a Maven goal runs Surefire's tests (a lifecycle phase from
@@ -319,23 +339,20 @@ fn maven_runs_tests(goal: &str) -> bool {
     )
 }
 
-/// The build tool's line a `gradle` or `maven` row debugs with: the
-/// project's wrapper (`gradlew`, `mvnw`) in the row's folder or one above
-/// it up to the workspace's root, else the program on `PATH`; the row's
-/// `tasks` and `args`, with the switch that makes the JVM it starts wait
-/// for a debugger. A stand-in for lane B's command builders
-/// (`weep-run/src/jvm.rs`), which the join puts here.
-fn stand_in_build_line(
+/// The build tool's line a `gradle` or `maven` row debugs with: the row's
+/// own line as its run would start it (`weep_run::jvm`: the one program
+/// rule, the row's `tasks` and `args`, Fleet's Maven keys), with the
+/// switch that makes the JVM it starts wait for a debugger: `--debug-jvm`
+/// after the first task that runs one, `-Dmaven.surefire.debug` at a Maven
+/// line's end.
+fn debug_build_line(
     config: &RunConfig,
-    cwd: &Path,
-    env: Vec<(String, String)>,
+    cx: &PlanContext,
     x: &dyn Fn(&str) -> String,
 ) -> Result<weep_run::Command, String> {
     let tasks = words(config, "tasks", x).unwrap_or_default();
-    let args = words(config, "args", x).unwrap_or_else(|| config.args.clone());
-    let gradle = config.kind == "gradle";
-    let mut line: Vec<String> = Vec::new();
-    if gradle {
+    let mut row = config.clone();
+    if config.kind == "gradle" {
         let Some(at) = tasks.iter().position(|t| gradle_debuggable(t)) else {
             // estimate: the words.
             return Err(format!(
@@ -344,10 +361,9 @@ fn stand_in_build_line(
                 if tasks.is_empty() { "no task".to_string() } else { tasks.join(" ") }
             ));
         };
-        line.extend(tasks[..=at].iter().cloned());
-        line.push("--debug-jvm".into());
-        line.extend(tasks[at + 1..].iter().cloned());
-        line.extend(args);
+        let mut with = tasks;
+        with.insert(at + 1, "--debug-jvm".into());
+        row.rest.insert("tasks".into(), serde_json::json!(with));
     } else {
         if !tasks.iter().any(|g| maven_runs_tests(g)) {
             return Err(format!(
@@ -356,42 +372,12 @@ fn stand_in_build_line(
                 config.name
             ));
         }
-        line.extend(tasks);
-        line.extend(args);
-        line.push("-Dmaven.surefire.debug".into());
+        let mut args = words(config, "args", x).unwrap_or_else(|| config.args.clone());
+        args.push("-Dmaven.surefire.debug".into());
+        row.rest.remove("args");
+        row.args = args;
     }
-    let (wrapper, program) = if gradle {
-        (
-            if cfg!(windows) {
-                "gradlew.bat"
-            } else {
-                "gradlew"
-            },
-            "gradle",
-        )
-    } else {
-        (if cfg!(windows) { "mvnw.cmd" } else { "mvnw" }, "mvn")
-    };
-    let program = cwd
-        .ancestors()
-        .map(|dir| dir.join(wrapper))
-        .find(|p| p.is_file())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| program.to_string());
-    let shown = Path::new(&program)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| program.clone());
-    Ok(weep_run::Command {
-        display: std::iter::once(shown)
-            .chain(line.iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" "),
-        program,
-        args: line,
-        cwd: cwd.to_path_buf(),
-        env,
-    })
+    row.command(cx.root, cx.env_file)
 }
 
 /// The console's words for a `redefineClasses` answer.
@@ -585,17 +571,19 @@ mod tests {
         let Ok(ServerStep::Done(DebugPlan::Prelude(prelude))) = (plan.next)(&[json!(7)]) else {
             panic!()
         };
-        assert_eq!(
-            prelude.command.program,
-            root.join("gradlew").display().to_string()
-        );
-        assert_eq!(
-            prelude.command.args,
-            ["test", "--debug-jvm", "--tests", "demo.AppTest"]
-        );
-        assert_eq!(
-            prelude.command.display,
-            "gradlew test --debug-jvm --tests demo.AppTest"
+        // The row's own line (the one program rule: this wrapper is not
+        // downloaded, so `gradle` where `PATH` has one, else the wrapper),
+        // the switch after the task.
+        let words = ["test", "--debug-jvm", "--tests", "demo.AppTest"];
+        assert!(prelude.command.args.ends_with(&words.map(String::from)));
+        let first = prelude.command.args.len() - words.len();
+        let program = match first {
+            0 => prelude.command.program.clone(),
+            _ => prelude.command.args[0].clone(),
+        };
+        assert!(
+            program == "gradle" || program == root.join("gradlew").display().to_string(),
+            "{program}"
         );
         let Then::Line(of) = &prelude.then else {
             panic!()
@@ -626,13 +614,32 @@ mod tests {
             prelude.command.args,
             ["test", "-Dtest=AppTest", "-Dmaven.surefire.debug"]
         );
+        // Surefire says nothing of its waiting JVM: the port is watched
+        // from its banner on.
+        let Then::Port(wait) = &prelude.then else {
+            panic!()
+        };
+        assert!((wait.after)("[INFO] Compiling 1 source file").is_none());
+        assert!((wait.after)("[INFO]  T E S T S").is_some());
+        let weep_dap::Start::Configured(c) = (wait.start)() else {
+            panic!()
+        };
+        assert_eq!(c.arguments["request"], "attach");
+        assert_eq!(c.arguments["port"], 5005);
         let compile = row(json!({"name": "C", "type": "maven", "tasks": ["compile"]}));
         assert!(start_err(&compile).contains("maven-run"));
     }
 
     #[test]
     fn a_gradle_task_debugs_when_it_runs_a_jvm() {
-        for task in ["run", "test", ":app:test", "integrationTest", ":app:run"] {
+        for task in [
+            "run",
+            "test",
+            ":app:test",
+            "integrationTest",
+            ":app:run",
+            ":app:demo.App.main",
+        ] {
             assert!(gradle_debuggable(task), "{task}");
         }
         for task in ["build", "jar", "--tests", "clean"] {

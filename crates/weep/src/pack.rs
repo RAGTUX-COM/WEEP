@@ -139,8 +139,9 @@ pub fn is_message_source(who: &str) -> bool {
 /// of the table whose `reads` takes the step's program and arguments (the
 /// Go pack's `go build` and `go vet` rows are `command` rows). A .NET
 /// row's step, or a `command` row's that runs `dotnet build` and its kin,
-/// is read as MSBuild prints, while the table has the .NET build tool.
-/// `None` for any other step.
+/// is read as MSBuild prints, while the table has the .NET build tool; a
+/// `java <file>.java` step's as `javac` prints, while the table has
+/// Fleet's `java-source-run`. `None` for any other step.
 pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
     let own = build_tool_of_run_type(kind);
     if own.as_ref().is_some_and(|t| t.id == weep_cmake::CMAKE.id) {
@@ -169,10 +170,19 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
             .flat_map(|row| build_tools(row).map(|(tool, _)| tool))
             .collect(),
     };
-    candidates.iter().find_map(|tool| {
+    let of_tool = candidates.iter().find_map(|tool| {
         let lines = tool.text_lines?;
         (lines.reads)(&command.program, &command.args)
             .then(|| TextMessages::Lines(lines, command.cwd.clone()))
+    });
+    // `java <file>.java` (Fleet's `java-source-run`, or a `command` row's
+    // while the table has the type): `javac`'s lines, no build tool's.
+    let javac = weep_run::jvm::JAVAC_LINES;
+    of_tool.or_else(|| {
+        ((weep_run::jvm::is_row(kind) || untyped)
+            && weep_lang::of_run_type(weep_run::jvm::SOURCE_RUN).is_some()
+            && (javac.reads)(&command.program, &command.args))
+        .then(|| TextMessages::Lines(javac, command.cwd.clone()))
     })
 }
 
@@ -353,6 +363,65 @@ pub fn run_notice(kind: &str, line: &str, args: &[String]) -> Option<String> {
 /// a CMake row's configure writes the reply the targets are read from.
 pub fn reads_projects_after(kind: &str) -> bool {
     build_tool_of_run_type(kind).is_some_and(|t| t.id == weep_cmake::CMAKE.id)
+}
+
+/// The Java and Kotlin pack: what Fleet's own keys say into a server's
+/// settings, beside its row's (`config`, at its start and at each
+/// change). Fleet's `gradle.autoImportOnSave` ("Automatically import
+/// project model when build script is saved", on by default) switched
+/// off makes JDT LS' `java.configuration.updateBuildConfiguration`
+/// `disabled` (the row's default is `automatic`), unless the user's own
+/// `weep.jdtls.configuration.updateBuildConfiguration` says which.
+pub fn server_settings(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    config: &mut serde_json::Value,
+) {
+    const OWN: &str = "weep.jdtls.configuration.updateBuildConfiguration";
+    if server.id != "jdtls"
+        || settings.get("gradle.autoImportOnSave") != Some(&serde_json::Value::Bool(false))
+        || settings.contains_key(OWN)
+    {
+        return;
+    }
+    if let Some(java) = config.as_object_mut() {
+        let configuration = java
+            .entry("configuration")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(c) = configuration.as_object_mut() {
+            c.insert("updateBuildConfiguration".into(), "disabled".into());
+        }
+    }
+}
+
+/// The Java and Kotlin pack: what a server is told when a build tool's
+/// "Reload project" or "Download dependencies" ended, so that it imports
+/// the project again with what the run left (still offline: the guard
+/// stays in the server): JDT LS' `java/projectConfigurationUpdate` for
+/// the build file in its root. `None` for a server with no such word, or
+/// a root with no build file.
+pub fn reimport_notification(
+    server: &weep_lang::Server,
+    root: &Path,
+) -> Option<(&'static str, serde_json::Value)> {
+    if server.id != "jdtls" {
+        return None;
+    }
+    let file = [
+        "settings.gradle",
+        "settings.gradle.kts",
+        "build.gradle",
+        "build.gradle.kts",
+        "pom.xml",
+    ]
+    .iter()
+    .map(|name| root.join(name))
+    .find(|p| p.is_file())?;
+    let uri = weep_lsp::uri(&file)?;
+    Some((
+        "java/projectConfigurationUpdate",
+        serde_json::json!({ "uri": uri }),
+    ))
 }
 
 /// C and C++: the arguments a server is started with beside the user's
@@ -548,10 +617,23 @@ pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     manifests_among(files, tools)
         .into_iter()
         .map(|m| Manifests {
+            paths: own_manifests(&m.tool.0.id, m.paths),
             tool: m.tool.0,
-            paths: m.paths,
         })
+        .filter(|m| !m.paths.is_empty())
         .collect()
+}
+
+/// `paths` without what a build left: Gradle unpacks jars under `build/`
+/// and Maven copies POMs under `target/`, each with a `pom.xml` of some
+/// library that is no project of the workspace's
+/// (`weep_run::jvm::in_build_output`, the offered rows' rule). The other
+/// tools' manifests are taken wherever the index has them.
+fn own_manifests(tool: &str, mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    if matches!(tool, "gradle" | "maven") {
+        paths.retain(|p| !weep_run::jvm::in_build_output(p));
+    }
+    paths
 }
 
 /// What the build tool's tool is called and shown with where `tools` are
@@ -840,6 +922,27 @@ pub fn file_of_run_type(kind: &str) -> Option<String> {
     Some(format!("a.{ext}"))
 }
 
+/// [`file_of_run_type`] for one started step, whose command may say more
+/// than its type: a JVM row that runs a Kotlin file's `main` (the init
+/// script's task of a file class, `<File>Kt.main`, or Maven's
+/// `-Dexec.mainClass=…Kt`, `weep_run::jvm`) shows Kotlin's icon, the
+/// type's row being Java's. By the class's name: a file class renamed
+/// with `@JvmName` keeps Java's.
+pub fn file_of_step(kind: &str, command: &Command) -> Option<String> {
+    let kotlin = weep_run::jvm::is_row(kind)
+        && command
+            .args
+            .iter()
+            .any(|a| match a.strip_prefix("-Dexec.mainClass=") {
+                Some(class) => class.ends_with("Kt"),
+                None => a.ends_with("Kt.main") && !a.starts_with('-'),
+            });
+    match kotlin.then(|| weep_lang::language("kotlin")).flatten() {
+        Some(row) => Some(format!("a.{}", row.extensions.first()?)),
+        None => file_of_run_type(kind),
+    }
+}
+
 /// Whether the file at `path` is of a language whose tools run under the
 /// toolchain kind `kind`.
 pub fn kind_owns(kind: &weep_toolchain::Kind, path: &str) -> bool {
@@ -912,6 +1015,10 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     ("weep/dotnet/packages/", "fsharp"),
     // The Java and Kotlin pack's rung 4: Fleet's hot code replace id.
     ("debug/reload-changed-classes", "java"),
+    // Fleet's `choose-jdk`: the JDK's selector, where a file of a language
+    // of the JDK kind is.
+    ("choose-jdk", "java"),
+    ("choose-jdk", "kotlin"),
 ];
 
 /// The test-to-tested jump (`workspace/test_jump.rs`): offered where a
@@ -1669,8 +1776,9 @@ mod tests {
         }
         assert!(is_lookups_key("weep.maven.registryLookups"));
         assert!(manifest_help(Path::new("/w/gradle.properties")).is_none());
-        // A Gradle or Maven row (`command` rows until lane B's types) reads
-        // javac's and kotlinc's lines, and Maven's own, for Problems.
+        // A Gradle or Maven row (Fleet's `gradle` and `maven` types, or a
+        // `command` row of the tool) reads javac's and kotlinc's lines, and
+        // Maven's own, for Problems.
         let root = Path::new("/w");
         let gradle = Command {
             program: "/w/gradlew".into(),
@@ -1679,25 +1787,111 @@ mod tests {
             env: Vec::new(),
             display: "gradlew :app:build".into(),
         };
-        let mut reader = text_messages(COMMAND, &gradle).unwrap();
-        let found = reader.feed("/w/app/src/main/java/A.java:5: error: cannot find symbol");
-        assert_eq!(
-            (found[0].spans[0].line_start, found[0].message.as_str()),
-            (5, "cannot find symbol")
-        );
-        let found = reader.feed("e: file:///w/src/main/kotlin/A.kt:3:5 Unresolved reference 'x'.");
-        assert_eq!(found[0].spans[0].file_name, "/w/src/main/kotlin/A.kt");
+        for kind in [COMMAND, "gradle"] {
+            let mut reader = text_messages(kind, &gradle).unwrap();
+            let found = reader.feed("/w/app/src/main/java/A.java:5: error: cannot find symbol");
+            assert_eq!(
+                (found[0].spans[0].line_start, found[0].message.as_str()),
+                (5, "cannot find symbol")
+            );
+            let found =
+                reader.feed("e: file:///w/src/main/kotlin/A.kt:3:5 Unresolved reference 'x'.");
+            assert_eq!(found[0].spans[0].file_name, "/w/src/main/kotlin/A.kt");
+        }
+        // A wrapper that lost its mode, started through `sh`.
+        let through_sh = Command {
+            program: "sh".into(),
+            args: vec!["/w/gradlew".into(), "run".into()],
+            ..gradle.clone()
+        };
+        assert!(text_messages("gradle", &through_sh).is_some());
         let maven = Command {
             program: "mvn".into(),
             args: vec!["-pl".into(), "core".into(), "compile".into()],
-            ..gradle
+            ..gradle.clone()
         };
-        let mut reader = text_messages(COMMAND, &maven).unwrap();
-        let found = reader.feed("[ERROR] /w/core/src/main/java/A.java:[4,13] incompatible types");
+        for kind in [COMMAND, "maven", "maven-run"] {
+            let mut reader = text_messages(kind, &maven).unwrap();
+            let found =
+                reader.feed("[ERROR] /w/core/src/main/java/A.java:[4,13] incompatible types");
+            assert_eq!(
+                (found[0].spans[0].line_start, found[0].spans[0].column_start),
+                (4, 13)
+            );
+        }
+        // Fleet's `java-source-run`: `java <file>` compiles first, and
+        // javac's lines name the file as the line did.
+        let source = Command {
+            program: "/jdk/bin/java".into(),
+            args: vec!["src/Hello.java".into()],
+            ..gradle.clone()
+        };
+        let mut reader = text_messages("java-source-run", &source).unwrap();
+        let found = reader
+            .feed("src/Hello.java:3: error: incompatible types: String cannot be converted to int");
+        assert_eq!(found[0].spans[0].line_start, 3);
+        assert!(found[0].spans[0].file_name.ends_with("src/Hello.java"));
+        // A run tab's icon: a Kotlin file's `main` shows Kotlin's.
+        let kotlin_main = Command {
+            program: "gradle".into(),
+            args: vec![
+                "--init-script".into(),
+                "x.gradle".into(),
+                ":ToolKt.main".into(),
+            ],
+            ..gradle.clone()
+        };
         assert_eq!(
-            (found[0].spans[0].line_start, found[0].spans[0].column_start),
-            (4, 13)
+            file_of_step("gradle", &kotlin_main).as_deref(),
+            Some("a.kt")
         );
+        assert_eq!(file_of_step("gradle", &gradle).as_deref(), Some("a.java"));
+        assert_eq!(file_of_step(COMMAND, &kotlin_main), None);
+        // A program run with `java -jar` or a class is nobody's build.
+        let jar = Command {
+            args: vec!["-jar".into(), "app.jar".into()],
+            ..source
+        };
+        assert!(text_messages("java-source-run", &jar).is_none());
+        assert!(text_messages(COMMAND, &jar).is_none());
+    }
+
+    /// The join: Fleet's `gradle.autoImportOnSave` off reaches JDT LS'
+    /// own key, the user's own word for it kept; a build tool's reload
+    /// tells JDT LS the build file.
+    #[test]
+    fn fleets_import_key_and_a_reload_reach_jdtls() {
+        use serde_json::json;
+        use weep_lang::SERVERS;
+        let jdtls = SERVERS.iter().find(|s| s.id == "jdtls").unwrap();
+        let other = SERVERS.iter().find(|s| s.id == "kotlin-lsp").unwrap();
+        let config = || json!({"configuration": {"updateBuildConfiguration": "automatic"}});
+        let key = "/configuration/updateBuildConfiguration";
+        let mut settings = serde_json::Map::new();
+        let mut c = config();
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c.pointer(key), Some(&json!("automatic")));
+        settings.insert("gradle.autoImportOnSave".into(), json!(false));
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c.pointer(key), Some(&json!("disabled")));
+        let mut k = config();
+        server_settings(other, &settings, &mut k);
+        assert_eq!(k, config());
+        settings.insert(
+            "weep.jdtls.configuration.updateBuildConfiguration".into(),
+            json!("interactive"),
+        );
+        let mut c = config();
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c, config());
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(reimport_notification(jdtls, dir.path()).is_none());
+        std::fs::write(dir.path().join("pom.xml"), "<project/>").unwrap();
+        let (method, params) = reimport_notification(jdtls, dir.path()).unwrap();
+        assert_eq!(method, "java/projectConfigurationUpdate");
+        assert!(params["uri"].as_str().unwrap().ends_with("/pom.xml"));
+        assert!(reimport_notification(other, dir.path()).is_none());
     }
 
     /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
@@ -2391,6 +2585,18 @@ mod tests {
         );
         let go: &[&str] = &["go.mod"];
         assert_eq!(manifests_among(&files, [("go", go)]).len(), 0);
+        // A library's POM inside a build's output is no project.
+        let found = own_manifests(
+            "maven",
+            vec![
+                PathBuf::from("m5/pom.xml"),
+                PathBuf::from(
+                    "g5/build/tmp/.cache/expanded/zip_1/META-INF/maven/org.jacoco/pom.xml",
+                ),
+                PathBuf::from("m5/target/classes/META-INF/maven/demo/m5/pom.xml"),
+            ],
+        );
+        assert_eq!(found, [PathBuf::from("m5/pom.xml")]);
     }
 
     #[test]

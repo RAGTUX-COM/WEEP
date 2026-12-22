@@ -18,15 +18,15 @@
 //! (decision 10); what WEEP starts by itself never runs Gradle (JDT LS'
 //! import is offline and behind rung 1's guard).
 //!
-//! Each is a `command` row of the program [`program`] picks, in the
-//! build's root, under the workspace's JDK (the toolchain's resolver gives
-//! `JAVA_HOME`). At the join these become Fleet's `gradle` rows (lane B's
-//! run type).
+//! Each is Fleet's `gradle` row (`weep_run::jvm`, since the join), run in
+//! the build's root by the program [`program`] picks (the one rule,
+//! `weep_run::jvm::program`), under the workspace's JDK (the toolchain's
+//! resolver gives `JAVA_HOME`).
 
 use crate::catalog::{self, Catalog};
 use crate::script::{self, Dependency, Settings};
 use crate::tasks::{self, Listed, Task};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,41 +55,10 @@ pub const SETTINGS: [&str; 2] = ["settings.gradle", "settings.gradle.kts"];
 /// The build scripts' names.
 pub const BUILDS: [&str; 2] = ["build.gradle", "build.gradle.kts"];
 
-/// The Gradle program a build's rows start.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
-    /// What the row names: an absolute path, or `gradle` for `PATH`'s.
-    pub program: String,
-    pub how: How,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum How {
-    /// The build's `gradlew`, its distribution downloaded.
-    Wrapper,
-    /// The build's `gradlew`, which downloads its distribution from this
-    /// URL on the first click.
-    WrapperDownloads(String),
-    /// `gradle` on `PATH` (or, found nowhere, the bare name).
-    Path,
-}
-
-/// The wrapper's script in `root`.
-pub fn wrapper(root: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "gradlew.bat"
-    } else {
-        "gradlew"
-    };
-    Some(root.join(name)).filter(|p| p.is_file())
-}
-
-/// The wrapper's distribution URL (`gradle/wrapper/gradle-wrapper.properties`).
-pub fn wrapper_url(root: &Path) -> Option<String> {
-    let text =
-        std::fs::read_to_string(root.join("gradle/wrapper/gradle-wrapper.properties")).ok()?;
-    tools::property(&text, "distributionUrl")
-}
+pub use tools::{
+    gradle_user_home, gradle_wrapper as wrapper, gradle_wrapper_installed as wrapper_installed,
+    gradle_wrapper_url as wrapper_url, How, Program,
+};
 
 /// The Gradle version a wrapper's URL names (`8.14.4`).
 pub fn wrapper_version(url: &str) -> Option<String> {
@@ -102,52 +71,10 @@ pub fn wrapper_version(url: &str) -> Option<String> {
     Some(v.to_string())
 }
 
-/// Gradle's user home (`GRADLE_USER_HOME`, else `~/.gradle`).
-pub fn gradle_user_home() -> Option<PathBuf> {
-    std::env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| tools::home_dir().map(|h| h.join(".gradle")))
-}
-
-/// The wrapper's downloaded distribution's `gradle`, where it is
-/// (`<user home>/wrapper/dists/<name>/<hash>/gradle-<v>/bin/gradle`).
-pub fn wrapper_installed(url: &str, user_home: &Path) -> Option<PathBuf> {
-    let name = tools::distribution_name(url)?;
-    let bin = if cfg!(windows) {
-        "gradle.bat"
-    } else {
-        "gradle"
-    };
-    tools::installed_below(&user_home.join("wrapper").join("dists").join(name), bin)
-}
-
-/// The program for the build in `root`.
+/// The program for the build in `root`: the one rule
+/// (`weep_run::jvm::program`).
 pub fn program(root: &Path) -> Program {
-    let wrapper = wrapper(root);
-    if let Some(w) = &wrapper {
-        let installed = wrapper_url(root)
-            .zip(gradle_user_home())
-            .and_then(|(u, h)| wrapper_installed(&u, &h));
-        if installed.is_some() {
-            return Program {
-                program: w.display().to_string(),
-                how: How::Wrapper,
-            };
-        }
-    }
-    if tools::on_path("gradle").is_none() {
-        if let Some(w) = wrapper {
-            return Program {
-                program: w.display().to_string(),
-                how: How::WrapperDownloads(wrapper_url(root).unwrap_or_default()),
-            };
-        }
-    }
-    Program {
-        program: "gradle".into(),
-        how: How::Path,
-    }
+    tools::gradle(root)
 }
 
 /// One project of the build.
@@ -312,15 +239,16 @@ fn group(id: String, label: &str, children: Vec<Node>) -> Option<Node> {
     })
 }
 
-/// A `command` row of `program <args>` in `dir`.
-pub fn gradle_row(name: &str, program: &str, args: &[String], dir: &Path) -> Value {
-    json!({
-        "name": name,
-        "type": "command",
-        "program": program,
-        "args": args,
-        "workingDir": dir.display().to_string(),
-    })
+/// The row of `gradle <words>` in `dir`: Fleet's `gradle` row
+/// (`weep_run::jvm`), the trailing words that are no options its `tasks`,
+/// what stands before them its `args` (Gradle takes options after tasks
+/// too). The program is the type's own choice, [`program`]'s rule.
+pub fn gradle_row(name: &str, words: &[String], dir: &Path) -> Value {
+    let at = words
+        .iter()
+        .rposition(|w| w.starts_with('-'))
+        .map_or(0, |ix| ix + 1);
+    weep_run::jvm::gradle_row(name, &words[at..], &words[..at], dir)
 }
 
 /// What a task is run by from the build's root: a subproject's by its
@@ -461,7 +389,7 @@ impl GradleProject {
                     format!("Gradle {v} (wrapper)")
                 }
                 (How::Wrapper | How::WrapperDownloads(_), None) => "gradlew".into(),
-                (How::Path, _) => "gradle".into(),
+                (How::Path | How::Home, _) => "gradle".into(),
             };
             tip = format!("{tip} · {}", self.program.program);
         }
@@ -488,7 +416,7 @@ impl GradleProject {
 
     /// The row of `gradle <args>` in the build's root.
     fn row(&self, name: String, args: Vec<String>) -> Value {
-        gradle_row(&name, &self.program.program, &args, &self.root)
+        gradle_row(&name, &args, &self.root)
     }
 
     /// The init script's arguments and the listing's file, the script

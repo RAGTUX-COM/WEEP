@@ -31,14 +31,15 @@ use std::sync::{Arc, LazyLock};
 use weep_cargo::{BuildTool, Loader};
 
 /// Gradle as a build tool of the common tool: no machine-read messages
-/// but the compilers' text lines ([`TEXT_LINES`]); no coverage of its own
-/// here (JaCoCo is rung 3's); no places in a script's text.
+/// but the compilers' text lines ([`TEXT_LINES`]); coverage through JaCoCo
+/// (rung 3's coverer); no places in a script's text.
 pub const GRADLE: BuildTool = BuildTool {
     id: Cow::Borrowed("gradle"),
     words: project::WORDS,
     loader: Loader::Native(project::load),
     with_messages: |_| None,
-    coverage: None,
+    // JaCoCo through Gradle (`weep_run::testing::jacoco`, rung 3; since the join).
+    coverage: Some(weep_run::testing::jacoco::GRADLE_COVERER),
     places: None,
     text_lines: Some(TEXT_LINES),
 };
@@ -55,13 +56,11 @@ pub const TEXT_LINES: weep_cargo::build::TextLines = weep_cargo::build::TextLine
     source: "gradle",
     prefixes: &["e: ", "w: "],
     extensions: &["java", "kt", "kts", "groovy", "gradle"],
-    reads: |program, _| {
-        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        let name = name
-            .strip_suffix(".bat")
-            .or_else(|| name.strip_suffix(".exe"))
-            .unwrap_or(name);
-        matches!(name, "gradle" | "gradlew")
+    reads: |program, args| {
+        matches!(
+            weep_run::jvm::tool_name(program, args),
+            "gradle" | "gradlew"
+        )
     },
 };
 

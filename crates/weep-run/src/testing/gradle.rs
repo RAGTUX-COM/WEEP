@@ -34,7 +34,7 @@
 //!   test's method whole), the failed tests' tasks in place of the run's.
 //! - **The gutter**: the tests a Java or Kotlin file's syntax tree shows
 //!   (`weep-syntax`'s `jvm_tests`) in a test source set of a Gradle
-//!   project, as in-memory rows ([`stand_in`]).
+//!   project, as in-memory `gradle` rows ([`test_row`]).
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -158,12 +158,10 @@ pub fn is_test_task(task: &str) -> bool {
 /// [`Runner::is_test`]: Gradle with a test task, not a dry run, help or a
 /// listing.
 pub fn is_test(command: &Command) -> bool {
-    matches!(junit::program_name(&command.program), "gradle" | "gradlew")
-        && !command
-            .args
-            .iter()
-            .any(|a| NOT_FOLLOWED.contains(&a.as_str()))
-        && parts(&command.args).tasks.iter().any(|t| is_test_task(t))
+    let (name, args) = junit::tool_line(command);
+    matches!(name, "gradle" | "gradlew")
+        && !args.iter().any(|a| NOT_FOLLOWED.contains(&a.as_str()))
+        && parts(args).tasks.iter().any(|t| is_test_task(t))
 }
 
 /// The arguments of a run WEEP reads: WEEP's init script, plain console,
@@ -724,7 +722,8 @@ impl GradlePlan {
 
     fn with_displays(source: &Command, script: Option<&Path>, displays: Displays) -> GradlePlan {
         let mut command = source.clone();
-        command.args = run_args(&source.args, script);
+        let own = run_args(junit::tool_line(source).1, script);
+        junit::set_tool_args(&mut command, own);
         junit::redisplay(&mut command);
         GradlePlan {
             source: source.clone(),
@@ -835,7 +834,8 @@ impl Plan for GradlePlan {
 
     fn rerun_failed(&self, failed: &[TestId]) -> Option<Box<dyn Plan>> {
         let mut source = self.source.clone();
-        source.args = rerun_args(&self.source.args, failed)?;
+        let own = rerun_args(junit::tool_line(&self.source).1, failed)?;
+        junit::set_tool_args(&mut source, own);
         junit::redisplay(&mut source);
         Some(Box::new(GradlePlan::with_displays(
             &source,
@@ -917,7 +917,7 @@ fn from_source(file: &SourceFile, dir: &Path, tests: &[SourceTest]) -> Vec<Optio
                 Some(method) => format!("{}.{method}", junit::simple_name(&class)),
                 None => junit::simple_name(&class).to_string(),
             };
-            stand_in::gradle_row(&shown, dir, file.root, &task, &filter)
+            test_row(&shown, dir, &task, Some(&filter))
         })
         .collect()
 }
@@ -964,12 +964,13 @@ fn project_name(dir: &Path, root: &Path) -> String {
 }
 
 /// Whether `existing` has `row` already: by name, or a row of the same
-/// program, arguments and folder.
+/// type, tasks, arguments and folder.
 pub fn offered_already(existing: &[RunConfig], row: &RunConfig) -> bool {
     existing.iter().any(|e| {
         e.name == row.name
             || (e.kind == row.kind
                 && e.program == row.program
+                && e.rest.get("tasks") == row.rest.get("tasks")
                 && e.args == row.args
                 && e.working_dir == row.working_dir)
     })
@@ -990,7 +991,7 @@ pub fn offered_test_rows(root: &Path, entries: &[&str], existing: &[RunConfig]) 
             if set != "test" {
                 name.push_str(&format!(" ({set})"));
             }
-            let Some(row) = stand_in::task_row(&name, &project, root, &set) else {
+            let Some(row) = test_row(&name, &project, &set, None) else {
                 continue;
             };
             if !offered_already(existing, &row) && !offered_already(&out, &row) {
@@ -1001,101 +1002,45 @@ pub fn offered_test_rows(root: &Path, entries: &[&str], existing: &[RunConfig]) 
     out
 }
 
-/// The rows this runner makes until Fleet's `gradle` type is built (rung
-/// 2's lane B, `crate::jvm`): `command` rows that start Gradle as the
-/// type will. At the join, [`gradle_row`] gives way to the type's own
-/// row builder (a `gradle` row with `tasks` and `args`).
-pub mod stand_in {
-    use crate::config::RunConfig;
-    use std::path::{Path, PathBuf};
+/// A `gradle` row (Fleet's type, `crate::jvm`) that runs one test task of
+/// the project in `dir`: all its tests, or those `--tests <filter>` names.
+/// The program is the type's own choice (`crate::jvm::program`: the
+/// build's wrapper once its distribution is downloaded, else `gradle`).
+pub fn test_row(shown: &str, dir: &Path, task: &str, filter: Option<&str>) -> Option<RunConfig> {
+    let args: Vec<String> = filter
+        .map(|f| vec!["--tests".to_string(), f.to_string()])
+        .unwrap_or_default();
+    serde_json::from_value(crate::jvm::gradle_row(
+        shown,
+        &[task.to_string()],
+        &args,
+        dir,
+    ))
+    .ok()
+}
 
-    /// The Gradle a project runs with: its wrapper (`gradlew` at the
-    /// project or a folder above it up to `root`) when the wrapper's
-    /// distribution is already downloaded, else `gradle` on `PATH`
-    /// (decision 6: a wrapper's download is not WEEP's to start).
-    pub fn program(dir: &Path, root: &Path) -> String {
-        let name = if cfg!(windows) {
-            "gradlew.bat"
-        } else {
-            "gradlew"
-        };
-        let mut at = Some(dir);
-        while let Some(d) = at {
-            if !d.starts_with(root) {
-                break;
-            }
-            let wrapper = d.join(name);
-            if wrapper.is_file() && wrapper_ready(d) {
-                return wrapper.display().to_string();
-            }
-            at = d.parent();
-        }
-        "gradle".into()
-    }
-
-    /// Whether a wrapper's distribution (its
-    /// `gradle-wrapper.properties`' `distributionUrl`) is in Gradle's user
-    /// home (`GRADLE_USER_HOME`, else `~/.gradle`) already.
-    pub fn wrapper_ready(dir: &Path) -> bool {
-        let home = std::env::var_os("GRADLE_USER_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                    .map(|h| PathBuf::from(h).join(".gradle"))
-            });
-        home.is_some_and(|home| wrapper_ready_in(dir, &home))
-    }
-
-    /// [`wrapper_ready`] with Gradle's user home given.
-    pub fn wrapper_ready_in(dir: &Path, home: &Path) -> bool {
-        let properties = dir.join("gradle/wrapper/gradle-wrapper.properties");
-        let Ok(text) = std::fs::read_to_string(properties) else {
-            return false;
-        };
-        let Some(url) = text.lines().find_map(|l| {
-            l.trim()
-                .strip_prefix("distributionUrl")
-                .map(|r| r.trim_start().trim_start_matches(['=', ':']).trim())
-        }) else {
-            return false;
-        };
-        let file = url.rsplit('/').next().unwrap_or(url);
-        let name = file.strip_suffix(".zip").unwrap_or(file);
-        std::fs::read_dir(home.join("wrapper/dists").join(name))
-            .is_ok_and(|mut e| e.next().is_some())
-    }
-
-    /// A row that runs one test task of the project in `dir`, all its
-    /// tests.
-    pub fn task_row(shown: &str, dir: &Path, root: &Path, task: &str) -> Option<RunConfig> {
-        let row = serde_json::json!({
-            "type": "command",
-            "name": shown,
-            "program": program(dir, root),
-            "args": [task],
-            "workingDir": dir.display().to_string(),
-        });
-        serde_json::from_value(row).ok()
-    }
-
-    /// A row that runs one test task of the project in `dir` with
-    /// `--tests <filter>`.
-    pub fn gradle_row(
-        shown: &str,
-        dir: &Path,
-        root: &Path,
-        task: &str,
-        filter: &str,
-    ) -> Option<RunConfig> {
-        let row = serde_json::json!({
-            "type": "command",
-            "name": shown,
-            "program": program(dir, root),
-            "args": [task, "--tests", filter],
-            "workingDir": dir.display().to_string(),
-        });
-        serde_json::from_value(row).ok()
-    }
+/// [`Runner::debug_one`]: a `gradle` row of the one test, the run's
+/// line narrowed as a rerun of it is ([`rerun_args`]: the test's task,
+/// the run's options, `--tests` of it) in the run's folder and variables.
+/// The app's debugger starts it with `--debug-jvm` and java-debug attaches
+/// (`workspace/debug_jvm.rs`), as it does a gutter icon's row.
+fn debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
+    let own = rerun_args(junit::tool_line(origin).1, std::slice::from_ref(test))?;
+    // Gradle takes options after tasks: the words up to the first option
+    // are the row's `tasks`.
+    let at = own
+        .iter()
+        .position(|w| w.starts_with('-'))
+        .unwrap_or(own.len());
+    let row = crate::jvm::gradle_row(
+        &junit::row_name(&test.name),
+        &own[..at],
+        &own[at..],
+        &origin.cwd,
+    );
+    let mut row: RunConfig = serde_json::from_value(row).ok()?;
+    row.environment = origin.env.iter().cloned().collect();
+    Some(row)
 }
 
 /// Gradle's test tasks, on `gradle` rows and any command that runs one.
@@ -1114,8 +1059,7 @@ pub const GRADLE_TEST: Runner = Runner {
         let script = prepared.get::<Setup>().and_then(|s| s.script.clone());
         Some(Box::new(GradlePlan::new(command, script.as_deref())) as Box<dyn Plan>)
     }),
-    // Rung 4's (`docs/java.md`, lane D): a test under the debugger.
-    debug_one: |_, _| None,
+    debug_one,
     claims_source,
     from_source,
 };

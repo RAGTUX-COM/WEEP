@@ -429,6 +429,13 @@ impl Workspace {
             }
         }
         let here = settings::for_root(cx, &self.root);
+        // Fleet's `maven.home` and `maven.user.settings` for the lines a
+        // `maven` or `maven-run` row resolves to (the build tool's tree
+        // reads the same keys for its own rows).
+        weep_run::jvm::program::set_maven(
+            &self.root,
+            weep_run::jvm::program::MavenSettings::read(&|key| here.get(key).cloned()),
+        );
         for state in &self.toolchains.kinds {
             if let Some(key) = state.kind.run_paths_key {
                 let listed: Vec<String> = listed_paths(here.get(key))
@@ -828,6 +835,27 @@ impl Workspace {
             );
             return;
         };
+        self.open_toolchain_selector(ix, cx);
+    }
+
+    /// Fleet's `choose-jdk`: the selector for the JDK kind, whatever file
+    /// is active, while a file of one of its languages is here.
+    fn choose_jdk(&mut self, _: &ChooseJdk, _: &mut Window, cx: &mut Context<Self>) {
+        let jdk = weep_toolchain::jdk::KIND.id;
+        let kinds = &self.toolchains.kinds;
+        match kinds.iter().position(|k| k.present && k.kind.id == jdk) {
+            Some(ix) => self.open_toolchain_selector(ix, cx),
+            None => self.notify(
+                Level::Info,
+                "No JDK to select",
+                Some("No Java or Kotlin file is in this workspace".into()),
+                cx,
+            ),
+        }
+    }
+
+    /// The "Toolchains" selector for the kind at `ix`.
+    fn open_toolchain_selector(&mut self, ix: usize, cx: &mut Context<Self>) {
         // Found again each time it opens (files alone, the versions known
         // kept): an environment made or deleted since shows as it is.
         self.refresh_toolchains(ix, cx);
@@ -1036,6 +1064,7 @@ impl Workspace {
 /// The toolchain actions on the workspace's root.
 pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
     d.on_action(cx.listener(Workspace::select_toolchain))
+        .on_action(cx.listener(Workspace::choose_jdk))
 }
 
 #[cfg(test)]

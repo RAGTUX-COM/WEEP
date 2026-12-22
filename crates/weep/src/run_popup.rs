@@ -258,6 +258,18 @@ pub fn kind_icon(kind: &str) -> &'static str {
     }
 }
 
+/// [`kind_icon`] for a started step (a run tab's): its command may say
+/// more than its type (`pack::file_of_step`).
+pub fn step_icon(kind: &str, command: &weep_run::Command) -> &'static str {
+    match kind {
+        "command" | "shell" => kind_icon(kind),
+        _ => match crate::pack::file_of_step(kind, command) {
+            Some(file) => crate::assets::file_icon(&file),
+            None => "expui/run/run",
+        },
+    }
+}
+
 impl RunPopup {
     pub fn new(
         configs: Vec<RunConfig>,

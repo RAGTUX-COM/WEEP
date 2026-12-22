@@ -595,6 +595,39 @@ pub fn program_name(program: &str) -> &str {
         .unwrap_or(name)
 }
 
+/// A test's name for a row that runs it alone: `<Class>.<method>`, the
+/// class's alone for a test that is its class.
+pub fn row_name(full: &str) -> String {
+    let (class, name) = split(full);
+    match method(name) {
+        "" => simple_name(class).to_string(),
+        m if class.is_empty() => m.to_string(),
+        m => format!("{}.{m}", simple_name(class)),
+    }
+}
+
+/// A build tool's line as its tool reads it: the tool's name and its own
+/// arguments. A wrapper that lost its mode is started through `sh`
+/// (`crate::jvm`'s `wrapper_line`: `sh <dir>/gradlew <args>`), and its
+/// name and arguments are then the words after `sh`.
+pub fn tool_line(command: &crate::config::Command) -> (&str, &[String]) {
+    let name = program_name(&command.program);
+    match command.args.first() {
+        Some(script) if name == "sh" && matches!(program_name(script), "gradlew" | "mvnw") => {
+            (program_name(script), &command.args[1..])
+        }
+        _ => (name, &command.args),
+    }
+}
+
+/// `command` with its tool's own arguments made by `own` from them (what
+/// [`tool_line`] gives), a wrapper started through `sh` kept before them.
+pub fn set_tool_args(command: &mut crate::config::Command, own: Vec<String>) {
+    let kept = command.args.len() - tool_line(command).1.len();
+    command.args.truncate(kept);
+    command.args.extend(own);
+}
+
 /// `command`'s line for the console, from its program and arguments.
 pub fn redisplay(command: &mut crate::config::Command) {
     command.display = std::iter::once(command.program.as_str())

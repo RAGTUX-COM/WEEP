@@ -77,15 +77,32 @@ fn a_gradle_row_is_its_init_scripts_its_tasks_and_its_args() {
         .any(|a| a == "--offline" || a == "--no-daemon"));
 }
 
+/// The join's one rule (`program`): a row's program is the build's
+/// wrapper only once its distribution is downloaded; with a `gradle` or
+/// `mvn` on `PATH` an undownloaded wrapper is passed over, and with none
+/// it is the program all the same.
 #[test]
-fn the_wrapper_of_the_build_is_the_program() {
+fn the_wrapper_of_the_build_is_the_program_once_downloaded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let home = root.join("user-home");
     write(root, "settings.gradle", "include 'app'\n");
     write(root, "app/build.gradle", "plugins { id 'application' }\n");
     write(root, "gradlew", "#!/bin/sh\n");
-    let task = row(json!({"type": "gradle", "name": "t", "tasks": ["run"], "workingDir": "app"}));
-    let l = line(&task, root, &root.join("s"));
+    write(
+        root,
+        "gradle/wrapper/gradle-wrapper.properties",
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n",
+    );
+    // The build's root is where the wrapper is looked for.
+    let build = gradle_root(&root.join("app"));
+    assert_eq!(build, root);
+    let on_path = program_line(program::gradle_with(&build, Some(&home), true));
+    assert_eq!(
+        (on_path.program.as_str(), on_path.args.len()),
+        ("gradle", 0)
+    );
+    let l = program_line(program::gradle_with(&build, Some(&home), false));
     // An unpacked wrapper without its mode runs through `sh`.
     #[cfg(unix)]
     {
@@ -94,21 +111,38 @@ fn the_wrapper_of_the_build_is_the_program() {
         use std::os::unix::fs::PermissionsExt;
         let script = root.join("gradlew");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let l = line(&task, root, &root.join("s"));
+        write(
+            &home,
+            "wrapper/dists/gradle-8.14.4-bin/h/gradle-8.14.4/bin/gradle",
+            "",
+        );
+        let l = program_line(program::gradle_with(&build, Some(&home), true));
         assert_eq!(l.program, script.display().to_string());
-        assert_eq!(l.args, ["run"]);
+        assert!(l.args.is_empty());
     }
     let _ = l;
     // Maven's wrapper: in the module's folder or one above it in the reactor.
     write(root, "m/pom.xml", "<project/>");
     write(root, "m/core/pom.xml", "<project/>");
     write(root, "m/mvnw", "#!/bin/sh\n");
-    let goals =
-        row(json!({"type": "maven", "name": "p", "tasks": ["package"], "workingDir": "m/core"}));
-    let l = line(&goals, root, &root.join("s"));
+    assert_eq!(maven_wrapper_dir(&root.join("m/core")), root.join("m"));
+    let l = program_line(program::maven_with(
+        &root.join("m"),
+        None,
+        Some(&home),
+        false,
+    ));
     assert!(l.program.ends_with("mvnw") || l.args.first().is_some_and(|a| a.ends_with("mvnw")));
+    let l = program_line(program::maven_with(
+        &root.join("m"),
+        None,
+        Some(&home),
+        true,
+    ));
+    assert_eq!(l.program, "mvn");
     // A folder outside the reactor finds none.
     write(root, "lone/pom.xml", "<project/>");
+    assert_eq!(maven_wrapper_dir(&root.join("lone")), root.join("lone"));
     let l = line(
         &row(json!({"type": "maven", "name": "q", "workingDir": "lone"})),
         root,
@@ -116,6 +150,118 @@ fn the_wrapper_of_the_build_is_the_program() {
     );
     assert_eq!(l.program, "mvn");
     assert!(l.args.is_empty());
+}
+
+/// Fleet's `maven.home` and `maven.user.settings`, told by the app for a
+/// workspace, reach a `maven` and a `maven-run` row's line; a row that
+/// names its own settings file keeps it.
+#[test]
+fn fleets_maven_keys_reach_a_rows_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "pom.xml", "<project/>");
+    let mvn = if cfg!(windows) {
+        "bin/mvn.cmd"
+    } else {
+        "bin/mvn"
+    };
+    write(root, &format!("maven-home/{mvn}"), "");
+    program::set_maven(
+        root,
+        program::MavenSettings {
+            home: Some(root.join("maven-home").display().to_string()),
+            user_settings: Some("/etc/maven/corp.xml".into()),
+        },
+    );
+    let goals = row(json!({"type": "maven", "name": "p", "tasks": ["package"]}));
+    let l = line(&goals, root, &root.join("s"));
+    assert_eq!(
+        l.program,
+        root.join("maven-home").join(mvn).display().to_string()
+    );
+    assert_eq!(l.args, ["package", "-s", "/etc/maven/corp.xml"]);
+    let own = row(
+        json!({"type": "maven", "name": "p", "tasks": ["package"], "args": ["-s", "mine.xml"]}),
+    );
+    assert_eq!(
+        line(&own, root, &root.join("s")).args,
+        ["package", "-s", "mine.xml"]
+    );
+    let run = row(json!({"type": "maven-run", "name": "r", "mainClass": "demo.App"}));
+    assert_eq!(
+        line(&run, root, &root.join("s")).args,
+        [
+            "-s",
+            "/etc/maven/corp.xml",
+            "compile",
+            "exec:java",
+            "-Dexec.mainClass=demo.App"
+        ]
+    );
+    program::set_maven(root, program::MavenSettings::default());
+}
+
+/// The network rule's second half (`docs/java.md`, "The network"): what a
+/// click starts gets nothing of the servers' guard. No row's line says
+/// `--offline`, `-o` or `--no-daemon`, and none sets `JAVA_TOOL_OPTIONS`:
+/// a run, a test, a build tool's task and a coverage run are the user's
+/// own, as their shell's.
+#[test]
+fn a_click_adds_nothing_of_the_servers_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "pom.xml", "<project/>");
+    write(root, "Hello.java", "class Hello {}\n");
+    let mut rows = vec![
+        row(json!({"type": "gradle", "name": "g", "tasks": ["run"]})),
+        row(json!({"type": "maven", "name": "m", "tasks": ["package"]})),
+        row(json!({"type": "maven-run", "name": "r", "mainClass": "demo.App"})),
+        row(json!({"type": "java-source-run", "name": "s", "sourceFile": "Hello.java"})),
+    ];
+    rows.extend(crate::testing::gradle::test_row(
+        "t",
+        root,
+        "test",
+        Some("demo.ATest"),
+    ));
+    rows.extend(crate::testing::surefire::test_row(
+        "t",
+        root,
+        root,
+        Some("demo.ATest"),
+    ));
+    assert_eq!(rows.len(), 6);
+    let guard = weep_toolchain::jvm::offline_option();
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    for row in &rows {
+        let command = row.command(root, None).unwrap();
+        assert!(
+            !command
+                .env
+                .iter()
+                .any(|(name, _)| name == "JAVA_TOOL_OPTIONS"),
+            "{}: {:?}",
+            row.kind,
+            command.env
+        );
+        lines.push(command.args);
+    }
+    // A coverage run's lines too.
+    lines.push(crate::testing::jacoco::gradle_args(
+        &["test".to_string()],
+        Path::new("/c/init.gradle"),
+        Path::new("/c/report"),
+    ));
+    lines.push(crate::testing::jacoco::maven_args(&["test".to_string()]));
+    for line in &lines {
+        for word in line {
+            assert!(
+                !matches!(word.as_str(), "--offline" | "-o" | "--no-daemon")
+                    && !word.contains(&guard),
+                "{line:?}"
+            );
+        }
+    }
 }
 
 #[test]

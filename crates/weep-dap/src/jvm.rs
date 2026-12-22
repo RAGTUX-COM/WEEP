@@ -284,6 +284,32 @@ pub fn listening_port(line: &str) -> Option<u16> {
     port.parse().ok()
 }
 
+/// The port Maven's Surefire has its forked JVM wait on under
+/// `-Dmaven.surefire.debug` (its default `address=localhost:5005`).
+pub const SUREFIRE_DEBUG_PORT: u16 = 5005;
+
+/// Whether `line` is Surefire's banner, after which it forks the JVM that
+/// runs the tests: `[INFO]  T E S T S`. Surefire 3 keeps that JVM's own
+/// output off the console, the "Listening" line with it, so a session
+/// waits for the port from here ([`port_taken`]).
+pub fn surefire_banner(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("[INFO]")
+        .is_some_and(|rest| rest.trim() == "T E S T S")
+}
+
+/// Whether something on this machine listens on `port`, found by trying
+/// to take it (on IPv4's and IPv6's loopback) and never by a connection:
+/// a JVM waiting for its debugger takes the first connection for one, and
+/// ends when it is not.
+pub fn port_taken(port: u16) -> bool {
+    use std::io::ErrorKind::AddrInUse;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+    let in_use = |r: std::io::Result<TcpListener>| matches!(r, Err(e) if e.kind() == AddrInUse);
+    in_use(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+        || in_use(TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
+}
+
 /// The classes a [`REDEFINE_CLASSES`] answer names as replaced.
 pub fn changed_classes(answer: &Value) -> Vec<String> {
     answer
@@ -369,6 +395,20 @@ mod tests {
         assert_eq!(command_line(&w(&[])), "");
         assert_eq!(command_line(&w(&["a", "b c", ""])), "a \"b c\" \"\"");
         assert_eq!(command_line(&w(&["say \"hi\""])), "\"say \\\"hi\\\"\"");
+    }
+
+    #[test]
+    fn a_listened_port_is_known_without_a_connection() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(port_taken(port));
+        // Nothing was connected: the listener has no connection waiting.
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+        drop(listener);
+        assert!(!port_taken(port));
+        assert!(surefire_banner("[INFO]  T E S T S"));
+        assert!(!surefire_banner("[INFO] Running demo.CalcTest"));
     }
 
     #[test]

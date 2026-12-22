@@ -122,14 +122,21 @@ A pack is a folder:
   (`["{}Tests", "{}Test"]`, the common test-to-tested jump's rule), and `output_links`,
   regular expressions with the groups `path` and `line` (and an optional `column`) for the
   places the language's tools print their own way, made links in run, debug and test output
-  and the terminal while the language is present (a .NET stack frame's `in <path>:line <n>`). A server's `bundles` (the Java and Kotlin pack's rung 4, `docs/java.md`,
+  and the terminal while the language is present (a .NET stack frame's `in <path>:line <n>`).
+  A server's `bundles` (the Java and Kotlin pack's rung 4, `docs/java.md`,
   "Rung 4: debug") names plugins the server loads from files handed at its start, `bundles =
   { at = "bundles", names = ["java-debug"] }`: each name's file, where it is on this machine
   (`weep_dap::bundle_file`: java-debug's jar, the user's VS Code extension or the release
   installed into WEEP's folder on a click), goes into the list at `at` (dotted) in
   `initializationOptions`; a name with no file is left out and the server starts without it.
   JDT LS' `bundles` is the one so far; a server's plugin installed on a click starts its
-  running servers again with it.
+  running servers again with it. The same pack's other fields: a server's `network_key` (rung 1:
+  a key of the user's own settings that, true, starts the server under `<environment>.online`
+  in place of its `environment`, `"jvm"` here: the family that keeps a JVM and the Gradle
+  daemons it starts from resolving any host name), and a language's `more_build_tools` (rung
+  5: `[{ name = "maven", manifests = ["pom.xml"] }]`, further build tools beside `build_tool`
+  with their own manifests, for a language two build tools build; a build tool is claimed
+  once a pack, whichever of its rows name it).
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's

@@ -12,6 +12,9 @@ publish.workspace = true
 weep-cargo.workspace = true
 # The manifest help's seam (`Helper`, `Survey`, the completion's `Item`).
 weep-crates.workspace = true
+# The one program rule of a JVM build tool (`jvm::program`), Fleet's `gradle` and `maven` rows
+# and JaCoCo's coverers.
+weep-run.workspace = true
 # Maven Central, Maven's version order and the help both build tools share; the wrapper's helpers.
 weep-maven.workspace = true
 serde_json.workspace = true

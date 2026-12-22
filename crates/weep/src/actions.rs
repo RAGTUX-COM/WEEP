@@ -493,7 +493,9 @@ actions!(todo, [TodoJumpToTool, TodoRefresh]);
 
 // M10: Fleet's `select-toolchain`("Show a selector for the toolchain in the
 // current context"), answered in `workspace/toolchains.rs`.
-actions!(toolchain, [SelectToolchain]);
+// The Java and Kotlin pack: Fleet's `choose-jdk`, the same selector for
+// the JDK kind whatever file is active.
+actions!(toolchain, [SelectToolchain, ChooseJdk]);
 
 // M10, the history lane (`workspace/snapshots.rs`): Fleet's ids for its
 // Snapshots tool (`fleet.plugins.localHistory.frontend`'s

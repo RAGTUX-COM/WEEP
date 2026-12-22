@@ -22,22 +22,27 @@
 //!   <options> <sourceFile> <args>` (JEP 330, and JEP 458's programs of
 //!   several files from Java 22).
 //!
-//! The program: the project's wrapper where it has one (`gradlew` in the
-//! build's root folder, the one with `settings.gradle[.kts]`; `mvnw` in
-//! the folder of a `pom.xml` or one above it in the same reactor), else
-//! `gradle` or `mvn`, which the workspace's resolver finds on `PATH`; for
-//! `java-source-run` `java`, the chosen JDK's (`weep_toolchain`'s kind
-//! `jdk` puts its `bin` first and sets `JAVA_HOME` for every process).
+//! The program ([`program`], the one rule for runs, tests, debugging and
+//! the build tools' rows): the project's wrapper (`gradlew` in the build's
+//! root folder, the one with `settings.gradle[.kts]`; `mvnw` in the folder
+//! of a `pom.xml` or one above it in the same reactor) once its
+//! distribution is downloaded, else `gradle` or `mvn` (Fleet's
+//! `maven.home` first), which the workspace's resolver finds on `PATH`,
+//! else the wrapper all the same; for `java-source-run` `java`, the chosen
+//! JDK's (`weep_toolchain`'s kind `jdk` puts its `bin` first and sets
+//! `JAVA_HOME` for every process).
 //!
 //! **A run is the user's act** (decision 10): WEEP adds no `--offline`,
 //! no `-o` and no `--no-daemon`, so a run fetches what the build needs and
-//! leaves Gradle's daemon running, as the user's own shell would; the
-//! wrapper's download of its distribution is the same click's. What WEEP
-//! adds to a line is only what the row's fields say.
+//! leaves Gradle's daemon running, as the user's own shell would. What
+//! WEEP adds to a line is only what the row's fields say, and Fleet's
+//! `maven.user.settings` (`-s`) on a Maven line that names none.
 
 use crate::config::RunConfig;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+pub mod program;
 
 /// Fleet's run.json type for Gradle's tasks.
 pub const GRADLE: &str = "gradle";
@@ -129,6 +134,7 @@ pub fn line_with_scripts_in(
         MAVEN => {
             let mut line = maven_program(&dir);
             line.args.extend(list(row, "tasks", x));
+            line.args.extend(maven_user_settings(&dir, &args));
             line.args.extend(args);
             Ok(line)
         }
@@ -136,6 +142,7 @@ pub fn line_with_scripts_in(
             let class = text(row, "mainClass", x)
                 .ok_or_else(|| format!("'{}' names no mainClass", row.name))?;
             let mut line = maven_program(&dir);
+            line.args.extend(maven_user_settings(&dir, &args));
             if let Some(module) = text(row, "module", x) {
                 line.args.push("--projects".into());
                 line.args.push(module);
@@ -173,11 +180,6 @@ pub const GRADLE_PROGRAM: &str = "gradle";
 /// Maven where the project has no wrapper.
 pub const MAVEN_PROGRAM: &str = "mvn";
 
-const GRADLE_WRAPPER: &str = if cfg!(windows) {
-    "gradlew.bat"
-} else {
-    "gradlew"
-};
 const MAVEN_WRAPPER: &str = if cfg!(windows) { "mvnw.cmd" } else { "mvnw" };
 
 /// Gradle's settings files, which mark a build's root folder.
@@ -222,34 +224,112 @@ fn wrapper_line(script: &Path) -> Line {
     }
 }
 
-/// Gradle for a row run in `dir`: the build's wrapper, else `gradle`.
-pub fn gradle_program(dir: &Path) -> Line {
-    let wrapper = gradle_root(dir).join(GRADLE_WRAPPER);
-    if wrapper.is_file() {
-        return wrapper_line(&wrapper);
+/// The build tool a step's program and arguments start, by its name
+/// without a Windows extension: `gradle`, `gradlew`, `mvn`, `mvnw`,
+/// `java`, …; a wrapper started through `sh` ([`wrapper_line`]) is the
+/// wrapper.
+pub fn tool_name<'a>(program: &'a str, args: &'a [String]) -> &'a str {
+    fn bare(path: &str) -> &str {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        [".bat", ".cmd", ".exe"]
+            .iter()
+            .find_map(|ext| name.strip_suffix(ext))
+            .unwrap_or(name)
+    }
+    match (bare(program), args.first().map(|a| bare(a))) {
+        ("sh", Some(script @ ("gradlew" | "mvnw"))) => script,
+        (name, _) => name,
+    }
+}
+
+/// What `java <file>.java` prints of its findings (the source launcher
+/// compiles in memory with `javac`, JDK 21 checked): `<file>.java:5:
+/// error: message`, the file as the line named it (relative to the run's
+/// folder). Read from a `java` step that names a `.java` file: a
+/// `java-source-run` row's, for the Problems tool.
+pub const JAVAC_LINES: weep_cargo::build::TextLines = weep_cargo::build::TextLines {
+    source: "javac",
+    prefixes: &[],
+    extensions: &["java"],
+    reads: |program, args| {
+        tool_name(program, args) == "java" && args.iter().any(|a| a.ends_with(".java"))
+    },
+};
+
+/// A chosen program as a line's start: a wrapper through [`wrapper_line`].
+fn program_line(chosen: program::Program) -> Line {
+    if chosen.is_wrapper() {
+        return wrapper_line(Path::new(&chosen.program));
     }
     Line {
-        program: GRADLE_PROGRAM.into(),
+        program: chosen.program,
         args: Vec::new(),
     }
 }
 
-/// Maven for a row run in `dir`: `mvnw` in `dir` or a folder above it
-/// that is still the reactor's (holds a `pom.xml`), else `mvn`.
-pub fn maven_program(dir: &Path) -> Line {
+/// Gradle for a row run in `dir`, by the one rule ([`program::gradle`])
+/// at the build's root: its wrapper once downloaded, else `gradle`.
+pub fn gradle_program(dir: &Path) -> Line {
+    program_line(program::gradle(&gradle_root(dir)))
+}
+
+/// The folder Maven's wrapper is looked for in, for a row run in `dir`:
+/// the nearest folder from `dir` up that holds `mvnw` and is still the
+/// reactor's (every folder between holds a `pom.xml`); else `dir`.
+pub fn maven_wrapper_dir(dir: &Path) -> PathBuf {
     for d in dir.ancestors() {
-        let wrapper = d.join(MAVEN_WRAPPER);
-        if wrapper.is_file() {
-            return wrapper_line(&wrapper);
+        if d.join(MAVEN_WRAPPER).is_file() {
+            return d.to_path_buf();
         }
         if !d.join(POM).is_file() {
             break;
         }
     }
-    Line {
-        program: MAVEN_PROGRAM.into(),
-        args: Vec::new(),
+    dir.to_path_buf()
+}
+
+/// Maven for a row run in `dir`, by the one rule ([`program::maven`]):
+/// the reactor's `mvnw` once downloaded, else Fleet's `maven.home`'s or
+/// `PATH`'s `mvn`.
+pub fn maven_program(dir: &Path) -> Line {
+    let home = program::maven_settings_of(dir).home;
+    program_line(program::maven(&maven_wrapper_dir(dir), home.as_deref()))
+}
+
+/// Fleet's `maven.user.settings` as `-s <file>` for a Maven line run in
+/// `dir` whose words name no settings file themselves.
+fn maven_user_settings(dir: &Path, words: &[String]) -> Vec<String> {
+    let named = words
+        .iter()
+        .any(|w| w == "-s" || w == "--settings" || w.starts_with("--settings="));
+    match program::maven_settings_of(dir).user_settings {
+        Some(file) if !named && !file.is_empty() => vec!["-s".into(), file],
+        _ => Vec::new(),
     }
+}
+
+/// A `gradle` row (Fleet's type) that runs `tasks` with `args` in `dir`:
+/// what the build tool's tree, the Tests tool's rows and the gutter make.
+pub fn gradle_row(name: &str, tasks: &[String], args: &[String], dir: &Path) -> Value {
+    json!({
+        "name": name,
+        "type": GRADLE,
+        "tasks": tasks,
+        "args": args,
+        "workingDir": dir.display().to_string(),
+    })
+}
+
+/// A `maven` row (Fleet's type) that runs `tasks` (goals and phases) with
+/// `args` in `dir`.
+pub fn maven_row(name: &str, tasks: &[String], args: &[String], dir: &Path) -> Value {
+    json!({
+        "name": name,
+        "type": MAVEN,
+        "tasks": tasks,
+        "args": args,
+        "workingDir": dir.display().to_string(),
+    })
 }
 
 /// `args` as one `-Dexec.args` value, which the exec plugin splits again:
@@ -723,7 +803,7 @@ pub fn launch_of(file: &Path, root: &Path, class: &str) -> Option<Value> {
 /// Whether the file index's path lies in a folder no build file of a
 /// project is looked for in: a build's output (`build`, `target`, `out`),
 /// a tool's own (`.gradle`, `.mvn`, `node_modules`), a hidden one.
-fn skipped(path: &Path) -> bool {
+pub fn in_build_output(path: &Path) -> bool {
     let parent = path.parent().unwrap_or(Path::new(""));
     parent.components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
@@ -775,7 +855,7 @@ pub fn offered_rows(root: &Path, files: &[&str], existing: &[RunConfig]) -> Vec<
     let mut builds: Vec<&Path> = files
         .iter()
         .map(Path::new)
-        .filter(|p| !skipped(p))
+        .filter(|p| !in_build_output(p))
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())

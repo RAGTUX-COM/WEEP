@@ -28,7 +28,7 @@
 //!   (Surefire's own selector; a parameterized test's method whole).
 //! - **The gutter**: the tests a Java or Kotlin file's syntax tree shows in
 //!   a test source set of a Maven module, as in-memory rows
-//!   ([`stand_in`]).
+//!   ([`test_row`]).
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -118,10 +118,11 @@ fn property<'a>(options: &'a [Vec<String>], name: &str) -> Option<&'a str> {
 /// [`Runner::is_test`]: Maven through a phase or goal that runs tests,
 /// with tests not skipped, not the help or the version.
 pub fn is_test(command: &Command) -> bool {
-    if !matches!(junit::program_name(&command.program), "mvn" | "mvnw") {
+    let (name, args) = junit::tool_line(command);
+    if !matches!(name, "mvn" | "mvnw") {
         return false;
     }
-    let (options, goals) = parts(&command.args);
+    let (options, goals) = parts(args);
     let skipped = property(&options, "skipTests").is_some_and(|v| v != "false")
         || property(&options, "maven.test.skip").is_some_and(|v| v != "false");
     let help = options
@@ -523,7 +524,8 @@ pub struct SurefirePlan {
 impl SurefirePlan {
     pub fn new(source: &Command) -> SurefirePlan {
         let mut command = source.clone();
-        command.args = run_args(&source.args);
+        let own = run_args(junit::tool_line(source).1);
+        junit::set_tool_args(&mut command, own);
         junit::redisplay(&mut command);
         SurefirePlan {
             source: source.clone(),
@@ -616,7 +618,8 @@ impl Plan for SurefirePlan {
 
     fn rerun_failed(&self, failed: &[TestId]) -> Option<Box<dyn Plan>> {
         let mut source = self.source.clone();
-        source.args = rerun_args(&self.source.args, failed)?;
+        let own = rerun_args(junit::tool_line(&self.source).1, failed)?;
+        junit::set_tool_args(&mut source, own);
         junit::redisplay(&mut source);
         Some(Box::new(SurefirePlan::new(&source)))
     }
@@ -679,7 +682,7 @@ fn from_source(_file: &SourceFile, dir: &Path, tests: &[SourceTest]) -> Vec<Opti
                 Some(method) => format!("{}.{method}", junit::simple_name(&class)),
                 None => junit::simple_name(&class).to_string(),
             };
-            stand_in::maven_row(&shown, dir, root, &selector)
+            test_row(&shown, dir, root, Some(&selector))
         })
         .collect()
 }
@@ -699,7 +702,7 @@ pub fn offered_test_rows(root: &Path, entries: &[&str], existing: &[RunConfig]) 
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default()
             });
-        let Some(row) = stand_in::module_row(&format!("All tests in {id}"), &module, root) else {
+        let Some(row) = test_row(&format!("All tests in {id}"), &module, root, None) else {
             continue;
         };
         if !super::gradle::offered_already(existing, &row)
@@ -711,110 +714,70 @@ pub fn offered_test_rows(root: &Path, entries: &[&str], existing: &[RunConfig]) 
     out
 }
 
-/// The rows this runner makes until Fleet's `maven` type is built (rung
-/// 2's lane B, `crate::jvm`): `command` rows that start Maven as the type
-/// will. At the join, [`maven_row`] gives way to the type's own row
-/// builder (a `maven` row with `tasks` and `args`).
-pub mod stand_in {
-    use crate::config::RunConfig;
-    use std::path::{Path, PathBuf};
-
-    /// The top folder of the reactor `module` is in: the highest folder
-    /// above it (up to `root`) whose `pom.xml` there is, unbroken.
-    pub fn reactor_top(module: &Path, root: &Path) -> PathBuf {
-        let mut top = module.to_path_buf();
-        let mut at = module.parent();
-        while let Some(d) = at {
-            if !d.starts_with(root) || !d.join("pom.xml").is_file() {
-                break;
-            }
-            top = d.to_path_buf();
-            at = d.parent();
+/// The top folder of the reactor `module` is in: the highest folder
+/// above it (up to `root`) whose `pom.xml` there is, unbroken.
+pub fn reactor_top(module: &Path, root: &Path) -> PathBuf {
+    let mut top = module.to_path_buf();
+    let mut at = module.parent();
+    while let Some(d) = at {
+        if !d.starts_with(root) || !d.join("pom.xml").is_file() {
+            break;
         }
-        top
+        top = d.to_path_buf();
+        at = d.parent();
     }
+    top
+}
 
-    /// The Maven a project runs with: its wrapper (`mvnw` in `dir`) when
-    /// the wrapper's distribution is already downloaded (in
-    /// `~/.m2/wrapper/dists`), else `mvn` on `PATH`.
-    pub fn program(dir: &Path) -> String {
-        let name = if cfg!(windows) { "mvnw.cmd" } else { "mvnw" };
-        let wrapper = dir.join(name);
-        let ready = std::fs::read_to_string(dir.join(".mvn/wrapper/maven-wrapper.properties"))
-            .ok()
-            .and_then(|text| {
-                let url = text.lines().find_map(|l| {
-                    l.trim().strip_prefix("distributionUrl").map(|r| {
-                        r.trim_start()
-                            .trim_start_matches(['=', ':'])
-                            .trim()
-                            .to_string()
-                    })
-                })?;
-                let file = url.rsplit('/').next()?.to_string();
-                let name = file.strip_suffix(".zip").unwrap_or(&file).to_string();
-                let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-                let dists = PathBuf::from(home).join(".m2/wrapper/dists").join(name);
-                Some(std::fs::read_dir(dists).is_ok_and(|mut e| e.next().is_some()))
-            })
-            .unwrap_or(false);
-        if wrapper.is_file() && ready {
-            wrapper.display().to_string()
-        } else {
-            "mvn".into()
-        }
+/// The options that run a phase for the module in `dir` from `top`:
+/// `-pl <module> -am` when it is one of several.
+fn in_reactor(dir: &Path, top: &Path) -> Vec<String> {
+    if top == dir {
+        return Vec::new();
     }
+    let relative = dir.strip_prefix(top).unwrap_or(dir);
+    vec![
+        "-pl".to_string(),
+        relative.display().to_string(),
+        "-am".to_string(),
+    ]
+}
 
-    /// The arguments that run `phase` for the module in `dir` from `top`:
-    /// `-pl <module> -am` when it is one of several.
-    fn in_reactor(phase: &str, dir: &Path, top: &Path) -> Vec<String> {
-        let mut args = vec![phase.to_string()];
-        if top != dir {
-            let relative = dir.strip_prefix(top).unwrap_or(dir);
-            args.extend([
-                "-pl".to_string(),
-                relative.display().to_string(),
-                "-am".to_string(),
-            ]);
-        }
-        args
-    }
-
-    /// A row that runs the `test` phase for the module in `dir`, all its
-    /// tests.
-    pub fn module_row(shown: &str, dir: &Path, root: &Path) -> Option<RunConfig> {
-        let top = reactor_top(dir, root);
-        // The modules it needs are built with it (`-am`), their tests run
-        // too: Maven has no way to build a module's needs without them
-        // short of installing them.
-        let args = in_reactor("test", dir, &top);
-        let row = serde_json::json!({
-            "type": "command",
-            "name": shown,
-            "program": program(&top),
-            "args": args,
-            "workingDir": top.display().to_string(),
-        });
-        serde_json::from_value(row).ok()
-    }
-
-    /// A row that runs the `test` phase with `-Dtest=<selector>` for the
-    /// module in `dir`: in its reactor's top folder with `-pl <module>
-    /// -am` when it is one of several.
-    pub fn maven_row(shown: &str, dir: &Path, root: &Path, selector: &str) -> Option<RunConfig> {
-        let top = reactor_top(dir, root);
-        let mut args = in_reactor("test", dir, &top);
+/// A `maven` row (Fleet's type, `crate::jvm`) that runs the `test` phase
+/// for the module in `dir`, in its reactor's top folder with `-pl
+/// <module> -am` when it is one of several (the modules it needs are
+/// built with it, their tests run too: Maven has no way to build a
+/// module's needs without them short of installing them); all its tests,
+/// or those `-Dtest=<selector>` names. The program is the type's own
+/// choice (`crate::jvm::program`).
+pub fn test_row(shown: &str, dir: &Path, root: &Path, selector: Option<&str>) -> Option<RunConfig> {
+    let top = reactor_top(dir, root);
+    let mut args = in_reactor(dir, &top);
+    if let Some(selector) = selector {
         args.push(format!("-Dtest={selector}"));
         args.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
-        let row = serde_json::json!({
-            "type": "command",
-            "name": shown,
-            "program": program(&top),
-            "args": args,
-            "workingDir": top.display().to_string(),
-        });
-        serde_json::from_value(row).ok()
     }
+    serde_json::from_value(crate::jvm::maven_row(
+        shown,
+        &["test".to_string()],
+        &args,
+        &top,
+    ))
+    .ok()
+}
+
+/// [`Runner::debug_one`]: a `maven` row of the one test, the run's line
+/// with `-Dtest=` of it ([`rerun_args`]) in the run's folder and
+/// variables. The app's debugger starts it with `-Dmaven.surefire.debug`
+/// and java-debug attaches (`workspace/debug_jvm.rs`).
+fn debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
+    let own = rerun_args(junit::tool_line(origin).1, std::slice::from_ref(test))?;
+    let (options, goals) = parts(&own);
+    let options: Vec<String> = options.into_iter().flatten().collect();
+    let row = crate::jvm::maven_row(&junit::row_name(&test.name), &goals, &options, &origin.cwd);
+    let mut row: RunConfig = serde_json::from_value(row).ok()?;
+    row.environment = origin.env.iter().cloned().collect();
+    Some(row)
 }
 
 /// Maven's Surefire, on `maven` rows and any command that runs Maven's
@@ -833,8 +796,7 @@ pub const SUREFIRE: Runner = Runner {
         }
         Some(Box::new(SurefirePlan::new(command)) as Box<dyn Plan>)
     }),
-    // Rung 4's (`docs/java.md`, lane D): a test under the debugger.
-    debug_one: |_, _| None,
+    debug_one,
     claims_source,
     from_source,
 };

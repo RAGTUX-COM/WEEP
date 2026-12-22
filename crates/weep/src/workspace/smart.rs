@@ -1201,6 +1201,11 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
+        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
+        // The Java and Kotlin pack: the Gradle daemons a guarded server
+        // starts are listed in WEEP's cache, never among the user's
+        // (`weep_toolchain::jvm`).
+        weep_toolchain::jvm::set_daemon_registry(&cache.join("gradle-daemons"));
         let found = weep_lsp::servers::find_for_user(
             row,
             &root,
@@ -1219,7 +1224,6 @@ impl Workspace {
         // The C# and F# pack's rung 1: a server's state in WEEP's cache,
         // never in the project (FsAutoComplete's `--state-directory`), the
         // temporary folder's where the machine names no cache.
-        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
         command.set_state_folder(&cache, &root);
         // The Java and Kotlin pack's rung 4: the plugins a row loads from
         // files (JDT LS' bundles: java-debug's jar), where they are.
@@ -1239,6 +1243,8 @@ impl Workspace {
             &mut config,
             &mut sections,
         );
+        // The Java and Kotlin pack: Fleet's own keys into a server's.
+        crate::pack::server_settings(row, settings.values(), &mut config);
         // The web pack's step 7: the tsdk, the plugins, the relay's host.
         let plugins = match self.prepare_start(row, &root, &mut command, &mut config, cx) {
             Ok(plugins) => plugins,

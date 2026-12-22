@@ -1,5 +1,14 @@
 use super::*;
+use serde_json::json;
 use std::process::Command;
+
+/// The command line a row resolves to: Fleet's type, through `weep_run`.
+fn line(row: &Value) -> (String, Vec<String>) {
+    let config: weep_run::RunConfig = serde_json::from_value(row.clone()).unwrap();
+    let cwd = std::path::PathBuf::from(row["workingDir"].as_str().unwrap());
+    let command = config.command(&cwd, None).unwrap();
+    (command.program, command.args)
+}
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -107,11 +116,13 @@ fn a_reactor_reads_as_its_modules_phases_plugins_and_profiles() {
         .launch(&choices, "phase:core:compile", "run")
         .unwrap()
         .row;
-    assert_eq!(row["type"], "command");
-    assert_eq!(
-        row["args"],
-        json!(["-P", "it,!fast", "-pl", "core", "compile"])
-    );
+    // Fleet's `maven` row (the join): the phase in `tasks`, the options
+    // in `args`.
+    assert_eq!(row["type"], "maven");
+    assert_eq!(row["tasks"], json!(["compile"]));
+    assert_eq!(row["args"], json!(["-P", "it,!fast", "-pl", "core"]));
+    assert!(row.get("program").is_none());
+    assert_eq!(line(&row).1, ["compile", "-P", "it,!fast", "-pl", "core"]);
     assert_eq!(row["workingDir"], root.display().to_string());
     assert_eq!(row["name"], "mvn compile (core)");
     let row = project
@@ -122,25 +133,20 @@ fn a_reactor_reads_as_its_modules_phases_plugins_and_profiles() {
         )
         .unwrap()
         .row;
-    assert_eq!(row["args"].as_array().unwrap().last().unwrap(), "exec:java");
+    assert_eq!(row["tasks"], json!(["exec:java"]));
     let row = project
         .launch(&choices, "goal:core:com.example.tools:odd:check", "run")
         .unwrap()
         .row;
-    assert_eq!(
-        row["args"].as_array().unwrap().last().unwrap(),
-        "com.example.tools:odd:2:check"
-    );
+    assert_eq!(row["tasks"], json!(["com.example.tools:odd:2:check"]));
     let reload = project.launch(&choices, "module:.", "reload").unwrap().row;
-    assert_eq!(reload["args"], json!(["-P", "it,!fast", "validate"]));
+    assert_eq!(reload["tasks"], json!(["validate"]));
+    assert_eq!(reload["args"], json!(["-P", "it,!fast"]));
     let download = project
         .launch(&choices, "module:.", "download")
         .unwrap()
         .row;
-    assert_eq!(
-        download["args"].as_array().unwrap().last().unwrap(),
-        "dependency:go-offline"
-    );
+    assert_eq!(download["tasks"], json!(["dependency:go-offline"]));
     assert!(project.reads_again_after("module:.", "download"));
     assert!(!project.reads_again_after("phase:.:compile", "run"));
     // The choice survives a read again; a profile that went does not.
@@ -168,9 +174,26 @@ fn fleets_keys_name_the_program_and_the_user_settings() {
         .launch(&choices, "phase:.:package", "run")
         .unwrap()
         .row;
-    assert_eq!(row["program"], home.join("bin/mvn").display().to_string());
+    assert_eq!(
+        program(&root, choices["home"].as_str()).program,
+        home.join("bin/mvn").display().to_string()
+    );
     // No profile differs from its default here: no `-P`.
-    assert_eq!(row["args"], json!(["-s", "/etc/maven/corp.xml", "package"]));
+    assert_eq!(row["args"], json!(["-s", "/etc/maven/corp.xml"]));
+    // The row's own line takes the same Maven once the app has told the
+    // workspace's settings (`weep_run::jvm::program::set_maven`), and the
+    // settings file once.
+    crate::program::set_maven(
+        &root,
+        crate::program::MavenSettings {
+            home: Some(home.display().to_string()),
+            user_settings: Some("/etc/maven/corp.xml".into()),
+        },
+    );
+    let (program, args) = line(&row);
+    assert_eq!(program, home.join("bin/mvn").display().to_string());
+    assert_eq!(args, ["package", "-s", "/etc/maven/corp.xml"]);
+    crate::program::set_maven(&root, Default::default());
 }
 
 #[test]
@@ -295,18 +318,13 @@ fn real_maven_builds_a_row_and_its_errors_are_read() {
         .launch(&choices, "phase:.:compile", "run")
         .unwrap()
         .row;
-    let mut cmd = Command::new(row["program"].as_str().unwrap());
-    cmd.args(
-        row["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap()),
-    )
-    .arg("-o")
-    .arg("-B")
-    .arg(format!("-Dmaven.repo.local={}", Path::new(&repo).display()))
-    .current_dir(row["workingDir"].as_str().unwrap());
+    let (program, args) = line(&row);
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .arg("-o")
+        .arg("-B")
+        .arg(format!("-Dmaven.repo.local={}", Path::new(&repo).display()))
+        .current_dir(row["workingDir"].as_str().unwrap());
     jvm_env(&mut cmd, &home);
     let out = cmd.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

@@ -7940,6 +7940,7 @@ dependencies = [
  "weep-cargo",
  "weep-crates",
  "weep-maven",
+ "weep-run",
 ]
 
 [[package]]
@@ -8009,6 +8010,7 @@ dependencies = [
  "ureq",
  "weep-cargo",
  "weep-crates",
+ "weep-run",
 ]
 
 [[package]]

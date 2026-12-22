@@ -583,6 +583,11 @@ impl Workspace {
                     if installed || kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
                         this.build_projects_read_again(cx);
                     }
+                    // The Java and Kotlin pack: a reload's or a download's
+                    // end is told to the server that imports the project.
+                    if installed {
+                        this.servers_import_again();
+                    }
                     cx.notify()
                 }
                 RunViewEvent::DebugRestart(session) => {

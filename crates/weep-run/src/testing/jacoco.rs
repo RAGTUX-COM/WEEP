@@ -299,9 +299,12 @@ pub fn gradle_cover_with(
     let script = gradle::write_script(&std::env::temp_dir())
         .ok_or_else(|| "WEEP's Gradle init script could not be written".to_string())?;
     let report = report_path("jacoco");
-    let program = gradle::stand_in::program(root, root);
-    let line = gradle_args(args, &script, &report);
-    let (said, success) = run(&program, &line, root, env)?;
+    // The one program rule (`crate::jvm::program`); a wrapper that lost
+    // its mode runs through `sh`.
+    let start = crate::jvm::gradle_program(root);
+    let mut line = start.args;
+    line.extend(gradle_args(args, &script, &report));
+    let (said, success) = run(&start.program, &line, root, env)?;
     let mut files = Vec::new();
     let mut any = false;
     for (project, file) in gradle_reports(&said) {
@@ -319,7 +322,7 @@ pub fn gradle_cover_with(
     }
     Ok(Coverage {
         files: merge(files),
-        through: "JaCoCo through Gradle".into(),
+        through: "Gradle's JaCoCo".into(),
         tests_failed: (!success).then(|| gradle_failed_words(&said)),
     })
 }
@@ -395,8 +398,10 @@ pub fn maven_cover_with(
     env: &[(String, String)],
 ) -> Result<Coverage, String> {
     let since = SystemTime::now() - Duration::from_secs(2);
-    let program = super::surefire::stand_in::program(root);
-    let (said, success) = run(&program, &maven_args(args), root, env)?;
+    let start = crate::jvm::maven_program(root);
+    let mut line = start.args;
+    line.extend(maven_args(args));
+    let (said, success) = run(&start.program, &line, root, env)?;
     let mut files = Vec::new();
     let reports = maven_reports(root, since);
     for (module, file) in &reports {
@@ -413,7 +418,7 @@ pub fn maven_cover_with(
     let failed = maven_failed_words(&said).or_else(|| (!success).then(|| last_words(&said)));
     Ok(Coverage {
         files: merge(files),
-        through: "JaCoCo through Maven".into(),
+        through: "Maven's JaCoCo plugin".into(),
         tests_failed: failed,
     })
 }
@@ -609,7 +614,7 @@ mod tests {
         let row = json!({"type": "gradle", "name": "all", "tasks": ["test"], "args": ["--offline", "--no-daemon"]});
         let args = (GRADLE_COVERER.args)(&row).unwrap();
         let coverage = gradle_cover_with(&project, &args, &env).unwrap();
-        assert_eq!(coverage.through, "JaCoCo through Gradle");
+        assert_eq!(coverage.through, "Gradle's JaCoCo");
         let calc = project.join("src/main/java/demo/Calc.java");
         let lines = lines_of(&coverage, &calc);
         assert_eq!(lines[1..5], CALC_LINES[1..5], "{lines:?}");
@@ -640,7 +645,7 @@ mod tests {
                 .unwrap();
         args.extend(offline);
         let coverage = maven_cover_with(&project, &args, &env).unwrap();
-        assert_eq!(coverage.through, "JaCoCo through Maven");
+        assert_eq!(coverage.through, "Maven's JaCoCo plugin");
         let calc = project.join("src/main/java/demo/Calc.java");
         let lines = lines_of(&coverage, &calc);
         assert_eq!(lines[1..5], CALC_LINES[1..5], "{lines:?}");

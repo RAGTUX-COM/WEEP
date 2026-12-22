@@ -4456,11 +4456,7 @@ impl Workspace {
                 self.run_view(tab.instance)
                     .map(|v| {
                         let v = v.read(cx);
-                        (
-                            crate::run_popup::kind_icon(v.kind()),
-                            v.failed(cx),
-                            v.running(cx),
-                        )
+                        (v.icon(), v.failed(cx), v.running(cx))
                     })
                     .unwrap_or((Tool::Run.icon(), false, false))
             });
