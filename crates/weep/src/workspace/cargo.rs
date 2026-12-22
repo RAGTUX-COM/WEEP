@@ -581,7 +581,7 @@ impl Workspace {
                         tool.id == one.tool.id && old.project.root() == project.root()
                     })
                     .map(|(old, _)| old.choices.clone());
-                let choices = match known {
+                let choices = match known.filter(|_| !project.choices_follow_settings()) {
                     Some(mut choices) => {
                         project.retain(&mut choices);
                         choices
@@ -726,6 +726,12 @@ impl Workspace {
                     .get(project)
                     .and_then(|shown| shown.project.launch(&shown.choices, &node, &action));
                 let Some(launch) = launch else { return };
+                // The .NET build tool's "Check Packages": no run, the
+                // NuGet Packages tool's check of that node.
+                if let Some(target) = crate::pack::packages_check(&launch.row) {
+                    self.packages_check_node(target, cx);
+                    return;
+                }
                 let Some(config) = run_config(&launch.row) else {
                     return;
                 };

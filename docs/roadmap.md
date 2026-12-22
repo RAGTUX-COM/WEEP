@@ -992,8 +992,8 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Code vision: the author from VCS | An entry in the code vision row, from blame | Have (M12; `weep.editor.showCodeAuthor`, off by default) |
 | The test runner's tree | The Tests tool | Have, common (M12); libtest, and since the web pack Vitest, Jest, Mocha and node:test through reporters of WEEP's own (`docs/web.md`) |
 | Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's, and the web test runners' own as lcov through npm's build tool (the web pack) |
-| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
-| Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, each behind its own `weep.` key |
+| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), then CMake, `pyproject.toml`, Go's modules and .NET's solutions and projects (the C# and F# pack's rung 5), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
+| Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, then PyPI, Go's proxy and nuget.org (`weep.nuget.registryLookups`), each behind its own `weep.` key |
 | Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
 | SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector), Node.js (the web pack, with `nodejs.interpreters`) Python (the Python pack, with `python.interpreters`), the .NET SDK (the C# and F# pack) and the Go SDK (the Go pack, with `go.roots`) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
@@ -1036,7 +1036,8 @@ on rung 1 through their servers, with Tailwind's beside the host languages
 (step 7); TOML and Markdown on rung 0. Python on rung 5 (the Python pack,
 `docs/python.md`, closed on Linux 2026-12-22). Go on rung 5 (the Go pack,
 `docs/go.md`, 2026-12-22; rung 6, GoLand's own, is candidates only). C# and
-F# on rung 4 (`docs/csharp.md`; the debugger 2026-12-22). C and C++ on rung 5: clangd, then
+F# on rung 6 (`docs/csharp.md`; the debugger, the build tool and Rider's own
+2026-12-22, seen on Linux only). C and C++ on rung 5: clangd, then
 CMake as the build tool, its targets run and debugged, GoogleTest, Catch2
 and CTest in the Tests tool (rungs 0, 1 and 4 a contribution, 2026-12-10;
 2, 3 and 5 the `cc` lane, 2026-12-14; not a pack: see "The packs" below
@@ -1073,9 +1074,10 @@ database tools needed neither and ran beside them (closed 2026-12-06,
 `docs/databases.md`); the other packs follow M12, in the order below. The
 web pack's steps 2 to 6 were built after M12 (2026-12-08 and 09,
 `docs/web.md`). On 2026-12-22 the Python pack was closed, the Go pack built
-to rung 5, the C# and F# pack's debugger built and the database tools
-given TLS, SSH tunnels and their step 17 ("The packs", below). Next in
-the order: the C# and F# pack's rungs 5 and 6, then Java and Kotlin.
+to rung 5, the C# and F# pack built from its debugger to rung 6 and the
+database tools given TLS, SSH tunnels and their step 17 ("The packs",
+below). Next in the order: Java and Kotlin, whose opening lane runs the
+same day.
 
 #### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
@@ -1965,7 +1967,35 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      The Breakpoints tool's exception filters and its Condition, Log message and Hit
      count fields are hidden (`SHOW_BREAKPOINT_EXTRAS`, the owner's choice of the
      twenty-fourth pass), so none of these can be set from the tool for any adapter; the
-     owner kept it so on 2026-12-22. Rungs 5 and 6 are not started.
+     owner kept it so on 2026-12-22.
+   - **Rung 5 built** 2026-12-22 on `lane/dotnet5` ("Rung 5: build"): the solution and
+     project files as the sixth build tool (the new crate `weep-dotnet`, the row `msbuild`),
+     read as text with no MSBuild evaluation: `.sln`, `.slnx` and `.slnf`, projects with
+     their frameworks, packages and references; Build, Rebuild, Clean, Restore and Pack as
+     WEEP's `weep.dotnet-build` rows, Fleet's `dotnet/solution/*` and the three
+     active-solution ids (`weep.dotnet.solution`); MSBuild's lines in Problems; every
+     composed line with `--no-restore` and MSBuild's NuGet SDK resolver switched off where
+     a project names an SDK that is nowhere on the machine (D.12, found by experiment); a
+     Restore link on a not-restored notice; NuGet help in project files behind
+     `weep.nuget.registryLookups`, nuget.org alone; coverage through coverlet's collector.
+     Tested against SDK 10.0.404 offline.
+   - **Rung 6 built** 2026-12-22 on `lane/dotnet6a` and `lane/dotnet6b` (the two "Rung 6"
+     sections), Rider's own, eight items: IL and decompiled C# of the file's types through
+     `ilspycmd` after a build; a stack frame's place in a run's or a test's output as a
+     link; Paste JSON as Classes; the jump between a test and the tested code
+     (`weep/goto-test`, any language's); F# Interactive on `dotnet fsi` in the console's
+     form; EF Core's eight commands as actions (a build, then `dotnet-ef --no-build`); the
+     tool "NuGet Packages" on `dotnet list package` (vulnerable, deprecated, outdated),
+     behind the same lookups key; a quick fix's preview over every file its edit reaches.
+   - **Joined and closed** 2026-12-22 on `lane/dotnet-int` ("The join"): the three lanes one
+     tree; one lookups key, accessor and sources rule for the package help and the
+     packages' check; "Check Packages" on the build tool's solution and project rows; the
+     check and EF Core's projects by the active solution; the resolver's guard on every
+     composed `--no-restore` line; one folder, `tools/<tool>`, and one routine for a .NET
+     tool installed on a click (`ilspycmd`, `dotnet-ef`); the Restore link on a test run's
+     and the IL view's not-restored words. Windows type-checked from Linux; the quiet test,
+     what was seen in both skins, what is left and the choices for the owner are in "The
+     join". macOS and Windows: `docs/platform-checks.md`.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),

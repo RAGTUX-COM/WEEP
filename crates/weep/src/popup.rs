@@ -65,6 +65,28 @@ pub enum PromptKind {
     /// `weep/database/import-data`: the file imported into a table
     /// (`workspace/tables.rs`), completed as `open`'s path is.
     ImportPath { base: PathBuf },
+    /// The C# and F# pack's rung 6 (`workspace/dotnet_tools.rs`).
+    Dotnet(DotnetPrompt),
+}
+
+/// What the C# and F# pack's rung 6 asks in the prompt: which project or
+/// solution (a list), an EF Core command's argument (a field). No dialog
+/// (rule 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DotnetPrompt {
+    /// The project an EF Core command runs on, among those that reference
+    /// it.
+    EfProject {
+        command: weep_run::dotnet::ef::Command,
+        projects: Vec<PathBuf>,
+    },
+    /// An EF Core command's argument, then any of `dotnet-ef`'s options.
+    EfArguments {
+        command: weep_run::dotnet::ef::Command,
+        project: PathBuf,
+    },
+    /// The project or solution whose packages are checked.
+    PackagesTarget { targets: Vec<PathBuf> },
 }
 
 /// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
@@ -96,6 +118,10 @@ impl PromptKind {
             PromptKind::InstallPack { .. } => "Install Plugin from Disk",
             PromptKind::ExportPath { title, .. } => title,
             PromptKind::ImportPath { .. } => "Import Data from File",
+            // Estimates, WEEP's own words.
+            PromptKind::Dotnet(DotnetPrompt::EfProject { .. }) => "EF Core Project",
+            PromptKind::Dotnet(DotnetPrompt::EfArguments { command, .. }) => command.title(),
+            PromptKind::Dotnet(DotnetPrompt::PackagesTarget { .. }) => "Check Packages Of",
         }
     }
 
@@ -110,6 +136,9 @@ impl PromptKind {
             PromptKind::InstallPack { .. } => "A pack's folder or .zip",
             PromptKind::ExportPath { .. } => "File name or path",
             PromptKind::ImportPath { .. } => "Path to a CSV, Parquet or spreadsheet file",
+            PromptKind::Dotnet(DotnetPrompt::EfArguments { command, .. }) => {
+                command.ask().map(|a| a.placeholder).unwrap_or("")
+            }
             _ => "",
         }
     }
@@ -136,6 +165,7 @@ impl PromptKind {
                 | PromptKind::InstallPack { .. }
                 | PromptKind::ExportPath { .. }
                 | PromptKind::ImportPath { .. }
+                | PromptKind::Dotnet(DotnetPrompt::EfArguments { .. })
         )
     }
 }

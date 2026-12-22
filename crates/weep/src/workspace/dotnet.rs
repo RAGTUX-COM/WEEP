@@ -46,7 +46,7 @@ const CHOOSE_SOLUTION: &str =
 
 impl Workspace {
     /// The workspace's solutions, relative to its root.
-    fn dotnet_solutions(&self) -> Vec<String> {
+    pub(super) fn dotnet_solutions(&self) -> Vec<String> {
         let top = crate::pack::root_files(&self.root);
         solutions_among(
             top.iter()
@@ -56,10 +56,21 @@ impl Workspace {
     }
 
     /// The setting's value: the chosen solution as written.
-    fn dotnet_chosen(&self, cx: &App) -> Option<String> {
+    pub(super) fn dotnet_chosen(&self, cx: &App) -> Option<String> {
         settings::workspace_value(cx, &self.root, SOLUTION_KEY)
             .and_then(|v| v.as_str())
             .map(str::to_string)
+    }
+
+    /// The solution the actions mean (`active_solution`: the chosen one,
+    /// else the only one), absolute: rung 6's packages' check and EF
+    /// Core's commands go by it too.
+    pub(super) fn dotnet_active_solution(&self, cx: &App) -> Option<PathBuf> {
+        let solutions = self.dotnet_solutions();
+        let chosen = self.dotnet_chosen(cx);
+        active_solution(chosen.as_deref(), &solutions)
+            .ok()
+            .map(|s| self.root.join(s))
     }
 
     /// Whether the .NET build tool is here; else the action is passed on.
@@ -302,7 +313,10 @@ impl Workspace {
             });
         });
         self.notifications.update(cx, |n, cx| {
-            n.push_linked(level, title, Some(text), ("Restore".into(), restore), cx);
+            // Shown whole: the path comes first in these words, and a card
+            // cut at three lines would lose what to do about it.
+            let id = n.push_linked(level, title, Some(text), ("Restore".into(), restore), cx);
+            n.show_whole(id);
         });
     }
 

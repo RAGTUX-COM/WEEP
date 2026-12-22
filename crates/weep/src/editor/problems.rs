@@ -688,6 +688,7 @@ impl EditorView {
             };
             let digits = lines
                 .iter()
+                .filter(|l| !l.heading)
                 .map(|l| l.number.to_string().len())
                 .max()
                 .unwrap_or(1);
@@ -695,6 +696,22 @@ impl EditorView {
             let rows: Vec<AnyElement> = lines
                 .into_iter()
                 .map(|line| {
+                    // A file's name or what the edit does to a file, in the
+                    // UI's face and secondary colour (estimate).
+                    if line.heading {
+                        return div()
+                            .h(lh)
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .font_family(theme.ui_font.clone())
+                            .text_size(px(m.ui_font_size))
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(line.text.clone()))
+                            .into_any_element();
+                    }
                     div()
                         .h(lh)
                         .flex_shrink_0()
@@ -877,6 +894,7 @@ impl EditorView {
         if let Some(lines) = preview {
             let digits = lines
                 .iter()
+                .filter(|l| !l.heading)
                 .map(|l| l.number.to_string().len())
                 .max()
                 .unwrap_or(1);
@@ -890,6 +908,18 @@ impl EditorView {
             let rows_el: Vec<AnyElement> = lines
                 .iter()
                 .map(|line| {
+                    // A heading: `── Lib.cs` in the secondary colour.
+                    if line.heading {
+                        return div()
+                            .h(lh)
+                            .px(px(cell.w))
+                            .flex()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(format!("── {}", line.text)))
+                            .into_any_element();
+                    }
                     div()
                         .h(lh)
                         .px(px(cell.w))

@@ -277,6 +277,35 @@ const BUILD_ACTIONS: [(&str, &str); 5] = [
     ("pack", "Pack"),
 ];
 
+/// The id of a row's "Check Packages" (the join of rungs 5 and 6), and
+/// the `type` of what it launches: no run.json type and nothing that
+/// runs as a row, but a mark the app reads ([`packages_check`]) to check
+/// the node's packages in the NuGet Packages tool
+/// (`weep_run::dotnet::packages`), behind `weep.nuget.registryLookups`.
+pub const CHECK_PACKAGES: &str = "packages";
+pub const CHECK_PACKAGES_TYPE: &str = "weep.dotnet-packages-check";
+
+fn check_packages() -> Action {
+    action(CHECK_PACKAGES, ActionKind::Run, "Check Packages")
+}
+
+/// The solution or project a launched row asks the packages' check for:
+/// `Some` only for the row a "Check Packages" click makes.
+pub fn packages_check(row: &Value) -> Option<PathBuf> {
+    (row.get("type").and_then(Value::as_str) == Some(CHECK_PACKAGES_TYPE))
+        .then(|| row.get("path").and_then(Value::as_str).map(PathBuf::from))
+        .flatten()
+}
+
+/// Whether `dotnet list <path> package` takes the solution (a filter,
+/// `.slnf`, is not offered: not tried).
+fn lists_packages(solution: &Path) -> bool {
+    solution
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sln") || e.eq_ignore_ascii_case("slnx"))
+}
+
 fn build_actions() -> impl Iterator<Item = Action> {
     BUILD_ACTIONS
         .iter()
@@ -324,6 +353,7 @@ fn unit_node(unit: &Unit) -> Node {
         Kind::Library => {}
     }
     actions.extend(build_actions());
+    actions.push(check_packages());
     let packages: Vec<Node> = read
         .file
         .packages
@@ -472,6 +502,9 @@ impl Project for DotnetProject {
                 }
                 let mut actions: Vec<Action> = build_actions().collect();
                 actions.insert(3, action("test", ActionKind::Run, "Test"));
+                if lists_packages(&s.path) {
+                    actions.push(check_packages());
+                }
                 Node {
                     id: format!("sln:{}", s.path.display()),
                     label: s
@@ -491,6 +524,10 @@ impl Project for DotnetProject {
             .collect();
         out.extend(self.alone.iter().map(unit_node));
         out
+    }
+
+    fn choices_follow_settings(&self) -> bool {
+        true
     }
 
     fn choices(&self, setting: &dyn Fn(&str) -> Option<Value>, _saved: Option<&Value>) -> Choices {
@@ -523,8 +560,18 @@ impl Project for DotnetProject {
             .iter()
             .find(|(id, _)| *id == action)
             .map(|(_, label)| *label);
+        let check = |target: &Path| {
+            run(json!({
+                "name": format!("Check Packages {}", stem(target)),
+                "type": CHECK_PACKAGES_TYPE,
+                "path": target.display().to_string(),
+            }))
+        };
         if let Some(path) = node.strip_prefix("sln:") {
             let s = self.solutions.iter().find(|s| s.path == Path::new(path))?;
+            if action == CHECK_PACKAGES {
+                return check(&s.path);
+            }
             if action == "test" {
                 let name = format!("Test {}", stem(&s.path));
                 let row = weep_run::dotnet::test_row(&name, &s.path, root);
@@ -534,6 +581,9 @@ impl Project for DotnetProject {
         }
         if let Some(path) = node.strip_prefix("proj:") {
             let unit = self.unit(path)?;
+            if action == CHECK_PACKAGES {
+                return check(&unit.path);
+            }
             if let Some(label) = label {
                 return run(build(&unit.path, label));
             }
@@ -669,7 +719,7 @@ mod tests {
         );
         assert_eq!(
             ids(&tree[0]),
-            ["build", "rebuild", "clean", "test", "restore", "pack"]
+            ["build", "rebuild", "clean", "test", "restore", "pack", "packages"]
         );
         let folders: Vec<&str> = tree[0].children.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(folders, ["src", "tests"]);
@@ -678,7 +728,7 @@ mod tests {
         assert_eq!(app.icon, Some(Icon::Program));
         assert_eq!(
             ids(app),
-            ["run", "debug", "build", "rebuild", "clean", "restore", "pack"]
+            ["run", "debug", "build", "rebuild", "clean", "restore", "pack", "packages"]
         );
         assert_eq!(app.actions[1].kind, ActionKind::Debug);
         assert_eq!(find(&app.children, "Projects").children[0].label, "Lib");
@@ -724,6 +774,13 @@ mod tests {
             json!({"type": "weep.dotnet-build", "name": "Build Demo", "path": sln, "action": "build"})
         );
         assert!(!built.debug);
+        // "Check Packages" launches no run: the mark the app reads.
+        for node in [format!("sln:{sln}"), format!("proj:{app}")] {
+            let check = launch(node.clone(), CHECK_PACKAGES).unwrap();
+            let target = node.split_once(':').unwrap().1;
+            assert_eq!(packages_check(&check.row), Some(PathBuf::from(target)));
+        }
+        assert_eq!(packages_check(&built.row), None);
         let restored = launch(format!("proj:{app}"), "restore").unwrap();
         assert_eq!(restored.row["action"], "restore");
         assert_eq!(restored.row["path"], app.as_str());

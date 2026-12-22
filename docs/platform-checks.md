@@ -368,3 +368,56 @@ macOS (Intel and Apple Silicon): items 1 to 5, with Delve's own code signing (`d
 `go install` is unsigned: macOS asks for the developer tools' permission on the first debug,
 `DevToolsSecurity -enable`; note the words), the usual folders `/usr/local/go` and
 `/opt/homebrew/opt/go/libexec`.
+
+## C# and F#, rungs 5 and 6
+
+Built and seen on Linux only (`docs/csharp.md`, "The join" and its "What was seen"); it
+type-checks for Windows (`tools/windows/cross.sh check --workspace --all-targets`, 2026-12-22)
+and nothing of it was run on Windows or macOS. With the .NET SDK 10 installed the usual way
+(the installer into `C:\Program Files\dotnet`; on macOS the `.pkg` into
+`/usr/local/share/dotnet`, or Homebrew's), a folder with a solution of a program, a library and
+an xUnit test project:
+
+Windows:
+
+1. The build tool's tool ".NET": the tree read from a `.sln` whose project paths are written
+   with backslashes and from a `.slnx`; Build, Rebuild, Clean, Restore, Pack on a solution and
+   a project in a run tab with no console window; MSBuild's lines
+   (`C:\…\Class1.cs(25,31): error CS0029: … [C:\…\Lib.csproj]`) in Problems with the drive
+   letter and the backslashes, each once.
+2. The active solution: `dotnet/open-solution` writes `weep.dotnet.solution` with forward
+   slashes; roslyn-ls is told it (`solution/open` with a `file:///C:/…` address).
+3. D.12's guard: a project naming an SDK that is nowhere, built from the tree: the build fails
+   in the resolver's own line and nothing is fetched (the global packages folder is
+   `%USERPROFILE%\.nuget\packages` unless `NUGET_PACKAGES` names one; the install's `Sdks` are
+   under `C:\Program Files\dotnet\sdk\<version>\Sdks`). The Restore link then restores.
+4. Package help in a `.csproj` with `weep.nuget.registryLookups` on: the hints, a completion,
+   the cache under `%LOCALAPPDATA%` (WEEP's cache folder, `nuget\`); the user's `NuGet.Config`
+   is `%APPDATA%\NuGet\NuGet.Config` (read for the "another source" refusal: add a source
+   there and see both the help and the packages' check refuse).
+5. Coverage through coverlet's collector: the report's `filename`s are Windows paths; the
+   stripes land on the right files.
+6. The installs on a click: `dotnet tool install --tool-path` puts `ilspycmd.exe` into
+   `%APPDATA%\weep\tools\ilspycmd` and `dotnet-ef.exe` into `…\tools\dotnet-ef`, with no
+   console window, and each is found afterwards (`ilspy::find`, `ef::find` look for the
+   `.exe`).
+7. Show IL Code and Show Decompiled C#: the document in WEEP's cache opened read-only (the
+   read-only attribute is set and cleared again for the next show; a document left open while
+   it is rewritten). ilspycmd needs the runtime it was built for: note what it says with only
+   a newer one.
+8. EF Core's commands: the two steps in a run tab, `dotnet-ef.exe` from the folder above, a
+   local tool through `dotnet tool run`; a path with a space in the project's folder.
+9. The NuGet Packages tool: `dotnet list <sln> package --format json` read with CRLF output;
+   a click on a row opens the reference's line; "Check Packages" from the tree.
+10. F# Interactive: `dotnet fsi --nologo --readline-` on pipes with no console window; the
+    sentinel found with CRLF line ends; Ctrl+C (there is no SIGINT on Windows: note whether
+    Interrupt does anything, and that Restart always does).
+11. A stack frame's link in a run's output: `in C:\…\Program.cs:line 12` (a drive letter's
+    colon inside the path) opens the file at the line; the test jump between `Foo.cs` and
+    `FooTests.cs`; Paste JSON as Classes from the Windows clipboard.
+
+macOS (Intel and Apple Silicon): items 1 to 11 with the paths' usual forms (the user's
+`NuGet.Config` is `~/.nuget/NuGet/NuGet.Config`, WEEP's folders under `~/Library`), Ctrl+C in
+F# Interactive as SIGINT, and the short `TMPDIR` .NET's sockets need (104 bytes there). Rung
+4's debugger has no adapter on Apple Silicon, which rungs 5 and 6 do not change: the tree's
+Debug says so.

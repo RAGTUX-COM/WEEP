@@ -383,6 +383,18 @@ impl Settings {
         self.bool("weep.pypi.registryLookups").unwrap_or(false)
     }
 
+    /// `weep.nuget.registryLookups` (the C# and F# pack's decision 8):
+    /// whether WEEP may ask nuget.org. Rung 5's package help in project
+    /// files (`weep_dotnet`'s manifest help, whose `lookups_key` this is,
+    /// with its Settings row) and rung 6's packages' check (`dotnet list
+    /// package --vulnerable`, `--deprecated`, `--outdated`) both go by it,
+    /// and both only for a project whose package sources are nuget.org
+    /// alone. Off by default. Read from the user's own settings alone, as
+    /// the other lookups keys.
+    pub fn weep_nuget_registry_lookups(&self) -> bool {
+        self.bool("weep.nuget.registryLookups").unwrap_or(false)
+    }
+
     // Packs (`docs/plugins.md`, step 1). Read from the user's own settings
     // alone: `weep_pack::Selection::from_user` is handed `Settings::load`'s,
     // never one with a workspace's keys over it.

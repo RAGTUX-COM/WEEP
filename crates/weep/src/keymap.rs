@@ -463,6 +463,25 @@ action_table! {
     "weep/dotnet/paste-json-as-classes" => DotnetPasteJsonAsClasses, EDITOR;
     "weep/dotnet/paste-json-as-records" => DotnetPasteJsonAsRecords, EDITOR;
     "weep/goto-test" => GotoTest, EDITOR;
+    // The C# and F# pack's F# Interactive (rung 6): WEEP's own ids, the
+    // Python console's in F#'s words; no chord in the bundled keymap
+    // (Rider's Ctrl+\ is its own); in the console Ctrl+C interrupts.
+    "weep/fsharp/interactive/jump-to-tool" => FsharpInteractiveJumpToTool, WORKSPACE;
+    "weep/fsharp/interactive/new-tool" => FsharpInteractiveNewTool, WORKSPACE;
+    "weep/fsharp/interactive/send" => FsharpInteractiveSend, EDITOR;
+    "weep/fsharp/interactive/interrupt" => FsharpInteractiveInterrupt, WORKSPACE;
+    "weep/fsharp/interactive/restart" => FsharpInteractiveRestart, WORKSPACE;
+    // The C# and F# pack's rung 6: the packages' check, EF Core's commands.
+    "weep/dotnet/packages/jump-to-tool" => DotnetPackagesJumpToTool, WORKSPACE;
+    "weep/dotnet/packages/check" => DotnetPackagesCheck, WORKSPACE;
+    "weep/dotnet/ef/migrations-add" => DotnetEfMigrationsAdd, WORKSPACE;
+    "weep/dotnet/ef/migrations-list" => DotnetEfMigrationsList, WORKSPACE;
+    "weep/dotnet/ef/migrations-remove" => DotnetEfMigrationsRemove, WORKSPACE;
+    "weep/dotnet/ef/migrations-script" => DotnetEfMigrationsScript, WORKSPACE;
+    "weep/dotnet/ef/database-update" => DotnetEfDatabaseUpdate, WORKSPACE;
+    "weep/dotnet/ef/database-drop" => DotnetEfDatabaseDrop, WORKSPACE;
+    "weep/dotnet/ef/dbcontext-list" => DotnetEfDbContextList, WORKSPACE;
+    "weep/dotnet/ef/dbcontext-info" => DotnetEfDbContextInfo, WORKSPACE;
     // M9: the Rust tools (`docs/weep-ids.md`). Fleet's
     // id where it has one (`run/test/show-comparison-failure`), else WEEP's
     // own under `weep/`, which no Fleet id uses. None has a chord in the
@@ -905,6 +924,22 @@ pub fn action_title(id: &str) -> String {
         "weep/dotnet/paste-json-as-classes" => Some("Paste JSON as Classes"),
         "weep/dotnet/paste-json-as-records" => Some("Paste JSON as Records"),
         "weep/goto-test" => Some("Go to Test or Tested Code"),
+        "weep/fsharp/interactive/jump-to-tool" => Some("Jump to F# Interactive Tool"),
+        "weep/fsharp/interactive/new-tool" => Some("New F# Interactive Tool"),
+        "weep/fsharp/interactive/send" => Some("Send to F# Interactive"),
+        "weep/fsharp/interactive/interrupt" => Some("Interrupt F# Interactive"),
+        "weep/fsharp/interactive/restart" => Some("Restart F# Interactive"),
+        "weep/dotnet/packages/jump-to-tool" => Some("Jump to NuGet Packages Tool"),
+        "weep/dotnet/packages/check" => Some("Check NuGet Packages"),
+        // `weep_run::dotnet::ef::Command::title`'s words.
+        "weep/dotnet/ef/migrations-add" => Some("EF Core: Add Migration..."),
+        "weep/dotnet/ef/migrations-list" => Some("EF Core: List Migrations"),
+        "weep/dotnet/ef/migrations-remove" => Some("EF Core: Remove Last Migration"),
+        "weep/dotnet/ef/migrations-script" => Some("EF Core: Generate SQL Script..."),
+        "weep/dotnet/ef/database-update" => Some("EF Core: Update Database..."),
+        "weep/dotnet/ef/database-drop" => Some("EF Core: Drop Database"),
+        "weep/dotnet/ef/dbcontext-list" => Some("EF Core: List DbContexts"),
+        "weep/dotnet/ef/dbcontext-info" => Some("EF Core: DbContext Information"),
         // M9: WEEP's own words (Fleet has none of these surfaces), the
         // tools' rows in the form batch 13 settled ("Jump to X Tool").
         "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
@@ -1640,8 +1675,9 @@ mod tests {
         // The databases' step 17: the grid's copy as Markdown and as INSERTs.
         // The C# and F# pack's rung 5: `weep/dotnet/restore`.
         // The C# and F# pack's rung 6: IL, decompiled C#, JSON's two and
-        // the test jump.
-        assert_eq!(own.len(), 143);
+        // the test jump; F# Interactive's 5, the packages' check and
+        // tool, EF Core's 8 (`weep/dotnet/ef/`).
+        assert_eq!(own.len(), 158);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");

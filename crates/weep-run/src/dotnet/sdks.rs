@@ -254,7 +254,8 @@ const VALUES: [&str; 12] = [
     "-o",
 ];
 
-/// What a `dotnet` command line builds: the value of its `--project`, else
+/// What a `dotnet` command line builds (or, for `dotnet list <target>
+/// package`, evaluates: the join of rungs 5 and 6): the value of its `--project`, else
 /// its first argument after the verb that is no option nor an option's
 /// value, against `cwd`; `cwd` itself without one. `None` for a line that
 /// evaluates no project of the workspace (`--file`'s program has its own,
@@ -263,7 +264,7 @@ pub fn target(args: &[String], cwd: &Path) -> Option<PathBuf> {
     let verb = args.first()?.as_str();
     if !matches!(
         verb,
-        "build" | "run" | "test" | "watch" | "clean" | "pack" | "publish" | "msbuild"
+        "build" | "run" | "test" | "watch" | "clean" | "pack" | "publish" | "msbuild" | "list"
     ) || args.iter().any(|a| a == "--file")
     {
         return None;
@@ -289,6 +290,9 @@ pub fn target(args: &[String], cwd: &Path) -> Option<PathBuf> {
         }
         if matches!(arg.as_str(), "--project" | "--solution") || VALUES.contains(&arg.as_str()) {
             value = true;
+        } else if verb == "list" && matches!(arg.as_str(), "package" | "reference") {
+            // `dotnet list [<target>] package`: the word after the target.
+            break;
         } else if !arg.starts_with('-') && first.is_none() {
             first = Some(against(arg));
         }
@@ -444,6 +448,21 @@ mod tests {
         assert_eq!(of(&["run", "--file", "a.cs", "--no-restore"]), None);
         assert_eq!(of(&["fsi", "s.fsx"]), None);
         assert_eq!(of(&["restore", "App.csproj"]), None);
+        // The packages' check (rung 6) evaluates its target too.
+        assert_eq!(
+            of(&[
+                "list",
+                "/w/Demo.sln",
+                "package",
+                "--outdated",
+                "--no-restore"
+            ]),
+            Some(PathBuf::from("/w/Demo.sln"))
+        );
+        assert_eq!(
+            of(&["list", "package", "--vulnerable"]),
+            Some(cwd.to_path_buf())
+        );
         assert_eq!(of(&[]), None);
     }
 

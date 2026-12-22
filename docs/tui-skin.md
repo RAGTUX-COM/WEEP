@@ -174,6 +174,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   as its title (`✗ message`), a row per fix (the selected filled, a disabled one dim), "Preview fix
   Ctrl+P" set into the bottom edge; the preview a second box under it, a row per changed line: its
   number in `line_number`, then the text with the changed words filled in the diff word colours.
+  A fix that edits other files (the C# and F# pack's rung 6): each file under a row `── <path>`
+  in `text_secondary`, the editor's file first and bare when alone; a file operation the same
+  (`── Creates X.cs`), then `── WEEP applies text edits only: this fix is not applied`.
 - **Scrollbar:** the frame's right edge is the rail: the thumb (half a cell wide, whole rows) sits
   on the right frame line, from the body's first row to its last. Scrollbar marks (search,
   problems, changes) are one-cell ticks on the same line in their mark colours.
@@ -952,6 +955,24 @@ in the run tab, the debug session's tab and the terminal as any path is (a path 
 colour, Ctrl+click), and now in the Tests tool's output too: the link's part of a row in
 `link`'s colour (an absolute path) or underlined (a relative one), the rest of the row in its
 kind's colour, a wrapped line's link split over its rows as the run tool splits it.
+
+### C# and F#: rung 6 (`docs/csharp.md`)
+
+- **F# Interactive** (`repl_tool.rs`, the `FSHARP` language): the Python console's form whole:
+  `›` and the code on the band's colour, output rows, `3ms  rerun` at the right, the rule holding
+  Restart, the lines typed, the field; its version line "F# Interactive … (.NET …)" first.
+- **NuGet Packages** (`packages_tool.rs`): a header row, the target then `[ Check Packages ]`;
+  the command's problems as rows (`text_dangerous` for an error); two rows a package:
+  ` ● Id 1.2.3 … Project` (the dot in the problem colours: error for high or critical, warning
+  for the rest and deprecation, `text_secondary` for outdated) and, under it three cells in,
+  what was found in `list_text_secondary`; the selected package's two rows filled. Empty: the
+  empty tool's rows with `□`.
+- **The join's** (`docs/csharp.md`, "The join"): "Check Packages" is a row of the build tool's
+  row menu as any other; the refused state is the empty tool's rows under "Another package
+  source" (a title must fit the empty tool's column: the first wording was cut); a missing
+  tool's and a not-restored notice's cards are whole in both skins. Seen on displays 440 to 448.
+- **EF Core's commands**: the prompt (a list of projects, then a field) and the run tab; nothing
+  of their own.
 
 ## Checking it
 

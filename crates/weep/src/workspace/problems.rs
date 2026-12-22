@@ -36,7 +36,7 @@ use weep_lsp::lsp_types as lsp;
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
 
 pub(super) struct ProblemsState {
-    store: Store,
+    pub(super) store: Store,
     pub(super) tool: Entity<ProblemsTool>,
     /// The open documents followed: each with its observer and the buffer
     /// version its text was last seen at.
@@ -388,7 +388,7 @@ impl Workspace {
     }
 
     /// Something the tool lists may have changed: read it again soon.
-    fn problems_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn problems_changed(&mut self, cx: &mut Context<Self>) {
         if self.problems.scheduled {
             return;
         }

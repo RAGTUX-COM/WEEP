@@ -422,7 +422,9 @@ re-read when a rung is built.
 12. ASP.NET Core's views of its own (Endpoints, controller-to-view navigation): roslyn-ls's
     route-string colours and completion (recalled); `dotnet user-secrets` and `dotnet dev-certs`
     in the terminal. The roadmap leaves frameworks out of a pack, as Django from Python's.
-13. EF6 and EF Core dialogs: `dotnet ef` commands as actions or run rows, later (rung 6).
+13. EF6 and EF Core dialogs: `dotnet-ef`'s commands as actions with a prompt, their output in
+    the run tool (rung 6: migrations add, list, remove, script; database update, drop; dbcontext
+    list, info). EF6 and `dbcontext scaffold` not taken.
 14. Docker for .NET and remote debugging over SSH, WSL or Docker: the roadmap's Services and
     "Later or never".
 15. NuGet credentials stored by WEEP and the private feeds' sign-in: NuGet's own credential
@@ -500,7 +502,7 @@ rung 1 is the cheapest of the pack.
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Built 2026-12-20 (`lane/dotnet3`, "Rung 3: tests" below): `dotnet test --no-restore` with the console logger live and a TRX file per project in WEEP's cache, xUnit 2.9.3, NUnit 5.0.0 and MSTest 4.5.3 in C# and F#, a failed equality's sides, rerun failed and one test by `--filter`, test rows offered per test project, the gutter's icons from the tree; Microsoft.Testing.Platform projects (xUnit v3 among them) detected and said not supported yet; `fsharp/testDetected` left |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Built 2026-12-22 (`lane/dotnet4`, "Rung 4: debug" below): netcoredbg 3.1.3 on `PATH` or its pinned release on a click (Linux x64 and arm64, macOS x64, Windows x64; none for Apple silicon, said), a project, a launch profile and a file-based program built first and launched, a test's host attached to through `VSTEST_HOST_DEBUG`, attach by pid to a .NET process, netcoredbg's exception filters, hit counts and log points kept by WEEP's client for any adapter without them; tested against the real netcoredbg; the Breakpoints tool's filters and fields stay hidden by the owner's earlier choice |
 | 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Built 2026-12-22 (`lane/dotnet5`, "Rung 5: build" below): D.12 settled by experiment and applied; `weep-dotnet`, the sixth build tool, after Go's (a folder's `.sln`, `.slnx`, `.slnf`, `.csproj`, `.fsproj` read from files, no evaluation), WEEP's `weep.dotnet-build` type (build, rebuild, clean, restore, pack), MSBuild's lines in Problems, the active solution (`weep.dotnet.solution`, Fleet's `dotnet/open-solution`, `set-solution`, `close-active-solution`), Fleet's `dotnet/solution/*` builds and its two `dotnet.build.*` keys, the Restore link on the not-restored notices, package help on nuget.org's V3 API behind `weep.nuget.registryLookups`, coverlet's Cobertura in Coverage; tested against SDK 10.0.404 and coverlet.collector 6.0.4 |
-| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Four built 2026-12-22 (`lane/dotnet6a`, "Rung 6: IL, traces, JSON, the test jump" below): IL and decompiled C# through `ilspycmd` (9.1 and 11.3 run), a .NET stack frame's place a link in run, debug and test output and the terminal, paste JSON as classes or records, the test-to-tested jump by name (a common tool); F# Interactive, `dotnet ef`, the packages list and the quick fix's diff preview are the `dotnet6b` lane's |
+| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | **Built 2026-12-22**, all eight, in two lanes joined the same day ("The join" below). `lane/dotnet6a` ("Rung 6: IL, traces, JSON, the test jump"): IL and decompiled C# through `ilspycmd` (9.1 and 11.3 run), a .NET stack frame's place a link in run, debug and test output and the terminal, paste JSON as classes or records, the test-to-tested jump by name (a common tool). `lane/dotnet6b` ("Rung 6: F# Interactive, EF, packages, the fix's preview"): F# Interactive (`dotnet fsi` 15.2.404) as a console on `weep-repl` with send line and selection, interrupt and restart; EF Core's eight commands through `dotnet-ef` 10.0.2 as actions with a prompt, their output in the run tool; vulnerable, deprecated and outdated packages as the NuGet Packages tool behind `weep.nuget.registryLookups`, since the join also a solution's and a project's "Check Packages" in the build tool's tool; the quick fix's preview over every file an edit reaches |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
 tested against the real tool, each id in `docs/weep-ids.md`, each constant an estimate in
@@ -1799,7 +1801,7 @@ other manifest helps place theirs after the version's text); a project file's la
 
 - `tools/windows/cross.sh check` was not run in the lane: the machine's Nix store has no
   `rustc-1.100.0-src.tar.gz` and the lane fetched nothing for it. The lane adds no
-  `cfg(windows)` code; the join should run it.
+  `cfg(windows)` code; the join should run it. (It did: "The join", below.)
 
 - No MSBuild evaluation: a property set by a condition, an import or `Directory.Build.targets`
   is not seen (the first written value counts); a project a solution names through a property
@@ -1823,7 +1825,8 @@ other manifest helps place theirs after the version's text); a project file's la
   restored, not the solution the build was of (the tree's Restore and `weep/dotnet/restore`
   restore the solution).
 - The Tests tool's own not-restored words carry no Restore link (its notice is inside the
-  tool). roslyn-ls told another solution while it runs was not watched live.
+  tool). roslyn-ls told another solution while it runs was not watched live. (Both taken up
+  by the join, below.)
 
 #### Choices made for the owner
 
@@ -1860,7 +1863,7 @@ stack trace explorer); Fleet 1.48 has no id for any of the four, so every id is 
 IL, traces, JSON, the test jump").
 
 **IL and decompiled C#** (`weep/dotnet/show-il-code`, `weep/dotnet/show-decompiled-code`;
-`weep_run::dotnet::ilspy`, `workspace/dotnet_tools.rs`):
+`weep_run::dotnet::ilspy`, `workspace/dotnet_views.rs`, the file's name since the join):
 
 - **The assembly**: the active C# or F# file's project (rung 2's rule), built as a debug
   session builds it (rung 4's line, `dotnet build <project> --no-restore -t:Build
@@ -1882,7 +1885,7 @@ IL, traces, JSON, the test jump").
   at its declaration.
 - **The document**: written into WEEP's cache (`decompiled/<assembly>-<hash>/<type>.il` or
   `.cs`), opened read-only (the read-only card on a typed key, seen), the C# in C#'s colours,
-  the IL plain (no IL grammar). **No server is told of it** (`dotnet_tools::is_generated`):
+  the IL plain (no IL grammar). **No server is told of it** (`dotnet_views::is_generated`):
   roslyn-ls took a decompiled F# module as a loose file and marked 169 errors (seen; its
   references unresolved), now none; the grammar's own syntax errors stay where ILSpy writes
   names C# cannot (`Circle@DebugTypeProxy`, 4 in an F# union's view).
@@ -1952,7 +1955,7 @@ whole assembly, a missing type and assembly said, an F# module and a type in it)
 9.1 (nixpkgs) and with 11.3 (the .NET tool); the classes and records made from a JSON sample
 compiled with `Nullable` and `TreatWarningsAsErrors` into a program that reads the JSON back and
 prints every value right. The app's `pack.rs` rule 4 test, `test_jump::tests`,
-`dotnet_tools::tests`. Run as `cargo test -p weep-run --no-run`, then `nix-shell -p ilspycmd
+`dotnet_views::tests`. Run as `cargo test -p weep-run --no-run`, then `nix-shell -p ilspycmd
 --run 'HOME=<s> DOTNET_CLI_HOME=<s> NUGET_PACKAGES=<s> TMPDIR=/tmp/<short> <test binary>
 rung6'` (10 s).
 
@@ -1992,6 +1995,417 @@ into a library from F# (FsAutoComplete gives nothing to decompile); a paste hand
 its tests; the install link run against nuget.org from WEEP (the package was installed by hand
 once).
 
+### Rung 6: F# Interactive, EF, packages, the fix's preview
+
+Built 2026-12-22 on `lane/dotnet6b` (from `main` at 24805e7), four of rung 6's items; the
+sibling lane `dotnet6a` takes the other four (IL and decompiled C#, stack-trace links, paste JSON
+as classes, the test-to-tested jump) and `dotnet5` rung 5. Checked against the .NET SDK 10.0.404
+(F# Interactive 15.2.404), nixpkgs' `dotnet-ef` 10.0.2 and roslyn-ls 5.7.0-1.26220.12. Fleet
+has none of these surfaces but the quick fixes' preview; Rider gave behaviour only (its live
+lane: FSI's command line, "Send Line", the preview beside Alt+Enter).
+
+**F# Interactive** (`weep-repl`'s `fsharp.rs` and `sentinel.rs`, the console of `repl_tool.rs`
+with the language `FSHARP`). The Python console's crate made a second user's: what was
+Python's in the view is now each language's row (`ReplLanguage`: its id, title, hint,
+highlighting, `needs_more`, `next_indent`, `statement_at`, the way code from a file is sent,
+the menu row and its action), and the workspace's actions are one set of functions over
+`CONSOLES` (`workspace/repl.rs`), Python's ids and F#'s each a line on them.
+- **The process**: `dotnet fsi --nologo --readline-` in the workspace's root, under the SDK the
+  toolchain chose and WEEP's .NET environment (the `dotnet` row's), in a process group of its
+  own. Rider runs the SDK's `fsi.dll --optimize+ --readline- --shadowcopyreferences-` (live);
+  WEEP runs it through `dotnet fsi`, the same program, with its defaults.
+- **No driver inside it** (Python's console runs one): F# Interactive is driven as it is. An
+  entry is written with `;;` and followed by a **sentinel**, `let _ = eprintf ...; printf ...`,
+  which prints the console's done frame (`frame.rs`'s mark) on both streams; the entry ended
+  when both have shown it, so what it wrote to either came first. `let _ =` prints nothing of
+  F# Interactive's own (seen: `do` and a bare `printf` print `val it: unit = ()`). Its `> `
+  prompt is taken out where it stands next to a frame (`PromptFilter`), so a line printing
+  "> " stays. Started, a prelude prints the ready frame: "F# Interactive 15.2.404.0 (.NET
+  10.0.15)". An entry's status from its error stream: "- Interrupt" interrupted, "Stopped due
+  to error" or `: error FS` an error, a warning alone fine.
+- **Enter** runs an entry ending in `;;`; one inside brackets, a string or a `(* *)` comment, or
+  whose last line ends in `=`, `->`, `<-`, a continuing operator or a block's word (`then`,
+  `do`, `with`, ...) goes on; an entry of several lines goes on until a blank line (the offside
+  rule leaves no other end). The new line's indent the last line's, four spaces more after an
+  opener (estimate).
+- **`weep/fsharp/interactive/send`** ("Send to F# Interactive" in an F# file's editor menu
+  and in Actions): the selection, its common indent taken off, else the caret's line with the
+  lines indented under it and the `[<...>]` lines above it (Rider sends the line alone; a
+  binding's first line alone runs nothing). It is led by F#'s line directive `# <n>
+  @"<file>"`, so an error names the file's own line (seen: `Lib.fs(7,17): error FS0039`,
+  Rider's "errors mapped back to the file position"); the console shows the code without it.
+  Sending one line does not send what it uses (as Rider's).
+- **Ctrl+C** (`weep/fsharp/interactive/interrupt`): SIGINT to the group. F# Interactive stops a
+  loop in managed code at once; a blocking call (a sleep, a read) it lets end first and then
+  runs nothing more of the entry (seen; .NET aborts managed code only). **Restart** kills the
+  group and starts it again. An exit says "Process finished with exit code N".
+- `weep/fsharp/interactive/new-tool` and `jump-to-tool`, the tool "F# Interactive" in the `+`
+  chooser and Goto's Tools: only where an F# file (or script) is (`pack::LANGUAGE_TOOLS`,
+  `LANGUAGE_ACTIONS`); its process starts on one of these, never before.
+
+**EF Core's commands** (`weep_run::dotnet::ef`, `workspace/dotnet_tools.rs`; rule 5: no
+dialog). Eight actions, `weep/dotnet/ef/migrations-add`, `-list`, `-remove`, `-script`,
+`database-update`, `-drop`, `dbcontext-list`, `-info`, titled "EF Core: ...". The project:
+among those whose project file references a `Microsoft.EntityFrameworkCore*` package (read as
+text), chosen in the prompt's list when there are several. The startup project: the project
+itself when it is an executable, else the one executable that references it, else itself (the
+prompt takes `--startup-project` too). Add Migration, Update Database and Generate SQL Script
+ask their argument in the prompt, and whatever follows it goes to `dotnet-ef` as typed
+(`Initial --context Blog --output-dir Data`): every option of the tool, no form to keep. Drop
+Database asks in Fleet's confirm dialog and passes `--force` (without it `dotnet-ef` reads its
+answer from a closed input and fails with a `NullReferenceException`, seen). Each runs as two
+steps in a run tab: `dotnet build <startup> --no-restore`, then `dotnet-ef <command> ...
+--project <p> --startup-project <s> --no-build --no-color` (`dotnet-ef`'s own build would
+restore, and a command after `migrations add` needs the build to see the new migration, seen).
+`dotnet-ef` is the project's local tool (`dotnet tool run dotnet-ef --`), else WEEP's own
+install (`tools/dotnet-ef` since the join; the lane had `servers/dotnet-ef`), else `PATH`'s;
+missing, it is said with its install lines and the link "Install into WEEP's folder", which
+runs `dotnet tool install --tool-path tools/dotnet-ef dotnet-ef` on the click (decision 9).
+
+**The packages' check** (`weep_run::dotnet::packages`; the tool `packages_tool.rs`, "NuGet
+Packages"). `dotnet list <target> package` three times, `--vulnerable --include-transitive`,
+`--deprecated`, `--outdated` (they exclude each other), each `--format json --no-restore`,
+read as the SDK's JSON `version` 1. Only on the user's act (the tool's Check Packages,
+`weep/dotnet/packages/check`) and only while `weep.nuget.registryLookups` is on in the user's
+own settings; off, the tool says so with "Edit Settings File". The key is decision 8's, named
+as rung 5's NuGet help will read it (added here as `weep_settings`' accessor; its settings row
+is rung 5's, shown with the build tool). The target: the workspace's one solution (since the
+join: rung 5's active solution, and the row a "Check Packages" click was on), else the
+active file's project, else its one project, else the user's choice in the prompt. Rows, one
+per project and package, worst first: the id and version, the project, then what was found
+("High: GHSA-5crp-9r3c-p9vr · 13.0.4 available", "Deprecated (Legacy), use
+Azure.Storage.Common", "transitive"); a click opens the reference's line in the project file,
+else its `PackageVersion` in `Directory.Packages.props`. A project not restored is the
+command's own words over the rows ("No assets file was found ... Run restore"). Vulnerable and
+deprecated packages also go to the Problems tool, warnings on that line, source `NuGet`, a
+vulnerability with NuGet's own audit code (`NU1901` to `NU1904`) and sentence; outdated alone
+is not a problem. **The surface needs only a project or solution file**
+(`PackagesTool::set_target`): the join should hang it beside rung 5's .NET build tool, as a
+project or solution node's "Check Packages" opening this view, the tool `Tool::DotnetPackages`
+kept or folded into the build tool's tool.
+
+**The quick fix's preview over several files** (common code, `weep_lsp::preview::
+preview_workspace_edit`, `editor/problems.rs`). Fleet's `show-quick-fixes-preview` already
+showed the editor's own file's changed lines, the fix resolved first (`codeAction/resolve`)
+when it came without its edit. Now every file the edit reaches is shown: the editor's file first
+and bare when it is the only one, every other file under a heading of its path (an open
+document's unsaved text, else the disk's); a created, renamed or deleted file is a heading
+("Creates Lib2.cs"), and since WEEP applies text edits only, a last heading says the fix is not
+applied. Rider's preview is a diff beside the menu; WEEP keeps Fleet's form (changed lines,
+marked words) and adds the headings (estimates).
+
+**Tests**: `weep-repl` (the sentinel's prompt filter, cut anywhere, the two streams' merge; F#'s
+reading by hand; and against the real `dotnet fsi`: entries in one session, a function, a
+compiler error and an exception said and the session living on, a sent line naming its file and
+line, a loop interrupted, `exit 3`, a kill, input refused; Python's tests unchanged and
+passing); `weep-run`'s `dotnet::ef` (ids, the projects and their startup, the program found as
+a local tool, WEEP's or `PATH`'s, the two lines, the prompt's words; and against the real
+`dotnet-ef` 10.0.2 on a SQLite project restored offline from `WEEP_TEST_EF_PACKAGES`: dbcontext
+list and info, migrations add, list (after the build), script, database update, drop, migrations
+remove) and `dotnet::packages` (the three reports and a problem as seen, rows joined and
+ordered, the reference's line and central management; against the real SDK offline: a
+folder source of three versions packed by the test, `--outdated` naming 2.0.0, an unrestored
+project's words and nothing restored; and with `WEEP_NUGET_ONLINE=1`, run once here, against
+nuget.org: Newtonsoft.Json 12.0.1 vulnerable and outdated, WindowsAzure.Storage 9.3.3
+deprecated); `weep-lsp`'s `preview` (another file named, several files the editor's first, a
+created file and the not-applied heading) and against roslyn-ls
+(`roslyn_ls_previews_a_fix_in_another_file`: "Generate method 'Scale'" sent without its edit,
+resolved, its preview "Shapes.cs" with the new method's lines added); the app's `pack.rs`
+(`fsharp_interactive_waits_for_an_fsharp_file`: the console and EF Core's `weep/dotnet/ef/`
+need an F#, or a C# or F#, file; since the join the packages' tool and `weep/dotnet/packages/`
+come with a project or solution file too, as the build tool does), `packages_tool`'s words,
+`dotnet_tools`' targets and audit codes. Run: `cargo test -p weep-repl` (the live part with a
+scratch `HOME`, `DOTNET_CLI_HOME` and a short `TMPDIR`); `nix-shell -p dotnet-ef --run
+'WEEP_TEST_EF_PACKAGES=<primed> <weep-run test binary> dotnet::'`; `nix-shell -p roslyn-ls
+--run '<weep-lsp test binary> csharp::roslyn_ls_previews'`.
+
+**What was fetched** (once, for this lane: a plain restore of public packages from nuget.org
+into scratch folders, no credentials): Microsoft.EntityFrameworkCore.Sqlite and .Design 10.0.2
+with their dependencies (41 packages, 298 MB; the restore said NU1903 for
+SQLitePCLRaw.lib.e_sqlite3 2.1.11, a real transitive vulnerability); for the probe and the online
+test Newtonsoft.Json 12.0.1 and WindowsAzure.Storage 9.3.3, and the three checks' answers.
+
+**Seen** (2026-12-22, this branch's release build under `xprobe.py`, display 361, scale 2, the
+system's SDK, nixpkgs' roslyn-ls and `dotnet-ef` on `PATH`, a scratch `HOME`, `DOTNET_CLI_HOME`
+and `NUGET_PACKAGES`; a workspace of a C# console using a package from a local folder source,
+an EF Core SQLite project and an F# library, restored offline; FsAutoComplete absent, so rung
+1's notification came):
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| Alt+Enter on `Shapes.Scale(2)` (CS0117): "Generate method 'Scale'" and its preview "Shapes.cs", lines 7 to 10 added | Seen | Seen (`── Shapes.cs`) |
+| NuGet Packages with the lookups off: "Package lookups are off", Edit Settings File | Seen | Not seen |
+| Check NuGet Packages from Actions: `App.csproj`, Weep.Fixture 1.0.0, "2.0.0 available"; the row's click opening `App.csproj` on its reference's line 9 | Seen | Seen (the list; the click not) |
+| "Send to F# Interactive" in `Lib.fs`'s editor menu on `let total =`: the tool "F# Interactive", the binding's four lines sent, `Lib.fs(7,17): error FS0039` ('square' not defined, as Rider's) | Seen | Not seen |
+| Entries typed: `let square x = x * x` (`val square: x: int -> int`), `square 7` (`val it: int = 49`); a loop interrupted by Ctrl+C ("- Interrupt") | Seen | Seen (the version line "F# Interactive 15.2.404.0 (.NET 10.0.15)", entries; not the interrupt) |
+| EF Core's eight actions in Actions; Add Migration's prompt, "Initial": the run tab "EF Core: Add Migration" with the build and `dotnet-ef migrations add Initial ...`, `Migrations/` made; Drop Database's question | Seen | Not seen (the prompt and the run tab are the common ones) |
+
+Not seen: vulnerable and deprecated rows on screen (they need nuget.org; tested online, the
+screen kept offline), their problems in the Problems tool, a missing `dotnet-ef`'s
+notification and install, an EF project chosen among several.
+
+**Left**: a file operation in a fix (create, rename, delete) is shown and not applied (WEEP's
+workspace edit applies text only; Roslyn's "Move type to file" needs it); F# Interactive: code
+reading standard input (`stdin` is the entries' pipe; refused), an entry left inside an open
+string or comment that swallows the sentinel (Restart frees it), the version line names
+`dotnet` bare (the toolchain's path is not resolved for the line), project references sent
+(Rider's "Send References"), debugging in FSI, the history kept between runs; EF: EF6,
+`dbcontext scaffold`, the commands as run.json rows (a run tab's rerun repeats one), a
+`--framework` for a multi-targeted project; packages: a vulnerable package's row in the
+Problems tool while its project file is open (the document's own problems win there), the
+check per framework, a source asking for credentials (NuGet's own providers, untouched), the
+check on Windows and macOS; the quiet test (the join's). `quickFixes.preview.useRealDiff`
+stays unread.
+
+**Choices made here for the owner**: (1) F# Interactive through `dotnet fsi` as it is, with a
+sentinel, not a driver script inside it (no file of WEEP's loaded into the user's session);
+(2) "send line" sends the line with what hangs under it and its attributes, not the bare line
+as Rider; (3) a line directive leads code sent from a file; (4) EF Core's commands as actions
+with a prompt whose further words go to `dotnet-ef` as typed, not run.json rows or a form;
+(5) a build with `--no-restore` before every EF command and `dotnet-ef --no-build`; (6) the
+startup project guessed (itself, else its one executable referrer); (7) `dotnet-ef`'s install
+folder `servers/dotnet-ef` beside the servers'; (8) the packages' list as a tool of its own,
+"NuGet Packages", until the join hangs it on the build tool; (9) `--include-transitive` for
+vulnerabilities only; (10) package problems as warnings with NuGet's audit codes, outdated
+not a problem; (11) a multi-file preview in Fleet's changed-lines form with headings, not a
+side-by-side diff.
+
+### The join
+
+Joined 2026-12-22 on `lane/dotnet-int` (from `main` at `24805e7`): the three lanes' trees
+brought in one at a time, rung 5 first, each built and tested before the next, then made one
+piece of work and closed as "When a phase 2 milestone ends" asks. The lanes' sections above
+are kept as they were written, corrected only where the join changed a fact (marked "since
+the join").
+
+#### Conflicts, and how each was settled
+
+- **`pack.rs`' `LANGUAGE_ACTIONS` and `hidden_language_actions`**: both rung 6 lanes had made
+  "a start shows where *any* of its languages is" for themselves; 6a's form was kept. Rung 5's
+  prefix `weep/dotnet/` (for `msbuild`) took in rung 6's actions, so a lone `.cs` file hid IL
+  views: the prefixes are narrowed, one per group (`weep/dotnet/restore` and `dotnet/` by
+  `msbuild`; `weep/dotnet/show-`, `weep/dotnet/ef/` by C# or F#; `paste-json-as-` by C#;
+  `weep/fsharp/interactive/` by F#; `weep/dotnet/packages/` by any of the three).
+- **Two files named `workspace/dotnet_tools.rs`** (6a's views and paste, 6b's packages and EF):
+  6a's is now `workspace/dotnet_views.rs`, 6b's keeps the name and holds what both share (the
+  tools' folder and install).
+- **`keymap.rs`**: the unions of the lanes' ids and titles; the own-id count is 158.
+- **`weep-run`'s `dotnet.rs`** module list, **`weep-settings`** (`weep_nuget_registry_lookups`
+  written by two lanes), **`CLAUDE.md`'s one long line**, the rung table's row 6 and the
+  lanes' sections in `docs/weep-ids.md`, `docs/fleet-probe.md` and `docs/tui-skin.md`: unions,
+  the row and the accessor written once.
+
+#### What was unified
+
+- **One lookups key, one accessor, one rule.** `weep.nuget.registryLookups` is one settings row
+  and one accessor (`weep_settings`' `weep_nuget_registry_lookups`, the user's own settings
+  alone), read by the package help and by the packages' check
+  (`the_check_and_the_help_go_by_one_key`). The check now follows the help's sources rule too:
+  `dotnet list package` asks every source a project names, so a target whose `NuGet.Config`
+  chain names another source, or lacks nuget.org, is refused whole
+  (`weep_dotnet::nuget::feed`), said in the tool ("Another package source") and in a
+  notification with the reason. The off state's words no longer promise other sources.
+- **The packages' check hangs on the build tool.** A solution row (`.sln`, `.slnx`) and a read
+  project row of the .NET tree have "Check Packages", last in their menus; it launches no run
+  but a mark (`weep.dotnet-packages-check`, read in `workspace/cargo.rs` before a launch
+  runs) that shows the tool "NuGet Packages" and checks that node. The tool stays a tool of its
+  own (its rows need the room), offered wherever the build tool is.
+- **The active solution** (`weep.dotnet.solution`, else the only one;
+  `Workspace::dotnet_active_solution`) is the check's default target and gives EF Core its
+  project list (the solution's projects, `weep_run::dotnet::solution::projects`), so a
+  workspace of two EF projects and a solution of one asks nothing.
+- **D.12's guard on every composed line that never restores**: `weep_run::dotnet::Line::command`
+  goes through `line_environment`, so EF's build step, the IL view's build and
+  `dotnet list package` (`sdks::target` now reads the verb `list`) run with the resolver off
+  where a project names an SDK that is nowhere on the machine.
+- **One folder and one routine for a .NET tool installed on a click**: `tools/<tool>` in
+  WEEP's config folder (`weep_run::dotnet::tool_folder`, `tool_install_args`), `ilspycmd`'s as
+  6a had it, `dotnet-ef`'s moved from `servers/dotnet-ef`; one notification form
+  (`dotnet_tool_missing`, "<tool> is missing", the link, "Installing <tool>...", "Installed
+  <tool>"). A language server's install stays in `servers/<row>`.
+- **The Restore link** on two more not-restored notices: a test run's (the runner's `WEEP: `
+  line reaches the workspace as `TestToolEvent::Said`; "The tests did not run") and the IL
+  view's build's. Both through rung 5's `notify_restorable`.
+- **Not unified**: the IL view still builds with rung 4's `-getProperty:TargetPath` line.
+  Rung 5 evaluates nothing, so it knows no assembly path to hand the view; the view's build is
+  the one place an assembly's path is asked of MSBuild.
+
+#### What the passes found, and what was done
+
+- `cargo clippy --workspace --all-targets`: no finding on a line the lanes or the join wrote
+  (the 35 places it names are older code).
+- `tools/windows/cross.sh check --workspace --all-targets` (which the lanes could not run; the
+  rustc source was fetched into the join's own target folder): clean but for the app's one
+  older warning.
+- On a screen (below), found and fixed: the tui skin cut the refused state's title ("Not
+  checked: another package", now "Another package source"); the Fleet skin's card cut a
+  not-restored notice and a missing tool's install lines at three lines, losing what to do
+  (both shown whole now, as a missing adapter's card); **the .NET tree's "active" note did not
+  follow a choice until WEEP restarted** (rung 5's: a project already shown kept its old
+  choices; `Project::choices_follow_settings`, true for .NET's, reads them from the settings
+  at every read); **Ctrl+click on the second row of a wrapped link in a run tab did nothing**
+  (6a's links in the run tool: both rows' elements had one id; the row's start is in it now).
+  Each of the four seen fixed on a second build, in both skins where both had it.
+- Found and left (in "Left" below): the tui Tests tool's "passed" over a run of no test, stale
+  diagnostics after a restore, the default button of Drop Database's dialog.
+
+#### What was tested, and against what
+
+`cargo test --workspace`: 114 test binaries' results ok, 3410 tests passed, none failed, 2
+ignored; `cargo fmt --all -- --check` clean. The tests against the real tools, each built
+binary run under `unshare -rn` (no route out) with scratch homes and primed package folders,
+all passed: `weep-dotnet`'s `tests/real.rs` (1), `weep-run`'s `dotnet` (64, one of them the
+nuget.org check skipping itself without `WEEP_NUGET_ONLINE`; EF's against a SQLite project,
+the packages' against a folder source, rung 6's `ilspycmd` tests with 9.1 and again with
+11.3), `weep-repl` (36, F# Interactive and Python's), `weep-lsp`'s `csharp` (3), `fsharp` (7),
+`preview` (11) and `tests/dotnet_tool.rs` (1), `weep-dap`'s `tests/dotnet.rs` (8),
+`weep-format`'s `real_dotnet` (2), `weep-toolchain`'s `dotnet` (9). Versions: .NET SDK
+10.0.404, roslyn-ls 5.7.0-1.26220.12, csharp-ls 0.24.0, FsAutoComplete 0.83.0, Fantomas 7.0.3,
+netcoredbg 3.1.3-1062, dotnet-ef 10.0.2, CSharpier 1.2.6, ilspycmd 9.1 and 11.3.0.10298,
+coverlet.collector 6.0.4, xunit 2.9.3, NUnit 5.0.0, MSTest 4.5.3.
+
+#### What was seen
+
+`xprobe.py` on Xvfb at scale 2, the release build, scratch homes; every WEEP under
+`unshare -rn` but the three acts that are the user's own and need nuget.org (the two install
+clicks, the packages' check with lookups on, after a restore by hand of a fixture naming
+Newtonsoft.Json 12.0.1 and WindowsAzure.Storage 9.3.3).
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| "ilspycmd is missing", the link clicked: "Installing ilspycmd...", "Installed ilspycmd", 11.3.0 in `tools/ilspycmd` | seen | the notification seen; the click once, in the Fleet skin |
+| Show IL Code, Show Decompiled C# after the install | seen | seen |
+| "dotnet-ef is missing", the link clicked: 11.0.1 in `tools/dotnet-ef`, no `servers/` folder; the command then runs its two steps | seen | the notification seen |
+| EF Core: the argument's prompt, the run tab's two steps, Drop Database's dialog cancelled | the run tab | seen, all three |
+| Two EF projects: a solution of one asks nothing; no solution, the prompt lists both | seen | seen |
+| NuGet Packages: lookups off; a vulnerable row (High, GHSA-5crp-9r3c-p9vr) and a deprecated one; the same two in Problems (NuGet, NU1903; the deprecated one has no code) | seen | seen |
+| "Check Packages" on a solution row and on a project row, each checking its node | seen | seen |
+| Another source in `nuget.config`: the refused state and "Packages not checked" | seen | seen (the title cut: fixed) |
+| The IL view on a project not restored: the failure with Restore | seen (cut: fixed) | seen |
+| A test run of a project not restored: the tool's words, "The tests did not run" with Restore; the click restores offline; the tests then pass | seen | seen |
+| "The run failed" with Restore (rung 5 had it in the Fleet skin only) | seen | seen |
+| A version's completion in a project file from the local packages, lookups off; the hint "resolved: x" | seen | seen |
+| roslyn-ls told another solution while it runs | seen | seen |
+| The .NET tree, a solution's and a project's menus, a build's error in Problems (`dotnet`, CS0029), the Solutions list | seen | seen |
+| A stack frame's link in a run tab, Go to Test or Tested Code, Paste JSON as Classes and Records, F# Interactive with an entry, a fix's preview over two files | seen | seen |
+
+**roslyn-ls and the active solution** (watched live, 5.7.0): with two solutions and none
+chosen WEEP says `project/open` with both projects; a choice says `solution/open` with the
+chosen one, at once, to the running server; Close Active Solution says `project/open` again.
+The server is not restarted (one start over the whole sequence), and it adds: after the switch
+to `B.sln` a file of A's is still served as project A's. A file of B's opened as a loose file
+under `A.sln` becomes B's project's when `B.sln` is chosen, without being opened again. A
+trap for whoever repeats it: under `strace -f` roslyn-ls hangs on its second `didOpen`.
+
+Not seen: "<tool> was not installed" (no failure was provoked); "Installing" and "Installed"
+in the tui skin; the prompt's branch of the packages' target (several projects, no solution);
+a package id's completion; anything on macOS or Windows (`docs/platform-checks.md`).
+
+#### The quiet test
+
+`quiet.py` with the join's release build beside `bfc6518`'s, 8 jobs, every WEEP under
+`strace -f -e trace=execve`, with `dotnet` 10.0.404, roslyn-ls, netcoredbg, `dotnet-ef` and
+`ilspycmd` on `PATH` (FsAutoComplete, CSharpier, Fantomas and csharp-ls as logging stand-ins,
+never called): 59 scenes on each build, every play's exit 0. **The programs started are the
+same set in both builds** (`bash`, `cargo`, `clear`, `dircolors`, `git`, `harper-ls`, `less`,
+`ps`, `rust-analyzer` and its proc-macro server, `rustc`, `seq`, `sh`), the command lines
+alike in every scene, **no .NET program in any**, the scratch NuGet folder empty. Of 425 shots
+a build 378 are equal to the pixel; the 47 others are the per-build fixture path in a
+terminal's prompt or a tooltip (22), work on `main` after `bfc6518` (the folded Markdown
+link 8, the longer Settings list 8, the Plugins page's "Bundled 12" 3), cargo's and
+rust-analyzer's timing (4, three of them equal in a replay) and the caret's blink (2). Nothing
+of .NET is in any of them. The Settings list holds rung 5's row "Look up packages on
+nuget.org" with the other packs' lookups rows.
+
+**A solution and a project without a C# or F# file**, by hand under `strace` (`execve`,
+`connect`): no `dotnet` and no other .NET program, no connection but local sockets, no hint on
+the `PackageReference` line, the status bar unchanged. What shows: the build tool's tool named
+"Cargo and .NET", its actions (the builds, the three solution ids, "Restore NuGet Packages"),
+and since the join the tool "NuGet Packages" with its two actions. Nothing of rung 6's other
+items is found in Goto. The quiet test ran on the build before the four fixes above; they
+change no start and add no tool.
+
+#### Left
+
+- Everything in the lanes' own "Left" lists that the join did not take up: no MSBuild
+  evaluation; package help in `Directory.Packages.props`; `packageSourceMapping`; Fleet's
+  dependency and new-project ids; an IL grammar; a view following the caret; EF6 and
+  `dbcontext scaffold`; EF's commands as run.json rows; the check per framework; a file
+  operation in a fix.
+- The IL view's build is not rung 5's (above). The Restore link restores the project the
+  notice names, not the solution.
+- `.slnf` has no "Check Packages" (`dotnet list package` takes no filter file).
+- The packages' check reads the user's `NuGet.Config` where the help does (`~/.nuget/NuGet`,
+  else the XDG folder); a `DOTNET_CLI_HOME` that moves it is not followed, so the refusal and
+  `dotnet` could disagree about the user's sources.
+- `dotnet-ef` installed on the click is nuget.org's newest (11.0.1 on the day, against EF Core
+  10.0.2: it worked); no version is pinned for either tool.
+- Seen and not fixed, none of them the join's: the tui Tests tool's rule says "passed" over a
+  run in which no test ran; a file's diagnostics stay stale for at least 45 seconds after a
+  restore (roslyn-ls falls back to its own file watcher); Drop Database's dialog has the
+  destructive button as its default; a run tab's long command line is clipped under the Rerun
+  button; MSBuild's `file(line,col)` in a run tab is no link (the Problems tool has it); the
+  deprecated package's problem has no code; a failed IL build of a project never restored
+  leaves `bin/` and `obj/` folders in it; the Fleet skin's cards cut any other long message at
+  three lines without an ellipsis.
+- macOS and Windows: nothing run; `docs/platform-checks.md`, "C# and F#, rungs 5 and 6".
+
+#### For the owner
+
+Each with what was built and a recommendation. The lanes' own lists are above ("Choices made
+for the owner" under rung 5; "Choices made in the lane" and "Choices made here for the owner"
+under rung 6); the ones worth a decision are gathered here with the join's.
+
+The join's:
+
+1. **A project file alone now brings the tool "NuGet Packages" and its two actions**, beside
+   the build tool decision 6 allowed ("the build tool's tool and nothing else"). It follows
+   from hanging the check on the tree; nothing runs or connects from it. Recommended: keep,
+   as part of the build tool. The other way is to offer the tool only once "Check Packages"
+   was pressed or a C# or F# file is present.
+2. **The packages' check is refused for any other package source**, as the help is. The lane
+   let `dotnet list package` ask whatever the project names once lookups were on.
+   Recommended as joined: the key's words promise nuget.org. The cost is that a company feed
+   gets no check from WEEP until `packageSourceMapping` is read.
+3. **`tools/<tool>`** for `dotnet-ef` and `ilspycmd`, `servers/<row>` for servers alone.
+   Recommended. A `servers/dotnet-ef` made by the lane's build on some machine is not looked
+   in any more (no build with it was released).
+4. **The active solution decides the check's target and EF's projects**, before the active
+   file's project. So with a solution active, an EF command run from a file of a project
+   outside it goes to the solution's project without a question. Recommended, as the builds
+   go by it; the other way is the active file's project first.
+5. **The guard on every `--no-restore` line** (EF's build, the IL view's, the packages'
+   list). Recommended: one rule.
+6. **`workspace/dotnet_views.rs`** as the name of 6a's file. No behaviour.
+7. **Cards shown whole** for a not-restored notice and a missing .NET tool, as a missing
+   adapter's. Recommended; the general three-line cut without an ellipsis is older and left.
+8. **`Project::choices_follow_settings`**, a new method of the build seam (default false),
+   to make the tree's "active" note follow the setting. Recommended over a special case in the
+   app; a pack's build tool cannot set it yet (not in the WIT world).
+
+From rung 5 (all recommended as built): the resolver's switch only where an SDK is missing;
+no evaluation of WEEP's own; the active solution a workspace setting; one `weep.dotnet-build`
+type with an `action`; `dotnet.build.restoreBeforeBuild` from the user's own settings alone;
+no toolchain kind from a project file alone; any other source refusing the lookups whole; the
+action titles WEEP's words; the Problems tool's source `dotnet`. **Its slip, as recorded**
+("A slip, said plainly" under D.12): the first two runs of the resolver's experiment were on
+the real network and sent two made-up SDK ids beginning with the project's name to nuget.org;
+they were renamed `Example.*` and every later run was in a network namespace. Nothing to do
+but know it.
+
+From rung 6a (recommended as built): the view builds first; the IL and C# as files in the
+cache that no server is told of; the paste's `T[]` and System.Text.Json attributes; the test
+jump by file names; stack frames read in English only; `test_names` and `output_links` as
+pack fields. To decide: whether the jump should ask the server (`workspace/symbol`) where
+names fail.
+
+From rung 6b (recommended as built): `dotnet fsi` as it is with a sentinel; "send line" with
+what hangs under it; EF's commands as actions with a prompt, a build before each and
+`--no-build`; the startup project guessed; `--include-transitive` for vulnerabilities only;
+package problems as warnings with NuGet's codes; the multi-file preview in the changed-lines
+form. To decide: **Drop Database's default button** (the destructive one today; recommended:
+make Cancel the default), and EF's commands as run.json rows.
+
 ## What makes the tools show
 
 **Decided (rule 4)**: nothing of C# or F# shows or runs until a file of theirs is in the
@@ -2003,6 +2417,11 @@ CMake's and no clangd), while a configuration file with no build tool brings not
 | Thing | Shows or runs when (recommended) |
 |---|---|
 | The .NET build tool's tool, `weep/build/*` and Fleet's `dotnet/solution/*` in Goto and the keymap; reading the solution and project files | A `.sln`, `.slnx`, `.slnf`, `.csproj` or `.fsproj` in the index or root folder, never under what git ignores |
+| The tool "NuGet Packages" and `weep/dotnet/packages/*` (rung 6, as joined) | The same files, or a C# or F# file: the packages' check is the build tool's "Check Packages". It runs nothing until Check Packages is pressed, and then only with `weep.nuget.registryLookups` on |
+| `weep/dotnet/restore` | A solution or project file (the build tool's own) |
+| IL and decompiled C# (`weep/dotnet/show-*`), EF Core's commands (`weep/dotnet/ef/*`) | A C# or F# file in the index |
+| Paste JSON as Classes | A C# file in the index |
+| F# Interactive (the tool, `weep/fsharp/interactive/*`) | An F# file in the index; `dotnet fsi` starts when the tool is opened or code is sent |
 | The C# or F# row: the toolchain item, the "Toolchains" rows, the Settings page; reading the `dotnet` installs; `global.json` read | A C# or F# file in the index |
 | `dotnet --version` (the toolchain's probe) | Smart Mode on with a C# or F# file present, or the selector opened |
 | roslyn-ls (or csharp-ls), FsAutoComplete | A file of theirs opened in an editor with Smart Mode on |
@@ -2016,7 +2435,9 @@ A `global.json`, `Directory.Build.props`, `Directory.Packages.props`, `NuGet.Con
 `.editorconfig`, `launchSettings.json`, `dotnet-tools.json`, `bin/` or `obj/` alone brings
 nothing. **Decided by the owner (2026-12-20), as recommended:** a project or solution file alone brings the
 build tool's tool and nothing else, as `package.json` and `CMakeLists.txt` do, though a
-repository of another language often holds a small .NET project.
+repository of another language often holds a small .NET project. Since the join the
+packages' tool comes with it (the build tool's row action needs it): a second thing a project
+file alone brings, listed for the owner in "The join".
 
 ## The network
 
@@ -2037,7 +2458,9 @@ What of `dotnet` reaches the network by itself, and how WEEP keeps it from happe
 | A restore roslyn-ls would run | When it loads an unrestored project it runs `dotnet restore` itself (seen, 5.7.0); it asks the client nothing | `projects.dotnet_enable_automatic_restore` false in its row's defaults: it then says so in its log, which WEEP says to the user; the Restore offer is rung 5's |
 | `#r "nuget: ..."` in an F# script; `#:package` in a file-based program | When the user runs it | The user's run reaches what it reaches; WEEP adds nothing |
 | nuget.org lookups for the manifest help | Typing in a project file | `weep.nuget.registryLookups`, default off (decision 8) |
-| Installs | The user's click | `dotnet tool install --tool-path` into WEEP's folder (decision 9), netcoredbg's pinned archive (decision 3) |
+| `dotnet list package --vulnerable`, `--deprecated`, `--outdated` (the package sources' data) | The NuGet Packages tool's Check, or `weep/dotnet/packages/check` (rung 6) | `weep.nuget.registryLookups` in the user's own settings; off, nothing runs and the tool says so. Each with `--no-restore` under the resolver's guard. Since the join only for a target whose `NuGet.Config` chain names nuget.org alone (the package help's rule, `weep_dotnet::nuget::feed`): `dotnet list package` asks every source the project names, so another source refuses the check whole, said in the tool and a notification |
+| `dotnet-ef`'s commands | The user's EF Core action (rung 6) | The build before them carries `--no-restore` (since the join under the resolver's guard, as every line `weep_run::dotnet::Line::command` makes), `dotnet-ef` gets `--no-build`; what the command does to a database is the user's act |
+| Installs | The user's click | `dotnet tool install --tool-path` into WEEP's folder (decision 9: a server into `servers/<row>`, `ilspycmd` and `dotnet-ef` into `tools/<tool>`), netcoredbg's pinned archive (decision 3) |
 
 Also set on .NET processes WEEP starts: `DOTNET_NOLOGO=1`; `DOTNET_GENERATE_ASPNET_CERTIFICATE=false`
 (recalled; the first run otherwise makes a development certificate). A row of WEEP's types or
@@ -2094,7 +2517,11 @@ programs and `dotnet watch` (rung 2: `weep.dotnet-fsi`, `weep.dotnet-file`,
 Rung 5: the build tool `dotnet`, the language row `msbuild`, the run type `weep.dotnet-build`,
 the settings `weep.dotnet.solution` and `weep.nuget.registryLookups`, the action
 `weep/dotnet/restore`, the cache folder `nuget/`; Fleet's ids taken at rung 5 are listed in
-"Rung 5: build".
+"Rung 5: build". Rung 6: the actions `weep/dotnet/show-il-code`, `show-decompiled-code`,
+`paste-json-as-classes` and `-records`, `weep/goto-test`, `weep/fsharp/interactive/*`,
+`weep/dotnet/ef/*` (eight), `weep/dotnet/packages/check` and `jump-to-tool`; the cache folder
+`decompiled/`; the join's folder `tools/<tool>/` and the mark `weep.dotnet-packages-check`.
+The app's own ids count 158 after the join (`keymap.rs`' test).
 
 ## Not determined
 

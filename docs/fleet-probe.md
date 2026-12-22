@@ -7764,6 +7764,30 @@ not run.
 | Send to Python REPL | the menu's row and the Actions title; no chord | `keymap.rs`, `workspace/repl.rs` |
 | Titles of WEEP's own | "Interrupt Python REPL", "Restart Python REPL" | `keymap.rs` |
 
+## C# and F#: rung 6, Rider's own (WEEP's own, the `dotnet6b` lane, 2026-12-22)
+
+The C# and F# pack's rung 6 (`docs/csharp.md`, "Rung 6: F# Interactive, EF, packages, the fix's
+preview"). Fleet has no F# Interactive, EF Core or NuGet surface; Rider gave behaviour only
+(rule 6). Every value below is an estimate, built of pieces already measured.
+
+| What | Value | Where, and why |
+|---|---|---|
+| F# Interactive's tool | "F# Interactive", icon `weep/console`, the bottom panel; the Python console's form whole (`repl_tool.rs`) | `Tool::FsharpConsole`; Rider's tool's name (a name of the tool, not a word of its UI) |
+| Its field's hint | "F# code"; the others the Python console's | `repl_tool.rs`' `FSHARP` |
+| Over its first block | "F# Interactive <fsi's version> (.NET <runtime>)" and the `dotnet` that runs | `weep-repl/src/fsharp.rs`' prelude |
+| Enter's new line's indent in F# | the last line's, four spaces more after `=`, `->`, an operator or a block's word | `weep-repl/src/fsharp.rs`, `next_indent` |
+| Send to F# Interactive | the menu's row and the Actions title; no chord (Rider's Ctrl+\\ not taken) | `keymap.rs`, `workspace/repl.rs` |
+| Titles of WEEP's own | "New F# Interactive Tool", "Jump to F# Interactive Tool", "Interrupt F# Interactive", "Restart F# Interactive" | `keymap.rs` |
+| The NuGet Packages tool | "NuGet Packages", icon `expui/nodes/package`, the bottom panel; empty states as Fleet's empty tool (`□` in the tui skin): "Packages not checked", "Package lookups are off", "Checking packages…", "Nothing found", their buttons "Check Packages", "Edit Settings File", "Check Again" | `packages_tool.rs` |
+| Its rows | the Snapshots tool's two-line rows (`git_commit_*`): the dot in `problem.error` mark's colour for a high or critical vulnerability, `problem.warning`'s for any other and a deprecation, `text.secondary` for outdated alone; the id and its version, the project at the right in `text.tertiary`; the second line "High: GHSA-… · Deprecated (Legacy), use X · 13.0.4 available · transitive" | `packages_tool.rs`, `found_words` |
+| Its header | the target relative to the root in `text.secondary`, a secondary "Check Packages" button at the right; the command's problems under it (an error's in `text.dangerous`) | `packages_tool.rs` |
+| Problems' words | "Package 'X' 1.2.3 has a known high severity vulnerability[ (n advisories)][, brought by another package], <url>" (NuGet's own audit sentence), "Package 'X' 1.2.3 is deprecated (Legacy); use Y instead"; warnings, source `NuGet`, codes `NU1901`–`NU1904` | `weep_run::dotnet::packages::Row::problem_text` |
+| EF Core's titles | "EF Core: Add Migration...", "List Migrations", "Remove Last Migration", "Generate SQL Script...", "Update Database...", "Drop Database", "List DbContexts", "DbContext Information" | `weep_run::dotnet::ef::Command::title` |
+| EF Core's prompts | titles "EF Core Project" (the list) and the command's title; hints "Migration name, then any dotnet-ef options", "Target migration (none: the last), then any options", "From and to migrations (none: all), then any options" | `popup.rs`' `DotnetPrompt`, `ef::Command::ask` |
+| Drop's question | "Drop the database?", "dotnet-ef deletes the database <project>'s DbContext connects to. This cannot be undone", buttons "Drop Database", "Cancel" | `workspace/dotnet_tools.rs` |
+| A missing dotnet-ef | "dotnet-ef is missing" with its install lines, the link "Install into WEEP's folder" (the servers' link) | `weep_run::dotnet::ef::missing_words` |
+| The fix's preview over several files | a heading line per file (its path from the root) in the UI's face and `text.secondary`, the editor's file first and without one when alone; "Creates/Renames/Deletes <file>" headings; "WEEP applies text edits only: this fix is not applied" last; the tui skin's `── <name>` | `weep_lsp::preview::preview_workspace_edit`, `editor/problems.rs` |
+
 ## C# and F#: the debugger (WEEP's own, the `dotnet4` lane, 2026-12-22)
 
 The C# and F# pack's rung 4 (`docs/csharp.md`, "Rung 4: debug"). Rider's debugger is its own
@@ -7817,17 +7841,31 @@ estimate.
 | What | Value | Where, and why |
 |---|---|---|
 | The actions' titles | "Show IL Code", "Show Decompiled C#", "Paste JSON as Classes", "Paste JSON as Records", "Go to Test or Tested Code" | `keymap.rs`' `action_title` |
-| The view's start | the toast "Building <project>...", "Show IL Code: the project is built first" (or "Show Decompiled C#: ...") | `workspace/dotnet_tools.rs` |
-| The view's failures | "<file> is no C# or F# file", "<file> is in no project (.csproj or .fsproj)", "No dotnet was found to build the project with", "dotnet build failed: <its first error line>", "dotnet build failed (exit code <n>)", rung 2's restore words; ilspycmd's own as "ilspycmd: <its message>" | `dotnet_tools.rs`' `build_failure`, `weep_run::dotnet::ilspy::failure_words` |
-| A missing ilspycmd | "ilspycmd is missing": "ilspycmd (ILSpy's command line, MIT) was not found in WEEP's folder or on PATH.\nInstall it with: dotnet tool install --global ilspycmd", the link "Install into WEEP's folder" (the servers' words) where `dotnet` is on `PATH`; then "Installing ilspycmd...", "Installed ilspycmd" or "ilspycmd was not installed" with the command's last lines | `dotnet_tools.rs`' `ilspycmd_missing`, `install_ilspycmd` |
+| The view's start | the toast "Building <project>...", "Show IL Code: the project is built first" (or "Show Decompiled C#: ...") | `workspace/dotnet_views.rs` |
+| The view's failures | "<file> is no C# or F# file", "<file> is in no project (.csproj or .fsproj)", "No dotnet was found to build the project with", "dotnet build failed: <its first error line>", "dotnet build failed (exit code <n>)", rung 2's restore words; ilspycmd's own as "ilspycmd: <its message>" | `dotnet_views.rs`' `build_failure`, `weep_run::dotnet::ilspy::failure_words` |
+| A missing ilspycmd | "ilspycmd is missing": "ilspycmd (ILSpy's command line, MIT) was not found in WEEP's folder or on PATH.\nInstall it with: dotnet tool install --global ilspycmd", the link "Install into WEEP's folder" (the servers' words) where `dotnet` is on `PATH`; then "Installing ilspycmd...", "Installed ilspycmd" or "ilspycmd was not installed" with the command's last lines | `dotnet_views.rs`' `ilspycmd_missing`; the install is `dotnet_tools.rs`' `install_dotnet_tool` since the join |
 | The documents | `<type>.il` (plain text: WEEP has no IL grammar), `<type>.cs` (C#'s colours), the whole assembly's `<assembly>.il` or `.cs` without a type at the caret; read-only, the caret on the type's header or declaration | `ilspy::document_name`, `il_type_line`, `cs_type_line` |
 | A type's metadata name | the namespace's dots, `+` before a nested type, `` `N `` after a generic's name; an F# top-level module by its dotted name | `weep_syntax::dotnettypes` |
-| The paste's words | "It pastes into a C# file", "The clipboard holds no text", "The clipboard holds no JSON: <serde's error>", "The JSON is no object or array of objects", "The JSON array holds no object to make a type of" | `dotnet_tools.rs`' `paste_json`, `json_classes::to_csharp` |
+| The paste's words | "It pastes into a C# file", "The clipboard holds no text", "The clipboard holds no JSON: <serde's error>", "The JSON is no object or array of objects", "The JSON array holds no object to make a type of" | `dotnet_views.rs`' `paste_json`, `json_classes::to_csharp` |
 | The paste's C# | the root `Root`; PascalCase names, `[JsonPropertyName("<key>")]` where the name is not the key; `int`, `long`, `double`, `bool`, `string`, `T[]`, `object?` for `null` alone, `?` for a value null somewhere or missing from some of an array's objects; a nested object's type named by its property (an array's singular: `Items` gives `Item`), `2` after a name taken; a class's never-null reference property initialised (`= "";`, `= new();`, `= [];`); records positional, one parameter a line; the file's indent unit, the caret line's indent on every line after the first | `json_classes` |
 | The test jump's rule for C# and F# | `{}Tests`, then `{}Test` | `packs/dotnet/languages.toml`' `test_names` (Rider's own affixes were not read) |
 | The test jump's words | "Go to Test" (the notification's title); "No test found: no file named FooTests or FooTest in the workspace", "No tested code found: no file named Foo in the workspace", "<file> is of no language that names its tests"; the list's titles "Tests" and "Tested Code", a row the file's name with its folder at the right | `workspace/test_jump.rs` |
 | The test jump's order | the names' order (`FooTests` before `FooTest`), then the file sharing the most leading folders with the one jumped from, then by path | `weep_search::counterpart::files` |
 | A stack frame's link | `<path>:line <n>` after ` in `, the runtime's English words; an absolute path in `link`'s colour opened by Ctrl+click (Fleet's form for a path), a relative one underlined; the caret at column 1 of the line | `packs/dotnet`' `output_links`, `weep_terminal::links` |
+
+## C# and F#: the join of rungs 5 and 6 (WEEP's own, `lane/dotnet-int`, 2026-12-22)
+
+What the join of the three lanes added (`docs/csharp.md`, "The join"). Nothing of it was
+measured in Fleet or taken from Rider; the surfaces are ones already there (the build tool's
+row menu, the empty tool, the notifications), every word an estimate.
+
+| What | Value | Where |
+|---|---|---|
+| The build tool's row action | "Check Packages", last in a solution's (`.sln`, `.slnx`) and a read project's menu | `weep_dotnet::project::check_packages` |
+| The packages' tool where another source is named | "Another package source", "WEEP asks nuget.org alone, and dotnet list package would ask every source this project's NuGet.Config names. Run it in a terminal to check against them", the button "Check Again"; the notification "Packages not checked" with the package help's reason ("NuGet.Config names another package source (<key>)", "nuget.org is not among NuGet.Config's package sources") | `packages_tool.rs`, `workspace/dotnet_tools.rs` |
+| The packages' tool with lookups off | "Package lookups are off", "Checking packages asks nuget.org. Turn on weep.nuget.registryLookups in your own settings to allow it" (the lane's sentence named the project's other sources, which are no longer asked) | `packages_tool.rs` |
+| A missing .NET tool, one form for both | "<tool> is missing" (`ilspycmd`, `dotnet-ef`) with the tool's own sentence, the link "Install into WEEP's folder"; then "Installing <tool>...", "Installed <tool>" or "<tool> was not installed" with the installer's last lines | `workspace/dotnet_tools.rs`' `dotnet_tool_missing`, `install_dotnet_tool` |
+| A test run of a project not restored | the notification "The tests did not run" with the runner's words and the link "Restore" | `workspace/tests.rs` |
 
 ## The attach dialog's header by adapter (WEEP's own, the joined tree `all-int`, 2026-12-22)
 

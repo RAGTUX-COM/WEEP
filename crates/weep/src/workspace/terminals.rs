@@ -46,10 +46,10 @@ impl Workspace {
                 .terminal_view(tab.instance)
                 .map(|v| v.read(cx).title())
                 .unwrap_or_else(|| Tool::Terminal.label().into()),
-            Tool::PythonConsole => self
+            Tool::PythonConsole | Tool::FsharpConsole => self
                 .repl_view(tab.instance)
                 .map(|v| v.read(cx).title().into())
-                .unwrap_or_else(|| Tool::PythonConsole.label().into()),
+                .unwrap_or_else(|| tab.tool.label().into()),
             Tool::Run => self
                 .run_view(tab.instance)
                 .map(|v| v.read(cx).name().to_string().into())
@@ -95,12 +95,15 @@ impl Workspace {
             Tool::Todo => self.todo.tool.read(cx).focus_handle(cx), // M12
             // M12: the Bookmarks tool.
             Tool::Bookmarks => self.bookmarks.read(cx).focus_handle(cx),
+            Tool::DotnetPackages => self.dotnet.packages.read(cx).focus_handle(cx),
             // The databases pack: the Database tool's tree.
             Tool::Database => self.databases.tool.read(cx).focus_handle(cx),
             // M12: the Symbols in File tool's tree.
             Tool::Structure => self.structure.read(cx).focus_handle(cx),
             Tool::QueryOutput => self.console.output.read(cx).focus_handle(cx),
-            Tool::PythonConsole => self.repl_view(tab.instance)?.read(cx).focus_handle(cx),
+            Tool::PythonConsole | Tool::FsharpConsole => {
+                self.repl_view(tab.instance)?.read(cx).focus_handle(cx)
+            }
             // An editor tab dropped on a panel: what it shows.
             Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),
             Tool::Pack(ix) => self.pack_tool_view(ix)?.read(cx).focus_handle(cx),
@@ -135,8 +138,9 @@ impl Workspace {
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
         }
-        // The Python pack: a console's process goes with its tab.
-        if tab.tool == Tool::PythonConsole {
+        // The Python pack: a console's process goes with its tab (F#
+        // Interactive's too).
+        if matches!(tab.tool, Tool::PythonConsole | Tool::FsharpConsole) {
             self.drop_repl(tab.instance, cx);
         }
         // M8: the last Debug tab takes the ended debug sessions with it.

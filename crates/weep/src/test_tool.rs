@@ -92,6 +92,9 @@ pub enum TestToolEvent {
     /// Rerun a configuration with `dependsOn`: the workspace runs its
     /// dependencies again first (a run tab), then the tests.
     RerunChain(Box<RunConfig>),
+    /// A runner's own words to the user among its lines (`WEEP: ...`, a
+    /// project not restored): the workspace may offer what mends it.
+    Said(String),
 }
 
 // ---- the plain part ----------------------------------------------------------
@@ -845,6 +848,9 @@ impl TestTool {
                 // A listing's own lines are nobody's to read.
                 TestEvent::Text { .. } if listing => {}
                 TestEvent::Text { stream, line } => {
+                    if let Some(words) = line.strip_prefix("WEEP: ") {
+                        cx.emit(TestToolEvent::Said(words.to_string()));
+                    }
                     self.console.push((line.into(), stream == Stream::Stderr))
                 }
                 event => {

@@ -353,6 +353,13 @@ const NATIVE_HELPS: [&str; 5] = ["cargo", "npm", "pyproject", "gomod", "dotnet"]
 /// The C# and F# pack's rung 5: the workspace setting that names the
 /// solution a server told its projects (`weep_lsp::projects`) opens: the
 /// .NET build tool's choice.
+/// The join of the C# and F# pack's rungs 5 and 6: the solution or
+/// project whose packages a build tool's launched row asks to have
+/// checked (the .NET tool's "Check Packages"), which starts no run.
+pub fn packages_check(row: &serde_json::Value) -> Option<PathBuf> {
+    weep_dotnet::project::packages_check(row)
+}
+
 pub fn solution_key() -> &'static str {
     weep_dotnet::project::SOLUTION_KEY
 }
@@ -820,9 +827,18 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     // restore, where a solution or a project file is.
     ("dotnet/", "msbuild"),
     ("weep/dotnet/restore", "msbuild"),
+    // Its rung 6: IL and decompiled C#, the JSON paste, F# Interactive,
+    // EF Core's commands; the packages' check also where a solution or
+    // a project file is (the build tool's "Check Packages").
     ("weep/dotnet/show-", "csharp"),
     ("weep/dotnet/show-", "fsharp"),
     ("weep/dotnet/paste-json-as-", "csharp"),
+    ("weep/fsharp/interactive/", "fsharp"),
+    ("weep/dotnet/ef/", "csharp"),
+    ("weep/dotnet/ef/", "fsharp"),
+    ("weep/dotnet/packages/", "msbuild"),
+    ("weep/dotnet/packages/", "csharp"),
+    ("weep/dotnet/packages/", "fsharp"),
 ];
 
 /// The test-to-tested jump (`workspace/test_jump.rs`): offered where a
@@ -848,8 +864,15 @@ pub fn test_naming(path: &Path) -> Option<(&'static [&'static str], Vec<&'static
 
 /// The tools that are a language's own, each with the language: offered
 /// (the `+` chooser, Goto's Tools) only where a file of it is (rule 4).
-/// The Python pack's console.
-pub const LANGUAGE_TOOLS: &[(Tool, &str)] = &[(Tool::PythonConsole, "python")];
+/// The Python pack's console; the C# and F# pack's F# Interactive and its
+/// packages' list (a tool listed twice: offered where either is).
+pub const LANGUAGE_TOOLS: &[(Tool, &str)] = &[
+    (Tool::PythonConsole, "python"),
+    (Tool::FsharpConsole, "fsharp"),
+    (Tool::DotnetPackages, "msbuild"),
+    (Tool::DotnetPackages, "csharp"),
+    (Tool::DotnetPackages, "fsharp"),
+];
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
@@ -956,11 +979,9 @@ impl Present {
     /// Goto's Tools): always, but for a tool on a rung no language present
     /// has (rule 4 of admission).
     pub fn offers(&self, tool: Tool) -> bool {
+        let mut languages = LANGUAGE_TOOLS.iter().filter(|(t, _)| *t == tool).peekable();
         rung(tool).is_none_or(|rung| self.has(rung))
-            && LANGUAGE_TOOLS
-                .iter()
-                .filter(|(t, _)| *t == tool)
-                .all(|(_, id)| self.has_language(id))
+            && (languages.peek().is_none() || languages.any(|(_, id)| self.has_language(id)))
     }
 
     /// The starts of the action ids Goto leaves out here and the keymap
@@ -2082,11 +2103,14 @@ mod tests {
             (present(&["README.md", "web/app.ts", "tsconfig.json"]), true),
         ] {
             for tool in Tool::ALL {
-                // No Python file in any of these: no Python console either
+                // No Python or F# file in any of these: no console either
                 // (`LANGUAGE_TOOLS`).
                 let offered = (!(gated.contains(&tool) || web && native.contains(&tool))
                     || (web && tool == Tool::Tests))
-                    && tool != Tool::PythonConsole;
+                    && !matches!(
+                        tool,
+                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                    );
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
             assert_eq!(here.has(Rung::TestRunner), web);
@@ -2111,7 +2135,14 @@ mod tests {
         // language's own (the Python console).
         for here in [present(&["src/main.rs"]), present(&["Cargo.toml"])] {
             for tool in Tool::ALL {
-                assert_eq!(here.offers(tool), tool != Tool::PythonConsole, "{tool:?}");
+                assert_eq!(
+                    here.offers(tool),
+                    !matches!(
+                        tool,
+                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                    ),
+                    "{tool:?}"
+                );
             }
             assert_eq!(
                 here.hidden_actions(),
@@ -2638,5 +2669,53 @@ mod tests {
             .all(|a| !a.contains("python")));
         // Every other tool is offered as before.
         assert!(present(&["src/main.rs"]).offers(Tool::Terminal));
+    }
+
+    /// F# Interactive (the C# and F# pack's rung 6, rule 4): its tool and
+    /// its actions only where an F# file is (a script included); a C#
+    /// file, a solution or a project alone brings neither.
+    #[test]
+    fn fsharp_interactive_waits_for_an_fsharp_file() {
+        for quiet in [
+            present(&["App/Program.cs", "App/App.csproj"]),
+            present(&["Lib/Lib.fsproj", "All.sln", "global.json"]),
+            present(&["app/main.py"]),
+        ] {
+            assert!(!quiet.offers(Tool::FsharpConsole));
+            let hidden = quiet.hidden_language_actions();
+            assert!(hidden.contains(&"weep/fsharp/interactive/"), "{hidden:?}");
+        }
+        // The packages' list and EF Core's commands: a C# or an F# file.
+        for (files, fsharp) in [
+            (&["App/Program.cs"][..], false),
+            (&["Lib/Lib.fs"][..], true),
+        ] {
+            let here = present(files);
+            assert!(here.offers(Tool::DotnetPackages));
+            assert_eq!(here.offers(Tool::FsharpConsole), fsharp);
+            let hidden = here.hidden_language_actions();
+            assert!(!hidden.contains(&"weep/dotnet/ef/"));
+            assert!(!hidden.contains(&"weep/dotnet/packages/"));
+        }
+        // The join: a solution or a project file alone brings the
+        // packages' check with the build tool (its "Check Packages"),
+        // and none of EF Core's commands.
+        let quiet = present(&["Lib/Lib.fsproj", "All.sln"]);
+        assert!(quiet.offers(Tool::DotnetPackages));
+        let hidden = quiet.hidden_language_actions();
+        assert!(!hidden.contains(&"weep/dotnet/packages/"));
+        assert!(hidden.contains(&"weep/dotnet/ef/"));
+        let none = present(&["global.json", "src/main.rs"]);
+        assert!(!none.offers(Tool::DotnetPackages));
+        assert!(none
+            .hidden_language_actions()
+            .contains(&"weep/dotnet/packages/"));
+        for here in [present(&["Lib/Lib.fs"]), present(&["scripts/build.fsx"])] {
+            assert!(here.offers(Tool::FsharpConsole));
+            assert!(!here.offers(Tool::PythonConsole));
+            assert!(!here
+                .hidden_language_actions()
+                .contains(&"weep/fsharp/interactive/"));
+        }
     }
 }

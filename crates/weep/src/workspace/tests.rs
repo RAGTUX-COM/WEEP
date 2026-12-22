@@ -175,6 +175,15 @@ impl Workspace {
                 self.focus_active_editor(cx);
             }
             TestToolEvent::Compare => self.show_test_comparison(cx),
+            // The join of the C# and F# pack's rungs 3 and 5: a test run
+            // of a project not restored is said with the Restore link
+            // (the words stay in the tool's output; nothing else of a
+            // runner's words is said twice).
+            TestToolEvent::Said(words) => {
+                if weep_run::dotnet::restore_target(words).is_some() {
+                    self.notify_restorable(Level::Info, "The tests did not run", words.clone(), cx);
+                }
+            }
             TestToolEvent::Debug(config) => self.debug_config(config, cx),
             TestToolEvent::RerunChain(config) => {
                 // The row as run.json has it now, as a run tab's Rerun.

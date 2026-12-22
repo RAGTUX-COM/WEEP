@@ -1,7 +1,8 @@
 //! A language's console (REPL) as a tool: the Python pack's, behind Fleet's
 //! `python/console/new-tool` and `python/console/jump-to-tool`
-//! (`docs/python.md`, "The console"). The language fills a
-//! [`ReplLanguage`]; nothing here names one.
+//! (`docs/python.md`, "The console"), and F# Interactive, WEEP's own
+//! `weep/fsharp/interactive/*` (`docs/csharp.md`, rung 6). The language
+//! fills a [`ReplLanguage`]; nothing here names one.
 //!
 //! WEEP's own console on `weep-repl`, not the interpreter's REPL in a
 //! terminal: an input field with the typed history (Up, Down), an entry
@@ -23,7 +24,10 @@
 //! exit is said in the run tool's words. A process starts when the tool is
 //! made (on the user's action) and never before. Key context: `ReplConsole`.
 
-use crate::actions::{PopupDown, PopupUp, PythonConsoleInterrupt, PythonConsoleRestart};
+use crate::actions::{
+    FsharpInteractiveInterrupt, FsharpInteractiveRestart, PopupDown, PopupUp,
+    PythonConsoleInterrupt, PythonConsoleRestart,
+};
 use crate::assets::icon;
 use crate::debugger::elapsed_text;
 use crate::editor::styled_line;
@@ -49,8 +53,12 @@ use weep_syntax::{Highlighter, Language};
 
 /// What a language gives its console.
 pub struct ReplLanguage {
+    /// The language table's row whose file in the workspace brings it.
+    pub id: &'static str,
     /// The tool's name ("Python REPL", Fleet's actions' word).
     pub title: &'static str,
+    /// The field's hint while the console waits (estimate).
+    pub hint: &'static str,
     pub highlight: Language,
     /// Whether an entry needs another line before it runs.
     pub needs_more: fn(&str) -> bool,
@@ -58,19 +66,53 @@ pub struct ReplLanguage {
     pub next_indent: fn(&str) -> String,
     /// The process in the workspace's root with these variables.
     pub spec: fn(&Path, Vec<(String, String)>) -> Spec,
+    /// The lines sent from a file when nothing is selected, from the
+    /// caret's line.
+    pub statement_at: fn(&str, usize) -> Option<std::ops::Range<usize>>,
+    /// Code sent from line `n` (0-based) of a file, as the process gets it
+    /// (F#'s line directive; Python's as it is).
+    pub locate: fn(&str, &Path, usize) -> String,
+    /// The editor menu's row that sends code here, and its action.
+    pub send_label: &'static str,
+    pub send_id: &'static str,
+}
+
+fn as_it_is(code: &str, _: &Path, _: usize) -> String {
+    code.to_string()
 }
 
 /// The Python pack's console.
 pub static PYTHON: ReplLanguage = ReplLanguage {
+    id: "python",
     title: "Python REPL",
+    hint: "Python code",
     highlight: Language::Python,
     needs_more: weep_repl::python::needs_more,
     next_indent: weep_repl::python::next_indent,
     spec: weep_repl::python::spec,
+    statement_at: weep_repl::python::statement_at,
+    locate: as_it_is,
+    send_label: "Send to Python REPL",
+    send_id: "weep/python/console/send",
+};
+
+/// The C# and F# pack's F# Interactive (`dotnet fsi`; Rider's tool's name,
+/// its "Send Line" and "Send Selection" as one row, `docs/csharp.md`).
+pub static FSHARP: ReplLanguage = ReplLanguage {
+    id: "fsharp",
+    title: "F# Interactive",
+    hint: "F# code",
+    highlight: Language::FSharp,
+    needs_more: weep_repl::fsharp::needs_more,
+    next_indent: weep_repl::fsharp::next_indent,
+    spec: weep_repl::fsharp::spec,
+    statement_at: weep_repl::fsharp::statement_at,
+    locate: weep_repl::fsharp::located,
+    send_label: "Send to F# Interactive",
+    send_id: "weep/fsharp/interactive/send",
 };
 
 /// Estimates: the field's hints and the band's links.
-const HINT: &str = "Python code";
 const HINT_BUSY: &str = "Running… Ctrl+C interrupts";
 const HINT_ASKED: &str = "Input for the program";
 const HINT_ENDED: &str = "Enter starts a new process";
@@ -104,8 +146,8 @@ pub struct ReplView {
     asked: bool,
     /// When the running entry started.
     started: Option<Instant>,
-    /// Entries sent while one runs, run in turn.
-    queue: VecDeque<String>,
+    /// Entries sent while one runs, run in turn: as shown, as sent.
+    queue: VecDeque<(String, String)>,
     /// The interpreter started, said under its version line once it is up
     /// (`None` once said: the console is ready).
     program_line: Option<String>,
@@ -206,7 +248,7 @@ impl ReplView {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            let mut i = TextInput::new(HINT, cx);
+            let mut i = TextInput::new(language.hint, cx);
             i.mono = true;
             // The tui skin: the console draws the field's `›` itself, in
             // the two cells its entries' lines keep before their code.
@@ -246,6 +288,10 @@ impl ReplView {
 
     pub fn title(&self) -> &'static str {
         self.language.title
+    }
+
+    pub fn language(&self) -> &'static ReplLanguage {
+        self.language
     }
 
     pub fn tui_bars(&self) -> FrameBars {
@@ -354,7 +400,7 @@ impl ReplView {
         } else if self.transcript.running() {
             HINT_BUSY
         } else {
-            HINT
+            self.language.hint
         };
         self.input.update(cx, |i, cx| i.set_placeholder(hint, cx));
     }
@@ -418,28 +464,33 @@ impl ReplView {
             return;
         }
         self.history.push(&entry);
-        self.run(entry, cx);
+        self.run(entry.clone(), entry, cx);
     }
 
-    /// Code from the editor (`weep/python/console/send`): run as typed,
-    /// after what runs now.
-    pub fn send(&mut self, code: String, cx: &mut Context<Self>) {
+    /// Code from the editor (`weep/python/console/send`,
+    /// `weep/fsharp/interactive/send`): run as typed, after what runs now;
+    /// `from` the file and line it was sent from.
+    pub fn send(&mut self, code: String, from: Option<(&Path, usize)>, cx: &mut Context<Self>) {
         if code.trim().is_empty() {
             return;
         }
         self.stick = true;
         self.history.push(&code);
-        self.run(code, cx);
+        let wire = match from {
+            Some((file, line)) => (self.language.locate)(&code, file, line),
+            None => code.clone(),
+        };
+        self.run(code, wire, cx);
     }
 
-    fn run(&mut self, entry: String, cx: &mut Context<Self>) {
+    fn run(&mut self, entry: String, wire: String, cx: &mut Context<Self>) {
         if self.session.is_none() {
             // Ended: a new process, the entry run once it is up.
-            self.queue.push_back(entry);
+            self.queue.push_back((entry, wire));
             self.start(cx);
             return;
         }
-        self.queue.push_back(entry);
+        self.queue.push_back((entry, wire));
         self.run_queued(cx);
     }
 
@@ -454,7 +505,7 @@ impl ReplView {
         if !ready || self.transcript.running() {
             return;
         }
-        let Some(entry) = self.queue.pop_front() else {
+        let Some((entry, wire)) = self.queue.pop_front() else {
             return;
         };
         let Some(session) = &self.session else {
@@ -462,7 +513,7 @@ impl ReplView {
         };
         self.transcript.begin(&entry);
         self.started = Some(Instant::now());
-        if let Err(e) = session.execute(&entry) {
+        if let Err(e) = session.execute(&wire) {
             self.transcript.output(&format!("{e}\n"), true);
             self.transcript.done(Status::Error, Default::default());
             self.started = None;
@@ -530,6 +581,25 @@ impl ReplView {
         self.restart(cx);
     }
 
+    /// F#'s ids act on the focused console as Python's do.
+    fn on_fsharp_interrupt(
+        &mut self,
+        _: &FsharpInteractiveInterrupt,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.interrupt(cx);
+    }
+
+    fn on_fsharp_restart(
+        &mut self,
+        _: &FsharpInteractiveRestart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.restart(cx);
+    }
+
     /// The text typed so far, the field's line last.
     fn typed(&self, cx: &App) -> String {
         let mut all = self.pending.clone();
@@ -571,7 +641,7 @@ impl ReplView {
     fn rerun(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(Item::Block(b)) = self.transcript.items.get(index) {
             let input = b.input.clone();
-            self.send(input, cx);
+            self.send(input, None, cx);
         }
     }
 
@@ -628,6 +698,8 @@ impl Render for ReplView {
             .capture_action(cx.listener(Self::copy_or_interrupt))
             .on_action(cx.listener(Self::on_interrupt))
             .on_action(cx.listener(Self::on_restart))
+            .on_action(cx.listener(Self::on_fsharp_interrupt))
+            .on_action(cx.listener(Self::on_fsharp_restart))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_click(move |_, window, cx| {

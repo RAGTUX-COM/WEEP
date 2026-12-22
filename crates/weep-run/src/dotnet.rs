@@ -64,8 +64,10 @@
 //! file's (an estimate; Rider's own default was not seen).
 
 pub mod debug;
+pub mod ef;
 pub mod ilspy;
 pub mod json_classes;
+pub mod packages;
 pub mod sdks;
 pub mod solution;
 
@@ -110,6 +112,27 @@ pub struct Line {
     pub program: String,
     pub args: Vec<String>,
     pub dir: Option<PathBuf>,
+}
+
+impl Line {
+    /// The run tool's command of this line (rung 6's EF Core steps): in
+    /// its folder (else `root`), under WEEP's .NET environment there.
+    pub fn command(&self, root: &Path) -> crate::Command {
+        let cwd = self.dir.clone().unwrap_or_else(|| root.to_path_buf());
+        let display = std::iter::once(self.program.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::Command {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            // Rung 5's D.12: the resolver's switch on a line that never
+            // restores (EF Core's build step).
+            env: line_environment(&self.args, &cwd),
+            cwd,
+            display,
+        }
+    }
 }
 
 fn text(row: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Option<String> {
@@ -392,6 +415,31 @@ pub fn environment(dir: &Path) -> Vec<(String, String)> {
         .into_iter()
         .map(|(name, value)| (name, value.unwrap_or_default()))
         .collect()
+}
+
+// ---- `dotnet tool` installs of WEEP's own ----------------------------------------
+
+/// The folder of WEEP's config folder that holds the .NET tools WEEP
+/// installs on the user's click and that are no language server (those
+/// are in `servers/`): `tools/<tool>`, one folder a tool (ILSpy's
+/// `ilspycmd`, EF Core's `dotnet-ef`).
+pub const TOOLS_FOLDER: &str = "tools";
+
+/// The folder of the .NET tool `tool` under WEEP's config folder `config`.
+pub fn tool_folder(config: &Path, tool: &str) -> PathBuf {
+    config.join(TOOLS_FOLDER).join(tool)
+}
+
+/// `dotnet tool install`'s arguments that put `tool` into `folder` (run
+/// there, on the user's click; never updated by WEEP).
+pub fn tool_install_args(folder: &Path, tool: &str) -> Vec<String> {
+    vec![
+        "tool".into(),
+        "install".into(),
+        "--tool-path".into(),
+        folder.display().to_string(),
+        tool.into(),
+    ]
 }
 
 // ---- projects --------------------------------------------------------------------
@@ -1130,7 +1178,7 @@ pub fn test_row(name: &str, project: &Path, root: &Path) -> Value {
 /// The project files among a workspace's files (paths relative to `root`,
 /// as the file index has them; `bin` and `obj` left out) whose text
 /// `keep` takes, each with its name, path and text, by path.
-fn projects_among(
+pub(crate) fn projects_among(
     root: &Path,
     projects: &[&str],
     keep: &dyn Fn(&Path, &str) -> bool,

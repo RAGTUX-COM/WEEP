@@ -76,6 +76,7 @@ mod pack_host; // packs with code: the host, `<id>:<action>`, outcomes as editor
 mod pack_live; // packs taking effect while WEEP runs: loaded again when the settings or the packs' folders change
 mod pack_shown; // what a pack shows (`weep:pack@0.2.0`): its tool, status items, settings page, code vision, Goto group as WEEP's rows (plain)
 mod pack_tool; // a pack's tool in a panel, drawn from its model
+mod packages_tool; // the C# and F# pack's rung 6: a .NET target's vulnerable, deprecated and outdated packages
 mod plugins_view; // the Plugins tab: the installed packs (`docs/plugins.md`, step 4)
 mod popup;
 mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
@@ -83,7 +84,7 @@ mod problems_tool; // M12: the Problems tool
 mod py_debug; // the Python pack: run.json's python and python-tests rows for debugpy
 mod query_output; // the databases pack: the Query Output tool (the console's log and results)
 mod recent_locations; // M12: the places the caret has been (the locations lane)
-mod repl_tool; // the Python pack: a language's console (REPL) as a tool, on weep-repl
+mod repl_tool; // a language's console (REPL) as a tool, on weep-repl: Python's, F# Interactive
 mod resize_line; // Fleet's resize highlight in a hovered or dragged gap
 mod run_icons;
 mod run_popup;

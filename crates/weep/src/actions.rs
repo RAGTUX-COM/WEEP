@@ -664,3 +664,34 @@ actions!(
         PythonConsoleRestart
     ]
 );
+
+// The C# and F# pack's rung 6 (`workspace/dotnet_tools.rs`): the packages'
+// check and its tool, EF Core's eight commands; WEEP's own ids.
+actions!(
+    dotnet,
+    [
+        DotnetPackagesJumpToTool,
+        DotnetPackagesCheck,
+        DotnetEfMigrationsAdd,
+        DotnetEfMigrationsList,
+        DotnetEfMigrationsRemove,
+        DotnetEfMigrationsScript,
+        DotnetEfDatabaseUpdate,
+        DotnetEfDatabaseDrop,
+        DotnetEfDbContextList,
+        DotnetEfDbContextInfo
+    ]
+);
+
+// The C# and F# pack's F# Interactive (rung 6, `repl_tool.rs`,
+// `workspace/repl.rs`): WEEP's own ids (Fleet has none; `docs/weep-ids.md`).
+actions!(
+    fsharp,
+    [
+        FsharpInteractiveJumpToTool,
+        FsharpInteractiveNewTool,
+        FsharpInteractiveSend,
+        FsharpInteractiveInterrupt,
+        FsharpInteractiveRestart
+    ]
+);

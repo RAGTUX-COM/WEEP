@@ -1,371 +1,650 @@
-//! The C# and F# pack's rung 6 (`docs/csharp.md`, "Rung 6: IL, traces,
-//! JSON, the test jump"), WEEP's own ids (Fleet has none):
+//! The C# and F# pack's rung 6 in the workspace (`docs/csharp.md`, "Rung 6:
+//! F# Interactive, EF, packages, the fix's preview"), F# Interactive aside
+//! (`workspace/repl.rs`); the IL and decompiled views and the JSON paste
+//! are `workspace/dotnet_views.rs`:
 //!
-//! - `weep/dotnet/show-il-code` and `weep/dotnet/show-decompiled-code`:
-//!   the IL or the decompiled C# of the active C# or F# file's project's
-//!   built assembly, through ILSpy's `ilspycmd` (`weep_run::dotnet::ilspy`):
-//!   the project built first (`dotnet build --no-restore`, rung 4's line),
-//!   then the type under the caret (else the whole assembly) printed into a
-//!   file of WEEP's cache (`decompiled/`) opened read-only, at the type's
-//!   line, the C# with C#'s colours. A missing `ilspycmd` is said with its
-//!   install line and a link that installs it into WEEP's folder
-//!   (`tools/ilspycmd`) through `dotnet tool install --tool-path`, on the
-//!   click only (rule 4, decision 9).
-//! - `weep/dotnet/paste-json-as-classes` and `...-as-records`: the
-//!   clipboard's JSON as C# types at the caret
-//!   (`weep_run::dotnet::json_classes`), the `using` they need put with the
-//!   file's usings, one undo step. An action, not a paste handler: WEEP's
-//!   paste has no seam that offers anything, and Rider's two are actions.
+//! - **The packages' check** (`weep/dotnet/packages/check`,
+//!   `weep/dotnet/packages/jump-to-tool`, the build tool's "Check
+//!   Packages" on a solution or a project, the tool "NuGet Packages",
+//!   `packages_tool.rs`): `dotnet list <target> package` three times
+//!   (`weep_run::dotnet::packages`), on the user's act alone, only while
+//!   `weep.nuget.registryLookups` is on in the user's own settings
+//!   (decision 8, rule 4) and only for a target whose package sources are
+//!   nuget.org alone, the package help's rule (`weep_dotnet::nuget::feed`).
+//!   The target: the node clicked; else the active solution (rung 5's:
+//!   the chosen one, else the only one), else the active file's project,
+//!   else the one project, else the user's choice among them in the
+//!   prompt. Vulnerable and deprecated packages also go to the Problems
+//!   tool, on their reference's line, with NuGet's own audit codes for a
+//!   vulnerability (`NU1901` to `NU1904`).
+//! - **EF Core's commands** (`weep/dotnet/ef/*`, `weep_run::dotnet::ef`):
+//!   the project among those that reference EF Core, of the active
+//!   solution's where there is one (chosen in the prompt when there are
+//!   several), the command's argument typed in the prompt, `database
+//!   drop` asked first in Fleet's confirm dialog; then a run tab with the
+//!   startup project's build (`--no-restore`, under rung 5's guard) and
+//!   `dotnet-ef`.
+//! - **A .NET tool that is missing** (`dotnet-ef`, `ilspycmd`): said with
+//!   its install line and, on the click, installed into WEEP's folder
+//!   (`tools/<tool>`, `weep_run::dotnet::tool_folder`) through `dotnet
+//!   tool install --tool-path` (decision 9): one rule and one routine for
+//!   both.
 //!
-//! Offered (Goto, the keymap) where a C# or F# file is in the workspace,
-//! the paste where a C# file is (`pack::LANGUAGE_ACTIONS`). Nothing runs
-//! before the user asks.
+//! The packages' check waits for a solution or project file or a C# or F#
+//! file, the rest for a C# or F# file (`pack::LANGUAGE_ACTIONS`,
+//! `LANGUAGE_TOOLS`).
 
 use super::*;
-use crate::actions::{
-    DotnetPasteJsonAsClasses, DotnetPasteJsonAsRecords, DotnetShowDecompiledCode, DotnetShowIlCode,
-};
-use weep_run::dotnet::ilspy::{self, View};
-use weep_run::dotnet::json_classes::{self, Shape};
+use crate::dialog::DialogButton;
+use crate::packages_tool::{PackagesEvent, PackagesTool};
+use crate::popup::DotnetPrompt;
+use crate::problem_store::{Entry as ProblemEntry, ServerKey};
+use crate::run_tool::RunStep;
+use gpui::Task;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use weep_run::dotnet::ef::{self, Command as EfCommand};
+use weep_run::dotnet::packages::{self, Check};
 
-/// The actions on the workspace's root.
-pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
-    d.on_action(cx.listener(|this, _: &DotnetShowIlCode, _, cx| this.dotnet_view(View::Il, cx)))
-        .on_action(cx.listener(|this, _: &DotnetShowDecompiledCode, _, cx| {
-            this.dotnet_view(View::CSharp, cx)
-        }))
-        .on_action(cx.listener(|this, _: &DotnetPasteJsonAsClasses, _, cx| {
-            this.paste_json(Shape::Classes, cx)
-        }))
-        .on_action(cx.listener(|this, _: &DotnetPasteJsonAsRecords, _, cx| {
-            this.paste_json(Shape::Records, cx)
-        }))
+/// The Problems tool's name for what the check found (its "server").
+const PROBLEMS_SOURCE: &str = "NuGet";
+
+pub(super) struct DotnetState {
+    pub(super) packages: Entity<PackagesTool>,
+    /// The files the last check put problems on.
+    published: Vec<PathBuf>,
+    checking: Option<Task<()>>,
+    /// The .NET tools being installed into WEEP's folder, each once.
+    installing: std::collections::HashSet<&'static str>,
 }
 
-/// The ids' starts, as `pack::LANGUAGE_ACTIONS` names them.
-const SHOW: &str = "weep/dotnet/show-";
-const PASTE: &str = "weep/dotnet/paste-json-as-";
-
-/// WEEP's own words (estimates).
-fn title(view: View) -> &'static str {
-    match view {
-        View::Il => "Show IL Code",
-        View::CSharp => "Show Decompiled C#",
-    }
-}
-
-/// The folder of WEEP's own `ilspycmd`.
-fn own_folder() -> Option<PathBuf> {
-    Some(weep_settings::weep_config_dir()?.join(ilspy::OWN_FOLDER))
-}
-
-/// The `dotnet` a workspace's .NET processes run: the chosen install's
-/// (`DOTNET_ROOT` of WEEP's .NET environment there), else `PATH`'s.
-fn dotnet_program(root: &Path) -> Option<PathBuf> {
-    let env = weep_toolchain::environment_of_at("dotnet", root);
-    let chosen = env
-        .iter()
-        .find(|(name, _)| name == "DOTNET_ROOT")
-        .and_then(|(_, value)| value.as_deref())
-        .and_then(|dir| weep_toolchain::find_on("dotnet", Some(std::ffi::OsStr::new(dir))));
-    chosen.or_else(|| weep_toolchain::find_on("dotnet", std::env::var_os("PATH").as_deref()))
-}
-
-/// The cache file a build writes the assembly's path into, one a build.
-fn result_file(cache: &Path) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    cache
-        .join("decompiled")
-        .join(format!("build-{}-{n}.txt", std::process::id()))
-}
-
-/// Whether `path` is a document of WEEP's decompiled views (in the
-/// cache's `decompiled/`): no server is told of it.
-pub(super) fn is_generated(path: &Path) -> bool {
-    super::tests::cache_dir().is_some_and(|cache| path.starts_with(cache.join("decompiled")))
-}
-
-/// The folder of an assembly's documents in the cache: its name and a hash
-/// of its path, so two projects' `App.dll` do not meet.
-fn documents_folder(cache: &Path, assembly: &Path) -> PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    assembly.hash(&mut hasher);
-    let stem = assembly
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("assembly");
-    cache
-        .join("decompiled")
-        .join(format!("{stem}-{:016x}", hasher.finish()))
-}
-
-/// What a failed build says: rung 2's restore words, else its first error
-/// line, else its exit.
-fn build_failure(output: &std::process::Output, args: &[String]) -> String {
-    let text = String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr);
-    if let Some(words) = text
-        .lines()
-        .find_map(|l| weep_run::dotnet::restore_words(l, args))
-    {
-        return words;
-    }
-    match text.lines().find(|l| l.contains(": error ")) {
-        Some(line) => format!("dotnet build failed: {}", line.trim()),
-        None => format!(
-            "dotnet build failed (exit code {})",
-            output.status.code().unwrap_or(-1)
-        ),
-    }
-}
-
-/// The build, then `ilspycmd` (off the main thread): the document written
-/// and the 0-based line of the type in it.
-struct Job {
-    view: View,
-    dotnet: PathBuf,
-    program: PathBuf,
-    project: PathBuf,
-    root: PathBuf,
-    cache: PathBuf,
-    type_name: Option<String>,
-}
-
-impl Job {
-    fn run(self) -> Result<(PathBuf, usize), String> {
-        let text = std::fs::read_to_string(&self.project).unwrap_or_default();
-        let result = result_file(&self.cache);
-        if let Some(dir) = result.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+impl DotnetState {
+    pub(super) fn new(root: PathBuf, cx: &mut App) -> DotnetState {
+        DotnetState {
+            packages: cx.new(|cx| PackagesTool::new(root, cx)),
+            published: Vec::new(),
+            checking: None,
+            installing: Default::default(),
         }
-        let args = ilspy::build_line(
-            &self.project,
-            ilspy::framework_of(&text).as_deref(),
-            &result,
-        );
-        let folder = self.project.parent().unwrap_or(&self.root).to_path_buf();
-        let output = std::process::Command::new(&self.dotnet)
-            .args(&args)
-            .current_dir(&folder)
-            .envs(weep_run::dotnet::environment(&self.root))
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", self.dotnet.display()))?;
-        if !output.status.success() {
-            let _ = std::fs::remove_file(&result);
-            return Err(build_failure(&output, &args));
-        }
-        let answer = std::fs::read_to_string(&result)
-            .map_err(|e| format!("the build's answer {}: {e}", result.display()))?;
-        let _ = std::fs::remove_file(&result);
-        let assembly = weep_run::dotnet::debug::built_assembly(&answer)?;
-        let decompile = |type_name: Option<&str>| -> Result<String, String> {
-            let mut command = std::process::Command::new(&self.program);
-            command
-                .args(ilspy::args(self.view, &assembly, type_name))
-                .current_dir(&folder)
-                .stdin(std::process::Stdio::null());
-            for (name, value) in ilspy::environment(&self.root) {
-                match value {
-                    Some(value) => command.env(name, value),
-                    None => command.env_remove(name),
-                };
-            }
-            let output = command
-                .output()
-                .map_err(|e| format!("{}: {e}", self.program.display()))?;
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-            } else {
-                Err(ilspy::failure_words(
-                    output.status.code(),
-                    &String::from_utf8_lossy(&output.stderr),
-                    &String::from_utf8_lossy(&output.stdout),
-                ))
-            }
-        };
-        // A type the assembly does not name as the tree does (an F# module
-        // the compiler renamed): the whole assembly instead.
-        let mut type_name = self.type_name.clone();
-        let text = match decompile(type_name.as_deref()) {
-            Ok(text) => text,
-            Err(_) if type_name.is_some() => {
-                type_name = None;
-                decompile(None)?
-            }
-            Err(e) => return Err(e),
-        };
-        let line = self.type_name.as_deref().and_then(|name| match self.view {
-            View::Il => ilspy::il_type_line(&text, name),
-            View::CSharp => ilspy::cs_type_line(&text, name),
-        });
-        let folder = documents_folder(&self.cache, &assembly);
-        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let path = folder.join(ilspy::document_name(
-            self.view,
-            &assembly,
-            type_name.as_deref(),
-        ));
-        // A document kept read-only before is made writable to be replaced.
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let mut perms = meta.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(&path, perms);
-        }
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok((path, line.unwrap_or(0)))
     }
+}
+
+pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
+    d.on_action(cx.listener(Workspace::dotnet_packages_jump_to_tool))
+        .on_action(cx.listener(Workspace::dotnet_packages_check))
+        .on_action(cx.listener(|this, _: &DotnetEfMigrationsAdd, w, cx| {
+            this.dotnet_ef(EfCommand::MigrationsAdd, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfMigrationsList, w, cx| {
+            this.dotnet_ef(EfCommand::MigrationsList, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfMigrationsRemove, w, cx| {
+            this.dotnet_ef(EfCommand::MigrationsRemove, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfMigrationsScript, w, cx| {
+            this.dotnet_ef(EfCommand::MigrationsScript, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfDatabaseUpdate, w, cx| {
+            this.dotnet_ef(EfCommand::DatabaseUpdate, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfDatabaseDrop, w, cx| {
+            this.dotnet_ef(EfCommand::DatabaseDrop, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfDbContextList, w, cx| {
+            this.dotnet_ef(EfCommand::DbContextList, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &DotnetEfDbContextInfo, w, cx| {
+            this.dotnet_ef(EfCommand::DbContextInfo, w, cx)
+        }))
+}
+
+/// The solution and project files among the index's entries (not under
+/// `bin` or `obj`), solutions first, each kind by path.
+fn targets(root: &Path, entries: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut solutions = Vec::new();
+    let mut projects = Vec::new();
+    for e in entries {
+        let path = Path::new(e);
+        if path
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("bin" | "obj")))
+        {
+            continue;
+        }
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("sln" | "slnx") => solutions.push(root.join(path)),
+            Some("csproj" | "fsproj") => projects.push(root.join(path)),
+            _ => {}
+        }
+    }
+    solutions.sort();
+    projects.sort();
+    (solutions, projects)
+}
+
+/// The folder of WEEP's own install of the .NET tool `tool`
+/// (`<config>/tools/<tool>`: the one rule for a `dotnet tool` that is no
+/// server).
+pub(super) fn own_tool_folder(tool: &str) -> Option<PathBuf> {
+    Some(weep_run::dotnet::tool_folder(
+        &weep_settings::weep_config_dir()?,
+        tool,
+    ))
+}
+
+/// The NuGet audit code of a vulnerability's severity (NuGet's own:
+/// `NU1901` low to `NU1904` critical).
+fn audit_code(severity: &str) -> Option<String> {
+    let n = packages::severity_rank(severity);
+    (n > 0).then(|| format!("NU190{n}"))
 }
 
 impl Workspace {
-    /// IL or decompiled C# of the active file's project's assembly.
-    fn dotnet_view(&mut self, view: View, cx: &mut Context<Self>) {
-        if self.present.hidden_language_actions().contains(&SHOW) {
-            cx.propagate();
-            return;
-        }
-        let title = title(view);
-        let Some((path, types)) = self.types_at_caret(cx) else {
-            let message = Some("Open a C# or F# file of a project first".to_string());
-            self.notify(Level::Info, title, message, cx);
-            return;
-        };
-        let dotnet_file =
-            weep_lang::of_path(&path).is_some_and(|row| matches!(row.id, "csharp" | "fsharp"));
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        if !dotnet_file {
-            let message = Some(format!("{name} is no C# or F# file"));
-            self.notify(Level::Info, title, message, cx);
-            return;
-        }
-        let Some(project) = weep_run::dotnet::project_of(&path, &self.root) else {
-            let message = Some(format!("{name} is in no project (.csproj or .fsproj)"));
-            self.notify(Level::Info, title, message, cx);
-            return;
-        };
-        let own = own_folder();
-        let Some(program) = ilspy::find(own.as_deref(), std::env::var_os("PATH").as_deref()) else {
-            self.ilspycmd_missing(cx);
-            return;
-        };
-        let Some(dotnet) = dotnet_program(&self.root) else {
-            let message = Some("No dotnet was found to build the project with".to_string());
-            self.notify(Level::Error, title, message, cx);
-            return;
-        };
-        let Some(cache) = super::tests::cache_dir() else {
-            return;
-        };
-        if !self.dotnet_views.insert(view_key(view)) {
-            return;
-        }
-        let project_name = project
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_string();
-        self.notify(
-            Level::Info,
-            format!("Building {project_name}..."),
-            Some(format!("{title}: the project is built first")),
-            cx,
-        );
-        let job = Job {
-            view,
-            dotnet,
-            program,
-            project,
-            root: self.root.clone(),
-            cache,
-            type_name: types.first().map(|t| t.full_name.clone()),
-        };
-        cx.spawn(async move |this, cx| {
-            let done = cx.background_spawn(async move { job.run() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.dotnet_views.remove(view_key(view));
-                match done {
-                    Ok((path, line)) => this.open_generated(path, line, cx),
-                    Err(message) => this.notify(Level::Error, title, Some(message), cx),
+    pub(super) fn init_dotnet_tools(&mut self, cx: &mut Context<Self>) {
+        let tool = self.dotnet.packages.clone();
+        cx.subscribe(&tool, |this, _, event: &PackagesEvent, cx| match event {
+            PackagesEvent::Check => this.packages_check_now(None, cx),
+            PackagesEvent::Open(project, id) => {
+                let (path, line) = packages::place(project, id);
+                this.record_history(cx);
+                this.open_path(path.clone(), false, cx);
+                let shown = this.active_editor().cloned().filter(|e| {
+                    e.read(cx).document.read(cx).path.as_deref() == Some(path.as_path())
+                });
+                if let Some(editor) = shown {
+                    editor.update(cx, |e, cx| e.goto(line, 0, cx));
+                    this.focus_active_editor(cx);
                 }
-                cx.notify();
-            });
+            }
+            PackagesEvent::EditSettings => {
+                let path = settings::settings_file(cx);
+                this.open_own_file(path, "{\n}\n", cx);
+            }
         })
         .detach();
     }
 
-    /// A document WEEP wrote for the user to read: opened read-only at
-    /// `line` (0-based).
-    fn open_generated(&mut self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
-        self.record_history(cx);
-        self.open_path(path.clone(), false, cx);
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.read(cx).path.as_deref() == Some(path.as_path()))
-            .cloned()
-        {
-            doc.update(cx, |d, cx| d.hold_read_only(cx));
+    /// Opens the prompt now when the window is at hand, else once the
+    /// current update is over (after another prompt's answer, a tool's
+    /// button).
+    fn prompt_later(
+        &mut self,
+        window: Option<&mut Window>,
+        kind: PromptKind,
+        items: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(window) = window {
+            self.open_prompt(kind, "", items, window, cx);
+            return;
         }
-        let editor = self
-            .active_editor()
-            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
-            .cloned();
-        if let Some(editor) = editor {
-            editor.update(cx, |e, cx| e.goto(line, 0, cx));
-        }
-        self.focus_active_editor(cx);
+        let handle = self.window;
+        let ws = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| ws.open_prompt(kind, "", items, window, cx));
+            });
+        });
     }
 
-    /// No `ilspycmd`: said with its install line, and, where `dotnet` is
-    /// on `PATH`, a link that installs it into WEEP's folder.
-    fn ilspycmd_missing(&mut self, cx: &mut Context<Self>) {
-        let text = format!(
-            "ilspycmd (ILSpy's command line, MIT) was not found in WEEP's folder or on PATH.\nInstall it with: {}",
-            ilspy::INSTALL_LINE
-        );
-        let can = own_folder().is_some()
+    fn dotnet_here(&self) -> bool {
+        self.present.has_language("csharp") || self.present.has_language("fsharp")
+    }
+
+    /// Whether the packages' check is offered here: a C# or F# file, or a
+    /// solution or project file (the build tool's "Check Packages").
+    fn packages_here(&self) -> bool {
+        self.present.offers(Tool::DotnetPackages)
+    }
+
+    /// The build tool's "Check Packages" on a solution's or a project's
+    /// row: the tool shown and that node checked, once the current
+    /// update is over (the click came from the build tool's tool).
+    pub(super) fn packages_check_node(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        if !self.packages_here() {
+            return;
+        }
+        let handle = self.window;
+        let ws = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.jump_to_tool(Tool::DotnetPackages, window, cx);
+                    if !ws.dotnet.packages.read(cx).running() {
+                        ws.packages_check_target(target, cx);
+                    }
+                });
+            });
+        });
+    }
+
+    fn dotnet_packages_jump_to_tool(
+        &mut self,
+        _: &DotnetPackagesJumpToTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.packages_here() {
+            self.jump_to_tool(Tool::DotnetPackages, window, cx);
+        }
+    }
+
+    /// The tool shown and its target checked (chosen first when it is
+    /// not plain).
+    fn dotnet_packages_check(
+        &mut self,
+        _: &DotnetPackagesCheck,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.packages_here() {
+            return;
+        }
+        self.jump_to_tool(Tool::DotnetPackages, window, cx);
+        self.packages_check_now(Some(window), cx);
+    }
+
+    /// The target the rule gives, without asking: the active solution
+    /// (rung 5's `weep.dotnet.solution`, else the only one), else the
+    /// active file's project, else the one project. `Err` holds what to
+    /// choose among (empty: nothing to check).
+    fn packages_target(&self, cx: &App) -> Result<PathBuf, Vec<PathBuf>> {
+        let (solutions, projects) = targets(&self.root, self.file_index.entries());
+        // A filter (`.slnf`) is not a target: its solution is.
+        let active = self
+            .dotnet_active_solution(cx)
+            .filter(|s| solutions.contains(s));
+        if let Some(solution) = active {
+            return Ok(solution);
+        }
+        let active = self
+            .active_editor()
+            .and_then(|e| e.read(cx).document.read(cx).path.clone())
+            .and_then(|p| weep_run::dotnet::project_of(&p, &self.root));
+        if let Some(project) = active {
+            return Ok(project);
+        }
+        if let ([], [one]) = (solutions.as_slice(), projects.as_slice()) {
+            return Ok(one.clone());
+        }
+        Err(solutions.into_iter().chain(projects).collect())
+    }
+
+    /// Runs the check of the tool's target, deciding the target first
+    /// (asking in the prompt when the rule cannot, `window` given).
+    fn packages_check_now(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.dotnet.packages.read(cx).running() {
+            return;
+        }
+        if !Self::settings(cx).weep_nuget_registry_lookups() {
+            self.dotnet.packages.update(cx, |t, cx| t.set_off(cx));
+            return;
+        }
+        let target = match self.dotnet.packages.read(cx).target() {
+            Some(t) if t.exists() => t.to_path_buf(),
+            _ => match self.packages_target(cx) {
+                Ok(t) => t,
+                Err(choices) if choices.is_empty() => {
+                    self.notify_error(
+                        "Nothing to check",
+                        "The workspace holds no solution or project file".into(),
+                        cx,
+                    );
+                    return;
+                }
+                Err(choices) => {
+                    let items = choices
+                        .iter()
+                        .map(|p| weep_run::dotnet::relative(p, &self.root).into())
+                        .collect();
+                    let kind =
+                        PromptKind::Dotnet(DotnetPrompt::PackagesTarget { targets: choices });
+                    self.prompt_later(window, kind, items, cx);
+                    return;
+                }
+            },
+        };
+        self.packages_check_target(target, cx);
+    }
+
+    fn packages_check_target(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        // The clicked node's check is behind the same key.
+        if !Self::settings(cx).weep_nuget_registry_lookups() {
+            self.dotnet.packages.update(cx, |t, cx| {
+                t.set_target(target.clone(), cx);
+                t.set_off(cx)
+            });
+            return;
+        }
+        // The package help's rule (rung 5): only nuget.org is asked. A
+        // target whose `NuGet.Config` chain names another source, or not
+        // nuget.org, is not checked: `dotnet list package` would ask
+        // that source.
+        let dir = target.parent().unwrap_or(&self.root).to_path_buf();
+        let user = weep_dotnet::nuget::user_config();
+        if let weep_dotnet::nuget::Feed::Refused(why) =
+            weep_dotnet::nuget::feed(&dir, user.as_deref())
+        {
+            self.dotnet.packages.update(cx, |t, cx| {
+                t.set_target(target.clone(), cx);
+                t.set_refused(cx)
+            });
+            self.notify(Level::Info, "Packages not checked", Some(why), cx);
+            return;
+        }
+        self.toolchains_before_start(cx);
+        self.dotnet.packages.update(cx, |t, cx| {
+            t.set_target(target.clone(), cx);
+            t.set_running(0, cx);
+        });
+        let root = self.root.clone();
+        let resolved = weep_toolchain::resolve::<&str>(Path::new("dotnet"), &[], &root);
+        let dotnet = resolved.spawned(None);
+        let mut env: Vec<(String, String)> = resolved
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        // WEEP's .NET environment and rung 5's guard (D.12): the line says
+        // `--no-restore` and evaluates the target.
+        let line = packages::args(&target, Check::Outdated);
+        env.extend(weep_run::dotnet::line_environment(&line, &dir));
+        let tool = self.dotnet.packages.clone();
+        self.dotnet.checking = Some(cx.spawn(async move |this, cx| {
+            let mut findings = Vec::new();
+            let mut problems: Vec<packages::Problem> = Vec::new();
+            for (done, check) in Check::ALL.into_iter().enumerate() {
+                let (dotnet, target, env) = (dotnet.clone(), target.clone(), env.clone());
+                let result = cx
+                    .background_spawn(async move { packages::run(&dotnet, &target, check, &env) })
+                    .await;
+                match result {
+                    Ok(report) => {
+                        findings.extend(report.findings);
+                        for p in report.problems {
+                            if !problems.contains(&p) {
+                                problems.push(p);
+                            }
+                        }
+                    }
+                    Err(e) => problems.push(packages::Problem {
+                        project: None,
+                        error: true,
+                        text: e,
+                    }),
+                }
+                tool.update(cx, |t, cx| t.set_running(done + 1, cx));
+            }
+            let rows = packages::rows(&findings);
+            let _ = this.update(cx, |this, cx| {
+                this.publish_package_problems(&rows, cx);
+                this.dotnet
+                    .packages
+                    .update(cx, |t, cx| t.set_found(rows, problems, cx));
+                this.dotnet.checking = None;
+            });
+        }));
+    }
+
+    /// The vulnerable and deprecated packages as problems on their
+    /// reference's line; the last check's go.
+    fn publish_package_problems(&mut self, rows: &[packages::Row], cx: &mut Context<Self>) {
+        let mut by_file: BTreeMap<PathBuf, Vec<ProblemEntry>> = BTreeMap::new();
+        for row in rows.iter().filter(|r| r.is_problem()) {
+            let Some(message) = row.problem_text() else {
+                continue;
+            };
+            let (file, line) = packages::place(&row.project, &row.id);
+            let code = row
+                .vulnerabilities
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .max_by_key(|s| packages::severity_rank(s))
+                .and_then(audit_code);
+            by_file.entry(file).or_default().push(ProblemEntry {
+                line: line as u32,
+                column: 0,
+                severity: crate::document::Severity::Warning,
+                message,
+                source: PROBLEMS_SOURCE.into(),
+                code,
+            });
+        }
+        let key: ServerKey = (PROBLEMS_SOURCE.to_string(), self.root.clone());
+        let mut changed = false;
+        for old in std::mem::take(&mut self.dotnet.published) {
+            if !by_file.contains_key(&old) {
+                changed |= self
+                    .problems
+                    .store
+                    .publish(&old, key.clone(), false, Vec::new());
+            }
+        }
+        for (file, entries) in by_file {
+            changed |= self
+                .problems
+                .store
+                .publish(&file, key.clone(), false, entries);
+            self.dotnet.published.push(file);
+        }
+        if changed {
+            self.problems_changed(cx);
+        }
+    }
+
+    // ---- EF Core ----------------------------------------------------------------
+
+    /// The projects EF Core's commands choose among, against the root:
+    /// the active solution's (rung 5's) where there is one and it lists
+    /// any, else every project file of the index.
+    fn ef_index_projects(&self, cx: &App) -> Vec<String> {
+        let listed: Vec<String> = self
+            .dotnet_active_solution(cx)
+            .and_then(|s| weep_run::dotnet::solution::projects(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.path.is_file())
+            .filter_map(|p| {
+                let rel = p.path.strip_prefix(&self.root).ok()?;
+                Some(rel.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
+        if !listed.is_empty() {
+            return listed;
+        }
+        self.file_index
+            .entries()
+            .iter()
+            .filter(|e| e.ends_with(".csproj") || e.ends_with(".fsproj"))
+            .cloned()
+            .collect()
+    }
+
+    /// An EF Core command: its project (asked when several), then its
+    /// argument or the confirmation, then its run.
+    fn dotnet_ef(&mut self, command: EfCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dotnet_here() {
+            return;
+        }
+        let index = self.ef_index_projects(cx);
+        let refs: Vec<&str> = index.iter().map(String::as_str).collect();
+        let projects = ef::ef_projects(&self.root, &refs);
+        match projects.as_slice() {
+            [] => self.notify_error(
+                command.title().trim_end_matches("..."),
+                "No project in the workspace references Entity Framework Core".into(),
+                cx,
+            ),
+            [one] => self.ef_project_chosen(command, one.clone(), Some(window), cx),
+            _ => {
+                let items = projects
+                    .iter()
+                    .map(|p| weep_run::dotnet::relative(p, &self.root).into())
+                    .collect();
+                let kind = PromptKind::Dotnet(DotnetPrompt::EfProject { command, projects });
+                self.open_prompt(kind, "", items, window, cx);
+            }
+        }
+    }
+
+    fn ef_project_chosen(
+        &mut self,
+        command: EfCommand,
+        project: PathBuf,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if command.ask().is_some() {
+            let kind = PromptKind::Dotnet(DotnetPrompt::EfArguments { command, project });
+            self.prompt_later(window, kind, Vec::new(), cx);
+            return;
+        }
+        if command.confirms() {
+            let name = weep_run::dotnet::relative(&project, &self.root);
+            self.confirm(
+                "Drop the database?".into(),
+                Some(
+                    format!(
+                        "dotnet-ef deletes the database {name}'s DbContext connects to. This cannot be undone"
+                    )
+                    .into(),
+                ),
+                vec![
+                    DialogButton::primary("Drop Database"),
+                    DialogButton::secondary("Cancel"),
+                ],
+                cx,
+                move |this, choice, cx| {
+                    if choice == 0 {
+                        this.ef_run(command, project, Vec::new(), cx);
+                    }
+                },
+            );
+            return;
+        }
+        self.ef_run(command, project, Vec::new(), cx);
+    }
+
+    /// The prompt answered (a list's row, a field's text).
+    pub(super) fn dotnet_prompt_confirmed(
+        &mut self,
+        asked: DotnetPrompt,
+        text: String,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        match asked {
+            DotnetPrompt::PackagesTarget { targets } => {
+                if let Some(target) = targets.get(index) {
+                    self.packages_check_target(target.clone(), cx);
+                }
+            }
+            DotnetPrompt::EfProject { command, projects } => {
+                if let Some(project) = projects.get(index) {
+                    self.ef_project_chosen(command, project.clone(), None, cx);
+                }
+            }
+            DotnetPrompt::EfArguments { command, project } => {
+                let words = ef::prompt_words(&text);
+                if words.is_empty() && command.ask().is_some_and(|a| a.required) {
+                    return;
+                }
+                self.ef_run(command, project, words, cx);
+            }
+        }
+    }
+
+    /// The build and the command in a run tab of their own; a missing
+    /// `dotnet-ef` said with its install line and link.
+    fn ef_run(
+        &mut self,
+        command: EfCommand,
+        project: PathBuf,
+        words: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toolchains_before_start(cx);
+        let own = own_tool_folder(ef::TOOL);
+        let dir = project.parent().map(Path::to_path_buf).unwrap_or_default();
+        let path = std::env::var_os("PATH");
+        let Some(program) = ef::find(&dir, own.as_deref(), path.as_deref()) else {
+            self.ef_missing(cx);
+            return;
+        };
+        let index = self.ef_index_projects(cx);
+        let refs: Vec<&str> = index.iter().map(String::as_str).collect();
+        let startup = ef::startup_for(&project, &self.root, &refs);
+        let [build, run] = ef::steps(command, &project, &startup, &words, &program);
+        let name = command.title().trim_end_matches("...").to_string();
+        let kind = weep_run::dotnet::PROJECT.to_string();
+        let steps = vec![
+            RunStep {
+                name: name.clone(),
+                kind: kind.clone(),
+                command: build.command(&self.root),
+            },
+            RunStep {
+                name,
+                kind,
+                command: run.command(&self.root),
+            },
+        ];
+        self.start_run_steps(steps, cx);
+    }
+
+    fn ef_missing(&mut self, cx: &mut Context<Self>) {
+        self.dotnet_tool_missing(ef::TOOL, ef::missing_words(), cx);
+    }
+
+    /// A .NET tool WEEP runs and did not find: said with `text` (its
+    /// install line) and, where `dotnet` is on `PATH`, a link that
+    /// installs it into WEEP's folder.
+    pub(super) fn dotnet_tool_missing(
+        &mut self,
+        tool: &'static str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("{tool} is missing");
+        let can_install = own_tool_folder(tool).is_some()
             && weep_toolchain::find_on("dotnet", std::env::var_os("PATH").as_deref()).is_some();
-        if !can {
-            self.notify(Level::Error, "ilspycmd is missing", Some(text), cx);
+        if !can_install {
+            self.notify(Level::Error, title, Some(text), cx);
             return;
         }
         let weak = cx.weak_entity();
         let install: crate::notifications::LinkFn = Rc::new(move |_, cx| {
-            let _ = weak.update(cx, |this, cx| this.install_ilspycmd(cx));
+            let _ = weak.update(cx, |this, cx| this.install_dotnet_tool(tool, cx));
         });
         self.notifications.update(cx, |n, cx| {
             let link = (super::smart::install::INSTALL_LINK.into(), install);
-            n.push_linked(Level::Error, "ilspycmd is missing", Some(text), link, cx)
+            // Shown whole, as a missing adapter's card: the install lines
+            // are the message's end.
+            let id = n.push_linked(Level::Error, title, Some(text), link, cx);
+            n.show_whole(id);
         });
     }
 
-    /// The link's click: `dotnet tool install --tool-path <WEEP's folder>
-    /// ilspycmd`, off the main thread, in that folder, under WEEP's .NET
-    /// environment.
-    fn install_ilspycmd(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = own_folder() else { return };
+    /// The link's click: `dotnet tool install --tool-path` into WEEP's
+    /// folder (`tools/<tool>`), once at a time, off the main thread, in
+    /// that folder, under WEEP's .NET environment.
+    fn install_dotnet_tool(&mut self, tool: &'static str, cx: &mut Context<Self>) {
+        let Some(folder) = own_tool_folder(tool) else {
+            return;
+        };
         let Some(dotnet) = weep_toolchain::find_on("dotnet", std::env::var_os("PATH").as_deref())
         else {
             return;
         };
-        let package = weep_lang::Package {
-            manager: "dotnet",
-            packages: &[ilspy::PROGRAM],
-        };
-        let Some(args) = weep_lsp::servers::install_args(&package, &folder) else {
-            return;
-        };
-        if !self.dotnet_views.insert("install") {
+        if !self.dotnet.installing.insert(tool) {
             return;
         }
-        self.notify(Level::Info, "Installing ilspycmd...", None, cx);
+        self.notify(Level::Info, format!("Installing {tool}..."), None, cx);
         let env = weep_toolchain::environment_of("dotnet");
         cx.spawn(async move |this, cx| {
             let shown = dotnet.display().to_string();
@@ -374,7 +653,7 @@ impl Workspace {
                     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
                     let mut command = std::process::Command::new(&dotnet);
                     command
-                        .args(&args)
+                        .args(weep_run::dotnet::tool_install_args(&folder, tool))
                         .current_dir(&folder)
                         .stdin(std::process::Stdio::null());
                     for (name, value) in &env {
@@ -383,116 +662,30 @@ impl Workspace {
                             None => command.env_remove(name),
                         };
                     }
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        command.creation_flags(0x0800_0000);
-                    }
+                    weep_toolchain::no_window(&mut command);
                     command.output().map_err(|e| e.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.dotnet_views.remove("install");
+                this.dotnet.installing.remove(tool);
+                let failed = format!("{tool} was not installed");
                 match done {
-                    Ok(output) if output.status.success() => {
-                        this.notify(Level::Success, "Installed ilspycmd", None, cx)
+                    Ok(out) if out.status.success() => {
+                        this.notify(Level::Success, format!("Installed {tool}"), None, cx)
                     }
-                    Ok(output) => {
-                        let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-                        text.push_str(&String::from_utf8_lossy(&output.stdout));
-                        let text = super::smart::install::failure_text(
-                            &shown,
-                            output.status.code(),
-                            &text,
-                        );
-                        this.notify_error("ilspycmd was not installed", text, cx);
+                    Ok(out) => {
+                        let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
+                        text.push_str(&String::from_utf8_lossy(&out.stdout));
+                        let text =
+                            super::smart::install::failure_text(&shown, out.status.code(), &text);
+                        this.notify_error(&failed, text, cx);
                     }
-                    Err(e) => {
-                        let text = format!("{shown}: {e}");
-                        this.notify_error("ilspycmd was not installed", text, cx);
-                    }
+                    Err(e) => this.notify_error(&failed, format!("{shown}: {e}"), cx),
                 }
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// The clipboard's JSON as C# types at the caret of a C# file.
-    fn paste_json(&mut self, shape: Shape, cx: &mut Context<Self>) {
-        if self.present.hidden_language_actions().contains(&PASTE) {
-            cx.propagate();
-            return;
-        }
-        let title = match shape {
-            Shape::Classes => "Paste JSON as Classes",
-            Shape::Records => "Paste JSON as Records",
-        };
-        let Some(editor) = self.active_editor().cloned() else {
-            return;
-        };
-        let path = editor.read(cx).path(cx);
-        let csharp = path
-            .as_deref()
-            .and_then(weep_lang::of_path)
-            .is_some_and(|row| row.id == "csharp");
-        if !csharp {
-            let message = Some("It pastes into a C# file".to_string());
-            self.notify(Level::Info, title, message, cx);
-            return;
-        }
-        let Some(json) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            let message = Some("The clipboard holds no text".to_string());
-            self.notify(Level::Info, title, message, cx);
-            return;
-        };
-        let document = editor.read(cx).document.clone();
-        let (unit, text, line_indent) = {
-            let range = editor.update(cx, |e, cx| e.selection_range(cx));
-            let d = document.read(cx);
-            let text = d.buffer.text();
-            let start = d.buffer.char_to_byte(range.start);
-            let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-            let before = &text[line_start..start];
-            // The caret's line's indent, where only white space is before it.
-            let indent = if before.trim().is_empty() {
-                before.to_string()
-            } else {
-                String::new()
-            };
-            (d.buffer.indent.unit(), text, indent)
-        };
-        let made = match json_classes::to_csharp(&json, shape, &unit) {
-            Ok(made) => made,
-            Err(message) => {
-                self.notify(Level::Info, title, Some(message), cx);
-                return;
-            }
-        };
-        let code = json_classes::indented(&made.code, &line_indent);
-        let range = editor.update(cx, |e, cx| e.selection_range(cx));
-        let mut edits = vec![(range.clone(), code.clone())];
-        let mut shift = 0;
-        for namespace in &made.usings {
-            if let Some((at, put)) = json_classes::using_place(&text, namespace) {
-                if at <= range.start {
-                    shift += put.chars().count();
-                }
-                edits.push((at..at, put));
-            }
-        }
-        let caret = range.start + shift + code.chars().count();
-        editor.update(cx, |e, cx| {
-            e.replace_and_select(edits, std::iter::once(caret..caret).collect(), cx)
-        });
-    }
-}
-
-/// The key of a job running, one of each at a time.
-fn view_key(view: View) -> &'static str {
-    match view {
-        View::Il => "il",
-        View::CSharp => "cs",
     }
 }
 
@@ -501,39 +694,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_assemblys_documents_are_its_own() {
-        let cache = Path::new("/c");
-        let a = documents_folder(cache, Path::new("/w/A/bin/App.dll"));
-        let b = documents_folder(cache, Path::new("/w/B/bin/App.dll"));
-        assert_ne!(a, b);
-        assert!(
-            a.starts_with("/c/decompiled")
-                && a.file_name().unwrap().to_str().unwrap().starts_with("App-")
+    fn solutions_and_projects_outside_the_build_folders() {
+        let entries: Vec<String> = [
+            "b/B.fsproj",
+            "All.slnx",
+            "a/A.csproj",
+            "a/obj/A.csproj",
+            "a/bin/Debug/x.sln",
+            "README.md",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let root = Path::new("/w");
+        let (solutions, projects) = targets(root, &entries);
+        assert_eq!(solutions, [PathBuf::from("/w/All.slnx")]);
+        assert_eq!(
+            projects,
+            [
+                PathBuf::from("/w/a/A.csproj"),
+                PathBuf::from("/w/b/B.fsproj")
+            ]
         );
-        assert_eq!(a, documents_folder(cache, Path::new("/w/A/bin/App.dll")));
-        assert!(result_file(cache).starts_with("/c/decompiled"));
     }
 
-    #[cfg(unix)]
+    /// The join: rung 5's package help and rung 6's check go by one key,
+    /// and a .NET tool of WEEP's own has one folder rule.
     #[test]
-    fn a_failed_build_says_why() {
-        use std::os::unix::process::ExitStatusExt;
-        let output = |text: &str| std::process::Output {
-            status: std::process::ExitStatus::from_raw(1 << 8),
-            stdout: text.as_bytes().to_vec(),
-            stderr: Vec::new(),
-        };
-        let args = vec!["build".to_string(), "/w/App/App.csproj".to_string()];
-        let error = "/w/App/Program.cs(3,1): error CS1002: ; expected [/w/App/App.csproj]\n";
-        assert_eq!(
-            build_failure(&output(error), &args),
-            "dotnet build failed: /w/App/Program.cs(3,1): error CS1002: ; expected [/w/App/App.csproj]"
-        );
-        assert_eq!(
-            build_failure(&output(""), &args),
-            "dotnet build failed (exit code 1)"
-        );
-        let restore = "/usr/share/dotnet/sdk/10.0.404/Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: Assets file '/w/App/obj/project.assets.json' not found. Run a NuGet package restore to generate this file. [/w/App/App.csproj]\n";
-        assert!(build_failure(&output(restore), &args).contains("dotnet restore"));
+    fn the_check_and_the_help_go_by_one_key() {
+        let help = weep_dotnet::manifest_help("dotnet").unwrap();
+        let text = format!(r#"{{"{}": true}}"#, help.lookups_key);
+        let on = weep_settings::Settings::parse(&text).unwrap();
+        assert!(on.weep_nuget_registry_lookups());
+        let off = weep_settings::Settings::parse("{}").unwrap();
+        assert!(!off.weep_nuget_registry_lookups());
+        let config = Path::new("/c");
+        for tool in [ef::TOOL, weep_run::dotnet::ilspy::PROGRAM] {
+            assert_eq!(
+                weep_run::dotnet::tool_folder(config, tool),
+                config.join("tools").join(tool)
+            );
+        }
+    }
+
+    #[test]
+    fn a_vulnerabilitys_code_is_nugets_own() {
+        assert_eq!(audit_code("Low").as_deref(), Some("NU1901"));
+        assert_eq!(audit_code("Moderate").as_deref(), Some("NU1902"));
+        assert_eq!(audit_code("High").as_deref(), Some("NU1903"));
+        assert_eq!(audit_code("Critical").as_deref(), Some("NU1904"));
+        assert_eq!(audit_code("unknown"), None);
     }
 }

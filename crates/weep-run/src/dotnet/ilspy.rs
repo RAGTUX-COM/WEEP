@@ -36,9 +36,6 @@ pub const PROGRAM: &str = "ilspycmd";
 /// folder instead).
 pub const INSTALL_LINE: &str = "dotnet tool install --global ilspycmd";
 
-/// The folder of WEEP's own install, under WEEP's config folder.
-pub const OWN_FOLDER: &str = "tools/ilspycmd";
-
 /// Which view of the assembly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -59,7 +56,8 @@ impl View {
     }
 }
 
-/// `ilspycmd` in WEEP's own folder (`own`: `<config>/tools/ilspycmd`),
+/// `ilspycmd` in WEEP's own folder (`own`: `<config>/tools/ilspycmd`,
+/// [`super::tool_folder`]),
 /// else on `path` (the `PATH` value).
 pub fn find(own: Option<&Path>, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     if let Some(found) = own.and_then(|own| weep_toolchain::find_on(PROGRAM, Some(own.as_os_str())))

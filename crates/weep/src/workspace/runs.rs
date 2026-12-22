@@ -522,6 +522,12 @@ impl Workspace {
         }
     }
 
+    /// Steps of their own (EF Core's build and command, the C# and F#
+    /// pack's rung 6): a new run tab, named by the last step.
+    pub(super) fn start_run_steps(&mut self, steps: Vec<RunStep>, cx: &mut Context<Self>) {
+        self.start_steps(StartTab::New, steps, None, None, cx);
+    }
+
     /// A typed command line from the popup: a tab of its own.
     fn start_run(&mut self, command: Command, name: String, kind: String, cx: &mut Context<Self>) {
         let step = RunStep {

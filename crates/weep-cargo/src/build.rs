@@ -203,6 +203,14 @@ pub trait Project: Send + Sync + std::fmt::Debug {
     /// `choices` without what the project no longer has.
     fn retain(&self, _choices: &mut Choices) {}
 
+    /// Whether the choices are the settings' alone (`choices` reads them
+    /// whole): then each read of the projects takes them from the
+    /// settings again, so a key another action wrote shows at once (.NET's
+    /// active solution).
+    fn choices_follow_settings(&self) -> bool {
+        false
+    }
+
     /// A click on the check box of the node `node`.
     fn toggle(&self, _choices: &mut Choices, _node: &str) -> Result<(), String> {
         Err("Nothing to choose here".into())

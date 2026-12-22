@@ -7,8 +7,13 @@
 //! owner takes with [`Session::poll`] when `wake` says something arrived.
 //! What is sent goes through a writer thread, so a long text never blocks
 //! the caller while the interpreter is busy.
+//!
+//! Two protocols ([`Protocol`]): a driver of WEEP's inside the interpreter
+//! that frames everything (Python's), or the REPL as it is with a sentinel
+//! after each entry ([`crate::sentinel`], F# Interactive's).
 
 use crate::frame::{request, Event, Reader};
+use crate::sentinel::{Merge, PromptFilter, Sentinel};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +29,31 @@ pub struct Spec {
     pub cwd: PathBuf,
     /// Set over the toolchain's variables (these win).
     pub env: Vec<(String, String)>,
+    pub protocol: Protocol,
 }
+
+/// How the console talks with the process.
+#[derive(Clone, Copy, Debug)]
+pub enum Protocol {
+    /// A driver of WEEP's runs inside the interpreter and frames all it
+    /// writes ([`crate::frame`]; Python's).
+    Driver,
+    /// The REPL as it is: entries written as its own input, a sentinel
+    /// after each ([`crate::sentinel`]; F# Interactive's).
+    Sentinel(&'static Sentinel),
+}
+
+impl PartialEq for Protocol {
+    fn eq(&self, other: &Protocol) -> bool {
+        match (self, other) {
+            (Protocol::Driver, Protocol::Driver) => true,
+            (Protocol::Sentinel(a), Protocol::Sentinel(b)) => std::ptr::eq(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Protocol {}
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -35,6 +64,7 @@ pub struct Session {
     child: Arc<Mutex<Child>>,
     input: Option<Sender<Vec<u8>>>,
     events: Receiver<Event>,
+    protocol: Protocol,
 }
 
 impl Session {
@@ -93,54 +123,45 @@ impl Session {
         let child = Arc::new(Mutex::new(child));
 
         let mut readers = Vec::new();
-        if let Some(mut out) = stdout {
-            let (tx, wake) = (tx.clone(), wake.clone());
+        // The sentinel's two streams meet here before their events go out.
+        let merge = Arc::new(Mutex::new(Merge::default()));
+        if let Some(out) = stdout {
+            let (tx, wake, merge) = (tx.clone(), wake.clone(), merge.clone());
+            let protocol = spec.protocol;
             readers.push(std::thread::spawn(move || {
-                let mut reader = Reader::default();
-                let mut buf = [0u8; 8192];
-                loop {
-                    let n = match out.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
+                let mut prompt = match protocol {
+                    Protocol::Sentinel(s) => Some(PromptFilter::new(s.prompt)),
+                    Protocol::Driver => None,
+                };
+                read_frames(out, false, &tx, &wake, |events, end| {
+                    let Protocol::Sentinel(s) = protocol else {
+                        return events;
                     };
-                    for e in reader.feed(&buf[..n]) {
-                        let _ = tx.send(e);
+                    let mut events = match prompt.as_mut() {
+                        Some(p) => p.feed(events),
+                        None => events,
+                    };
+                    if end {
+                        events.extend(
+                            prompt
+                                .as_mut()
+                                .map(PromptFilter::finish)
+                                .unwrap_or_default(),
+                        );
                     }
-                    wake();
-                }
-                for e in reader.finish() {
-                    let _ = tx.send(e);
-                }
+                    lock(&merge).feed(events, false, s.status)
+                });
             }));
         }
-        if let Some(mut err) = stderr {
+        if let Some(err) = stderr {
             let (tx, wake) = (tx.clone(), wake.clone());
-            readers.push(std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                let mut pending: Vec<u8> = Vec::new();
-                loop {
-                    let n = match err.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    pending.extend_from_slice(&buf[..n]);
-                    // Whole characters only.
-                    let cut = match std::str::from_utf8(&pending) {
-                        Ok(_) => pending.len(),
-                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                        Err(_) => pending.len(),
-                    };
-                    let text = String::from_utf8_lossy(&pending[..cut]).into_owned();
-                    pending.drain(..cut);
-                    if !text.is_empty() {
-                        let _ = tx.send(Event::Output { text, error: true });
-                        wake();
-                    }
-                }
-                if !pending.is_empty() {
-                    let text = String::from_utf8_lossy(&pending).into_owned();
-                    let _ = tx.send(Event::Output { text, error: true });
-                }
+            let protocol = spec.protocol;
+            readers.push(std::thread::spawn(move || match protocol {
+                Protocol::Driver => read_text(err, &tx, &wake),
+                // The sentinel's done frame comes on this stream too.
+                Protocol::Sentinel(s) => read_frames(err, true, &tx, &wake, |events, _| {
+                    lock(&merge).feed(events, true, s.status)
+                }),
             }));
         }
         let input = stdin.map(|mut stdin| {
@@ -171,13 +192,19 @@ impl Session {
             let _ = tx.send(Event::Exited(code));
             wake();
         });
-        Ok(Session {
+        let session = Session {
             pid,
             program,
             child,
             input,
             events: rx,
-        })
+            protocol: spec.protocol,
+        };
+        if let Protocol::Sentinel(s) = spec.protocol {
+            // The REPL says it is up through the ready frame this prints.
+            session.send(s.prelude.as_bytes().to_vec())?;
+        }
+        Ok(session)
     }
 
     pub fn pid(&self) -> u32 {
@@ -196,12 +223,19 @@ impl Session {
 
     /// Sends `source` to be run.
     pub fn execute(&self, source: &str) -> Result<(), String> {
-        self.send(request('x', source))
+        match self.protocol {
+            Protocol::Driver => self.send(request('x', source)),
+            Protocol::Sentinel(s) => self.send((s.entry)(source).into_bytes()),
+        }
     }
 
-    /// Answers an `input()` with `line`.
+    /// Answers an `input()` with `line`. A REPL with no driver reads its
+    /// entries from the same pipe, so it is never asked.
     pub fn answer(&self, line: &str) -> Result<(), String> {
-        self.send(request('l', line))
+        match self.protocol {
+            Protocol::Driver => self.send(request('l', line)),
+            Protocol::Sentinel(_) => Err("this console reads no input".into()),
+        }
     }
 
     fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
@@ -259,5 +293,74 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+fn lock(merge: &Mutex<Merge>) -> std::sync::MutexGuard<'_, Merge> {
+    merge.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads a stream of frames and raw bytes (raw bytes as the error stream's
+/// output when `error`), each piece's events through `map` (`true` at the
+/// stream's end) and on to the owner.
+fn read_frames(
+    mut stream: impl Read,
+    error: bool,
+    tx: &Sender<Event>,
+    wake: &Wake,
+    mut map: impl FnMut(Vec<Event>, bool) -> Vec<Event>,
+) {
+    let mut reader = Reader::default();
+    let mut buf = [0u8; 8192];
+    let as_stream = |events: Vec<Event>| -> Vec<Event> {
+        events
+            .into_iter()
+            .map(|e| match e {
+                Event::Output { text, .. } if error => Event::Output { text, error: true },
+                e => e,
+            })
+            .collect()
+    };
+    loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for e in map(as_stream(reader.feed(&buf[..n])), false) {
+            let _ = tx.send(e);
+        }
+        wake();
+    }
+    for e in map(as_stream(reader.finish()), true) {
+        let _ = tx.send(e);
+    }
+}
+
+/// Reads the error stream as text, whole characters at a time.
+fn read_text(mut err: impl Read, tx: &Sender<Event>, wake: &Wake) {
+    let mut buf = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let n = match err.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&buf[..n]);
+        // Whole characters only.
+        let cut = match std::str::from_utf8(&pending) {
+            Ok(_) => pending.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => pending.len(),
+        };
+        let text = String::from_utf8_lossy(&pending[..cut]).into_owned();
+        pending.drain(..cut);
+        if !text.is_empty() {
+            let _ = tx.send(Event::Output { text, error: true });
+            wake();
+        }
+    }
+    if !pending.is_empty() {
+        let text = String::from_utf8_lossy(&pending).into_owned();
+        let _ = tx.send(Event::Output { text, error: true });
     }
 }

@@ -425,7 +425,7 @@ impl SmartMode {
 /// WEEP's own folder for language servers (rule 4 of admission: where an
 /// install the user clicked for goes, a folder per server): `servers` in
 /// WEEP's config folder.
-fn servers_dir() -> Option<PathBuf> {
+pub(super) fn servers_dir() -> Option<PathBuf> {
     Some(weep_settings::weep_config_dir()?.join("servers"))
 }
 
@@ -1507,7 +1507,7 @@ impl Workspace {
         // the user to read go to no server (roslyn-ls would read a
         // decompiled type as a loose file of its own, its references
         // unresolved, and mark it with errors).
-        if super::dotnet_tools::is_generated(&path) {
+        if super::dotnet_views::is_generated(&path) {
             return;
         }
         let Some(uri) = weep_lsp::uri(&path) else {
@@ -3910,21 +3910,40 @@ impl Workspace {
             context_lines: settings.quick_fixes_preview_context_lines(),
             merge_deletes_inserts: settings.quick_fixes_preview_merge_deletes_inserts(),
         };
-        let lines = editor.update(cx, |e, cx| {
-            let doc = e.document.read(cx);
-            let (Some(path), Some(edit)) = (doc.path.clone(), action.edit.as_ref()) else {
-                return Vec::new();
-            };
-            let text = doc.buffer.text();
-            weep_lsp::workspace_edit_files(edit)
-                .into_iter()
-                .find(|f| weep_lsp::path(&f.uri).as_deref() == Some(path.as_path()))
-                .map(|f| {
-                    let changes = weep_lsp::changes(&text, &f.edits, enc);
-                    weep_lsp::preview::preview(&text, &changes, options)
-                })
-                .unwrap_or_default()
-        });
+        // Every file the edit reaches (the C# and F# pack's rung 6): the
+        // editor's first, the others under their names, an open document's
+        // unsaved text where there is one, else the disk's.
+        let lines = match action.edit.as_ref() {
+            None => Vec::new(),
+            Some(edit) => {
+                let current = editor.read(cx).document.read(cx).path.clone();
+                let open: Vec<(PathBuf, String)> = weep_lsp::workspace_edit_files(edit)
+                    .iter()
+                    .filter_map(|f| weep_lsp::path(&f.uri))
+                    .filter_map(|p| {
+                        let doc = self.document_at(&p, cx)?;
+                        let text = doc.read(cx).buffer.text();
+                        Some((p, text))
+                    })
+                    .collect();
+                let read = |p: &Path| {
+                    open.iter()
+                        .find(|(o, _)| o == p)
+                        .map(|(_, t)| t.clone())
+                        .or_else(|| std::fs::read_to_string(p).ok())
+                };
+                let root = self.root.clone();
+                let name = |p: &Path| relative_display(&root, p);
+                weep_lsp::preview::preview_workspace_edit(
+                    edit,
+                    enc,
+                    options,
+                    current.as_deref(),
+                    &read,
+                    &name,
+                )
+            }
+        };
         editor.update(cx, |e, cx| e.set_quick_fix_preview(source, item, lines, cx));
     }
 

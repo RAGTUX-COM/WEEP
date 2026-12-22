@@ -17,7 +17,7 @@
 //! - [`dedent`]: a selection's common indent taken off, as
 //!   `textwrap.dedent` does, so a method's body runs at the top level.
 
-use crate::session::Spec;
+use crate::session::{Protocol, Spec};
 use std::path::Path;
 
 /// WEEP's driver, run with `-c` (nothing is written to disk).
@@ -42,6 +42,7 @@ pub fn spec(root: &Path, env: Vec<(String, String)>) -> Spec {
         args: vec!["-u".into(), "-c".into(), DRIVER.into()],
         cwd: root.to_path_buf(),
         env,
+        protocol: Protocol::Driver,
     }
 }
 
@@ -295,34 +296,10 @@ pub fn statement_at(text: &str, line: usize) -> Option<std::ops::Range<usize>> {
     Some(start..end + 1)
 }
 
-/// `text` with the indent its lines share taken off (blank lines don't
-/// count), as `textwrap.dedent`.
+/// `text` with the indent its lines share taken off (the common
+/// [`crate::dedent`]).
 pub fn dedent(text: &str) -> String {
-    let common = text
-        .split('\n')
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let n = l.len() - l.trim_start_matches([' ', '\t']).len();
-            &l[..n]
-        })
-        .reduce(|a, b| {
-            let n = a
-                .chars()
-                .zip(b.chars())
-                .take_while(|(x, y)| x == y)
-                .map(|(x, _)| x.len_utf8())
-                .sum();
-            &a[..n]
-        })
-        .unwrap_or("")
-        .to_string();
-    text.split('\n')
-        .map(|l| {
-            l.strip_prefix(common.as_str())
-                .unwrap_or(l.trim_start_matches([' ', '\t']))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    crate::dedent(text)
 }
 
 #[cfg(test)]

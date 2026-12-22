@@ -471,7 +471,12 @@ impl RunView {
                 div()
                     .flex_shrink_0()
                     .id(ElementId::NamedInteger(
-                        SharedString::from(format!("run-link-{}-{}", piece.source, ix)),
+                        // A wrapped line's rows each hold a part of the link:
+                        // the row's start tells their ids apart.
+                        SharedString::from(format!(
+                            "run-link-{}-{}-{}",
+                            piece.source, ix, piece.span.start
+                        )),
                         k as u64,
                     ))
                     .when(hovered, |d| {

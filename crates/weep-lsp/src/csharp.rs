@@ -554,3 +554,143 @@ fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
         &text[..200.min(text.len())]
     );
 }
+
+/// The C# and F# pack's rung 6: a quick fix whose edit is in another file
+/// (Roslyn's "Generate method" for a call into another file's class),
+/// resolved lazily (`codeAction/resolve`) and previewed whole
+/// (`preview::preview_workspace_edit`): the other file under its name, the
+/// generated method's lines marked as added.
+#[test]
+fn roslyn_ls_previews_a_fix_in_another_file() {
+    use lsp_types::request::CodeActionResolveRequest;
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    // The project gets a second file and the program a call into it.
+    let shapes = "namespace Probe;\n\npublic static class Shapes\n{\n}\n";
+    std::fs::write(fx.root.join("Shapes.cs"), shapes).unwrap();
+    let program = "namespace Probe;\n\npublic static class Program\n{\n    public static int Main()\n    {\n        return Shapes.Scale(2);\n    }\n}\n";
+    std::fs::write(fx.root.join("Program.cs"), program).unwrap();
+    let row = weep_lang::server("roslyn").unwrap();
+    let mut command = match servers::find(row, &fx.root, None) {
+        Ok(c) => c,
+        Err(m) => {
+            eprintln!("skipped: {}", m.summary());
+            return;
+        }
+    };
+    if command
+        .program
+        .file_name()
+        .is_some_and(|n| n == "csharp-ls")
+    {
+        eprintln!("skipped: roslyn-ls is not on PATH");
+        return;
+    }
+    fx.scratch(&mut command);
+    let settings = serde_json::Map::new();
+    let mut h = Harness::start_command(
+        &command,
+        &fx.root,
+        servers::config(row, &settings),
+        servers::sections(row, &settings),
+    );
+    if let Some(open) = command.program_row().and_then(|p| p.open_projects.as_ref()) {
+        let files = [fx.root.join("Probe.csproj"), fx.root.join("Program.cs")];
+        let (method, params) = crate::projects::opening(open, &fx.root, files).unwrap();
+        h.client.notify_raw(method, params);
+    }
+    h.client
+        .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: fx.program.clone(),
+                language_id: "csharp".into(),
+                version: 1,
+                text: program.into(),
+            },
+        });
+    let diagnostics = pulled(&mut h, &fx, 180, |codes| {
+        codes.iter().any(|c| c == "CS0117")
+    });
+    let missing: Vec<Diagnostic> = diagnostics
+        .into_iter()
+        .filter(|d| code(d) == "CS0117")
+        .collect();
+    let actions = h.ask::<CodeActionRequest>(
+        60,
+        || CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: fx.program.clone(),
+            },
+            range: missing[0].range,
+            context: CodeActionContext {
+                diagnostics: missing.clone(),
+                only: None,
+                trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        },
+        |v| {
+            v.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|x| x["title"].as_str().is_some_and(|t| t.contains("Scale")))
+            })
+        },
+    );
+    let generate = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Generate method"))
+        })
+        .unwrap_or_else(|| panic!("{actions:#}"))
+        .clone();
+    // Sent without its edit: resolved only when the preview asks.
+    assert!(generate.get("edit").is_none(), "{generate:#}");
+    let action: lsp_types::CodeAction = serde_json::from_value(generate).unwrap();
+    let resolved =
+        h.ask::<CodeActionResolveRequest>(60, || action.clone(), |v| v.get("edit").is_some());
+    let resolved: lsp_types::CodeAction = serde_json::from_value(resolved).unwrap();
+    let edit = resolved.edit.unwrap();
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
+    let root = fx.root.clone();
+    let name = |p: &std::path::Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
+    let lines = crate::preview::preview_workspace_edit(
+        &edit,
+        h.client.encoding(),
+        crate::preview::Options::default(),
+        crate::path(&fx.program).as_deref(),
+        &read,
+        &name,
+    );
+    let shown: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            if l.heading {
+                format!("# {}", l.text)
+            } else {
+                l.text.clone()
+            }
+        })
+        .collect();
+    assert_eq!(
+        shown.first().map(String::as_str),
+        Some("# Shapes.cs"),
+        "{shown:#?}"
+    );
+    assert!(shown.iter().any(|l| l.contains("Scale(int")), "{shown:#?}");
+    assert!(!shown.iter().any(|l| l == "# Program.cs"), "{shown:#?}");
+    let added = lines.iter().find(|l| l.text.contains("Scale(int")).unwrap();
+    assert!(
+        added
+            .spans
+            .iter()
+            .all(|(_, m)| *m == crate::preview::Mark::Added),
+        "{added:?}"
+    );
+}
