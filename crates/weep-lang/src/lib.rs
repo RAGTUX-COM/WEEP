@@ -103,6 +103,12 @@ pub struct Language {
     /// admission: such a manifest is read only beside a file of the
     /// language).
     pub manifest_alone: bool,
+    /// More build tools beside [`Language::build_tool`], each with the file
+    /// names of its manifests: a language built by either of two (the Java
+    /// and Kotlin pack's Gradle, then Maven, `docs/java.md`, rung 5). Each
+    /// is shown, read and helped as the first is, under the same
+    /// [`Language::manifest_alone`].
+    pub more_build_tools: &'static [(&'static str, &'static [&'static str])],
     /// The `"type"`s of `run.json` rows that are this language's.
     pub run_types: &'static [&'static str],
     /// How a test of a type or file is named from what it tests, each with
@@ -695,7 +701,7 @@ pub fn test_runner_of_run_type(kind: &str) -> Option<&'static str> {
 pub fn of_manifest(path: &Path) -> Option<&'static Language> {
     LANGUAGES
         .iter()
-        .find(|l| l.build_tool.is_some() && l.is_manifest(path))
+        .find(|l| l.build_tool_of_manifest(path).is_some())
 }
 
 /// The languages present in a workspace that holds the files at `paths`
@@ -718,7 +724,10 @@ pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Lan
             if !seen[ix]
                 && (of == Some(l.id)
                     || (l.manifest_alone
-                        && name.is_some_and(|n| l.manifests.iter().any(|m| manifest_named(m, n)))))
+                        && name.is_some_and(|n| {
+                            l.build_tools()
+                                .any(|(_, ms)| ms.iter().any(|m| manifest_named(m, n)))
+                        })))
             {
                 seen[ix] = true;
             }
@@ -743,11 +752,29 @@ impl Language {
         self.servers.iter().filter_map(|id| server(id))
     }
 
-    /// Whether a file named `name` is one of its build tool's manifests.
+    /// Whether a file named `name` is one of its build tools' manifests.
     pub fn is_manifest(&self, path: &Path) -> bool {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| self.manifests.iter().any(|m| manifest_named(m, n)))
+        self.build_tool_of_manifest(path).is_some()
+    }
+
+    /// Its build tools, each with the file names of its manifests:
+    /// [`Language::build_tool`]'s, then [`Language::more_build_tools`].
+    pub fn build_tools(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static [&'static str])> + '_ {
+        self.build_tool
+            .map(|tool| (tool, self.manifests))
+            .into_iter()
+            .chain(self.more_build_tools.iter().copied())
+    }
+
+    /// The build tool whose manifest the file at `path` is, by its name
+    /// ([`manifest_named`]: a name, or `*.<extension>`).
+    pub fn build_tool_of_manifest(&self, path: &Path) -> Option<&'static str> {
+        let name = path.file_name().and_then(|n| n.to_str())?;
+        self.build_tools()
+            .find(|(_, manifests)| manifests.iter().any(|m| manifest_named(m, name)))
+            .map(|(tool, _)| tool)
     }
 }
 
@@ -1745,10 +1772,14 @@ mod tests {
             assert_eq!(of_manifest(Path::new(path)), None, "{path}");
         }
         // Every other row's manifest brings its language, but Go's (its
-        // rung 5: a `go.mod` alone brings nothing, decision 2).
+        // rung 5: a `go.mod` alone brings nothing, decision 2) and Java's
+        // and Kotlin's (`docs/java.md`, rung 5: a build file alone brings
+        // nothing).
         assert!(LANGUAGES
             .iter()
-            .filter(|l| !["python", "go"].contains(&l.id) && !l.manifests.is_empty())
+            .filter(
+                |l| !["python", "go", "java", "kotlin"].contains(&l.id) && !l.manifests.is_empty()
+            )
             .all(|l| l.manifest_alone));
         assert_eq!(of_run_type("python"), Some(py));
         assert_eq!(of_run_type("python-tests"), Some(py));
@@ -2195,6 +2226,50 @@ mod tests {
         );
         assert_eq!(MARKED.root_on_disk(w, &w.join("other/main.go")), w);
     }
+
+    /// The Java and Kotlin pack's rung 5: one row names two build tools
+    /// (`more_build_tools`), each with its manifests, read only beside a
+    /// file of the row (`manifest_alone` false); `pom.xml`, which has no
+    /// row of its own, is found as Maven's manifest of Java's row.
+    #[test]
+    fn a_row_may_name_two_build_tools() {
+        for id in ["java", "kotlin"] {
+            let row = language(id).unwrap();
+            let tools: Vec<&str> = row.build_tools().map(|(t, _)| t).collect();
+            assert_eq!(tools, ["gradle", "maven"], "{id}");
+            assert!(!row.manifest_alone);
+        }
+        let java = language("java").unwrap();
+        for (file, tool) in [
+            ("/w/pom.xml", "maven"),
+            ("/w/app/build.gradle.kts", "gradle"),
+            ("/w/settings.gradle", "gradle"),
+            ("/w/gradle/libs.versions.toml", "gradle"),
+        ] {
+            assert_eq!(of_manifest(Path::new(file)), Some(java), "{file}");
+            assert_eq!(
+                java.build_tool_of_manifest(Path::new(file)),
+                Some(tool),
+                "{file}"
+            );
+            assert!(java.is_manifest(Path::new(file)));
+        }
+        assert!(of_path(Path::new("/w/pom.xml")).is_none());
+        assert!(present(["pom.xml", "build.gradle"])
+            .iter()
+            .all(|l| l.id != "java" && l.id != "kotlin"));
+        // The field reads back from a pack's TOML as written.
+        let rows = parse_rows(
+            "[[language]]\nid = \"x\"\nname = \"X\"\nextensions = [\"x\"]\nbuild_tool = \"a\"\nmanifests = [\"a.txt\"]\nmore_build_tools = [{ name = \"b\", manifests = [\"b.txt\"] }]\n",
+        )
+        .unwrap();
+        let x = &rows.languages[0];
+        assert_eq!(
+            x.build_tools().collect::<Vec<_>>(),
+            [("a", &["a.txt"][..]), ("b", &["b.txt"][..])]
+        );
+        assert_eq!(x.build_tool_of_manifest(Path::new("b.txt")), Some("b"));
+    }
 }
 
 /// The web pack's step 7 (`docs/web/frameworks.md`): the components' rows,
@@ -2538,6 +2613,7 @@ mod frameworks {
     /// The two parts of a marker's answer: what the file's folder says
     /// (asked per folder) and what the index says (asked once an index),
     /// the answer either; and which files' text feeds which part.
+
     #[test]
     fn a_markers_answer_is_its_folders_part_or_its_index_part() {
         let tailwind = server("tailwind").unwrap();

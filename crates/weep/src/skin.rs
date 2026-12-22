@@ -1449,12 +1449,11 @@ mod glyph_tests {
     fn every_build_tools_glyph_is_in_the_bundled_mono_font() {
         let fonts = fonts();
         for row in weep_lang::LANGUAGES {
-            let Some(tool) = crate::pack::build_tool(row) else {
-                continue;
-            };
-            for c in tool.words.glyph.chars() {
-                for (name, font) in &fonts {
-                    assert!(font.has(c), "{}'s glyph {c:?} is not in {name}", tool.id);
+            for (tool, _) in crate::pack::build_tools(row) {
+                for c in tool.words.glyph.chars() {
+                    for (name, font) in &fonts {
+                        assert!(font.has(c), "{}'s glyph {c:?} is not in {name}", tool.id);
+                    }
                 }
             }
         }

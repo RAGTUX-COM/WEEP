@@ -7757,6 +7757,29 @@ an estimate.
 | `go.mod` help's proxy answers kept | 30 minutes; a request's timeout 10 s; at most 60 versions in completion | `weep_gomod::registry`, `help`, as PyPI's and npm's |
 | `go.mod` help's words | "latest: vX", "not looked up: …", "`go mod tidy` adds it", "Update version to vX" | `weep_gomod::help` |
 
+## Java and Kotlin, rung 5: the build tools (WEEP's own, the `java-build` lane, 2026-12-22)
+
+`docs/java.md`, "Rung 5: build". Fleet 1.48 had a `gradle` and a `maven` run type, Gradle's
+import action and the keys `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, but
+no tree of a build's projects that could be reached offline, and IDEA's Gradle and Maven tools
+were not seen live (the probe's Maven pass was not reached). Every value here is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Gradle's tool | "Gradle", the header "Projects", the icon `weep/file-groovy` (Fleet's `build.gradle` icon is Gradle's elephant, not taken), the tui glyph `▲`; "Open a folder with a Gradle build to see its projects", "The Gradle build was not read", "Reading the Gradle build…" | `weep_gradle::project::WORDS` |
+| Maven's tool | "Maven", the header "Modules", the icon `weep/file-java`, the tui glyph `▼`; "Open a folder with a pom.xml to see its modules", "pom.xml was not read", "Reading pom.xml…" | `weep_maven::project::WORDS` |
+| Both present | the tool's title "Gradle and Maven" under Gradle's icon | `pack::build_tool_title` (every pair's form) |
+| Gradle's tree | a project's "Tasks" (by Gradle's group, sorted, "other" last; the note "from the build script" until listed, then the count), "Dependencies" (`g:a`, note "version · configuration"), "Projects"; the root's note "Gradle 8.14.4 (wrapper)" or "gradle", its tooltip the folder and the program | `weep_gradle::project` |
+| The tasks a plugin brings before Gradle is asked | `assemble`, `build`, `clean`, `check`; with a JVM plugin `classes`, `jar`, `javadoc`, `test`; `application`'s `run`, `installDist`, `distZip`; Spring Boot's `bootRun`; always `dependencies`, `tasks` (Gradle's own names, groups and descriptions) | `weep_gradle::tasks::from_plugins` |
+| Maven's tree | a module's "Lifecycle" (`clean validate compile test package verify install site deploy`, IDEA's list by its help pages), "Plugins" (a plugin's prefix, else `g:a:v`, its executions' goals under it), "Dependencies" (note "version · scope"), "Modules"; the root's "Profiles" as check boxes ("active by default") | `weep_maven::project`, `pom::PHASES` |
+| The clicks' words | "Reload project", "Download dependencies"; a row named "gradle :app:run", "mvn compile (core)", "Reload project (shop)" | both `project.rs` |
+| The notes under the tree | "Tasks are read from the build scripts; Reload project asks Gradle for all of them", "The included build x is not shown", "gradlew downloads Gradle from services.gradle.org on the first click" (with "(not services.gradle.org)" for another host), "mvnw downloads Maven from … on the first click", "The module x holds no pom.xml" | both `project.rs` |
+| Modules followed | 8 levels deep | `weep_maven::project::DEPTH` |
+| The lookups row | "Look up artifacts on Maven Central" | `settings_schema.rs`, beside Go's |
+| Central's answers kept | 30 minutes; a request's timeout 10 s; at most 60 versions in completion; a metadata file read up to 4 MB | `weep_maven::central`, `help`, as Go's |
+| The helps' words | "latest: x", "not looked up: the build names the repository x", "not looked up: a SNAPSHOT", "A newer version of `g:a` is available: x", "No artifact `g:a` on Maven Central", "Update version to x" | `weep_maven::help` |
+| Maven's version order | Maven's `ComparableVersion` in its main rules (qualifiers `alpha` < `beta` < `milestone` < `rc` < `snapshot` < a release < `sp` < any other word, as `-jre`); `ea`, `preview`, `dev` read as `rc`'s rank (pre-releases) | `weep_maven::central::MavenVersion` |
+
 ## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
 
 The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on

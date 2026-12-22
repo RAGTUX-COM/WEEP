@@ -79,12 +79,23 @@ struct LanguageDoc {
     manifests: Vec<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     manifest_alone: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more_build_tools: Vec<BuildToolDoc>,
     #[serde(default)]
     run_types: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     test_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     output_links: Vec<String>,
+}
+
+/// One of [`Language::more_build_tools`]: a build tool and its manifests.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BuildToolDoc {
+    name: String,
+    #[serde(default)]
+    manifests: Vec<String>,
 }
 
 /// One of [`Language::test_runners`]: the run.json type and its runner.
@@ -418,6 +429,9 @@ impl LanguageDoc {
             build_tool: opt(self.build_tool),
             manifests: texts(self.manifests),
             manifest_alone: self.manifest_alone,
+            more_build_tools: all(self.more_build_tools, |b| {
+                (text(b.name), texts(b.manifests))
+            }),
             run_types: texts(self.run_types),
             test_names: texts(self.test_names),
             output_links: texts(self.output_links),
@@ -685,6 +699,14 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 build_tool: o(l.build_tool),
                 manifests: v(l.manifests),
                 manifest_alone: l.manifest_alone,
+                more_build_tools: l
+                    .more_build_tools
+                    .iter()
+                    .map(|(name, manifests)| BuildToolDoc {
+                        name: s(name),
+                        manifests: v(manifests),
+                    })
+                    .collect(),
                 run_types: v(l.run_types),
                 test_names: v(l.test_names),
                 output_links: v(l.output_links),

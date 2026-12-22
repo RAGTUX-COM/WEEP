@@ -1,0 +1,343 @@
+use super::*;
+use std::process::Command;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn labels(nodes: &[Node]) -> Vec<String> {
+    nodes.iter().map(|n| n.label.clone()).collect()
+}
+
+fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let root = base.join("shop");
+    let cache = base.join("cache");
+    write(
+        &root,
+        "settings.gradle",
+        "rootProject.name = 'shop'\ninclude 'app', 'libs:core'\n",
+    );
+    write(&root, "app/build.gradle", "plugins { id 'application' }\ndependencies {\n  implementation project(':libs:core')\n  implementation libs.commons.lang3\n  testImplementation 'junit:junit:4.13.2'\n}\napplication { mainClass = 'demo.App' }\n");
+    write(
+        &root,
+        "libs/core/build.gradle.kts",
+        "plugins { `java-library` }\n",
+    );
+    write(&root, "gradle/libs.versions.toml", "[versions]\nlang3 = \"3.12.0\"\n[libraries]\ncommons-lang3 = { module = \"org.apache.commons:commons-lang3\", version.ref = \"lang3\" }\n");
+    (dir, root, cache)
+}
+
+#[test]
+fn a_build_reads_as_its_projects_tasks_and_dependencies() {
+    let (_dir, root, cache) = fixture();
+    // Read from a subproject's folder or the catalog's, the build answers.
+    let project = load_with(&root.join("app"), Some(cache.clone())).unwrap();
+    assert_eq!(project.root(), root.as_path());
+    assert_eq!(
+        load_with(&root.join("gradle"), Some(cache.clone()))
+            .unwrap()
+            .root(),
+        root.as_path()
+    );
+    for covered in [
+        "settings.gradle",
+        "app/build.gradle",
+        "libs/core/build.gradle.kts",
+        "gradle/libs.versions.toml",
+    ] {
+        assert!(project.covers(&root.join(covered)), "{covered}");
+    }
+    assert!(!project.covers(&root.join("other/build.gradle")));
+    let tree = project.tree(&Value::Null);
+    let shop = &tree[0];
+    assert_eq!(shop.label, "shop");
+    assert_eq!(
+        shop.actions
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Reload project", "Download dependencies"]
+    );
+    // The root applies no plugin: Gradle's help tasks alone.
+    assert_eq!(labels(&shop.children), ["Tasks", "Projects"]);
+    assert_eq!(shop.children[0].note, "from the build script");
+    let subs = &shop.children[1].children;
+    assert_eq!(labels(subs), ["app", "libs"]);
+    let app = &subs[0];
+    assert_eq!(app.note, ":app");
+    let groups = &app.children[0].children;
+    assert_eq!(
+        labels(groups),
+        [
+            "application",
+            "build",
+            "distribution",
+            "documentation",
+            "help",
+            "verification"
+        ]
+    );
+    assert_eq!(labels(&groups[0].children), ["run"]);
+    let deps = &app.children[1].children;
+    assert_eq!(
+        labels(deps),
+        ["org.apache.commons:commons-lang3", "junit:junit"]
+    );
+    assert_eq!(deps[0].note, "3.12.0 · implementation");
+    assert_eq!(labels(&subs[1].children[1].children), ["core"]);
+    let row = project
+        .launch(&Value::Null, "task::app:run", "run")
+        .unwrap()
+        .row;
+    assert_eq!(row["type"], "command");
+    assert_eq!(row["args"], json!([":app:run"]));
+    assert_eq!(row["workingDir"], root.display().to_string());
+    assert_eq!(row["name"], "gradle :app:run");
+    let row = project
+        .launch(&Value::Null, "task::tasks", "run")
+        .unwrap()
+        .row;
+    assert_eq!(row["args"], json!(["tasks"]));
+    assert!(project
+        .launch(&Value::Null, "task::app:nothing", "run")
+        .is_none());
+    // Reload: WEEP's init script, written into the cache, and the listing's file.
+    let row = project
+        .launch(&Value::Null, "project::", "reload")
+        .unwrap()
+        .row;
+    let args: Vec<String> = row["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(args[0], "--init-script");
+    assert_eq!(
+        std::fs::read_to_string(&args[1]).unwrap(),
+        tasks::INIT_SCRIPT
+    );
+    assert_eq!(args[2], "--no-configuration-cache");
+    assert_eq!(
+        args[3],
+        format!("-PweepOut={}", tasks::listing_file(&cache, &root).display())
+    );
+    assert_eq!(args[4], "weepTasks");
+    let row = project
+        .launch(&Value::Null, "project::", "download")
+        .unwrap()
+        .row;
+    assert_eq!(
+        row["args"].as_array().unwrap().last().unwrap(),
+        "weepResolve"
+    );
+    assert!(project.reads_again_after("project::", "reload"));
+    assert!(!project.reads_again_after("task::build", "run"));
+    assert_eq!(
+        project.notes(&Value::Null)[0],
+        "Tasks are read from the build scripts; Reload project asks Gradle for all of them"
+    );
+
+    // Gradle's own listing, once written: its projects and tasks.
+    let listing = format!(
+        "weep-gradle-tasks 1\nP\t:\t{r}\tshop\nT\t:\tbuildEnvironment\thelp\tDisplays all buildscript dependencies.\nP\t:app\t{r}/app\tapp\nT\t:app\tcompileJava\t\tCompiles main Java source.\nT\t:app\trun\tapplication\tRuns this project as a JVM application\n",
+        r = root.display()
+    );
+    write(
+        &cache,
+        tasks::listing_file(&cache, &root)
+            .strip_prefix(&cache)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        &listing,
+    );
+    let project = load_with(&root, Some(cache.clone())).unwrap();
+    let tree = project.tree(&Value::Null);
+    assert_eq!(labels(&tree[0].children[1].children), ["app"]);
+    let app = &tree[0].children[1].children[0];
+    assert_eq!(app.children[0].note, "2");
+    assert_eq!(labels(&app.children[0].children), ["application", "other"]);
+    assert!(project.notes(&Value::Null).is_empty());
+    // A script edited after the listing: the text again.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let f = std::fs::File::options()
+        .write(true)
+        .open(root.join("app/build.gradle"))
+        .unwrap();
+    f.set_modified(later).unwrap();
+    let project = load_with(&root, Some(cache.clone())).unwrap();
+    assert_eq!(
+        project.tree(&Value::Null)[0].children[0].note,
+        "from the build script"
+    );
+}
+
+#[test]
+fn the_wrapper_is_the_program_once_its_gradle_is_downloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "settings.gradle", "");
+    write(root, "gradlew", "#!/bin/sh\n");
+    let url = "https://services.gradle.org/distributions/gradle-8.14.4-bin.zip";
+    write(
+        root,
+        "gradle/wrapper/gradle-wrapper.properties",
+        &format!("distributionUrl={}\n", url.replace(':', "\\:")),
+    );
+    assert_eq!(wrapper_url(root).as_deref(), Some(url));
+    assert_eq!(wrapper_version(url).as_deref(), Some("8.14.4"));
+    let home = root.join("gh");
+    assert!(wrapper_installed(url, &home).is_none());
+    write(
+        &home,
+        "wrapper/dists/gradle-8.14.4-bin/3abc/gradle-8.14.4/bin/gradle",
+        "",
+    );
+    assert!(wrapper_installed(url, &home).is_some());
+    if tools::on_path("gradle").is_none() {
+        let p = program(root);
+        assert!(matches!(p.how, How::WrapperDownloads(_)));
+        assert_eq!(p.program, root.join("gradlew").display().to_string());
+        let project = load_with(root, None).unwrap();
+        assert_eq!(
+            project.notes(&Value::Null)[1],
+            "gradlew downloads Gradle from services.gradle.org on the first click"
+        );
+    }
+}
+
+/// The scratch homes a live test gives every JVM, so that nothing is
+/// written into the account's real home (a JVM's `user.home` is the
+/// account's, not `HOME`).
+fn jvm_env(cmd: &mut Command, home: &Path) {
+    cmd.env(
+        "JAVA_TOOL_OPTIONS",
+        format!("-Duser.home={}", home.display()),
+    )
+    .env("GRADLE_USER_HOME", home.join(".gradle"))
+    .env("HOME", home);
+}
+
+/// Gradle itself on a dependency-free two-project build, offline and with
+/// no daemon (`--offline --no-daemon` added to the rows the tree starts):
+/// "Reload project" lists the projects and tasks through WEEP's init
+/// script, the tree reads them, a task's row builds and its `javac` error
+/// is read as the run tab reads it. Skipped without `gradle` on `PATH`
+/// (and a JDK: the toolchain's or `JAVA_HOME`'s).
+#[test]
+fn real_gradle_lists_its_tasks_and_a_rows_errors_are_read() {
+    if tools::on_path("gradle").is_none() {
+        eprintln!("skipped: no gradle on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let (root, cache, home) = (base.join("g1"), base.join("cache"), base.join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    write(
+        &root,
+        "settings.gradle",
+        "rootProject.name = 'g1'\ninclude 'app', 'lib'\n",
+    );
+    write(&root, "app/build.gradle", "plugins { id 'application' }\ndependencies { implementation project(':lib') }\napplication { mainClass = 'demo.App' }\n");
+    write(
+        &root,
+        "lib/build.gradle.kts",
+        "plugins { `java-library` }\n",
+    );
+    write(
+        &root,
+        "lib/src/main/java/demo/Greeter.java",
+        "package demo;\npublic class Greeter { public String hi() { return \"hi\"; } }\n",
+    );
+    write(&root, "app/src/main/java/demo/App.java", "package demo;\npublic class App {\n    public static void main(String[] args) {\n        System.out.println(new Greeter().hi());\n        int x = \"no\";\n    }\n}\n");
+    let project = load_with(&root, Some(cache.clone())).unwrap();
+    let run = |row: &Value| {
+        let mut cmd = Command::new(row["program"].as_str().unwrap());
+        cmd.args(
+            row["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap()),
+        )
+        .args(["--offline", "--no-daemon", "--console=plain"])
+        .current_dir(row["workingDir"].as_str().unwrap());
+        jvm_env(&mut cmd, &home);
+        cmd.output().unwrap()
+    };
+    let reload = project
+        .launch(&Value::Null, "project::", "reload")
+        .unwrap()
+        .row;
+    let out = run(&reload);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let project = load_with(&root, Some(cache.clone())).unwrap();
+    let tree = project.tree(&Value::Null);
+    let subs = &tree[0]
+        .children
+        .iter()
+        .find(|n| n.label == "Projects")
+        .unwrap()
+        .children;
+    assert_eq!(labels(subs), ["app", "lib"]);
+    let app_tasks = &subs[0].children[0];
+    assert_ne!(app_tasks.note, "from the build script");
+    let all: Vec<String> = app_tasks
+        .children
+        .iter()
+        .flat_map(|g| g.children.iter().map(|t| t.label.clone()))
+        .collect();
+    for t in ["run", "compileJava", "jar", "test", "build"] {
+        assert!(all.contains(&t.to_string()), "{t} in {all:?}");
+    }
+    let row = project
+        .launch(&Value::Null, "task::app:compileJava", "run")
+        .unwrap()
+        .row;
+    let out = run(&row);
+    assert!(!out.status.success());
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: Vec<_> = text
+        .lines()
+        .filter_map(|l| crate::TEXT_LINES.read(l, &root))
+        .collect();
+    assert_eq!(found.len(), 1, "{text}");
+    let d = &found[0];
+    assert_eq!(
+        d.spans[0].file_name,
+        root.join("app/src/main/java/demo/App.java")
+            .display()
+            .to_string()
+    );
+    assert_eq!(d.spans[0].line_start, 5);
+    assert_eq!(
+        d.message,
+        "incompatible types: String cannot be converted to int"
+    );
+    // "Download dependencies" runs too (nothing to fetch here).
+    let out = run(&project
+        .launch(&Value::Null, "project::", "download")
+        .unwrap()
+        .row);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

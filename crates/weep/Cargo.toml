@@ -52,6 +52,8 @@ weep-repl.workspace = true
 # Go: `gomod` as the fifth build tool (`docs/go.md`, rung 5).
 weep-gomod.workspace = true
 weep-dotnet.workspace = true
+weep-gradle.workspace = true
+weep-maven.workspace = true
 # C and C++: CMake as the third build tool (`docs/c-cpp.md`).
 weep-cmake.workspace = true
 weep-vim.workspace = true

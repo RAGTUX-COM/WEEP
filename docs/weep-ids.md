@@ -583,6 +583,24 @@ setting. Names of WEEP's own:
 | `WEEP_TEST_JVM_DEPS` | environment variable, for tests | A folder `weep-run`'s JVM tests may fetch into: Maven's plugins into its `m2` (`-Dmaven.repo.local`), Kotlin's Gradle plugin and standard library into its `gradle` (`GRADLE_USER_HOME`). Without it the Maven and Kotlin tests skip with a message, and nothing is fetched |
 | `WEEP_TEST_KOTLIN_PLUGIN` | environment variable, for tests | The Kotlin Gradle plugin's version the Kotlin test asks for (default `2.1.21`) |
 
+Rung 5, the build tools (lane `java-build`, `docs/java.md` "Rung 5: build"), adds no action:
+the build tool's tool keeps its `weep/build/*` ids, and a tree row's "Reload project" and
+"Download dependencies" are its actions, not keymap actions. Fleet's own read: `maven.home`
+(the first of its "Additional maven homes", else one text) and `maven.user.settings` (the first
+file, given to `mvn -s`); `gradle.autoImportOnSave` is still shown and not read (left, for the
+join). Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle`, `maven` | build tool names | Java's and Kotlin's build tools (`weep-gradle`, `weep-maven`), Gradle the rows' `build_tool` and Maven their `more_build_tools`: the build tool's tool ("Gradle", "Projects"; "Maven", "Modules") over the settings and build scripts and `libs.versions.toml`, and over `pom.xml`, read only beside a Java or Kotlin file. A manifest help registered under each name is found by it |
+| `more_build_tools` | language row field (pack format) | More build tools beside `build_tool`, each `{ name, manifests }`: a row built by either of two (`weep_lang::Language::build_tools`; a pack claims each once, whichever of its rows name it) |
+| `weep.maven.registryLookups` | setting, bool, default `false` | Lets WEEP ask Maven Central (`repo.maven.apache.org/maven2/<group path>/<artifact>/maven-metadata.xml`) for the versions of the coordinates a `pom.xml`, a Gradle build script or `libs.versions.toml` names (decision 8: one key for both build tools). Read from the user's own settings. Never for a file whose build names any repository but Maven Central and Google's (the file, its parents in the workspace and Maven's `settings.xml` mirrors and profile repositories; the build's settings and root scripts but `pluginManagement`), a `SNAPSHOT`, or a coordinate not written out. Its Settings row ("Look up artifacts on Maven Central", beside Go's) shows only where Gradle or Maven is present |
+| `maven-central/` in WEEP's cache folder | file location | Earlier Maven Central answers, `maven-central/artifacts/<group>!!<artifact>.json`, used for 30 minutes, by both helps |
+| `gradle/weep-init.gradle`, `gradle/tasks-<hash>.tsv` in WEEP's cache folder | file locations | WEEP's Gradle init script (the tasks `weepTasks`, which lists a build's projects and tasks, and `weepResolve`, which resolves its configurations), written on the first click that needs it; a build's listing, read in place of the scripts' plugins while no script is newer |
+| `weepTasks`, `weepResolve`, `weepOut` | Gradle task names, a project property | The init script's two tasks (run only when named, by "Reload project" and "Download dependencies") and the file the first writes |
+| `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A local Maven repository holding Maven's default lifecycle plugins, for `weep-maven`'s live test offline (skipped without it, or without `mvn` on `PATH`) |
+| `WEEP_MAVEN_ONLINE` | environment variable, for tests | Lets `weep-maven`'s test ask the real Maven Central for `junit:junit` (skipped without) |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,

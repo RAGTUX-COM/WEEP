@@ -23,6 +23,14 @@ toolchain = "jdk"
 # type once); a Kotlin file brings them too, its row being of the same
 # toolchain kind.
 run_types = ["gradle", "maven", "maven-run", "java-source-run"]
+# Rung 5: Gradle, then Maven (decision 6, two build tools). Their
+# manifests are read only beside a Java or Kotlin file (rule 4: a build
+# file alone brings no tool). `pom.xml` has no row of its own (decision 11):
+# it is found as Maven's manifest here, which is how its help attaches.
+build_tool = "gradle"
+manifests = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "libs.versions.toml"]
+manifest_alone = false
+more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
 
 [[language]]
 id = "kotlin"
@@ -33,6 +41,14 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["kotlin-lsp"]
 toolchain = "jdk"
+# Rung 5: Gradle, then Maven (decision 6, two build tools). Their
+# manifests are read only beside a Java or Kotlin file (rule 4: a build
+# file alone brings no tool). `pom.xml` has no row of its own (decision 11):
+# it is found as Maven's manifest here, which is how its help attaches.
+build_tool = "gradle"
+manifests = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "libs.versions.toml"]
+manifest_alone = false
+more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
 
 # A Kotlin script: `build.gradle.kts`, `settings.gradle.kts`, a `.main.kts`.
 # A row of its own, so that a Java project's Gradle script in Kotlin does

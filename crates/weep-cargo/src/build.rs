@@ -321,10 +321,23 @@ pub type CoverageRun = fn(&Path, Option<&Path>, &[String]) -> Result<Coverage, S
 
 /// A build tool whose compiler and checkers print their findings as text
 /// lines `<file>:<line>[:<column>]: <message>`, the file relative to the
-/// folder the step ran in (or absolute), maybe after a word of the tool's
-/// own (`vet: `): what a run tab reads of such a step for the Problems
-/// tool. No language's form is named here: a build tool gives its own
-/// words, files and commands.
+/// folder the step ran in (or absolute, or a `file://` URI), maybe after a
+/// word of the tool's own (`vet: `): what a run tab reads of such a step
+/// for the Problems tool. No language's form is named here: a build tool
+/// gives its own words, files and commands. The forms read (the Java and
+/// Kotlin pack's rung 5 added all but the first, `docs/java.md`):
+///
+/// - `<file>:<line>[:<column>]: <message>` (Go, `javac`, `kotlinc`);
+/// - `<file>:<line>:<column> <message>`, the message after a blank
+///   (Kotlin's compiler under Gradle, `e: file:///…/A.kt:3:5 …`);
+/// - `<file>:[<line>,<column>] <message>` (Maven's compiler plugin);
+/// - `<file>: <message> @ line <line>, column <column>` (Maven's model
+///   reader on a `pom.xml`).
+///
+/// A message that starts with `error: ` or `warning: ` says its level
+/// there (`javac`'s, `kotlinc`'s); a prefix that is a warning's word (`w: `,
+/// `[WARNING] `) says the line is a warning; every other finding is an
+/// error: the step failed by it.
 #[derive(Clone, Copy, Debug)]
 pub struct TextLines {
     /// Who the Problems tool says reported them (the code's prefix).
@@ -339,19 +352,52 @@ pub struct TextLines {
     pub reads: fn(&str, &[String]) -> bool,
 }
 
+/// Whether a line's leading word says it is a warning (`w: `,
+/// `[WARNING] `, `warning: `).
+fn warns(prefix: &str) -> bool {
+    let word = prefix
+        .trim()
+        .trim_matches(|c| matches!(c, '[' | ']' | ':'))
+        .to_ascii_lowercase();
+    matches!(word.as_str(), "w" | "warn" | "warning")
+}
+
+/// `%xx` escapes of a `file://` URI's path decoded.
+fn percent_decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&path[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 impl TextLines {
     /// The finding a line says, its file against `cwd`; `None` for any
-    /// other line. Every finding is an error: the step failed by it.
+    /// other line.
     pub fn read(&self, line: &str, cwd: &Path) -> Option<crate::messages::Diagnostic> {
         use crate::messages::{Diagnostic, Level, Span};
         let mut line = line.trim_end_matches(['\r', '\n']);
+        let mut level = Level::Error;
         for prefix in self.prefixes {
             if let Some(rest) = line.strip_prefix(prefix) {
+                if warns(prefix) {
+                    level = Level::Warning;
+                }
                 line = rest;
                 break;
             }
         }
-        // The file ends at the first `.<extension>:<digits>`.
+        // The file ends at the first `.<extension>:`.
         let (file, rest) = self.extensions.iter().find_map(|ext| {
             let mark = format!(".{ext}:");
             let at = line.find(&mark)? + mark.len();
@@ -360,34 +406,70 @@ impl TextLines {
         if file.is_empty() || file.starts_with(char::is_whitespace) {
             return None;
         }
+        let file = match file.strip_prefix("file://") {
+            // `file:///C:/x` on Windows: the drive after the third slash.
+            Some(path) if path.len() > 3 && path.as_bytes()[2] == b':' => {
+                percent_decoded(&path[1..])
+            }
+            Some(path) => percent_decoded(path),
+            None => file.to_string(),
+        };
         let number = |text: &str| -> Option<(usize, usize)> {
             let digits = text.chars().take_while(char::is_ascii_digit).count();
             Some((text[..digits].parse().ok()?, digits))
         };
-        let (line_no, digits) = number(rest)?;
-        let mut rest = &rest[digits..];
         let mut column = 1;
-        if let Some(after) = rest.strip_prefix(':') {
-            if let Some((c, d)) = number(after) {
-                column = c;
-                rest = &after[d..];
+        let (line_no, message) = if let Some(inside) = rest.strip_prefix('[') {
+            // Maven's `[<line>,<column>] <message>`.
+            let (place, after) = inside.split_once(']')?;
+            let (l, c) = place.split_once(',').unwrap_or((place, ""));
+            column = c.trim().parse().unwrap_or(1);
+            (l.trim().parse().ok()?, after.strip_prefix(' ')?)
+        } else if let Some((line_no, digits)) = number(rest) {
+            let mut rest = &rest[digits..];
+            let mut with_column = false;
+            if let Some(after) = rest.strip_prefix(':') {
+                if let Some((c, d)) = number(after) {
+                    column = c;
+                    with_column = true;
+                    rest = &after[d..];
+                }
+            }
+            // After a column, a blank may stand for `: ` (Kotlin's).
+            let message = rest
+                .strip_prefix(": ")
+                .or_else(|| rest.strip_prefix(' ').filter(|_| with_column))?;
+            (line_no, message)
+        } else {
+            // `<file>: <message> @ line <line>, column <column>`.
+            let message = rest.strip_prefix(' ')?;
+            let at = message.rfind(" @ line ")?;
+            let place = &message[at + " @ line ".len()..];
+            let (l, c) = place.split_once(", column ").unwrap_or((place, ""));
+            column = number(c).map_or(1, |(c, _)| c);
+            (number(l.trim())?.0, message[..at].trim_end())
+        };
+        let mut message = message.trim();
+        for (word, said) in [("error: ", Level::Error), ("warning: ", Level::Warning)] {
+            if let Some(rest) = message.strip_prefix(word) {
+                message = rest;
+                level = said;
             }
         }
-        let message = rest.strip_prefix(": ")?.trim();
         if message.is_empty() || line_no == 0 {
             return None;
         }
-        let path = if Path::new(file).is_absolute() {
-            PathBuf::from(file)
+        let path = if Path::new(&file).is_absolute() {
+            PathBuf::from(&file)
         } else {
-            cwd.join(file)
+            cwd.join(&file)
         };
         Some(Diagnostic {
             message: message.to_string(),
             // Who says it and no code of its own (`go::`), as the
             // Problems tool reads a tool's lint's name (`tool::lint`).
             code: Some(format!("{}::", self.source)),
-            level: Level::Error,
+            level,
             spans: vec![Span {
                 file_name: path.display().to_string(),
                 byte_start: 0,
@@ -662,6 +744,123 @@ mod tests {
             "a.x:1:2:",
             "    a.x:1:2: indented output",
             "ok  \texample.com/m\t0.01s",
+        ] {
+            assert!(lines.read(other, cwd).is_none(), "{other}");
+        }
+    }
+
+    /// The forms the Java and Kotlin pack's build tools print (rung 5),
+    /// each as captured from Gradle 8.14.4, Maven 3.9.12, `javac` 21 and
+    /// `kotlinc` 2.3.21.
+    #[test]
+    fn the_jvm_compilers_and_build_tools_lines() {
+        use crate::messages::Level;
+        let lines = TextLines {
+            source: "tool",
+            prefixes: &[
+                "e: ",
+                "w: ",
+                "[ERROR] ",
+                "[WARNING] ",
+                "[FATAL] Non-parseable POM ",
+            ],
+            extensions: &["java", "kt", "kts", "xml"],
+            reads: |_, _| true,
+        };
+        let cwd = Path::new("/w");
+        let place = |d: &crate::messages::Diagnostic| {
+            let s = &d.spans[0];
+            (s.file_name.clone(), s.line_start, s.column_start)
+        };
+        // javac (and Gradle's compileJava): the level in the message.
+        let d = lines
+            .read("/w/app/src/main/java/demo/App.java:5: error: incompatible types: String cannot be converted to int", cwd)
+            .unwrap();
+        assert_eq!(
+            d.message,
+            "incompatible types: String cannot be converted to int"
+        );
+        assert_eq!(d.level, Level::Error);
+        assert_eq!(
+            place(&d),
+            ("/w/app/src/main/java/demo/App.java".into(), 5, 1)
+        );
+        let d = lines
+            .read(
+                "App.java:6: warning: [deprecation] Date(int,int,int) in Date has been deprecated",
+                cwd,
+            )
+            .unwrap();
+        assert_eq!(
+            (d.level, d.message.as_str()),
+            (
+                Level::Warning,
+                "[deprecation] Date(int,int,int) in Date has been deprecated"
+            )
+        );
+        // kotlinc alone, and Kotlin under Gradle: a URI, a blank.
+        let d = lines
+            .read("Main.kt:2:16: error: initializer type mismatch", cwd)
+            .unwrap();
+        assert_eq!(place(&d), ("/w/Main.kt".into(), 2, 16));
+        let d = lines
+            .read(
+                "e: file:///w/src/main/kotlin/My%20App.kt:3:5 Unresolved reference 'x'.",
+                cwd,
+            )
+            .unwrap();
+        assert_eq!(place(&d), ("/w/src/main/kotlin/My App.kt".into(), 3, 5));
+        assert_eq!(
+            (d.level, d.message.as_str()),
+            (Level::Error, "Unresolved reference 'x'.")
+        );
+        let d = lines
+            .read("w: file:///w/A.kt:4:9 Variable 'y' is never used", cwd)
+            .unwrap();
+        assert_eq!(d.level, Level::Warning);
+        let d = lines
+            .read(
+                "e: file:///w/build.gradle.kts:2:1: Unresolved reference: foo",
+                cwd,
+            )
+            .unwrap();
+        assert_eq!(
+            (place(&d).1, d.message.as_str()),
+            (2, "Unresolved reference: foo")
+        );
+        // Maven's compiler plugin and its model reader.
+        let d = lines
+            .read("[ERROR] /w/app/src/main/java/demo/App.java:[4,13] incompatible types: java.lang.String cannot be converted to int", cwd)
+            .unwrap();
+        assert_eq!(
+            place(&d),
+            ("/w/app/src/main/java/demo/App.java".into(), 4, 13)
+        );
+        assert_eq!(
+            d.message,
+            "incompatible types: java.lang.String cannot be converted to int"
+        );
+        let d = lines
+            .read("[WARNING] /w/A.java:[6,30] Date(int,int,int) in java.util.Date has been deprecated", cwd)
+            .unwrap();
+        assert_eq!(d.level, Level::Warning);
+        let d = lines
+            .read("[FATAL] Non-parseable POM /w/core/pom.xml: Unrecognised tag: 'foo' (position: START_TAG seen ...</artifactId><foo>... @5:37)  @ line 5, column 37", cwd)
+            .unwrap();
+        assert_eq!(place(&d), ("/w/core/pom.xml".into(), 5, 37));
+        assert!(
+            d.message.starts_with("Unrecognised tag: 'foo'"),
+            "{}",
+            d.message
+        );
+        for other in [
+            "Note: /w/App.java uses or overrides a deprecated API.",
+            "        int x = \"no\";",
+            "  /w/App.java:5: error: indented repeat",
+            "\tat demo.App.main(App.java:12)",
+            "[ERROR]     Non-parseable POM /w/pom.xml: x @ line 1, column 1",
+            "Build file '/w/build.gradle' line: 2",
+            "A.java:5 no colon nor column",
         ] {
             assert!(lines.read(other, cwd).is_none(), "{other}");
         }

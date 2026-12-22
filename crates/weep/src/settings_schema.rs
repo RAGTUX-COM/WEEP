@@ -933,6 +933,13 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "On: the package ids you type or list in a project file are sent to nuget.org to complete them and to show their versions, unless a NuGet.Config or the project names another package source. Off: WEEP sends nothing",
                     ),
+                    // The Java and Kotlin pack, WEEP's own row (`docs/java.md`, rung 5).
+                    described(
+                        "Look up artifacts on Maven Central",
+                        "weep.maven.registryLookups",
+                        "false",
+                        "On: the coordinates you list in pom.xml, a Gradle build script or libs.versions.toml are sent to Maven Central (repo.maven.apache.org) to show their versions, unless the build names another repository or the version is a SNAPSHOT. Off: WEEP sends nothing",
+                    ),
                 ],
             },
             Group {

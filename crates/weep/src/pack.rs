@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` (and `more_build_tools`) | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool`, `weep_gradle::build_tool`, `weep_maven::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -66,6 +66,16 @@ pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
     row.build_tool.and_then(build_tool_named)
 }
 
+/// Every build tool of a language, each with its manifests' file names:
+/// its `build_tool`, then its `more_build_tools` (the Java and Kotlin
+/// pack's Gradle, then Maven).
+pub fn build_tools(
+    row: &Language,
+) -> impl Iterator<Item = (Arc<BuildTool>, &'static [&'static str])> + '_ {
+    row.build_tools()
+        .filter_map(|(name, manifests)| Some((build_tool_named(name)?, manifests)))
+}
+
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
 /// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
@@ -78,6 +88,8 @@ pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
         .or_else(|| weep_pyproject::build_tool(name))
         .or_else(|| weep_gomod::build_tool(name))
         .or_else(|| weep_dotnet::build_tool(name))
+        .or_else(|| weep_gradle::build_tool(name))
+        .or_else(|| weep_maven::build_tool(name))
 }
 
 /// What reads a run step's findings where its build tool prints them as
@@ -149,12 +161,13 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
             &command.cwd,
         )));
     }
-    let candidates: Vec<Arc<BuildTool>> = match own {
-        Some(tool) => vec![tool],
-        None if weep_lang::of_run_type(kind).is_none() => {
-            LANGUAGES.iter().filter_map(build_tool).collect()
-        }
-        None => Vec::new(),
+    // Every build tool of the type's row (Java's: Gradle's and Maven's).
+    let candidates: Vec<Arc<BuildTool>> = match weep_lang::of_run_type(kind) {
+        Some(row) => build_tools(row).map(|(tool, _)| tool).collect(),
+        None => LANGUAGES
+            .iter()
+            .flat_map(|row| build_tools(row).map(|(tool, _)| tool))
+            .collect(),
     };
     candidates.iter().find_map(|tool| {
         let lines = tool.text_lines?;
@@ -354,18 +367,24 @@ fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
         .or_else(|| weep_pyproject::manifest_help(name))
         .or_else(|| weep_gomod::manifest_help(name))
         .or_else(|| weep_dotnet::manifest_help(name))
+        .or_else(|| weep_gradle::manifest_help(name))
+        .or_else(|| weep_maven::manifest_help(name))
 }
 
 /// Whether `key` is a manifest help's switch for its registry lookups
 /// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`,
 /// `weep.pypi.registryLookups`, `weep.go.registryLookups`,
-/// `weep.nuget.registryLookups`): its
+/// `weep.nuget.registryLookups`, `weep.maven.registryLookups` for Gradle's
+/// and Maven's files): its
 /// settings row shows only where the build tool is present
 /// ([`Present::lookups_keys`], rule 4 of admission).
 pub fn is_lookups_key(key: &str) -> bool {
     weep_lang::LANGUAGES
         .iter()
-        .filter_map(|row| row.build_tool.and_then(manifest_help_named))
+        .flat_map(|row| {
+            row.build_tools()
+                .filter_map(|(name, _)| manifest_help_named(name))
+        })
         .chain(
             NATIVE_HELPS
                 .iter()
@@ -377,7 +396,15 @@ pub fn is_lookups_key(key: &str) -> bool {
 /// The build tools WEEP has a native manifest help for: their lookups
 /// rows are hidden until the tool is present even while no row of the
 /// table names it (a pack disabled, a row not yet merged).
-const NATIVE_HELPS: [&str; 5] = ["cargo", "npm", "pyproject", "gomod", "dotnet"];
+const NATIVE_HELPS: [&str; 7] = [
+    "cargo",
+    "npm",
+    "pyproject",
+    "gomod",
+    "dotnet",
+    "gradle",
+    "maven",
+];
 
 /// The C# and F# pack's rung 5: the workspace setting that names the
 /// solution a server told its projects (`weep_lsp::projects`) opens: the
@@ -395,7 +422,9 @@ pub fn solution_key() -> &'static str {
 
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
-    weep_lang::of_manifest(path).and_then(build_tool)
+    weep_lang::of_manifest(path)
+        .and_then(|row| row.build_tool_of_manifest(path))
+        .and_then(build_tool_named)
 }
 
 /// The checker of a language: what the status bar's item shows.
@@ -494,7 +523,7 @@ pub fn manifests_among<'a, T: Clone + PartialEq>(
 pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     let waits = LANGUAGES
         .iter()
-        .any(|row| row.build_tool.is_some() && !row.manifest_alone);
+        .any(|row| row.build_tools().next().is_some() && !row.manifest_alone);
     // One more pass over the files, only where a row waits.
     let present = if waits {
         weep_lang::present(files.iter().copied())
@@ -504,7 +533,7 @@ pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     let tools = LANGUAGES
         .iter()
         .filter(|row| row.manifest_alone || present.iter().any(|p| p.id == row.id))
-        .filter_map(|row| Some((ById(build_tool(row)?), row.manifests)));
+        .flat_map(|row| build_tools(row).map(|(tool, manifests)| (ById(tool), manifests)));
     manifests_among(files, tools)
         .into_iter()
         .map(|m| Manifests {
@@ -562,7 +591,7 @@ pub fn root_files(root: &Path) -> Vec<String> {
 /// manifest it is.
 pub fn manifest_help(path: &Path) -> Option<Arc<weep_crates::Help>> {
     weep_lang::of_manifest(path)?
-        .build_tool
+        .build_tool_of_manifest(path)
         .and_then(manifest_help_named)
 }
 
@@ -1076,15 +1105,19 @@ impl Present {
     /// (rule 4 of admission: a `pyproject.toml` waits for a `.py` file).
     /// A file that is no build tool's manifest is not.
     pub fn reads_manifest(&self, path: &Path) -> bool {
-        weep_lang::of_manifest(path)
-            .is_some_and(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
+        // Every row that names it: Gradle's and Maven's files are Java's
+        // and Kotlin's both.
+        LANGUAGES
+            .iter()
+            .filter(|row| row.is_manifest(path))
+            .any(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
     }
 
     /// The build tools of the languages present, each once, in the
     /// table's order.
     pub fn build_tools(&self) -> Vec<Arc<BuildTool>> {
         let mut tools: Vec<Arc<BuildTool>> = Vec::new();
-        for tool in self.0.iter().filter_map(|row| build_tool(row)) {
+        for (tool, _) in self.0.iter().flat_map(|row| build_tools(row)) {
             if !tools.iter().any(|t| t.id == tool.id) {
                 tools.push(tool);
             }
@@ -1095,11 +1128,16 @@ impl Present {
     /// The registry lookups' settings keys of the build tools present
     /// ([`is_lookups_key`]).
     pub fn lookups_keys(&self) -> Vec<&'static str> {
-        self.0
-            .iter()
-            .filter_map(|row| row.build_tool.and_then(manifest_help_named))
-            .map(|help| help.lookups_key)
-            .collect()
+        let mut keys: Vec<&'static str> = Vec::new();
+        for help in self.0.iter().flat_map(|row| {
+            row.build_tools()
+                .filter_map(|(name, _)| manifest_help_named(name))
+        }) {
+            if !keys.contains(&help.lookups_key) {
+                keys.push(help.lookups_key);
+            }
+        }
+        keys
     }
 
     /// What the build tool's tool is called here ([`build_tool_title`]).
@@ -1534,6 +1572,119 @@ mod tests {
         assert!(program_launch(&root.join("app/src/main/java/demo/Lib.java"), root).is_none());
     }
 
+    /// The Java and Kotlin pack's rung 5 (`docs/java.md`): Gradle and Maven,
+    /// two build tools on one row (`more_build_tools`), whose files alone
+    /// bring nothing (rule 4); beside a Java or a Kotlin file, the build
+    /// tool's tool reads both, their manifests get their helps behind one
+    /// lookups key, and their rows' lines reach Problems.
+    #[test]
+    fn gradle_and_maven_come_with_a_java_or_kotlin_file() {
+        let builds = [
+            "settings.gradle.kts",
+            "app/build.gradle",
+            "gradle/libs.versions.toml",
+            "svc/pom.xml",
+            "svc/core/pom.xml",
+        ];
+        let quiet = present(&builds);
+        assert!(!quiet.has_language("java") && !quiet.has_language("kotlin"));
+        assert!(!quiet.has(Rung::BuildTool) && !quiet.offers(Tool::Cargo));
+        assert!(quiet.build_tools().is_empty() && build_tools_among(&builds).is_empty());
+        assert!(!quiet.reads_manifest(Path::new("/w/svc/pom.xml")));
+        for (file, language) in [
+            ("app/src/main/java/A.java", "java"),
+            ("src/main/kotlin/A.kt", "kotlin"),
+        ] {
+            let with: Vec<&str> = builds.iter().copied().chain([file]).collect();
+            let here = present(&with);
+            assert!(here.has_language(language));
+            assert!(here.has(Rung::BuildTool) && here.offers(Tool::Cargo));
+            let ids: Vec<String> = here
+                .build_tools()
+                .iter()
+                .map(|t| t.id.to_string())
+                .collect();
+            assert_eq!(ids, ["gradle", "maven"], "{language}");
+            assert_eq!(
+                here.build_tool_title().map(|(name, _)| name).as_deref(),
+                Some("Gradle and Maven")
+            );
+            let read = build_tools_among(&with);
+            assert_eq!(read.len(), 2);
+            assert_eq!(read[0].tool.id, "gradle");
+            assert_eq!(
+                read[0].paths,
+                [
+                    PathBuf::from("settings.gradle.kts"),
+                    PathBuf::from("app/build.gradle"),
+                    PathBuf::from("gradle/libs.versions.toml"),
+                ]
+            );
+            assert_eq!(read[1].tool.id, "maven");
+            assert_eq!(
+                read[1].paths,
+                [
+                    PathBuf::from("svc/pom.xml"),
+                    PathBuf::from("svc/core/pom.xml")
+                ]
+            );
+            assert!(here.reads_manifest(Path::new("/w/svc/pom.xml")));
+            assert_eq!(here.lookups_keys(), ["weep.maven.registryLookups"]);
+        }
+        // Each manifest is its own tool's, with its help; one key for both.
+        for (manifest, tool) in [
+            ("/w/pom.xml", "maven"),
+            ("/w/build.gradle.kts", "gradle"),
+            ("/w/settings.gradle", "gradle"),
+            ("/w/gradle/libs.versions.toml", "gradle"),
+        ] {
+            let path = Path::new(manifest);
+            assert_eq!(
+                build_tool_of_manifest(path)
+                    .map(|t| t.id.to_string())
+                    .as_deref(),
+                Some(tool),
+                "{manifest}"
+            );
+            let help = manifest_help(path).unwrap();
+            assert_eq!(
+                (&*help.build_tool, help.lookups_key),
+                (tool, "weep.maven.registryLookups")
+            );
+        }
+        assert!(is_lookups_key("weep.maven.registryLookups"));
+        assert!(manifest_help(Path::new("/w/gradle.properties")).is_none());
+        // A Gradle or Maven row (`command` rows until lane B's types) reads
+        // javac's and kotlinc's lines, and Maven's own, for Problems.
+        let root = Path::new("/w");
+        let gradle = Command {
+            program: "/w/gradlew".into(),
+            args: vec![":app:build".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "gradlew :app:build".into(),
+        };
+        let mut reader = text_messages(COMMAND, &gradle).unwrap();
+        let found = reader.feed("/w/app/src/main/java/A.java:5: error: cannot find symbol");
+        assert_eq!(
+            (found[0].spans[0].line_start, found[0].message.as_str()),
+            (5, "cannot find symbol")
+        );
+        let found = reader.feed("e: file:///w/src/main/kotlin/A.kt:3:5 Unresolved reference 'x'.");
+        assert_eq!(found[0].spans[0].file_name, "/w/src/main/kotlin/A.kt");
+        let maven = Command {
+            program: "mvn".into(),
+            args: vec!["-pl".into(), "core".into(), "compile".into()],
+            ..gradle
+        };
+        let mut reader = text_messages(COMMAND, &maven).unwrap();
+        let found = reader.feed("[ERROR] /w/core/src/main/java/A.java:[4,13] incompatible types");
+        assert_eq!(
+            (found[0].spans[0].line_start, found[0].spans[0].column_start),
+            (4, 13)
+        );
+    }
+
     /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
     /// runner that reads `go test` come with a Go file; a module without
     /// one offers nothing.
@@ -1910,7 +2061,7 @@ mod tests {
                 .as_deref(),
             Some("cargo")
         );
-        assert!(build_tool_named("gradle").is_none());
+        assert!(build_tool_named("ant").is_none());
         let file = Path::new("/w/web/package.json");
         assert_eq!(
             manifest_help(file)

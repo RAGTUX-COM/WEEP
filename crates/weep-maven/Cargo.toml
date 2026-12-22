@@ -1,0 +1,20 @@
+[package]
+name = "weep-maven"
+description = "Maven for WEEP's common tools, free of gpui: a pom.xml's modules as a build tool's project, version help over Maven Central for Maven's and Gradle's files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The neutral shapes the build tool's tool reads (`build`) and the row a build tool is found by.
+weep-cargo.workspace = true
+# The manifest help's seam (`Helper`, `Survey`, the completion's `Item`).
+weep-crates.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

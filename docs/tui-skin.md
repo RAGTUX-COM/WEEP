@@ -722,6 +722,11 @@ Each lane adds its tool's own form here as it builds it.
   `list_text_secondary`); one project alone has no such row. A manifest the limit left unread
   is said under the list in `text_tertiary`, with the caveats. The `⋯` menu ends in Expand
   All, Collapse All and Refresh (both IDEs' build tool windows have the three).
+  The Java and Kotlin pack's two (rung 5, `docs/java.md`, seen 2026-12-22): Gradle's unit glyph
+  `▲` and Maven's `▼` (beside CMake's `△` and pyproject's `▽`; a project or module has
+  children, so its row shows the chevron), a task or a phase `$ compile` with its `▶`, a
+  Maven profile `[ ] it` (`[x]` chosen); with both present the title is `Gradle and Maven` and
+  each build gets its row (`▾ . Gradle`, `▾ svc Maven`).
 - **Coverage** (`coverage.rs`). Row 1: ` Coverage` and the totals `12/17  70.6%` before
   `[ Run ] [ Clear ]`; row 2 the state (what ran and the route in `text_secondary`; `Tests
   failed; …` or a failed run in `text_dangerous`; `Running … under coverage…`). Then a row per

@@ -342,6 +342,34 @@ Rung 2's run half (lane B) added these (each in "Rung 2: run"):
 21. **The `run_types` on the `java` row only** (a pack names a type once); a Kotlin file brings
     them through the shared kind.
 
+Rung 5 (lane E) added these:
+
+16. **A row may name two build tools** (`more_build_tools`, a field of WEEP's pack format, and
+    a build tool claimed once a pack): the table's one tool a row could not hold decision 6.
+    The alternative, one build tool "jvm" over both, is the option decision 6 turned down.
+17. **Tasks before Gradle is asked are the plugins'**, read from the scripts' text; Gradle's own
+    list only on "Reload project", through an init script of WEEP's (in WEEP's cache, two
+    tasks of its own, nothing of the build changed). The alternative, `gradle tasks --all` read
+    as text, prints no folder per project and is slower to read.
+18. **"Reload project" and "Download dependencies" may go online** (the task's words: the
+    user's click), where decision 6 had the listing run offline; neither passes `--offline` or
+    `-o`. Maven's "Reload project" is `mvn validate`, its "Download dependencies" `mvn
+    dependency:go-offline`; Gradle's are the init script's `weepTasks` and `weepResolve`.
+19. **The wrapper only once its distribution is downloaded**, else `PATH`'s (Maven: Fleet's
+    `maven.home` first), else the wrapper, with its download's host said in the tree before
+    the click. The alternative, the wrapper always (as a shell would), downloads on the first
+    click with nothing said.
+20. **Fleet's `maven.home` and `maven.user.settings`** ("Additional …" lists in Fleet): the
+    first entry is used, from the workspace's settings over the user's, as every build tool's
+    choice is read. A workspace's file can so name the Maven that runs, as its `mvnw` can.
+21. **Maven Central only, and strictly**: `mavenLocal()`, `gradlePluginPortal()` in a build's
+    `repositories` (not `pluginManagement`'s) and a `settings.xml` mirror stop a file's
+    lookups, so that no private coordinate reaches Central. Google's repository does not.
+22. **The rows are `command` rows** until lane B's `gradle` and `maven` types land (the join).
+23. **The tool's words and icons**: "Gradle" under the Groovy file icon, "Maven" under the Java
+    file icon, the tui glyphs `▲` and `▼`; WEEP has no drawing of Gradle's or Maven's own
+    (Fleet's are not taken).
+
 ## The list of what will be missing
 
 What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
@@ -479,7 +507,7 @@ Sizes as the roadmap's; the pack as a whole is XL.
 | 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Built 2026-12-22**: the toolchain half (lane A, "Rung 2: the JDK") and the run half (lane B, "Rung 2: run") |
 | 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | Not started |
 | 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
-| 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row | Not started |
+| 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row; **new: a row's `more_build_tools`** | **Built 2026-12-22** (lane E, "Rung 5: build"); `gradle.autoImportOnSave` not read; rows are `command` rows until lane B's types |
 | 6 IDEA's own | Candidates, each small: a stack trace's lines as links; JDT LS' decompiled classes read-only; "Generate" as a list (JDT's source actions); JDT's `java.project.*` class path view; Javadoc preview; `.sdkmanrc` written by "Select JDK"; type hierarchy's subtypes tree; ktlint as a linter | | item by item | | Not started |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks.
@@ -959,13 +987,208 @@ and the icons with a `.java` or `.kt` file in the workspace; a `build.gradle`, a
     (`mvn.cmd`) is left to the resolver; type-checked only. A Kotlin icon outside a build has no
     run. Fleet's own JVM runs were not seen (its backend).
 
+## Rung 5: build
+
+Built 2026-12-22 (`lane/java-build`, lane E), tested against Gradle 8.14.4 and Maven 3.9.12 on
+OpenJDK 21.0.13.1, `kotlinc` 2.3.21's lines read as captured. Two gpui-free crates,
+`weep-gradle` and `weep-maven`, the sixth and seventh build tools (after cargo, npm, CMake,
+`pyproject` and `gomod`; the .NET join's `weep-dotnet` renumbers them).
+
+**Two build tools on one row** (decision 6). The language table had one build tool a row, and
+a pack could claim a build tool on one of its rows only; Java's and Kotlin's both need both. A
+row field of WEEP's own pack format, **`more_build_tools`** (`[{ name, manifests }]`, read
+beside `build_tool`; `weep_lang::Language::build_tools`, `build_tool_of_manifest`), and a
+build tool claimed once a pack whichever of its rows name it (`weep_pack::claims`, as a test
+runner already was). The rows: `java` and `kotlin` each `build_tool = "gradle"` with
+`settings.gradle(.kts)`, `build.gradle(.kts)` and `libs.versions.toml`, `more_build_tools =
+[{ name = "maven", manifests = ["pom.xml"] }]`, `manifest_alone = false`. `pack.rs` reads every
+build tool of a row where it read the one (`pack::build_tools`: the tools present, the
+manifests read, a manifest's tool and help, the lookups keys, a step's text lines). **How
+`pom.xml` attaches with no row of its own** (decision 11): a manifest is found by its file
+name among the rows' build tools' manifests (`weep_lang::of_manifest`), so `pom.xml` is Maven's
+manifest of Java's and Kotlin's rows; it gets the tree and the help while a `.java` or `.kt`
+file is in the workspace, and stays plain text with nothing else. A build file alone brings
+nothing (rule 4, `pack::tests::gradle_and_maven_come_with_a_java_or_kotlin_file`).
+
+**Gradle's tree** (`weep_gradle::project`; "Gradle", header "Projects", the pack's icon
+`weep/file-groovy`, the tui glyph `▲`; estimates):
+
+- The build's root is the nearest folder with a settings script; its projects are the settings
+  script's `include` lines read as text (Groovy's and Kotlin's, `include 'a', ':b:c'`,
+  `include("a")`, multi-line lists, a nested path's parents, `project(':x').projectDir =
+  file('…')`), with `rootProject.name`; an `includeBuild` is said in a note, not read.
+- **Tasks, without a daemon started unasked**: until the user clicks "Reload project", a
+  project's tasks are those its build script's plugins bring (`plugins { }` and `apply
+  plugin:`, read as text: `java`, `java-library`, `application`, Kotlin's `kotlin("jvm")`, Spring
+  Boot's; Gradle's own names, groups and descriptions), noted "from the build script". The click
+  runs Gradle with **WEEP's init script** (`weep-init.gradle` in WEEP's cache, written on the
+  click): its task `weepTasks` writes Gradle's own list of the build's projects (with their
+  folders) and of every task with its group and description into `gradle/tasks-<hash>.tsv` in
+  WEEP's cache, and the tree reads that from then on, until a build or settings script is newer
+  than it. Grouped as Gradle's `tasks` groups them, "other" last.
+- A project's dependencies as its script writes them (`'g:a:v'`, the map notations, a
+  catalog's `libs.x.y` read through `gradle/libs.versions.toml`), note "version ·
+  configuration"; its subprojects nested.
+- **Clicks only**: a task (`gradle :app:run`; the root's by its bare name, which Gradle runs in
+  every project that has it); on the root, **Reload project** (`--init-script <WEEP's>
+  --no-configuration-cache -PweepOut=<file> weepTasks`) and **Download dependencies** (its
+  `weepResolve`: every resolvable configuration of every project, leniently), after both of
+  which the projects are read again. These run as the user's own act and may use the network
+  (decision 10: no `--offline`); nothing of WEEP's own starts Gradle.
+
+**Maven's tree** (`weep_maven::project`; "Maven", header "Modules", the icon `weep/file-java`,
+the tui glyph `▼`):
+
+- The reactor's root is the outermost folder whose `pom.xml` lists the one below as a module;
+  modules from `<modules>` (and the profiles' `<modules>`, shown while their profile is chosen),
+  8 levels deep, a missing one said in a note. Read by WEEP's own tolerant XML reader
+  (`weep_maven::xml`, chars kept for the help); nothing inherited or interpolated.
+- A module: its artifactId, "groupId:version" and its packaging but `jar`; **Lifecycle** (`clean
+  validate compile test package verify install site deploy`, IDEA's list by its help pages),
+  **Plugins** (`<build><plugins>`: a plugin by its prefix where its name follows Maven's rule,
+  `maven-compiler-plugin` → `compiler`, `exec-maven-plugin` → `exec`, else `g:a:v`; under it the
+  goals its `<executions>` name: **plugins' goals as far as the file tells**, a goal a plugin
+  binds by itself is not listed), **Dependencies** ("version · scope"), **Modules**; the root's
+  **Profiles** as check boxes, an active-by-default one checked.
+- **Clicks only**: a phase or a goal of the root or of one module (`mvn -pl core compile`),
+  with `-P` for the profiles whose choice differs from their default (`it,!fast`) and `-s` for
+  Fleet's `maven.user.settings`; on the root **Reload project** (`mvn validate`: Maven reads
+  the whole model, fetching the parents and imported BOMs it lacks) and **Download
+  dependencies** (`mvn dependency:go-offline`), after which the modules are read again.
+
+**The program, the wrapper first** (`weep_maven::program`, both crates): the project's
+`gradlew` or `mvnw` where its distribution is already downloaded (Gradle's
+`$GRADLE_USER_HOME/wrapper/dists/<name>/<hash>/gradle-<v>/bin/gradle`, Maven's
+`$MAVEN_USER_HOME/wrapper/dists/…`, both wrappers' layouts); else Maven's from Fleet's
+**`maven.home`** (the first of its "Additional maven homes", or one text) and the `gradle` or
+`mvn` on `PATH`; else the wrapper all the same, which downloads its distribution on the click.
+**Trusting a wrapper**: it is the project's script and runs what its `distributionUrl` names;
+WEEP never starts it by itself, and while its distribution is not downloaded the tree says so
+before the click, naming the host ("gradlew downloads Gradle from services.gradle.org on the
+first click", "… (not services.gradle.org)" for another host; Maven's against Central). Each
+click is a `command` row in the build's root, under the workspace's JDK (the toolchain's
+resolver gives `JAVA_HOME`), shown in a run tab. **At the join** they become Fleet's `gradle`
+and `maven` rows (lane B's types): until then a `command` row is what runs.
+
+**A build's lines in Problems** (`TextLines`, widened for all build tools, no language named
+there): `javac`'s `A.java:5: error: …` and `warning: …` (the level from the message), Kotlin's
+under Gradle `e: file:///…/A.kt:3:5 message` and `w: …` (a URI, a blank after the column, the
+level from the prefix), a Kotlin build script's `e: file:///…/build.gradle.kts:2:1: …`, Maven's
+compiler plugin `[ERROR] /…/A.java:[4,13] message` and `[WARNING] …`, and Maven's model reader
+`[FATAL] Non-parseable POM /…/pom.xml: message @ line 5, column 37`, each as captured from the
+real tools. Gradle's own failure of a Groovy build script ("* Where: Build file '…' line: 2"
+with its message lines further down) spans several lines and stays in the run's output.
+
+**Maven Central help** (decision 8; `weep_maven::central`, `help`, and `weep_gradle::help`;
+both found by their build tool's name, one cache folder `maven-central/`):
+
+- **Only while `weep.maven.registryLookups` is true in the user's own settings** (one key for
+  both, off by default; its Settings row "Look up artifacts on Maven Central" shows only where
+  Gradle or Maven is present): `GET https://repo.maven.apache.org/maven2/<group path>/<artifact>/
+  maven-metadata.xml`, nothing else, user agent `weep/<version>`, a 10 s timeout, kept 30
+  minutes (a stale answer when asking fails; estimates as Go's). Off, the cache of earlier
+  answers alone.
+- **Refused**: a whole file when its build names any repository but Maven Central and Google's
+  (a pom's `<repositories>` and plugin repositories, its parents' within the workspace through
+  `<relativePath>`, Maven's `~/.m2/settings.xml` mirrors and profile repositories; a Gradle
+  file's own `repositories { }`, the build's settings script's and root build script's, but
+  `pluginManagement`'s; `mavenLocal()`, `jcenter()`, `gradlePluginPortal()`, `ivy`, `flatDir`
+  and a `maven { url }` that is not Central's count); a `SNAPSHOT`; a coordinate not written out
+  (`${…}` in its group or artifact, Gradle's `"g:a:$v"`). With lookups on the hint says why
+  ("not looked up: the build names the repository corp").
+- **What is read**: `pom.xml`'s dependencies, managed dependencies, plugins (Maven's group when
+  none), managed plugins, plugins' dependencies, extensions and the parent, a `${property}` of
+  the file followed to its `<properties>` entry; a Gradle script's string and map notations
+  (Groovy's and Kotlin's); a catalog's `[libraries]` (`module`, `group` + `name`, the notation)
+  with their own version or a `[versions]` entry (`version.ref`, `version = { ref }`).
+  `[plugins]` are the plugin portal's and not read; dynamic (`1.+`, `latest.release`), range
+  and rich versions are passed over.
+- **Hint** "latest: x" after a version older than Central's newest release (Maven's version
+  order, `MavenVersion`: `-jre`, `.Final`, `.SP1` are releases, `-M1`, `-RC1`, `-beta`, `-ea`
+  are not); **finding** "A newer version of `g:a` is available: x" with the fix "Update version
+  to x", which writes the property's or the `[versions]` entry's value where the version is
+  one; "No artifact `g:a` on Maven Central" (not where Google's repository is named).
+  **Completion** in a `<version>`, a property a version names, a notation's third part, a map
+  notation's `version:`, a catalog's version: Central's versions newest first, pre-releases
+  once a `-` or a letter is typed, no SNAPSHOT, at most 60, the newest marked "latest".
+
+**Fleet's keys**: `maven.home` and `maven.user.settings` read through the project's choices
+(the workspace's settings over the user's, as every build tool's choice); `gradle.autoImportOnSave`
+is shown (as before) and **not read**: JDT LS still re-imports a saved build script itself
+(`java.configuration.updateBuildConfiguration` `automatic`, owner's point 5), and wiring the
+key to it needs `weep-lsp`'s server settings, outside this lane.
+
+- **Tested** (gpui-free): `weep-maven` (22: the XML reader, POMs, Maven's version order,
+  Central's client against a local HTTP server, the rules, the help's hints, fixes and
+  completion, the tree, the profiles' arguments, Fleet's keys, the wrapper's layouts) and its
+  live test against the real Maven, offline, a two-module reactor with a type error
+  (`WEEP_TEST_MAVEN_REPO` names a local repository with Maven's default plugins: Maven core has
+  none, so an offline build needs them there); `weep-gradle` (15: the lexer, settings, plugins,
+  dependencies, repositories, the catalog, the listing, the tree before and after Gradle's
+  listing and once a script is newer, the rows, the wrapper, the help on scripts and catalogs)
+  and its live test against the real Gradle, offline with no daemon: "Reload project" lists
+  the projects and tasks through the init script, a task's row fails on `javac`'s error, which
+  is read as the run tab reads it, "Download dependencies" runs; `weep-cargo`'s
+  `the_jvm_compilers_and_build_tools_lines`; `weep-lang`'s `a_row_may_name_two_build_tools`;
+  `weep`'s `pack::tests::gradle_and_maven_come_with_a_java_or_kotlin_file`; `cargo test -p weep`
+  (998), `-p weep-lang`, `-p weep-pack`, `-p weep-cargo`, `-p weep-gomod`; `tools/windows/cross.sh check --workspace --all-targets` (clean); clippy clean on the two crates. Every live run with
+  `-Duser.home`, `GRADLE_USER_HOME` and the local repository in a temporary folder, under
+  `unshare -rn`. **Not run**: the real Maven Central (`WEEP_MAVEN_ONLINE=1`): its user agent
+  names WEEP, which this lane's experiments may not send out; the local server stands for it.
+- **Seen** on a screen at scale 2 (`xprobe.py`, release build, the run under `unshare -rn` with
+  loopback only; Gradle 8.14.4, Maven 3.9.12 with `MAVEN_ARGS=-o` and a scratch local
+  repository, OpenJDK 21.0.13.1 on `PATH`, every JVM's home and `GRADLE_USER_HOME` in a
+  scratch folder) on a workspace holding a Gradle build (`shop`: `app` with `application`,
+  `lib` in Kotlin's DSL, a catalog) and a Maven reactor below it (`svc`: `core`, `app`, a
+  profile). In the **`fleet` skin** (display 550): "Jump to Gradle and Maven Tool" in Goto's
+  actions; the tool titled "Gradle and Maven", "Projects 2", the rows `. Gradle` and `svc
+  Maven`, "Tasks from the build script" and the note under the tree; the root row's menu
+  "Reload project", "Download dependencies", "Open Source File"; Reload run in a run tab ("gradle
+  --init-script …", `> Task :weepTasks`, BUILD SUCCESSFUL) and the tree read again: "Tasks 20",
+  `app`'s 36 tasks by Gradle's groups, the note gone; `:app:classes` double-clicked: `javac`'s
+  error in the run tab and in Problems ("incompatible types: String cannot be converted to int",
+  `gradle :6:1`); `svc/core/pom.xml` with a seeded cache of Central's answers (lookups off):
+  "latest: 3.14.0" after `3.12.0`, the warning in Problems and its card with "Update version to
+  3.14.0"; Maven's Lifecycle and Profiles, `it` ticked, "compile" run as `mvn -P it compile`, its
+  `[ERROR] …Main.java:[5,29] ';' expected` in Problems as `maven :5:29`. In the **`tui` skin**
+  (display 551): the same tree (`▾ . Gradle`, `▾ svc Maven`, `$ compile` rows with their `▶`, `[ ]
+  it`, `[ Refresh ] [ ⋯ ]`), Reload through the row's `▶` ("Tasks 20"), the Maven error in
+  Problems, the hint and warning in `pom.xml`. Two things the screen taught: a first fixture's
+  `implementation` of a catalog library made `compileJava` fail on resolution (offline), which
+  is no file's line and so rightly no finding; and the `${junit.version}` defined in the parent
+  POM got no hint (the help follows the file's own properties). Gradle itself wrote
+  `.gradle/` and `build/reports/problems/` into the project. The daemons stopped; nothing
+  written into the real home (`~/.gradle` absent, `~/.m2` unchanged).
+- **Left** (for the owner, and the join):
+  - Lane B's `gradle` and `maven` run types: the tree's rows are `command` rows; at the join
+    `weep_gradle::project::gradle_row` and `weep_maven::project::maven_row` give Fleet's types
+    (`tasks`, `args`; `goals`, `module`), and `TextLines` already read both.
+  - `gradle.autoImportOnSave` not read (above); JDT LS is not told to import again after
+    "Download dependencies": a build script saved, or the server restarted, does it.
+  - Gradle's own failure of a Groovy script (several lines) is not a finding; a
+    Kotlin plugin's lines under Maven are read in `kotlinc`'s forms, not seen from Maven itself
+    (no Kotlin plugin offline).
+  - Maven's effective model (inherited plugins and their bound goals, managed versions,
+    properties of the parents) is not computed; the help follows the file's own properties, so
+    a version named by a parent's property gets no hint (seen).
+  - Gradle's tasks of an `includeBuild` and `buildSrc` are not shown; a project made by code in
+    the settings script is not seen until Gradle lists it.
+  - "A list of the user's" groups that may be asked even where another repository is named
+    (decision 8) is not built: such a file asks nothing.
+  - The Kotlin server on Gradle's Kotlin DSL (decision 11, D.5): not checked.
+  - Windows and macOS: the wrappers' `.bat` and `.cmd` names and the cache folders are in
+    code, run only on Linux.
+
 ## Ids
 
 WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
 `weep/file-groovy`; the settings key `weep.jvm.network`; the prefix `weep.jdtls`. Planned, not
-yet in use: `weep.maven.registryLookups`; the runners `gradle-test`, `surefire`. Rung 2's
-toolchain half: the kind `jdk`; Fleet's `java.runtimes` and `java.terminal.addJavaToolchain`
-read; `WEEP_TEST_JDK` for the tests.
+yet in use: the runners `gradle-test`, `surefire`. Rung 2's toolchain half: the kind `jdk`;
+Fleet's `java.runtimes` and `java.terminal.addJavaToolchain` read; `WEEP_TEST_JDK` for the
+tests. Rung 5: the build tool names `gradle` and `maven`, the row field `more_build_tools`, the
+key `weep.maven.registryLookups`, the cache folders `maven-central/` and `gradle/`, the init
+script's tasks `weepTasks` and `weepResolve`; Fleet's `maven.home` and `maven.user.settings`
+read; `WEEP_TEST_MAVEN_REPO` and `WEEP_MAVEN_ONLINE` for the tests.
 
 ## Left
 

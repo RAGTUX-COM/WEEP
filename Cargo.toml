@@ -29,6 +29,8 @@ members = [
     "crates/weep-repl",
     "crates/weep-gomod",
     "crates/weep-dotnet",
+    "crates/weep-gradle",
+    "crates/weep-maven",
     "crates/weep-cmake",
     "crates/weep-vim",
     "crates/weep-spell",
@@ -82,6 +84,8 @@ weep-pyproject = { path = "crates/weep-pyproject" }
 weep-repl = { path = "crates/weep-repl" }
 weep-gomod = { path = "crates/weep-gomod" }
 weep-dotnet = { path = "crates/weep-dotnet" }
+weep-gradle = { path = "crates/weep-gradle" }
+weep-maven = { path = "crates/weep-maven" }
 weep-cmake = { path = "crates/weep-cmake" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }
