@@ -35,6 +35,7 @@ mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod main_icons; // C and C++: a run icon on a source's `main`
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod markup_inspect; // HTML's obsolete attributes as problems, in HTML and Markdown files
 mod mcp; // the databases pack, step 14: the MCP server for agents, its asked calls
 mod packs; // packs with code: their instances, actions, outcomes and processes
 mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
@@ -1286,6 +1287,8 @@ pub struct Workspace {
     manifest: manifest::ManifestState,
     /// The databases pack: the SQL files inspected (`workspace/sql_complete.rs`).
     sql: sql_complete::SqlState,
+    /// The HTML and Markdown files inspected (`workspace/markup_inspect.rs`).
+    markup: markup_inspect::MarkupState,
     /// M11: the languages the workspace holds a file of (`pack.rs`), from
     /// the file index.
     present: crate::pack::Present,
@@ -1578,6 +1581,7 @@ impl Workspace {
             cargo: Default::default(),
             manifest: Default::default(),
             sql: Default::default(),
+            markup: Default::default(),
             present,
             toolchains: Default::default(),
             history,
@@ -1768,6 +1772,8 @@ impl Workspace {
         self.manifest_places_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
+        // HTML's obsolete attributes, in HTML and Markdown files.
+        self.markup_document_opened(&doc, cx);
         // M12: the TODO tool follows its edits.
         self.todo_document_opened(&doc, cx);
         // The web pack: run icons on the tests the syntax tree shows.

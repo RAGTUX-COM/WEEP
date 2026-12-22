@@ -578,6 +578,19 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// `weep.html.obsoleteAttributes`: how an obsolete HTML attribute
+    /// (`align` on a `<p>`) is reported in HTML files and in a Markdown
+    /// file's HTML, after the JetBrains IDEs' "Obsolete attribute"
+    /// inspection: `warning` (the default, as theirs), `weakWarning` or
+    /// `off`. An unknown value is `warning`. The owner's request of
+    /// 2026-12-21.
+    pub fn weep_html_obsolete_attributes(&self) -> &str {
+        match self.str("weep.html.obsoleteAttributes") {
+            Some(s @ ("warning" | "weakWarning" | "off")) => s,
+            _ => "warning",
+        }
+    }
+
     /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
     /// kind's icon, no numbers and no previous and next (the IDEs' "Compact
     /// View", toggled in the popup over the counters). Off by default.
@@ -1787,6 +1800,26 @@ mod tests {
         assert_eq!(corner("{}"), "ide");
         assert_eq!(corner(r#"{"weep.editor.corner": "fleet"}"#), "fleet");
         assert_eq!(corner(r#"{"weep.editor.corner": "rider"}"#), "ide");
+    }
+
+    #[test]
+    fn obsolete_attributes_are_a_warning_by_default() {
+        let level = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_html_obsolete_attributes()
+                .to_string()
+        };
+        assert_eq!(level("{}"), "warning");
+        assert_eq!(
+            level(r#"{"weep.html.obsoleteAttributes": "weakWarning"}"#),
+            "weakWarning"
+        );
+        assert_eq!(level(r#"{"weep.html.obsoleteAttributes": "off"}"#), "off");
+        assert_eq!(
+            level(r#"{"weep.html.obsoleteAttributes": false}"#),
+            "warning"
+        );
     }
 
     #[test]

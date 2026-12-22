@@ -1,0 +1,83 @@
+# The attributes the HTML Standard lists as obsolete, each with the
+# elements it is obsolete on (`*`: on every element).
+# Source: https://html.spec.whatwg.org/multipage/obsolete.html ("Non-conforming features"), read 2026-12-21.
+# Licence: CC BY 4.0, WHATWG (Apple, Google, Mozilla, Microsoft).
+# Built by tools/html/make_obsolete_attributes.py; do not edit by hand.
+abbr: td
+accept: form
+align: caption col div embed h1 h2 h3 h4 h5 h6 hr iframe img input legend object p table tbody td tfoot th thead tr
+alink: body
+allowtransparency: iframe
+archive: object
+axis: td th
+background: body table tbody td tfoot th thead tr
+bgcolor: body table td th tr
+border: input object table
+bordercolor: table
+bottommargin: body
+cellpadding: table
+cellspacing: table
+char: col tbody td tfoot th thead tr
+charoff: col tbody td tfoot th thead tr
+charset: a link
+classid: object
+clear: br
+code: object
+codebase: object
+codetype: object
+color: hr
+compact: dl menu ol ul
+contextmenu: *
+coords: a
+datafld: a button div fieldset frame iframe img input label legend marquee object select span textarea
+dataformatas: button div input label legend marquee object option select span table
+datapagesize: table
+datasrc: a button div frame iframe img input label legend marquee object option select span table textarea
+declare: object
+dropzone: *
+event: script
+for: script
+frame: table
+frameborder: iframe
+framespacing: iframe
+height: table tbody td tfoot th thead tr
+hreflang: area
+hspace: embed iframe img input object
+ismap: input
+label: menu
+leftmargin: body
+link: body
+longdesc: iframe img
+lowsrc: img
+manifest: html
+marginheight: body iframe
+marginwidth: body iframe
+methods: a link
+name: embed img option
+nohref: area
+noshade: hr
+nowrap: td th
+onshow: *
+profile: head
+rev: a link
+rightmargin: body
+rules: table
+scheme: meta
+scope: td
+scrolling: iframe
+shape: a
+size: hr
+standby: object
+summary: table
+target: link
+text: body
+topmargin: body
+type: area li menu ul
+typemustmatch: object
+urn: a link
+usemap: input object
+valign: col tbody td tfoot th thead tr
+version: html
+vlink: body
+vspace: embed iframe img input object
+width: col hr pre table td th

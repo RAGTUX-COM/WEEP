@@ -197,6 +197,12 @@ const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
     ("\"all\"", "On every wrapped line"),
     ("\"off\"", "Off"),
 ];
+// WEEP's own (`weep.html.obsoleteAttributes`).
+const OBSOLETE_ATTRIBUTES: &[(&str, &str)] = &[
+    ("\"warning\"", "Warning"),
+    ("\"weakWarning\"", "Weak warning"),
+    ("\"off\"", "Off"),
+];
 // WEEP's own (`weep.keymap.style`).
 const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
 // The databases pack's step 14, WEEP's own (`weep.database.mcp.permissions.*`):
@@ -662,6 +668,15 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "Treat word parts as separate words in camel- and snake-case identifiers and literals",
                     ),
+                    // WEEP's own: the JetBrains IDEs' "Obsolete attribute"
+                    // inspection (`workspace/markup_inspect.rs`).
+                    item(
+                        "Report obsolete HTML attributes",
+                        "weep.html.obsoleteAttributes",
+                        Kind::Dropdown(OBSOLETE_ATTRIBUTES),
+                        "\"warning\"",
+                    )
+                    .centred(),
                 ],
             },
             Group {

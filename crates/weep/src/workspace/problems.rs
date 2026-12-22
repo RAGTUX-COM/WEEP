@@ -120,6 +120,7 @@ fn open_entry(source: &str, p: &Problem, line: u32, column: u32) -> Option<Entry
             let name = match source {
                 SYNTAX_SOURCE => "syntax",
                 console::ERROR_SOURCE | sql_complete::INSPECTIONS => "SQL",
+                markup_inspect::SOURCE => "HTML",
                 other => other,
             };
             (name.to_string(), None)
