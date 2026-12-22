@@ -578,6 +578,27 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// `weep.scrollbar.thumb`: how wide the scroll bars' thumb is, `wide`
+    /// (the default, the owner's request of 2026-12-21 after VS Code's bar:
+    /// 12 px, 14 under the pointer) or `fleet` (Fleet's measured 6 and 8).
+    /// The narrower bars of popups and menus keep their own widths. An
+    /// unknown value is `wide`.
+    pub fn weep_scrollbar_thumb(&self) -> &str {
+        match self.str("weep.scrollbar.thumb") {
+            Some(s @ ("wide" | "fleet")) => s,
+            _ => "wide",
+        }
+    }
+
+    /// `weep.editor.proofreadingMarks`: whether typos and the proofreader's
+    /// grammar and style suggestions mark their rows on the editor's scroll
+    /// bar, beside the problems' marks. Off by default (the owner's request
+    /// of 2026-12-21: the bar shows the errors and warnings); Fleet marks a
+    /// typo's row in `problem.info`.
+    pub fn weep_editor_proofreading_marks(&self) -> bool {
+        self.bool("weep.editor.proofreadingMarks").unwrap_or(false)
+    }
+
     /// `weep.editor.currentLineHighlight`: what the current line's wash
     /// (`editor.activeLineHighlightEnabled`) covers on a soft-wrapped line,
     /// `row` (the default, the owner's choice of 2026-12-21: the display
@@ -1813,6 +1834,21 @@ mod tests {
         assert_eq!(corner("{}"), "ide");
         assert_eq!(corner(r#"{"weep.editor.corner": "fleet"}"#), "fleet");
         assert_eq!(corner(r#"{"weep.editor.corner": "rider"}"#), "ide");
+    }
+
+    #[test]
+    fn the_scroll_bar_is_wide_and_carries_no_proofreading_by_default() {
+        let s = Settings::parse("{}").unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "wide");
+        assert!(!s.weep_editor_proofreading_marks());
+        let s = Settings::parse(
+            r#"{"weep.scrollbar.thumb": "fleet", "weep.editor.proofreadingMarks": true}"#,
+        )
+        .unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "fleet");
+        assert!(s.weep_editor_proofreading_marks());
+        let s = Settings::parse(r#"{"weep.scrollbar.thumb": 14}"#).unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "wide");
     }
 
     #[test]

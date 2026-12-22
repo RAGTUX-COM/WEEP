@@ -197,6 +197,8 @@ const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
     ("\"all\"", "On every wrapped line"),
     ("\"off\"", "Off"),
 ];
+// WEEP's own (`weep.scrollbar.thumb`).
+const SCROLLBAR_THUMBS: &[(&str, &str)] = &[("\"wide\"", "Wide"), ("\"fleet\"", "Fleet")];
 // WEEP's own (`weep.editor.currentLineHighlight`).
 const CURRENT_LINE_HIGHLIGHTS: &[(&str, &str)] = &[
     ("\"row\"", "The caret's row"),
@@ -657,6 +659,21 @@ pub const SECTIONS: &[Section] = &[
                         "weep.editor.dragAndDrop",
                         "true",
                         "Drag selected text to move it; hold Ctrl (Option on macOS) at the drop to copy it",
+                    ),
+                    // WEEP's own: the scroll bars' thumb, wider than Fleet's.
+                    item(
+                        "Scroll bar thumb",
+                        "weep.scrollbar.thumb",
+                        Kind::Dropdown(SCROLLBAR_THUMBS),
+                        "\"wide\"",
+                    )
+                    .centred(),
+                    // WEEP's own: the bar's marks are the problems' alone.
+                    described(
+                        "Mark typos and proofreading on the scroll bar",
+                        "weep.editor.proofreadingMarks",
+                        "false",
+                        "Typos and grammar and style suggestions beside the errors and warnings",
                     ),
                 ],
             },

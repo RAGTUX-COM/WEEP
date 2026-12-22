@@ -134,7 +134,7 @@ pub fn init(overrides: Overrides, cx: &mut App) {
     };
     let theme = load_theme(&app.theme_source());
     let theme_name = app.theme_source_name();
-    cx.set_global(Metrics::at(app.zoom()));
+    cx.set_global(Metrics::for_settings(app.zoom(), &app.settings));
     cx.set_global(app.skin());
     cx.set_global(theme);
     let mut app = app;
@@ -275,7 +275,7 @@ pub fn apply(cx: &mut App) {
     if cx.global::<Theme>().mono_font != mono {
         cx.global_mut::<Theme>().mono_font = mono;
     }
-    let metrics = Metrics::at(zoom);
+    let metrics = Metrics::for_settings(zoom, &cx.global::<AppSettings>().settings);
     if *cx.global::<Metrics>() != metrics {
         cx.set_global(metrics);
     }

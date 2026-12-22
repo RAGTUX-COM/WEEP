@@ -1300,6 +1300,12 @@ pub mod metrics {
     /// The thumb sits flush with the island's right edge (Windows probe).
     pub const SCROLLBAR_THUMB: f32 = 6.;
     pub const SCROLLBAR_THUMB_MIN: f32 = 24.;
+    /// WEEP's own `weep.scrollbar.thumb` `wide`, the default (the owner's
+    /// request of 2026-12-21, after VS Code's bar, whose editor thumb fills a
+    /// 14 px track): 12 at rest, as wide as a mark, and 14 under the pointer
+    /// or held. Estimates, not Fleet's; `fleet` keeps the measured 6 and 8.
+    pub const SCROLLBAR_THUMB_WIDE: f32 = 12.;
+    pub const SCROLLBAR_THUMB_WIDE_HOVERED: f32 = 14.;
     /// With the pointer on the bar, or the thumb held, the thumb is 8 wide over a
     /// track of the same 8 (Linux, 2026-12-07, "The scrollbar under the pointer":
     /// 1264-1272 in the editor, 360-368 in Files).
@@ -3157,6 +3163,19 @@ scaled_metrics!(
 impl Global for Metrics {}
 
 impl Metrics {
+    /// The metrics at `zoom` with the scroll bars' thumb of
+    /// `weep.scrollbar.thumb`: `wide` (WEEP's own 12, 14 under the pointer,
+    /// which is then what takes the pointer too) or Fleet's.
+    pub fn for_settings(zoom: f32, settings: &weep_settings::Settings) -> Metrics {
+        let mut m = Metrics::at(zoom);
+        if settings.weep_scrollbar_thumb() == "wide" {
+            m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_WIDE * zoom;
+            m.scrollbar_thumb_hovered = metrics::SCROLLBAR_THUMB_WIDE_HOVERED * zoom;
+            m.scrollbar_hit = m.scrollbar_hit.max(m.scrollbar_thumb_hovered);
+        }
+        m
+    }
+
     /// The editor's text metrics for the settings: `editor.fontSize` times the
     /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {

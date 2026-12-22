@@ -364,6 +364,9 @@ struct ViewOptions {
     indent_guides: bool,
     foldings: bool,
     scrollbar_marks: bool,
+    /// WEEP's own `weep.editor.proofreadingMarks`: typos and the
+    /// proofreader's suggestions among the scroll bar's marks.
+    proof_marks: bool,
     line_numbers: LineNumbers,
     /// Vim's `relativenumber` without `number`: the caret's row shows `0`.
     caret_number_zero: bool,
@@ -456,6 +459,7 @@ impl ViewOptions {
             indent_guides: settings.editor_show_indent_guides(),
             foldings: settings.editor_show_foldings(),
             scrollbar_marks: settings.editor_show_scrollbar_marks(),
+            proof_marks: settings.weep_editor_proofreading_marks(),
             line_numbers: settings.editor_line_numbers(),
             caret_number_zero: false,
             caret_shape: settings.editor_caret_shape(),
@@ -7477,8 +7481,12 @@ impl Element for EditorElement {
                     }
                     None => boxes.push((range, BoxKind::Problem(p.severity))),
                 }
-                let pt = doc.buffer.offset_to_point(p.range.start);
-                problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
+                // The bar carries the problems; the proofreader's grammar,
+                // typos and style only with `weep.editor.proofreadingMarks`.
+                if options.proof_marks || matches!(corner::kind_of(&p), corner::Kind::Problem(_)) {
+                    let pt = doc.buffer.offset_to_point(p.range.start);
+                    problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
+                }
             }
             // Fleet's spellchecker: each typo's underline and its row's mark in
             // `problem.info`. A word that ends at the caret is being typed:
@@ -7492,8 +7500,10 @@ impl Element for EditorElement {
                 if typing == Some(typo.end) {
                     continue;
                 }
-                let pt = doc.buffer.offset_to_point(typo.start);
-                problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
+                if options.proof_marks {
+                    let pt = doc.buffer.offset_to_point(typo.start);
+                    problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
+                }
                 if typo.start <= shown_chars.end && shown_chars.start <= typo.end {
                     boxes.push((
                         typo,

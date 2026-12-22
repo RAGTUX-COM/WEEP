@@ -7857,6 +7857,16 @@ Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer
 char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.
 
 
+### The scroll bar's wide thumb (WEEP's own, 2026-12-21)
+
+`weep.scrollbar.thumb` `wide`, the default by the owner's request (a shot of VS Code's editor
+bar beside WEEP's): `SCROLLBAR_THUMB_WIDE` 12 at rest, the width of a mark
+(`SCROLLBAR_MARK_WIDTH`), and `SCROLLBAR_THUMB_WIDE_HOVERED` 14 under the pointer, VS Code's
+track; both WEEP's estimates, not Fleet's. `fleet` keeps the measured 6 and 8 of the tables above.
+Seen headless at scale 2 (`xprobe.py`): 24 device px at rest on a README, the warnings' marks
+across it. With it `weep.editor.proofreadingMarks` (off): typos and the proofreader's rows leave
+no mark on the bar.
+
 ### The selection toolbar (WEEP's own, 2026-12-21)
 
 The toolbar over a Markdown selection (`editor/md_select.rs`, `weep.markdown.selectionToolbar`)
