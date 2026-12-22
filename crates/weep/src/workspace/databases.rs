@@ -47,6 +47,16 @@ use crate::dialog::DialogEvent;
 use weep_db::secrets::Keep;
 use weep_db::{Connection, Connections, Driver, Files, Local};
 
+/// The field's label for what `ssh` asked (`SSH asks: Enter passphrase for
+/// key '...'`): the key's passphrase, else a password.
+pub fn ssh_secret_label(asked: &str) -> &'static str {
+    if asked.to_lowercase().contains("passphrase") {
+        "SSH key passphrase"
+    } else {
+        "SSH password"
+    }
+}
+
 /// The notification's title when DuckDB's library is missing.
 const DUCKDB_MISSING: &str = "DuckDB is not installed";
 
@@ -56,6 +66,17 @@ const DUCKDB_INSTALL_LINK: &str = "Install into WEEP's folder";
 /// What an install under way says.
 fn duckdb_installing() -> String {
     format!("Installing DuckDB {}...", weep_db::library::VERSION)
+}
+
+/// Who waits for the answer to a connect's question (a password, the SSH
+/// tunnel's secret, an unknown SSH host): a connect of the store's, or the
+/// connection form's Test Connection. Both are asked through the same
+/// dialogs ([`Workspace::ask_database_password`],
+/// [`Workspace::ask_ssh_host`]).
+#[derive(Clone)]
+pub(super) enum Asker {
+    Store(ConnectionId),
+    Form(gpui::WeakEntity<crate::connection_form::ConnectionForm>),
 }
 
 /// The store, the tool's view and whether the workspace shows them.
@@ -70,7 +91,7 @@ pub(super) struct DatabasesState {
     /// with the walk ([`DatabaseFiles::among`]).
     pub(super) files: DatabaseFiles,
     /// The password dialog that is up, and whose it is.
-    asking: Option<(ConnectionId, Entity<ConfirmDialog>)>,
+    asking: Option<(Asker, Entity<ConfirmDialog>)>,
     /// DuckDB's library is being installed from the notification's link.
     installing: bool,
 }
@@ -90,7 +111,10 @@ impl DatabaseFiles {
         let top = top_files(root);
         let names = top.iter().chain(entries).map(String::as_str);
         DatabaseFiles {
-            database: shows(names.clone(), false),
+            // A database file git ignores (Rails' `db/development.sqlite3`,
+            // a `data/app.db`) counts too, found by a short walk that only
+            // runs where the index shows nothing of a database.
+            database: shows(names.clone(), false) || ignored_database_file(root),
             tables: has_table_file(names),
         }
     }
@@ -241,6 +265,71 @@ fn top_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// How deep the walk for an ignored database file goes below the root
+/// (`db/development.sqlite3` is at 2), and the most entries it reads
+/// (estimates, `docs/databases.md`, step 17).
+const IGNORED_DEPTH: usize = 3;
+const IGNORED_ENTRIES: usize = 2_000;
+
+/// Folders the walk for an ignored database file never enters: what
+/// package managers and builds fill, and the version control's own.
+const IGNORED_SKIPS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "vendor",
+    "build",
+    "dist",
+    "bin",
+    "obj",
+    ".gradle",
+    ".idea",
+    ".vs",
+];
+
+/// Whether a database file lies in `root`'s first [`IGNORED_DEPTH`] levels
+/// of folders, `.gitignore` or not (the file index leaves ignored files
+/// out, and databases are commonly ignored): breadth first, at most
+/// [`IGNORED_ENTRIES`] entries read, never into [`IGNORED_SKIPS`], a folder
+/// with a `CACHEDIR.TAG` or a link. Reads names only, opens no file.
+pub fn ignored_database_file(root: &Path) -> bool {
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut read = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            read += 1;
+            if read > IGNORED_ENTRIES {
+                return false;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if kind.is_file() {
+                if database_file(name).is_some() {
+                    return true;
+                }
+            } else if kind.is_dir()
+                && depth + 1 < IGNORED_DEPTH
+                && !IGNORED_SKIPS.contains(&name)
+                && !entry.path().join("CACHEDIR.TAG").exists()
+            {
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    false
+}
+
 /// Test Connection's notification: its title and text.
 pub fn tested_words(
     name: &str,
@@ -248,14 +337,15 @@ pub fn tested_words(
 ) -> (String, String) {
     match result {
         Ok((server, took)) => {
-            let what = format!("{} {}", server.product, server.version);
+            let mut what = format!("{} {}", server.product, server.version)
+                .trim()
+                .to_string();
+            if let Some(link) = server.link() {
+                what = format!("{what} ({link})");
+            }
             (
                 format!("Connected to {name}"),
-                format!(
-                    "{}, answered in {:.1} ms",
-                    what.trim(),
-                    took.as_secs_f64() * 1000.
-                ),
+                format!("{what}, answered in {:.1} ms", took.as_secs_f64() * 1000.),
             )
         }
         Err(error) => (format!("Cannot connect to {name}"), error.clone()),
@@ -316,10 +406,8 @@ impl Workspace {
             None => false,
         };
         if gone {
-            if let Some((id, _)) = self.databases.asking.take() {
-                self.databases
-                    .store
-                    .update(cx, |store, cx| store.password_cancelled(&id, cx));
+            if let Some((asker, _)) = self.databases.asking.take() {
+                self.asking_cancelled(asker, cx);
             }
         }
     }
@@ -361,14 +449,21 @@ impl Workspace {
                 user,
                 keep,
                 refused,
+                ssh,
             } => self.ask_database_password(
-                connection.clone(),
+                Asker::Store(connection.clone()),
                 name,
                 user.as_deref(),
                 *keep,
                 refused.clone(),
+                *ssh,
                 cx,
             ),
+            StoreEvent::HostKey {
+                connection,
+                name,
+                message,
+            } => self.ask_ssh_host(Asker::Store(connection.clone()), name, message, cx),
             StoreEvent::Tested { name, result, .. } => {
                 let (title, text) = tested_words(name, result);
                 let level = if result.is_ok() {
@@ -486,16 +581,20 @@ impl Workspace {
     /// Fleet's confirm dialog with a field: the password of a connection.
     /// Enter or "Connect" hands it to the store; Escape, the cross or
     /// "Cancel" tells the store nothing connects.
-    fn ask_database_password(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_database_password(
         &mut self,
-        id: ConnectionId,
+        id: Asker,
         name: &str,
         user: Option<&str>,
         keep: Keep,
         refused: Option<String>,
+        ssh: bool,
         cx: &mut Context<Self>,
     ) {
         let label: SharedString = match user {
+            // The SSH tunnel's: what `ssh` asked is the dialog's text.
+            _ if ssh => ssh_secret_label(refused.as_deref().unwrap_or_default()).into(),
             Some(user) if !user.is_empty() => format!("Password of {user}").into(),
             _ => "Password".into(),
         };
@@ -531,23 +630,86 @@ impl Workspace {
                 this.databases.asking = Some((id, asked));
                 return;
             }
-            let store = this.databases.store.clone();
             let d = dialog.read(cx);
             if d.cancels(event) {
-                store.update(cx, |store, cx| store.password_cancelled(&id, cx));
+                this.asking_cancelled(id, cx);
             } else {
                 let (password, keep) = (d.field_text(cx), d.checked());
-                store.update(cx, |store, cx| {
-                    store.password_entered(&id, password, keep, cx)
-                });
+                match id {
+                    Asker::Store(id) => this.databases.store.update(cx, |store, cx| {
+                        store.password_entered(&id, password, keep, cx)
+                    }),
+                    Asker::Form(form) => {
+                        let _ = form.update(cx, |form, cx| form.secret_entered(password, keep, cx));
+                    }
+                }
             }
         })
         .detach();
         // A dialog this one replaced was another connection's question.
         if let Some((other, _)) = self.databases.asking.replace((id, dialog)) {
-            self.databases
+            self.asking_cancelled(other, cx);
+        }
+    }
+
+    /// A question closed without an answer: nothing connects, nothing is
+    /// tested.
+    fn asking_cancelled(&mut self, asker: Asker, cx: &mut Context<Self>) {
+        match asker {
+            Asker::Store(id) => self
+                .databases
                 .store
-                .update(cx, |store, cx| store.password_cancelled(&other, cx));
+                .update(cx, |store, cx| store.password_cancelled(&id, cx)),
+            Asker::Form(form) => {
+                let _ = form.update(cx, |form, cx| form.asking_cancelled(cx));
+            }
+        }
+    }
+
+    /// The SSH host is not in the user's known hosts: trust its key (the
+    /// fingerprint is in `message`) and connect, or nothing connects.
+    pub(super) fn ask_ssh_host(
+        &mut self,
+        id: Asker,
+        name: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm(
+            format!("Connect to {name} through SSH?"),
+            Some(format!("{message}. Trust it only where that is the host's own key.").into()),
+            vec![
+                DialogButton::primary("Trust and Connect"),
+                DialogButton::secondary("Cancel"),
+            ],
+            cx,
+            |_, _, _| {},
+        );
+        let Some(dialog) = self.dialog.clone() else {
+            return;
+        };
+        cx.subscribe(&dialog, |this, dialog, event: &DialogEvent, cx| {
+            let Some((id, asked)) = this.databases.asking.take() else {
+                return;
+            };
+            if asked != dialog {
+                this.databases.asking = Some((id, asked));
+                return;
+            }
+            let trust = !dialog.read(cx).cancels(event);
+            match id {
+                Asker::Store(id) => this
+                    .databases
+                    .store
+                    .update(cx, |store, cx| store.host_answered(&id, trust, cx)),
+                Asker::Form(form) => {
+                    let _ = form.update(cx, |form, cx| form.host_answered(trust, cx));
+                }
+            }
+        })
+        .detach();
+        if let Some((other, _)) = self.databases.asking.replace((id, dialog)) {
+            self.asking_cancelled(other, cx);
         }
     }
 
@@ -853,6 +1015,34 @@ mod tests {
     }
 
     #[test]
+    fn an_ignored_database_file_below_the_root_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "").unwrap();
+        assert!(!ignored_database_file(root));
+        // Rails' default, at depth 2.
+        std::fs::create_dir_all(root.join("db")).unwrap();
+        std::fs::write(root.join("db/development.sqlite3"), "").unwrap();
+        assert!(ignored_database_file(root));
+        std::fs::remove_file(root.join("db/development.sqlite3")).unwrap();
+        // Not below the depth, nor in a build's or a package manager's
+        // folder, nor in a cache folder.
+        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        std::fs::write(root.join("a/b/c/deep.db"), "").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        std::fs::write(root.join("node_modules/x/test.db"), "").unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("cache/CACHEDIR.TAG"), "").unwrap();
+        std::fs::write(root.join("cache/c.duckdb"), "").unwrap();
+        assert!(!ignored_database_file(root));
+        std::fs::write(root.join("a/b/shop.duckdb"), "").unwrap();
+        assert!(ignored_database_file(root));
+        // `among` takes it whatever the index says.
+        assert!(DatabaseFiles::among(root, &[]).database);
+    }
+
+    #[test]
     fn goto_lists_the_packs_actions_only_where_they_have_something() {
         use crate::keymap::ACTION_IDS;
         let listed = |databases: bool, tables: bool| -> Vec<&str> {
@@ -886,9 +1076,9 @@ mod tests {
         // Step 11's `weep/database/history` too.
         // Step 12's seven connection actions.
         // 37, and the revisit's step 13's 7 (the export menu and its four
-        // new formats, the two imports).
-        assert_eq!(listed(true, true).len(), 55);
-        assert!(own.count() >= 55);
+        // new formats, the two imports), and step 17's two copies.
+        assert_eq!(listed(true, true).len(), 57);
+        assert!(own.count() >= 57);
         assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
         assert!(has_table_file(["data/rows.parquet"]));
         assert!(has_table_file(["book.xlsx"]));
@@ -960,11 +1150,36 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_prompt_names_what_ssh_asked_for() {
+        assert_eq!(
+            ssh_secret_label("SSH asks: Enter passphrase for key '/home/ann/.ssh/id'"),
+            "SSH key passphrase"
+        );
+        assert_eq!(
+            ssh_secret_label("SSH did not take it: ann@bastion's password"),
+            "SSH password"
+        );
+    }
+
+    #[test]
     fn test_connection_says_what_answered() {
         let server = weep_db::ServerInfo {
             product: "SQLite".into(),
             version: "3.50.2".into(),
+            ..weep_db::ServerInfo::default()
         };
+        let encrypted = weep_db::ServerInfo {
+            product: "PostgreSQL".into(),
+            version: "17.12".into(),
+            tls: Some("TLS 1.3".into()),
+            tunnel: Some("bastion".into()),
+        };
+        assert_eq!(
+            tested_words("vault", &Ok((encrypted, Duration::from_millis(3))))
+                .1
+                .as_str(),
+            "PostgreSQL 17.12 (TLS 1.3, SSH bastion), answered in 3.0 ms"
+        );
         assert_eq!(
             tested_words("shop", &Ok((server, Duration::from_micros(2400)))),
             (

@@ -125,12 +125,14 @@ What it adds over what WEEP had, each a step below:
 | # | Step | State |
 |---|---|---|
 | 9 | Open DDL of an object; Reveal in the Database tool from a name in a SQL file | Built 2026-12-20 |
-| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20, but the joins' hints (left) |
+| 10 | Run the whole file when the caret is in no statement (a setting); inlay hints with column names (`INSERT … VALUES`, `SELECT *`, set operations, joins) | Built 2026-12-20; the joins' hints 2026-12-22 ("Step 17") |
 | 11 | Query history (what each connection ran, searchable, run again) | Built 2026-12-20 |
 | 12 | The connection form (decision 12); import of connections from DataGrip, a folder and the clipboard; copy and paste of a connection | Built 2026-12-20 (below, "Step 12") |
 | 13 | Parquet and XLSX files as tables; import of a file into a table (column mapping, the table made when missing); export as SQL `INSERT`s and other formats | Built 2026-12-20 |
-| 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`) |
-| 15 | MySQL and SQL Server | MySQL and MariaDB built 2026-12-20 ("Step 15: MySQL"); SQL Server planned: no SQL Server can be run here to test against |
+| 14 | The MCP server and its permissions (decision 13) | Built 2026-12-20 (`weep-mcp`, `workspace/mcp.rs`); the history and import tools, and the run with a client in the app's terminal, 2026-12-22 ("Step 17") |
+| 15 | MySQL and SQL Server | MySQL and MariaDB built 2026-12-20 ("Step 15: MySQL"), MariaDB seen on screen 2026-12-22; SQL Server dropped by the owner on 2026-12-22 |
+| 16 | Encrypted connections (TLS) for PostgreSQL, MySQL and MariaDB; SSH tunnels; their fields in the form and the importers | Built 2026-12-22 ("Step 16: encrypted connections and SSH tunnels") |
+| 17 | The leftovers of 2026-12-22 | Built 2026-12-22 ("Step 17"); joined with step 16 the same day ("The two lanes joined") |
 
 ## Steps and files
 
@@ -150,8 +152,13 @@ What it adds over what WEEP had, each a step below:
 
 `crates/weep-db` (`Cargo.toml`: `rusqlite` with `bundled`, `column_metadata` and
 `column_decltype`; `duckdb` with `loadable-extension` and no default features, its library
-loaded by `library`; `tokio-postgres` with a tokio runtime on the session's own thread):
+loaded by `library`; `tokio-postgres` with a tokio runtime on the session's own thread;
+`mysql_async` with rustls on ring; `rustls`, `tokio-rustls` and `rustls-native-certs` for
+encryption, step 16):
 
+- `tls`: an encrypted connection for PostgreSQL and MySQL (step 16): the modes, the roots, the
+  client's certificate, the handshake's checks and their words; `ssh`: a tunnel by the system's
+  `ssh`, the host key question and its answer, WEEP's executable as `SSH_ASKPASS`.
 - `library` and `duck_api`: DuckDB's library found, checked and loaded, its functions handed to
   the bindings; the pinned release per system and its install into WEEP's folder (decision 11).
 
@@ -219,7 +226,11 @@ Rule 4 of admission, as built on 2026-12-06 (`shows` in `workspace/databases.rs`
     ignored; `shop.db.bak` does not count). The names looked at are the file index's (hidden
     files included; gitignored files and `files.exclude` left out) and the files in the
     workspace's root folder itself, read directly, so an ignored database file at the root
-    counts and one below it does not;
+    counts; since 2026-12-22 (step 17) also a database file git ignores in the first three
+    levels of folders (Rails' `db/development.sqlite3`), found by a short walk that runs only
+    where the index shows nothing of a database (`ignored_database_file`: names only, at most
+    2,000 entries, never into `node_modules`, `target`, `.git` and the like or a folder with a
+    `CACHEDIR.TAG`);
   - the file `.weep/connections.json`, or `.fleet/weep.connections.json` where `.weep/` has
     none (read only, `docs/weep-ids.md`, "The workspace's own folder").
 
@@ -261,7 +272,8 @@ Rule 4 of admission, as built on 2026-12-06 (`shows` in `workspace/databases.rs`
 Seen on screen 2026-12-06, a scratch workspace per trigger: the tool and its actions show for
 `migrations/001_init.sql`, `data/shop.sqlite`, `shop.db`, an empty `lake.duckdb`, the
 connections file alone and a git-ignored `app.db` in the root; they do not for a CSV file alone
-(its tab has the table button), a git-ignored `data/app.db`, a connection in WEEP's config
+(its tab has the table button), a git-ignored `data/app.db` (until step 17, which made it
+count, seen 2026-12-22 for `db/development.sqlite3`), a connection in WEEP's config
 folder, or a `.sql` file outside the workspace opened with Ctrl+O (which still gets
 "SQL  No connection" in the status bar). A connections file written from outside is seen within
 two seconds (the store looks for it every two seconds, in every workspace); a `.sql` file
@@ -288,21 +300,30 @@ own path, the caret's blink phase, the process list and the moment Smart Mode's 
 - A scene aimed at the places a row could leak (the `+` chooser, Goto's Tools, the right-click
   menus, both panels, Actions typed "database", "sql", "connection", "transaction") is equal to
   the pixel between the builds; Ctrl+Enter in a Rust file still inserts a line.
-- Left, for the owner to judge: a database file git ignores below the root does not show the
-  tools (databases are commonly ignored; a walk through ignored folders has its cost); the
-  status bar's connection item shows for a `.sql` file opened from outside the workspace, where
-  the tool stays hidden; the two-second look for the connection files in every workspace; the
-  actions answering from a keymap.
+- Step 16 (2026-12-22, encryption and SSH tunnels), a reduced check, not `quiet.py`'s 325
+  scenes: the release builds of `bfc6518` and of the lane opened side by side through `xprobe.py`
+  on the probe fixture (no database file, no connection), each under `strace -f -e
+  trace=execve,connect,openat`, 30 s idle. The same programs start (`git`, `cargo`, `rustc`; no
+  `ssh`), the only `connect` of each is the stand-in session bus, and no file of a certificate,
+  key or `~/.ssh` is opened that the base does not open too (`ca-bundle.crt` and `libssl` are
+  git's, in both). Nothing of step 16 runs before a connect: the askpass answers only to
+  `WEEP_ASKPASS`, the system's roots are read only by a connect that checks a certificate, and
+  `ssh` starts only for a connection with `ssh`.
+- Left, for the owner to judge: the status bar's connection item shows for a `.sql` file
+  opened from outside the workspace, where the tool stays hidden; the two-second look for the
+  connection files in every workspace; the actions answering from a keymap. (A database file
+  git ignores below the root was the fourth: by plain use a defect, Rails ignoring its
+  database by default, and since step 17 it shows the tools.)
 
 ## Ids of WEEP's own
 
 In `docs/weep-ids.md`, "Databases (the pack so far)": the three file locations, the keyring's
-name, `db-cache/`, `db-history/`, 28 actions under `weep/database/`, 24 under `weep/grid/`, 3 under
-`weep/csv/` (as of the revisit, 2026-12-20) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
+name, `db-cache/`, `db-history/`, 28 actions under `weep/database/`, 26 under `weep/grid/`, 3 under
+`weep/csv/` (as of step 17, 2026-12-22) and `sqlConnections` in `layout.json` (`rust_tool_ids_are_fleets_or_weeps_own` in `keymap.rs`
 counts them). The keys inside the connection files are listed where they are read,
 `crates/weep-db/src/connections.rs`. The pack's settings keys are `weep.database.*`, on the
 Settings page under Tools, "Databases" (revisit step 10: the run outside a statement and the
-four hint switches; step 11: `weep.database.queryHistory`), and under "Database Tools for
+four hint switches, and step 17's four join switches; step 11: `weep.database.queryHistory`), and under "Database Tools for
 Agents" the MCP server's switch and its four permissions (step 14, from the user's own settings
 only).
 
@@ -380,8 +401,7 @@ the idle disconnect (`autoDisconnectSeconds`, unset never).
   library is found as WEEP finds it, or with `WEEP_TEST_DUCKDB_INSTALL=1` against the pinned
   release installed through `library::install` (CI does), and are skipped without either.
 
-**Left.** An encrypted connection (`ssl`) and an SSH tunnel (`ssh`) are read from the file and
-refused at the connect ("not built yet", `pg.rs`). DuckDB's time zones need its ICU extension,
+**Left.** DuckDB's time zones need its ICU extension,
 which is not loaded, so a `TIMESTAMPTZ` shows in UTC. DuckDB loaded at run time (decision 11,
 2026-12-13): every DuckDB test of `drivers.rs` and `edit.rs` passed on Linux against DuckDB's
 own 2.0.1 library installed by `library::install` from the pinned archive, and against one
@@ -457,8 +477,7 @@ middle of a read is built and not tested.
   notification and keeps the settings it was opened with (tested). The tool's folds and
   selection are kept in `layout.json` (`databaseTree`, tested).
 
-**Left.** No speed search, multi-select or drag. A gitignored database file below the root is not
-seen. Once `schemas` is written, a schema new on the search path is only named until loaded by
+**Left.** No speed search, multi-select or drag. Once `schemas` is written, a schema new on the search path is only named until loaded by
 hand. No Reconnect button in the notification of a changed row. No go to an object and no DDL of
 an object (both in the probe's step 4).
 
@@ -563,8 +582,8 @@ selection, never all pages. A file too big for an editor gets no table (`CsvFile
 and is not used). The table's state is not kept in `layout.json`. The table button covers the
 last header's end when scrolled fully right. Widths count chars, so wide glyphs are clipped. No
 way to choose the delimiter. Text sorts char by char. A CSV file's table stays read-only. From
-the probe's step 6, not built: a `WHERE` and `ORDER BY` field, copy as Markdown or `INSERT`s, a
-record view, the status bar's position and aggregate items.
+the probe's step 6, not built: a `WHERE` and `ORDER BY` field, a record view, the status bar's
+position and aggregate items (copy as Markdown or `INSERT`s came with step 17).
 
 ### Step 7: the grid's editing
 
@@ -807,7 +826,7 @@ reads for every other state (`bindings/rust/compact.rs`), so the grammar is 4.4 
 trees (1,058 parses of 77 SQL files, whole, cut short and edited, alike with the published
 grammar's) at some 17% more parse time. Back in every build.
 
-**Left.** No file icon of its own for `.sql`, `.csv` or `.tsv`. Colours inside the statements
+**Left.** Colours inside the statements
 the grammar does not know are only partly right. No SQL inside dollar quotes or other languages'
 strings. An index without a name has no outline row. In 1 of 1,750 rounds a broken SQL text
 parsed again from its old tree differed from a fresh parse (accepted in the test only when both
@@ -859,9 +878,9 @@ are WEEP's own.
   stopped at the first error), `fetch_rows` (any offset of a kept result), `cancel`,
   `export_result` (every row as CSV to a new file inside the workspace). Rows come as CSV with
   NULL an empty field and an empty text `""`, a page of 100 (at most 1,000); the last 32
-  results are kept, their keys above the console's. Left out, with a seam (a `TOOLS` row and an
-  arm of `call`): the recent queries (step 11) and import (step 13); export's `Format` takes
-  the files step's formats.
+  results are kept, their keys above the console's. The recent queries (`query_history`) and a
+  file's import (`import_file`) came with step 17; export's `Format` takes the files step's
+  formats.
 - **Permissions** (`permission`): `weep.database.mcp.permissions.readSchema`, `writeSchema`,
   `readData`, `writeData`, each `ask` (the default), `allow` or `deny`, read from the user's
   settings alone (a workspace's file cannot loosen them; the Settings page's "Database Tools for
@@ -906,10 +925,10 @@ from a harness over `weep_db::Worker`, not the app): an entry added with `claude
 in `~/.claude.json`) and `claude mcp list` connected through it; the `.mcp.json` entry this
 action writes is listed, pending the user's approval in `claude` as every project server is.
 
-**Left.** The app was not started with an agent in its terminal: the store's side
-(`workspace/mcp.rs`), the cards and the terminals' variables are checked by building and by
-their plain tests only, not on screen. An agent's statements are not in the Query Output
-log, nor will they be in the history step's until it hears them. They run on the connection's
+**Left.** No real agent was run in the app's terminal (step 17 drove it with a scripted client
+of its own over the same transport; the `claude` CLI was not started, as it would start an
+agent on the owner's account). An agent's statements are not in the Query Output log nor in
+the query history. They run on the connection's
 one session: in manual transaction mode they join the user's open transaction, and a
 `BEGIN` or `COMMIT` of the agent's is the user's too (asked as changing data). A `SELECT` that
 calls a function with side effects is read data. Terminals opened before the server started
@@ -981,11 +1000,12 @@ session" is not offered. The prompt takes no keyboard focus (Tab does not reach 
   skin the form on cells, its chips pressed by Tab and Space.
 
 **Left.** No speed search or drag of connections in the tree, and no cut. The schema choice of
-DataGrip's `dataSources.local.xml` (`introspection-scope`) is not imported, nor its SSH and SSL
-settings, nor a global data source of DataGrip's config folder. The form has no control for
-`ssl`, `ssh`, `properties`, `isolation`, `switchSchema`, `timeZone`, `keepAliveSeconds`,
-`startupScript`, `folder`, `color` or `comment` (kept as the file has them). A URL's parameters
-are lost when the fields are edited away from it. A typed password is kept on Save without the
+DataGrip's `dataSources.local.xml` (`introspection-scope`) is not imported, nor an SSH
+configuration of DataGrip's own folder, nor a global data source of it (its SSL and SSH settings
+of a project are, since step 16). The form has no control for `properties`, `isolation`,
+`switchSchema`, `timeZone`, `keepAliveSeconds`, `startupScript`, `folder`, `color` or `comment`
+(kept as the file has them). A URL's parameters other than the encryption's (step 16) are lost
+when the fields are edited away from it. A typed password is kept on Save without the
 server having taken it (the password prompt keeps one only after a connect). Delete asks rather
 than offering an undo. The import's folder picker and the browse button are the platform's
 dialogs and were not driven in a test.
@@ -1070,8 +1090,7 @@ import and export skills, behaviour only).
   Parquet file through a worker into a SQLite file, a sheet exported as `INSERT`s and read
   back.
 
-**Left.** A CSV file's import reads the file on disk, not unsaved text in its editor. A
-spreadsheet is read whole (memory: the sheet's cells), and a sheet's formulas show their last
+**Left.** A spreadsheet is read whole (memory: the sheet's cells), and a sheet's formulas show their last
 computed values; merged cells, hidden rows and several tables on one sheet are not told apart.
 A Parquet or spreadsheet file changed on disk is read again only when its tab opens again. No
 `nullText`, trim, charset or first-column-is-header option; no import of a JSON file or of a
@@ -1080,7 +1099,7 @@ constraints, no partial import (any failure rolls all back, as the owner's step 
 extension keeps the rows that went in). A table's columns are mapped once the catalog is read;
 a table made outside WEEP needs a Refresh first. Export of a result is of its loaded page
 (every row only for a file's table); no export options (header, transpose, a `CREATE TABLE`
-before the `INSERT`s), no copy as Markdown or `INSERT`s to the clipboard. A decimal column of
+before the `INSERT`s). A decimal column of
 a CSV file is inferred as a float type. Not seen in the app: the Database tool's "Import Data
 from File..." and its prompt, a new table made from the form, Cancel during a long import, a
 CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (both tested in
@@ -1090,8 +1109,8 @@ CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (
 
 **Left.**
 - The visibility rule's edges, as built ("What makes the tools show"): `.ddl` files and the
-  per-user connections file alone do not make the tools show, nor a database git ignores below
-  the root.
+  per-user connections file alone do not make the tools show, nor a database git ignores deeper
+  than three folders down or past the walk's 2,000 entries.
 - Everything under "The closing pass", "Left".
 - The probe's points on the console not taken yet: parameters (`?`, `:name`; DataGrip pastes
   them as text, WEEP could bind them), history (DataGrip: one SQL file per data source), the
@@ -1154,13 +1173,6 @@ CSV file too big for an editor as a table, PostgreSQL and DuckDB from the form (
   keys' defaults.
 
 **Left.**
-- The joins' hints. The extension has four switches, "full join", "left join", "right join" and
-  "inner join", each described only as showing inlay hints "for ... JOIN operations"; its
-  manifest, readme and skills say nothing of what such a hint says, and WEEP takes behaviour only
-  from what it can read or see. What DataGrip itself shows there (a join's cardinality from the
-  foreign keys, as remembered, not checked) is a guess until the extension is run and looked at,
-  so none is built. Once known it fits `hints` as a fifth kind beside `complete`'s foreign-key
-  pairs.
 - A subquery's or CTE's columns come from `complete::Stmt::select_columns`, which takes no
   account of `USING`/`NATURAL` inside it nor of an `INSERT`'s target beside it: a `*` over such a
   subquery can name a merged column twice (no test covers it).
@@ -1301,9 +1313,8 @@ compiled in without a feature.
     other `SET` (a system variable, `NAMES`, a password) stays unknown, a schema change; a
     preview quotes in backticks.
 
-**Left.** TLS (`ssl`) and SSH are refused at the connect, as for PostgreSQL. `~/.my.cnf` is not
-read. A JDBC URL's Connector/J properties (`useSSL`, `serverTimezone`) are errors, not read or
-passed over. A count or a later page reads the open result on the client, and any other
+**Left.** `~/.my.cnf` is not read. A JDBC URL's Connector/J properties other than `sslMode` and
+`useSSL` (read since step 16), `serverTimezone` say, are errors, not read or passed over. A count or a later page reads the open result on the client, and any other
 statement reads it to its end first (a large result is held in memory, as DuckDB's). A
 `SLEEP()` cancelled returns `1` as MySQL has it, not an error. The type of a result column is the
 protocol's, so a `TINYINT(1)` shows as numbers, not booleans. Spatial values show as bytes, not
@@ -1311,11 +1322,415 @@ as text (`ST_AsText` gives it). Only the first result set of a `CALL` shows. The
 `end` after a delimiter of more than one char points at its first char. An imported timestamp
 written `2024-01-31T10:00:00Z` is refused by MySQL (its `Z`); the import names the row. An Open
 DDL text is the server's, with its `DEFINER`, so it runs again as written only for a user who
-may name that definer. Nothing was seen on screen with a MySQL connection (the tree, a run,
-the form's MySQL rows, Open DDL): every part is tested below the app. `LOAD DATA LOCAL` is
+may name that definer. Seen on screen on MariaDB 11.4 (step 17: the tree, a run, the grid's
+editing) and MySQL 8.4.11 (the lanes joined: the tree and a run over `verify-full`, both
+skins); not seen: the form's MySQL rows, Open DDL, a password prompt (the scratch users had
+none). A table named `lines` must be quoted in MySQL (`LINES` is a reserved word): the server's
+1064 said so on screen, as it should. `LOAD DATA LOCAL` is
 refused by the crate (no handler is set). Events, MariaDB's packages, users and grants are not
 read. An open result that a statement then reads to its end holds its locks meanwhile. MySQL 5.7
 and MariaDB before 10.2 were not tried (`GENERATION_EXPRESSION`, `CHECK_CONSTRAINTS`).
+
+### Step 16: encrypted connections and SSH tunnels
+
+**Built** (2026-12-22; library `tls`, `ssh`, `connections`, `pg`, `mysql`, `session`, `secrets`,
+`form`, `datagrip`; app `database_store.rs`, `workspace/databases.rs`, `connection_form.rs`,
+`database_tool.rs`, `workspace/connection_forms.rs`, `workspace/mcp.rs`, `main.rs`). Until now a
+connection's `ssl` and `ssh` were read and refused at the connect, so a managed PostgreSQL or
+MySQL that requires TLS could not be reached at all.
+
+- **The library: rustls.** `tokio-postgres` takes any TLS through its `TlsConnect` trait, and
+  `pg.rs` dials its own socket already; `mysql_async` has rustls behind a feature. rustls on ring
+  was in the tree through ureq (DuckDB's download), so the two drivers' TLS adds
+  `tokio-rustls` and `rustls-native-certs` (the system's roots: the certificate files on Linux,
+  `security-framework` on macOS, `schannel` on Windows, no C library): six crates new to the
+  lock file (with `openssl-probe` and `security-framework-sys`), all MIT or Apache-2.0, the
+  rest of the TLS stack ISC, Apache-2.0 or CDLA-Permissive (webpki-roots); no GPL crate
+  (`cargo metadata`; `self_cell`'s "Apache-2.0 OR GPL-2.0-only" was there before). OpenSSL
+  through `native-tls` would be a C library macOS and Windows lack. The release binary (Linux,
+  x86-64, default features, unstripped) grows by 1,005,448 bytes,
+  from 159,176,872 to 160,182,320 (0.96 MiB, 0.6 %; measured against `bfc6518` built the same
+  way), so it is compiled in without a feature.
+- **The modes are the clients'.** `ssl.mode` is libpq's `sslmode`: `disable`, `allow` (in the
+  clear first, encrypted where the server refuses that), `prefer` (encrypted where the server
+  takes it, in the clear where it does not or the handshake fails, as libpq does), `require`,
+  `verify-ca`, `verify-full`; MySQL's `DISABLED`, `PREFERRED`, `REQUIRED`, `VERIFY_CA` and
+  `VERIFY_IDENTITY` are read as their twins (written back in libpq's words), and the form shows
+  each driver's own (MySQL's has no `allow`). A connection with no `ssl` is `prefer`, both
+  clients' default: before, it was always in the clear. `require`, `prefer` and `allow` check no
+  certificate, but `require` with a CA file is `verify-ca`, as both clients have it. A CA file
+  (PEM, or one DER certificate) or, where none is named, the system's roots (libpq's
+  `sslrootcert=system`); a client certificate and key (PKCS#8, PKCS#1 or SEC1). A Unix socket is
+  never encrypted. The handshake's signatures are always checked.
+- **No secret in the file.** A client key is a file; an encrypted one is refused with the
+  `openssl pkey` line that decrypts it (its passphrase would be a secret to keep, and reading
+  one needs PKCS#5's crates). An SSH key's passphrase and an SSH password are kept in the
+  keyring as passwords are (below).
+- **The URL's kin.** `sslmode`, `sslrootcert`, `sslcert`, `sslkey` in a URL or the properties,
+  MySQL's client's `ssl-mode`, `ssl-ca`, `ssl-cert`, `ssl-key` (also with `_`), Connector/J's
+  `sslMode` and `useSSL`, are the connection's `ssl` (`connections::ssl_of_params`), the row's own
+  `ssl` over them field by field; they no longer go to the driver as parameters.
+- **PostgreSQL** (`pg.rs`): the session sends the `SSLRequest` on its own socket and shakes hands
+  with rustls, then hands the encrypted stream to `tokio-postgres` (as `sslnegotiation=direct`, so
+  the crate takes it as it is) with the server certificate's `tls-server-end-point` hash, so SCRAM
+  binds to the channel (`SCRAM-SHA-256-PLUS`, RFC 5929: the certificate hashed by its signature's
+  hash, read from its DER). `Sniff`, which keeps the transaction status, reads inside the
+  encryption. A cancel goes over a connection encrypted as the session's. `allow` and `prefer`
+  try again the other way after pg_hba.conf's refusal of the first, as libpq does.
+- **MySQL and MariaDB** (`mysql.rs`): through the crate's rustls, fed the CA or the system's
+  roots, the client's files and the name to check; a cancel's and a page stop's second
+  connection encrypted as the first. The crate's `VERIFY_CA` misreads rustls 0.23's error
+  (`NotValidForNameContext`'s words are not the `NotValidForName` it looks for), so where a mode
+  checks the certificate the session first shakes hands on a connection of its own (the server's
+  greeting, an `SSLRequest`, the handshake with `tls`' checks: `tls::probe`): a refusal is said in
+  WEEP's words, and `verify-ca` learns a name the certificate holds and checks against it.
+  `PREFERRED` goes on in the clear where the server has no TLS; `allow` tries TLS after the
+  clear is refused (3159, or 1045 for an account made `REQUIRE SSL`). An account made `REQUIRE
+  X509` refuses a connect without a client certificate as a wrong password does (1045): the words
+  say both.
+- **Words a user can act on** (`tls::Tls::explain`), each tested against a real server: "the
+  server's certificate is not signed by the authority of the CA file `…`: name the CA that signed
+  it (`ssl.ca`), or choose `require` to encrypt without checking it"; "the server's certificate
+  is not for `127.0.0.1` (it names localhost): connect by a name it holds, or choose `verify-ca`
+  to check its authority alone"; "the server at …:… does not take encrypted connections (`ssl` is
+  off in its configuration): turn it on there, or choose `prefer` or `disable`"; PostgreSQL's
+  "connection requires a valid client certificate: name the client certificate and its key
+  (`ssl.cert`, `ssl.key`)" (not taken for a wrong password, nor is pg_hba.conf's refusal: neither
+  asks for the password again); a key without its certificate; a file that is not there; an
+  expired or not yet valid certificate; a client certificate the server refused.
+- **SSH: the system's `ssh`, not a library** (`ssh.rs`). `ssh -N -T -v -L
+  127.0.0.1:<local>:<host>:<port> <ssh host>` as a child of the session, ended with it. It costs
+  no crate and is the user's own client: their `~/.ssh/config` (aliases, `ProxyJump`,
+  `IdentityFile`, certificates), their agent (OpenSSH's, 1Password's, gpg-agent's, Windows' own
+  service), their known hosts in every form OpenSSH writes them (hashed, `@cert-authority`), FIDO
+  keys; it is on macOS and on Windows 10 and 11 (the "OpenSSH Client" feature). A Rust client
+  (`russh`) would be some thirty crates of cryptography and know none of the user's
+  configuration. Options: `ExitOnForwardFailure`, `StrictHostKeyChecking=yes`,
+  `ServerAliveInterval=15` with `ServerAliveCountMax=3`, `ConnectTimeout=10`,
+  `NumberOfPasswordPrompts=1`, `PermitLocalCommand=no`, `ControlPath=none` (the tunnel is the
+  session's own, not a master's); `-p`, `-l`; `-i <key> -o IdentitiesOnly=yes` for `auth: key`;
+  password or keyboard-interactive alone for `auth: password`. The tunnel is up when `-v` says its
+  forwarding listens; a free local port is picked where `localPort` is unset (once more if
+  another took it meanwhile). The driver dials the tunnel's end (`ServerTarget::via`) and checks
+  the certificate against the host the connection names, so TLS goes end to end through it.
+- **Host keys are OpenSSH's to check, never trusted silently.** An unknown host ends the connect
+  with `ErrorKind::HostUnknown` and the key's type and fingerprint as `ssh -v` saw them; the
+  workspace asks ("Connect to … through SSH?", the host, its key's fingerprint, "Trust it only
+  where that is the host's own key", Trust and Connect, Cancel), and on yes `ssh::trust` reads the
+  key again with `ssh-keyscan`, adds it to the user's known hosts file (`ssh -G`'s
+  `UserKnownHostsFile`, the host as `HostKeyAlias` or `HostName` with `[host]:port` off port 22)
+  only where its fingerprint is the one shown, and connects again. A changed key is refused:
+  "the SSH host `…` shows another key than the one in your known hosts: someone may be in between,
+  or the host was rebuilt. If you know it was, remove the old key (`ssh-keygen -R …`) and connect
+  again".
+- **Secrets through WEEP's own askpass.** `ssh` runs WEEP's executable as `SSH_ASKPASS`
+  (`SSH_ASKPASS_REQUIRE=force`, `WEEP_ASKPASS=1`): `main` answers before anything else
+  (`ssh::askpass_main`), handing over the secret the session was given (`WEEP_SSH_SECRET`, in that
+  child's environment alone) and answering a yes-or-no question no. With no secret it says on
+  `ssh`'s standard error what was asked, the connect ends with `ErrorKind::SshSecret`, and the
+  store asks in the password dialog ("SSH asks: Enter passphrase for key '…'", the field "SSH key
+  passphrase" or "SSH password"); one `ssh` did not take is asked for again. The secret is kept by
+  the connection's `savePassword` after the tunnel took it: in the keyring as
+  `weep://connection/<key>/ssh` for the tunnel's account (`user@host:port`, and the key file for
+  a passphrase), in WEEP's memory, or nowhere; a refused one is forgotten.
+- **A tunnel that ends is a lost connection**: `Session::lost` asks the tunnel first, so the
+  worker ends with "the SSH tunnel through `…` ended: <ssh's last words>" and the next request
+  connects again, as for a server that went away.
+- **The form** (step 12's): for a server, "Encryption" as chips in the driver's words, then
+  where it encrypts the CA file ("the system's roots" as its placeholder), the client
+  certificate and key; "Through an SSH tunnel" and, ticked, the SSH host ("a host, or an alias of
+  ~/.ssh/config"), port, user, "SSH authentication" (Agent and config, Key file, Password), the
+  key file, the local port ("any free one"). A URL's `sslmode` and its kin fill the encryption's
+  fields, so they stay when the fields are edited away from the URL. `prefer` with no file
+  writes no `ssl`; a certificate without its key, an SSH tunnel without a host, a key
+  authentication without a key, a port that is no number are each said at their field.
+- **The importers**: DataGrip's URL keeps `sslmode` and its kin as the connection's `ssl` (a URL
+  with no other parameter becomes the fields); a data source's `<ssl-config>` (its `ca-cert`,
+  `client-cert`, `client-key`, `mode`, where `enabled`) and an `<ssh-properties>` that names its
+  `proxy-host`, `proxy-port`, `user`, `auth-type` (`OPEN_SSH`, `KEY_PAIR`, `PASSWORD`) and
+  `key-file` are read; an SSH configuration of DataGrip's own folder (`ssh-config-id` alone) is
+  not in the project and is said in the notification. These elements' names are DataGrip's as
+  the lane knew them, not checked against a file DataGrip wrote (none was on the machine; the
+  probe's help pages name the settings, not the XML). Copy and paste carries `ssl` and `ssh` as
+  every key of a row.
+- **Said where it is cheap**: the explorer's note of an open connection (since the lanes were
+  joined "PostgreSQL 17.12, TLS, SSH" in the row and "vault: PostgreSQL 17.12, TLS 1.3, SSH
+  bastion" in its tooltip; a closed one's server alone), the log's "connected to … (TLS 1.3, SSH …)",
+  Test Connection's words, and the MCP server's `list_connections` and `test_connection`
+  (`server`). `ServerInfo::tls` and `tunnel` are this run's, never written to the per-user file.
+- **The MCP server** connects through the store, so its tools gain both with no second path: a
+  tunnel's passphrase or an unknown host is asked in the workspace as the password is. Since the
+  lanes were joined its `create_connection` and `edit_connection` take `ssl` and `ssh` too ("The
+  two lanes joined").
+- **Tested** against real servers (`tests/secure.rs`, everything in a temporary folder: a scratch
+  CA, server and client certificates and a second CA made with `openssl`, ECDSA P-256; the server
+  certificate names `localhost` alone). PostgreSQL 17.12 (nixpkgs' `postgresql`): every mode against
+  a cluster that encrypts (pg_hba.conf lets `weep` in encrypted only, `clear` in the clear only,
+  `certuser` by certificate) and one that does not; `verify-full` by name, `verify-ca` whatever
+  the name, a wrong CA, a wrong host name, the system's roots, a missing, a right and another
+  authority's client certificate, a key without its certificate, a missing CA file, a cancel over
+  TLS, a worker's first event; `pg_stat_ssl` says each session's encryption. MariaDB 11.4.13 and
+  MySQL 8.4.11 (`--ssl-ca`, `--ssl-cert`, `--ssl-key`; without TLS `--skip-ssl` and
+  `--tls-version=`): every mode, `REQUIRE SSL` and `REQUIRE X509` accounts, a wrong CA (also for
+  `VERIFY_CA`), a wrong host name, `VERIFY_CA` by `127.0.0.1` against a certificate for
+  `localhost`, the client certificate, a cancel whose second connection must be encrypted;
+  `Ssl_cipher` says each session's encryption. SSH (OpenSSH 10.6, nixpkgs' `openssh`): a scratch
+  `sshd -D` on a high port, run by the test's own user with its own host key and authorized keys
+  (it runs unprivileged here), an `ssh-agent` holding one key, and `ssh` a wrapper with `-F` and
+  a scratch configuration (an alias `agent-host`, its own known hosts file; OpenSSH reads `~/.ssh`
+  from the account's home whatever `HOME` says, so the real one is never read or written): an
+  unknown host asked about with the fingerprint `ssh-keygen -l` prints, a wrong fingerprint not
+  trusted, the key added as `[127.0.0.1]:<port>` through the alias, PostgreSQL `verify-full`
+  through the tunnel by the database's own name, a key file without a passphrase, one with (asked
+  for, refused when wrong, taken when right) through WEEP's askpass (built as weep-db's example
+  `askpass`, the code the app's `main` runs), a password `sshd` does not take, a changed host key,
+  and a tunnel killed under a worker ending it as lost.
+
+**Left.** An encrypted client key (PostgreSQL's `sslpassword`) is refused, not read. libpq's own
+files (`~/.postgresql/root.crt`, `postgresql.crt`, `postgresql.key`) and its `PGSSLMODE` are not
+read; `sslnegotiation=direct` (PostgreSQL 17's TLS without the `SSLRequest`), CRLs and
+`ssl_min_protocol_version` are not offered. A Unix socket's `ssl` is ignored. `allow` for MySQL
+retries on any 1045, a wrong password too (twice the refusal). The form has no field for an SSH
+secret (the prompt asks; since the lanes were joined its Test Connection asks too, "The two
+lanes joined"). The tunnel's `ssh` takes the user's
+configuration as it is: a `LocalForward` of theirs for the host is set up too, and `BatchMode yes`
+there turns the askpass off. A key added on "Trust" is written unhashed whatever
+`HashKnownHosts` says. A host behind a `ProxyJump` is not reached by `ssh-keyscan`, so its key is
+not trusted from WEEP (the words say to connect once in a terminal). (The MCP server's
+`create_connection` and `edit_connection` took no `ssl` or `ssh`: they do since the lanes were
+joined.) `SSH_ASKPASS_REQUIRE` needs OpenSSH 8.4 or later. Not run on macOS or Windows
+(`docs/platform-checks.md`); `tools/windows/cross.sh` was not run (no rustc source tarball here,
+and none was downloaded).
+
+### Step 17: the leftovers of 2026-12-22
+
+**Built** (2026-12-22, after the owner asked for "any other database work needed"; library
+`hints` (joins), `weep-mcp`'s `tools` and `host`; app `workspace/sql_complete.rs`,
+`workspace/mcp.rs`, `workspace/databases.rs`, `import_form.rs`, `workspace/tables.rs`,
+`data_grid.rs`; settings `weep-settings/src/sql.rs`). SQL Server is not wanted (the owner,
+2026-12-22) and was not started.
+
+- **The joins' cardinality hints** (step 10's fifth kind, `hints::Kind::Join`). What the
+  extension's four switches show was read from its bundled DataGrip's own declarations, not
+  its code: the inlay provider `sql.join.cardinality.hints` with an option per join type, and
+  its description, "the numerical relationship between rows of one table and rows in the
+  other" (one to one, one to many, many to many, and an optional side where the referring
+  column is nullable). WEEP's form is its own: UML's multiplicities, `1`, `0..1` or `0..n` for
+  each end, joined by `↔`, before the joined table: `JOIN 1 ↔ 0..n orders o ON ...` reads "a
+  row of `orders` meets exactly one of the earlier table's; a row of the earlier table meets
+  any number of `orders`'". An end is `0..n` unless the columns its side equates hold a
+  primary key, a unique key or a unique index with no `WHERE`; then `0..1`, and `1` where the
+  other side's columns are exactly a foreign key into those, all `NOT NULL`. The condition
+  must be `ON a.x = b.y [AND ...]` with every equality between the joined table and one
+  earlier table, or `USING (...)` with exactly one earlier table having the columns; anything
+  else (an `OR`, a constant, a function, brackets, an unqualified column, a subquery, a CTE,
+  a table function, a table whose columns were not read, `NATURAL`, `CROSS`, DuckDB's `ASOF`,
+  `POSITIONAL`, `SEMI`, `ANTI`) gives none. Four switches, on by default as the extension's:
+  `weep.database.hints.innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, on the Settings page
+  under "Databases". The relationship is the schema's declared one: SQLite does not enforce a
+  foreign key unless `PRAGMA foreign_keys` is on, and the hint says what the schema says.
+- **The MCP server's two missing tools.** `query_history` (a connection's runs, newest first,
+  as `history::recent` gives them: the text, when, how long, what it gave and a failure's
+  code; `search`, `limit` up to 1,000, `distinct`; needs read data, a statement's text being
+  able to hold values) and `import_file` (a CSV, TSV, Parquet or spreadsheet file inside the
+  workspace into a table: columns by name through `import::auto_map`, checked whole by
+  `import::check`, all rows in one transaction through the worker; the table must exist, or
+  `create` makes it from the file's inferred types; `delimiter`, `header`, `sheet`; needs read
+  schema and change data, and change schema with `create`). The card shows the import's
+  statements as a run's card shows its SQL: the `CREATE TABLE` with its types and the
+  `INSERT`'s columns, or for an existing table the `INSERT` and "its columns matched by name".
+  `Host` gained `history` and `import`; the app answers the first from the history file off
+  the main thread and the second through `DatabaseStore::import`, a notification saying what
+  an agent imported, the catalog read again.
+- **An agent's client in the app's terminal** (2026-12-22, `xprobe.py` displays 360 to 362, a
+  release build, a SQLite workspace, `weep.database.mcp.enabled` on). The `claude` CLI was not
+  run (it would start an agent on the owner's account); a scripted client of some 130 lines of
+  Python's standard library speaking the Streamable HTTP an agent's client speaks was started
+  from a terminal opened inside the running app, taking `WEEP_MCP_URL` and `WEEP_MCP_TOKEN`
+  from that terminal's environment. Exercised: `initialize` (protocol 2025-06-18),
+  `notifications/initialized` (202), `tools/list` (all 14 tools), a request without the token
+  (401); with every permission `allow`: every tool once (list, test, create and edit a
+  connection, schemas, objects, a description, a preview, `run_sql`, `fetch_rows`,
+  `export_result` to `out/customers.csv`, `query_history` twice, `import_file` creating a
+  table and into an existing one, `cancel`), none asked; with `ask` (the default): cards
+  answered Allow (`test_connection`, `list_schemas`, `query_history`, `import_file` with
+  `create`), Deny (a `DELETE`, which never ran: the row is there), and no answer (a preview,
+  denied after 120 s); with every permission `deny`: each gated tool refused at once with its
+  setting's key, `list_connections` and `cancel` answering. The permissions were changed in
+  the running app's settings file between the phases and taken at once. The cards and the
+  agent's notifications were seen in both skins; the import card (which before this step had a
+  title too long for the card, "Make the table ... and import ... into it", cut at the right
+  edge) now says "Import people.csv" and shows the statements. Not exercised: a real agent
+  (Claude Code or another) choosing tools by itself; `.mcp.json` written by the action and read
+  by a client; a terminal opened before the server started; a password prompt for an agent's
+  connect; PostgreSQL, DuckDB or MySQL behind the server in the app (the library's tests cover
+  them through `weep_db`).
+- **MySQL and MariaDB on a screen** (MariaDB 11.4.13, a scratch server from
+  `nix-shell -p mariadb`, both skins): the Database tool's tree (the connection's note
+  "MariaDB 11.4.13", the current database `shop` loaded, Tables 3, Views 1, the other
+  databases "not loaded", a table's columns with `int(11) not null`, `varchar(40)`), the
+  console's runs (the join's hints `1 ↔ 0..n`, the `*` hints, result tabs, `NULL`s, a
+  `decimal(6,2)`, dates), the grid's editing: a cell changed and submitted ("1 change submitted
+  and committed"), the preview of an `UPDATE` changing the key, an empty added row's
+  `INSERT INTO ... () VALUES ()` refused by the server with `[1364] Field 'id' doesn't have a
+  default value` and nothing written. Nothing needed fixing. A result's column type is the
+  protocol's (`varchar` without its length beside the tree's `varchar(40)`), as step 15 says.
+- **The quiet test's four points.** A database file git ignores below the root now counts
+  ("What makes the tools show"): by plain use a defect, since Rails ignores
+  `db/development.sqlite3` by default and such a workspace had no Database tool in Goto;
+  seen in both skins on a git workspace holding only that file and `src/main.rs`. The other
+  three are judgements and stay as built (the recommendation went to the owner with this
+  step's report).
+- **A CSV file's import with unsaved text.** The form's source is the file on disk while the
+  table beside it is the editor's text, so with unsaved changes the form says "The file has
+  unsaved changes: save it, and the import reads what the table shows" and Import waits; a save
+  reads the file again (the count went from 2 rows to 3 on screen). Chosen over importing the
+  editor's text: the import reads the file a batch at a time, and the plainest account of what
+  is imported is "the file as saved". Seen in both skins.
+- **Copy as Markdown and as SQL `INSERT`s** (`weep/grid/copy-as-markdown`,
+  `weep/grid/copy-as-sql-inserts`): the export's text for the selection (more than one cell),
+  else the loaded page, to the clipboard; under the export menu's formats in both skins, after
+  a separator. Pasted into a SQL file the `INSERT`s got their column-name hints.
+- **Already there**: `.sql` and `.csv`/`.tsv` have the expui file icons in the Fleet skin
+  (`assets.rs`), so step 6's "Left" line for them was stale and is gone.
+- **Tests**: `hints`' unit tests for the joins (each end, a nullable key, a default
+  referenced key, a self join through a unique key, unique and partial unique indexes,
+  `USING`, MySQL's backticks, PostgreSQL's folding, the silent cases, each switch, half-typed
+  text in four dialects) and `common::join_cardinalities` against each engine's own catalog
+  (SQLite and DuckDB in `tests/hints.rs`, PostgreSQL 17 in `tests/postgres.rs`, MariaDB and
+  MySQL in `tests/mysql.rs`; SQLite's composite key column may be NULL, so its end is `0..1`
+  where the others' is `1`); `tests/handshake.rs`'s two new tests over real HTTP (the history
+  as the console keeps it, a secret never kept, search, distinct, limit, its permission; an
+  import into an existing table and a new one, the card's statements, a refused one with
+  nothing written, the refusals of `create` on an existing table, a missing table, a path
+  outside the workspace, a missing file, a setting's deny); `workspace/databases.rs`' test of
+  the ignored-file walk; `weep-settings`' defaults of the four keys.
+
+- **The quiet test** (2026-12-22, `quiet.py` as the closing pass ran it, every scene with WEEP
+  steps on fresh Fleet fixtures, under an execve trace): the build of `bfc6518` (the lane's
+  base) and this step's, one after the other on displays 360 to 369, no Fleet shots (none on
+  the machine), so builds were compared with each other. Each scene starts the same programs
+  on both. Of 421 shots 364 are equal to the pixel; the 57 others are the moment Smart Mode's
+  answers arrived (the status bar's `cargo check: checking ...`, a gutter mark in Goto's
+  preview), the caret's blink, the terminal scenes' prompts and times, and the Settings pages'
+  scroll bar thumb, shorter by the four join rows under "Databases". No database row, action
+  or tool showed in the Rust fixture.
+
+**Left.**
+- A join hint with an extra condition beyond the keys (`AND o.status = 'x'`) is silent though
+  its upper bounds hold; an unqualified column in `ON` is not resolved.
+- The hint has no tooltip saying which key it read.
+- The MCP history tool reads only the statements a SQL file ran; an agent's own statements are
+  still not kept.
+- An agent's import has no Cancel of its own (the connection's `cancel` tool stops a statement,
+  not an import) and no progress for the agent.
+- The ignored-file walk does not run again when a file is made outside WEEP (the index's own
+  limit).
+
+### The two lanes joined (2026-12-22)
+
+Steps 16 and 17 were built side by side on `bfc6518` and joined in one tree; this is what only
+showed once they met, and the pass over both.
+
+**Built.**
+- **The MCP server's `create_connection` and `edit_connection` take `ssl` and `ssh`**
+  (`weep-mcp`'s `tools`: `apply_secure`, `loosens`), as objects of the file's own fields (`ssl`:
+  `mode` in either client's words, `ca`, `cert`, `key`; `ssh`: `host`, `port`, `user`, `auth`,
+  `key`, `localPort`), merged field by field on an edit, `null` removing one. Two rules. No secret
+  passes through a tool: a key that names one (`password`, `passphrase`, `secret`, `token`) is
+  refused anywhere in them, and an unknown key is refused with the list of known ones (so no
+  OpenSSH option rides in), as is a host starting with `-`. An agent cannot loosen an existing
+  connection: an edit is refused when the mode a connect works by
+  (`ServerTarget::effective_ssl_mode`, new: `require` with a CA is `verify-ca`, a socket
+  `disable`; `tls` uses it too) gets weaker, by the field or a URL's `sslmode`, when the CA of a
+  connection that checks its certificate changes or goes, or when the tunnel is taken away; the
+  words say the user does that in WEEP's form. Nothing of a host key is in a tool: an unknown host
+  is the user's question, on screen, at the connect, as before. A new connection is the user's to
+  look at in the file and the tree; the tools' descriptions name MySQL and MariaDB now
+  (`mysql.8`, `mariadb`), which create already took.
+- **The form's Test Connection asks what Connect asks, through the same dialogs**
+  (`connection_form.rs`, `workspace/databases.rs`' `Asker`): an unknown SSH host's question
+  (Trust and Connect adds the key through `weep_db::ssh::trust`, then the test goes on) and the
+  tunnel's passphrase or password (a refused one asked again with `ssh`'s words). The dialogs'
+  answers go to whoever asked, the store's connect or the form; a dialog that another replaces
+  cancels its asker, which says "the SSH host was not trusted" or "no SSH passphrase or password
+  was given" under the buttons (`database_store::cancelled_words`, the store's own words). The
+  test reads the tunnel's secret as a connect does (typed in this form, this run's memory, the
+  keyring under `/ssh`) and keeps a typed one the tunnel took where the connection's
+  `savePassword` says (`DatabaseStore::keep_ssh_secret`, the connect's code), for a connection
+  already in its file; a new one's is kept nowhere (it has no key yet).
+- **An open SQL file keeps the only connection when another appears** (`workspace/console.rs`'
+  `remembered`, tested): what a file without a choice of its own resolves to is remembered for it
+  while it is open, so an agent's `create_connection` (or a paste, or a hand edit) no longer
+  leaves it on "No connection"; a file opened afterwards is not guessed for, and the memory goes
+  with the file's last editor (a preview tab another file replaces is closed).
+- **The tree's note of an open connection is short** (`database_tool.rs`' `short_link`,
+  `connection_tip`): "PostgreSQL 17.12, TLS, SSH" in the row, "vault via bastion: PostgreSQL
+  17.12, TLS 1.3, SSH bastion" in its tooltip; the tui skin's rows got the tooltip too (a note
+  its cells cut, or one that says less than the whole).
+- **`import_file` and `list_objects` by a schema's name**: on PostgreSQL and DuckDB a schema's
+  key is `database:schema`; a tool given `public` read no schema and found its tables missing,
+  so `import_file` into an existing table said "there is no table" (found by the test below). A
+  schema named by its name and not yet read is read by its key.
+
+**Tested.** `tests/handshake.rs`: `ssl` and `ssh` written as the form writes them, every secret
+and unknown key refused, each loosening refused with nothing written, what does not loosen
+taken; `import_file` and `query_history` on a PostgreSQL 17 that takes `weep` encrypted only,
+reached with `verify-full` directly and through an SSH tunnel (the connections made by
+`create_connection`). `tests/secure.rs`: the join hints' shared check over a `verify-full`
+session, a tunnelled one, and MariaDB's and MySQL's `VERIFY_IDENTITY`. The scratch servers moved
+to `tests/scratch/mod.rs` for both crates; an `sshd` is one test's at a time (the `ssh` program
+and askpass are the process's). `workspace/console.rs` and `database_tool.rs`' unit tests for
+the two app changes.
+
+**`postgres_sessions`' rare failure, found.** db-tls saw it fail once in 21 runs. With
+`--nocapture` in a loop it failed at the third run, at `pages_and_cancel`: "a statement that
+only reads is stopped once the page is full" took 20.04 s against a bound of 20. Timed inside,
+the first row of `select i, repeat('x', 200) from generate_series(1, 200000000) i` came after
+13.3 s and the cancel stopped it 3 ms later: a set-returning function in `FROM` is written whole
+to a temporary file by PostgreSQL before its first row, so the bound timed the server's disk
+(14 to 20 s here, over 20 under load) and not WEEP's stop. The test now puts the series in the
+select list, where it streams, and bounds the stop at 5 s: 60 runs of 60 passed, each 4 to 8 s
+in all (it was 17 to 21). Nothing in `pg.rs` changed; db-rest's build (without TLS) took as long
+before, so it was not step 16's.
+
+**DuckDB.** weep-db's tests ran once with `WEEP_TEST_DUCKDB_INSTALL=1` (the pinned 2.0.1 release
+downloaded by `library::install` into a temporary folder, libstdc++ from nixpkgs' gcc on
+`LD_LIBRARY_PATH`): every DuckDB test ran and passed, the join hints' shared check
+(`a_join_s_cardinality_from_the_engine_s_own_keys`) included.
+
+**Seen** (2026-12-22, a release build under `xprobe.py`, displays 420 and 421, scratch
+PostgreSQL 17.12 and MySQL 8.4.11 with TLS, an `sshd` with an agent and a passphrase key): see
+"What was seen", the rows marked "joined".
+
+**The quiet test** (2026-12-22, `quiet.py` on every scene with WEEP steps, fresh Fleet fixtures,
+under an execve trace): the release build of `bfc6518` (db-rest's) on displays 420 to 425 and
+the joined tree's on 430 to 435, at once, each in a run of its own (`quiet.py` puts a second
+build 20 displays up, outside the lane's), no Fleet shots on the machine, so the builds were
+compared with each other. Every scene starts the same programs on both (`procs.json` equal
+scene by scene; in all `.cargo-wrapped`, `bash`, `cargo`, `clear`, `dircolors`, `git`,
+`harper-ls`, `less`, `ps`, `rust-analyzer`, its proc-macro server, `rustc`, `seq`, `sh`). Of 421
+shots 382 are equal to the pixel; the 39 others: the terminal scenes' prompts (each run's own
+fixture path, 21 shots) and the tab tooltip's path, the caret's blink and a smooth scroll caught
+mid-way (6), the status bar's `cargo check: checking...` against `cargo check` (Smart Mode's
+timing), the attach list's process list, the scroll bar's caret mark in `run-json` (played again
+on both, the two shots were equal), and the Settings pages' scroll bar thumb (8), shorter by step
+17's four join rows under "Databases". No database row, action or tool showed in the Rust
+fixture. Idle, as step 16's reduced check: both builds on the probe fixture under `strace -f -e
+trace=execve,connect,openat` for 30 s start the same programs (`git`, `cargo`, `rustc`; no
+`ssh`), connect to nothing but the stand-in session bus and the system bus's socket, and open
+the same certificate and TLS files (`ca-bundle.crt` and `libssl`, git's, in both); no `~/.ssh`
+file, CA or key is opened.
+
+**Left.**
+- The tui skin's row still cuts "PostgreSQL 17.12, TLS, SSH" at the panel's default width (its
+  cells are wider than the Fleet skin's text); the tooltip has it whole.
+- An error's tooltip in the tree is one line and runs past the window's edge when long (the
+  changed host key's words); older than these steps.
+- An SSH secret typed in the form for a connection not yet saved is not kept at Save.
+- `edit_connection` lets an agent point an existing tunnel at another SSH host or user; a host
+  not in the known hosts is still the user's question, a known one is taken as the user's
+  configuration has it.
 
 ## The closing pass (2026-12-06)
 
@@ -1414,7 +1829,7 @@ dialog's buttons in the Fleet skin's order.
 
 ## What was seen
 
-What has been looked at in the running app as of 2026-12-06, all under
+What has been looked at in the running app as of 2026-12-06 (step 17's rows 2026-12-22), all under
 `tools/fleet-probe/xprobe.py` on Linux (Xvfb, scratch config), PostgreSQL on scratch 17.12
 clusters. "Tests" means the library or a plain function is tested and the surface was not looked
 at. "Fleet" and "tui" name the skin; the tui skin was looked at on SQLite alone. A file database
@@ -1459,6 +1874,15 @@ takes no password, so the password rows are PostgreSQL's alone.
 | Light theme | Not seen | Not seen | Not seen | |
 | A second window on one workspace | Not seen | Not seen | Not seen | |
 | macOS, Windows (and their keyrings) | Not seen | Not seen | Not seen | |
+| Step 16: the form's encryption and SSH fields | n/a | n/a | Seen, both skins (2026-12-22): the chips, the CA file, the tunnel's fields, Key file's field; an edited row read back | MySQL's chips (its client's words) tested, not seen |
+| Step 16: an encrypted and a tunnelled connection in the explorer | n/a | n/a | Seen, both skins: "PostgreSQL 17.12, TLS 1.3" (`verify-full`, a scratch CA); through a scratch `sshd` the tree read, its note cut by the panel's width. Joined (2026-12-22): "PostgreSQL 17.12, TLS, SSH" with the whole in the tooltip, both skins (the tui skin's cells still cut it at the panel's default width, the tooltip whole) | MySQL 8.4.11 over `verify-full` seen, both skins (joined) |
+| Step 16: the unknown SSH host's question, Trust and Connect | n/a | n/a | Seen, Fleet: the fingerprint, the key added to the (scratch) known hosts, the connect went on. Joined: the tui skin's dialog; the passphrase prompt (asked, a wrong one asked again with "SSH did not take it", a right one taken), both skins; a changed host key refused, its words in the row's tooltip, Fleet | The refusal's tooltip runs past the window's edge (one long line) |
+| Joined: the form's Test Connection asking the unknown host's question and the passphrase, in the connect's dialogs | n/a | n/a | Seen, Fleet: Trust and Connect from the form, "Connected: PostgreSQL 17.12 (TLS 1.3, SSH bastion)" under the buttons; a wrong passphrase asked again, the right one taken | tui not seen (the same dialogs as Connect's, seen in tui) |
+| Joined: an open SQL file keeping the only connection when a second is added | Seen, Fleet: the status item stayed "shop" and a run went to it; a file opened afterwards said "No connection" | n/a | n/a | The second connection was written to the file by hand (the store's reload is the agent's path too); a preview tab replaced by another file is that file closed, so it resolves anew |
+| Step 17 (2026-12-22): join cardinality hints | Seen, both skins | Not seen | Seen, both skins (joined: `1 ↔ 0..n`, `0..1 ↔ 0..n` over `verify-full`) | MariaDB and MySQL 8.4 seen, both skins; tested on all five engines, and over TLS and a tunnel |
+| Step 17: the MCP server with a client in the app's terminal, its cards (allow, deny, no answer), the import card's statements, the agent's notifications | Seen, both skins | n/a | n/a | A scripted client, not an agent |
+| Step 17: MariaDB's tree, runs, grid editing, a refused submit | n/a | n/a | n/a | Seen on MariaDB 11.4, both skins; MySQL 8.4.11's tree and a run seen, both skins (joined), not its grid editing |
+| Step 17: an ignored `db/development.sqlite3` showing the tools; the import form's unsaved-changes line; Copy as Markdown and as INSERTs | Seen, both skins | n/a | n/a | |
 
 ## Out, and why
 
@@ -1490,9 +1914,8 @@ From the probe's tiers (`00-synthesis.md`), neither built nor out:
   data sources through DuckDB attaching the others, running a tool inside a container.
 - Tier 2, "later": modify-table forms and an `ALTER` generator, schema compare, diagrams,
   charts, scripted extractors. (Import from a file was built in the revisit's step 13.)
-- From the revisit (DataGrip for VS Code): SQL Server (no server to test against on the
-  development machine), the join hints of step 10, and in step 14 the agent tools for recent
-  queries and import, now that steps 11 and 13 give their APIs.
+- From the revisit (DataGrip for VS Code): nothing; SQL Server was dropped by the owner on
+  2026-12-22, and the join hints and the agents' history and import tools came with step 17.
 
 ## Checked against other clients
 

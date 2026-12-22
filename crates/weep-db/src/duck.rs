@@ -372,6 +372,7 @@ impl DuckDb {
         Ok(ServerInfo {
             product: "DuckDB".to_string(),
             version: self.connection.version().map_err(error)?,
+            ..ServerInfo::default()
         })
     }
 

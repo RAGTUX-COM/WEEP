@@ -475,6 +475,7 @@ fn postgres_edits() {
     let credentials = Credentials {
         auth: Auth::None,
         password: None,
+        ..Credentials::default()
     };
     let started = Instant::now();
     let mut session = loop {

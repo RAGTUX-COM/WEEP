@@ -77,6 +77,10 @@ fn hint_kinds(settings: &weep_settings::Settings) -> Kinds {
         insert_select: settings.weep_database_hints_insert_select(),
         star: settings.weep_database_hints_star(),
         set_operations: settings.weep_database_hints_set_operations(),
+        inner_join: settings.weep_database_hints_inner_join(),
+        left_join: settings.weep_database_hints_left_join(),
+        right_join: settings.weep_database_hints_right_join(),
+        full_join: settings.weep_database_hints_full_join(),
     }
 }
 
@@ -253,16 +257,7 @@ impl Workspace {
                 // Hints only where the file has a connection.
                 let (driver, catalog, kinds) = match this.console_connection(&path, cx) {
                     Some(info) => (info.driver, info.catalog, hint_kinds(Self::settings(cx))),
-                    None => (
-                        Driver::Other(String::new()),
-                        None,
-                        Kinds {
-                            insert_values: false,
-                            insert_select: false,
-                            star: false,
-                            set_operations: false,
-                        },
-                    ),
+                    None => (Driver::Other(String::new()), None, Kinds::NONE),
                 };
                 Some((d.buffer.text(), driver, catalog, kinds))
             }) else {

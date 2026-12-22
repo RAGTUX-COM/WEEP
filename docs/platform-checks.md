@@ -262,3 +262,80 @@ as on Linux; with `weep.database.mcp.enabled` the server listens on 127.0.0.1 on
 (`Get-NetTCPConnection -State Listen -OwningProcess <WEEP>`), no firewall prompt, and an agent
 with the written `.mcp.json` lists the connections. DuckDB's library installed on the click
 loads (it may need Microsoft's C++ runtime, `docs/databases.md`).
+
+## Encrypted connections and SSH tunnels (2026-12-22)
+
+`docs/databases.md`, step 16. Linux was tested against real servers; nothing of it was run on
+macOS or Windows.
+
+The system's roots (a connection with `verify-full` and no CA file, to a server whose certificate
+a public authority signed, a managed PostgreSQL or MySQL say):
+
+1. Windows: the roots are the system store's (`schannel`, Local Machine and Current User's
+   "Trusted Root Certification Authorities"). The connect is encrypted ("TLS 1.3" in the Database
+   tool's note); a root the user added to the store counts; one removed is refused with "not
+   signed by an authority the system trusts".
+2. macOS: the roots are the Keychain's (`security-framework`, the System Roots and the user's
+   trust settings). As 1; also a root the user marked "Never Trust" in Keychain Access is
+   refused.
+3. Both: a CA file named with a Windows path (`C:\certs\ca.pem`) or `~/certs/ca.pem`; a client
+   certificate and key exported from the system's store as PEM.
+
+SSH (`ssh` is the system's OpenSSH client):
+
+1. Windows: `where ssh` finds `C:\Windows\System32\OpenSSH\ssh.exe` (the optional feature
+   "OpenSSH Client"); without it a tunnel says no `ssh` was found. A tunnel opens without a
+   console window flashing (`CREATE_NO_WINDOW`), and closes with its connection: no `ssh.exe` is
+   left in Task Manager after Disconnect, after the idle disconnect and after WEEP quits.
+2. Windows: Win32-OpenSSH runs `WEEP.exe` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`): a key
+   with a passphrase is asked for in WEEP's dialog, the passphrase is taken, and it is in the
+   Credential Manager as `weep://connection/<key>/ssh`. Note whether the WEEP executable, a
+   windowed program, hands its answer back on its standard output to `ssh` (the askpass path is
+   the one most likely to differ there).
+3. Windows: the agent is the "OpenSSH Authentication Agent" service (a named pipe): `ssh-add` a
+   key, choose "Agent and config", connect without a prompt. Known hosts are
+   `%USERPROFILE%\.ssh\known_hosts`: an unknown host is asked about with its fingerprint, and
+   "Trust and Connect" adds one line there (`ssh-keyscan.exe` is beside `ssh.exe`).
+4. macOS: `/usr/bin/ssh`; the agent is launchd's (`SSH_AUTH_SOCK` as WEEP was started: from the
+   Dock, not a terminal); a key whose passphrase the Keychain keeps (`UseKeychain yes`,
+   `AddKeysToAgent yes`) connects without WEEP's prompt. As 2 and 3 with `~/.ssh/known_hosts`.
+5. Both: an alias of `~/.ssh/config` with `ProxyJump` connects (after the jump host is known); a
+   tunnel whose network goes (Wi-Fi off) ends within some 45 s (`ServerAliveInterval` 15, three
+   misses) and the connection says it was lost.
+
+## The databases' work of 2026-12-22 joined (steps 16 and 17)
+
+`docs/databases.md`, steps 16 and 17 and "The two lanes joined". Linux was tested against real
+servers and seen under `xprobe.py`; nothing below was run on macOS or Windows.
+
+Step 17:
+
+1. Both: Copy as Markdown and Copy as SQL INSERTs (the grid's export menu) put text on the
+   clipboard that pastes whole into Notepad or TextEdit and into another program; note the line
+   ends (Windows: whether a paste into Notepad shows one row a line).
+2. Both: a CSV file with unsaved edits: the import form says "The file has unsaved changes" and
+   Import waits; after Ctrl+S (Cmd+S) the count follows the saved file.
+3. Both: a database file git ignores below the root (`db\development.sqlite3` on Windows) makes
+   the Database tool show; a `node_modules` or a folder with a `CACHEDIR.TAG` is not walked.
+4. Both: the join hints (`1 ↔ 0..n`) draw their arrow in the editor's font; on Windows with
+   Consolas or Cascadia, note whether `↔` falls back to another font and how it lines up.
+5. Both: an agent's client over the MCP server (`.mcp.json` written by
+   `weep/database/mcp/write-config`) calls `query_history` and `import_file`; the import's card
+   shows its statements, Allow imports, and the notification says what was imported.
+
+Steps 16 and 17 together:
+
+1. Both: the connection form's Test Connection on a tunnelled connection asks the questions
+   Connect asks, in the same dialogs: an SSH host not in the known hosts (Trust and Connect adds
+   one line to `%USERPROFILE%\.ssh\known_hosts` or `~/.ssh/known_hosts`, then the test goes on),
+   and a key's passphrase (the answer is kept in the Credential Manager or the Keychain under
+   `weep://connection/<key>/ssh` only when the box is ticked and the connection is saved).
+2. Both: an agent's `create_connection` with `ssl` and `ssh` writes them as the form does (paths
+   with backslashes on Windows kept as written); `edit_connection` that would lower `ssl.mode`,
+   change `ssl.ca` of a checked connection or drop `ssh` is refused with words; a passphrase in
+   any argument is refused.
+3. Both: a SQL file open on the workspace's only connection stays on it (the status bar item
+   keeps its name) after an agent or a paste adds a second connection.
+4. Both: the Database tool's note of an open encrypted and tunnelled connection reads
+   "PostgreSQL 17.x, TLS, SSH" and its tooltip names the TLS version and the SSH host; at the
+   panel's narrowest the row's name stays readable.

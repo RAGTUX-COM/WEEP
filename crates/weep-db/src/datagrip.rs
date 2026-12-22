@@ -21,9 +21,19 @@
 //! - Read from the per-user part: the user's name, no authentication
 //!   (`no-auth`) or `~/.pgpass` (`pgpass`). The schema choice, the server's
 //!   version and the secret's storage are not taken.
+//! - **Encryption and the tunnel**: a URL's `sslmode` and its kin become the
+//!   connection's `ssl` (so a URL left with no other parameter becomes the
+//!   fields), and `<ssl-config>` (its CA, client certificate and key files
+//!   and its mode) and an `<ssh-properties>` that names its host, port, user,
+//!   authentication and key file are read where a data source has them. An
+//!   SSH configuration DataGrip keeps in its own folder (`ssh-config-id`
+//!   alone) is not in the project: it is said in [`Imported::notes`]. These
+//!   elements' names are DataGrip's as WEEP's lane knew them, not checked
+//!   against a file DataGrip wrote (none was on the machine).
 
 use crate::connections::{
-    resolve_path, store_path, Auth, Connection, Driver, Local, Transactions, MEMORY,
+    resolve_path, ssl_of_params, store_path, Auth, Connection, Driver, Local, Ssh, SshAuth,
+    SslMode, Transactions, MEMORY,
 };
 use crate::url;
 use std::collections::HashMap;
@@ -38,6 +48,8 @@ pub struct Imported {
     pub skipped: Vec<(String, String)>,
     /// The passwords found (in a URL) and left out.
     pub passwords: usize,
+    /// The data sources taken with something left out: the name and what.
+    pub notes: Vec<(String, String)>,
 }
 
 /// The WEEP driver of a DataGrip driver id: the id itself, else the part
@@ -80,7 +92,8 @@ pub fn read_folder(folder: &Path, root: &Path) -> Result<Imported, String> {
 }
 
 /// One `<data-source>`'s children by their element's name, the text of
-/// each (an attribute of `auth-provider` and the like is not needed).
+/// each (an attribute of `auth-provider` and the like is not needed); a
+/// child's own children as `parent/child` (`ssl-config/ca-cert`).
 type Children = HashMap<String, String>;
 
 /// The XML of DataGrip's data sources: a whole `dataSources.xml`, or what
@@ -115,6 +128,18 @@ pub fn parse(
         match source(&name, &uuid, &children, project, root) {
             Ok((connection, local, password)) => {
                 out.passwords += usize::from(password);
+                if connection.ssh.is_none()
+                    && children
+                        .get("ssh-properties/enabled")
+                        .is_some_and(|v| v == "true")
+                {
+                    out.notes.push((
+                        name.clone(),
+                        "its SSH tunnel is a configuration of DataGrip's own folder, not \
+                         imported"
+                            .to_string(),
+                    ));
+                }
                 out.rows.push((connection, local));
             }
             Err(why) => out.skipped.push((name, why)),
@@ -144,6 +169,12 @@ fn data_sources(text: &str) -> Result<Vec<(String, String, Children)>, String> {
         for child in node.children().filter(|c| c.is_element()) {
             let tag = child.tag_name().name().to_string();
             let text = child.text().unwrap_or_default().trim().to_string();
+            for inner in child.children().filter(|c| c.is_element()) {
+                let text = inner.text().unwrap_or_default().trim().to_string();
+                children
+                    .entry(format!("{tag}/{}", inner.tag_name().name()))
+                    .or_insert(text);
+            }
             children.entry(tag).or_insert(text);
         }
         out.push((
@@ -221,6 +252,7 @@ fn source(
     } else {
         let mut params = parts.params.clone();
         let url_user = params.remove("user").or(parts.user.clone());
+        connection.ssl = ssl_of_params(&mut params).map_err(|e| format!("its URL: {e}"))?;
         if params.is_empty() {
             connection.host = parts.host.clone();
             connection.port = parts.port;
@@ -233,6 +265,62 @@ fn source(
                 _ => bare,
             };
             connection.url = Some(bare.to_string());
+        }
+        let file = |key: &str| {
+            children
+                .get(key)
+                .filter(|text| !text.is_empty())
+                .map(|text| store_path(root, &resolve_path(project, &expand(text, project))))
+        };
+        // `<ssl-config>`, where it is on: over the URL's.
+        if children
+            .get("ssl-config/enabled")
+            .is_some_and(|v| v == "true")
+        {
+            let mut ssl = connection.ssl.take().unwrap_or_default();
+            if let Some(mode) = children
+                .get("ssl-config/mode")
+                .and_then(|m| SslMode::parse(m))
+            {
+                ssl.mode = mode;
+            }
+            ssl.ca = file("ssl-config/ca-cert").or(ssl.ca);
+            ssl.cert = file("ssl-config/client-cert").or(ssl.cert);
+            ssl.key = file("ssl-config/client-key").or(ssl.key);
+            connection.ssl = Some(ssl);
+        }
+        // `<ssh-properties>` that names its host.
+        let host = children
+            .get("ssh-properties/proxy-host")
+            .filter(|host| !host.is_empty());
+        if let (true, Some(host)) = (
+            children
+                .get("ssh-properties/enabled")
+                .is_some_and(|v| v == "true"),
+            host,
+        ) {
+            let auth = match children.get("ssh-properties/auth-type").map(String::as_str) {
+                Some("PASSWORD") => SshAuth::Password,
+                Some("KEY_PAIR") => SshAuth::Key,
+                _ => SshAuth::Agent,
+            };
+            connection.ssh = Some(Ssh {
+                host: host.clone(),
+                port: children
+                    .get("ssh-properties/proxy-port")
+                    .and_then(|port| port.parse().ok())
+                    .filter(|port| *port != 22),
+                user: children
+                    .get("ssh-properties/user")
+                    .filter(|user| !user.is_empty())
+                    .cloned(),
+                auth,
+                key: match auth {
+                    SshAuth::Key => file("ssh-properties/key-file"),
+                    _ => None,
+                },
+                ..Ssh::default()
+            });
         }
         local.user = children
             .get("user-name")
@@ -331,16 +419,58 @@ mod tests {
         assert_eq!(billing.options.transactions, Transactions::Manual);
         assert_eq!(local.user.as_deref(), Some("dora"));
         assert_eq!(local.auth, Auth::Pgpass);
-        // Parameters keep the URL, without the password; the user is the
-        // per-user file's.
+        // `sslmode` is the connection's `ssl`, so the URL becomes the
+        // fields; the user is the URL's here, and no password is taken.
         let (tuned, local) = &rows[3];
+        assert_eq!(tuned.url, None);
+        assert_eq!(tuned.host.as_deref(), Some("pg.example"));
         assert_eq!(
-            tuned.url.as_deref(),
-            Some("postgresql://pg.example/billing?user=carl&sslmode=require")
+            tuned.ssl.as_ref().map(|ssl| ssl.mode),
+            Some(SslMode::Require)
         );
         assert_eq!(local.user.as_deref(), Some("carl"));
         let all = format!("{imported:?}");
         assert!(!all.contains("letmein"), "{all}");
+    }
+
+    #[test]
+    fn the_encryption_and_the_tunnel_come_with_a_data_source() {
+        let clip = "#DataSourceSettings#\n\
+            <data-source name=\"vault\" uuid=\"v-1\"><driver-ref>postgresql</driver-ref>\
+            <jdbc-url>jdbc:postgresql://pg.internal/vault?sslmode=require&amp;application_name=x</jdbc-url>\
+            <ssl-config><ca-cert>$PROJECT_DIR$/certs/ca.pem</ca-cert>\
+            <client-cert>/etc/me.crt</client-cert><client-key>/etc/me.key</client-key>\
+            <enabled>true</enabled><mode>VERIFY_FULL</mode></ssl-config>\
+            <ssh-properties><enabled>true</enabled><proxy-host>bastion</proxy-host>\
+            <proxy-port>2222</proxy-port><user>ops</user><auth-type>KEY_PAIR</auth-type>\
+            <key-file>$PROJECT_DIR$/keys/id</key-file></ssh-properties></data-source>\n\
+            <data-source name=\"shared\"><driver-ref>mysql.8</driver-ref>\
+            <jdbc-url>jdbc:mysql://db:3306/shop</jdbc-url>\
+            <ssh-properties><enabled>true</enabled><ssh-config-id>c-9</ssh-config-id></ssh-properties>\
+            </data-source>";
+        let project = Path::new("/p");
+        let imported = parse(clip, None, project, project).unwrap();
+        let (vault, _) = &imported.rows[0];
+        // Another parameter keeps the URL; `sslmode` is the `ssl` all the
+        // same, and `<ssl-config>` over it.
+        assert_eq!(
+            vault.url.as_deref(),
+            Some("postgresql://pg.internal/vault?sslmode=require&application_name=x")
+        );
+        let ssl = vault.ssl.as_ref().unwrap();
+        assert_eq!(ssl.mode, SslMode::VerifyFull);
+        assert_eq!(ssl.ca.as_deref(), Some("certs/ca.pem"));
+        assert_eq!(ssl.key.as_deref(), Some("/etc/me.key"));
+        let ssh = vault.ssh.as_ref().unwrap();
+        assert_eq!(
+            (ssh.host.as_str(), ssh.port, ssh.user.as_deref(), ssh.auth),
+            ("bastion", Some(2222), Some("ops"), SshAuth::Key)
+        );
+        assert_eq!(ssh.key.as_deref(), Some("keys/id"));
+        // DataGrip's own SSH configuration is not in the project: said.
+        assert!(imported.rows[1].0.ssh.is_none());
+        assert_eq!(imported.notes.len(), 1);
+        assert_eq!(imported.notes[0].0, "shared");
     }
 
     #[test]

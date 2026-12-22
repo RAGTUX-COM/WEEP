@@ -131,6 +131,7 @@ fn a_ddl_read_goes_through_the_worker() {
             options: Options::default(),
             auth: Auth::None,
             password: None,
+            ssh_secret: None,
             home: None,
         },
         || {},

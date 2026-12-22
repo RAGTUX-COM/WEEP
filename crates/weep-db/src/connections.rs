@@ -254,22 +254,130 @@ impl Default for Options {
     }
 }
 
-/// `ssl.mode`, in libpq's words: encrypt; also check the certificate's
-/// authority; also check the host's name.
+/// `ssl.mode`: libpq's `sslmode`, whose words the file is written in; MySQL's
+/// `--ssl-mode` words are read as their libpq twins (`DISABLED`,
+/// `PREFERRED`, `REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY`). A connection
+/// with no `ssl` is `prefer`, the default of both clients.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(try_from = "String", into = "&'static str")]
 pub enum SslMode {
+    /// Never encrypted.
+    Disable,
+    /// In the clear first, encrypted where the server refuses that.
+    Allow,
+    /// Encrypted where the server takes it, without checking its
+    /// certificate; in the clear where it does not.
+    Prefer,
+    /// Encrypted or nothing, the certificate not checked (but checked as
+    /// `verify-ca` where a CA file is named, as libpq and MySQL's client do).
     #[default]
     Require,
+    /// Also the certificate's authority.
     VerifyCa,
+    /// Also the host's name in the certificate.
     VerifyFull,
 }
 
-/// `ssl`: present, the connection is encrypted.
+impl SslMode {
+    /// Every mode, in libpq's order.
+    pub const ALL: [SslMode; 6] = [
+        SslMode::Disable,
+        SslMode::Allow,
+        SslMode::Prefer,
+        SslMode::Require,
+        SslMode::VerifyCa,
+        SslMode::VerifyFull,
+    ];
+
+    /// libpq's word, the file's.
+    pub fn id(self) -> &'static str {
+        match self {
+            SslMode::Disable => "disable",
+            SslMode::Allow => "allow",
+            SslMode::Prefer => "prefer",
+            SslMode::Require => "require",
+            SslMode::VerifyCa => "verify-ca",
+            SslMode::VerifyFull => "verify-full",
+        }
+    }
+
+    /// The mode's word in the driver's own client: MySQL's `--ssl-mode`
+    /// for MySQL and MariaDB (which has no `allow`), libpq's otherwise.
+    pub fn word(self, driver: &Driver) -> &'static str {
+        if !driver.is_mysql() {
+            return self.id();
+        }
+        match self {
+            SslMode::Disable => "DISABLED",
+            SslMode::Allow => "allow",
+            SslMode::Prefer => "PREFERRED",
+            SslMode::Require => "REQUIRED",
+            SslMode::VerifyCa => "VERIFY_CA",
+            SslMode::VerifyFull => "VERIFY_IDENTITY",
+        }
+    }
+
+    /// The modes a driver's own client has: MySQL's has no `allow`.
+    pub fn of(driver: &Driver) -> Vec<SslMode> {
+        SslMode::ALL
+            .into_iter()
+            .filter(|mode| !(driver.is_mysql() && *mode == SslMode::Allow))
+            .collect()
+    }
+
+    /// Whether the server's certificate is checked.
+    pub fn verifies(self) -> bool {
+        matches!(self, SslMode::VerifyCa | SslMode::VerifyFull)
+    }
+
+    /// Whether this mode protects less than `other`: libpq's order, from
+    /// `disable` to `verify-full` (the MCP server's edits may not loosen a
+    /// connection's encryption).
+    pub fn weaker_than(self, other: SslMode) -> bool {
+        let rank = |mode: SslMode| SslMode::ALL.iter().position(|m| *m == mode);
+        rank(self) < rank(other)
+    }
+
+    /// A mode in either client's words, case ignored.
+    pub fn parse(text: &str) -> Option<SslMode> {
+        let word = text.trim().to_ascii_lowercase().replace('_', "-");
+        Some(match word.as_str() {
+            "disable" | "disabled" | "false" | "off" => SslMode::Disable,
+            "allow" => SslMode::Allow,
+            "prefer" | "preferred" => SslMode::Prefer,
+            "require" | "required" | "true" | "on" => SslMode::Require,
+            "verify-ca" => SslMode::VerifyCa,
+            "verify-full" | "verify-identity" => SslMode::VerifyFull,
+            _ => return None,
+        })
+    }
+}
+
+impl TryFrom<String> for SslMode {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<SslMode, String> {
+        SslMode::parse(&text).ok_or_else(|| {
+            format!(
+                "`{text}` is no `ssl.mode`: disable, allow, prefer, require, verify-ca or \
+                 verify-full (MySQL's DISABLED, PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY)"
+            )
+        })
+    }
+}
+
+impl From<SslMode> for &'static str {
+    fn from(mode: SslMode) -> &'static str {
+        mode.id()
+    }
+}
+
+/// `ssl`: how the connection is encrypted. Absent, `prefer`. No secret is
+/// kept here: a client key is a file, and an encrypted one is refused.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ssl {
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub mode: SslMode,
     /// The authority's certificate file; unset, the system's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,16 +391,42 @@ pub struct Ssl {
     pub rest: Map<String, Value>,
 }
 
-/// `ssh`: present, the server is reached through a tunnel from this host.
+/// `ssh.auth`: how the tunnel's user is known to the SSH server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuth {
+    /// OpenSSH's own way: the user's `~/.ssh/config`, the agent, the
+    /// default keys (a passphrase asked for where one is needed).
+    #[default]
+    Agent,
+    /// The key file `ssh.key` alone (its passphrase, where it has one,
+    /// from the keyring).
+    Key,
+    /// A password (from the keyring).
+    Password,
+}
+
+impl SshAuth {
+    pub const ALL: [SshAuth; 3] = [SshAuth::Agent, SshAuth::Key, SshAuth::Password];
+}
+
+/// `ssh`: present, the server is reached through a tunnel from this host,
+/// run by the system's OpenSSH client (`crate::ssh`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ssh {
+    /// A host name or an alias of the user's `~/.ssh/config`.
     #[serde(default)]
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub auth: SshAuth,
+    /// The private key file, for `auth: key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// The tunnel's local port; unset, any free one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
@@ -386,9 +520,80 @@ pub struct ServerTarget {
     pub user: Option<String>,
     /// The driver's parameters: the URL's query under `properties`.
     pub params: BTreeMap<String, String>,
-    /// With its files as absolute paths.
+    /// With its files as absolute paths, and the URL's or the properties'
+    /// `sslmode` and its kin taken into it.
     pub ssl: Option<Ssl>,
+    /// With its key file as an absolute path.
     pub ssh: Option<Ssh>,
+    /// Where the driver dials instead of `host` and `port`: a tunnel's own
+    /// end ([`crate::ssh::Tunnel`]). The certificate is still checked
+    /// against `host`.
+    pub via: Option<(String, u16)>,
+}
+
+impl ServerTarget {
+    /// The connection's encryption mode: `ssl`'s, else `prefer`.
+    pub fn ssl_mode(&self) -> SslMode {
+        self.ssl.as_ref().map_or(SslMode::Prefer, |ssl| ssl.mode)
+    }
+
+    /// The mode a connect works by: `require` with a CA file checks the
+    /// authority as `verify-ca` (both clients do), and a Unix socket (a
+    /// path as the host) is never encrypted.
+    pub fn effective_ssl_mode(&self) -> SslMode {
+        let mode = self.ssl_mode();
+        let ca = self.ssl.as_ref().is_some_and(|ssl| ssl.ca.is_some());
+        if self.host.starts_with('/') {
+            SslMode::Disable
+        } else if mode == SslMode::Require && ca {
+            SslMode::VerifyCa
+        } else {
+            mode
+        }
+    }
+
+    /// Where the driver dials.
+    pub fn dial(&self) -> (&str, u16) {
+        match &self.via {
+            Some((host, port)) => (host, *port),
+            None => (&self.host, self.port),
+        }
+    }
+}
+
+/// The parameters that name a connection's encryption, in libpq's words
+/// (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`), MySQL's client's
+/// (`ssl-mode`, `ssl-ca`, `ssl-cert`, `ssl-key`, also with `_`) or
+/// Connector/J's (`sslMode`, `useSSL`): taken out of `params` into an `ssl`
+/// (a CA of libpq's `system` is the system's roots, as unset). `None` where
+/// none is there.
+pub(crate) fn ssl_of_params(params: &mut BTreeMap<String, String>) -> Result<Option<Ssl>, String> {
+    let mut ssl = Ssl::default();
+    let mut seen = false;
+    let keys: Vec<String> = params.keys().cloned().collect();
+    for key in keys {
+        let word = key.to_ascii_lowercase().replace('_', "-");
+        let slot = match word.as_str() {
+            "sslmode" | "ssl-mode" | "usessl" => None,
+            "sslrootcert" | "ssl-ca" => Some(0),
+            "sslcert" | "ssl-cert" => Some(1),
+            "sslkey" | "ssl-key" => Some(2),
+            _ => continue,
+        };
+        let value = params.remove(&key).unwrap_or_default();
+        seen = true;
+        match slot {
+            None => {
+                ssl.mode = SslMode::parse(&value)
+                    .ok_or_else(|| format!("`{key}={value}` names no encryption mode"))?;
+            }
+            Some(0) if value == "system" => ssl.ca = None,
+            Some(0) => ssl.ca = Some(value),
+            Some(1) => ssl.cert = Some(value),
+            _ => ssl.key = Some(value),
+        }
+    }
+    Ok(seen.then_some(ssl))
 }
 
 fn is_password_key(key: &str) -> bool {
@@ -508,7 +713,22 @@ impl Connection {
         params.retain(|key, _| !is_password_key(key));
         let in_root = |file: &Option<String>| {
             file.as_deref()
-                .map(|file| resolve_path(root, file).to_string_lossy().into_owned())
+                .filter(|file| !file.trim().is_empty())
+                .map(|file| {
+                    resolve_path(root, file.trim())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+        };
+        // The file's `ssl` over what the URL and the properties say.
+        let ssl = match (ssl_of_params(&mut params)?, &self.ssl) {
+            (Some(from_params), Some(ssl)) => Some(Ssl {
+                ca: ssl.ca.clone().or(from_params.ca),
+                cert: ssl.cert.clone().or(from_params.cert),
+                key: ssl.key.clone().or(from_params.key),
+                ..ssl.clone()
+            }),
+            (from_params, ssl) => ssl.clone().or(from_params),
         };
         Ok(Target::Server(Box::new(ServerTarget {
             host: parts
@@ -528,13 +748,17 @@ impl Connection {
                 .filter(|user| !user.is_empty())
                 .or(url_user),
             params,
-            ssl: self.ssl.as_ref().map(|ssl| Ssl {
+            ssl: ssl.map(|ssl| Ssl {
                 ca: in_root(&ssl.ca),
                 cert: in_root(&ssl.cert),
                 key: in_root(&ssl.key),
-                ..ssl.clone()
+                ..ssl
             }),
-            ssh: self.ssh.clone(),
+            ssh: self.ssh.clone().map(|ssh| Ssh {
+                key: in_root(&ssh.key),
+                ..ssh
+            }),
+            via: None,
         })))
     }
 
@@ -720,6 +944,28 @@ pub struct ServerInfo {
     pub product: String,
     #[serde(default)]
     pub version: String,
+    /// The encryption of this run's connection (`TLS 1.3`), where it is
+    /// encrypted. Not written: it is the connection's, not the server's.
+    #[serde(skip)]
+    pub tls: Option<String>,
+    /// The SSH host this run's connection is tunnelled through. Not written.
+    #[serde(skip)]
+    pub tunnel: Option<String>,
+}
+
+impl ServerInfo {
+    /// How this run's connection reaches the server, where it is not
+    /// plainly: `TLS 1.3`, `SSH bastion`, both; `None` in the clear.
+    pub fn link(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            self.tls.clone(),
+            self.tunnel.as_ref().map(|host| format!("SSH {host}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 /// The user's own part of one connection.
@@ -1031,6 +1277,83 @@ mod tests {
     }
 
     #[test]
+    fn the_encryption_comes_from_the_file_the_url_or_the_properties() {
+        // MySQL's words, read as libpq's twins and written in libpq's; files
+        // relative to the workspace.
+        let file = SharedFile::parse(
+            r#"{"connections": [{"name": "m", "driver": "mysql.8", "host": "db",
+                "ssl": {"mode": "VERIFY_IDENTITY", "ca": "certs/ca.pem"},
+                "ssh": {"host": "bastion", "auth": "key", "key": "keys/id"}}]}"#,
+        )
+        .unwrap();
+        let connection = &file.connections[0];
+        assert_eq!(connection.ssl.as_ref().unwrap().mode, SslMode::VerifyFull);
+        assert!(file.to_text().contains(r#""mode": "verify-full""#));
+        assert!(file.to_text().contains(r#""auth": "key""#));
+        let Ok(Target::Server(server)) = connection.target(Path::new("/w"), None) else {
+            panic!("a server");
+        };
+        assert_eq!(
+            server.ssl.as_ref().unwrap().ca.as_deref(),
+            Some("/w/certs/ca.pem")
+        );
+        assert_eq!(server.ssh.unwrap().key.as_deref(), Some("/w/keys/id"));
+        // libpq's names in a URL, the file's `ssl` over them field by field.
+        let mut url = postgres();
+        url.url = Some(
+            "postgresql://db/shop?sslmode=verify-ca&sslrootcert=ca.pem&sslcert=c.pem&sslkey=k.pem"
+                .to_string(),
+        );
+        url.ssl = Some(Ssl {
+            mode: SslMode::VerifyFull,
+            cert: Some("mine.pem".to_string()),
+            ..Ssl::default()
+        });
+        let Ok(Target::Server(server)) = url.target(Path::new("/w"), None) else {
+            panic!("a server");
+        };
+        let ssl = server.ssl.unwrap();
+        assert_eq!(ssl.mode, SslMode::VerifyFull);
+        assert_eq!(ssl.ca.as_deref(), Some("/w/ca.pem"));
+        assert_eq!(ssl.cert.as_deref(), Some("/w/mine.pem"));
+        assert_eq!(ssl.key.as_deref(), Some("/w/k.pem"));
+        assert!(server.params.is_empty());
+        // MySQL's client's and Connector/J's; `system` is the system's roots.
+        for (key, value, mode) in [
+            ("ssl-mode", "REQUIRED", SslMode::Require),
+            ("ssl_mode", "verify_ca", SslMode::VerifyCa),
+            ("sslMode", "DISABLED", SslMode::Disable),
+            ("useSSL", "true", SslMode::Require),
+        ] {
+            let mut mysql = postgres();
+            mysql.driver = Driver::Mysql;
+            mysql.properties.insert(key.to_string(), value.to_string());
+            mysql
+                .properties
+                .insert("sslrootcert".to_string(), "system".to_string());
+            let Ok(Target::Server(server)) = mysql.target(Path::new("/w"), None) else {
+                panic!("a server");
+            };
+            assert_eq!(server.ssl_mode(), mode, "{key}");
+            assert_eq!(server.ssl.unwrap().ca, None);
+        }
+        // An unknown mode is said, in the file and in a URL.
+        let error = SharedFile::parse(
+            r#"{"connections": [{"name": "x", "driver": "postgresql", "ssl": {"mode": "strict"}}]}"#,
+        )
+        .unwrap_err();
+        assert!(error.contains("`strict` is no `ssl.mode`"), "{error}");
+        let mut wrong = postgres();
+        wrong.url = Some("postgresql://db/?sslmode=strict".to_string());
+        assert!(wrong.target(Path::new("/w"), None).is_err());
+        // No `ssl` is `prefer`.
+        let Ok(Target::Server(server)) = postgres().target(Path::new("/w"), None) else {
+            panic!("a server");
+        };
+        assert_eq!(server.ssl_mode(), SslMode::Prefer);
+    }
+
+    #[test]
     fn a_hand_written_file_needs_only_a_name_a_driver_and_where() {
         let file = SharedFile::parse(
             r#"{"connections": [
@@ -1209,11 +1532,13 @@ mod tests {
         );
         assert!(text.contains("postgresql://ann@localhost/app"));
         assert!(text.contains("sslmode"));
-        // And none reaches a driver's parameters: it comes from the keyring.
+        // And none reaches a driver's parameters: it comes from the keyring
+        // (`sslmode` is the connection's `ssl`).
         let Ok(Target::Server(server)) = file.connections[1].target(Path::new("/w"), None) else {
             panic!("a server");
         };
-        assert_eq!(server.params.len(), 1);
+        assert!(server.params.is_empty(), "{:?}", server.params);
+        assert_eq!(server.ssl_mode(), SslMode::Prefer);
     }
 
     #[test]
@@ -1258,9 +1583,10 @@ mod tests {
         assert_eq!((server.host.as_str(), server.port), ("db", 6543));
         assert_eq!(server.database.as_deref(), Some("shop"));
         assert_eq!(server.user.as_deref(), Some("ann"));
-        // `properties` over the URL's query; `user` is not a parameter.
-        assert_eq!(server.params.len(), 1);
-        assert_eq!(server.params["sslmode"], "verify-full");
+        // `properties` over the URL's query; `user` is not a parameter, and
+        // `sslmode` is the connection's `ssl`.
+        assert!(server.params.is_empty(), "{:?}", server.params);
+        assert_eq!(server.ssl_mode(), SslMode::VerifyFull);
         // The user's own file names the user before the shared URL does.
         let local = Local {
             user: Some("bob".to_string()),

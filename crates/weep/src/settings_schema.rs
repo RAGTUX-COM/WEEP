@@ -1048,6 +1048,30 @@ pub const SECTIONS: &[Section] = &[
                         "true",
                     )
                     .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a INNER JOIN meets",
+                        "weep.database.hints.innerJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a LEFT JOIN meets",
+                        "weep.database.hints.leftJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a RIGHT JOIN meets",
+                        "weep.database.hints.rightJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a FULL JOIN meets",
+                        "weep.database.hints.fullJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
                 ],
             },
             // The databases pack's step 14, WEEP's own: the MCP server for

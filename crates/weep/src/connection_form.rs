@@ -12,6 +12,14 @@
 //!   connection's `savePassword` says (the keyring, WEEP's memory until it
 //!   quits, or nowhere), never to a file (decision 2). A password typed into
 //!   the URL is cut out of it into the password field.
+//! - **Encryption and the tunnel** (a server's): the mode as chips in the
+//!   words of the driver's own client (libpq's `sslmode`, MySQL's
+//!   `--ssl-mode`), and where it encrypts, the CA, client certificate and key
+//!   files; "Through SSH" and, where it is ticked, the SSH host (an alias of
+//!   `~/.ssh/config` too), port, user, how the user is known (the agent and
+//!   OpenSSH's own configuration, a key file, a password) and the local
+//!   port. No secret is a field: an SSH passphrase or password is asked at
+//!   the connect (the store's prompt) and kept as the password is.
 //! - **Options**: transactions, read-only, the idle disconnect; and where
 //!   the connection is kept (the workspace's file or WEEP's config folder).
 //! - **Test Connection** opens the form's values on the side, saved or not,
@@ -46,9 +54,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 use weep_db::form::{self, Draft, Field, Place, Problem, SaveError, DRIVERS};
-use weep_db::secrets::{self, Keyring};
+use weep_db::secrets::{self, Keep, Keyring};
 use weep_db::session::{Event, Open, Worker};
-use weep_db::{Auth, Connection, Driver, Local, SavePassword, ServerInfo, Target, Transactions};
+use weep_db::{
+    Auth, Connection, Driver, Local, SavePassword, ServerInfo, SshAuth, SslMode, Target,
+    Transactions,
+};
 
 /// The form's column (estimate: the Keymap tab's field is 556).
 pub const FORM_WIDTH: f32 = 560.;
@@ -66,6 +77,26 @@ pub enum ConnectionFormEvent {
     Saved(ConnectionId),
     /// Delete was pressed: the workspace asks first.
     Delete(ConnectionId),
+    /// Test Connection's tunnel needs a passphrase or a password: the
+    /// workspace asks with the connect's own prompt and answers with
+    /// [`ConnectionForm::secret_entered`] or
+    /// [`ConnectionForm::asking_cancelled`]. `refused`: what `ssh` asked.
+    SshSecret {
+        name: String,
+        keep: Keep,
+        refused: String,
+    },
+    /// Test Connection's SSH host is not in the user's known hosts: the
+    /// workspace asks the connect's question and answers with
+    /// [`ConnectionForm::host_answered`].
+    HostKey { name: String, message: String },
+}
+
+/// A Test Connection that waits for the user's answer to a question.
+struct Waiting {
+    open: Open,
+    /// The host key the user is asked about (`ssh-ed25519 SHA256:...`).
+    seen: Option<String>,
 }
 
 /// The text fields, one input each.
@@ -80,10 +111,18 @@ enum Input {
     User,
     Password,
     AutoDisconnect,
+    SslCa,
+    SslCert,
+    SslKey,
+    SshHost,
+    SshPort,
+    SshUser,
+    SshKey,
+    SshLocalPort,
 }
 
 impl Input {
-    const ALL: [Input; 9] = [
+    const ALL: [Input; 17] = [
         Input::Name,
         Input::Url,
         Input::File,
@@ -93,6 +132,14 @@ impl Input {
         Input::User,
         Input::Password,
         Input::AutoDisconnect,
+        Input::SslCa,
+        Input::SslCert,
+        Input::SslKey,
+        Input::SshHost,
+        Input::SshPort,
+        Input::SshUser,
+        Input::SshKey,
+        Input::SshLocalPort,
     ];
 
     fn field(self) -> Option<Field> {
@@ -105,7 +152,13 @@ impl Input {
             Input::Database => Field::Database,
             Input::User => Field::User,
             Input::AutoDisconnect => Field::AutoDisconnect,
-            Input::Password => return None,
+            // A certificate without its key is the pair's problem.
+            Input::SslCert | Input::SslKey => Field::SslCert,
+            Input::SshHost => Field::SshHost,
+            Input::SshPort => Field::SshPort,
+            Input::SshKey => Field::SshKey,
+            Input::SshLocalPort => Field::SshLocalPort,
+            Input::Password | Input::SslCa | Input::SshUser => return None,
         })
     }
 
@@ -120,6 +173,14 @@ impl Input {
             Input::Database => draft.database.clone(),
             Input::User => draft.user.clone(),
             Input::AutoDisconnect => draft.auto_disconnect.clone(),
+            Input::SslCa => draft.ssl_ca.clone(),
+            Input::SslCert => draft.ssl_cert.clone(),
+            Input::SslKey => draft.ssl_key.clone(),
+            Input::SshHost => draft.ssh_host.clone(),
+            Input::SshPort => draft.ssh_port.clone(),
+            Input::SshUser => draft.ssh_user.clone(),
+            Input::SshKey => draft.ssh_key.clone(),
+            Input::SshLocalPort => draft.ssh_local_port.clone(),
             Input::Password => String::new(),
         }
     }
@@ -138,10 +199,14 @@ enum Said {
 pub fn tested_text(result: &Result<(ServerInfo, Duration), String>) -> String {
     match result {
         Ok((server, took)) => {
-            let what = format!("{} {}", server.product, server.version);
+            let mut what = format!("{} {}", server.product, server.version)
+                .trim()
+                .to_string();
+            if let Some(link) = server.link() {
+                what = format!("{what} ({link})");
+            }
             format!(
-                "Connected: {}, answered in {:.1} ms",
-                what.trim(),
+                "Connected: {what}, answered in {:.1} ms",
                 took.as_secs_f64() * 1000.
             )
         }
@@ -179,6 +244,14 @@ pub struct ConnectionForm {
     problems: Vec<Problem>,
     said: Option<Said>,
     testing: Option<Task<()>>,
+    /// Test Connection asked the user something (the tunnel's secret, an
+    /// unknown host) and waits.
+    waiting: Option<Waiting>,
+    /// The tunnel's secret typed for Test Connection in this form, and
+    /// whether to keep it (the prompt's check box), until it is refused.
+    ssh_typed: Option<(String, bool)>,
+    /// The keyring answered the last read of the tunnel's secret.
+    keyring_works: bool,
     focus_handle: FocusHandle,
     /// The chips', check boxes' and buttons' focus, by name.
     stops: HashMap<&'static str, FocusHandle>,
@@ -250,6 +323,9 @@ impl ConnectionForm {
             problems: Vec::new(),
             said: None,
             testing: None,
+            waiting: None,
+            ssh_typed: None,
+            keyring_works: false,
             focus_handle: cx.focus_handle(),
             stops: HashMap::new(),
             order: Vec::new(),
@@ -343,6 +419,17 @@ impl ConnectionForm {
                 Input::File,
                 "relative to the workspace, or absolute".to_string(),
             ),
+            (Input::SslCa, "the system's roots".to_string()),
+            (Input::SslCert, "none".to_string()),
+            (Input::SslKey, "none".to_string()),
+            (
+                Input::SshHost,
+                "a host, or an alias of ~/.ssh/config".to_string(),
+            ),
+            (Input::SshPort, "22, or the config's".to_string()),
+            (Input::SshUser, "the config's, or the system's".to_string()),
+            (Input::SshKey, "~/.ssh/id_ed25519".to_string()),
+            (Input::SshLocalPort, "any free one".to_string()),
         ];
         for (which, text) in texts {
             self.inputs[&which].update(cx, |input, cx| input.set_placeholder(text, cx));
@@ -371,6 +458,14 @@ impl ConnectionForm {
             Input::Database => self.draft.database = text,
             Input::User => self.draft.user = text,
             Input::AutoDisconnect => self.draft.auto_disconnect = text,
+            Input::SslCa => self.draft.ssl_ca = text,
+            Input::SslCert => self.draft.ssl_cert = text,
+            Input::SslKey => self.draft.ssl_key = text,
+            Input::SshHost => self.draft.ssh_host = text,
+            Input::SshPort => self.draft.ssh_port = text,
+            Input::SshUser => self.draft.ssh_user = text,
+            Input::SshKey => self.draft.ssh_key = text,
+            Input::SshLocalPort => self.draft.ssh_local_port = text,
         }
         if matches!(
             which,
@@ -485,18 +580,48 @@ impl ConnectionForm {
             }
             _ => None,
         };
+        let store = self.store.read(cx);
         let remembered = self
             .editing
             .as_ref()
-            .and_then(|id| self.store.read(cx).remembered(&id.key));
+            .and_then(|id| store.remembered(&id.key));
+        // The tunnel's secret as a connect finds it: typed in this form,
+        // kept in this run's memory, else the keyring's (read below).
+        let ssh = match &target {
+            Target::Server(server) => server.ssh.clone(),
+            _ => None,
+        };
+        let ssh_secret = ssh.as_ref().and_then(|_| {
+            self.ssh_typed
+                .as_ref()
+                .map(|(secret, _)| secret.clone())
+                .or_else(|| {
+                    self.editing
+                        .as_ref()
+                        .and_then(|id| store.remembered_ssh(&id.key))
+                })
+        });
+        let ssh_kept = match (&self.editing, &ssh) {
+            (Some(id), Some(ssh))
+                if ssh_secret.is_none() && local.save_password == SavePassword::Forever =>
+            {
+                Some((
+                    cx.read_credentials(&secrets::ssh_keyring_url(&id.key)),
+                    secrets::ssh_account(ssh),
+                ))
+            }
+            _ => None,
+        };
         let open = Open {
             driver: connection.driver.clone(),
             target,
             options: connection.options.clone(),
             auth,
             password: (!typed.is_empty()).then_some(typed).or(remembered),
+            ssh_secret,
             home: Some(files.root.clone()),
         };
+        self.waiting = None;
         self.said = Some(Said::Testing);
         cx.notify();
         self.testing = Some(cx.spawn(async move |this, cx| {
@@ -510,13 +635,161 @@ impl ConnectionForm {
                     }
                 }
             }
+            let mut works = None;
+            if let Some((read, account)) = ssh_kept {
+                let read = read.await;
+                works = Some(read.is_ok());
+                if let Ok(entry) = read {
+                    let entry = entry
+                        .map(|(user, bytes)| (user, String::from_utf8_lossy(&bytes).into_owned()));
+                    if let Keyring::Found(secret) = secrets::found_in_keyring(entry, &account) {
+                        open.ssh_secret = Some(secret);
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(works) = works {
+                    this.keyring_works = works;
+                }
+                this.run_test(open, cx);
+            });
+        }));
+    }
+
+    /// Opens `open` on the side and says what answered, or asks the
+    /// connect's questions (`workspace/databases.rs`, the same dialogs and
+    /// answers as a connect's): the tunnel's passphrase or password, an SSH
+    /// host not yet known.
+    fn run_test(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.said = Some(Said::Testing);
+        cx.notify();
+        self.testing = Some(cx.spawn(async move |this, cx| {
+            let tried = open.clone();
             let result = cx.background_spawn(async move { test_open(open) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.testing = None;
-                this.said = Some(Said::Tested(result));
+                this.tested(tried, result, cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn tested(
+        &mut self,
+        open: Open,
+        result: Result<(ServerInfo, Duration), weep_db::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.shown_name();
+        match result {
+            Ok(answered) => {
+                // The tunnel took a typed secret: kept as a connect keeps it.
+                if let (Some(id), Some((secret, true)), Some(ssh)) =
+                    (&self.editing, &self.ssh_typed, ssh_of(&open))
+                {
+                    let keep = self.keep_for_ssh();
+                    let account = secrets::ssh_account(&ssh);
+                    let (key, secret) = (id.key.clone(), secret.clone());
+                    self.store.update(cx, |store, cx| {
+                        store.keep_ssh_secret(&key, &account, keep, &secret, cx)
+                    });
+                }
+                self.said = Some(Said::Tested(Ok(answered)));
+            }
+            Err(e) if e.kind == weep_db::ErrorKind::SshSecret => {
+                // What the tunnel refused is forgotten, then asked again.
+                self.ssh_typed = None;
+                let keep = self.keep_for_ssh();
+                self.waiting = Some(Waiting { open, seen: None });
+                cx.emit(ConnectionFormEvent::SshSecret {
+                    name,
+                    keep,
+                    refused: e.message,
+                });
+            }
+            Err(e) if e.kind == weep_db::ErrorKind::HostUnknown => {
+                self.waiting = Some(Waiting {
+                    open,
+                    seen: e.code.clone(),
+                });
+                cx.emit(ConnectionFormEvent::HostKey {
+                    name,
+                    message: e.message,
+                });
+            }
+            Err(e) => self.said = Some(Said::Tested(Err(e.to_string()))),
+        }
+    }
+
+    /// The name the questions call the connection by: the form's.
+    fn shown_name(&self) -> String {
+        let name = self.draft.name.trim();
+        if name.is_empty() {
+            "the new connection".to_string()
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Where a typed SSH secret would be kept: as a connect keeps it, by
+    /// the connection's `savePassword`, for a connection in its file; a
+    /// new one's is kept nowhere (it has no key yet).
+    fn keep_for_ssh(&self) -> Keep {
+        if self.editing.is_none() {
+            return Keep::Nowhere;
+        }
+        secrets::after_connect(self.draft.save_password, self.keyring_works)
+    }
+
+    /// The prompt's answer: Test Connection again with the tunnel's
+    /// secret; `keep` is the prompt's check box.
+    pub fn secret_entered(&mut self, secret: String, keep: bool, cx: &mut Context<Self>) {
+        let Some(mut waiting) = self.waiting.take() else {
+            return;
+        };
+        waiting.open.ssh_secret = Some(secret.clone());
+        self.ssh_typed = Some((secret, keep));
+        self.run_test(waiting.open, cx);
+    }
+
+    /// The host question's answer: on yes the key the user was shown goes
+    /// into their known hosts (`weep_db::ssh::trust`, as a connect's) and
+    /// Test Connection goes on.
+    pub fn host_answered(&mut self, trust: bool, cx: &mut Context<Self>) {
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        let (Some(seen), Some(ssh), true) = (waiting.seen.clone(), ssh_of(&waiting.open), trust)
+        else {
+            self.waiting = Some(waiting);
+            self.asking_cancelled(cx);
+            return;
+        };
+        self.said = Some(Said::Testing);
+        cx.notify();
+        self.testing = Some(cx.spawn(async move |this, cx| {
+            let trusted = cx
+                .background_spawn(async move { weep_db::ssh::trust(&ssh, &seen) })
+                .await;
+            let _ = this.update(cx, |this, cx| match trusted {
+                Ok(_) => this.run_test(waiting.open, cx),
+                Err(e) => {
+                    this.testing = None;
+                    this.said = Some(Said::Tested(Err(e.to_string())));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The question was closed without an answer: nothing is tested.
+    pub fn asking_cancelled(&mut self, cx: &mut Context<Self>) {
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        let words = crate::database_store::cancelled_words(true, waiting.seen.is_some());
+        self.said = Some(Said::Tested(Err(words.to_string())));
+        cx.notify();
     }
 
     /// Save: the files written, the password kept where the connection
@@ -672,18 +945,26 @@ impl ConnectionForm {
 }
 
 /// Opens `open` on this thread, waits for its answer and closes it.
-fn test_open(open: Open) -> Result<(ServerInfo, Duration), String> {
+fn test_open(open: Open) -> Result<(ServerInfo, Duration), weep_db::Error> {
     let mut worker = Worker::spawn(open, || {});
     // A PostgreSQL connect gives up after 10 s by itself.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if let Some(Event::Opened(result)) = worker.wait(Duration::from_millis(250)) {
             worker.close();
-            return result.map_err(|e| e.to_string());
+            return result;
         }
     }
     worker.close();
-    Err("no answer in 30 s".to_string())
+    Err(weep_db::Error::new("no answer in 30 s"))
+}
+
+/// The tunnel a test goes through, with its key file resolved.
+fn ssh_of(open: &Open) -> Option<weep_db::Ssh> {
+    match &open.target {
+        Target::Server(server) => server.ssh.clone(),
+        _ => None,
+    }
 }
 
 // ---- drawing ----------------------------------------------------------------
@@ -1033,6 +1314,18 @@ static AUTH_CHIPS: [&str; 3] = ["form-auth-password", "form-auth-none", "form-au
 static SAVE_CHIPS: [&str; 3] = ["form-save-forever", "form-save-restart", "form-save-never"];
 static TX_CHIPS: [&str; 2] = ["form-tx-auto", "form-tx-manual"];
 static PLACE_CHIPS: [&str; 2] = ["form-place-workspace", "form-place-user"];
+static SSL_CHIPS: [&str; 6] = [
+    "form-ssl-0",
+    "form-ssl-1",
+    "form-ssl-2",
+    "form-ssl-3",
+    "form-ssl-4",
+    "form-ssl-5",
+];
+static SSH_AUTH_CHIPS: [&str; 3] = ["form-ssh-agent", "form-ssh-key", "form-ssh-password"];
+
+/// The SSH authentication's chips.
+pub const SSH_AUTH_LABELS: [&str; 3] = ["Agent and config", "Key file", "Password"];
 
 fn auth_at(ix: usize) -> Auth {
     [Auth::Password, Auth::None, Auth::Pgpass][ix.min(2)]
@@ -1185,6 +1478,83 @@ impl Render for ConnectionForm {
                     cx,
                 );
                 rows.push(self.row("Keep the password", save, cx));
+            }
+
+            // Encryption, in the words of the driver's own client.
+            let modes = SslMode::of(&draft.driver);
+            let labels: Vec<String> = modes
+                .iter()
+                .map(|mode| mode.word(&draft.driver).to_string())
+                .collect();
+            let on = modes
+                .iter()
+                .position(|mode| *mode == draft.ssl_mode)
+                .unwrap_or(usize::MAX);
+            let ssl = self.chips(
+                &SSL_CHIPS[..modes.len()],
+                labels,
+                on,
+                |d, ix| {
+                    if let Some(mode) = SslMode::of(&d.driver).get(ix) {
+                        d.ssl_mode = *mode;
+                    }
+                },
+                window,
+                cx,
+            );
+            rows.push(self.row("Encryption", ssl, cx));
+            if draft.ssl_mode != SslMode::Disable {
+                for (which, label) in [
+                    (Input::SslCa, "CA file"),
+                    (Input::SslCert, "Client certificate"),
+                    (Input::SslKey, "Client key"),
+                ] {
+                    let field = self.field(which, window, cx);
+                    rows.push(self.row(label, field, cx));
+                }
+            }
+
+            // The SSH tunnel.
+            let ssh = self.check(
+                "form-ssh",
+                "Through an SSH tunnel",
+                draft.ssh,
+                |d| d.ssh = !d.ssh,
+                window,
+                cx,
+            );
+            rows.push(self.row("SSH", ssh, cx));
+            if draft.ssh {
+                for (which, label) in [
+                    (Input::SshHost, "SSH host"),
+                    (Input::SshPort, "SSH port"),
+                    (Input::SshUser, "SSH user"),
+                ] {
+                    let field = self.field(which, window, cx);
+                    rows.push(self.row(label, field, cx));
+                }
+                let on = SshAuth::ALL
+                    .iter()
+                    .position(|auth| *auth == draft.ssh_auth)
+                    .unwrap_or(0);
+                let auth = self.chips(
+                    &SSH_AUTH_CHIPS,
+                    SSH_AUTH_LABELS
+                        .iter()
+                        .map(|label| label.to_string())
+                        .collect(),
+                    on,
+                    |d, ix| d.ssh_auth = SshAuth::ALL[ix.min(2)],
+                    window,
+                    cx,
+                );
+                rows.push(self.row("SSH authentication", auth, cx));
+                if draft.ssh_auth == SshAuth::Key {
+                    let key = self.field(Input::SshKey, window, cx);
+                    rows.push(self.row("SSH key file", key, cx));
+                }
+                let local = self.field(Input::SshLocalPort, window, cx);
+                rows.push(self.row("Local port", local, cx));
             }
         }
 
@@ -1359,6 +1729,7 @@ mod tests {
         let server = ServerInfo {
             product: "PostgreSQL".into(),
             version: "17.2".into(),
+            ..ServerInfo::default()
         };
         assert_eq!(
             tested_text(&Ok((server, Duration::from_micros(1500)))),

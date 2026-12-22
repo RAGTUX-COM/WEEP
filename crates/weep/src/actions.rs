@@ -557,6 +557,10 @@ actions!(
         GridExportMarkdown,
         GridExportSqlInserts,
         CsvImport,
+        // Step 17: the selection (else the loaded page) to the clipboard
+        // as a Markdown table or SQL `INSERT` statements.
+        GridCopyAsMarkdown,
+        GridCopyAsSqlInserts,
     ]
 );
 

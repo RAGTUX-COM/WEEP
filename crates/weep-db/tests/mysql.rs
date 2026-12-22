@@ -10,6 +10,8 @@
 //! nix-shell -p mysql84 --run 'target/debug/deps/mysql-<hash>'
 //! ```
 
+mod common;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -133,6 +135,7 @@ fn password() -> Credentials<'static> {
     Credentials {
         auth: Auth::Password,
         password: Some(PASSWORD),
+        ..Credentials::default()
     }
 }
 
@@ -151,6 +154,7 @@ fn root(server: &Server) -> Result<Session, weep_db::Error> {
     let none = Credentials {
         auth: Auth::None,
         password: None,
+        ..Credentials::default()
     };
     Session::open(&driver(server), &target, &Options::default(), &none)
 }
@@ -224,6 +228,12 @@ fn mysql_sessions() {
     edits(&server);
     ddl(&server);
     imports(&server);
+    join_hints(&server);
+}
+
+fn join_hints(server: &Server) {
+    let mut session = open(server, &Options::default());
+    common::join_cardinalities(&mut session, &driver(server));
 }
 
 fn connecting(server: &Server) {
@@ -248,6 +258,7 @@ fn connecting(server: &Server) {
         let credentials = Credentials {
             auth: Auth::Password,
             password,
+            ..Credentials::default()
         };
         let error = Session::open(
             &driver(server),
@@ -559,6 +570,7 @@ fn from_a_connection_file(server: &Server) {
     let none = Credentials {
         auth: Auth::None,
         password: None,
+        ..Credentials::default()
     };
     let mut session = Session::open(&connection.driver, &target, &connection.options, &none)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -579,6 +591,7 @@ fn worker(server: &Server) {
         },
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open.clone(), || {});
@@ -669,6 +682,7 @@ fn worker(server: &Server) {
     let mut worker = Worker::spawn(
         Open {
             password: Some("wrong".to_string()),
+            ssh_secret: None,
             ..open
         },
         || {},
@@ -1297,6 +1311,7 @@ fn imports(server: &Server) {
         options: Options::default(),
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open, || {});

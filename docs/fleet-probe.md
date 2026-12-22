@@ -5264,6 +5264,9 @@ estimate, and every size and colour that could be is an existing metric or token
 | Data files as tables (revisit step 13) | the sheets' row above a spreadsheet's grid `GRID_FOOTER_HEIGHT` high, a sheet's choice 8 in, 4 apart, `md_layout_radius`, the shown one in `tab_bg_selected`; a file's error in `text_dangerous` 12 in; a cell's row of the tui skin | estimate, existing tokens and metrics |
 | The import form (revisit step 13) | `IMPORT_FORM_WIDTH` 380 at the table's right (48 cells in the tui skin), `IMPORT_FORM_PAD` 12, `IMPORT_FORM_ROW` 28, `IMPORT_FORM_SECTION_GAP` 12, `IMPORT_FORM_LABEL` 84 (the columns' source names 1.4 of it); a choice 24 high with a 4 radius in `dropdown_*`, chosen in `toggle_on_*`, a field in `input_bg` framed in `input_border`; Import in `button_primary_*`, greyed in `button_secondary_*`; a problem in `text_dangerous`, the outcome in `text_positive` or `text_dangerous`; the tui skin's choices in brackets | estimate, existing tokens |
 | Import and export (revisit step 13) | `BATCH_ROWS` 500 rows an `INSERT`, `BATCH_BYTES` 4 MB, `SAMPLE_ROWS` 10,000 rows of a CSV file for its types, progress at most ten times a second; a whole file's export written 64 KB at a time | estimate |
+| Step 17 (2026-12-22): the join hint | `1 ↔ 0..n` drawn by the editor's own inlay hints (their metrics and colours, whole cells in the tui skin), before the joined table | existing metrics and tokens |
+| Step 17: the walk for an ignored database file (`workspace/databases.rs`) | `IGNORED_DEPTH` 3 levels of folders, `IGNORED_ENTRIES` 2,000 entries read at most | estimate |
+| Step 17: the MCP history tool (`weep_mcp::tools`) | `HISTORY_PAGE` 50 runs when the agent names no limit, `HISTORY_MAX` 1,000 | estimate |
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
 

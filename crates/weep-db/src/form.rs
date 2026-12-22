@@ -16,15 +16,23 @@
 //!   other where it can ([`Draft::set_url`], [`Draft::url_text`]). A URL
 //!   never holds a password: one typed into it is cut out and handed back,
 //!   for the keyring.
-//! - **Only what the form shows changes**: a row's other keys (`ssl`,
-//!   `ssh`, `properties`, `options` the form has no control for, the keys
-//!   WEEP does not know) are kept as the file had them ([`Draft::apply`]).
+//! - **Only what the form shows changes**: a row's other keys (`properties`,
+//!   `options` the form has no control for, the keys WEEP does not know, and
+//!   those of `ssl` and `ssh` it has no control for) are kept as the file had
+//!   them ([`Draft::apply`]).
+//! - **Encryption and the tunnel** (a server's): the mode of the driver's own
+//!   client, the CA, certificate and key files; the SSH host, port, user,
+//!   the agent, a key file or a password, the local port. A URL's `sslmode`
+//!   (and its kin, `connections::ssl_of_params`) is taken into the
+//!   encryption's fields, so it is kept when the fields are edited away
+//!   from the URL. No secret is a field here: an SSH passphrase or password
+//!   is asked at the connect and kept as the connection's password is.
 //! - **A hand edit shows**: [`Draft::rebase`] takes the file's new values
 //!   into the fields the user has not changed.
 
 use crate::connections::{
-    resolve_path, store_path, Auth, Connection, Connections, Driver, Files, Local, Transactions,
-    MEMORY,
+    resolve_path, ssl_of_params, store_path, Auth, Connection, Connections, Driver, Files, Local,
+    Ssh, SshAuth, Ssl, SslMode, Transactions, MEMORY,
 };
 use crate::secrets::SavePassword;
 use crate::url;
@@ -137,6 +145,11 @@ pub enum Field {
     Database,
     User,
     AutoDisconnect,
+    SslCert,
+    SshHost,
+    SshPort,
+    SshKey,
+    SshLocalPort,
 }
 
 /// What is wrong with a field.
@@ -178,6 +191,21 @@ pub struct Draft {
     /// Seconds; empty, never.
     pub auto_disconnect: String,
     pub place: Place,
+    /// The encryption's mode; `prefer` with no file is no `ssl` at all.
+    pub ssl_mode: SslMode,
+    /// The CA, the client's certificate and its key, as files are written.
+    pub ssl_ca: String,
+    pub ssl_cert: String,
+    pub ssl_key: String,
+    /// Through an SSH tunnel.
+    pub ssh: bool,
+    pub ssh_host: String,
+    pub ssh_port: String,
+    pub ssh_user: String,
+    pub ssh_auth: SshAuth,
+    pub ssh_key: String,
+    /// The tunnel's local port; empty, any free one.
+    pub ssh_local_port: String,
 }
 
 impl Draft {
@@ -200,6 +228,17 @@ impl Draft {
             read_only: false,
             auto_disconnect: String::new(),
             place,
+            ssl_mode: SslMode::Prefer,
+            ssl_ca: String::new(),
+            ssl_cert: String::new(),
+            ssl_key: String::new(),
+            ssh: false,
+            ssh_host: String::new(),
+            ssh_port: String::new(),
+            ssh_user: String::new(),
+            ssh_auth: SshAuth::default(),
+            ssh_key: String::new(),
+            ssh_local_port: String::new(),
         }
     }
 
@@ -229,7 +268,26 @@ impl Draft {
                 .map(|s| s.to_string())
                 .unwrap_or_default(),
             place,
+            ssl_mode: SslMode::Prefer,
+            ssl_ca: String::new(),
+            ssl_cert: String::new(),
+            ssl_key: String::new(),
+            ssh: connection.ssh.is_some(),
+            ssh_host: String::new(),
+            ssh_port: String::new(),
+            ssh_user: String::new(),
+            ssh_auth: SshAuth::default(),
+            ssh_key: String::new(),
+            ssh_local_port: String::new(),
         };
+        if let Some(ssh) = &connection.ssh {
+            draft.ssh_host = ssh.host.clone();
+            draft.ssh_port = ssh.port.map(|p| p.to_string()).unwrap_or_default();
+            draft.ssh_user = ssh.user.clone().unwrap_or_default();
+            draft.ssh_auth = ssh.auth;
+            draft.ssh_key = ssh.key.clone().unwrap_or_default();
+            draft.ssh_local_port = ssh.local_port.map(|p| p.to_string()).unwrap_or_default();
+        }
         match connection.url.as_deref().map(str::trim) {
             Some(text) if !text.is_empty() => {
                 // The fields follow the URL, so a switch to them shows it;
@@ -242,6 +300,19 @@ impl Draft {
                 draft.by_url = true;
             }
             _ => draft.url = draft.url_text(),
+        }
+        // The row's `ssl` over what its URL says, field by field.
+        if let Some(ssl) = &connection.ssl {
+            draft.ssl_mode = ssl.mode;
+            for (field, file) in [
+                (&mut draft.ssl_ca, &ssl.ca),
+                (&mut draft.ssl_cert, &ssl.cert),
+                (&mut draft.ssl_key, &ssl.key),
+            ] {
+                if let Some(file) = file {
+                    *field = file.clone();
+                }
+            }
         }
         draft
     }
@@ -325,6 +396,14 @@ impl Draft {
             if let Some(user) = parts.user.or_else(|| parts.params.get("user").cloned()) {
                 self.user = user;
             }
+            // `sslmode` and its kin become the encryption's fields.
+            let mut params = parts.params;
+            if let Ok(Some(ssl)) = ssl_of_params(&mut params) {
+                self.ssl_mode = ssl.mode;
+                self.ssl_ca = ssl.ca.unwrap_or_default();
+                self.ssl_cert = ssl.cert.unwrap_or_default();
+                self.ssl_key = ssl.key.unwrap_or_default();
+            }
         }
         password
     }
@@ -404,6 +483,36 @@ impl Draft {
         if !seconds.is_empty() && seconds.parse::<u32>().is_err() {
             out.push(problem(Field::AutoDisconnect, "a number of seconds"));
         }
+        if !self.is_file() {
+            if self.ssl_cert.trim().is_empty() != self.ssl_key.trim().is_empty() {
+                out.push(problem(
+                    Field::SslCert,
+                    "a client certificate and its key go together",
+                ));
+            }
+            if self.ssh {
+                if self.ssh_host.trim().is_empty() {
+                    out.push(problem(
+                        Field::SshHost,
+                        "the SSH host, or an alias of ~/.ssh/config",
+                    ));
+                }
+                let port =
+                    |text: &str| text.trim().is_empty() || text.trim().parse::<u16>().is_ok();
+                if !port(&self.ssh_port) {
+                    out.push(problem(Field::SshPort, "a port is a number up to 65535"));
+                }
+                if !port(&self.ssh_local_port) {
+                    out.push(problem(
+                        Field::SshLocalPort,
+                        "a port is a number up to 65535",
+                    ));
+                }
+                if self.ssh_auth == SshAuth::Key && self.ssh_key.trim().is_empty() {
+                    out.push(problem(Field::SshKey, "the private key's file"));
+                }
+            }
+        }
         out
     }
 
@@ -460,6 +569,41 @@ impl Draft {
             local.user = keep(&self.user);
             local.auth = self.auth;
             local.save_password = self.save_password;
+            let file = |text: &str| keep(text).map(|text| file_text(&text, read_root, write_root));
+            let (ca, cert, key) = (
+                file(&self.ssl_ca),
+                file(&self.ssl_cert),
+                file(&self.ssl_key),
+            );
+            let other_keys = base.ssl.as_ref().is_some_and(|ssl| !ssl.rest.is_empty());
+            connection.ssl = if self.ssl_mode == SslMode::Prefer
+                && ca.is_none()
+                && cert.is_none()
+                && key.is_none()
+                && !other_keys
+            {
+                None
+            } else {
+                Some(Ssl {
+                    mode: self.ssl_mode,
+                    ca,
+                    cert,
+                    key,
+                    ..base.ssl.clone().unwrap_or_default()
+                })
+            };
+            connection.ssh = self.ssh.then(|| Ssh {
+                host: self.ssh_host.trim().to_string(),
+                port: self.ssh_port.trim().parse().ok(),
+                user: keep(&self.ssh_user),
+                auth: self.ssh_auth,
+                key: match self.ssh_auth {
+                    SshAuth::Key => file(&self.ssh_key),
+                    _ => None,
+                },
+                local_port: self.ssh_local_port.trim().parse().ok(),
+                ..base.ssh.clone().unwrap_or_default()
+            });
         }
         Ok((connection.without_passwords(), local))
     }
@@ -491,7 +635,18 @@ impl Draft {
             transactions,
             read_only,
             auto_disconnect,
-            place
+            place,
+            ssl_mode,
+            ssl_ca,
+            ssl_cert,
+            ssl_key,
+            ssh,
+            ssh_host,
+            ssh_port,
+            ssh_user,
+            ssh_auth,
+            ssh_key,
+            ssh_local_port
         );
     }
 }
@@ -849,6 +1004,64 @@ mod tests {
         let same = Draft::of(base, Some(&Local::default()), Place::Workspace);
         let (row, _) = same.apply(base, &Local::default(), root, root).unwrap();
         assert_eq!(&row, base);
+    }
+
+    #[test]
+    fn the_encryption_and_the_tunnel_are_fields_and_a_urls_sslmode_one_of_them() {
+        // A URL's `sslmode` and files become the fields, so they stay when
+        // the fields are edited away from the URL.
+        let mut draft = Draft::new(Driver::Postgresql, Place::Workspace);
+        draft.set_url("postgresql://db.example/shop?sslmode=verify-full&sslrootcert=certs/ca.pem");
+        assert_eq!(draft.ssl_mode, SslMode::VerifyFull);
+        assert_eq!(draft.ssl_ca, "certs/ca.pem");
+        draft.set_by_url(false);
+        draft.host = "db2.example".into();
+        draft.fields_changed();
+        assert_eq!(draft.url, "postgresql://db2.example/shop");
+        draft.ssh = true;
+        draft.ssh_host = "bastion".into();
+        draft.ssh_auth = SshAuth::Key;
+        draft.ssh_key = "/w/keys/id".into();
+        draft.ssh_local_port = "15432".into();
+        let root = Path::new("/w");
+        let none = Connection::default();
+        let (row, _) = draft.apply(&none, &Local::default(), root, root).unwrap();
+        let ssl = row.ssl.as_ref().unwrap();
+        assert_eq!(ssl.mode, SslMode::VerifyFull);
+        assert_eq!(ssl.ca.as_deref(), Some("certs/ca.pem"));
+        let ssh = row.ssh.as_ref().unwrap();
+        assert_eq!(ssh.host, "bastion");
+        assert_eq!(ssh.key.as_deref(), Some("keys/id"));
+        assert_eq!(ssh.local_port, Some(15432));
+        // And back into the form as they were written.
+        let again = Draft::of(&row, None, Place::Workspace);
+        assert_eq!(
+            (again.ssl_mode, again.ssh, again.ssh_key.as_str()),
+            (SslMode::VerifyFull, true, "keys/id")
+        );
+        // `prefer` with no file is no `ssl`; no tunnel, no `ssh`.
+        draft.ssl_mode = SslMode::Prefer;
+        draft.ssl_ca.clear();
+        draft.ssh = false;
+        let (row, _) = draft.apply(&none, &Local::default(), root, root).unwrap();
+        assert!(row.ssl.is_none() && row.ssh.is_none());
+        // What is wrong with them is said per field.
+        draft.ssl_cert = "c.pem".into();
+        draft.ssh = true;
+        draft.ssh_host.clear();
+        draft.ssh_auth = SshAuth::Key;
+        draft.ssh_key.clear();
+        draft.ssh_port = "x".into();
+        let fields: Vec<Field> = draft.check().into_iter().map(|p| p.field).collect();
+        assert_eq!(
+            fields,
+            [
+                Field::SslCert,
+                Field::SshHost,
+                Field::SshPort,
+                Field::SshKey
+            ]
+        );
     }
 
     #[test]

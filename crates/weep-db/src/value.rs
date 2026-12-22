@@ -91,6 +91,15 @@ pub enum ErrorKind {
     /// The engine's library is not on this machine (DuckDB's,
     /// `crate::library`): it can be installed.
     Missing,
+    /// The SSH tunnel's client asked for a passphrase or a password WEEP
+    /// had none of, or refused the one given: ask the user (the message is
+    /// what it asked) and connect again with it (`crate::ssh`).
+    SshSecret,
+    /// The SSH host is not in the user's known hosts: the error's `code`
+    /// is its key's type and fingerprint as the client saw it
+    /// (`ssh-ed25519 SHA256:...`). Ask the user; on yes,
+    /// [`crate::ssh::trust`] and connect again.
+    HostUnknown,
     #[default]
     Other,
 }

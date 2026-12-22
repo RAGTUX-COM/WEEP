@@ -117,6 +117,11 @@ pub struct ImportForm {
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
+    /// The file's document where it is open as text (a CSV or TSV file):
+    /// with unsaved changes the import, which reads the file on disk, waits
+    /// for a save (step 17).
+    document: Option<(gpui::WeakEntity<crate::document::Document>, bool)>,
+    _document: Option<Subscription>,
 }
 
 impl EventEmitter<ImportFormEvent> for ImportForm {}
@@ -163,6 +168,11 @@ fn default_schema(catalog: &Catalog) -> Option<String> {
         .or_else(|| catalog.schemas.iter().find(usable))
         .map(Schema::key)
 }
+
+/// What the form says while the file has unsaved changes: the import reads
+/// the file on disk, the table beside it the editor's text.
+pub const UNSAVED: &str =
+    "The file has unsaved changes: save it, and the import reads what the table shows";
 
 impl ImportForm {
     /// The form for `path` read with `options`; `target` the connection,
@@ -244,6 +254,8 @@ impl ImportForm {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
+            document: None,
+            _document: None,
         };
         if let Some(connection) = connection {
             form.connection = Some(connection);
@@ -259,6 +271,38 @@ impl ImportForm {
             self.options = options;
             self.inspect(cx);
         }
+    }
+
+    /// The file's open document: its unsaved changes keep the import from
+    /// starting, and its save reads the file again.
+    pub fn watch_document(
+        &mut self,
+        document: Entity<crate::document::Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = document.read(cx).is_dirty();
+        self.document = Some((document.downgrade(), dirty));
+        self._document = Some(cx.observe(&document, |this, document, cx| {
+            let dirty = document.read(cx).is_dirty();
+            let was = this.document.as_ref().is_some_and(|(_, d)| *d);
+            if let Some((_, d)) = &mut this.document {
+                *d = dirty;
+            }
+            if was && !dirty {
+                // Saved: the disk has what the table shows now.
+                this.inspect(cx);
+            }
+            cx.notify();
+        }));
+        cx.notify();
+    }
+
+    /// The file's text in its editor differs from the file on disk.
+    fn unsaved(&self, cx: &App) -> bool {
+        self.document
+            .as_ref()
+            .and_then(|(d, _)| d.upgrade())
+            .is_some_and(|d| d.read(cx).is_dirty())
     }
 
     /// Whether an import runs (the host keeps the form while it does).
@@ -411,6 +455,9 @@ impl ImportForm {
 
     /// What keeps the import from starting, in the form's words.
     fn problems(&self, cx: &App) -> Vec<String> {
+        if self.unsaved(cx) {
+            return vec![UNSAVED.into()];
+        }
         if self.connection.is_none() {
             return vec!["Choose a connection".into()];
         }

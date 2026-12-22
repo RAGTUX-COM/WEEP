@@ -27,8 +27,16 @@ libloading = "0.8"
 tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 # MySQL's and MariaDB's protocol (MIT or Apache-2.0), on the same tokio runtime as PostgreSQL's:
-# no TLS, zlib in Rust (`minimal-rust`), so no C library comes with it.
-mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
+# zlib in Rust (`minimal-rust`), TLS through rustls on ring (`tls.rs`), so no C library comes
+# with it.
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+# An encrypted connection (`tls.rs`): rustls (Apache-2.0, ISC or MIT) on ring, both in the tree
+# already through ureq, and the system's own roots where a connection names no CA
+# (`rustls-native-certs`: the certificate files on Linux, the Keychain on macOS, the system
+# store on Windows; no C library).
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = "0.8"
 futures.workspace = true
 # DataGrip's data source XML, read for an import or a paste (MIT or Apache-2.0; already in the
 # lock file through other crates).

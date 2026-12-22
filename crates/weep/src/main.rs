@@ -579,6 +579,12 @@ fn main() {
     if let Some(code) = weep_cmake::launcher::main(&helper_args) {
         std::process::exit(code);
     }
+    // The databases' SSH tunnels: WEEP as the `SSH_ASKPASS` of the `ssh` it
+    // runs (`weep_db::ssh`), which hands over a passphrase or a password
+    // the session was given. It answers only to its variable.
+    if let Some(code) = weep_db::ssh::askpass_main() {
+        std::process::exit(code);
+    }
     #[cfg(all(windows, not(debug_assertions)))]
     drop(console);
     // Before anything starts a child process.

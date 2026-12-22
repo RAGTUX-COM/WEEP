@@ -156,6 +156,7 @@ impl Sqlite {
         Ok(ServerInfo {
             product: "SQLite".to_string(),
             version: rusqlite::version().to_string(),
+            ..ServerInfo::default()
         })
     }
 

@@ -48,6 +48,7 @@ pub fn added_words(
     added: usize,
     already: &[String],
     skipped: &[(String, String)],
+    notes: &[(String, String)],
     passwords: usize,
 ) -> (String, String) {
     let title = match added {
@@ -61,6 +62,9 @@ pub fn added_words(
     }
     for (name, why) in skipped {
         lines.push(format!("Left out {name}: {why}"));
+    }
+    for (name, what) in notes {
+        lines.push(format!("{name}: {what}"));
     }
     match passwords {
         0 => {}
@@ -134,7 +138,7 @@ impl Workspace {
 
     fn on_connection_form_event(
         &mut self,
-        _form: Entity<ConnectionForm>,
+        form: Entity<ConnectionForm>,
         event: &ConnectionFormEvent,
         cx: &mut Context<Self>,
     ) {
@@ -146,6 +150,27 @@ impl Workspace {
                 cx.notify();
             }
             ConnectionFormEvent::Delete(id) => self.ask_delete_connection(id.clone(), cx),
+            // Test Connection's questions are a connect's, through the same
+            // dialogs (`workspace/databases.rs`).
+            ConnectionFormEvent::SshSecret {
+                name,
+                keep,
+                refused,
+            } => self.ask_database_password(
+                super::databases::Asker::Form(form.downgrade()),
+                name,
+                None,
+                *keep,
+                Some(refused.clone()),
+                true,
+                cx,
+            ),
+            ConnectionFormEvent::HostKey { name, message } => self.ask_ssh_host(
+                super::databases::Asker::Form(form.downgrade()),
+                name,
+                message,
+                cx,
+            ),
         }
     }
 
@@ -279,16 +304,18 @@ impl Workspace {
             }
         };
         let (rows, skipped, passwords) = (pasted.rows, pasted.skipped, pasted.passwords);
-        self.add_connections("Paste", scope, rows, &skipped, passwords, cx);
+        self.add_connections("Paste", scope, rows, &skipped, &pasted.notes, passwords, cx);
     }
 
     /// Adds connections to a pair and says what was done.
+    #[allow(clippy::too_many_arguments)]
     fn add_connections(
         &mut self,
         what: &str,
         scope: Scope,
         rows: Vec<(weep_db::Connection, weep_db::Local)>,
         skipped: &[(String, String)],
+        notes: &[(String, String)],
         passwords: usize,
         cx: &mut Context<Self>,
     ) {
@@ -312,7 +339,14 @@ impl Workspace {
             self.files_changed(cx);
             self.databases_indexed(cx);
         }
-        let (title, text) = added_words(what, added.keys.len(), &added.already, skipped, passwords);
+        let (title, text) = added_words(
+            what,
+            added.keys.len(),
+            &added.already,
+            skipped,
+            notes,
+            passwords,
+        );
         let level = if added.keys.is_empty() {
             Level::Error
         } else {
@@ -358,6 +392,7 @@ impl Workspace {
                     Scope::Workspace,
                     rows,
                     &skipped,
+                    &imported.notes,
                     imported.passwords,
                     cx,
                 );
@@ -439,7 +474,7 @@ mod tests {
     #[test]
     fn a_paste_says_what_it_did() {
         assert_eq!(
-            added_words("Paste", 2, &[], &[], 0),
+            added_words("Paste", 2, &[], &[], &[], 0),
             ("Paste: 2 connections added".to_string(), String::new())
         );
         let (title, text) = added_words(
@@ -450,6 +485,11 @@ mod tests {
                 "legacy".to_string(),
                 "WEEP has no driver for `oracle`".to_string(),
             )],
+            &[(
+                "shared".to_string(),
+                "its SSH tunnel is a configuration of DataGrip's own folder, not imported"
+                    .to_string(),
+            )],
             1,
         );
         assert_eq!(title, "Import from DataGrip: no connection added");
@@ -458,6 +498,7 @@ mod tests {
             [
                 "Already there: shop",
                 "Left out legacy: WEEP has no driver for `oracle`",
+                "shared: its SSH tunnel is a configuration of DataGrip's own folder, not imported",
                 "A password was found and not taken: WEEP keeps passwords in the system's keyring",
             ]
         );

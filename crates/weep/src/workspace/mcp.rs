@@ -25,7 +25,9 @@
 //!   values.
 
 use super::*;
-use crate::database_store::{ConnectionId, ConnectionState, RequestId, Scope, StoreEvent};
+use crate::database_store::{
+    ConnectionId, ConnectionState, ImportEvent, RequestId, Scope, StoreEvent,
+};
 use crate::dialog::ButtonKind;
 use crate::skin::{self, Skin};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
@@ -78,6 +80,16 @@ enum Job {
     Discard(String, u64),
     Ask(Ask, Duration, Sender<Answer>),
     Written(String),
+    History(
+        String,
+        weep_db::history::Query,
+        Sender<Result<Vec<weep_db::history::Record>, String>>,
+    ),
+    Import(
+        String,
+        weep_db::import::Job,
+        Sender<Result<weep_db::import::Imported, String>>,
+    ),
 }
 
 /// The server's way into a workspace: a channel to its main thread.
@@ -175,6 +187,27 @@ impl Host for AppHost {
     fn connections_written(&self, note: &str) {
         let _ = self.jobs.unbounded_send(Job::Written(note.to_string()));
     }
+
+    fn history(
+        &self,
+        id: &str,
+        query: &weep_db::history::Query,
+    ) -> Result<Vec<weep_db::history::Record>, String> {
+        self.wait(
+            |tx| Job::History(id.to_string(), query.clone(), tx),
+            QUICK_WAIT,
+        )
+        .unwrap_or_else(|| Err(GONE.to_string()))
+    }
+
+    fn import(
+        &self,
+        id: &str,
+        job: weep_db::import::Job,
+    ) -> Result<weep_db::import::Imported, String> {
+        self.wait(|tx| Job::Import(id.to_string(), job, tx), STORE_WAIT)
+            .unwrap_or_else(|| Err(GONE.to_string()))
+    }
 }
 
 /// A catalog asked for, waiting on the store.
@@ -203,6 +236,8 @@ pub(super) struct McpState {
     fetches: HashMap<RequestId, Sender<Result<ResultSet, weep_db::Error>>>,
     tests: Vec<(ConnectionId, Sender<Result<Tested, String>>)>,
     catalogs: Vec<CatalogWait>,
+    /// An agent's imports running, with the table's name for the words.
+    imports: HashMap<RequestId, (String, Sender<Result<weep_db::import::Imported, String>>)>,
     asks: Vec<AgentAsk>,
     next_ask: u64,
 }
@@ -218,6 +253,7 @@ impl McpState {
             fetches: HashMap::new(),
             tests: Vec::new(),
             catalogs: Vec::new(),
+            imports: HashMap::new(),
             asks: Vec::new(),
             next_ask: 0,
         }
@@ -279,6 +315,16 @@ fn sync_server(cx: &mut App) -> (Option<Arc<Server>>, Option<String>, bool) {
             (None, None, false)
         }
         (false, None) => (None, None, false),
+    }
+}
+
+/// What the database said it is, and while connected how the connection
+/// reaches it: `PostgreSQL 17.2 (TLS 1.3, SSH bastion)`.
+fn server_words(server: &weep_db::ServerInfo, connected: bool) -> String {
+    let what = format!("{} {}", server.product, server.version);
+    match server.link().filter(|_| connected) {
+        Some(link) => format!("{what} ({link})"),
+        None => what,
     }
 }
 
@@ -345,6 +391,10 @@ impl Workspace {
         let store = self.databases.store.clone();
         cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
             this.on_mcp_store_event(event, cx)
+        })
+        .detach();
+        cx.subscribe(&store, |this, _, event: &ImportEvent, cx| {
+            this.on_mcp_import_event(event, cx)
         })
         .detach();
         cx.observe_global::<AppSettings>(|this, cx| this.mcp_sync(cx))
@@ -439,7 +489,7 @@ impl Workspace {
                     server: info
                         .server
                         .as_ref()
-                        .map(|s| format!("{} {}", s.product, s.version)),
+                        .map(|s| server_words(s, info.state == ConnectionState::Connected)),
                 }
             })
             .collect()
@@ -539,6 +589,68 @@ impl Workspace {
                 store.update(cx, |s, cx| s.reload_now(cx));
                 self.notify(Level::Info, note, None, cx);
             }
+            Job::History(agent, query, reply) => {
+                let id = connection_id(&agent);
+                if !known(&id, cx) {
+                    let _ = reply.send(Err(format!("there is no connection `{agent}`")));
+                    return;
+                }
+                let Some((config, root)) = self.history_place(&id, cx) else {
+                    let _ = reply.send(Ok(Vec::new()));
+                    return;
+                };
+                // The file is read off the main thread.
+                cx.background_spawn(async move {
+                    let runs = weep_db::history::recent(&config, &root, &id.key, &query);
+                    let _ = reply.send(Ok(runs));
+                })
+                .detach();
+            }
+            Job::Import(agent, job, reply) => {
+                let id = connection_id(&agent);
+                let table = job.table.clone();
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                match store.update(cx, |s, cx| s.import(&id, job, cancel, cx)) {
+                    Some(request) => {
+                        self.mcp.imports.insert(request, (table, reply));
+                    }
+                    None => {
+                        let _ = reply.send(Err(
+                            "the connection is not open: ask for its schema first".into(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// An agent's import ended: the answer, the catalog read again so the
+    /// table and its rows show, and the user told.
+    fn on_mcp_import_event(&mut self, event: &ImportEvent, cx: &mut Context<Self>) {
+        let Some(result) = &event.result else { return };
+        let Some((table, reply)) = self.mcp.imports.remove(&event.request) else {
+            return;
+        };
+        match result {
+            Ok(done) => {
+                let connection = event.connection.clone();
+                self.databases
+                    .store
+                    .update(cx, |s, cx| s.refresh(&connection, None, cx));
+                self.notify(
+                    Level::Info,
+                    format!(
+                        "An agent imported {} rows into “{table}”",
+                        weep_db::grid::thousands(done.rows)
+                    ),
+                    None,
+                    cx,
+                );
+                let _ = reply.send(Ok(done.clone()));
+            }
+            Err(failed) => {
+                let _ = reply.send(Err(failed.words()));
+            }
         }
     }
 
@@ -559,6 +671,13 @@ impl Workspace {
                 if let Some(reply) = self.mcp.runs.remove(request) {
                     let _ = reply.send(result.clone());
                 }
+                // A connection that closed under an import ends it so.
+                if let Some((_, reply)) = self.mcp.imports.remove(request) {
+                    let _ = reply.send(Err(match result {
+                        Err(e) => format!("{}. Nothing was imported", e.message),
+                        Ok(_) => "the import ended without an answer".into(),
+                    }));
+                }
             }
             StoreEvent::Fetched {
                 request, result, ..
@@ -578,7 +697,7 @@ impl Workspace {
                 self.mcp.tests = waiting;
                 for (_, reply) in answered {
                     let _ = reply.send(result.clone().map(|(info, took)| Tested {
-                        server: format!("{} {}", info.product, info.version),
+                        server: server_words(&info, true),
                         took,
                     }));
                 }

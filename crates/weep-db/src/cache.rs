@@ -122,6 +122,7 @@ mod tests {
         let server = ServerInfo {
             product: "SQLite".to_string(),
             version: "3.50.0".to_string(),
+            ..ServerInfo::default()
         };
         let kept = Cached::new(root, "c-1", Some(server), catalog("main"));
         kept.store(config.path()).unwrap();

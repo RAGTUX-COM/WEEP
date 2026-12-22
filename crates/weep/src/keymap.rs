@@ -560,6 +560,8 @@ action_table! {
     "weep/grid/export-markdown" => GridExportMarkdown, DATA_GRID;
     "weep/grid/export-sql-inserts" => GridExportSqlInserts, DATA_GRID;
     "weep/csv/import" => CsvImport, WORKSPACE;
+    "weep/grid/copy-as-markdown" => GridCopyAsMarkdown, DATA_GRID;
+    "weep/grid/copy-as-sql-inserts" => GridCopyAsSqlInserts, DATA_GRID;
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
@@ -962,6 +964,8 @@ pub fn action_title(id: &str) -> String {
         "weep/grid/export-markdown" => Some("Export to Markdown..."),
         "weep/grid/export-sql-inserts" => Some("Export to SQL INSERT Statements..."),
         "weep/csv/import" => Some("Import File into Database Table..."),
+        "weep/grid/copy-as-markdown" => Some("Copy as Markdown Table"),
+        "weep/grid/copy-as-sql-inserts" => Some("Copy as SQL INSERT Statements"),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -1593,7 +1597,8 @@ mod tests {
         // A Markdown line's heading levels' 7 and the lists' 3
         // (`editor/md_select.rs`).
         // The Python console's send, interrupt and restart.
-        assert_eq!(own.len(), 135);
+        // The databases' step 17: the grid's copy as Markdown and as INSERTs.
+        assert_eq!(own.len(), 137);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");

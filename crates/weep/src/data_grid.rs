@@ -58,10 +58,11 @@
 //! are filled cells, and scrolling lands on whole cells.
 
 use crate::actions::{
-    GridAddRow, GridCopy, GridDeleteRows, GridEditCell, GridExport, GridExportCsv, GridExportJson,
-    GridExportMarkdown, GridExportSqlInserts, GridExportTsv, GridFirstPage, GridLastPage,
-    GridNextPage, GridPreview, GridPreviousPage, GridRevert, GridRevertAll, GridSelectAll,
-    GridSelectColumn, GridSelectRow, GridSetDefault, GridSetNull, GridSort, GridSubmit,
+    GridAddRow, GridCopy, GridCopyAsMarkdown, GridCopyAsSqlInserts, GridDeleteRows, GridEditCell,
+    GridExport, GridExportCsv, GridExportJson, GridExportMarkdown, GridExportSqlInserts,
+    GridExportTsv, GridFirstPage, GridLastPage, GridNextPage, GridPreview, GridPreviousPage,
+    GridRevert, GridRevertAll, GridSelectAll, GridSelectColumn, GridSelectRow, GridSetDefault,
+    GridSetNull, GridSort, GridSubmit,
 };
 use crate::actions::{PopupDown, PopupUp};
 use crate::assets::icon;
@@ -945,6 +946,26 @@ impl DataGrid {
             table,
             dialect: self.dialect.clone(),
         }));
+    }
+
+    /// `weep/grid/copy-as-markdown` and `copy-as-sql-inserts`: the cells
+    /// an export would write (the selection where it is more than one cell,
+    /// else the loaded page), on the clipboard in `format`.
+    fn copy_as(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        if self.grid.column_count() == 0 {
+            return;
+        }
+        let rect = self.rect();
+        let part = (!rect.is_one_cell() || self.selection.span != Span::Cells)
+            && !rect.rows.is_empty()
+            && self.selection.span != Span::All;
+        let text = self.grid.export(
+            format,
+            part.then_some(&self.selection),
+            self.insert_table.clone(),
+            &self.dialect,
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     /// `weep/grid/export`: the formats' menu, at the pointer.
@@ -2765,6 +2786,12 @@ impl Render for DataGrid {
             }))
             .on_action(cx.listener(|this, _: &GridExportSqlInserts, _, cx| {
                 this.export_as(ExportFormat::SqlInserts, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GridCopyAsMarkdown, _, cx| {
+                this.copy_as(ExportFormat::Markdown, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GridCopyAsSqlInserts, _, cx| {
+                this.copy_as(ExportFormat::SqlInserts, cx)
             }))
             // A host's own Up and Down (the Query Output tool binds them for
             // its log) are the grid's moves while it has the focus.
