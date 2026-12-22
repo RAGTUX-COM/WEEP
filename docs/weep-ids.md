@@ -452,6 +452,22 @@ Rung 5, the build tool (`docs/csharp.md`, "Rung 5: build"). Fleet's own taken:
 | `weep-dotnet-cover-<pid>-<n>/` in the temporary folder | file location | A coverage run's `--results-directory`: coverlet's Cobertura reports, read and removed |
 | `weep/dotnet` | icon | WEEP's own drawing for a .NET solution in the build tool's tool; `N` in the tui skin |
 
+Rung 6, four of Rider's own (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test jump",
+branch `lane/dotnet6a`). Fleet 1.48 has no id for any of them (its 26 `dotnet/*` actions are the
+solution's, the build's and the engine's); WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep/dotnet/show-il-code` | action, no chord | "Show IL Code": the active C# or F# file's project built (`dotnet build --no-restore`, rung 4's line), then `ilspycmd --disable-updatecheck -il` on its assembly, opened read-only at the `.class` header of the type under the caret (`weep_run::dotnet::ilspy`, `workspace/dotnet_tools.rs`). Offered where a C# or F# file is in the workspace (`pack::LANGUAGE_ACTIONS`, a start named with both languages offered where either is) |
+| `weep/dotnet/show-decompiled-code` | action, no chord | "Show Decompiled C#": the same, ilspycmd's C# of the type under the caret (`-t <metadata name>`), else of the whole assembly, opened read-only in C#'s colours at the type's declaration |
+| `weep/dotnet/paste-json-as-classes` | action, no chord | "Paste JSON as Classes": the clipboard's JSON as C# classes at the caret of a C# file (`weep_run::dotnet::json_classes`), `using System.Text.Json.Serialization;` put with the file's usings where a property keeps its key by `[JsonPropertyName]`; one undo step. Offered where a C# file is |
+| `weep/dotnet/paste-json-as-records` | action, no chord | "Paste JSON as Records": the same as positional records (`[property: JsonPropertyName(...)]`) |
+| `weep/goto-test` | action, no chord (IntelliJ's Go to Test, Ctrl+Shift+T, is Fleet's `tabs/reopen-closed-tab`, kept by Fleet's `intellij` preset, so `intellij-weep.json` cannot take it) | "Go to Test or Tested Code": from the type under the caret (else the file's name) to the files of its tests by the row's naming rule, or from a test to what it tests (`workspace/test_jump.rs`, `weep_search::counterpart`); one found opens at the type, several are a list, none is said. A common tool: offered where a language present names its tests (`pack::GOTO_TEST`) |
+| `test_names` | language row field (pack format) | How a test is named from what it tests, each with `{}` for the tested name: `packs/dotnet`'s C# and F# rows `["{}Tests", "{}Test"]` |
+| `output_links` | language row field (pack format) | The places a language's tools print their own way, regular expressions with the groups `path` and `line` (and an optional `column`), made links in the run, debug and Tests tool output and the terminal while the language is present (`weep_terminal::links::LineForm`): `packs/dotnet`'s `\bin (?P<path>\S.*?):line (?P<line>\d+)`, a .NET stack frame |
+| `tools/ilspycmd/` in WEEP's config folder | file location | ilspycmd installed on the user's click by `dotnet tool install --tool-path` (the .NET tool `ilspycmd`, whatever nuget.org's newest is; 11.3.0 on 2026-12-22), looked in before `PATH`; never updated |
+| `decompiled/<assembly>-<hash>/<type>.il`, `<type>.cs`, `<assembly>.il`, `<assembly>.cs` in WEEP's cache folder | file location | The IL and decompiled C# documents, written again at each show and opened read-only; `decompiled/build-<pid>-<n>.txt` the build's answer (the assembly's path), read once and removed |
+
 ## The Go pack (`docs/go.md`)
 
 Rungs 0, 1, 2 and 5 add no action. Fleet's `go.imports`, `go.imports.params`, `go.roots` and the

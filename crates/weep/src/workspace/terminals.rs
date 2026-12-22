@@ -180,6 +180,10 @@ impl Workspace {
         // Step 14: the database server for agents, while it runs.
         env.extend(self.mcp_env());
         let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
+        // The C# and F# pack's rung 6: a stack frame's place a link where
+        // its language is present.
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| v.set_link_forms(forms));
         cx.subscribe_in(&view, window, Self::on_terminal_event)
             .detach();
         let id = self.next_terminal;
@@ -233,6 +237,8 @@ impl Workspace {
             .filter_map(|(k, v)| Some((k.clone(), v.clone()?)))
             .collect();
         let view = cx.new(|cx| TerminalView::with_env(profile, cwd, &env, cx));
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| v.set_link_forms(forms));
         let pid = match view.read(cx).pid() {
             Some(pid) => pid,
             None => {
@@ -288,6 +294,21 @@ impl Workspace {
             }
             TerminalEvent::OpenLink(target) => self.open_link(target.clone(), cx),
         }
+    }
+
+    /// The languages present changed (the index was read): the terminals
+    /// and run tabs read their links with those languages' own forms (the C#
+    /// and F# pack's rung 6: a .NET stack frame's place), and the Tests
+    /// tool's output too.
+    pub(super) fn link_forms_present(&mut self, cx: &mut Context<Self>) {
+        let forms = self.present.link_forms();
+        for (_, view) in &self.terminals {
+            view.update(cx, |v, _| v.set_link_forms(forms.clone()));
+        }
+        for (_, view) in &self.runs {
+            view.update(cx, |v, _| v.set_link_forms(forms.clone()));
+        }
+        self.test_tool_link_forms(forms, cx);
     }
 
     /// A link clicked in the terminal or the run tool: a URL goes to the

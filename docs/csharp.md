@@ -387,7 +387,9 @@ re-read when a rung is built.
 18. ReSharper Build (skipping projects whose public API did not change): MSBuild's own
     incremental build with `-m`.
 19. The XAML previewer, the WPF previewer, the WinForms designer: none.
-20. JIT disassembly and Crossgen on demand: IL and decompiled C# through `ilspycmd` (rung 6).
+20. JIT disassembly and Crossgen on demand: IL and decompiled C# through `ilspycmd` (built at
+    rung 6: a type's or an assembly's, after a build, read-only; no live IL view following the
+    caret, no "low-level C#").
 21. ReSharper's test runner (lazy discovery from metadata, live rows from its own process):
     `dotnet test` (decision 4); rows as each adapter names them.
 22. The embedded restore engine and the MSBuild task of Rider's own (projects load with no
@@ -498,7 +500,7 @@ rung 1 is the cheapest of the pack.
 | 3 Test | Decision 4: Fleet's `dotnet-test-experimental`; xUnit, NUnit, MSTest through VSTest; Microsoft.Testing.Platform after a check; the gutter's icons from the tree and FsAutoComplete | `dotnet test`, TRX | M to L | Built 2026-12-20 (`lane/dotnet3`, "Rung 3: tests" below): `dotnet test --no-restore` with the console logger live and a TRX file per project in WEEP's cache, xUnit 2.9.3, NUnit 5.0.0 and MSTest 4.5.3 in C# and F#, a failed equality's sides, rerun failed and one test by `--filter`, test rows offered per test project, the gutter's icons from the tree; Microsoft.Testing.Platform projects (xUnit v3 among them) detected and said not supported yet; `fsharp/testDetected` left |
 | 4 Debug | Decision 3: netcoredbg on its pipes; a project, a launch profile, a test (attach), attach by pid; exception filters; emulated hit counts and log points | netcoredbg 3.1.3 (MIT) | M | Built 2026-12-22 (`lane/dotnet4`, "Rung 4: debug" below): netcoredbg 3.1.3 on `PATH` or its pinned release on a click (Linux x64 and arm64, macOS x64, Windows x64; none for Apple silicon, said), a project, a launch profile and a file-based program built first and launched, a test's host attached to through `VSTEST_HOST_DEBUG`, attach by pid to a .NET process, netcoredbg's exception filters, hit counts and log points kept by WEEP's client for any adapter without them; tested against the real netcoredbg; the Breakpoints tool's filters and fields stay hidden by the owner's earlier choice |
 | 5 Build | Decisions 6 and 8: the .NET build tool, its tree, build and clean with MSBuild's lines in Problems, restore on the click, NuGet help, coverage (D.11) | `dotnet` CLI, MSBuild's JSON queries, nuget.org's V3 API, coverlet (MIT, recalled) | L | Built 2026-12-22 (`lane/dotnet5`, "Rung 5: build" below): D.12 settled by experiment and applied; `weep-dotnet`, the sixth build tool, after Go's (a folder's `.sln`, `.slnx`, `.slnf`, `.csproj`, `.fsproj` read from files, no evaluation), WEEP's `weep.dotnet-build` type (build, rebuild, clean, restore, pack), MSBuild's lines in Problems, the active solution (`weep.dotnet.solution`, Fleet's `dotnet/open-solution`, `set-solution`, `close-active-solution`), Fleet's `dotnet/solution/*` builds and its two `dotnet.build.*` keys, the Restore link on the not-restored notices, package help on nuget.org's V3 API behind `weep.nuget.registryLookups`, coverlet's Cobertura in Coverage; tested against SDK 10.0.404 and coverlet.collector 6.0.4 |
-| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Not started |
+| 6 Rider's own | Tier 2 picks, each small: IL and decompiled C# of a built assembly; F# Interactive with send line and selection; `dotnet ef` commands; vulnerable and outdated packages as a list; the quick fix's diff preview; the test-to-tested-code jump by name; paste JSON as classes; a `.cs` stack trace's lines as links | `ilspycmd` 9.1 (MIT), `dotnet fsi`, `dotnet-ef` 10.0.2 (MIT), `dotnet list package` | L, item by item | Four built 2026-12-22 (`lane/dotnet6a`, "Rung 6: IL, traces, JSON, the test jump" below): IL and decompiled C# through `ilspycmd` (9.1 and 11.3 run), a .NET stack frame's place a link in run, debug and test output and the terminal, paste JSON as classes or records, the test-to-tested jump by name (a common tool); F# Interactive, `dotnet ef`, the packages list and the quick fix's diff preview are the `dotnet6b` lane's |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks: a gpui-free library
 tested against the real tool, each id in `docs/weep-ids.md`, each constant an estimate in
@@ -1843,6 +1845,152 @@ other manifest helps place theirs after the version's text); a project file's la
 8. **The action titles are WEEP's words** ("Build Solution", "Open Solution..."): Fleet's
    .NET plugin did not load in the probe, so its titles were not seen.
 9. **The Problems tool's source is `dotnet`** for every code (CS, FS, MSB, NU, NETSDK).
+
+### Rung 6: IL, traces, JSON, the test jump
+
+Built 2026-12-22 on `lane/dotnet6a` (from `main` at `24805e7`), four of rung 6's items; the
+other four (F# Interactive, `dotnet ef`, the packages list, the quick fix's diff preview) are the
+sibling lane `dotnet6b`'s, the build tool (rung 5) `dotnet5`'s. Checked against the system's
+.NET SDK 10.0.404, nixpkgs' `ilspycmd` 9.1 and the .NET tool `ilspycmd` 11.3.0 (installed once
+by hand into a scratch folder from nuget.org, as rung 1 did with roslyn-ls; never by a test or
+by WEEP unasked). Rider's forms were read for behaviour alone (the probe's static lane: the IL
+viewer's actions, `RiderPasteJsonAsClasses` and `...AsRecords`, the Test Linker's affixes, the
+stack trace explorer); Fleet 1.48 has no id for any of the four, so every id is WEEP's own
+(`docs/weep-ids.md`), every word and constant an estimate (`docs/fleet-probe.md`, "C# and F#:
+IL, traces, JSON, the test jump").
+
+**IL and decompiled C#** (`weep/dotnet/show-il-code`, `weep/dotnet/show-decompiled-code`;
+`weep_run::dotnet::ilspy`, `workspace/dotnet_tools.rs`):
+
+- **The assembly**: the active C# or F# file's project (rung 2's rule), built as a debug
+  session builds it (rung 4's line, `dotnet build <project> --no-restore -t:Build
+  -getProperty:TargetPath -getResultOutputFile:<file>`, the first of a project's
+  `TargetFrameworks`: a project of `TargetFrameworks`, even of one, answers no `TargetPath`
+  from its outer build), off the main thread, a toast "Building <project>..." meanwhile, a
+  failure said with its first error line (or rung 2's restore words). The build is the plainest
+  means on `main`; **rung 5's build tool should feed it at the join** (its build's assembly, and
+  its Problems).
+- **The view**: `ilspycmd --disable-updatecheck [-il] [-t <type>] -r <the assembly's folder>
+  <assembly>`. **`--disable-updatecheck` is needed for rule 4**: without it ilspycmd 11.3
+  connected to nuget.org on port 443 at every run (seen under `strace -e connect`); with it,
+  no connection (11.3 and 9.1). The type is the one under the caret by its metadata name
+  (`weep_syntax::dotnettypes`: namespaces' dots, `+` before a nested type, `` `N `` after a
+  generic's; an F# top-level module by its dotted name, a type in a module nested), else the
+  whole assembly; a type ilspycmd does not find (an F# module the compiler renamed) falls back
+  to the whole assembly. ilspycmd 9.1 prints the whole assembly's IL whatever `-t` says, 11.3
+  the type's alone: either way the document opens at the type's `.class` header, decompiled C#
+  at its declaration.
+- **The document**: written into WEEP's cache (`decompiled/<assembly>-<hash>/<type>.il` or
+  `.cs`), opened read-only (the read-only card on a typed key, seen), the C# in C#'s colours,
+  the IL plain (no IL grammar). **No server is told of it** (`dotnet_tools::is_generated`):
+  roslyn-ls took a decompiled F# module as a loose file and marked 169 errors (seen; its
+  references unresolved), now none; the grammar's own syntax errors stay where ILSpy writes
+  names C# cannot (`Circle@DebugTypeProxy`, 4 in an F# union's view).
+- **ilspycmd found** in WEEP's folder (`tools/ilspycmd`) before `PATH`. **Missing**, it is said
+  with `dotnet tool install --global ilspycmd` and the link "Install into WEEP's folder", which
+  runs `dotnet tool install --tool-path <WEEP's folder> ilspycmd` (decision 9's manager, the
+  servers' `install_args`) on the click alone. Run with `DOTNET_ROLL_FORWARD=Major` over WEEP's
+  .NET environment, so a tool built for an older runtime runs where only a newer one is (11.3
+  runs on .NET 10 as is; the release archive of 9.1 targets .NET 8).
+- **Go to definition into metadata** (the brief's "if cheap"): roslyn-ls already answers it with
+  decompiled source (rung 1, its own ICSharpCode.Decompiler, `...dotnet_navigate_to_decompiled_sources`
+  on), csharp-ls with `metadata-uris`; only FsAutoComplete has none without Source Link, and its
+  failure names no assembly or type to decompile. Not built (left).
+
+**A stack frame's place as a link** (`packs/dotnet`' `output_links`, a new language row field;
+`weep_terminal::links::LineForm`). The common link reader (`find_links`, the terminal's, the run
+tab's) takes the forms of the languages present: a regular expression with `path` and `line`
+groups, here `\bin (?P<path>\S.*?):line (?P<line>\d+)`, the runtime's English words (a .NET
+stack trace's `at Ns.Type.M() in /w/File.cs:line 12`). No language is named in common code; the
+form is data, and only while a C# or F# file is in the workspace (rule 4: `Present::link_forms`,
+given to every terminal and run tab, and again when the index changes). It reaches the run tab
+(Run, and a debug session's tab), the terminal and, new, the **Tests tool's output pane**, which
+had no links: its rows now carry the run tool's link spans in both skins (`test_tool.rs`,
+`row_with_links`, the run tool's `wrap_spans` and `link_parts`), a link split over wrapped rows
+as the run tool splits it, a click emitting the tool's `Jump`. An absolute path is drawn in
+`link`'s colour and opened by Ctrl+click (Fleet's form for a path), a relative one underlined
+and opened by a click.
+
+**Paste JSON as classes or records** (`weep/dotnet/paste-json-as-classes`, `...-as-records`;
+`weep_run::dotnet::json_classes`, gpui-free): the clipboard's JSON at the caret of a C# file as
+System.Text.Json types: `Root` for an object (an array's objects merged), properties in the
+JSON's order in PascalCase with `[JsonPropertyName]` where the name is not the key, `int`,
+`long`, `double`, `bool`, `string`, `T[]`, nullable where a value is `null` somewhere or missing
+from some of an array's objects, a nested object's type named by its property (singular for an
+array's items), classes' never-null references initialised so a nullable context does not warn;
+`using System.Text.Json.Serialization;` put after the file's usings (else before its first code)
+in the same undo step, every line after the first indented as the caret's line. An action, not
+a paste handler: WEEP's paste has no seam that offers anything (left).
+
+**The test-to-tested jump by name** (`weep/goto-test`, a common tool:
+`weep_search::counterpart`, `workspace/test_jump.rs`; the rule as data, `test_names`, a new
+language row field, `["{}Tests", "{}Test"]` on C#'s and F#'s rows): from the type under the
+caret (the tree's `declared_types`, innermost first, then the types round it), else the file's
+name, to the files of its tests, or from a test to what it tests, found by name in the index
+among the extensions of the rows sharing the rule (a C# test of F# code, an F# test of C#), the
+nearest by folders first; opened at the type's declaration where the file's tree declares one.
+One found opens, several are the popup list under the toolbar (the usages' form, `show_list`),
+none is said. No server is asked: it works without Smart Mode. **No chord**: IntelliJ's Go to
+Test (Ctrl+Shift+T) is Fleet's `tabs/reopen-closed-tab`, which Fleet's `intellij` preset keeps,
+so `intellij-weep.json` cannot take it (`Keymap::merge_preset`'s rule, its test).
+
+**Rule 4** (`pack.rs`' `rung_6_waits_for_a_csharp_or_fsharp_file`): a solution, project or
+`global.json` alone brings none of the five actions and no link form; an F# file brings the
+views and the jump, not the paste; nothing runs (no build, no ilspycmd) before the user asks.
+`pack::LANGUAGE_ACTIONS` now offers a start named with several languages where any of them is.
+
+**Tests**: `weep-terminal`'s `links::tests` (the .NET form: an absolute and a relative frame, a
+folder with a space, a missing file, the same text without the form, a form with a column, a
+pattern without its groups); `weep-syntax`'s `dotnettypes::tests` (C#'s kinds, namespaces of
+both forms, nesting, generics, `@` names; F#'s modules, types, groups, backticks; the caret's
+type); `weep-search`'s `counterpart::tests`; `weep-run`'s `ilspy::tests` (the lines, the folder
+before `PATH`, the IL and C# lines of a type, the failures' words) and `json_classes::tests`
+(the classes and records of a sample, names, the using's place, the indent, what makes no
+type); against the real tools (`dotnet/rung6_tests.rs`): a C# library and an F# project built by
+the view's line and viewed by ilspycmd (a type, a nested one, a generic one, IL of each, the
+whole assembly, a missing type and assembly said, an F# module and a type in it), passed with
+9.1 (nixpkgs) and with 11.3 (the .NET tool); the classes and records made from a JSON sample
+compiled with `Nullable` and `TreatWarningsAsErrors` into a program that reads the JSON back and
+prints every value right. The app's `pack.rs` rule 4 test, `test_jump::tests`,
+`dotnet_tools::tests`. Run as `cargo test -p weep-run --no-run`, then `nix-shell -p ilspycmd
+--run 'HOME=<s> DOTNET_CLI_HOME=<s> NUGET_PACKAGES=<s> TMPDIR=/tmp/<short> <test binary>
+rung6'` (10 s).
+
+**Seen** (2026-12-22, this branch's release build under `xprobe.py`, displays 331 and 332,
+scale 2, the system's SDK 10.0.404 and roslyn-ls, nixpkgs' `ilspycmd` 9.1 on `PATH` but for the
+first shot, a scratch `HOME`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES` and a short `TMPDIR`; a
+workspace of a C# library, an executable referencing it, an xUnit test project and an F#
+library, restored offline):
+
+| Surface | Fleet skin | tui skin |
+|---|---|---|
+| The five actions in Goto's Actions on a C# file | Seen | Seen (used) |
+| A missing ilspycmd's notification with its link | Seen | Not seen (the same notification) |
+| "Building <project>..." | Not seen (shot after) | Seen |
+| IL of a nested type (`Circle+Ring`), the caret on its `.class nested` line, read-only card on a key | Seen | Seen (an F# module's IL at its `.class` line) |
+| Decompiled C# of a type at its declaration, C#'s colours | Seen (C#) | Seen (an F# module, no server errors after the fix) |
+| Go to Test from `Circle` to `CircleTests` and back, each at its type | Seen | Seen |
+| Two tests found: the list, Enter opening the first | Seen | Seen |
+| JSON pasted as classes (the `using` at the top, the classes after the type) and as records; one undo | Seen | Seen (records) |
+| A stack trace's frames as links in the terminal, Ctrl+click opening `Program.cs` at 5:1 | Seen | Not seen |
+| The same in a run tab (`dotnet run` of the program) | Seen | Seen |
+| The same in the Tests tool's output (a failed xUnit test), a link wrapped over two rows, Ctrl+click opening `Circle.cs` at 14:1 | Seen | Seen (12:1 in the test file) |
+
+**Choices made in the lane** (for the owner): the view builds the project first (stale IL is
+worse than a second's wait); the IL and C# open as files in the cache, written again each time;
+the views' documents go to no server; the paste uses `T[]` (no `using` for collections) and
+System.Text.Json's attribute; the jump goes by file names, not `workspace/symbol`; the link form
+is English only (a localized runtime's "Zeile", "ligne" are not read); `test_names` and
+`output_links` are new pack fields rather than code.
+
+**Left after these four**: rung 5's build feeding the views; an IL grammar (the IL is plain
+text); a view following the caret (Rider's tool window) and "low-level C#"; go to definition
+into a library from F# (FsAutoComplete gives nothing to decompile); a paste handler that offers
+"as classes" when JSON is pasted into a C# file; Python's and Go's `test_names` (`test_{}`,
+`{}_test`), not this lane's; localized stack frames; a Ctrl+hover form for the Tests tool's links
+(the run tool's hovered colour is not drawn there); the jump inside one file holding a type and
+its tests; the install link run against nuget.org from WEEP (the package was installed by hand
+once).
 
 ## What makes the tools show
 

@@ -22,6 +22,13 @@
 # on its pipes; a project built first, a test's host attached to), so a
 # .NET-only folder has no native debugger's tools.
 #
+# Rung 6 (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test jump"):
+# a test type is named as the type it tests with `Tests` or `Test` after
+# it (`FooTests` and `Foo`, the test-to-tested jump, `weep/goto-test`),
+# and a .NET stack frame names its place as `in <path>:line <n>` (the
+# runtime's English words), a link in run, test and debug output and in
+# the terminal while a C# or F# file is in the workspace.
+#
 # C#'s scripts (`.csx`) are C#.
 [[language]]
 id = "csharp"
@@ -35,6 +42,8 @@ toolchain = "dotnet"
 adapter = "netcoredbg"
 run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch", "dotnet-test-experimental"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
+test_names = ["{}Tests", "{}Test"]
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -50,6 +59,8 @@ toolchain = "dotnet"
 adapter = "netcoredbg"
 run_types = ["weep.dotnet-fsi"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
+test_names = ["{}Tests", "{}Test"]
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its

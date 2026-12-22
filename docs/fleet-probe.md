@@ -7804,6 +7804,31 @@ tool's tool's, measured where that was.
 | The lookups row | "Look up packages on nuget.org", with its sentence | `settings_schema.rs` |
 | Coverage's words | "all the solution's tests", "dotnet test (coverlet)", "The tests ran without coverlet's collector, so nothing was measured. Add it to the test project: dotnet add `<project>` package coverlet.collector" | `weep_dotnet::cover` |
 
+## C# and F#: IL, traces, JSON, the test jump (WEEP's own, the `dotnet6a` lane, 2026-12-22)
+
+Four of the C# and F# pack's rung 6 (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test
+jump"). Fleet 1.48 has none of them, and Rider's were read for behaviour alone (the probe's
+static lane: `RiderShowIlViewerAction`, `RiderPasteJsonAsClasses` and `...AsRecords`, the Test
+Linker's affixes, the stack trace explorer); no word, size or colour of Rider's is taken. The
+surfaces are the common ones already measured (a read-only editor tab, the notifications, the
+popup list under the toolbar, a run tab's and the terminal's links); every value below is an
+estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The actions' titles | "Show IL Code", "Show Decompiled C#", "Paste JSON as Classes", "Paste JSON as Records", "Go to Test or Tested Code" | `keymap.rs`' `action_title` |
+| The view's start | the toast "Building <project>...", "Show IL Code: the project is built first" (or "Show Decompiled C#: ...") | `workspace/dotnet_tools.rs` |
+| The view's failures | "<file> is no C# or F# file", "<file> is in no project (.csproj or .fsproj)", "No dotnet was found to build the project with", "dotnet build failed: <its first error line>", "dotnet build failed (exit code <n>)", rung 2's restore words; ilspycmd's own as "ilspycmd: <its message>" | `dotnet_tools.rs`' `build_failure`, `weep_run::dotnet::ilspy::failure_words` |
+| A missing ilspycmd | "ilspycmd is missing": "ilspycmd (ILSpy's command line, MIT) was not found in WEEP's folder or on PATH.\nInstall it with: dotnet tool install --global ilspycmd", the link "Install into WEEP's folder" (the servers' words) where `dotnet` is on `PATH`; then "Installing ilspycmd...", "Installed ilspycmd" or "ilspycmd was not installed" with the command's last lines | `dotnet_tools.rs`' `ilspycmd_missing`, `install_ilspycmd` |
+| The documents | `<type>.il` (plain text: WEEP has no IL grammar), `<type>.cs` (C#'s colours), the whole assembly's `<assembly>.il` or `.cs` without a type at the caret; read-only, the caret on the type's header or declaration | `ilspy::document_name`, `il_type_line`, `cs_type_line` |
+| A type's metadata name | the namespace's dots, `+` before a nested type, `` `N `` after a generic's name; an F# top-level module by its dotted name | `weep_syntax::dotnettypes` |
+| The paste's words | "It pastes into a C# file", "The clipboard holds no text", "The clipboard holds no JSON: <serde's error>", "The JSON is no object or array of objects", "The JSON array holds no object to make a type of" | `dotnet_tools.rs`' `paste_json`, `json_classes::to_csharp` |
+| The paste's C# | the root `Root`; PascalCase names, `[JsonPropertyName("<key>")]` where the name is not the key; `int`, `long`, `double`, `bool`, `string`, `T[]`, `object?` for `null` alone, `?` for a value null somewhere or missing from some of an array's objects; a nested object's type named by its property (an array's singular: `Items` gives `Item`), `2` after a name taken; a class's never-null reference property initialised (`= "";`, `= new();`, `= [];`); records positional, one parameter a line; the file's indent unit, the caret line's indent on every line after the first | `json_classes` |
+| The test jump's rule for C# and F# | `{}Tests`, then `{}Test` | `packs/dotnet/languages.toml`' `test_names` (Rider's own affixes were not read) |
+| The test jump's words | "Go to Test" (the notification's title); "No test found: no file named FooTests or FooTest in the workspace", "No tested code found: no file named Foo in the workspace", "<file> is of no language that names its tests"; the list's titles "Tests" and "Tested Code", a row the file's name with its folder at the right | `workspace/test_jump.rs` |
+| The test jump's order | the names' order (`FooTests` before `FooTest`), then the file sharing the most leading folders with the one jumped from, then by path | `weep_search::counterpart::files` |
+| A stack frame's link | `<path>:line <n>` after ` in `, the runtime's English words; an absolute path in `link`'s colour opened by Ctrl+click (Fleet's form for a path), a relative one underlined; the caret at column 1 of the line | `packs/dotnet`' `output_links`, `weep_terminal::links` |
+
 ## The attach dialog's header by adapter (WEEP's own, the joined tree `all-int`, 2026-12-22)
 
 Batch 13 measured one group header, "LLDB", over every process (Fleet's attach lists for its

@@ -638,6 +638,20 @@ actions!(
     ]
 );
 
+// The C# and F# pack's rung 6 (`workspace/dotnet_tools.rs`): IL and
+// decompiled C# of a built assembly, JSON pasted as C# types; and the
+// test-to-tested jump, a common tool (`workspace/test_jump.rs`).
+actions!(
+    dotnet,
+    [
+        DotnetShowIlCode,
+        DotnetShowDecompiledCode,
+        DotnetPasteJsonAsClasses,
+        DotnetPasteJsonAsRecords,
+        GotoTest
+    ]
+);
+
 // The Python pack's console (`repl_tool.rs`, `workspace/repl.rs`): Fleet's
 // two ids, and WEEP's own send, interrupt and restart (`docs/weep-ids.md`).
 actions!(

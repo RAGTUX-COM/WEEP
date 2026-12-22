@@ -27,6 +27,7 @@ mod debug_go; // the Go pack: Delve installed by `go install` on the click
 mod debug_tools; // M9: the dap lane
 mod desktop; // Linux: the desktop entry's actions and its one offer
 mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/solution/* builds, Restore
+mod dotnet_tools; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
@@ -60,6 +61,7 @@ mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under it
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
 mod test_icons; // the web pack: run icons from the syntax tree
+mod test_jump; // the test-to-tested jump by name (`weep/goto-test`), any language whose row names its tests
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
@@ -1242,6 +1244,9 @@ pub struct Workspace {
     asking: Option<closing::Asking>,
     /// The window is gone; something may still keep the workspace.
     window_closed: bool,
+    /// The C# and F# pack's rung 6: the IL or decompiled view being made,
+    /// or ilspycmd being installed (`workspace/dotnet_tools.rs`), one each.
+    dotnet_views: std::collections::HashSet<&'static str>,
     /// The packs with code started here (`workspace/packs.rs`); empty
     /// without the `plugins` feature.
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
@@ -1567,6 +1572,7 @@ impl Workspace {
             unwritten: Default::default(),
             asking: None,
             window_closed: false,
+            dotnet_views: Default::default(),
             packs: Default::default(),
             recent: layout.recent.clone(),
             locations,
@@ -7361,6 +7367,8 @@ impl Render for Workspace {
             .map(|d| tests::actions(d, self.offers_tests(), cx))
             .map(|d| smart::hierarchy::actions(d, cx))
             .map(|d| smart::source_header::actions(d, cx))
+            .map(|d| dotnet_tools::actions(d, cx))
+            .map(|d| test_jump::actions(d, cx))
             .map(|d| smart::flycheck::actions(d, cx))
             .map(|d| smart::marks::actions(d, cx))
             .map(|d| debug_tools::actions(d, cx))

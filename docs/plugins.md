@@ -117,7 +117,12 @@ A pack is a folder:
   side effects off, Hot Reload's hooks taken away, a short `TMPDIR`, `DOTNET_ROOT`); a
   formatter's `runs.cli` takes the same `environment`, and `source = "dotnet_tool"` with
   `configs = [...]` for a tool a project keeps as a .NET local tool (`npm` is the default
-  source).
+  source). Two language fields came with the C# and F# pack's rung 6 (branch `lane/dotnet6a`):
+  `test_names`, how a test is named from what it tests, each with `{}` for the tested name
+  (`["{}Tests", "{}Test"]`, the common test-to-tested jump's rule), and `output_links`,
+  regular expressions with the groups `path` and `line` (and an optional `column`) for the
+  places the language's tools print their own way, made links in run, debug and test output
+  and the terminal while the language is present (a .NET stack frame's `in <path>:line <n>`).
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's

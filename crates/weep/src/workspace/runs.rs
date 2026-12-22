@@ -613,7 +613,13 @@ impl Workspace {
         )
         .detach();
         let root = self.root.clone();
-        view.update(cx, |v, _| v.set_link_root(root));
+        // The C# and F# pack's rung 6: a stack frame's place a link where
+        // its language is present.
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| {
+            v.set_link_root(root);
+            v.set_link_forms(forms);
+        });
         self.runs.push((id, view));
         let panel = self.panel_mut(Side::Bottom);
         panel.tools.push(ToolTab {

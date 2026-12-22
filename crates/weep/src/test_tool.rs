@@ -44,7 +44,7 @@
 use crate::assets::icon;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
-use crate::run_tool::wrap_hanging;
+use crate::run_tool::{link_parts, wrap_spans};
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -66,6 +66,7 @@ use weep_run::testing::{
     TestEvent, TestId, TestTree,
 };
 use weep_run::{Command, Event, Run, RunConfig};
+use weep_terminal::links::{self, Kind, Link, Resolver, Target};
 
 /// The tree's share of the tool's width beside the output (estimate).
 const TREE_SHARE: f32 = 0.4;
@@ -410,6 +411,12 @@ pub struct TestTool {
     /// The tool's and the output pane's widths as last laid out.
     width: Rc<std::cell::Cell<f32>>,
     out_width: Rc<std::cell::Cell<f32>>,
+    /// The C# and F# pack's rung 6: the output's links (a stack frame's
+    /// place, a path with its line), read with the languages present's own
+    /// forms and the workspace's root, each line's kept by its text.
+    link_forms: Rc<[links::LineForm]>,
+    link_root: Option<PathBuf>,
+    link_cache: std::cell::RefCell<std::collections::HashMap<SharedString, Rc<Vec<Link>>>>,
     _clock: Option<Task<()>>,
 }
 
@@ -470,8 +477,120 @@ impl TestTool {
             tui_out_scroll: RowScroll::default(),
             width: Default::default(),
             out_width: Default::default(),
+            link_forms: Rc::from([]),
+            link_root: None,
+            link_cache: Default::default(),
             _clock: None,
         }
+    }
+
+    /// The languages present's own forms of a place and the workspace's
+    /// root, for the output's links.
+    pub fn set_links(&mut self, forms: Rc<[links::LineForm]>, root: PathBuf) {
+        if *self.link_forms != *forms || self.link_root.as_ref() != Some(&root) {
+            self.link_forms = forms;
+            self.link_root = Some(root);
+            self.link_cache.borrow_mut().clear();
+        }
+    }
+
+    /// The links of an output line (read once a text).
+    fn links_of(&self, text: &SharedString) -> Rc<Vec<Link>> {
+        if let Some(found) = self.link_cache.borrow().get(text) {
+            return found.clone();
+        }
+        let bases: Vec<PathBuf> = self.link_root.iter().cloned().collect();
+        let home = links::home_dir();
+        let resolver = Resolver {
+            bases: &bases,
+            home: home.as_deref(),
+            is_file: &Resolver::disk,
+            forms: &self.link_forms,
+        };
+        let found = Rc::new(links::find_links(text, &resolver));
+        let mut cache = self.link_cache.borrow_mut();
+        // A long run's console does not keep every line it ever showed.
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(text.clone(), found.clone());
+        found
+    }
+
+    /// An output row's text with its links' parts as spans of their own,
+    /// in the run tool's form (a path in `link`'s colour opened by
+    /// Ctrl+click, an underlined one by a click): `row` the row's text,
+    /// `pad` its hanging blanks, `span` the line's chars it shows.
+    #[allow(clippy::too_many_arguments)]
+    fn row_with_links(
+        &self,
+        row: SharedString,
+        links: &[Link],
+        pad: usize,
+        span: &std::ops::Range<usize>,
+        key: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let parts = link_parts(links, pad, span);
+        if parts.is_empty() {
+            return div().child(row);
+        }
+        let chars: Vec<char> = row.chars().collect();
+        let text = |r: std::ops::Range<usize>| -> SharedString {
+            chars[r.start.min(chars.len())..r.end.min(chars.len())]
+                .iter()
+                .collect::<String>()
+                .into()
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut at = 0;
+        for (local, ix) in parts {
+            if local.start > at {
+                children.push(
+                    div()
+                        .flex_shrink_0()
+                        .child(text(at..local.start))
+                        .into_any_element(),
+                );
+            }
+            at = local.end;
+            let kind = links[ix].kind;
+            let target = links[ix].target.clone();
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .id(ElementId::NamedInteger(
+                        SharedString::from(format!("tests-link-{key}")),
+                        ix as u64,
+                    ))
+                    .when(kind == Kind::Underlined, |d| d.underline().cursor_pointer())
+                    .when(kind == Kind::Path, |d| d.text_color(theme.link))
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        if kind == Kind::Underlined || event.modifiers().secondary(cx) {
+                            if let Target::File { path, position } = &target {
+                                let (line, column) = position.unwrap_or((1, 1));
+                                cx.emit(TestToolEvent::Jump {
+                                    path: path.clone(),
+                                    line: line as u32,
+                                    column: column as u32,
+                                });
+                            }
+                        }
+                    }))
+                    .child(text(local))
+                    .into_any_element(),
+            );
+        }
+        if at < chars.len() {
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .child(text(at..chars.len()))
+                    .into_any_element(),
+            );
+        }
+        div().flex().children(children)
     }
 
     /// The focus, the tui grid and the tui scroll bars (the tools' shell,
@@ -1496,26 +1615,30 @@ impl TestTool {
         let cols =
             (room > 0. && advance > 0.).then(|| (((room + 0.5) / advance).floor() as usize).max(1));
         let mut lines: Vec<AnyElement> = Vec::new();
-        for (text, kind) in self.output() {
+        for (n, (text, kind)) in self.output().into_iter().enumerate() {
             let color = out_color(kind, &theme);
-            let line = |text: SharedString| {
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_h(px(line_height))
-                    .overflow_hidden()
-                    .text_color(color)
-                    .whitespace_nowrap()
-                    .child(text)
-                    .into_any_element()
+            let links = self.links_of(&text);
+            let chars: Vec<char> = text.chars().collect();
+            let spans = match cols {
+                Some(cols) => wrap_spans(&text, cols),
+                None => vec![(0, 0..chars.len())],
             };
-            match cols {
-                Some(cols) => lines.extend(
-                    wrap_hanging(&text, cols)
-                        .into_iter()
-                        .map(|row| line(row.into())),
-                ),
-                None => lines.push(line(text)),
+            for (r, (pad, span)) in spans.into_iter().enumerate() {
+                let row: SharedString = std::iter::repeat_n(' ', pad)
+                    .chain(chars[span.clone()].iter().copied())
+                    .collect::<String>()
+                    .into();
+                let key = n * 1024 + r;
+                lines.push(
+                    self.row_with_links(row, &links, pad, &span, key, &theme, cx)
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_h(px(line_height))
+                        .overflow_hidden()
+                        .text_color(color)
+                        .whitespace_nowrap()
+                        .into_any_element(),
+                );
             }
         }
         let output = div()
@@ -1774,17 +1897,35 @@ impl TestTool {
 
         // The output, wrapped on its columns as the run tool wraps.
         let text_cols = out_cols.saturating_sub(2);
-        let lines: Vec<(SharedString, OutKind)> = self
+        // Each row: its text, kind, the line's links, its hanging blanks
+        // and the line's chars it shows.
+        type OutRow = (
+            SharedString,
+            OutKind,
+            Rc<Vec<Link>>,
+            usize,
+            std::ops::Range<usize>,
+        );
+        let lines: Vec<OutRow> = self
             .output()
             .into_iter()
             .flat_map(|(text, kind)| {
-                if text_cols == 0 {
-                    return vec![(text, kind)];
-                }
-                wrap_hanging(&text, text_cols)
+                let links = self.links_of(&text);
+                let chars: Vec<char> = text.chars().collect();
+                let spans = if text_cols == 0 {
+                    vec![(0, 0..chars.len())]
+                } else {
+                    wrap_spans(&text, text_cols)
+                };
+                spans
                     .into_iter()
-                    .map(|row| (SharedString::from(row), kind))
-                    .collect()
+                    .map(|(pad, span)| {
+                        let row: String = std::iter::repeat_n(' ', pad)
+                            .chain(chars[span.clone()].iter().copied())
+                            .collect();
+                        (SharedString::from(row), kind, links.clone(), pad, span)
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
         let out_total = lines.len();
@@ -1795,9 +1936,10 @@ impl TestTool {
         let out_top = self.tui_out_scroll.top;
         let out_rows: Vec<AnyElement> = lines
             .into_iter()
+            .enumerate()
             .skip(out_top)
             .take(out_visible)
-            .map(|(text, kind)| {
+            .map(|(n, (text, kind, links, pad, span))| {
                 div()
                     .h(px(cell.h))
                     .w(cell.cols(out_cols))
@@ -1807,7 +1949,7 @@ impl TestTool {
                     .whitespace_nowrap()
                     .text_color(out_color(kind, &theme))
                     .child(gap())
-                    .child(text)
+                    .child(self.row_with_links(text, &links, pad, &span, n, &theme, cx))
                     .into_any_element()
             })
             .collect();

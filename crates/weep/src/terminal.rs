@@ -114,6 +114,9 @@ pub struct TerminalView {
     /// (read again only when it changes).
     links: Rc<Vec<GridLink>>,
     links_key: String,
+    /// The places the languages present print their own way (a .NET stack
+    /// frame's; `pack::Present::link_forms`).
+    link_forms: Rc<[links::LineForm]>,
     /// The snapshot cell under the pointer while Ctrl (Cmd) is held: the
     /// link there takes `link.hovered`'s form.
     hover_cell: Option<(usize, usize)>,
@@ -206,6 +209,7 @@ impl TerminalView {
             cwd: cwd.clone(),
             links: Rc::default(),
             links_key: String::new(),
+            link_forms: Rc::from([]),
             hover_cell: None,
             on_underlined: false,
             pressed_link: None,
@@ -367,8 +371,18 @@ impl TerminalView {
             bases: &bases,
             home: home.as_deref(),
             is_file: &Resolver::disk,
+            forms: &self.link_forms,
         };
         self.links = Rc::new(links::grid_links(snapshot, &resolver));
+    }
+
+    /// The languages' own forms of a place: the grid's links are read
+    /// again with them.
+    pub fn set_link_forms(&mut self, forms: Rc<[links::LineForm]>) {
+        if *self.link_forms != *forms {
+            self.link_forms = forms;
+            self.links_key.clear();
+        }
     }
 
     /// The shell's folder as the workspace spells it: the platform tells

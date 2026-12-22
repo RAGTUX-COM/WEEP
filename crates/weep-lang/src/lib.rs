@@ -105,6 +105,15 @@ pub struct Language {
     pub manifest_alone: bool,
     /// The `"type"`s of `run.json` rows that are this language's.
     pub run_types: &'static [&'static str],
+    /// How a test of a type or file is named from what it tests, each with
+    /// `{}` for the tested name (`{}Tests`, `test_{}`): the test-to-tested
+    /// jump's rule (`weep_search::counterpart`). Empty: no jump.
+    pub test_names: &'static [&'static str],
+    /// The places this language's tools print in their output beyond what
+    /// every terminal reads (`path:line`), each a regular expression with
+    /// the groups `path` and `line` and an optional `column`: a .NET stack
+    /// frame's `in /w/File.cs:line 12` (`weep_terminal::links`).
+    pub output_links: &'static [&'static str],
 }
 
 /// Where a server's project root is.

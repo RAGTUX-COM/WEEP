@@ -452,6 +452,17 @@ action_table! {
     "weep/python/console/send" => PythonConsoleSend, EDITOR;
     "weep/python/console/interrupt" => PythonConsoleInterrupt, WORKSPACE;
     "weep/python/console/restart" => PythonConsoleRestart, WORKSPACE;
+    // The C# and F# pack's rung 6 (`docs/csharp.md`): IL and decompiled
+    // C# through ilspycmd, JSON pasted as C# types; WEEP's own (Fleet has
+    // none). The test-to-tested jump, any language whose row names its
+    // tests (`test_names`). None has a chord: IntelliJ's Go to Test
+    // (Ctrl+Shift+T) is Fleet's `tabs/reopen-closed-tab`, which Fleet's
+    // `intellij` preset keeps.
+    "weep/dotnet/show-il-code" => DotnetShowIlCode, EDITOR;
+    "weep/dotnet/show-decompiled-code" => DotnetShowDecompiledCode, EDITOR;
+    "weep/dotnet/paste-json-as-classes" => DotnetPasteJsonAsClasses, EDITOR;
+    "weep/dotnet/paste-json-as-records" => DotnetPasteJsonAsRecords, EDITOR;
+    "weep/goto-test" => GotoTest, EDITOR;
     // M9: the Rust tools (`docs/weep-ids.md`). Fleet's
     // id where it has one (`run/test/show-comparison-failure`), else WEEP's
     // own under `weep/`, which no Fleet id uses. None has a chord in the
@@ -888,6 +899,12 @@ pub fn action_title(id: &str) -> String {
         "weep/python/console/send" => Some("Send to Python REPL"),
         "weep/python/console/interrupt" => Some("Interrupt Python REPL"),
         "weep/python/console/restart" => Some("Restart Python REPL"),
+        // The C# and F# pack's rung 6: WEEP's own words (estimates).
+        "weep/dotnet/show-il-code" => Some("Show IL Code"),
+        "weep/dotnet/show-decompiled-code" => Some("Show Decompiled C#"),
+        "weep/dotnet/paste-json-as-classes" => Some("Paste JSON as Classes"),
+        "weep/dotnet/paste-json-as-records" => Some("Paste JSON as Records"),
+        "weep/goto-test" => Some("Go to Test or Tested Code"),
         // M9: WEEP's own words (Fleet has none of these surfaces), the
         // tools' rows in the form batch 13 settled ("Jump to X Tool").
         "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
@@ -1622,7 +1639,9 @@ mod tests {
         // The Python console's send, interrupt and restart.
         // The databases' step 17: the grid's copy as Markdown and as INSERTs.
         // The C# and F# pack's rung 5: `weep/dotnet/restore`.
-        assert_eq!(own.len(), 138);
+        // The C# and F# pack's rung 6: IL, decompiled C#, JSON's two and
+        // the test jump.
+        assert_eq!(own.len(), 143);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");

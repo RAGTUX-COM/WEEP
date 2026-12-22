@@ -943,6 +943,16 @@ icon. The one form of its own is CMake's glyph in the build tool's tool, `△` w
 package is `◆` and npm's `◇` (`Words::glyph`, checked against the bundled font by
 `skin.rs`' `every_build_tools_glyph_is_in_the_bundled_mono_font`). Not seen in this skin.
 
+### C# and F# (`docs/csharp.md`)
+
+Rung 6 draws nothing of its own: the IL and decompiled C# are read-only editor tabs (the IL
+plain, the C# in its colours), the test jump's choice is the popup list under the toolbar (the
+usages' form), its words and the views' are notifications. A .NET stack frame's place is a link
+in the run tab, the debug session's tab and the terminal as any path is (a path in `link`'s
+colour, Ctrl+click), and now in the Tests tool's output too: the link's part of a row in
+`link`'s colour (an absolute path) or underlined (a relative one), the rest of the row in its
+kind's colour, a wrapped line's link split over its rows as the run tool splits it.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

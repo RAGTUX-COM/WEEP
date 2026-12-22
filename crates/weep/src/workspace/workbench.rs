@@ -240,6 +240,9 @@ impl Workspace {
                 this.present = found.present;
                 // A pack's runners and build tool, once its language is here.
                 this.pack_seams_present(cx);
+                // The C# and F# pack's rung 6: the output's links by the
+                // languages present.
+                this.link_forms_present(cx);
                 // Web pack: what only a native debugger has is not listed
                 // where the languages present are debugged by another.
                 let native = this.present.has(crate::pack::Rung::NativeDebug);

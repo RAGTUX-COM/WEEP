@@ -64,6 +64,8 @@
 //! file's (an estimate; Rider's own default was not seen).
 
 pub mod debug;
+pub mod ilspy;
+pub mod json_classes;
 pub mod sdks;
 pub mod solution;
 
@@ -1198,5 +1200,7 @@ pub fn offered_test_rows(root: &Path, projects: &[&str], existing: &[RunConfig])
         .collect()
 }
 
+#[cfg(test)]
+mod rung6_tests;
 #[cfg(test)]
 mod tests;

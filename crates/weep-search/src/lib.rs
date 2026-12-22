@@ -18,10 +18,13 @@
 //!   terminal's links).
 //! - [`todo`] (M12): the TODO tool's scan on the same walk, its patterns
 //!   and the comment test, in the Search tool's result shape.
+//! - [`counterpart`] (the C# and F# pack's rung 6): the test-to-tested
+//!   jump by name, a row's naming rule as data, the files found by name.
 //! - [`watch`]: the folders the index walked and the Files tool shows,
 //!   looked at on the disk poll, so files another program creates, deletes
 //!   or renames show in the tree and in Goto.
 
+pub mod counterpart;
 pub mod everywhere;
 pub mod files;
 pub mod fuzzy;

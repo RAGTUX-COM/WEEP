@@ -81,6 +81,10 @@ struct LanguageDoc {
     manifest_alone: bool,
     #[serde(default)]
     run_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    test_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output_links: Vec<String>,
 }
 
 /// One of [`Language::test_runners`]: the run.json type and its runner.
@@ -414,6 +418,8 @@ impl LanguageDoc {
             manifests: texts(self.manifests),
             manifest_alone: self.manifest_alone,
             run_types: texts(self.run_types),
+            test_names: texts(self.test_names),
+            output_links: texts(self.output_links),
         }
     }
 }
@@ -678,6 +684,8 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 manifests: v(l.manifests),
                 manifest_alone: l.manifest_alone,
                 run_types: v(l.run_types),
+                test_names: v(l.test_names),
+                output_links: v(l.output_links),
             })
             .collect(),
         servers: rows

@@ -809,6 +809,9 @@ pub const SERVER_ACTIONS: &[(&str, &str)] = &[("weep/switch-source-header", "cla
 /// language: Goto leaves them out of a workspace with no file of it
 /// (rule 4 of admission). A Markdown table's actions (`editor/md_table.rs`).
 /// The Python pack: Fleet's console ids and WEEP's own beside them.
+/// A start named with several languages is offered where any of them is
+/// (the C# and F# pack's rung 6: IL and decompiled C# for C#'s and F#'s
+/// assemblies, the paste of JSON as C# types for C#'s files alone).
 pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     ("weep/markdown/", "markdown"),
     ("python/console/", "python"),
@@ -816,8 +819,32 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     // The C# and F# pack's rung 5: Fleet's solution ids and WEEP's
     // restore, where a solution or a project file is.
     ("dotnet/", "msbuild"),
-    ("weep/dotnet/", "msbuild"),
+    ("weep/dotnet/restore", "msbuild"),
+    ("weep/dotnet/show-", "csharp"),
+    ("weep/dotnet/show-", "fsharp"),
+    ("weep/dotnet/paste-json-as-", "csharp"),
 ];
+
+/// The test-to-tested jump (`workspace/test_jump.rs`): offered where a
+/// language present names its tests (its row's `test_names`).
+pub const GOTO_TEST: &str = "weep/goto-test";
+
+/// The test-to-tested jump's rule for the file at `path`: its row's
+/// `test_names`, and the extensions of the files a counterpart is looked
+/// for among (every row with the same rule: a C# test of F# code, an F#
+/// test of C#). `None` for a file whose language names no tests.
+pub fn test_naming(path: &Path) -> Option<(&'static [&'static str], Vec<&'static str>)> {
+    let row = weep_lang::of_path(path)?;
+    if row.test_names.is_empty() {
+        return None;
+    }
+    let extensions = LANGUAGES
+        .iter()
+        .filter(|other| other.test_names == row.test_names)
+        .flat_map(|other| other.extensions.iter().copied())
+        .collect();
+    Some((row.test_names, extensions))
+}
 
 /// The tools that are a language's own, each with the language: offered
 /// (the `+` chooser, Goto's Tools) only where a file of it is (rule 4).
@@ -950,16 +977,47 @@ impl Present {
                     .filter(|(_, server)| !has_server(server))
                     .map(|(id, _)| *id),
             )
+            .chain((!self.names_tests()).then_some(GOTO_TEST))
             .collect()
     }
 
-    /// The starts of the action ids of [`LANGUAGE_ACTIONS`] whose language
-    /// is not here.
+    /// The starts of the action ids of [`LANGUAGE_ACTIONS`] none of whose
+    /// languages is here.
     pub fn hidden_language_actions(&self) -> Vec<&'static str> {
-        LANGUAGE_ACTIONS
-            .iter()
-            .filter(|(_, id)| !self.0.iter().any(|row| row.id == *id))
-            .map(|(start, _)| *start)
+        let mut hidden: Vec<&'static str> = Vec::new();
+        for (start, _) in LANGUAGE_ACTIONS {
+            let here = LANGUAGE_ACTIONS
+                .iter()
+                .filter(|(s, _)| s == start)
+                .any(|(_, id)| self.has_language(id));
+            if !here && !hidden.contains(start) {
+                hidden.push(start);
+            }
+        }
+        hidden
+    }
+
+    /// Whether a language present names its tests (`test_names`): the
+    /// test-to-tested jump's rule.
+    pub fn names_tests(&self) -> bool {
+        self.0.iter().any(|row| !row.test_names.is_empty())
+    }
+
+    /// The places the languages present print their own way (their rows'
+    /// `output_links`), for the run, test and debug output's and the
+    /// terminal's links: none where no such language is here (rule 4).
+    pub fn link_forms(&self) -> std::rc::Rc<[weep_terminal::links::LineForm]> {
+        let mut patterns: Vec<&str> = Vec::new();
+        for row in &self.0 {
+            for pattern in row.output_links {
+                if !patterns.contains(pattern) {
+                    patterns.push(pattern);
+                }
+            }
+        }
+        patterns
+            .into_iter()
+            .filter_map(weep_terminal::links::LineForm::new)
             .collect()
     }
 
@@ -1124,7 +1182,9 @@ mod tests {
         ]);
         assert!(!beside.has(Rung::BuildTool) && beside.build_tools().is_empty());
         assert!(beside.hidden_language_actions().contains(&"dotnet/"));
-        assert!(beside.hidden_language_actions().contains(&"weep/dotnet/"));
+        assert!(beside
+            .hidden_language_actions()
+            .contains(&"weep/dotnet/restore"));
         for file in [
             "src/App/Program.cs",
             "src/Lib/Lib.fs",
@@ -2037,9 +2097,14 @@ mod tests {
                 hidden[..3],
                 ["weep/build/", "weep/coverage/", "weep/linter/"]
             );
-            // And clangd's switch, no language present having clangd.
-            assert_eq!(hidden.last(), Some(&"weep/switch-source-header"));
-            assert_eq!(hidden.len(), if web { 8 } else { 4 });
+            // And clangd's switch, no language present having clangd, and
+            // the test jump, none naming its tests (the C# and F# pack's
+            // rung 6).
+            assert_eq!(
+                hidden[hidden.len() - 2..],
+                ["weep/switch-source-header", GOTO_TEST]
+            );
+            assert_eq!(hidden.len(), if web { 9 } else { 5 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
         // A Rust file, or its manifest alone: all of today's but another
@@ -2048,7 +2113,10 @@ mod tests {
             for tool in Tool::ALL {
                 assert_eq!(here.offers(tool), tool != Tool::PythonConsole, "{tool:?}");
             }
-            assert_eq!(here.hidden_actions(), ["weep/switch-source-header"]);
+            assert_eq!(
+                here.hidden_actions(),
+                ["weep/switch-source-header", GOTO_TEST]
+            );
             let tools: Vec<String> = here
                 .build_tools()
                 .iter()
@@ -2500,6 +2568,40 @@ mod tests {
         assert_eq!(args(clangd, &own), own);
         let ra = weep_lang::server("rust-analyzer").unwrap();
         assert!(args(ra, &[]).is_empty());
+    }
+
+    /// The C# and F# pack's rung 6 (rule 4): the IL and decompiled views
+    /// where a C# or F# file is, the JSON paste where a C# file is, the test
+    /// jump where a language naming its tests is, a stack frame's link form
+    /// only then; a project or solution alone brings none of them.
+    #[test]
+    fn rung_6_waits_for_a_csharp_or_fsharp_file() {
+        let quiet = present(&["App/App.csproj", "App.sln", "src/main.rs", "global.json"]);
+        let hidden = quiet.hidden_language_actions();
+        assert!(hidden.contains(&"weep/dotnet/show-"), "{hidden:?}");
+        assert!(hidden.contains(&"weep/dotnet/paste-json-as-"));
+        assert!(quiet.hidden_actions().contains(&GOTO_TEST));
+        assert!(quiet.link_forms().is_empty());
+        let fs = present(&["Lib/Lib.fsproj", "Lib/Main.fs"]);
+        let hidden = fs.hidden_language_actions();
+        assert!(!hidden.contains(&"weep/dotnet/show-"), "{hidden:?}");
+        assert!(hidden.contains(&"weep/dotnet/paste-json-as-"));
+        assert!(!fs.hidden_actions().contains(&GOTO_TEST));
+        assert_eq!(fs.link_forms().len(), 1);
+        let cs = present(&["App/Program.cs"]);
+        // (Rung 5's restore waits for a project file.)
+        assert!(cs
+            .hidden_language_actions()
+            .iter()
+            .all(|h| !h.starts_with("weep/dotnet/") || *h == "weep/dotnet/restore"));
+        // C# and F# share one form.
+        assert_eq!(present(&["a.cs", "b.fs"]).link_forms().len(), 1);
+        // The jump's rule: a C# file looks among C# and F# files.
+        let (names, extensions) = test_naming(Path::new("/w/Circle.cs")).unwrap();
+        assert_eq!(names, ["{}Tests", "{}Test"]);
+        assert!(extensions.contains(&"cs") && extensions.contains(&"fs"));
+        assert!(!extensions.contains(&"razor"));
+        assert!(test_naming(Path::new("/w/main.rs")).is_none());
     }
 
     /// A Markdown table's actions only where a Markdown file is.

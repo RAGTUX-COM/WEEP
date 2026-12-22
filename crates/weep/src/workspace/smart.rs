@@ -1503,6 +1503,13 @@ impl Workspace {
         if self.smart.handed_out.contains(&path) {
             doc.update(cx, |d, cx| d.hold_read_only(cx));
         }
+        // The C# and F# pack's rung 6: IL and decompiled C# WEEP wrote for
+        // the user to read go to no server (roslyn-ls would read a
+        // decompiled type as a loose file of its own, its references
+        // unresolved, and mark it with errors).
+        if super::dotnet_tools::is_generated(&path) {
+            return;
+        }
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
@@ -2878,7 +2885,12 @@ impl Workspace {
         }
     }
 
-    fn goto_position(&mut self, path: PathBuf, range: Range<usize>, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn goto_position(
+        &mut self,
+        path: PathBuf,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.open_path(path, false, cx);
         if let Some(editor) = self.active_editor().cloned() {
             editor.update(cx, |e, cx| e.select_range(range, cx));
@@ -3187,7 +3199,9 @@ impl Workspace {
         }
     }
 
-    fn show_list(
+    /// A list of places in a popup under the toolbar; Enter opens one (the
+    /// usages' list, the test-to-tested jump's, `test_jump.rs`).
+    pub(in crate::workspace) fn show_list(
         &mut self,
         title: String,
         rows: Vec<(ListRow, (PathBuf, Range<usize>))>,

@@ -16,6 +16,7 @@ mod cctests;
 pub mod complete;
 mod dotnet;
 mod dotnettests;
+pub mod dotnettypes;
 mod entry;
 mod go;
 mod gotests;

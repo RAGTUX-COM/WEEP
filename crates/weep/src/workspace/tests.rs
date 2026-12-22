@@ -130,6 +130,19 @@ impl Workspace {
         self.present.offers(Tool::Tests)
     }
 
+    /// The C# and F# pack's rung 6: the Tests tool's output reads its
+    /// links with the languages present's own forms.
+    pub(super) fn test_tool_link_forms(
+        &mut self,
+        forms: std::rc::Rc<[weep_terminal::links::LineForm]>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.root.clone();
+        self.tests_tool()
+            .clone()
+            .update(cx, |t, _| t.set_links(forms, root));
+    }
+
     /// The Tests tool's actions Goto leaves out of this workspace.
     pub(super) fn hidden_test_actions(&self) -> Vec<&'static str> {
         hidden(self.offers_tests())

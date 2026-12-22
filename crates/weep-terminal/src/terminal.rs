@@ -1195,6 +1195,7 @@ mod tests {
             bases: &bases,
             home: None,
             is_file: &Resolver::disk,
+            forms: &[],
         };
         let links = grid_links(&snap, &resolver);
         let text: Vec<String> = (0..snap.rows).map(|r| snap.row_text(r)).collect();
@@ -1261,6 +1262,7 @@ mod tests {
             bases: &bases,
             home: None,
             is_file: &Resolver::disk,
+            forms: &[],
         };
         let links = grid_links(&snap, &resolver);
         assert_eq!(links.len(), 1, "{links:?}");
