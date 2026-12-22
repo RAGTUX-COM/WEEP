@@ -1463,7 +1463,11 @@ mod tests {
         assert_eq!(of_run_type("cargo").map(|l| l.id), Some("rust"));
         // Fleet's `command` rows are no language's, nor is an unknown type.
         assert_eq!(of_run_type("command"), None);
-        assert_eq!(of_run_type("gradle"), None);
+        assert_eq!(of_run_type("jps-run"), None);
+        // The Java and Kotlin pack's rung 2: Fleet's four JVM types.
+        for kind in ["gradle", "maven", "maven-run", "java-source-run"] {
+            assert_eq!(of_run_type(kind).map(|l| l.id), Some("java"));
+        }
         let manifest = |p: &str| of_manifest(Path::new(p)).map(|l| l.id);
         assert_eq!(manifest("/w/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));

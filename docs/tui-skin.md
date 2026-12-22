@@ -987,6 +987,12 @@ for Java, `K` (red) for Kotlin and a Kotlin script, `G` (green) for Groovy and a
 card is the Smart Mode card as for any server. Seen 2026-12-22 (`xprobe.py`, display 411): the
 tree, the tab and a Kotlin file's colours, the card for a missing Kotlin server.
 
+Rung 2's runs draw nothing new either: a `main`'s icon is the gutter's `▶` cell, the offered
+`gradle` and `maven-run` rows are the Run popup's rows in its box, a run's output the run tab's
+(`docs/java.md`, "Rung 2: run"). Seen 2026-12-22 (`xprobe.py`, display 491): the `▶` cell on a
+Java `main`, its box "Run 'Other'", the run tab's Gradle lines with "exit 0", the popup's
+offered rows.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

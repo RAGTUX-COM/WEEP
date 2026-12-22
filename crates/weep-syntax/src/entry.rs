@@ -9,6 +9,7 @@
 //! - F#: the function a `[<EntryPoint>]` attribute marks.
 //! - Go (the Go pack's rung 2, `docs/go.md`): a top-level `func main()`
 //!   with no parameters and no results, in a file of `package main`.
+//! - Java and Kotlin (the Java and Kotlin pack's rung 2): `jvm_entry.rs`.
 //!
 //! Another grammar has none.
 
@@ -16,6 +17,10 @@ use crate::structure::SyntaxTree;
 use crate::Language;
 use std::ops::Range;
 use tree_sitter::Node;
+
+// The Java and Kotlin pack's rung 2 (`docs/java.md`, "Rung 2: run").
+#[path = "jvm_entry.rs"]
+mod jvm_entry;
 
 impl SyntaxTree {
     /// The entry points of `text`, each the bytes its icon stands on: a
@@ -37,6 +42,8 @@ impl SyntaxTree {
             Language::CSharp => csharp(root, text),
             Language::FSharp => fsharp(root, text),
             Language::Go => go(root, text),
+            Language::Java => jvm_entry::java(root, text),
+            Language::Kotlin => jvm_entry::kotlin(root, text),
             _ => Vec::new(),
         }
     }

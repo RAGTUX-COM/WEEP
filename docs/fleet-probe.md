@@ -7689,6 +7689,23 @@ nothing chosen (the colours' run above), and its data gives `java.runtimes`,
 | The oldest Java JDT LS runs on | 21 (its launcher's check, JDT LS 1.58) | `jdk::server::SERVER_JAVA` |
 | `java.terminal.addJavaToolchain` | on unless the settings say `false` | every terminal key's default (Python's); Fleet's default not seen |
 
+## Java and Kotlin: the runs (WEEP's own, the `java-run` lane, 2026-12-22)
+
+The pack's rung 2, run half (`docs/java.md`, "Rung 2: run"). Fleet's JVM rows were not run
+(its JVM runs went through an IntelliJ backend); Fleet's data gives the four types, their field
+names and sentences. No size or colour is new: the icons, the Run popup's rows and the run tab
+are the common ones. Every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A run icon's row name | the class's simple name (`App`, `AppKt`) | `weep_run::jvm::launch_of`, as the .NET pack's by its project |
+| An offered row's name | a Gradle project's folder (the root project's `rootProject.name`), a pom's `artifactId`; "name (folder)" where two share one | `weep_run::jvm::offered_rows` |
+| The task a run icon's init script registers | `<Class>.main` (`App.main`), on the `main` source set, `test` for a file under `src/test` | `main_task`, `main_init_script`; WEEP's own words |
+| The init script's prefix | `run-main` | `launch_of` |
+| `maven-run`'s goals | `compile exec:java`, `--projects` without `--also-make` | `row_line`: `exec:java` compiles nothing |
+| `-Dexec.args`' quoting | a word with a space in `"…"`, one with `"` in `'…'` | `exec_args`, for the exec plugin's own split |
+| A Gradle build file read for `application` | the `plugins { }` blocks' statements, `apply plugin:`, comments skipped | `gradle_app` |
+
 ## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
 
 The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,

@@ -373,6 +373,12 @@ impl RunConfig {
                 let line = crate::go::row_line(self, root, &x)?;
                 (line.program, line.args)
             }
+            // The Java and Kotlin pack's rung 2: Fleet's `gradle`, `maven`,
+            // `maven-run` and `java-source-run` rows (`jvm.rs`).
+            kind if crate::jvm::is_row(kind) => {
+                let line = crate::jvm::row_line(self, root, &x)?;
+                (line.program, line.args)
+            }
             // The Go pack's rung 3: Fleet's `go-test` rows (`go_test.rs`).
             kind if crate::go_test::is_row(kind) => {
                 let line = crate::go_test::test_line(self, &x);
@@ -644,12 +650,13 @@ mod tests {
             (c.program.as_str(), c.display.as_str()),
             ("cargo", "cargo run")
         );
-        let gradle = RunConfig {
-            kind: "gradle".into(),
+        // Fleet's `jps-run` is IntelliJ's own build, which WEEP keeps out.
+        let jps = RunConfig {
+            kind: "jps-run".into(),
             name: "build".into(),
             ..file.configurations[2].clone()
         };
-        assert!(gradle.command(root, None).unwrap_err().contains("gradle"));
+        assert!(jps.command(root, None).unwrap_err().contains("jps-run"));
     }
 
     #[test]

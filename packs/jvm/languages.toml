@@ -19,6 +19,10 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["jdtls"]
 toolchain = "jdk"
+# Rung 2 (run): Fleet's four JVM types, on this row alone (a pack names a
+# type once); a Kotlin file brings them too, its row being of the same
+# toolchain kind.
+run_types = ["gradle", "maven", "maven-run", "java-source-run"]
 
 [[language]]
 id = "kotlin"

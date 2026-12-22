@@ -541,7 +541,7 @@ Rung 4 (the debugger, lane `go-debug`): no action and no setting. Names of WEEP'
 
 Rungs 0 and 1 add no action. Fleet's `java.runtimes`, `gradle.*`, `maven.*`, the action
 `choose-jdk` and the run.json types `gradle`, `maven`, `maven-run`, `java-source-run` are Fleet's
-and come with the rungs that do what they name. The rows' ids `java`, `kotlin`, `groovy` and
+and come with the rungs that do what they name (the four types with rung 2's run half). The rows' ids `java`, `kotlin`, `groovy` and
 `java-properties` are VS Code's. Names of WEEP's own:
 
 | Id | Kind | What |
@@ -569,6 +569,19 @@ WEEP's own:
 | `jdk` | toolchain kind id (the rows' `toolchain`, a `toolchains` entry's `kind`) | A Java home (`weep_toolchain::jdk`): on `java`, `kotlin` and `jdtls`; "Java" in the status item, "JDK" its noun |
 | `toolchain` | server row field (pack format; not new) | Since rung 2 a server row's kind also gives the server values in its settings where the kind has any (`weep_toolchain::settings_of`, `weep_lsp::servers::toolchain_settings`; the JDK's alone so far) |
 | `WEEP_TEST_JDK` | environment variable, for tests | A JDK's home for `weep-toolchain`'s live test (else the `java` on `PATH`'s; skipped without either) |
+
+Rung 2's run half (lane `java-run`, `docs/java.md` "Rung 2: run") runs Fleet's run.json types
+`gradle`, `maven`, `maven-run` and `java-source-run` by Fleet's field names (`tasks`, `args`,
+`initScripts`; `mainClass`, `module`; `sourceFile`, `options`) and adds no action and no
+setting. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-init` | folder in WEEP's cache | A `gradle` row's `initScripts`, each written as `<prefix>-<hash>.gradle` and passed as `--init-script` (`weep_run::jvm::init_scripts`) |
+| `run-main` | `initScripts` prefix | The init script of a run icon's `gradle` row, which registers the task below |
+| `<Class>.main` | Gradle task name | The `JavaExec` task that init script registers in the file's project to run its class on the source set's run time class path (`App.main`, `AppKt.main`), for a `main` the project's `application` does not name |
+| `WEEP_TEST_JVM_DEPS` | environment variable, for tests | A folder `weep-run`'s JVM tests may fetch into: Maven's plugins into its `m2` (`-Dmaven.repo.local`), Kotlin's Gradle plugin and standard library into its `gradle` (`GRADLE_USER_HOME`). Without it the Maven and Kotlin tests skip with a message, and nothing is fetched |
+| `WEEP_TEST_KOTLIN_PLUGIN` | environment variable, for tests | The Kotlin Gradle plugin's version the Kotlin test asks for (default `2.1.21`) |
 
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 

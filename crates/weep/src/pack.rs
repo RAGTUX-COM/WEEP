@@ -169,13 +169,17 @@ pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
 /// (`weep_syntax`'s `entry_points`) run their project, a script or a
 /// file-based program through the .NET SDK (`weep_run::dotnet`). The Go
 /// pack's rung 2: Go's `func main` in `package main` runs its package as
-/// Fleet's `go` row (`weep_run::go`).
+/// Fleet's `go` row (`weep_run::go`). The Java and Kotlin pack's rung 2:
+/// a `main` runs its class through the build the file is in, else `java`
+/// on the file (`weep_run::jvm`).
 const SOURCE_PROGRAMS: &[(&str, &str)] = &[
     ("c", "cmake"),
     ("cpp", "cmake"),
     ("csharp", "dotnet"),
     ("fsharp", "dotnet"),
     ("go", "go"),
+    ("java", "jvm"),
+    ("kotlin", "jvm"),
 ];
 
 /// Whether a file's `main` may get a run icon ([`program_launch`]).
@@ -203,6 +207,23 @@ pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Lau
             debug: debuggable(weep_run::go::RUN),
             row,
         }),
+        // The Java and Kotlin pack: the class the file's `main` is in
+        // (read off its saved text's tree), run by the Gradle project or
+        // Maven module the file is in, else by `java` on the file.
+        "jvm" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let language = weep_syntax::Language::from_file(path)?;
+            let tree = weep_syntax::SyntaxTree::parse(language, &text)?;
+            let stem = path.file_stem()?.to_string_lossy();
+            let class = tree.main_class(&text, &stem)?;
+            weep_run::jvm::launch_of(path, root, &class).map(|row| {
+                let kind = row.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                weep_cargo::build::Launch {
+                    debug: debuggable(kind),
+                    row,
+                }
+            })
+        }
         _ => None,
     }
 }
@@ -248,8 +269,9 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
 /// `dotnet-test-experimental` row for each test project VSTest runs; the
 /// Go pack's rung 2 a `go` row for each main package and rung 3 a
 /// `go-test` row per module with test files and per test package of a
-/// module with several; each written into run.json only once the user
-/// edits it.
+/// module with several; the Java and Kotlin pack's rung 2 a `gradle` row
+/// per Gradle application and a `maven-run` row per pom naming its main
+/// class; each written into run.json only once the user edits it.
 pub fn offered_runs(
     root: &Path,
     entries: &[String],
@@ -277,6 +299,13 @@ pub fn offered_runs(
         let mut taken = existing.to_vec();
         taken.extend(out.iter().cloned());
         out.extend(weep_run::go_test::offered_test_rows(root, &files, &taken));
+    }
+    // The Java and Kotlin pack's rung 2: a `gradle` row running `run` per
+    // Gradle application, a `maven-run` row per pom naming its main class.
+    if present.runs_type(weep_run::jvm::GRADLE) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::jvm::offered_rows(root, &files, &taken));
     }
     out
 }
@@ -1429,6 +1458,82 @@ mod tests {
         assert!(text_messages("weep.dotnet-fsi", &fsi).is_none());
     }
 
+    /// The Java and Kotlin pack's rung 2 (rule 4): the rows offered per
+    /// build file and the icons on a `main` come with a Java or a Kotlin
+    /// file; a Gradle or Maven project's build files alone offer none.
+    #[test]
+    fn jvm_runs_wait_for_a_java_or_kotlin_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("settings.gradle", "include 'app'\n");
+        write(
+            "app/build.gradle",
+            "plugins { id 'application' }\napplication { mainClass = 'demo.App' }\n",
+        );
+        let main = "package demo;\n\npublic class App {\n    public static void main(String[] args) {}\n}\n";
+        write("app/src/main/java/demo/App.java", main);
+        let kt = "package demo\n\nfun main() {}\n";
+        write("app/src/main/kotlin/demo/tool.kt", kt);
+        write("lone/Hello.java", "void main() {}\n");
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["settings.gradle", "app/build.gradle", "m/pom.xml"];
+        assert!(!present(&alone).runs_type("gradle"));
+        assert!(offered_runs(root, &entries(&alone), &[], &present(&alone)).is_empty());
+        for with in [
+            [
+                "settings.gradle",
+                "app/build.gradle",
+                "app/src/main/java/demo/App.java",
+            ],
+            [
+                "settings.gradle",
+                "app/build.gradle",
+                "app/src/main/kotlin/demo/tool.kt",
+            ],
+        ] {
+            let here = present(&with);
+            for kind in ["gradle", "maven", "maven-run", "java-source-run"] {
+                assert!(here.runs_type(kind), "{kind}");
+            }
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            assert_eq!(offered.len(), 1);
+            assert_eq!(
+                (offered[0].kind.as_str(), offered[0].name.as_str()),
+                ("gradle", "app")
+            );
+            assert_eq!(offered[0].rest["tasks"], serde_json::json!([":app:run"]));
+        }
+        // The icons: a Java class's `main` runs the application's `run`; a
+        // Kotlin file's facade a task of WEEP's init script; a Java file in
+        // no build `java` on the file.
+        let file = root.join("app/src/main/java/demo/App.java");
+        assert!(runs_programs(&file));
+        let launch = program_launch(&file, root).unwrap();
+        assert_eq!(launch.row["tasks"], serde_json::json!([":app:run"]));
+        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::Java, main).unwrap();
+        let points = program_entries(&file, &tree, main);
+        assert_eq!(points.len(), 1);
+        assert_eq!(&main[points[0].clone()], "main");
+        let launch = program_launch(&root.join("app/src/main/kotlin/demo/tool.kt"), root).unwrap();
+        assert_eq!(launch.row["tasks"], serde_json::json!([":app:ToolKt.main"]));
+        let launch = program_launch(&root.join("lone/Hello.java"), root).unwrap();
+        assert_eq!(launch.row["type"], "java-source-run");
+        assert_eq!(launch.row["sourceFile"], "Hello.java");
+        // Debugged where the type's adapter is named (rung 4's).
+        assert_eq!(launch.debug, debuggable("java-source-run"));
+        // A file with no `main` has no icon.
+        write(
+            "app/src/main/java/demo/Lib.java",
+            "package demo;\nclass Lib {}\n",
+        );
+        assert!(program_launch(&root.join("app/src/main/java/demo/Lib.java"), root).is_none());
+    }
+
     /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
     /// runner that reads `go test` come with a Go file; a module without
     /// one offers nothing.
@@ -1774,7 +1879,7 @@ mod tests {
         assert!(manifest_help(Path::new("/w/tsconfig.json")).is_none());
         assert!(manifest_help(Path::new("/w/Cargo.lock")).is_none());
         // A type no row has is no language's: not debugged, nothing built.
-        for kind in ["gulp", "gradle", ""] {
+        for kind in ["gulp", "jps-run", ""] {
             assert_eq!(adapter_name(kind), None, "{kind}");
             assert!(!debuggable(kind));
             assert!(debug_build(kind).is_none());
@@ -2077,9 +2182,9 @@ mod tests {
         ] {
             assert_eq!(present(files).debug_types(), types);
             assert_eq!(
-                adapter("gradle", "build all", &present(files), Path::new("/w")),
+                adapter("jps-run", "build all", &present(files), Path::new("/w")),
                 Err(Refusal::Type(format!(
-                    "WEEP debugs {types} configurations, not 'gradle' ('build all')"
+                    "WEEP debugs {types} configurations, not 'jps-run' ('build all')"
                 )))
             );
         }

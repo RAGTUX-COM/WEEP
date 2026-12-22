@@ -328,6 +328,20 @@ Rung 2's toolchain half (lane A) added these:
 15. **Gradle's home from `PATH`** for a project with no wrapper, given to the offline import
     (rung 1 needed it by hand).
 
+Rung 2's run half (lane B) added these (each in "Rung 2: run"):
+
+16. **A run adds nothing for the network**: no `--offline`, no `-o`, no `--no-daemon`; a Gradle
+    run leaves its daemon running as the user's shell does.
+17. **The wrapper first**, whether or not its distribution is downloaded: a run is the click
+    decision 9 names for that download.
+18. **A run icon on a class the build does not name runs through an init script of WEEP's
+    own** (a `JavaExec` task `<Class>.main` on the source set's class path), in Fleet's
+    `initScripts` field; the alternative is no icon there.
+19. **`maven-run` is `compile exec:java`** with `--projects` alone, no `--also-make`.
+20. **No `--enable-preview` added** for a compact source file on Java 21 to 24.
+21. **The `run_types` on the `java` row only** (a pack names a type once); a Kotlin file brings
+    them through the shared kind.
+
 ## The list of what will be missing
 
 What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
@@ -462,7 +476,7 @@ Sizes as the roadmap's; the pack as a whole is XL.
 |---|---|---|---|---|---|
 | 0 Text | Java, Kotlin (`.kt`), Kotlin scripts (`.kts`), Groovy (`build.gradle`, `Jenkinsfile`), `.properties`: highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for Java and Kotlin, Java's inheritance marks, icons | tree-sitter-java, -kotlin-ng, -groovy, -properties | M | A pack's rows; `weep-syntax`'s language table | **Built 2026-12-22** ("Rung 0: text") |
 | 1 Smart | Decisions 1 and 2: JDT LS and `kotlin-lsp` rows, the network guard, the state folders, the settings | JDT LS 1.58.0, `kotlin-lsp` 271.4960.0 | M | `Server::network_key` (new), `state_folder_arg`, `init_settings_at`, `environment` | **Built 2026-12-22** ("Rung 1: the servers"); no install on a click; no JDT LS extras (its own notifications, `jdt://` documents) |
-| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Toolchain half built 2026-12-22** (lane A, "Rung 2: the JDK"); the run half (lane B) not started |
+| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Built 2026-12-22**: the toolchain half (lane A, "Rung 2: the JDK") and the run half (lane B, "Rung 2: run") |
 | 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | Not started |
 | 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
 | 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row | Not started |
@@ -823,6 +837,128 @@ reads no `JAVA_HOME` at all.
     so it skips here; `weep_toolchain::jdk::server::gradle_home_of` finds that layout, and the
     screen run above did the import with it.
 
+## Rung 2: run
+
+Built 2026-12-22 (`lane/java-run`, lane B: the run half of rung 2), checked against nixpkgs'
+OpenJDK 21.0.13.1 and 25.0.5.1, Gradle 8.14.4, Maven 3.9.12 and Kotlin's Gradle plugin 2.1.21.
+The row (`packs/jvm/languages.toml`): `run_types = ["gradle", "maven", "maven-run",
+"java-source-run"]` on `java` alone, as a pack names a type once (`weep-pack`'s claims); a
+Kotlin file makes them runnable too, its row being of the same kind `jdk` (`Present::runs_type`).
+
+**Fleet's four types** (`weep_run::jvm`; the fields and their sentences from Fleet 1.48's
+`documentation.yaml`, the gradle and maven plugins' and the JVM plugin's):
+
+| Type | Fleet's fields | The line WEEP runs |
+|---|---|---|
+| `gradle` "Run Gradle tasks" | `tasks` (array), `args` ("Gradle command-line arguments"), `initScripts` ("temp file prefix" : "text script content") | `gradle --init-script <file>… <tasks> <args>`; each script written as it is (no variable expanded: its `$` is Groovy's) to `gradle-init/<prefix>-<hash>.gradle` in WEEP's cache folder, a file already right left alone |
+| `maven` "Run Maven commands" | `tasks` ("Maven goals and phases to run"), `args` | `mvn <tasks> <args>` |
+| `maven-run` "Run JVM applications using Maven exec plugin commands" | `mainClass` (`-Dexec.mainClass`), `module` (`--projects`), `args` (`-Dexec.args`) | `mvn [--projects <module>] compile exec:java -Dexec.mainClass=<class> [-Dexec.args=<args>]`: `exec:java` compiles nothing, so `compile` first; the arguments quoted for the plugin's own split (a word with a space in `"…"`, one with `"` in `'…'`) |
+| `java-source-run` "Run java source-code programs" | `sourceFile`, `options` (JVM options; an element's words split as a shell would, as Fleet's own example `"--source 10"` asks), `args` | `java <options> <sourceFile> <args>` (JEP 330; JEP 458's programs of several files from Java 22) |
+
+`tasks` and `options` are read as an array or as one string of words, `args` as every row's;
+Fleet's variables are expanded in each field; a `maven-run` without `mainClass` and a
+`java-source-run` without `sourceFile` are refused naming the field. The program is the
+project's **wrapper** where it has one (`gradlew` in the build's root, the nearest folder up
+with `settings.gradle[.kts]`; `mvnw` in the folder of the pom or one above it in the same
+reactor; through `sh` where the script lost its mode), else `gradle` or `mvn`; for
+`java-source-run` `java`. Every one starts through the workspace's resolver, so the chosen JDK
+(lane A's kind) is `JAVA_HOME` and first on `PATH` for Gradle, Maven and `java` alike.
+
+**What WEEP adds** (decision 10: a click is the user's act): nothing to any line but what the
+row's fields say. No `--offline` or `-o`, so a run fetches what the build asks for with the
+user's own network; no `--no-daemon`, so Gradle's daemon stays as the user's own shell leaves it;
+the wrapper's download of its distribution is the same click's (decision 9). No
+`JAVA_TOOL_OPTIONS` either: the network guard of rung 1 is on the servers' rows, for what WEEP
+starts by itself, and a run's console would print the JVM's "Picked up" line.
+
+**Run icons** (`weep_syntax`'s `entry_points`, its `jvm_entry.rs`):
+
+- Java: a method `main` returning `void`, not `private` or `abstract`, without type parameters,
+  taking nothing or one `String[]` (`String... a`, `String a[]`), as Java 25's launch protocol
+  (JEP 512) finds one: `static` in a class, an interface, an enum or a record, or an instance
+  method of a class; or a compact source file's top-level `void main()`. The mains of one type
+  only, the first top-level type that has one (a run starts one class; `java <file>` the first
+  class of its file); a nested type's `main` gets none.
+- Kotlin: a top-level `fun main()` or `fun main(args: Array<String>)` (`vararg args: String`,
+  `suspend` too), no receiver, no type parameters, no result but `Unit`; else a `@JvmStatic fun
+  main` in an `object` or a class's `companion object`.
+
+The class an icon starts (`SyntaxTree::main_class`): `pkg.App`; a Kotlin file's facade
+`pkg.AppKt` (the stem's first letter upper case, other characters a Java name refuses as `_`,
+or `@file:JvmName`'s name); an object's or a companion's class; a compact file's own name. What
+it starts (`pack::program_launch`, `weep_run::jvm::launch_of`), read off the saved file and the
+build files, nothing run:
+
+- a file in a **Gradle project** (a build file in its folder or above): the project's `run`
+  task (`:app:run`, from the build's root) where the project applies `application` and names
+  this class as its `mainClass` (or names none); else a task an init script of WEEP's registers,
+  `<Class>.main`, a `JavaExec` on the source set's run time class path (`test` for a file under
+  `src/test`) with the class as its main, in Fleet's `initScripts` field, so the build compiles
+  what it needs and the project's toolchain is its launcher;
+- else a file in a **Maven module**: `maven-run` with the class, the module by its path from the
+  reactor's root, run there;
+- else a Java file: `java-source-run` of the file in its folder. A Kotlin file outside a build
+  has no icon's run (nothing compiles it but a build): its entry point is found and no row.
+
+**Rows offered** (`pack::offered_runs`, the .NET and Go packs' seam; `weep_run::jvm::offered_rows`),
+per build file among the workspace's files (build outputs, `target`, `out`, `node_modules` and
+hidden folders skipped): a `gradle` row running the project's `run` for each Gradle build file
+that applies `application` (read as text: `id 'application'`, `id("application")`, a bare
+`application` in `plugins { }`, `apply plugin: 'application'`; comments skipped), named by its
+folder, the root project by `rootProject.name`; a `maven-run` row for each pom naming its main
+class (`<mainClass>`, else the property `exec.mainClass`, one `${property}` of the file
+followed), named by its `artifactId`. A run.json row running the same (a `gradle` row whose task,
+read from its folder, is that `run`; a `maven-run` row of that class) or of the same name keeps
+it; two of one name are told apart by their folders. Written into run.json only on Edit.
+
+**What makes it show** (rule 4; `pack.rs`' `jvm_runs_wait_for_a_java_or_kotlin_file`): the rows
+and the icons with a `.java` or `.kt` file in the workspace; a `build.gradle`, a
+`settings.gradle` or a `pom.xml` alone offers nothing.
+
+- **Tested** (gpui-free): `weep-syntax`'s `entry::jvm_entry::tests` (every form above and
+  those refused, the class's names); `weep-run`'s `jvm::tests`: each type's line with Fleet's own
+  examples, the wrappers, init scripts written once and as they are, the build files read, a
+  project's path, what an icon starts in each kind of project, the rows offered and kept out; and
+  against the real tools (each skipped with a message without them): `java` on a source file
+  with its arguments, a compact source file (`--enable-preview --source 21` as the row's
+  `options` before 25) and, from 22, a program of two files; Gradle 8.14.4 offline on a project of
+  no dependency, its offered row with `--args` and two icons' rows through the init script
+  (a main class and a test class's); and behind **`WEEP_TEST_JVM_DEPS`** (a folder the tests
+  fetch into: Maven's plugins into its `m2`, Kotlin's Gradle plugin into its `gradle`) Maven
+  3.9.12's offered `maven-run` of a reactor's module with its arguments, an icon's row of another
+  class and a `maven` row's `package`, and Kotlin's application and a second file's facade
+  through Gradle. Run with OpenJDK 21.0.13.1 (all) and 25.0.5.1 (the `java` test). Every JVM's
+  home, Gradle's and Maven's folders in the test's temporary folder; `--no-daemon` given by the
+  tests; nothing written into the real home. `pack.rs`' rule 4 test; `weep-lang`'s run type
+  lookups; `cargo test -p weep` (998), `-p weep-run`, `-p weep-syntax`, `-p weep-lang`, `-p
+  weep-pack`; clippy clean in the lane's files; `tools/windows/cross.sh check --workspace
+  --all-targets` (clean).
+- **Seen** on a screen at scale 2 (`xprobe.py`), OpenJDK 21.0.13.1, Gradle 8.14.4 on `PATH`, every
+  JVM's home and `GRADLE_USER_HOME` in a scratch folder, a workspace of a Gradle build (`shop`,
+  an application `app` with `App.java` and `Other.java`), a lone `Hello.java` and a Kotlin Gradle
+  project (`kt`, `tool.kt`). In the `fleet` skin (display 490): the icon on `App`'s `main`, its
+  box "Run 'App'" (no Debug row: no adapter before rung 4), the run tab "gradle :app:run" with
+  Gradle's daemon starting and "app says"; `Other`'s icon run as "gradle --init-script
+  …/weep/gradle-init/run-main-….gradle :app:Other.main", "other runs on 21.0.13.1" (the chosen
+  JDK); `Hello.java`'s as "java Hello.java"; the Run popup's offered rows "app" and "kt"; "kt"
+  run as "gradle run" (the fixture's own `mainClass` named a class it lacks, and Gradle said
+  so); `tool.kt`'s icon run as `:ToolKt.main`, "tool runs". In the `tui` skin (display 491):
+  the `▶` cell on `Other`'s `main`, its box, the init script's run with "exit 0", the popup's
+  rows in its box. The daemons stopped after (`gradle --stop` under the scratch homes).
+- **Left**:
+  - A run tab of a Kotlin file's row shows Java's icon (the type's row is `java`'s).
+  - `maven-run` in a reactor whose module needs a sibling: `--projects` without
+    `--also-make` finds the sibling only once installed (Maven 3); not tried.
+  - Fleet's `maven.home` (the Maven a run uses) and `maven.user.settings` are rung 5's (lane E):
+    a run takes `mvnw` or the `mvn` on `PATH`.
+  - A compact source file on Java 21 to 24 needs the user's `--enable-preview --source N` in
+    `options`; Java's own words say so, no notice of WEEP's.
+  - A failed `javac` or `kotlinc` line in a run tab reaches Problems only with rung 5's text
+    lines (lane E).
+  - Windows: the wrappers `gradlew.bat` and `mvnw.cmd` are chosen there, a bare `mvn`
+    (`mvn.cmd`) is left to the resolver; type-checked only. A Kotlin icon outside a build has no
+    run. Fleet's own JVM runs were not seen (its backend).
+
 ## Ids
 
 WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
@@ -833,8 +969,8 @@ read; `WEEP_TEST_JDK` for the tests.
 
 ## Left
 
-- The lanes of rungs 2 to 5, and rung 6.
-- The owner's nine points.
+- The lanes of rungs 3 to 5 (rung 2 built, both halves), and rung 6.
+- The owner's points (1 to 21 in "For the owner").
 - Maven in IDEA (the probe's gap); vscode-java-test; Kotlin debugging; Windows and macOS.
 
 ## Out, and why
