@@ -455,7 +455,8 @@ index on 127.0.0.1 (`registry::tests::Server`); none reaches the network, and th
 tried against the real PyPI.
 
 Built since (2026-12-22): a hint for a requirement whose marker leaves the interpreter out (the
-pass below). What is left, each needing a decision rather than code: the files beside
+pass below). What was left needed a decision rather than code, and the owner decided on
+2026-12-22 to leave each of the five as it is (out, for the reason given): the files beside
 `requirements.txt` the row may not list (`requirements-dev.txt`, pip-tools' `.in`) wait on the
 row's `manifests` taking more than whole names (globs in the language table, a format change);
 Poetry's constraint language (`^1.2`, `~1.2`, tables) is a second grammar beside PEP 440 that
@@ -1065,8 +1066,8 @@ What truly remains of the pack, as of 2026-12-22:
 
 The small leftovers, each named by the pass that left it:
 
-- Rung 5's manifest help: what is left is listed in its part (above); each needs a decision.
-  The marker hint says "not for Python 3.13" for a platform marker too (`sys_platform ==
+- Rung 5's manifest help: the five items listed in its part (above) stay out, the owner's
+  decision of 2026-12-22. The marker hint says "not for Python 3.13" for a platform marker too (`sys_platform ==
   "win32"`): its words name the interpreter whatever part of the marker left it out
   (`py-int`, seen).
 - The project (`py-proj`): Poetry's, PDM's and Hatch's installs with packages to fetch were not

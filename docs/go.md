@@ -156,7 +156,8 @@ where they do not.
 
 ### For the owner
 
-Choices the lanes made where the documents did not decide, which the owner may want to reverse:
+Choices the lanes made where the documents did not decide. The owner confirmed each as built on
+2026-12-22 (decision 12 with them), so the two lookup orders stay as they are:
 
 - **gopls and Delve are installed `@latest`** (`go install golang.org/x/tools/gopls@latest`,
   `go install github.com/go-delve/delve/cmd/dlv@latest`), not pinned to a version WEEP was
@@ -165,7 +166,7 @@ Choices the lanes made where the documents did not decide, which the owner may w
 - **The order of the places a program is looked for differs between the two**: gopls is found
   in WEEP's own folder first, then `PATH`, then `$GOBIN`, `$GOPATH/bin`, `~/go/bin` (decision 7,
   rung 1's lane); Delve on `PATH` first, then those folders, then WEEP's own folder (rung 4's
-  lane: the user's own `dlv` wins). One order for both is the owner's to pick.
+  lane: the user's own `dlv` wins).
 - **`go env` is never run**: WEEP reads Go's settings from the environment and from Go's own
   `env` file (`weep_toolchain::go::toolchain::setting`), not by running `go env`, so a value
   only `go env` computes (a default `GOPATH` other than `~/go`) is not seen; the probe runs

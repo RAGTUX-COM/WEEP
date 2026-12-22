@@ -1964,8 +1964,8 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      (`weep-dap`'s `emulate.rs`). Tested against netcoredbg 3.1.3, seen in both skins.
      The Breakpoints tool's exception filters and its Condition, Log message and Hit
      count fields are hidden (`SHOW_BREAKPOINT_EXTRAS`, the owner's choice of the
-     twenty-fourth pass), so none of these can be set from the tool for any adapter: the
-     owner's to decide. Rungs 5 and 6 are not started.
+     twenty-fourth pass), so none of these can be set from the tool for any adapter; the
+     owner kept it so on 2026-12-22. Rungs 5 and 6 are not started.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),
@@ -2034,11 +2034,12 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      paged); the build tool `gomod` (the new crate `weep-gomod`) with
      `go build` and `go vet` findings in Problems, and `go.mod` help
      over the module proxy behind `weep.go.registryLookups`.
-   - The network (decision 12, the lead's of 2026-12-22, open to the
-     owner): what WEEP starts by itself runs under `GOPROXY=off` and can
+   - The network (decision 12, confirmed by the owner on 2026-12-22,
+     with a database connection's missing `ssl` meaning `prefer` and a
+     debug session's icon going by its row's language): what WEEP starts by itself runs under `GOPROXY=off` and can
      fetch nothing; a run, a test or a debug session the user clicks
      keeps the user's own `GOPROXY`; all under `GOTOOLCHAIN=local`.
-     `docs/go.md`, "For the owner", lists the other choices to confirm
+     `docs/go.md`, "For the owner", lists the other choices confirmed with it
      (gopls and Delve installed `@latest`, their lookup orders, `go env`
      never run, the noun "SDK").
    - In the common code: a closed window detaches an attached session
