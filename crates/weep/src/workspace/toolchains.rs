@@ -66,6 +66,13 @@
 //! them again first and says what it uses now
 //! ([`Workspace::toolchains_before_start`]). A row's tag (`Poetry`,
 //! `conda: base`) follows its version in the selector.
+//!
+//! The Java and Kotlin pack's JDK (`weep_toolchain::jdk`) needs nothing
+//! new here: its item is "Java 21.0.5" and "Select Java JDK...", its rows
+//! tagged with the vendor, its list key Fleet's `java.runtimes` and its
+//! terminal key Fleet's `java.terminal.addJavaToolchain`; a choice restarts
+//! JDT LS, which is told the JDK in its settings
+//! (`weep_lsp::servers::toolchain_settings`).
 
 use super::*;
 use crate::toolchain_popup::{ToolchainItem, ToolchainPopup, ToolchainPopupEvent};
@@ -1341,6 +1348,57 @@ mod tests {
         );
         assert_eq!(kind.list_key, Some("go.roots"));
         assert!(kind.follows_pin);
+    }
+
+    /// The Java and Kotlin pack's rung 2: the JDK's item is its `release`
+    /// file's version; a row says its vendor; a pin nothing installed
+    /// meets is said with its install line.
+    #[test]
+    fn the_jdks_item_is_its_release_files_version_and_a_pin_is_said() {
+        let kind = weep_toolchain::kind("jdk").unwrap();
+        let t = Toolchain {
+            kind: "jdk",
+            key: "/usr/lib/jvm/temurin-21".into(),
+            version: Some("21.0.5".into()),
+            tag: Some("Eclipse Adoptium".into()),
+            tools: vec![("java".into(), "/usr/lib/jvm/temurin-21/bin/java".into())],
+            ..Toolchain::default()
+        };
+        let mut found = Discovery {
+            toolchains: vec![t],
+            detected: Some("/usr/lib/jvm/temurin-21".into()),
+            reason: Some("JAVA_HOME".into()),
+            ..Discovery::default()
+        };
+        let s = status_words(kind, &found, None);
+        assert_eq!(s.text.as_ref(), "Java 21.0.5");
+        assert_eq!(s.tooltip.as_ref(), "Select Java JDK...");
+        let items = popup_items(kind, &found, None);
+        assert_eq!(items[0].name, "Java 21.0.5 (Eclipse Adoptium)");
+        assert_eq!(items[0].path, "/usr/lib/jvm/temurin-21/bin/java");
+        found.missing = Some("17.0.12-tem".into());
+        found.reason = Some(".sdkmanrc".into());
+        let s = status_words(kind, &found, None);
+        assert_eq!(
+            s.tooltip.as_ref(),
+            "Select Java JDK... (.sdkmanrc asks for 17.0.12-tem, which is not installed)"
+        );
+        let items = popup_items(kind, &found, None);
+        assert_eq!(
+            (items[1].name.as_str(), items[1].path.as_str()),
+            ("Java 17.0.12-tem", "not installed (.sdkmanrc)")
+        );
+        assert_eq!(
+            missing_words(Some(&(kind.install)("17.0.12-tem"))),
+            "WEEP installs no toolchain. To install it: sdk install java 17.0.12-tem"
+        );
+        assert_eq!(kind.list_key, Some("java.runtimes"));
+        assert!(kind.follows_pin);
+        assert!(crate::pack::toolchain_kinds().iter().any(|k| k.id == "jdk"));
+        assert!(crate::pack::kind_owns(kind, "src/Main.java"));
+        assert!(crate::pack::kind_owns(kind, "src/App.kt"));
+        assert!(!crate::pack::kind_owns(kind, "build.gradle.kts"));
+        assert!(!crate::pack::kind_owns(kind, "pom.xml"));
     }
 
     #[test]

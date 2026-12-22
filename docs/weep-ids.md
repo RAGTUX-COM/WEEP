@@ -557,6 +557,19 @@ and come with the rungs that do what they name. The rows' ids `java`, `kotlin`, 
 | `server-state/jdtls`, `server-state/kotlin-lsp` | folders in WEEP's cache | JDT LS' workspace (`-data`) and the Kotlin server's state (`--system-path`), one folder per root |
 | `weep/file-java`, `weep/file-kotlin`, `weep/file-groovy` | icon names | WEEP's own outlines: a J, a K, a G with a small y (`crates/weep/assets/icons/weep/`) |
 
+Rung 2's toolchain half (lane `java-jdk`, `docs/java.md` "Rung 2: the JDK") adds no action and
+no setting of WEEP's own: it reads Fleet's `java.runtimes` (the kind's list key) and
+`java.terminal.addJavaToolchain` (its terminal key), and lays values at JDT LS' own keys
+(`java.configuration.runtimes`, `java.import.gradle.java.home`, `java.import.gradle.home`)
+where the user's `weep.jdtls.*` set none. Fleet's `choose-jdk` is not bound yet. Names of
+WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `jdk` | toolchain kind id (the rows' `toolchain`, a `toolchains` entry's `kind`) | A Java home (`weep_toolchain::jdk`): on `java`, `kotlin` and `jdtls`; "Java" in the status item, "JDK" its noun |
+| `toolchain` | server row field (pack format; not new) | Since rung 2 a server row's kind also gives the server values in its settings where the kind has any (`weep_toolchain::settings_of`, `weep_lsp::servers::toolchain_settings`; the JDK's alone so far) |
+| `WEEP_TEST_JDK` | environment variable, for tests | A JDK's home for `weep-toolchain`'s live test (else the `java` on `PATH`'s; skipped without either) |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,

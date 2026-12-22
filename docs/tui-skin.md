@@ -367,6 +367,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `Toolchains`, the `›` input row, a rule, then the add row with `Edit in settings.json` in
   the link colour at its end and a row per toolchain, a `✓` cell on the current one, the
   path dim after the name.
+  The JDK (the Java and Kotlin pack's rung 2) in the same forms: the segment ` Java 21.0.13.1 `,
+  the box titled `Toolchains` with `Add Java JDK...` and a row per JDK, its vendor in
+  parentheses after the version (`Java 21.0.5 (Eclipse Adoptium)`), a pin nothing meets as a
+  last row with `not installed (<file>)` dim after it.
 
 ### Vim mode (`vimEmulationEnabled`, `workspace/vim.rs`)
 - **The pill**: the last segment of the status bar, a cell after the item before it, ` NORMAL `

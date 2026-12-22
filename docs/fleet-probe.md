@@ -7671,6 +7671,24 @@ trait, a record as a struct, a Kotlin type alias as a type); `complete-statement
 Java (C#'s) and Kotlin (Go's); the Smart Mode card's words for a missing JDT LS or Kotlin
 server (the common card, with the rows' install lines).
 
+## Java and Kotlin: the JDK (WEEP's own, the `java-jdk` lane, 2026-12-22)
+
+The pack's rung 2, toolchain half (`docs/java.md`, "Rung 2: the JDK"). Fleet's JDK selector was
+not seen (its JVM Smart Mode is an IntelliJ backend); its status item read "Select JDK" with
+nothing chosen (the colours' run above), and its data gives `java.runtimes`,
+`java.terminal.addJavaToolchain` and `choose-jdk`. Every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The status item | "Java 21.0.13.1" (the `release` file's `JAVA_VERSION`), "Java" before a version is known, "No Java JDK" with none found | `weep_toolchain::jdk::KIND` (`name` "Java", `noun` "JDK"), `workspace/toolchains.rs`' `status_words` |
+| The selector's words | "Select Java JDK..." (tooltip and title), "Add Java JDK...", a row "Java 21.0.5 (Eclipse Adoptium)" with its `java`'s path, `JRE` added for a home without `javac` | Node's form with the kind's name and noun; the vendor from `IMPLEMENTOR` without its company's form (`Azul Systems, Inc.` reads `Azul Systems`), none for `N/A` |
+| A pin nothing meets | the tooltip "Select Java JDK... (.sdkmanrc asks for 17.0.12-tem, which is not installed)", the row "Java 17.0.12-tem", "not installed (.sdkmanrc)"; Gradle's `21`, Maven's `17 or later` | `status_words`, `popup_items` (every kind's) |
+| The install lines | `sdk install java <name>`; `asdf install java <name> (or mise install java@<name>)`; `sudo apt install openjdk-<N>-jdk (or your system's JDK <N> package)`, `brew install openjdk@<N>`, `winget install EclipseAdoptium.Temurin.<N>.JDK` | `jdk::install_on`, by the missing name's form and the platform |
+| With nothing pinned | `JAVA_HOME`'s, else `PATH`'s, else SDKMAN's `current`, else the newest found | `jdk::detect` |
+| `java -version`'s timeout | 5 s, run only for a home without a `release` file | `jdk::PROBE_TIMEOUT`, as Go's |
+| The oldest Java JDT LS runs on | 21 (its launcher's check, JDT LS 1.58) | `jdk::server::SERVER_JAVA` |
+| `java.terminal.addJavaToolchain` | on unless the settings say `false` | every terminal key's default (Python's); Fleet's default not seen |
+
 ## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
 
 The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,

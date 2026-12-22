@@ -18,6 +18,7 @@ grammar = "java"
 line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["jdtls"]
+toolchain = "jdk"
 
 [[language]]
 id = "kotlin"
@@ -27,6 +28,7 @@ grammar = "kotlin"
 line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["kotlin-lsp"]
+toolchain = "jdk"
 
 # A Kotlin script: `build.gradle.kts`, `settings.gradle.kts`, a `.main.kts`.
 # A row of its own, so that a Java project's Gradle script in Kotlin does
@@ -99,6 +101,10 @@ push_settings = true
 state_folder_arg = "-data"
 environment = "jvm"
 network_key = "weep.jvm.network"
+# Rung 2: told the chosen JDK (`configuration.runtimes`, Gradle's
+# `import.gradle.java.home`), and run on a Java 21 or later
+# (`weep_toolchain::jdk::server`).
+toolchain = "jdk"
 install = { line = "brew install jdtls (or your system's jdtls package)" }
 
 # JetBrains' Kotlin server (`kotlin-lsp`; its entry is `intellij-server`):

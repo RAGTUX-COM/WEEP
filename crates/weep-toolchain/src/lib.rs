@@ -9,8 +9,9 @@
 //!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
 //!   ([`rust`]), Node.js's ([`node`], the web pack), Python's
 //!   ([`python`], the Python pack), the .NET SDK's ([`dotnet::sdk`],
-//!   the C# and F# pack) and Go's ([`go::toolchain`], the Go pack). The language
-//!   table's rows name them.
+//!   the C# and F# pack), Go's ([`go::toolchain`], the Go pack) and the
+//!   JDK's ([`jdk`], the Java and Kotlin pack). The language table's rows
+//!   name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
 //!   folders put first on `PATH`, the variables set).
@@ -32,6 +33,9 @@
 //!   and the Go toolchain's kind.
 //! - [`jvm`]: the environment of every JVM WEEP starts for a language
 //!   server (the Java and Kotlin pack): no host name resolves.
+//! - [`jdk`]: the JDK's kind, and what the JDK chosen for a workspace
+//!   gives a Java language server: its settings ([`settings_of`]) and a
+//!   JVM it runs on ([`environment_of_at`]).
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -41,6 +45,7 @@ use std::sync::{Mutex, MutexGuard};
 
 pub mod dotnet;
 pub mod go;
+pub mod jdk;
 #[cfg(windows)]
 pub mod job;
 pub mod jvm;
@@ -114,7 +119,14 @@ pub struct Kind {
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 5] = [rust::KIND, node::KIND, python::KIND, dotnet::KIND, go::KIND];
+    static KINDS: [Kind; 6] = [
+        rust::KIND,
+        node::KIND,
+        python::KIND,
+        dotnet::KIND,
+        go::KIND,
+        jdk::KIND,
+    ];
     &KINDS
 }
 
@@ -138,13 +150,31 @@ pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
 
 /// [`environment_of`] for a process started in `dir`: the toolchain
 /// chosen for the workspace holding it is kept (the .NET SDK's install as
-/// `DOTNET_ROOT`, [`dotnet::environment_at`]).
+/// `DOTNET_ROOT`, [`dotnet::environment_at`]); a JVM's language server
+/// runs on a JDK it can run on where the chosen one is too old for it
+/// ([`jdk::server::environment`]).
 pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment_at(dir),
         "go" => go::environment(),
-        "jvm" => jvm::environment(),
-        "jvm.online" => jvm::online_environment(),
+        "jvm" | "jvm.online" => {
+            let mut env = environment_of(name);
+            env.extend(jdk::server::environment(dir));
+            env
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What the toolchain of `kind` chosen for `dir` gives a language server
+/// of the kind started there, by the kind's id (a server row's
+/// `toolchain`): values at JSON pointers into the server's own section,
+/// each laid where the settings hold none. The JDK's: the chosen JDK as
+/// the server's runtime and Gradle's ([`jdk::server::settings`]). Nothing
+/// for the other kinds.
+pub fn settings_of(kind: &str, dir: &Path) -> Vec<(String, serde_json::Value)> {
+    match kind {
+        jdk::ID => jdk::server::settings(dir),
         _ => Vec::new(),
     }
 }

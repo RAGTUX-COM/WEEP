@@ -310,6 +310,24 @@ Choices the lane made with the owner away:
    `java-properties` (VS Code's ids); servers `jdtls`, `kotlin-lsp`.
 9. **Two leaks into the real home happened during the probe** ("Environment notes").
 
+Rung 2's toolchain half (lane A) added these:
+
+10. **The kind follows the pin**: with nothing chosen, the detected JDK (the pin's, else
+    `JAVA_HOME`'s, `PATH`'s, SDKMAN's default, the newest) is applied, so every process under a
+    workspace with a Java or Kotlin file gets its `JAVA_HOME` and `bin` on `PATH`. The
+    alternative (as the .NET SDK's) changes nothing until the user chooses.
+11. **Pins in this order**: the version managers' files (nearest folder first; `.sdkmanrc`,
+    `.tool-versions`, `.java-version`) over the build files (Gradle's toolchain, then Maven's
+    `release`). A version manager states what runs; a build file what the code compiles for.
+12. **JDT LS runs on Java 21 or later whatever is chosen**: under an older choice its
+    `JAVA_HOME` is the newest JDK found that runs it, and the chosen one is its runtime.
+13. **The item's words** "Java 21.0.13.1" and "Select Java JDK..." (Node's form), not Fleet's
+    bare "Select JDK".
+14. **`java.terminal.addJavaToolchain` on by default** (Python's terminal key is): a new terminal
+    gets the JDK's `JAVA_HOME` and `bin`.
+15. **Gradle's home from `PATH`** for a project with no wrapper, given to the offline import
+    (rung 1 needed it by hand).
+
 ## The list of what will be missing
 
 What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
@@ -444,7 +462,7 @@ Sizes as the roadmap's; the pack as a whole is XL.
 |---|---|---|---|---|---|
 | 0 Text | Java, Kotlin (`.kt`), Kotlin scripts (`.kts`), Groovy (`build.gradle`, `Jenkinsfile`), `.properties`: highlighting on Fleet's keys, folds, symbols, brackets, comment marks, `complete-statement` for Java and Kotlin, Java's inheritance marks, icons | tree-sitter-java, -kotlin-ng, -groovy, -properties | M | A pack's rows; `weep-syntax`'s language table | **Built 2026-12-22** ("Rung 0: text") |
 | 1 Smart | Decisions 1 and 2: JDT LS and `kotlin-lsp` rows, the network guard, the state folders, the settings | JDT LS 1.58.0, `kotlin-lsp` 271.4960.0 | M | `Server::network_key` (new), `state_folder_arg`, `init_settings_at`, `environment` | **Built 2026-12-22** ("Rung 1: the servers"); no install on a click; no JDT LS extras (its own notifications, `jdt://` documents) |
-| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | Not started |
+| 2 Run | Decision 7: the kind `jdk`, "Select JDK", `java.runtimes`; Fleet's `gradle`, `maven`, `maven-run` and `java-source-run` types; run icons on `public static void main`, Java 25's `void main()` and Kotlin's `fun main`; rows offered per build file | JDK's `release` file, `java <file>` (JEP 330 and 458), `gradle run`, `mvn exec:java` | L | `weep-toolchain::Kind`; `weep-run`'s types and `offered_runs`; `weep-syntax`'s `entry.rs`; the JDK handed into a server's settings (new: a kind's value at a settings pointer) | **Toolchain half built 2026-12-22** (lane A, "Rung 2: the JDK"); the run half (lane B) not started |
 | 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | Not started |
 | 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
 | 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row | Not started |
@@ -672,12 +690,146 @@ Built 2026-12-22 (`lane/java0`), tested against JDT LS 1.58.0 on OpenJDK 21.0.13
   its progress is the standard one and shows) and its `jdt://` documents; the Kotlin server's
   pull diagnostics on a real Gradle project were not seen.
 
+## Rung 2: the JDK
+
+Built 2026-12-22 (`lane/java-jdk`, lane A: the toolchain half of rung 2), checked against
+nixpkgs' OpenJDK 21.0.13.1 and 25.0.5.1, JDT LS 1.58.0 and Gradle 8.14.4. The rows
+(`packs/jvm/languages.toml`): `toolchain = "jdk"` on `java`, `kotlin` and the `jdtls` server
+row; not on `kotlinscript`, `groovy`, `java-properties` or `kotlin-lsp` (rule 4: a build file or a
+script alone brings no JDK; the Kotlin server runs on its own bundled JDK whatever `JAVA_HOME`
+says, read off its launcher).
+
+**The kind `jdk`** (`weep_toolchain::jdk`, the sixth after Rust's, Node.js's, Python's, the .NET
+SDK's and Go's). A toolchain is a **Java home**: a folder with `bin/java` and its `release` file
+(or, without one, its runtime image `lib/modules` or an old `rt.jar`; `/usr` with its
+`/usr/bin/java` is none).
+
+- **Found from files**, nothing run (`discover`): `JAVA_HOME`; the `java` on `PATH`, links
+  followed (a distribution's through `/etc/alternatives`; nixpkgs' package, whose `bin` is a
+  link into `lib/openjdk/bin`, is read where its `release` file is, `lib/openjdk`; a version
+  manager's shim is no home's and is passed over); SDKMAN's `candidates/java/*`
+  (`$SDKMAN_DIR`), asdf's and mise's `installs/java/*` (`$ASDF_DATA_DIR`, `$MISE_DATA_DIR`,
+  `$XDG_DATA_HOME/mise`), jenv's `versions/*`, IntelliJ's `~/.jdks/*`, Gradle's provisioned
+  `jdks/*` (`$GRADLE_USER_HOME`; a folder holding one home, its older layout, read too); the
+  platform's folders (`usual_folders`, each platform's in code and tested on Linux): Linux'
+  `/usr/lib/jvm`, `/usr/lib64/jvm`, `/usr/java`, `/opt/java`, `/opt/jdk`; macOS'
+  `/Library/Java/JavaVirtualMachines` and the user's, each JDK a bundle read at
+  `Contents/Home`, and Homebrew's `openjdk*` kegs (`libexec/openjdk.jdk/Contents/Home`);
+  Windows' `Program Files\{Java, Eclipse Adoptium, Zulu, Microsoft, Amazon Corretto, BellSoft,
+  Semeru, OpenJDK}\*`; and Fleet's **`java.runtimes`** (the kind's list key: each entry a home,
+  a bundle, a `bin` or a `java`). Each home once, by its real folder; newest first within a
+  folder. The version and the vendor come from `release`'s `JAVA_VERSION` and `IMPLEMENTOR`
+  (`N/A`, nixpkgs', names none); a home without `javac` is tagged `JRE`.
+- **The pin** (`jdk::pin`): a version manager's file in the workspace's folder or one above it,
+  the nearest first and in this order within a folder: `.sdkmanrc`'s `java=`, `.tool-versions`'
+  `java` line (its first version), `.java-version`'s line; else the root's build file:
+  Gradle's `JavaLanguageVersion.of(N)` or Kotlin's `jvmToolchain(N)` in `build.gradle.kts` or
+  `build.gradle` (a commented line passed over), else `pom.xml`'s `maven.compiler.release`
+  (one `${property}` of the file followed). Read as text, nothing evaluated.
+- **Detected** (`detect`), the kind follows the pin (`follows_pin`: a bare `java` reads none):
+  a manager's name is its install of that name (`.sdkmanrc`'s `21.0.2-tem` is
+  `candidates/java/21.0.2-tem`), else the JDK whose version starts with the name's version
+  (`JAVA_HOME`'s, `PATH`'s, else the newest); Gradle's toolchain wants that release exactly;
+  Maven's `release` that release or later (the default where it meets it, else the lowest
+  release that does). With no pin: `JAVA_HOME`'s, else `PATH`'s, else SDKMAN's `current`, else
+  the newest found. A pin nothing meets keeps the default running and is the discovery's
+  **missing** (`22.0.1-tem`, `21`, `17 or later`), said in the item's tooltip and as the
+  selector's row with its install line, never run: `sdk install java <name>` for SDKMAN's form,
+  `asdf install java <name> (or mise install java@<name>)` for asdf's, else the platform's
+  package (`sudo apt install openjdk-21-jdk (or your system's JDK 21 package)`, `brew install
+  openjdk@21`, `winget install EclipseAdoptium.Temurin.21.JDK`). **WEEP downloads no JDK.**
+- **The probe** runs only for a home without a `release` file: its `java -version` with the
+  environment's JVM options taken away and a 5 s timeout (an estimate). Checked: the release
+  file's version and `java -version`'s agree for both nixpkgs JDKs (the live test).
+- **Chosen**: `JAVA_HOME` set to the home and its `bin` first on `PATH` for every process under
+  the workspace (the resolver), a bare `java`, `javac`, `jar` its own; Fleet's
+  **`java.terminal.addJavaToolchain`** ("Add workspace java runtime binaries to 'PATH'
+  environment variable and set properly 'JAVA_HOME'") is the kind's terminal key, on unless the
+  workspace's settings turn it off, so a new terminal gets the same.
+- **The item and the selector** (every kind's, `workspace/toolchains.rs`): "Java 21.0.13.1",
+  the tooltip and the add row "Select Java JDK..." and "Add Java JDK..." (Node's form with
+  the kind's name and noun; Fleet's own item read "Select JDK" with nothing chosen, seen in
+  rung 0's probe), a row per JDK "Java 21.0.5 (Eclipse Adoptium)" with its `java`'s path, "No
+  Java JDK" with none found.
+
+**JDT LS told the JDK** (`weep_lsp::servers::toolchain_settings`, the common seam the rung table
+asked for: a server row of a toolchain kind gets what `weep_toolchain::settings_of` gives at
+pointers into its own section, each only where the settings hold no value, so the user's own
+keys win and a workspace's file cannot name one, `USER_ONLY`). The JDK's
+(`jdk::server::settings`):
+
+- `configuration.runtimes`: the chosen JDK as the one default runtime under its execution
+  environment's name (`JavaSE-17`, `JavaSE-1.8` up to 8);
+- `import.gradle.java.home`: the JDK a Gradle import runs Gradle on;
+- `import.gradle.home`, for a Gradle project with no wrapper
+  (`gradle/wrapper/gradle-wrapper.properties`): `GRADLE_HOME` where it is a distribution, else
+  the `gradle` on `PATH`'s, links followed to the folder whose `lib` has the launcher (nixpkgs'
+  and Homebrew's `libexec`). This closes rung 1's by-hand `weep.jdtls.import.gradle.home`.
+
+A choice restarts the servers (as every kind's); the settings are laid at the start and at
+every settings change (through `import_paths`, which both the start and the change call).
+
+**The server's own JVM** (`jdk::server::environment`, through the `jvm` environment at the
+server's root): JDT LS runs on Java 21 or later, and its launcher refuses an older `JAVA_HOME`.
+Under a chosen JDK older than 21 the server's `JAVA_HOME` is the newest JDK found that runs it;
+the project's JDK still reaches it as its runtime. nixpkgs' launcher names its own Java and
+reads no `JAVA_HOME` at all.
+
+- **Tested** (gpui-free): `weep-toolchain`'s `jdk::tests` (fixture trees of fake homes: every
+  place, the platforms' layouts, links found once, shims passed over, every pin file and what
+  it picks, the missing words and lines, the server's settings and JVM, the resolver and the
+  terminal), and a live test against a real JDK (`WEEP_TEST_JDK` names its home, else the `java`
+  on `PATH`'s; skipped without), run against OpenJDK 21.0.13.1 and 25.0.5.1; `weep-lsp`'s
+  `servers::tests::jdtls_is_told_the_chosen_jdk`; `weep`'s
+  `the_jdks_item_is_its_release_files_version_and_a_pin_is_said`; `cargo test -p weep` (997),
+  `-p weep-lsp` (218, its JVM tests with JDT LS 1.58.0 and `kotlin-lsp` 271.4960.0 on `PATH`),
+  `-p weep-lang`, `-p weep-pack`; `tools/windows/cross.sh check --workspace --all-targets`
+  (clean).
+- **Seen** on a screen at scale 2 (`xprobe.py`), JDT LS 1.58.0 and Gradle 8.14.4 on `PATH`, every
+  JVM's home and `GRADLE_USER_HOME` in a scratch folder, a scratch SDKMAN folder holding a link
+  to OpenJDK 25: in the `fleet` skin (display 470) a Gradle project with no wrapper, its
+  `App.java` using `Greeter` from the other file: the item "Java 21.0.13.1" (`PATH`'s), the
+  tooltip "Select Java JDK...", the import run by `PATH`'s Gradle 8.14.4 (its daemon's log; the
+  versions list still refused by the guard), no problem in the file, JDT LS' log "Setting
+  …/openjdk as 'JavaSE-21' environment"; the selector with "Add Java JDK...", "Edit in
+  settings.json", "Java 21.0.13.1" checked and "Java 25.0.5.1"; 25 chosen: the workspace's
+  `.weep/settings.json` given its `toolchains` entry, the item "Java 25.0.5.1", JDT LS started
+  again and told `JavaSE-25`. In the `tui` skin (display 471) a folder with `Hello.java` and an
+  `.sdkmanrc` of `java=17.0.12-tem`: the segment ` Java 21.0.13.1 `, the box `Toolchains` with
+  the two JDKs and the row "Java 17.0.12-tem", "not installed (.sdkmanrc)", whose choice says
+  "17.0.12-tem is not installed: WEEP installs no toolchain. To install it: sdk install java
+  17.0.12-tem". The Gradle daemons stopped after (`gradle --stop` under the scratch home);
+  nothing written into the real home.
+- **Left** (for the owner, and the next lanes):
+  - **Fleet's `choose-jdk`** is not bound: `select-toolchain` and the item open the selector,
+    for the kind of the file in front. Binding it needs `keymap.rs` and an action that opens
+    the JDK's selector whatever the file in front, outside lane A's files; a small item for the
+    join.
+  - **The JDT LS install on a click** (decision 9): not built; the install line only, as the
+    plan says until the owner wants it.
+  - **The item with no JDK**: "No Java JDK" in WEEP's words; Fleet read "Select JDK".
+  - **More pins**: mise's `mise.toml` (`[tools] java = …`), Gradle's toolchain in a
+    subproject's or a convention plugin's script, Maven's `maven.compiler.source`/`target` and
+    the compiler plugin's own `<release>` are not read; a vendor in a version manager's name
+    (`-tem`) only matters through the install of that name.
+  - **Gradle's own toolchain lookup** inside the import (a `languageVersion` the chosen JDK is
+    not) finds what Gradle's own rules find; WEEP hands it no `org.gradle.java.installations.paths`.
+  - **Runtimes**: JDT LS is told the chosen JDK alone, not every JDK found; a JDK newer than
+    JDT LS knows (`JavaSE-26` for 1.58) is handed as it is, unchecked.
+  - macOS' and Windows' layouts are in code and tested as data on Linux, not on those systems;
+    the probe's `java -version` was run only on Linux.
+  - weep-lsp's `jvm::jdtls_imports_a_gradle_project_offline` (rung 1's) looks for a Gradle
+    home with `bin/gradle`, which nixpkgs' 8.14.4 does not have (`libexec/gradle/bin/gradlew`),
+    so it skips here; `weep_toolchain::jdk::server::gradle_home_of` finds that layout, and the
+    screen run above did the import with it.
+
 ## Ids
 
 WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
 `weep/file-groovy`; the settings key `weep.jvm.network`; the prefix `weep.jdtls`. Planned, not
-yet in use: `weep.maven.registryLookups`; the kind `jdk`; the runners `gradle-test`,
-`surefire`.
+yet in use: `weep.maven.registryLookups`; the runners `gradle-test`, `surefire`. Rung 2's
+toolchain half: the kind `jdk`; Fleet's `java.runtimes` and `java.terminal.addJavaToolchain`
+read; `WEEP_TEST_JDK` for the tests.
 
 ## Left
 

@@ -763,6 +763,11 @@ pub fn import_folders(
 /// starts with. A list there keeps its entries first; a value there that is
 /// no list, or an object on the way that is none (Ruff's `configuration`
 /// naming a file), is left alone.
+///
+/// The Java and Kotlin pack's rung 2: also the values the toolchain chosen
+/// at `root` gives a server of its kind ([`toolchain_settings`]), as both
+/// are what the workspace's folder gives a server's settings, at its start
+/// and at each change.
 pub fn import_paths(
     server: &weep_lang::Server,
     settings: &serde_json::Map<String, serde_json::Value>,
@@ -771,6 +776,7 @@ pub fn import_paths(
     sections: &mut [(String, serde_json::Value)],
 ) {
     use serde_json::Value;
+    toolchain_settings(server, root, config);
     let Some(paths) = &server.import_paths else {
         return;
     };
@@ -824,6 +830,26 @@ pub fn import_paths(
             None => {
                 object.insert(last.to_string(), Value::Array(values.clone()));
             }
+        }
+    }
+}
+
+/// The Java and Kotlin pack's rung 2 (`docs/java.md`, "Rung 2: the JDK"):
+/// a server row of a toolchain kind (`jdtls`' `jdk`) is told the toolchain
+/// chosen at `root` in its own section, where the kind says
+/// (`weep_toolchain::settings_of`: the JDK as `configuration.runtimes`'
+/// default and Gradle's `import.gradle.java.home`). A value the settings
+/// already hold there (the user's own, the [`USER_ONLY`] keys) is kept.
+pub fn toolchain_settings(server: &weep_lang::Server, root: &Path, config: &mut serde_json::Value) {
+    let Some(kind) = server.toolchain else {
+        return;
+    };
+    for (pointer, value) in weep_toolchain::settings_of(kind, root) {
+        if config
+            .pointer(&pointer)
+            .is_none_or(serde_json::Value::is_null)
+        {
+            set_pointer(config, &pointer, Some(value));
         }
     }
 }
@@ -2346,6 +2372,74 @@ mod tests {
         let other =
             "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
         assert_eq!(logged(row, other, root), None);
+    }
+
+    /// The Java and Kotlin pack's rung 2: JDT LS is told the JDK chosen for
+    /// its workspace as its default runtime and Gradle's JDK; the user's own
+    /// runtimes stay, a workspace's are not taken; nothing without a JDK
+    /// chosen, and nothing for a row of no kind.
+    #[test]
+    fn jdtls_is_told_the_chosen_jdk() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("jdk-17");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(
+            home.join("bin")
+                .join(if cfg!(windows) { "java.exe" } else { "java" }),
+            "",
+        )
+        .unwrap();
+        std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.13\"\n").unwrap();
+        let jdk = weep_toolchain::jdk::from_folder(&home).unwrap();
+        let jdtls = weep_lang::server("jdtls").unwrap();
+        assert_eq!(jdtls.toolchain, Some("jdk"));
+        let configured = |workspace: &[(&str, serde_json::Value)],
+                          user: &[(&str, serde_json::Value)]| {
+            let (mut config, mut sections) = trusted(jdtls, &settings(workspace), &settings(user));
+            import_paths(
+                jdtls,
+                &settings(workspace),
+                &root,
+                &mut config,
+                &mut sections,
+            );
+            config
+        };
+        assert_eq!(
+            configured(&[], &[]).pointer("/configuration/runtimes"),
+            None
+        );
+        weep_toolchain::activate(&root, "jdk", Some(jdk.clone()));
+        let config = configured(&[], &[]);
+        assert_eq!(
+            config.pointer("/configuration/runtimes"),
+            Some(&json!([{"name": "JavaSE-17", "path": jdk.key, "default": true}]))
+        );
+        assert_eq!(
+            config.pointer("/import/gradle/java/home"),
+            Some(&json!(jdk.key))
+        );
+        // The row's defaults are still there.
+        assert_eq!(
+            config.pointer("/import/gradle/offline/enabled"),
+            Some(&json!(true))
+        );
+        // The user's own runtimes are kept; a workspace's give way.
+        let mine = json!([{"name": "JavaSE-21", "path": "/mine", "default": true}]);
+        let config = configured(&[], &[("weep.jdtls.configuration.runtimes", mine.clone())]);
+        assert_eq!(config.pointer("/configuration/runtimes"), Some(&mine));
+        let config = configured(&[("weep.jdtls.configuration.runtimes", mine.clone())], &[]);
+        assert_eq!(
+            config["configuration"]["runtimes"][0]["path"],
+            json!(jdk.key)
+        );
+        // The Kotlin server has no settings of the kind's.
+        let mut other = json!({});
+        toolchain_settings(weep_lang::server("kotlin-lsp").unwrap(), &root, &mut other);
+        assert_eq!(other, json!({}));
+        weep_toolchain::deactivate(&root);
     }
 
     /// A program whose name has dots of its own is its row's program.

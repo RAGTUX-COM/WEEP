@@ -1709,7 +1709,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
-        assert_eq!(kinds, ["rust", "node", "python", "dotnet", "go"]);
+        assert_eq!(kinds, ["rust", "node", "python", "dotnet", "go", "jdk"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {
