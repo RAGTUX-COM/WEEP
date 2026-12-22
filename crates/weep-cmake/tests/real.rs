@@ -101,7 +101,11 @@ fn a_target_is_configured_built_and_run_in_one_call() {
         said.contains("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"),
         "{said}"
     );
-    assert!(build.path.join("compile_commands.json").is_file());
+    // Only the Makefile and Ninja generators write it: Visual Studio's, CMake's
+    // default on Windows outside a developer prompt, ignores the variable.
+    if !cfg!(windows) || said.contains("-G Ninja") {
+        assert!(build.path.join("compile_commands.json").is_file());
+    }
     assert!(weep_cmake::api::query_file(&build.path).is_file());
     // GCC's or Clang's warning, read as a problem in its file and line.
     let mut reader = messages::Reader::new(root, &build.path);
