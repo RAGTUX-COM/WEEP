@@ -19,10 +19,11 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["jdtls"]
 toolchain = "jdk"
-# Rung 2 (run): Fleet's four JVM types, on this row alone (a pack names a
+# Rung 2 (run): Fleet's four JVM types, and rung 4's own attach to a
+# JVM's debug port (Fleet has none), on this row alone (a pack names a
 # type once); a Kotlin file brings them too, its row being of the same
 # toolchain kind.
-run_types = ["gradle", "maven", "maven-run", "java-source-run"]
+run_types = ["gradle", "maven", "maven-run", "java-source-run", "weep.jvm-attach"]
 # Rung 5: Gradle, then Maven (decision 6, two build tools). Their
 # manifests are read only beside a Java or Kotlin file (rule 4: a build
 # file alone brings no tool). `pom.xml` has no row of its own (decision 11):
@@ -35,6 +36,8 @@ more_build_tools = [{ name = "maven", manifests = ["pom.xml"] }]
 # Surefire (`weep_run::testing::gradle`, `surefire`), on Fleet's `gradle`
 # and `maven` types.
 test_runners = [{ run_type = "gradle", runner = "gradle-test" }, { run_type = "maven", runner = "surefire" }]
+# Rung 4: java-debug, a plugin of JDT LS (`docs/java.md`, "Rung 4: debug").
+adapter = "java-debug"
 
 [[language]]
 id = "kotlin"
@@ -130,6 +133,9 @@ network_key = "weep.jvm.network"
 # `import.gradle.java.home`), and run on a Java 21 or later
 # (`weep_toolchain::jdk::server`).
 toolchain = "jdk"
+# Rung 4: java-debug's jar handed to it at its start, where it is on this
+# machine (`weep_dap::bundle_file`): its commands give a debug session's port.
+bundles = { at = "bundles", names = ["java-debug"] }
 install = { line = "brew install jdtls (or your system's jdtls package)" }
 
 # JetBrains' Kotlin server (`kotlin-lsp`; its entry is `intellij-server`):

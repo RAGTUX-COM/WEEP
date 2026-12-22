@@ -131,6 +131,36 @@ enum Origin {
 pub enum DebugPlan {
     Start(Start),
     Prelude(Prelude),
+    /// The adapter lives inside a language server (the Java and Kotlin
+    /// pack's java-debug in JDT LS): the server's commands are asked first,
+    /// in turn, and their answers make the start, which names where the
+    /// adapter listens (`weep_dap::Configuration::address`).
+    Server(ServerPlan),
+}
+
+/// [`DebugPlan::Server`]: the language server whose commands are asked
+/// (by its row's id), and what comes next from the answers so far. The
+/// workspace runs it (`workspace/debug.rs`): each command's line goes to
+/// the session's run tab, a failure ends the session with its words.
+#[derive(Clone)]
+pub struct ServerPlan {
+    pub server: &'static str,
+    pub next: ServerNext,
+}
+
+/// What makes a [`ServerPlan`]'s next step of the answers so far.
+pub type ServerNext =
+    std::sync::Arc<dyn Fn(&[serde_json::Value]) -> Result<ServerStep, String> + Send + Sync>;
+
+/// What a [`ServerPlan`] does next.
+pub enum ServerStep {
+    /// The server's command (`workspace/executeCommand`) with its arguments.
+    Ask {
+        command: &'static str,
+        arguments: Vec<serde_json::Value>,
+    },
+    /// The answers are all in: the session's plan.
+    Done(DebugPlan),
 }
 
 /// A process the session runs before its adapter (the C# and F# pack's
@@ -604,6 +634,26 @@ enum Pending {
     WatchpointPlace,
     /// M9: the step filter's command.
     StepFilter,
+    /// An adapter's own request ([`DebugSession::custom_request`]), its
+    /// answer said in the console in its module's words.
+    Custom(CustomWords),
+}
+
+/// The console's words for a [`DebugSession::custom_request`]'s answer, or
+/// its failure. (Two are never told apart: the answer is the request's.)
+#[derive(Clone, Copy)]
+pub struct CustomWords(pub fn(Result<&serde_json::Value, &str>) -> String);
+
+impl PartialEq for CustomWords {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for CustomWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustomWords")
+    }
 }
 
 /// A request the handling of an event or an answer asks to send.
@@ -1051,7 +1101,15 @@ impl DebugSession {
         if self.origin.is_none() {
             self.origin = Some(Origin::Start(adapter.clone(), start.clone()));
         }
-        self.push_output(RunLineKind::Command, adapter_line(adapter));
+        // An adapter inside a language server: where it listens.
+        let line = match &start {
+            Start::Configured(weep_dap::Configuration {
+                address: Some((host, port)),
+                ..
+            }) => format!("{} at {host}:{port}", adapter.name),
+            _ => adapter_line(adapter),
+        };
+        self.push_output(RunLineKind::Command, line);
         // M8 console: the Debugger Console's first lines.
         self.console_intro(&start);
         // A stop detaches from what the session attached to (an adapter's
@@ -1128,9 +1186,13 @@ impl DebugSession {
                 self.send_exception_breakpoints(true, cx);
                 // M9: the step filter goes with them, and follows the setting.
                 self.send_step_filter(cx);
+                self.send_reload_after_build(cx);
                 if self._settings.is_none() {
                     self._settings = Some(cx.observe_global::<crate::settings::AppSettings>(
-                        |this, cx| this.send_step_filter(cx),
+                        |this, cx| {
+                            this.send_step_filter(cx);
+                            this.send_reload_after_build(cx);
+                        },
                     ));
                 }
                 self._pump = Some(cx.spawn(async move |this, cx| {
@@ -1373,6 +1435,14 @@ impl DebugSession {
     /// The session could not start: the message in the console and the run
     /// tab (estimate: Fleet's run tab for a failed start unprobed), the
     /// state `Failed`, and the session over.
+    /// A step taken before the adapter starts (a language server's command
+    /// asked, [`DebugPlan::Server`]), as a command line in the run tab.
+    pub fn say_step(&mut self, line: String, cx: &mut Context<Self>) {
+        self.push_output(RunLineKind::Command, line);
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
     pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         if self.state.is_over() {
             return;
@@ -1903,6 +1973,9 @@ impl DebugSession {
                         ConsoleKind::Error,
                         format!("The step filter was not set: {message}"),
                     ),
+                    Pending::Custom(words) => {
+                        self.push_line(ConsoleKind::Error, (words.0)(Err(&message)))
+                    }
                     Pending::SetBreakpoints(path, lines) => {
                         let map = self.verified.entry(path.clone()).or_default();
                         map.clear();
@@ -2190,6 +2263,10 @@ impl DebugSession {
                     }
                 };
                 self.answer(ix, answer);
+                Effects::default()
+            }
+            (Pending::Custom(words), Response::Custom(body)) => {
+                self.push_line(ConsoleKind::Console, (words.0)(Ok(&body)));
                 Effects::default()
             }
             _ => Effects::default(),
@@ -2863,6 +2940,38 @@ impl DebugSession {
     }
 
     /// The step filter the settings ask for, sent when it changed.
+    /// The Java and Kotlin pack: Fleet's
+    /// `java.debugger.reloadClassesAfterCompilation` (off unless set: no
+    /// dialog asks, as IDEA's default does) to the client, which replaces
+    /// the classes of each build an adapter reports (only java-debug
+    /// reports builds).
+    fn send_reload_after_build(&mut self, cx: &mut Context<Self>) {
+        let settings = &cx.global::<crate::settings::AppSettings>().settings;
+        let on = settings
+            .bool(crate::workspace::debug_jvm::RELOAD_AFTER_COMPILATION)
+            .unwrap_or(false);
+        if let Some(client) = self.client.as_mut() {
+            client.set_reload_after_build(on);
+        }
+    }
+
+    /// An adapter's own request (java-debug's `redefineClasses`), its
+    /// answer or failure said in the console with `words`.
+    pub fn custom_request(
+        &mut self,
+        command: &'static str,
+        arguments: serde_json::Value,
+        words: CustomWords,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let id = client.custom(command, arguments);
+        self.pending.insert(id, Pending::Custom(words));
+        cx.notify();
+    }
+
     fn send_step_filter(&mut self, cx: &mut Context<Self>) {
         let settings = &cx.global::<crate::settings::AppSettings>().settings;
         // WEEP's own keys (`weep.debugger.skipStdlibInStepping`,

@@ -2,7 +2,9 @@
 //! `docs/web/debug.md`): vscode-js-debug publishes its DAP server on
 //! GitHub as `js-debug-dap-v<version>.tar.gz`; netcoredbg (the C# and F#
 //! pack's rung 4, `docs/csharp.md`) its builds for each system as
-//! `netcoredbg-<system>.tar.gz`, Windows' as a `.zip`. WEEP downloads nothing
+//! `netcoredbg-<system>.tar.gz`, Windows' as a `.zip`; java-debug (the Java
+//! and Kotlin pack's rung 4) its JDT LS plugin as one jar on Maven Central,
+//! kept as it comes ([`Release::whole`]). WEEP downloads nothing
 //! unasked (rule 4 of admission): [`install`] runs only on the user's
 //! click, fetches the one pinned archive, checks its size and SHA-256
 //! against the values written here, and unpacks it into WEEP's own
@@ -39,6 +41,9 @@ pub struct Release {
     pub entry: &'static str,
     /// The archive is a `.zip`, not a `.tar.gz`.
     pub zip: bool,
+    /// The download is no archive but the entry file itself, kept whole
+    /// (java-debug's jar, which is a zip the server reads as it is).
+    pub whole: bool,
 }
 
 /// vscode-js-debug's DAP server (MIT), 1.117.0: the version nixpkgs
@@ -52,6 +57,24 @@ pub const JS_DEBUG_RELEASE: Release = Release {
     sha256: "ad8d04ede9d4b75cc290fd5438a65047a06f786d04f604b6112485b36f090772",
     entry: "js-debug/src/dapDebugServer.js",
     zip: false,
+    whole: false,
+};
+
+/// java-debug's JDT LS plugin (Microsoft's Java Debug Server, EPL-1.0 by
+/// its jar's manifest; the Java and Kotlin pack's rung 4, `docs/java.md`):
+/// the newest release on Maven Central, whose own SHA-1 file the download
+/// matched on 2026-12-22. (nixpkgs' VS Code extension carries 0.53.2,
+/// which is on neither Maven Central nor GitHub's releases.) One jar for
+/// every system.
+pub const JAVA_DEBUG_RELEASE: Release = Release {
+    adapter: crate::JAVA_DEBUG,
+    version: "0.53.1",
+    url: "https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin/0.53.1/com.microsoft.java.debug.plugin-0.53.1.jar",
+    size: 2_960_556,
+    sha256: "4f4778d452a6a0665536f43ce4e32403a24be6593336b80dc85a322912859e24",
+    entry: "com.microsoft.java.debug.plugin-0.53.1.jar",
+    zip: false,
+    whole: true,
 };
 
 /// netcoredbg (MIT, Samsung's), 3.1.3-1062: the version nixpkgs carries,
@@ -72,6 +95,7 @@ pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
             sha256: "3814341c028c81ff7eea03ac316ad92e9ad7d705d2a00e3e3df269cdc241c763",
             entry: "netcoredbg/netcoredbg",
             zip: false,
+            whole: false,
         },
     ),
     (
@@ -85,6 +109,7 @@ pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
             sha256: "fc9efb691a53932a7fac4b9f67af68ad0c2a4cbe59cb2c1a3c44c64959df2ba4",
             entry: "netcoredbg/netcoredbg",
             zip: false,
+            whole: false,
         },
     ),
     (
@@ -98,6 +123,7 @@ pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
             sha256: "49459b066836b6a452f418501d7ecab57bcd7e60d8464faac21ff70b496b8634",
             entry: "netcoredbg/netcoredbg",
             zip: false,
+            whole: false,
         },
     ),
     (
@@ -111,6 +137,7 @@ pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
             sha256: "c67ae052e0bcb9ce37000f261e2d397a0d5b6615cafe30c868239a78598dfb37",
             entry: "netcoredbg/netcoredbg.exe",
             zip: true,
+            whole: false,
         },
     ),
 ];
@@ -133,6 +160,7 @@ pub fn release(adapter: &str) -> Option<&'static Release> {
     match adapter {
         crate::JS_DEBUG => Some(&JS_DEBUG_RELEASE),
         crate::NETCOREDBG => netcoredbg_release(),
+        crate::JAVA_DEBUG => Some(&JAVA_DEBUG_RELEASE),
         _ => None,
     }
 }
@@ -311,7 +339,11 @@ pub fn unpack(release: &Release, bytes: &[u8], own: &Path) -> Result<PathBuf, St
     let partial = parent.join(partial_name(release.version));
     let unpacked = (|| -> Result<(), String> {
         std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-        if release.zip {
+        if release.whole {
+            // The file itself, as it was checked.
+            let entry = partial.join(release.entry);
+            std::fs::write(&entry, bytes).map_err(|e| format!("{}: {e}", entry.display()))?;
+        } else if release.zip {
             // `extract` keeps every entry inside the folder too (an entry
             // whose name leaves it refuses the archive).
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
@@ -405,6 +437,7 @@ mod tests {
             sha256: hash,
             entry: "x/src/server.js",
             zip: false,
+            whole: false,
         }
     }
 
@@ -558,6 +591,41 @@ mod tests {
             .starts_with("https://github.com/microsoft/vscode-js-debug/releases/"));
         assert_eq!(r.sha256.len(), 64);
         assert_eq!(release(crate::LLDB_DAP), None);
+    }
+
+    #[test]
+    fn a_whole_file_is_kept_as_it_came() {
+        let bytes = zip_archive(&[("META-INF/MANIFEST.MF", "Bundle-Version: 1")]);
+        let hash: &'static str = Box::leak(sha256_hex(&bytes).into_boxed_str());
+        let release = Release {
+            entry: "x-1.0.0.jar",
+            whole: true,
+            ..pinned(&bytes, hash)
+        };
+        let own = tempfile::tempdir().unwrap();
+        let entry = unpack(&release, &bytes, own.path()).unwrap();
+        assert_eq!(entry, own.path().join("x-debug/1.0.0/x-1.0.0.jar"));
+        assert_eq!(std::fs::read(&entry).unwrap(), bytes);
+        assert_eq!(release.installed(own.path()), Some(entry));
+        // Checked first all the same.
+        let e = unpack(
+            &pinned(&bytes, "00"),
+            &bytes,
+            tempfile::tempdir().unwrap().path(),
+        );
+        assert!(e.unwrap_err().contains("SHA-256"));
+    }
+
+    #[test]
+    fn the_pin_of_java_debug_is_maven_centrals_jar() {
+        let r = release(crate::JAVA_DEBUG).unwrap();
+        assert!(r.whole && !r.zip);
+        assert!(r
+            .url
+            .starts_with("https://repo1.maven.org/maven2/com/microsoft/java/"));
+        assert!(r.url.ends_with(&format!("/{}/{}", r.version, r.entry)));
+        assert_eq!(r.sha256.len(), 64);
+        assert!(r.size < SIZE_LIMIT);
     }
 
     #[test]

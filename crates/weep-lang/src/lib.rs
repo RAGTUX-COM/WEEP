@@ -550,6 +550,24 @@ pub struct Server {
     /// none when it is unset or empty), a leading `~` the home folder
     /// (gopls' `$GOBIN`, `$GOPATH/bin`, `~/go/bin`).
     pub program_folders: &'static [&'static str],
+    /// The Java and Kotlin pack's rung 4: plugins the server loads from
+    /// files handed to it at its start ([`Bundles`]; JDT LS' OSGi bundles,
+    /// java-debug among them), each found by its name where it is on this
+    /// machine (`weep_lsp::servers::ServerCommand::set_bundles`).
+    pub bundles: Option<Bundles>,
+}
+
+/// Plugins a server loads from files named at its start: each name's file
+/// (found by the app, `weep_dap::bundle_file`) goes into the list at `at` in
+/// `initializationOptions`. A name with no file on this machine is left
+/// out, and the server starts without it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundles {
+    /// The key of `initializationOptions` the files' paths go under, dotted
+    /// (JDT LS' `bundles`).
+    pub at: &'static str,
+    /// The plugins, by the names their finder knows (`java-debug`).
+    pub names: &'static [&'static str],
 }
 
 /// Fleet's keys naming more folders a language's imports are looked for in
@@ -914,6 +932,7 @@ impl Server {
         import_paths: None,
         restart_on_settings: false,
         program_folders: &[],
+        bundles: None,
     };
 
     /// Whether this server is told of the files of the language `id`

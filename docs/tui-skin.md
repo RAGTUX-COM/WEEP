@@ -1001,6 +1001,13 @@ Rung 2's runs draw nothing new either: a `main`'s icon is the gutter's `▶` cel
 Java `main`, its box "Run 'Other'", the run tab's Gradle lines with "exit 0", the popup's
 offered rows.
 
+Rung 4 (the debugger) draws nothing new: a session is the Debug tool, the run tab and the
+Debugger Console in their forms, the language server's steps as the run tab's command lines, a
+missing jar the adapters' notification. Seen 2026-12-22 (`xprobe.py`, display 531): an attach
+by `weep.jvm-attach` stopped at a breakpoint, the run tab's `Eclipse JDT LS:
+vscode.java.startDebugSession` and `java-debug at 127.0.0.1:<port>` lines, Threads & Frames.
+The notification of a missing jar was seen in the Fleet skin only.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

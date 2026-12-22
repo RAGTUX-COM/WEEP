@@ -875,6 +875,22 @@ impl Client {
         }
     }
 
+    /// A request of the adapter's own, not the protocol's (java-debug's
+    /// `redefineClasses`, `jvm::REDEFINE_CLASSES`), to the session last
+    /// stopped, else the newest: answered by [`Response::Custom`] with the
+    /// adapter's body.
+    pub fn custom(&mut self, command: &'static str, arguments: Value) -> RequestId {
+        self.focused(|c| c.custom(command, arguments))
+    }
+
+    /// Whether a build the adapter reports (java-debug's) replaces the
+    /// changed classes in every session at once.
+    pub fn set_reload_after_build(&mut self, on: bool) {
+        for conn in self.nodes.iter_mut().filter_map(|n| n.conn.as_mut()) {
+            conn.set_reload_after_build(on);
+        }
+    }
+
     // ---- running --------------------------------------------------------------------
 
     /// A request that sets a stopped thread's session running: its stop is
@@ -1177,6 +1193,7 @@ impl Client {
             arguments: start.configuration,
             cwd: PathBuf::new(),
             before: Vec::new(),
+            address: None,
         });
         // Nothing writes to a child's stderr channel: the server's own
         // goes to the first session.
@@ -1623,6 +1640,7 @@ mod tests {
             arguments: serde_json::json!({"type": "played", "request": "launch"}),
             cwd: PathBuf::new(),
             before: Vec::new(),
+            address: None,
         });
         let (_, stderr) = channel();
         let prepared = Prepared {

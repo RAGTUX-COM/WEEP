@@ -7729,6 +7729,23 @@ tools' own words.
 | The report's freshness | a report written from a second before the module's `T E S T S` banner (Maven), a second before the run (Gradle's XML) | file systems' coarse times |
 | Folders searched | four levels for `pom.xml` modules and `build/test-results` | as Go's and .NET's walks |
 
+## Java and Kotlin: the debugger (WEEP's own, the `java-debug` lane, 2026-12-22)
+
+The pack's rung 4 (`docs/java.md`, "Rung 4: debug"): java-debug inside JDT LS on the common
+Debug, Breakpoints and Debugger Console tools. Fleet's own JVM debugger ran on its IntelliJ
+backend, never on this disk. Every constant here is an estimate:
+
+| What | Value | Source |
+|---|---|---|
+| How long java-debug waits for a JVM's debug port (an attach) | 30 s (`ATTACH_TIMEOUT_MS`) | WEEP's own |
+| The address java-debug's server is reached at | `127.0.0.1` and the port `vscode.java.startDebugSession` answers | java-debug's |
+| The run tab's lines before the adapter | "<server's name>: <command>" each ("Eclipse JDT LS: vscode.java.resolveMainClass"), then "java-debug at 127.0.0.1:<port>" | WEEP's own |
+| The words of a missing jar | "Debugging Java needs java-debug, a plugin of JDT LS: VS Code's Java debugger extension (vscjava.vscode-java-debug) has its jar, or WEEP can put java-debug 0.53.1 from Maven Central into its adapters folder (<url>). JDT LS loads it when it starts."; the link "Install into WEEP's folder" (the adapters') | WEEP's own |
+| The console after a build or a replace | "Classes were compiled: Reload Changed Classes (debug/reload-changed-classes) puts them into the running program." (once a session, the setting off); "Reloaded Hello." / "Reloaded N classes: …" / "No class changed: nothing was reloaded." / "The classes were not reloaded: <the JVM's words>" | WEEP's own |
+| The action's title | "Reload Changed Classes" | IntelliJ's (Fleet's unprobed) |
+| Refusals | "JDT LS knows no class with main in <file> (yet: …)", "'<row>' names no port of a JVM to attach to", "'<row>': Gradle debugs the JVM of a run or test task (--debug-jvm), and the row runs …", "'<row>': Maven debugs Surefire's tests (-Dmaven.surefire.debug); debug a main class with a maven-run row", "<server> runs it, and Smart Mode is off: turn it on and debug again", "No Java debug session is running" | WEEP's own |
+| `java.debugger.reloadClassesAfterCompilation`'s default | off | WEEP's own (Fleet's not seen; IDEA's asks) |
+
 ## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
 
 The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,

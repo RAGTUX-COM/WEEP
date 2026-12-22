@@ -568,7 +568,19 @@ WEEP's own:
 |---|---|---|
 | `jdk` | toolchain kind id (the rows' `toolchain`, a `toolchains` entry's `kind`) | A Java home (`weep_toolchain::jdk`): on `java`, `kotlin` and `jdtls`; "Java" in the status item, "JDK" its noun |
 | `toolchain` | server row field (pack format; not new) | Since rung 2 a server row's kind also gives the server values in its settings where the kind has any (`weep_toolchain::settings_of`, `weep_lsp::servers::toolchain_settings`; the JDK's alone so far) |
-| `WEEP_TEST_JDK` | environment variable, for tests | A JDK's home for `weep-toolchain`'s live test (else the `java` on `PATH`'s; skipped without either) |
+| `WEEP_TEST_JDK` | environment variable, for tests | A JDK's home for `weep-toolchain`'s live test (else the `java` on `PATH`'s; skipped without either); since rung 4 also the debuggee's JDK in `weep-lsp`'s `jdt::live` test |
+
+Rung 4 (lane `java-debug`, `docs/java.md` "Rung 4: debug") reads Fleet's
+`java.debugger.reloadClassesAfterCompilation` (off unless set) and binds Fleet's
+`debug/reload-changed-classes` ("Reload Changed Classes", estimate: IntelliJ's title; no chord),
+offered only where a Java file is. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep.jvm-attach` | run.json type | An attach by java-debug to a JVM's debug port (`host`, default `localhost`; `port`; `projectName`, JDT LS' project for its sources); Fleet has no JVM attach form. One of the `java` row's `run_types` |
+| `java-debug` | adapter name (the `java` row's `adapter`; a server row's `bundles` name) | Microsoft's Java Debug Server inside JDT LS (`weep_dap::JAVA_DEBUG`); its jar the user's VS Code extension's or WEEP's `adapters/java-debug/<version>/` |
+| `bundles` | server row field (pack format) | `{ at, names }`: plugins the server loads from files handed in `initializationOptions` at `at` (`weep_lang::Bundles`; JDT LS' `bundles`) |
+| `WEEP_TEST_JAVA_DEBUG_JAR` | environment variable, for tests | The java-debug jar for `weep-lsp`'s live test `jdt::live` (with `jdtls` on `PATH`; skipped without) |
 
 Rung 2's run half (lane `java-run`, `docs/java.md` "Rung 2: run") runs Fleet's run.json types
 `gradle`, `maven`, `maven-run` and `java-source-run` by Fleet's field names (`tasks`, `args`,

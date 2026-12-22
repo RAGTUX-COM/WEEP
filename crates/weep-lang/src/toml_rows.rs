@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
-    AtRule, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package, Program,
-    Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Bundles, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package,
+    Program, Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin,
+    Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -307,6 +308,14 @@ struct ServerDoc {
     restart_on_settings: bool,
     #[serde(default)]
     program_folders: Vec<String>,
+    bundles: Option<BundlesDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BundlesDoc {
+    at: String,
+    names: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -564,6 +573,10 @@ impl ServerDoc {
             }),
             restart_on_settings: self.restart_on_settings,
             program_folders: texts(self.program_folders),
+            bundles: self.bundles.map(|b| Bundles {
+                at: text(b.at),
+                names: texts(b.names),
+            }),
         }
     }
 }
@@ -812,6 +825,10 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 }),
                 restart_on_settings: r.restart_on_settings,
                 program_folders: v(r.program_folders),
+                bundles: r.bundles.as_ref().map(|b| BundlesDoc {
+                    at: s(b.at),
+                    names: v(b.names),
+                }),
             })
             .collect(),
         formatters: rows

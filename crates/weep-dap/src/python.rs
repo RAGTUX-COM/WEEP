@@ -117,6 +117,7 @@ fn configured(attach: bool, arguments: Map<String, Value>, cwd: &Path) -> Start 
         arguments: Value::Object(arguments),
         cwd: cwd.to_path_buf(),
         before: Vec::new(),
+        address: None,
     })
 }
 
@@ -638,6 +639,7 @@ mod tests {
             arguments: child,
             cwd: PathBuf::new(),
             before: Vec::new(),
+            address: None,
         });
         assert_eq!(connect_address(&start), None);
         assert_eq!(child_address(&json!({"connect": {"port": 70000}})), None);

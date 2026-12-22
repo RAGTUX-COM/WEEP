@@ -740,6 +740,8 @@ pub fn debug_start(kind: &str) -> Option<DebugStart> {
         // The Go pack: Fleet's `go` and `go-test` rows, WEEP's
         // `weep.go-attach`.
         weep_dap::DLV => Some(|c, cx| crate::go_debug::start(c, cx).map(DebugPlan::Start)),
+        // The Java and Kotlin pack: java-debug inside JDT LS.
+        weep_dap::JAVA_DEBUG => Some(crate::workspace::debug_jvm::start),
         _ => None,
     }
 }
@@ -908,6 +910,8 @@ pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
     ("weep/dotnet/packages/", "msbuild"),
     ("weep/dotnet/packages/", "csharp"),
     ("weep/dotnet/packages/", "fsharp"),
+    // The Java and Kotlin pack's rung 4: Fleet's hot code replace id.
+    ("debug/reload-changed-classes", "java"),
 ];
 
 /// The test-to-tested jump (`workspace/test_jump.rs`): offered where a

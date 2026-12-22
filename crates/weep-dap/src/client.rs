@@ -177,6 +177,12 @@ struct Queued {
 /// One debug session: the adapter process and the protocol state.
 pub(crate) struct Connection {
     name: String,
+    /// The Java and Kotlin pack: when the adapter says a build completed
+    /// (java-debug's `hotcodereplace` event), the classes it compiled are
+    /// replaced at once (`jvm::REDEFINE_CLASSES`); else the console says
+    /// so once ([`Connection::set_reload_after_build`]).
+    reload_after_build: bool,
+    reload_said: bool,
     /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]).
     lldb: bool,
     link: Link,
@@ -405,6 +411,8 @@ impl Connection {
             phase: Phase::Initializing,
             start: Some(start),
             attach,
+            reload_after_build: false,
+            reload_said: false,
             ask_rust_unit: false,
             debuggee_path: None,
             initial_breakpoints: Vec::new(),
@@ -1227,6 +1235,16 @@ impl Connection {
                 };
                 self.held_value(key, index, value, events);
             }
+            Pending::Reload => {
+                let text = match error {
+                    None => crate::jvm::reloaded_words(body),
+                    Some(e) => format!("{}\n", crate::jvm::reload_failed_words(&e)),
+                };
+                events.push(Event::Output {
+                    category: crate::OutputCategory::Console,
+                    text,
+                });
+            }
             Pending::Command => {
                 if let Some(id) = id {
                     let output = body.get("result").and_then(Value::as_str).unwrap_or("");
@@ -1407,9 +1425,37 @@ impl Connection {
                     events.push(e);
                 }
                 Some(e) => events.push(e),
-                None => {}
+                None => self.adapter_event(name, &body, events),
             },
         }
+    }
+
+    /// An event of the adapter's own, not the protocol's: java-debug's
+    /// word that a build completed, answered as the owner chose
+    /// ([`Connection::set_reload_after_build`]).
+    fn adapter_event(&mut self, name: &str, body: &Value, events: &mut Vec<Event>) {
+        if !crate::jvm::is_build_complete(name, body) || self.phase == Phase::Over {
+            return;
+        }
+        if self.reload_after_build {
+            self.write(
+                None,
+                crate::jvm::REDEFINE_CLASSES,
+                json!({}),
+                Pending::Reload,
+            );
+        } else if !std::mem::replace(&mut self.reload_said, true) {
+            events.push(Event::Output {
+                category: crate::OutputCategory::Console,
+                text: crate::jvm::RELOAD_OFFERED.to_string(),
+            });
+        }
+    }
+
+    /// Whether a build the adapter reports replaces the changed classes in
+    /// the session at once (Fleet's `java.debugger.reloadClassesAfterCompilation`).
+    pub fn set_reload_after_build(&mut self, on: bool) {
+        self.reload_after_build = on;
     }
 
     /// A breakpoint stop while the client keeps hit counts or log points:
@@ -1911,6 +1957,12 @@ impl Connection {
 
     pub fn threads(&mut self) -> RequestId {
         self.request("threads", json!({}), Pending::Threads)
+    }
+
+    /// A request of the adapter's own, not the protocol's (java-debug's
+    /// `redefineClasses`), answered by [`Response::Custom`].
+    pub fn custom(&mut self, command: &'static str, arguments: Value) -> RequestId {
+        self.request(command, arguments, Pending::Custom)
     }
 
     /// Every frame of the thread, innermost first.

@@ -14,7 +14,10 @@
 //! connects to at the address debugpy names; `dotnet` holds netcoredbg's
 //! (the C# and F# pack), and `emulate` the hit counts and log points the
 //! client keeps for an adapter that has neither; `go` holds Delve's, a
-//! `dlv dap` WEEP starts on a socket of its own for each session.
+//! `dlv dap` WEEP starts on a socket of its own for each session; `jvm`
+//! holds java-debug's (the Java and Kotlin pack), an adapter inside a
+//! language server, reached at the address the server's command gives
+//! ([`Configuration::address`]).
 //!
 //! Modules: `transport` (the `Content-Length` framing on worker threads),
 //! `protocol` (the JSON both ways, 0-based lines to 1-based and back),
@@ -36,6 +39,7 @@ mod eval;
 pub mod go;
 pub mod install;
 pub mod js;
+pub mod jvm;
 pub mod memory;
 mod paging;
 pub mod protocol;
@@ -48,6 +52,7 @@ pub use adapters::link_only as link_only_adapter;
 pub use adapters::title as adapter_title;
 pub use adapters::NETCOREDBG;
 pub use adapters::{attach_to, find_in as find_adapter_in, has_formatters, JS_DEBUG};
+pub use adapters::{bundle_file, JAVA_DEBUG};
 pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,
     NATIVE as NATIVE_ADAPTER,
@@ -93,6 +98,12 @@ pub struct Configuration {
     /// arguments): what the session needs done first. js-debug's attach to
     /// a process id needs the process's inspector turned on.
     pub before: Vec<String>,
+    /// Where the session's adapter already listens, when no process of
+    /// WEEP's is the adapter: the first session is a connection there (an
+    /// adapter inside a language server, whose command gave the address:
+    /// the Java and Kotlin pack's java-debug inside JDT LS). `None`: the
+    /// adapter is started as its command says.
+    pub address: Option<(String, u16)>,
 }
 
 /// What to start under the debugger (`launch`).
@@ -476,6 +487,8 @@ pub enum Response {
     /// [`Client::all_stacks`]: every thread's stack, in the adapter's
     /// thread order.
     AllStacks(Vec<ThreadStack>),
+    /// [`Client::custom`]: the adapter's answer's body as it came.
+    Custom(serde_json::Value),
 }
 
 #[derive(Clone, Debug, PartialEq)]

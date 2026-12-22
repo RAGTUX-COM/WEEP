@@ -7984,6 +7984,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ureq",
+ "weep-dap",
  "weep-lang",
  "weep-syntax",
  "weep-text",

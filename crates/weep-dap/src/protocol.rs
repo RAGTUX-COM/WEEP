@@ -89,6 +89,12 @@ pub(crate) enum Pending {
         key: u64,
         index: usize,
     },
+    /// An adapter's own request ([`crate::Client::custom`]): its body is
+    /// the answer.
+    Custom,
+    /// The client's own replace of the classes a build changed (java-debug,
+    /// `jvm::REDEFINE_CLASSES`): said in the console.
+    Reload,
 }
 
 /// The parts of a split `setFunctionBreakpoints`.
@@ -675,6 +681,7 @@ pub(crate) fn response(pending: &Pending, body: &Value) -> Response {
             type_name: str_field(body, "type").filter(|t| !t.is_empty()),
             variables_reference: int_field(body, "variablesReference").unwrap_or(0),
         },
+        Pending::Custom => Response::Custom(body.clone()),
         _ => Response::Ack,
     }
 }

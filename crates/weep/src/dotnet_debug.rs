@@ -111,6 +111,7 @@ mod tests {
         match plan {
             DebugPlan::Prelude(p) => p,
             DebugPlan::Start(s) => panic!("{s:?}"),
+            DebugPlan::Server(_) => panic!("a server's plan"),
         }
     }
 

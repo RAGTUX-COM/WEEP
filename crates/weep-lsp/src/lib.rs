@@ -66,6 +66,7 @@ pub mod flycheck;
 pub mod hierarchy;
 pub mod impls;
 pub mod inlay;
+pub mod jdt;
 pub mod lens;
 pub mod links;
 pub mod markup;

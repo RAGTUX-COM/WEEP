@@ -23,7 +23,7 @@ unchecked).
   | Tool | Version | Licence | Checked how |
   |---|---|---|---|
   | Eclipse JDT LS | 1.58.0 | EPL-2.0 | run: requests, network, files written, imports |
-  | java-debug (JDT LS plugin) | 0.53.2, of vscode-java-debug 0.59.0 | MIT | run: a launch, a breakpoint, a step |
+  | java-debug (JDT LS plugin) | 0.53.2, of vscode-java-debug 0.59.0; 0.53.1 from Maven Central | EPL-1.0 (the jar's `Bundle-License`; the VS Code extension around it is MIT) | run: launch, attach, breakpoints, variables, evaluate, steps, hot code replace (rung 4) |
   | vscode-java-test (JDT LS plugin) | 0.43.1, of 0.45.0 | MIT | read: its jars; not run |
   | JetBrains `kotlin-lsp` | 271.4960.0 (its own release archive, SHA-256 `97f7b150...ee5ebaf`, 380 MB) | repository Apache-2.0; "partially closed-source" (read, its README) | run: requests, network, files |
   | fwcd `kotlin-language-server` | 1.3.13 | MIT | read: deprecated by its authors; not run |
@@ -394,6 +394,28 @@ Rung 3 (lane C, tests) added these:
     lane makes, else `gradle`/`mvn` on `PATH`: a check of `~/.gradle/wrapper/dists` and
     `~/.m2/wrapper/dists`, lane B's builders to settle at the join.
 
+Rung 4 (lane D) added these:
+
+16. **The pinned jar is java-debug 0.53.1 from Maven Central**, the newest release there (its
+    SHA-1 file matched); nixpkgs' 0.53.2 is on neither Maven Central nor GitHub's releases
+    (which carry no files). The alternative is Open VSX's `vscjava.vscode-java-debug-0.59.0.vsix`
+    (3.5 MB, the extension whole, unpacked as a zip; it holds 0.53.2), a registry that may
+    rebuild a publisher's extension. Both were tested (the live test against each jar).
+17. **The user's own jar is looked for in VS Code's extension folders only** (`~/.vscode`,
+    `.vscode-insiders`, `.vscode-oss`, `.vscode-server`); a key naming a jar (such as VS
+    Code's `java.jdt.ls.bundles`) is not read. On NixOS the extension sits in the store where
+    nothing finds it, so the click's install is the route there.
+18. **`java.debugger.reloadClassesAfterCompilation` is off unless set** (IDEA asks in a dialog
+    by default; WEEP has none): with it off, the console says once a session that classes were
+    compiled and `debug/reload-changed-classes` puts them in.
+19. **Kotlin gets no adapter** (the Kotlin check below): Kotlin's row stays at rung 3's tools.
+20. **WEEP's own `weep.jvm-attach`** (Fleet has no JVM attach form): `host` (default
+    `localhost`), `port`, `projectName`.
+21. **A Gradle row is debugged only with a `run` or `Test` task, a Maven row only with a phase
+    that runs Surefire** (`--debug-jvm`, `-Dmaven.surefire.debug`, both on port 5005, as the
+    build tools choose); a Maven main class is a `maven-run` row, launched by java-debug, not
+    `mvn exec:java` (which runs in Maven's own JVM).
+
 ## The list of what will be missing
 
 What IDEA has and WEEP's pack will not, grouped by why. Each line: what it is, then what WEEP
@@ -488,7 +510,8 @@ has instead, if anything.
 
 1. Kotlin's server at all (decision 2): the owner's word; and its diagnostics on a Gradle
    project, unchecked.
-2. Kotlin debugging through java-debug: a check in rung 4's lane.
+2. Kotlin debugging through java-debug: checked at rung 4 (method breakpoints stop, line
+   breakpoints in `.kt` files do not); not given.
 3. vscode-java-test for projects with no build tool: not run.
 4. JDT LS installed on a click: a common seam (decision 9).
 5. The Kotlin server on Gradle's Kotlin DSL scripts (decision 11).
@@ -534,6 +557,8 @@ Sizes as the roadmap's; the pack as a whole is XL.
 | 3 Test | Decision 4: `gradle test` with WEEP's init script, Maven's Surefire; one test and one class by filter; rerun failed; the gutter's icons; JaCoCo coverage | Gradle, Maven, JUnit XML, JaCoCo XML | L | The runner seam (`weep_run::testing::runner`); the coverage reader (a second format beside Go's and coverlet's) | **Built 2026-12-22** (lane C, "Rung 3: tests"); its rows are `command` rows until lane B's `gradle` and `maven` types, and Coverage reaches the app with lane E's build tools |
 | 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 | L | **New: a DAP session whose address an LSP command gives**, and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | Not started |
 | 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row; **new: a row's `more_build_tools`** | **Built 2026-12-22** (lane E, "Rung 5: build"); `gradle.autoImportOnSave` not read; rows are `command` rows until lane B's types |
+| 4 Debug | Decision 3: java-debug through JDT LS; launch of a main class, of a test (the build tool's `--debug-jvm` and attach), attach by host and port; hot code replace; the Kotlin check | java-debug 0.53.2 (and 0.53.1) | L | **New: a DAP session whose address an LSP command gives** (`DebugPlan::Server`, `Configuration::address`), and server `bundles` in `initializationOptions`; `weep-dap`'s pinned install for one jar | **Built 2026-12-22** (lane D, "Rung 4: debug"); Gradle's and Maven's rows and the run icons wait for lane B's types at the join; Kotlin not debugged (the check) |
+| 5 Build | Decisions 6, 8, 10: the build tools `gradle` and `maven` (trees, tasks, phases, the lines of a failed build in Problems), "Reload project" and "Download dependencies" as clicks, `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, Maven Central help | Gradle, Maven, `maven-metadata.xml` | L | The build tool's tool (`pack.rs`' seams), `TextLines` for `javac`'s and `kotlinc`'s lines, the lookups row | Not started |
 | 6 IDEA's own | Candidates, each small: a stack trace's lines as links; JDT LS' decompiled classes read-only; "Generate" as a list (JDT's source actions); JDT's `java.project.*` class path view; Javadoc preview; `.sdkmanrc` written by "Select JDK"; type hierarchy's subtypes tree; ktlint as a linter | | item by item | | Not started |
 
 Each rung ends as the roadmap's "When a phase 2 milestone ends" asks.
@@ -1367,6 +1392,136 @@ class path WEEP does not compute (decision 4).
     its rerun filters may match nothing.
   - Not checked: Gradle before 7.6 (the script's fallback to the exception), Spock and Kotest
     (they run through the same task and show as their engines name them), JUnit 6, Windows.
+## Rung 4: debug
+
+Built 2026-12-22 (`lane/java-debug`, lane D), tested against JDT LS 1.58.0 with java-debug
+0.53.2 (nixpkgs' `vscode-extensions.vscjava.vscode-java-debug` 0.59.0) and 0.53.1 (Maven
+Central), the debuggee on OpenJDK 21.0.13.1 and 25.0.5.1.
+
+**java-debug's licence** is EPL-1.0 (the jar's `Bundle-License`, and its repository's
+`LICENSE.txt`); the VS Code extension around it is MIT. The table of sources said MIT for the
+plugin: corrected.
+
+- **The adapter** (`weep_dap::JAVA_DEBUG`, `adapter = "java-debug"` on the `java` row) has no
+  program: its jar is what is found (`weep_dap::jvm::find_jar`: the newest
+  `vscjava.vscode-java-debug-*/server/com.microsoft.java.debug.plugin-*.jar` in VS Code's
+  extension folders, else WEEP's `adapters/java-debug/0.53.1/`). Missing, the debug start says
+  so with "Install into WEEP's folder" (the adapters' notification), whose click fetches the
+  one pinned jar (`install::JAVA_DEBUG_RELEASE`, size and SHA-256 checked, kept whole:
+  `Release::whole`) and starts the running JDT LS again so it loads it
+  (`restart_servers_loading`).
+- **Server bundles** (a new server-row field, data: `bundles = { at = "bundles", names =
+  ["java-debug"] }` on `jdtls`, `weep_lang::Bundles`, `docs/plugins.md`): each name's file,
+  found by `weep_dap::bundle_file`, goes into `initializationOptions.bundles` at the server's
+  start (`ServerCommand::set_bundles`); none found, none handed.
+- **The new common seam, no language named**: a debug session whose adapter lives in a language
+  server. `DebugPlan::Server(ServerPlan)` (`debugger.rs`): the server row's id and a function
+  that, from the answers so far, asks the next `workspace/executeCommand` (`ServerStep::Ask`) or
+  gives the plan (`ServerStep::Done`); `workspace/debug.rs`' `run_server_plan` asks each through
+  `smart.rs`' `ask_server_command` (the row's running server, started for the root when Smart
+  Mode is on and none runs; answered with an error when it goes), each command's line in the
+  session's run tab ("Eclipse JDT LS: vscode.java.resolveMainClass"). The adapter's address is
+  `weep_dap::Configuration::address`: a session whose start names one is a connection there,
+  whatever the adapter (`adapters::first_address`), and the run tab says "java-debug at
+  127.0.0.1:<port>". Beside it two small common pieces: `Client::custom` (an adapter's own
+  request, answered `Response::Custom`) with `DebugSession::custom_request`, and
+  `Client::set_reload_after_build` (below).
+- **The plugin's commands** (`weep_lsp::jdt`): `vscode.java.buildWorkspace`, `resolveMainClass`
+  (asked with no argument: a folder's or a file's URI was answered with none, seen),
+  `resolveClasspath`, `startDebugSession`; their params and answers as plain functions.
+- **What a row starts** (`workspace/debug_jvm.rs`, reached by `pack::debug_start`'s arm):
+  - Fleet's `java-source-run` (`sourceFile`, `args`, `options`) and `maven-run` (`mainClass`,
+    `args`): build, the main class (the file's, or the one named), its class path, the port,
+    then java-debug's `launch` with the row's arguments, JVM options, folder and variables, on
+    the workspace's JDK's `java` (`javaExec`, `weep_toolchain::active_of("jdk")`), the program's
+    output as the adapter's `output` events (`internalConsole`);
+  - Fleet's `gradle` with a `run` or `Test` task: the port, then the build tool's line with
+    `--debug-jvm` after that task as a prelude, and java-debug's `attach` to `localhost` at the
+    port the JVM names ("Listening for transport dt_socket at address: 5005",
+    `jvm::listening_port`); `maven` with a phase from `test` on: the same with
+    `-Dmaven.surefire.debug`. A test (rung 3's one test) is such a row. The build lines are a
+    **stand-in** (`stand_in_build_line`: the wrapper in the row's folder or above, else `gradle`
+    or `mvn`) for lane B's `weep-run/src/jvm.rs`;
+  - WEEP's own `weep.jvm-attach`: the port, then the attach.
+  None of Fleet's four types is in the `java` row's `run_types` yet (lane B's line), so until the
+  join only `weep.jvm-attach` reaches java-debug from run.json.
+- **Hot code replace**: java-debug reports each JDT LS build with a `hotcodereplace` event
+  (`BUILD_COMPLETE`) and replaces nothing by itself whatever its own `hotCodeReplace` setting
+  (seen: `auto` and `manual` alike; `vscode.java.updateDebugSettings` with that key alone fails
+  inside JDT LS). So the client does it: with Fleet's
+  `java.debugger.reloadClassesAfterCompilation` on, the classes are replaced at once
+  (`redefineClasses`) and the console says "Reloaded Hello."; off, it says once that they can
+  be. Fleet's `debug/reload-changed-classes` ("Reload Changed Classes", offered only where a
+  Java file is, `pack::LANGUAGE_ACTIONS`) asks it on the user's word. A replace while stopped in
+  a changed method pops that frame, which runs again with the new code (seen: `z=17`).
+- **The closing rule** (a closed window detaches an attached session and terminates a launched
+  one) holds through the client's `part` as for every adapter: an attached JVM ran on to its
+  end after the session stopped (seen and tested).
+- **The debug JVM is the user's program**: java-debug starts it from JDT LS' process, so it
+  inherited the server's `JAVA_TOOL_OPTIONS` with the network guard (seen: `jdk.net.hosts.file`
+  set in the program). A launch therefore names `JAVA_TOOL_OPTIONS` itself, the user's own
+  (WEEP's environment's, empty when unset) unless the row sets it (`users_own_tool_options`;
+  seen: no guard, though the JVM then prints "Picked up JAVA_TOOL_OPTIONS:" with nothing after
+  it). A program a build tool starts (`--debug-jvm`) runs under WEEP's own environment.
+
+**The Kotlin check** (decision 3; observed with java-debug 0.53.2 in JDT LS 1.58.0 on a folder
+holding `Hello.java` and `Main.kt`, the Kotlin compiled by `kotlinc` 2.3.21 and run waiting for
+a debugger, java-debug attached): a line breakpoint in `Main.kt` is never verified and never
+stops (java-debug maps a line to a class through JDT's Java parser); a method breakpoint
+`demo.MainKt#twice` does stop, the frames are named (`MainKt.twice(int)`, line 4) but carry no
+source (no `.kt` file is found), the locals show (`n = 4`, `int`), a step works, an evaluation
+fails ("please specify projectName", and would be Java's anyway). `kotlin-lsp` beside it changes
+nothing: java-debug asks only JDT. Kotlin's row therefore gets no adapter; nothing extra was
+built. A Kotlin program run through Gradle can still be attached to with WEEP's
+`weep.jvm-attach`, without line breakpoints.
+
+- **Tested** (gpui-free): `weep-dap`'s `jvm::tests` (the launch's and attach's arguments, the
+  address the tree connects to, the quoting, the JDWP line, the jar's places, the words),
+  `install::tests` (a whole file kept, the pin); `weep-lsp`'s `jdt::tests` (params and answers)
+  and `servers::tests::jdtls_is_handed_its_bundles_found`; `weep`'s
+  `workspace::debug_jvm::tests` (every row's steps and plan, the stand-in lines); and **the live
+  test** `jdt::live::java_debug_inside_jdtls_launches_stops_steps_and_attaches`: real JDT LS with
+  the real jar, a launch with a line breakpoint verified and hit, the stack, the locals, an
+  evaluation (`n * 10 + 1` = 41), a step, the file changed and saved and the class replaced by
+  the client after JDT LS' build, the output; then an attach to a JVM waiting at its own port,
+  the stop, `redefineClasses` with nothing changed, the detach with the program running on. It
+  skips without `WEEP_TEST_JAVA_DEBUG_JAR` (the jar), `jdtls` on `PATH`; `WEEP_TEST_JDK` names
+  the debuggee's JDK. Run with both jars and both JDKs (11 s each). `cargo test -p weep` (1006),
+  `-p weep-dap`, `-p weep-lsp` (224), `-p weep-lang`, `-p weep-pack`;
+  `tools/windows/cross.sh check --workspace --all-targets` (clean).
+- **Seen** on a screen at scale 2 (`xprobe.py`), JDT LS 1.58.0 and OpenJDK 21 on `PATH`, every
+  JVM's home in a scratch folder: in the `fleet` skin (display 530) a folder with `Hello.java`
+  and a `weep.jvm-attach` row: the debug start's card "No debug adapter found" with java-debug's
+  words and "Install into WEEP's folder"; its click fetched 0.53.1 from Maven Central into the
+  scratch config's `adapters/java-debug/0.53.1/` and JDT LS started again; a JVM waiting on 5005,
+  the row debugged again: the run tab "Eclipse JDT LS: vscode.java.startDebugSession", "java-debug
+  at 127.0.0.1:<port>", the stop on line 3 in `Hello.twice(int)`, Threads & Frames with
+  java-debug's thread names, Local `n: {int} 4`, the console's evaluation of `n` (4), "Reload
+  Changed Classes" from Goto's Actions and its console line "No class changed: nothing was
+  reloaded."; Stop detached it, the program printed `z=13` and `again=8`. In the `tui` skin
+  (display 531) the same attach with the jar found as the user's own (a VS Code extension folder
+  in the scratch home): the run tab's lines, the stop, the frames. On display 532, with a binary
+  built for the probe alone with `java-source-run` added to the row's `run_types` (lane B's line,
+  reverted after): the row's launch with its four command lines in the run tab and the stop; the
+  setting on, line 3 edited and saved while stopped: "Reloaded Hello." in the console.
+- **Left**:
+  - Fleet's four types reach java-debug at the join (lane B's `run_types`); the build tools'
+    lines are a stand-in to replace by lane B's builders (`debug_jvm.rs`' `stand_in_build_line`);
+    the run icons' Debug follows B's `program_launch` rows; C's `debug_one` rows are `gradle` or
+    `maven` rows and need nothing more, unchecked.
+  - Gradle's `--debug-jvm` and Surefire's attach were not run live (no Gradle or Maven project
+    with JUnit offline here); their lines and the attach at the line are tested as data, and the
+    attach itself live.
+  - The run tab shows each command as a block of its own (`RunLineKind::Command`), with room
+    between them; a lighter form for steps is not made.
+  - A main class JDT LS does not know yet (its import still running) is refused with words, not
+    waited for.
+  - Exception breakpoints: java-debug's `caught` and `uncaught` filters come through the common
+    store unchanged, not seen on a screen; data, function and log breakpoints likewise.
+  - `debug/reload-changed-classes` is not bound to a key (Fleet's default chord unknown); the
+    setting has no row on a Settings page.
+  - Windows and macOS: the jar's places and the attach are platform-free; not run there.
+
 ## Ids
 
 WEEP's own, in `docs/weep-ids.md`: the icons `weep/file-java`, `weep/file-kotlin`,
@@ -1383,6 +1538,10 @@ read; `WEEP_TEST_JDK` for the tests. Rung 3: the runners `gradle-test` and `sure
 script `weep-gradle-tests.gradle` and its `##weep-test` lines, the system property
 `weep.jacoco.xml`, the row names `(class failed)` and `All tests in <project>`;
 `WEEP_TEST_GRADLE_USER_HOME` and `WEEP_TEST_MAVEN_REPO` for the tests.
+read; `WEEP_TEST_JDK` for the tests. Rung 4: the run.json type `weep.jvm-attach`, the adapter
+name `java-debug`, the server-row field `bundles`, `WEEP_TEST_JAVA_DEBUG_JAR` for the tests;
+Fleet's `java.debugger.reloadClassesAfterCompilation` and `debug/reload-changed-classes` read and
+bound.
 
 ## Left
 
@@ -1391,7 +1550,8 @@ script `weep-gradle-tests.gradle` and its `##weep-test` lines, the system proper
 - The lanes of rungs 2 (run half), 4 and 5, and rung 6; rung 3's left points ("Rung 3:
   tests").
 - The owner's nine points.
-- Maven in IDEA (the probe's gap); vscode-java-test; Kotlin debugging; Windows and macOS.
+- Maven in IDEA (the probe's gap); vscode-java-test; Windows and macOS. Kotlin debugging: checked
+  at rung 4, not given (line breakpoints in `.kt` files do not work through java-debug).
 
 ## Out, and why
 

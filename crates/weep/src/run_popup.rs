@@ -1121,7 +1121,9 @@ mod tests {
     fn debug_buttons_and_gesture_targets() {
         assert!(debug_button("cargo") && !debug_button("command"));
         assert!(debuggable("cargo") && debuggable("command"));
-        assert!(!debuggable("docker") && !debuggable("gradle"));
+        assert!(!debuggable("docker") && !debuggable("jps-run"));
+        // The Java and Kotlin pack: Fleet's JVM types have java-debug.
+        assert!(debuggable("gradle") && debug_button("java-source-run"));
     }
 
     #[test]

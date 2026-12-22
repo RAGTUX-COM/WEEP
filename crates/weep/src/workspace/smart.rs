@@ -69,6 +69,11 @@ pub(super) mod source_header; // C and C++: clangd's switch between source and h
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
 
+/// What [`Workspace::ask_server_command`] hands a command's answer to, or
+/// why there is none.
+pub(super) type CommandReply =
+    Box<dyn FnOnce(&mut Workspace, Result<Value, String>, &mut Context<Workspace>)>;
+
 /// The web pack's step 7: what [`Workspace::ask_in_turn`] hands the
 /// answer to, with where it was asked.
 type TurnReply =
@@ -973,6 +978,83 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Java and Kotlin pack's rung 4, with no language named: runs the
+    /// command `command` of the server of the row `id`
+    /// (`workspace/executeCommand`; java-debug's inside JDT LS), its answer
+    /// or its error handed to `reply` (also when the server goes first).
+    /// With Smart Mode on and none running, the row's server is started for
+    /// the workspace's root, and the command waits for it. `Err`: why it
+    /// cannot be asked, `reply` dropped.
+    pub(super) fn ask_server_command(
+        &mut self,
+        id: &str,
+        command: &str,
+        arguments: Vec<Value>,
+        reply: CommandReply,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let row = weep_lang::server(id).ok_or_else(|| format!("no server row '{id}'"))?;
+        let running = self
+            .smart
+            .servers
+            .iter()
+            .position(|s| !s.exited && s.row.id == id);
+        let ix = match running {
+            Some(ix) => ix,
+            // estimate: the words.
+            None if !self.smart.enabled => {
+                return Err(format!(
+                    "{} runs it, and Smart Mode is off: turn it on and debug again",
+                    row.name
+                ))
+            }
+            None => {
+                let root = row.root_on_disk(&self.root, &self.root);
+                if let Some(why) = self.smart.failed.get(&(row.id, root.clone())) {
+                    return Err(format!("{}: {why}", row.name));
+                }
+                self.start_server(row, root, cx)
+                    .ok_or_else(|| format!("{} could not be started", row.name))?
+            }
+        };
+        let params = weep_lsp::jdt::execute_params(command, arguments);
+        let reply: Reply =
+            Box::new(move |this, result, cx| reply(this, result.map_err(|e| e.message), cx));
+        let method = weep_lsp::jdt::EXECUTE_COMMAND;
+        let pending = Pending::relayed(method, &params, reply);
+        let server = &mut self.smart.servers[ix];
+        let request = server.client.request_raw(method, params);
+        server.pending.insert(request, pending);
+        Ok(())
+    }
+
+    /// The Java and Kotlin pack's rung 4: a server plugin was installed
+    /// (java-debug's jar, on the user's click): the running servers whose
+    /// row loads it (`weep_lang::Bundles`) are started again with it.
+    pub(super) fn restart_servers_loading(&mut self, plugin: &str, cx: &mut Context<Self>) {
+        let loads = |s: &Server| {
+            !s.exited
+                && s.row
+                    .bundles
+                    .as_ref()
+                    .is_some_and(|b| b.names.contains(&plugin))
+        };
+        let stale: Vec<usize> = (0..self.smart.servers.len())
+            .filter(|&ix| loads(&self.smart.servers[ix]))
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for ix in stale {
+            self.stop_server_because(ix, "a plugin of its was installed", cx);
+        }
+        let docs = self.documents.clone();
+        for doc in docs {
+            self.smart_document_opened(&doc, cx);
+        }
+        cx.notify();
+    }
+
     /// M10: every server stopped and started again for the open documents
     /// (a toolchain was chosen: the new one's server, cargo and rustc).
     pub(super) fn restart_servers(&mut self, cx: &mut Context<Self>) {
@@ -1139,6 +1221,10 @@ impl Workspace {
         // temporary folder's where the machine names no cache.
         let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
         command.set_state_folder(&cache, &root);
+        // The Java and Kotlin pack's rung 4: the plugins a row loads from
+        // files (JDT LS' bundles: java-debug's jar), where they are.
+        let adapters = crate::pack::adapters_dir();
+        command.set_bundles(|name| weep_dap::bundle_file(name, adapters.as_deref()));
         // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).

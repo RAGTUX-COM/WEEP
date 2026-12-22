@@ -131,6 +131,33 @@ impl ServerCommand {
         }
     }
 
+    /// The Java and Kotlin pack's rung 4: a row that loads plugins from
+    /// files ([`weep_lang::Bundles`], JDT LS') is handed the files `find`
+    /// finds for their names, as a list at the row's key in
+    /// `initializationOptions`; a name `find` has no file for is left out.
+    /// Nothing for any other row, nor when no file is found.
+    pub fn set_bundles(&mut self, find: impl Fn(&str) -> Option<PathBuf>) {
+        let Some(bundles) = self.row.and_then(|r| r.bundles.as_ref()) else {
+            return;
+        };
+        let files: Vec<String> = bundles
+            .names
+            .iter()
+            .filter_map(|name| find(name))
+            .map(|file| file.display().to_string())
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut patch = serde_json::json!(files);
+        for part in bundles.at.rsplit('.') {
+            patch = serde_json::json!({ part: patch });
+        }
+        let mut all = self.init_patch.take().unwrap_or(serde_json::json!({}));
+        merge(&mut all, patch);
+        self.init_patch = Some(all);
+    }
+
     /// Whether settings changes are sent whole (vtsls').
     pub fn settings_in_change(&self) -> bool {
         self.row.is_some_and(|r| r.settings_in_change)
@@ -2372,6 +2399,39 @@ mod tests {
         let other =
             "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
         assert_eq!(logged(row, other, root), None);
+    }
+
+    /// The Java and Kotlin pack's rung 4: JDT LS is handed the plugins its
+    /// row names that are found (java-debug's jar), beside its settings.
+    #[test]
+    fn jdtls_is_handed_its_bundles_found() {
+        let jdtls = weep_lang::server("jdtls").unwrap();
+        let mut command = ServerCommand {
+            name: "jdtls".into(),
+            program: PathBuf::from("jdtls"),
+            args: Vec::new(),
+            row: Some(jdtls),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        // None found: nothing handed, the server starts without it.
+        command.set_bundles(|_| None);
+        assert_eq!(command.init_options(), None);
+        command
+            .set_bundles(|name| (name == "java-debug").then(|| PathBuf::from("/a/java-debug.jar")));
+        // Beside the settings laid there at the start.
+        command.set_init_settings(&serde_json::json!({"x": 1}), &[]);
+        let options = command.init_options().unwrap();
+        assert_eq!(options["bundles"], serde_json::json!(["/a/java-debug.jar"]));
+        assert_eq!(options["settings"]["java"]["x"], 1);
+        // A row without bundles is handed none.
+        let mut other = ServerCommand {
+            row: weep_lang::server("kotlin-lsp"),
+            ..command.clone()
+        };
+        other.init_patch = None;
+        other.set_bundles(|_| Some(PathBuf::from("/a/x.jar")));
+        assert_eq!(other.init_patch, None);
     }
 
     /// The Java and Kotlin pack's rung 2: JDT LS is told the JDK chosen for

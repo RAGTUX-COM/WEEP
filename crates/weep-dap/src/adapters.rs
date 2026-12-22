@@ -39,6 +39,12 @@ pub const NETCOREDBG: &str = "netcoredbg";
 /// session and speaks to it there (`go.rs`, `tree.rs`).
 pub const DLV: &str = "dlv";
 
+/// java-debug (the Java and Kotlin pack): the language table's `adapter`
+/// for Java. No program of its own: a plugin JDT LS loads at its start
+/// (the server row's `bundles`), whose command opens a DAP server and
+/// gives its port (`jvm.rs`). Found is its jar.
+pub const JAVA_DEBUG: &str = "java-debug";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
@@ -65,6 +71,18 @@ pub fn find_at(name: &str, own: Option<&Path>, dir: &Path) -> Option<AdapterComm
         DEBUGPY => crate::python::adapter(dir, own).ok(),
         NETCOREDBG => crate::dotnet::find(own),
         DLV => crate::go::adapter(own),
+        JAVA_DEBUG => crate::jvm::adapter(own),
+        _ => None,
+    }
+}
+
+/// The file of a language server's plugin named `name` (a server row's
+/// `weep_lang::Bundles`), where it is on this machine: java-debug's jar,
+/// the user's own or the one installed into WEEP's folder `own`. `None`:
+/// not here, or no plugin WEEP knows.
+pub fn bundle_file(name: &str, own: Option<&Path>) -> Option<PathBuf> {
+    match name {
+        JAVA_DEBUG => crate::jvm::find_jar(own),
         _ => None,
     }
 }
@@ -102,6 +120,7 @@ pub fn title(name: &str) -> &'static str {
         DEBUGPY => "debugpy",
         NETCOREDBG => "netcoredbg",
         DLV => "Delve",
+        JAVA_DEBUG => "java-debug",
         _ => "LLDB",
     }
 }
@@ -117,7 +136,12 @@ pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY || name == NETCOREDBG || name == DLV
+    name == LLDB_DAP
+        || name == JS_DEBUG
+        || name == DEBUGPY
+        || name == NETCOREDBG
+        || name == DLV
+        || name == JAVA_DEBUG
 }
 
 /// Whether a program the adapter launches outlives it when it is killed:
@@ -163,6 +187,15 @@ pub(crate) fn first_address(
     adapter: &AdapterCommand,
     start: &crate::Start,
 ) -> Option<(String, u16)> {
+    // An adapter that already listens where its start says (one inside a
+    // language server), whichever it is.
+    if let crate::Start::Configured(crate::Configuration {
+        address: Some(address),
+        ..
+    }) = start
+    {
+        return Some(address.clone());
+    }
     match adapter.name.as_str() {
         DEBUGPY => crate::python::connect_address(start),
         DLV => crate::go::remote_address(start),
@@ -222,6 +255,7 @@ pub fn missing_at(name: &str, dir: &Path) -> String {
         DEBUGPY => crate::python::missing(dir),
         NETCOREDBG => crate::dotnet::missing(),
         DLV => crate::go::missing(),
+        JAVA_DEBUG => crate::jvm::missing(),
         LLDB_DAP => {
             let how = if cfg!(target_os = "macos") {
                 "It comes with Xcode or its command line tools (xcode-select --install)"

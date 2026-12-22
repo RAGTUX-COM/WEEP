@@ -435,6 +435,7 @@ action_table! {
     "debug/edit-watch" => DebugEditWatch, DEBUG_TOOL;
     "debug/delete-watch" => DebugDeleteWatch, DEBUG_TOOL;
     "debug/drop-frame" => DebugDropFrame, DEBUG_TOOL;
+    "debug/reload-changed-classes" => DebugReloadChangedClasses, WORKSPACE;
     "debug/quick-evaluate-expression" => DebugQuickEvaluateExpression, EDITOR;
     "debug/jump-to-tool" => DebugJumpToTool, WORKSPACE;
     "debug/new-tool" => DebugNewTool, WORKSPACE;
@@ -892,6 +893,8 @@ pub fn action_title(id: &str) -> String {
         "debug/delete-watch" => Some("Delete Watch"),
         // Estimate: IntelliJ's title (Fleet's unprobed).
         "debug/drop-frame" => Some("Drop Frame"),
+        // Estimate: IntelliJ's title (Fleet's unprobed).
+        "debug/reload-changed-classes" => Some("Reload Changed Classes"),
         "debug/quick-evaluate-expression" => Some("Quick Evaluate Expression"),
         "debug/jump-to-tool" => Some("Jump to Debug Tool"),
         "debug/new-tool" => Some("New Debug Tool"),

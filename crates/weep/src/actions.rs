@@ -399,6 +399,8 @@ actions!(
         DebugEditWatch,
         DebugDeleteWatch,
         DebugDropFrame,
+        // The Java and Kotlin pack: Fleet's hot code replace.
+        DebugReloadChangedClasses,
         DebugQuickEvaluateExpression,
         DebugJumpToTool,
         DebugNewTool,

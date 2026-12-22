@@ -228,14 +228,7 @@ impl Workspace {
                 config.kind.clone(),
                 cx,
             );
-            session.update(cx, |s, cx| match plan {
-                crate::debugger::DebugPlan::Start(start) => s.start(&adapter, start, cx),
-                // The C# and F# pack: a build first, or a test run whose
-                // host the session attaches to.
-                crate::debugger::DebugPlan::Prelude(prelude) => {
-                    s.prelude_then_start(prelude, adapter, cx)
-                }
-            });
+            self.start_plan(session, plan, adapter, cx);
             self.reveal_debug_tool(cx);
             return true;
         }
@@ -292,6 +285,76 @@ impl Workspace {
         }
         self.reveal_debug_tool(cx);
         true
+    }
+
+    /// Starts `session` on what an adapter's module planned.
+    fn start_plan(
+        &mut self,
+        session: Entity<DebugSession>,
+        plan: crate::debugger::DebugPlan,
+        adapter: weep_dap::AdapterCommand,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::debugger::DebugPlan;
+        match plan {
+            DebugPlan::Start(start) => session.update(cx, |s, cx| s.start(&adapter, start, cx)),
+            // The C# and F# pack: a build first, or a test run whose host
+            // the session attaches to.
+            DebugPlan::Prelude(prelude) => {
+                session.update(cx, |s, cx| s.prelude_then_start(prelude, adapter, cx))
+            }
+            // The Java and Kotlin pack: an adapter inside a language server.
+            DebugPlan::Server(plan) => self.run_server_plan(session, plan, adapter, Vec::new(), cx),
+        }
+    }
+
+    /// A [`crate::debugger::DebugPlan::Server`]: the server's commands
+    /// asked in turn, each line in the session's run tab, until their
+    /// answers make the plan the session starts on. A session stopped
+    /// meanwhile asks nothing more; a failure ends it with its words.
+    fn run_server_plan(
+        &mut self,
+        session: Entity<DebugSession>,
+        plan: crate::debugger::ServerPlan,
+        adapter: weep_dap::AdapterCommand,
+        answers: Vec<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::debugger::ServerStep;
+        if session.read(cx).state.is_over() {
+            return;
+        }
+        let (command, arguments) = match (plan.next)(&answers) {
+            Err(e) => {
+                session.update(cx, |s, cx| s.fail(e, cx));
+                return;
+            }
+            Ok(ServerStep::Done(next)) => {
+                self.start_plan(session, next, adapter, cx);
+                return;
+            }
+            Ok(ServerStep::Ask { command, arguments }) => (command, arguments),
+        };
+        let server = plan.server;
+        let name = weep_lang::server(server).map_or(server, |row| row.name);
+        session.update(cx, |s, cx| s.say_step(format!("{name}: {command}"), cx));
+        let weak = session.downgrade();
+        let reply: super::smart::CommandReply = Box::new(move |this, result, cx| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(answer) => {
+                    let mut answers = answers;
+                    answers.push(answer);
+                    this.run_server_plan(session, plan, adapter, answers, cx);
+                }
+                Err(e) => session.update(cx, |s, cx| s.fail(format!("{command}: {e}"), cx)),
+            }
+        });
+        if let Err(e) = self.ask_server_command(server, command, arguments, reply, cx) {
+            session.update(cx, |s, cx| s.fail(e, cx));
+        }
     }
 
     /// A debug adapter that is not on this machine and comes as a pinned
@@ -401,7 +464,12 @@ impl Workspace {
                 this.debug.installing.remove(release.adapter);
                 let name = format!("{} {}", release.adapter, release.version);
                 match done {
-                    Ok(_) => this.notify(Level::Success, format!("Installed {name}"), None, cx),
+                    Ok(_) => {
+                        this.notify(Level::Success, format!("Installed {name}"), None, cx);
+                        // An adapter a language server loads (java-debug in
+                        // JDT LS): its servers start again with it.
+                        this.restart_servers_loading(release.adapter, cx);
+                    }
                     Err(e) => this.notify_error(&format!("{name} was not installed"), e, cx),
                 }
                 cx.notify();
@@ -683,7 +751,7 @@ impl Workspace {
 
     /// The session the stepping actions act on: the active one when it is
     /// live, else the last live one.
-    fn command_session(&self, cx: &App) -> Option<Entity<DebugSession>> {
+    pub(super) fn command_session(&self, cx: &App) -> Option<Entity<DebugSession>> {
         let debugger = Debugger::global(cx);
         let d = debugger.read(cx);
         d.active()

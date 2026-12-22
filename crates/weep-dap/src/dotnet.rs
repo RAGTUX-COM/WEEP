@@ -91,6 +91,7 @@ fn configured(attach: bool, arguments: Map<String, Value>, cwd: &Path) -> Start 
         arguments: Value::Object(arguments),
         cwd: cwd.to_path_buf(),
         before: Vec::new(),
+        address: None,
     })
 }
 

@@ -24,6 +24,7 @@ mod console; // the databases pack: the SQL console (a .sql file run on a connec
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
 mod debug_go; // the Go pack: Delve installed by `go install` on the click
+pub(crate) mod debug_jvm; // the Java and Kotlin pack: java-debug inside JDT LS, its plans
 mod debug_tools; // M9: the dap lane
 mod desktop; // Linux: the desktop entry's actions and its one offer
 mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/solution/* builds, Restore
@@ -7273,6 +7274,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::debug_stop))
             .on_action(cx.listener(Self::debug_restart))
             .on_action(cx.listener(Self::debug_drop_frame))
+            .on_action(cx.listener(Self::debug_reload_changed_classes))
             .on_action(cx.listener(Self::debugger_attach_to_process))
             .on_action(cx.listener(Self::debug_quick_evaluate))
             .on_action(cx.listener(Self::debug_jump_to_tool))
