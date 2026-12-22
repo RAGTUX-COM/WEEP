@@ -223,6 +223,105 @@ fn the_wrapper_is_the_program_once_its_gradle_is_downloaded() {
     }
 }
 
+/// Decision 39: with a wrapper whose Gradle is not downloaded, the root
+/// project's row says the machine's Gradle that runs in its place and
+/// offers "Download the wrapper's Gradle", which runs the wrapper once
+/// (`gradlew --version`) and reads the build again; with the wrapper's
+/// Gradle there, neither.
+#[test]
+fn a_wrapper_not_downloaded_is_said_and_its_download_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "settings.gradle", "rootProject.name = 'demo'\n");
+    let script = root.join(if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    });
+    write(
+        root,
+        script.file_name().unwrap().to_str().unwrap(),
+        "#!/bin/sh\n",
+    );
+    write(
+        root,
+        "gradle/wrapper/gradle-wrapper.properties",
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip\n",
+    );
+    let chosen = |how: How| {
+        let program = match how {
+            How::Path => "gradle".to_string(),
+            _ => script.display().to_string(),
+        };
+        move |_: &Path| Program {
+            program: program.clone(),
+            how: how.clone(),
+        }
+    };
+    let offered = |p: &dyn Project| {
+        p.tree(&Value::Null)[0]
+            .actions
+            .iter()
+            .map(|a| (a.id.to_string(), a.label.clone()))
+            .collect::<Vec<_>>()
+    };
+    let download = (
+        DOWNLOAD_WRAPPER.to_string(),
+        "Download the wrapper's Gradle".to_string(),
+    );
+    // `PATH`'s Gradle in its place: said, and offered.
+    let p = load_choosing(root, None, &chosen(How::Path)).unwrap();
+    assert!(p.notes(&Value::Null).contains(
+        &"gradle from PATH; this project's wrapper asks for Gradle 8.7, not yet downloaded"
+            .to_string()
+    ));
+    assert!(offered(p.as_ref()).contains(&download));
+    let launch = p
+        .launch(&Value::Null, "project::", DOWNLOAD_WRAPPER)
+        .unwrap();
+    assert_eq!(launch.row["type"], "command");
+    assert_eq!(launch.row["name"], "Download the wrapper's Gradle (demo)");
+    let args: Vec<&str> = launch.row["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(args.last(), Some(&"--version"));
+    assert!(!args.contains(&"--offline"));
+    assert!(p.reads_again_after("project::", DOWNLOAD_WRAPPER));
+    // No `gradle` here: the wrapper downloads on any click; offered, and
+    // the existing note names the host.
+    let p = load_choosing(
+        root,
+        None,
+        &chosen(How::WrapperDownloads(
+            "https://services.gradle.org/distributions/gradle-8.7-bin.zip".into(),
+        )),
+    )
+    .unwrap();
+    assert!(!p
+        .notes(&Value::Null)
+        .iter()
+        .any(|n| n.contains("from PATH")));
+    assert!(offered(p.as_ref()).contains(&download));
+    // Downloaded: neither, and the action starts nothing.
+    let p = load_choosing(root, None, &chosen(How::Wrapper)).unwrap();
+    assert!(!p
+        .notes(&Value::Null)
+        .iter()
+        .any(|n| n.contains("not yet downloaded")));
+    assert!(!offered(p.as_ref()).contains(&download));
+    assert!(p
+        .launch(&Value::Null, "project::", DOWNLOAD_WRAPPER)
+        .is_none());
+    // No wrapper: neither.
+    std::fs::remove_file(&script).unwrap();
+    let p = load_choosing(root, None, &chosen(How::Path)).unwrap();
+    assert!(!offered(p.as_ref()).contains(&download));
+    assert_eq!(p.notes(&Value::Null).len(), 1);
+}
+
 /// The scratch homes a live test gives every JVM, so that nothing is
 /// written into the account's real home (a JVM's `user.home` is the
 /// account's, not `HOME`).

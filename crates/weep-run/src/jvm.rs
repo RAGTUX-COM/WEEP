@@ -296,6 +296,68 @@ pub fn maven_program(dir: &Path) -> Line {
     program_line(program::maven(&maven_wrapper_dir(dir), home.as_deref()))
 }
 
+/// What a Gradle or Maven line says before its output where the one rule
+/// started the machine's program in place of the project's wrapper, whose
+/// distribution is not downloaded (`program::passed_over_said`): for the
+/// run tab, the Tests tool, a debug session's build and coverage. `None`
+/// for any other line: a wrapper's, `java`'s, a program the rule would not
+/// start here (the line names another).
+pub fn wrapper_notice(program: &str, args: &[String], dir: &Path) -> Option<String> {
+    wrapper_notice_with(
+        program,
+        args,
+        dir,
+        &|root| program::gradle(root),
+        &|root, home| program::maven(root, home),
+    )
+}
+
+/// [`wrapper_notice`] with the rule's two choices given (tests).
+pub fn wrapper_notice_with(
+    program: &str,
+    args: &[String],
+    dir: &Path,
+    gradle: &dyn Fn(&Path) -> program::Program,
+    maven: &dyn Fn(&Path, Option<&str>) -> program::Program,
+) -> Option<String> {
+    let (tool, root, chosen) = match tool_name(program, args) {
+        GRADLE_PROGRAM => {
+            let root = gradle_root(dir);
+            let chosen = gradle(&root);
+            (program::Tool::Gradle, root, chosen)
+        }
+        MAVEN_PROGRAM => {
+            let root = maven_wrapper_dir(dir);
+            let home = program::maven_settings_of(dir).home;
+            let chosen = maven(&root, home.as_deref());
+            (program::Tool::Maven, root, chosen)
+        }
+        _ => return None,
+    };
+    if chosen.program != program {
+        return None;
+    }
+    program::passed_over_said(tool, &chosen, &root)
+}
+
+/// The row that runs the project's wrapper once (`gradlew --version`,
+/// `mvnw --version`), so that it downloads its distribution: the build
+/// tool's tree's [`program::Tool::download_label`], on the user's click.
+/// A `command` row naming the wrapper itself (the one rule would start
+/// the machine's program for a `gradle` or `maven` row), with nothing of
+/// the servers' guard and no `--offline`.
+pub fn wrapper_download_row(name: &str, script: &Path, dir: &Path) -> Value {
+    let mut line = wrapper_line(script);
+    line.args.push("--version".into());
+    json!({
+        "name": name,
+        "type": "command",
+        "program": line.program,
+        "args": line.args,
+        "workingDir": dir.display().to_string(),
+    })
+}
+
 /// Fleet's `maven.user.settings` as `-s <file>` for a Maven line run in
 /// `dir` whose words name no settings file themselves.
 fn maven_user_settings(dir: &Path, words: &[String]) -> Vec<String> {

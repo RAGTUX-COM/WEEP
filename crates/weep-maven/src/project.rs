@@ -83,7 +83,14 @@ pub struct MavenProject {
     modules: Vec<Module>,
     /// Module lines whose folder holds no `pom.xml`.
     missing: Vec<String>,
+    /// The one rule's choice ([`program`]; another in tests).
+    choose: fn(&Path, Option<&str>) -> Program,
 }
+
+/// The reactor root's action that runs the wrapper once so that its
+/// distribution is downloaded ("Download the wrapper's Maven"), offered
+/// while the project has a wrapper whose distribution is not downloaded.
+pub const DOWNLOAD_WRAPPER: &str = "download-wrapper";
 
 fn rel_of(root: &Path, dir: &Path) -> String {
     match dir.strip_prefix(root) {
@@ -153,6 +160,11 @@ pub fn reactor_root(dir: &Path) -> PathBuf {
 
 /// The project of the reactor the `pom.xml` in `dir` belongs to.
 pub fn load(dir: &Path) -> Loaded {
+    load_choosing(dir, program)
+}
+
+/// [`load`] with the rule's choice given (tests).
+pub fn load_choosing(dir: &Path, choose: fn(&Path, Option<&str>) -> Program) -> Loaded {
     let root = reactor_root(dir);
     let text =
         std::fs::read_to_string(root.join("pom.xml")).map_err(|e| format!("pom.xml: {e}"))?;
@@ -164,6 +176,7 @@ pub fn load(dir: &Path) -> Loaded {
         root: root.clone(),
         modules: Vec::new(),
         missing: Vec::new(),
+        choose,
     };
     project.read(&root, pom, None, 0);
     Ok(Arc::new(project))
@@ -269,7 +282,13 @@ impl MavenProject {
     }
 
     fn program(&self, choices: &Choices) -> Program {
-        program(&self.root, choices.get("home").and_then(Value::as_str))
+        (self.choose)(&self.root, choices.get("home").and_then(Value::as_str))
+    }
+
+    /// Whether the project has a wrapper whose distribution is not
+    /// downloaded (the download is offered).
+    fn wrapper_not_downloaded(&self, choices: &Choices) -> bool {
+        program::wrapper_not_downloaded(program::Tool::Maven, &self.program(choices), &self.root)
     }
 
     /// The row of `mvn <args>` in the reactor's folder.
@@ -391,6 +410,12 @@ impl MavenProject {
         if root {
             actions.push(run("reload", "Reload project".into()));
             actions.push(run("download", "Download dependencies".into()));
+            if self.wrapper_not_downloaded(choices) {
+                actions.push(run(
+                    DOWNLOAD_WRAPPER,
+                    program::Tool::Maven.download_label().into(),
+                ));
+            }
             let profiles: Vec<Node> = pom
                 .profiles
                 .iter()
@@ -560,6 +585,17 @@ impl Project for MavenProject {
 
     fn launch(&self, choices: &Choices, node: &str, action: &str) -> Option<Launch> {
         let launch = |row: Value| Some(Launch { row, debug: false });
+        if node == "module:." && action == DOWNLOAD_WRAPPER {
+            if !self.wrapper_not_downloaded(choices) {
+                return None;
+            }
+            let script = wrapper(&self.root)?;
+            let label = program::Tool::Maven.download_label();
+            let name = format!("{label} ({})", self.modules[0].pom.artifact_id());
+            return launch(weep_run::jvm::wrapper_download_row(
+                &name, &script, &self.root,
+            ));
+        }
         if node == "module:." {
             let (name, goal) = match action {
                 "reload" => ("Reload project", "validate"),
@@ -599,7 +635,7 @@ impl Project for MavenProject {
     }
 
     fn reads_again_after(&self, node: &str, action: &str) -> bool {
-        node == "module:." && matches!(action, "reload" | "download")
+        node == "module:." && matches!(action, "reload" | "download" | DOWNLOAD_WRAPPER)
     }
 
     fn notes(&self, choices: &Choices) -> Vec<String> {
@@ -608,7 +644,14 @@ impl Project for MavenProject {
             .iter()
             .map(|m| format!("The module {m} holds no pom.xml"))
             .collect();
-        if let How::WrapperDownloads(url) = self.program(choices).how {
+        // The machine's Maven in place of the wrapper, said (decision 39).
+        let chosen = self.program(choices);
+        out.extend(program::passed_over(
+            program::Tool::Maven,
+            &chosen,
+            &self.root,
+        ));
+        if let How::WrapperDownloads(url) = chosen.how {
             let from = program::host(&url).unwrap_or("its distributionUrl");
             let own = crate::central::is_central_url(
                 url.split("/org/apache/maven/").next().unwrap_or(""),

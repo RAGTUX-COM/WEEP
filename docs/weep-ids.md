@@ -597,7 +597,10 @@ setting. Names of WEEP's own:
 
 Rung 5, the build tools (lane `java-build`, `docs/java.md` "Rung 5: build"), adds no action:
 the build tool's tool keeps its `weep/build/*` ids, and a tree row's "Reload project" and
-"Download dependencies" are its actions, not keymap actions. Fleet's own read: `maven.home`
+"Download dependencies" are its actions, not keymap actions; so, since the owner's decision 39
+(2026-12-22), is "Download the wrapper's Gradle" / "Download the wrapper's Maven" (the row's
+action `download-wrapper`, a `command` row running `gradlew --version` or `mvnw --version`
+once, offered only while a wrapper's distribution is not downloaded; no setting). Fleet's own read: `maven.home`
 (the first of its "Additional maven homes", else one text) and `maven.user.settings` (the first
 file, given to `mvn -s`); `gradle.autoImportOnSave` is read since the join (below). Names of
 WEEP's own:

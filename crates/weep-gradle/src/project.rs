@@ -62,14 +62,13 @@ pub use tools::{
 
 /// The Gradle version a wrapper's URL names (`8.14.4`).
 pub fn wrapper_version(url: &str) -> Option<String> {
-    let name = tools::distribution_name(url)?;
-    let v = name.strip_prefix("gradle-")?;
-    let v = v
-        .strip_suffix("-bin")
-        .or_else(|| v.strip_suffix("-all"))
-        .unwrap_or(v);
-    Some(v.to_string())
+    tools::gradle_wrapper_version(url)
 }
+
+/// The root project's action that runs the wrapper once so that its
+/// distribution is downloaded ("Download the wrapper's Gradle"), offered
+/// while the build has a wrapper whose distribution is not downloaded.
+pub const DOWNLOAD_WRAPPER: &str = "download-wrapper";
 
 /// The program for the build in `root`: the one rule
 /// (`weep_run::jvm::program`).
@@ -128,6 +127,16 @@ pub fn load(dir: &Path) -> Loaded {
 
 /// [`load`] with WEEP's cache folder given (tests).
 pub fn load_with(dir: &Path, cache: Option<PathBuf>) -> Loaded {
+    load_choosing(dir, cache, &program)
+}
+
+/// [`load_with`] with the rule's choice for the build's root given
+/// (tests).
+pub fn load_choosing(
+    dir: &Path,
+    cache: Option<PathBuf>,
+    choose: &dyn Fn(&Path) -> Program,
+) -> Loaded {
     // A catalog's folder (`gradle/`): its build's.
     let dir = if dir.file_name().is_some_and(|n| n == "gradle") && dir.join(catalog::FILE).is_file()
     {
@@ -210,7 +219,7 @@ pub fn load_with(dir: &Path, cache: Option<PathBuf>) -> Loaded {
         })
         .collect();
     Ok(Arc::new(GradleProject {
-        program: program(&root),
+        program: choose(&root),
         root,
         projects,
         settings,
@@ -381,6 +390,12 @@ impl GradleProject {
         if root {
             actions.push(run("reload", "Reload project".into()));
             actions.push(run("download", "Download dependencies".into()));
+            if self.wrapper_not_downloaded() {
+                actions.push(run(
+                    DOWNLOAD_WRAPPER,
+                    tools::Tool::Gradle.download_label().into(),
+                ));
+            }
             note = match (
                 &self.program.how,
                 wrapper_url(&self.root).and_then(|u| wrapper_version(&u)),
@@ -412,6 +427,12 @@ impl GradleProject {
             children,
             ..Node::default()
         }
+    }
+
+    /// Whether the build has a wrapper whose distribution is not
+    /// downloaded (the download is offered).
+    fn wrapper_not_downloaded(&self) -> bool {
+        tools::wrapper_not_downloaded(tools::Tool::Gradle, &self.program, &self.root)
     }
 
     /// The row of `gradle <args>` in the build's root.
@@ -479,6 +500,18 @@ impl Project for GradleProject {
     fn launch(&self, _: &Choices, node: &str, action: &str) -> Option<Launch> {
         let launch = |row: Value| Some(Launch { row, debug: false });
         let name = || self.sub(":").map_or(String::new(), |r| r.name.clone());
+        if node == "project::" && action == DOWNLOAD_WRAPPER {
+            if !self.wrapper_not_downloaded() {
+                return None;
+            }
+            let script = wrapper(&self.root)?;
+            let label = tools::Tool::Gradle.download_label();
+            return launch(weep_run::jvm::wrapper_download_row(
+                &format!("{label} ({})", name()),
+                &script,
+                &self.root,
+            ));
+        }
         if node == "project::" {
             let (label, task) = match action {
                 "reload" => ("Reload project", "weepTasks"),
@@ -501,7 +534,7 @@ impl Project for GradleProject {
     }
 
     fn reads_again_after(&self, node: &str, action: &str) -> bool {
-        node == "project::" && matches!(action, "reload" | "download")
+        node == "project::" && matches!(action, "reload" | "download" | DOWNLOAD_WRAPPER)
     }
 
     fn notes(&self, _: &Choices) -> Vec<String> {
@@ -515,6 +548,12 @@ impl Project for GradleProject {
         for b in &self.settings.included_builds {
             out.push(format!("The included build {b} is not shown"));
         }
+        // The machine's Gradle in place of the wrapper, said (decision 39).
+        out.extend(tools::passed_over(
+            tools::Tool::Gradle,
+            &self.program,
+            &self.root,
+        ));
         if let How::WrapperDownloads(url) = &self.program.how {
             let from = tools::host(url).unwrap_or("its distributionUrl");
             out.push(if from == "services.gradle.org" {

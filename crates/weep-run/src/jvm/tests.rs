@@ -966,3 +966,125 @@ fn the_real_gradle_runs_kotlins_main() {
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("tool runs"), "{out}");
 }
+
+/// The wrapper rule said in a line (decision 39): only for the line the
+/// rule started, only where it is the machine's program in place of a
+/// wrapper not downloaded; never for a wrapper's, `java`'s or another
+/// program's line.
+#[test]
+fn a_line_says_the_wrapper_it_passed_over() {
+    use program::{How, Program};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "settings.gradle", "");
+    write(root, "app/build.gradle", "");
+    write(root, "pom.xml", "<project/>");
+    let path = |p: &str| Program {
+        program: p.into(),
+        how: How::Path,
+    };
+    let gradle_path = |_: &Path| path(GRADLE_PROGRAM);
+    let maven_path = |_: &Path, _: Option<&str>| path(MAVEN_PROGRAM);
+    let said = |program: &str, args: &[String], dir: &Path| {
+        wrapper_notice_with(program, args, dir, &gradle_path, &maven_path)
+    };
+    // No wrapper: nothing.
+    assert_eq!(said("gradle", &[], &root.join("app")), None);
+    assert_eq!(said("mvn", &[], root), None);
+    // Wrappers whose distributions are not downloaded.
+    let gradlew = if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    };
+    write(root, gradlew, "");
+    write(
+        root,
+        "gradle/wrapper/gradle-wrapper.properties",
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip\n",
+    );
+    write(root, MAVEN_WRAPPER, "");
+    write(
+        root,
+        ".mvn/wrapper/maven-wrapper.properties",
+        "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n",
+    );
+    let tail = |tool: &str| {
+        format!(" (the build tool's \u{201c}Download the wrapper's {tool}\u{201d} downloads it)")
+    };
+    // A project's folder below the build's root: the root's wrapper.
+    assert_eq!(
+        said("gradle", &["test".into()], &root.join("app")),
+        Some(format!(
+            "gradle from PATH; this project's wrapper asks for Gradle 8.7, not yet downloaded{}",
+            tail("Gradle")
+        ))
+    );
+    assert_eq!(
+        said("mvn", &[], root),
+        Some(format!(
+            "mvn from PATH; this project's wrapper asks for Maven 3.9.9, not yet downloaded{}",
+            tail("Maven")
+        ))
+    );
+    // A wrapper's line, `java`'s, another program: nothing.
+    let gradlew = root.join(gradlew).display().to_string();
+    assert_eq!(said(&gradlew, &[], root), None);
+    assert_eq!(said("sh", &[gradlew], root), None);
+    assert_eq!(said("java", &["Hello.java".into()], root), None);
+    assert_eq!(said("/opt/gradle/bin/gradle", &[], root), None);
+    // The rule chose the wrapper (downloaded): nothing.
+    let wrapper = |r: &Path| Program {
+        program: r.join("gradlew").display().to_string(),
+        how: How::Wrapper,
+    };
+    assert_eq!(
+        wrapper_notice_with("gradle", &[], root, &wrapper, &maven_path),
+        None
+    );
+}
+
+/// "Download the wrapper's Gradle": a `command` row running the wrapper
+/// once with `--version` in the build's root, nothing of the servers'
+/// guard on it, no `--offline`.
+#[test]
+fn the_wrapper_download_row_runs_the_wrapper_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "gradlew", "");
+    let script = root.join("gradlew");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let r = row(wrapper_download_row(
+        "Download the wrapper's Gradle (demo)",
+        &script,
+        root,
+    ));
+    assert_eq!(r.kind, "command");
+    let command = r.command(root, None).unwrap();
+    assert_eq!(command.program, script.display().to_string());
+    assert_eq!(command.args, vec!["--version".to_string()]);
+    assert_eq!(command.cwd, root);
+    assert!(!command.args.iter().any(|a| a == "--offline" || a == "-o"));
+    assert!(!command
+        .env
+        .iter()
+        .any(|(name, _)| name == "JAVA_TOOL_OPTIONS"));
+    // A script that lost its mode runs through `sh`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let command = row(wrapper_download_row("d", &script, root))
+            .command(root, None)
+            .unwrap();
+        assert_eq!(command.program, "sh");
+        assert_eq!(
+            command.args,
+            vec![script.display().to_string(), "--version".to_string()]
+        );
+    }
+}

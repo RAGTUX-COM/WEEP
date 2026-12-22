@@ -437,7 +437,29 @@ The join:
     nothing in the run tab says why. **R**: keep E's rule but say it: a line in the run tab
     or the tree ("gradle 8.14 from PATH; this project's wrapper asks for 8.7, not yet
     downloaded") and a tree action "Download the wrapper's Gradle" that runs the wrapper
-    once. Not built.
+    once. **Decided by the owner on 2026-12-22: the rule kept, said, with the action; built.**
+    The words (`program::passed_over`): "gradle from PATH; this project's wrapper asks for
+    Gradle 8.7, not yet downloaded" (Maven's "mvn from PATH" or "mvn from maven.home
+    (<its mvn>)", "… asks for Maven 3.9.9 …"); the version is read from the wrapper's
+    properties file, `PATH`'s is not known (no process is started to learn it) and is left
+    out; without a readable version "… this project's wrapper's Gradle is not yet
+    downloaded". Said under the command line of every start the rule chose the machine's
+    program for (`weep_run::jvm::wrapper_notice`, through the app's one seam
+    `pack::start_notice`): a run tab's step of a `gradle`, `maven` or `maven-run` row (the
+    trees' rows and the run icons' included) as a row of WEEP's words, as a chain's end is
+    said, with "(the build tool's “Download the wrapper's Gradle” downloads it)"; the
+    Tests tool's console; a debug session's build in its run tab; and the Coverage tool's
+    status line after "through Gradle's JaCoCo", or after its error. A `command` row the user
+    typed `gradle` into says nothing (the rule did not choose it). The build tool's tree
+    says the same words under the tree while it holds, and the root project's row (Maven:
+    the reactor's) offers **"Download the wrapper's Gradle"** / **"Download the wrapper's
+    Maven"** (the row's action `download-wrapper`) while a wrapper is there and its
+    distribution is not downloaded, also where no `gradle` is on `PATH` and any click would
+    download it. The action is a `command` row of the wrapper itself (`gradlew --version`,
+    `mvnw --version`, through `sh` where the script lost its mode), in a run tab, on the
+    user's click: the user's network, nothing of the servers' guard, no `--offline`. When it
+    ends the projects are read again (`reads_again_after`), and with the distribution there
+    the rule takes the wrapper: the words and the action go. Not seen on screen.
 40. **The servers' Gradle daemons are listed in WEEP's cache** (`gradle-daemons/`, through
     `-Dorg.gradle.daemon.registry.base` in the guarded `JAVA_TOOL_OPTIONS`), because a
     user's run reused a guarded daemon and could resolve no host ("The network"). The price:
@@ -738,7 +760,9 @@ nothing; what the user clicks runs as the user's shell would.**
   the option; `weep-lsp`'s live import test finds `registry.bin` in the cache and no
   `daemon` folder in the Gradle home). The option is left out when the cache's path holds
   white space or a quote (`JAVA_TOOL_OPTIONS` is split at spaces; "Left").
-- **Which program** a click starts is one rule too (`weep_run::jvm::program`, "The join").
+- **Which program** a click starts is one rule too (`weep_run::jvm::program`, "The join"),
+  said where it passes over a wrapper not downloaded, and "Download the wrapper's Gradle"
+  (or Maven's) is a click of its own ("For the owner", 39).
 
 | What goes out | When | WEEP's guard |
 |---|---|---|
@@ -751,7 +775,7 @@ nothing; what the user clicks runs as the user's shell would.**
 | Maven Central's `maven-metadata.xml` (rung 5's help) | A build file open with `weep.maven.registryLookups` true in the user's own settings | Off by default; decision 8's exclusions |
 | A JDK | Never by WEEP | Gradle's own toolchain download (`foojay`) is the build's, on the user's click; under the import it is stopped by the guard |
 | The java-debug jar (rung 4) | The user's click | Pinned, size and SHA-256 |
-| A wrapper's Gradle or Maven distribution (`services.gradle.org`, `repo.maven.apache.org`, or the host its properties file names) | A click on a run, test or tree row of a project whose wrapper's distribution is not downloaded, **with no `gradle` (or `mvn`, or Fleet's `maven.home`) on the machine** | The user's act; the build tool's tree names the host before the click. With one on the machine it runs and nothing is fetched |
+| A wrapper's Gradle or Maven distribution (`services.gradle.org`, `repo.maven.apache.org`, or the host its properties file names) | A click on a run, test or tree row of a project whose wrapper's distribution is not downloaded, **with no `gradle` (or `mvn`, or Fleet's `maven.home`) on the machine**; or a click on the tree's "Download the wrapper's Gradle" / "… Maven" (decision 39) | The user's act; the build tool's tree names the host before the click. With one on the machine it runs and nothing is fetched, and that is said ("gradle from PATH; this project's wrapper asks for Gradle 8.7, not yet downloaded") |
 | JaCoCo's agent and report task (the project's repositories), Maven's JaCoCo plugin 0.8.14 (Central) | Run with Coverage, where not yet in the local caches | The user's act |
 
 No test reaches the network: the live tests run under the guard or `--offline` with projects
@@ -1847,8 +1871,12 @@ where the join did not change them.
   (`JAVA_TOOL_OPTIONS` has no quoting): there a user's Gradle run can meet a guarded daemon
   and resolve no host. A Windows user name with a space is the usual case. A way out: the
   option in an `@argfile` named in `JAVA_TOOL_OPTIONS`; not built.
-- **The wrapper rule's cost** ("For the owner", 39): `PATH`'s Gradle for a project whose
-  wrapper is not downloaded, with nothing said in the run tab.
+- **The wrapper rule's cost** ("For the owner", 39, decided 2026-12-22): `PATH`'s Gradle
+  for a project whose wrapper is not downloaded, now said in the run tab, the Tests tool,
+  a debug session's build, Coverage and the tree, with "Download the wrapper's Gradle" (and
+  Maven's) on the tree's root row. `PATH`'s own version is not said (WEEP does not run
+  `gradle --version` to learn it). The said line and the action were tested as plain
+  functions only, not seen on screen.
 - **Maven test debugging takes port 5005** (Surefire's default): one such session at a time,
   and a port in use before the run means no attach. A row's own
   `-Dmaven.surefire.debug=<options>` with another port is not read. Failsafe's
@@ -1869,7 +1897,7 @@ where the join did not change them.
 - Reloaded Gradle tasks are per window: a new window reads the scripts' plugins again until
   its own Reload.
 - **Not built**: the JDT LS install on a click (decision 9); the Maven effective model;
-  "Download the wrapper's Gradle"; Fleet's "Show Gradle / Maven project auto-import widget"
+  Fleet's "Show Gradle / Maven project auto-import widget"
   (a row in Settings; this pack does nothing with it); rung 6 (candidates in "Rungs").
 - **Not run**: the real Maven Central.
 
@@ -1877,8 +1905,9 @@ where the join did not change them.
 
 One list for the whole pack, at "Decisions", "For the owner": 49 points, each a choice made
 with the owner away and standing as built. The join's own are 39 to 49; the three it most
-wants an answer to are **39** (which Gradle or Maven starts: the wrapper only once
-downloaded, as built, or always), **9** (what the day's earlier lanes left in the real home)
+wanted an answer to were **39** (which Gradle or Maven starts; answered by the owner on
+2026-12-22: the wrapper only once downloaded, as built, now said, with "Download the
+wrapper's Gradle"), **9** (what the day's earlier lanes left in the real home)
 and **49** (the Maven Central test and the user agent). Of the lanes' points the weightiest
 remain 1 (the Kotlin server), 3 (imports that run build scripts by default), 27 (the pinned
 java-debug jar and its source) and 10 (the detected JDK applied without a choice).

@@ -239,6 +239,7 @@ fn the_wrapper_is_the_program_once_its_maven_is_downloaded() {
                 profile: None,
             }],
             missing: Vec::new(),
+            choose: program,
         };
         write(
             root,
@@ -259,6 +260,93 @@ fn the_wrapper_is_the_program_once_its_maven_is_downloaded() {
         let (_, notes) = words(corp);
         assert_eq!(notes, ["mvnw downloads Maven from nexus.corp.example (not Maven Central) on the first click"]);
     }
+}
+
+/// Decision 39, Maven's half: with a wrapper whose Maven is not
+/// downloaded, the reactor's row says the machine's Maven that runs in its
+/// place (`PATH`'s, or Fleet's `maven.home`) and offers "Download the
+/// wrapper's Maven", which runs `mvnw --version` once and reads the
+/// projects again; with the wrapper's Maven there, neither.
+#[test]
+fn a_wrapper_not_downloaded_is_said_and_its_download_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "pom.xml",
+        "<project><groupId>g</groupId><artifactId>demo</artifactId><version>1</version></project>",
+    );
+    let script = root.join(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" });
+    write(
+        root,
+        script.file_name().unwrap().to_str().unwrap(),
+        "#!/bin/sh\n",
+    );
+    write(
+        root,
+        ".mvn/wrapper/maven-wrapper.properties",
+        "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n",
+    );
+    fn on_path(_: &Path, _: Option<&str>) -> Program {
+        Program {
+            program: "mvn".into(),
+            how: How::Path,
+        }
+    }
+    fn at_home(_: &Path, _: Option<&str>) -> Program {
+        Program {
+            program: "/opt/maven/bin/mvn".into(),
+            how: How::Home,
+        }
+    }
+    fn downloaded(root: &Path, _: Option<&str>) -> Program {
+        Program {
+            program: root.join("mvnw").display().to_string(),
+            how: How::Wrapper,
+        }
+    }
+    let offered = |p: &dyn Project| {
+        p.tree(&Value::Null)[0]
+            .actions
+            .iter()
+            .map(|a| (a.id.to_string(), a.label.clone()))
+            .collect::<Vec<_>>()
+    };
+    let download = (
+        DOWNLOAD_WRAPPER.to_string(),
+        "Download the wrapper's Maven".to_string(),
+    );
+    let p = load_choosing(root, on_path).unwrap();
+    assert_eq!(
+        p.notes(&Value::Null),
+        ["mvn from PATH; this project's wrapper asks for Maven 3.9.9, not yet downloaded"]
+    );
+    assert!(offered(p.as_ref()).contains(&download));
+    let launch = p
+        .launch(&Value::Null, "module:.", DOWNLOAD_WRAPPER)
+        .unwrap();
+    assert_eq!(launch.row["type"], "command");
+    assert_eq!(launch.row["name"], "Download the wrapper's Maven (demo)");
+    assert_eq!(
+        launch.row["args"].as_array().unwrap().last().unwrap(),
+        "--version"
+    );
+    assert!(p.reads_again_after("module:.", DOWNLOAD_WRAPPER));
+    let p = load_choosing(root, at_home).unwrap();
+    assert_eq!(
+        p.notes(&Value::Null),
+        ["mvn from maven.home (/opt/maven/bin/mvn); this project's wrapper asks for Maven 3.9.9, not yet downloaded"]
+    );
+    let p = load_choosing(root, downloaded).unwrap();
+    assert!(p.notes(&Value::Null).is_empty());
+    assert!(!offered(p.as_ref()).contains(&download));
+    assert!(p
+        .launch(&Value::Null, "module:.", DOWNLOAD_WRAPPER)
+        .is_none());
+    std::fs::remove_file(&script).unwrap();
+    let p = load_choosing(root, on_path).unwrap();
+    assert!(p.notes(&Value::Null).is_empty());
+    assert!(!offered(p.as_ref()).contains(&download));
 }
 
 /// The scratch homes a live test gives every JVM, so that nothing is

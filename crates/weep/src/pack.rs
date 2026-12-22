@@ -358,6 +358,21 @@ pub fn run_notice(kind: &str, line: &str, args: &[String]) -> Option<String> {
         .flatten()
 }
 
+/// What a step says before its output, in WEEP's words, by the step's type
+/// (`None`: any type, for a Tests tool's run, a debug session's build or
+/// coverage, whose lines the type's own rule composed): the Java and
+/// Kotlin pack's wrapper rule, where it started the machine's Gradle or
+/// Maven in place of the project's wrapper whose distribution is not
+/// downloaded (`weep_run::jvm::wrapper_notice`, decision 39). A row of
+/// another type (a `command` row the user typed `gradle` into) says
+/// nothing: the rule did not choose its program.
+pub fn start_notice(kind: Option<&str>, command: &weep_run::Command) -> Option<String> {
+    if kind.is_some_and(|k| !weep_run::jvm::is_row(k)) {
+        return None;
+    }
+    weep_run::jvm::wrapper_notice(&command.program, &command.args, &command.cwd)
+}
+
 /// C and C++: whether a run of this `"type"` can leave its build tool's
 /// projects reading otherwise, so that they are read again when it ends:
 /// a CMake row's configure writes the reply the targets are read from.
@@ -2029,6 +2044,41 @@ mod tests {
             .unwrap()
             .contains("dotnet restore /w/App.csproj"));
         assert_eq!(run_notice("command", line, &[]), None);
+    }
+
+    /// The wrapper rule's line (decision 39) comes only from a row whose
+    /// program the rule chose, and only where a wrapper is passed over:
+    /// a `command` row, a `java` line or a build with no wrapper say
+    /// nothing. (When it is said, and its words: `weep_run::jvm`'s and
+    /// `program`'s tests, with the rule's choice given.)
+    #[test]
+    fn a_start_notice_comes_only_from_the_rules_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
+        let command = |program: &str| Command {
+            program: program.into(),
+            args: vec!["build".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: format!("{program} build"),
+        };
+        // No wrapper: nothing, whatever the type.
+        assert_eq!(start_notice(Some("gradle"), &command("gradle")), None);
+        assert_eq!(start_notice(None, &command("gradle")), None);
+        // A wrapper not downloaded: a `command` row and `java` say nothing.
+        let gradlew = if cfg!(windows) {
+            "gradlew.bat"
+        } else {
+            "gradlew"
+        };
+        std::fs::write(root.join(gradlew), "").unwrap();
+        assert_eq!(start_notice(Some("command"), &command("gradle")), None);
+        assert_eq!(
+            start_notice(Some("java-source-run"), &command("java")),
+            None
+        );
+        assert_eq!(start_notice(Some("cargo"), &command("cargo")), None);
     }
 
     /// The Java and Kotlin pack's rung 3 (rule 4): the Tests tool, the

@@ -143,8 +143,10 @@ enum OutLine {
     Text(SharedString, bool),
     Fix(usize),
     Command(SharedString),
-    /// The chain ended early ([`halt_note`]): whether by a failure (else
-    /// the user's stop).
+    /// WEEP's own words in the output: the chain ended early
+    /// ([`halt_note`]), whether by a failure (else the user's stop); or,
+    /// not failed, what a step says before it runs
+    /// (`pack::start_notice`).
     Note(SharedString, bool),
 }
 
@@ -167,7 +169,7 @@ struct Row {
     fix: Option<usize>,
     /// The step whose output it is (its working directory for the links).
     step: usize,
-    /// The chain's end row ([`OutLine::Note`]): whether by a failure.
+    /// A row of WEEP's words ([`OutLine::Note`]): whether by a failure.
     note: Option<bool>,
 }
 
@@ -869,6 +871,12 @@ impl RunView {
         });
         self.step_args = command.args.clone();
         self.notice = None;
+        // The Java and Kotlin pack: the machine's Gradle or Maven started
+        // in place of a wrapper not downloaded, said before the output
+        // (`pack::start_notice`, decision 39), as a chain's end is.
+        if let Some(said) = crate::pack::start_notice(Some(&step.kind), &command) {
+            self.lines.push(OutLine::Note(said.into(), false));
+        }
         // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {

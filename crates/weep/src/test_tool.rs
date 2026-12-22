@@ -760,6 +760,12 @@ impl TestTool {
         self.tree.begin_run(rerun);
         self.console
             .push((plan.source().display.clone().into(), false));
+        // The Java and Kotlin pack: the machine's Gradle or Maven started in
+        // place of a wrapper not downloaded, said under the line
+        // (`pack::start_notice`, decision 39).
+        if let Some(said) = crate::pack::start_notice(None, plan.command()) {
+            self.console.push((said.into(), false));
+        }
         match self.spawn(plan.as_ref(), false, cx) {
             Ok(process) => {
                 self.run = Some(process);

@@ -319,6 +319,126 @@ pub fn maven_with(
     }
 }
 
+/// The Gradle version a wrapper's distribution URL names (`8.14.4`, from
+/// `gradle-8.14.4-bin.zip` or `-all.zip`).
+pub fn gradle_wrapper_version(url: &str) -> Option<String> {
+    let name = distribution_name(url)?;
+    let v = name.strip_prefix("gradle-")?;
+    let v = v
+        .strip_suffix("-bin")
+        .or_else(|| v.strip_suffix("-all"))
+        .unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The Maven version a wrapper's distribution URL names (`3.9.9`, from
+/// `apache-maven-3.9.9-bin.zip`).
+pub fn maven_wrapper_version(url: &str) -> Option<String> {
+    let name = distribution_name(url)?;
+    let v = name.strip_prefix("apache-maven-")?;
+    let v = v.strip_suffix("-bin").unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The two build tools the rule chooses a program for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Gradle,
+    Maven,
+}
+
+impl Tool {
+    /// Its name in WEEP's words.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Gradle => "Gradle",
+            Tool::Maven => "Maven",
+        }
+    }
+
+    /// The build tool's tree's action that runs the wrapper once, so that
+    /// its distribution is downloaded (WEEP's words).
+    pub fn download_label(self) -> &'static str {
+        match self {
+            Tool::Gradle => "Download the wrapper's Gradle",
+            Tool::Maven => "Download the wrapper's Maven",
+        }
+    }
+
+    /// The project's wrapper script in `root`.
+    pub fn wrapper(self, root: &Path) -> Option<PathBuf> {
+        match self {
+            Tool::Gradle => gradle_wrapper(root),
+            Tool::Maven => maven_wrapper(root),
+        }
+    }
+
+    /// The version the wrapper in `root` asks for, read from its
+    /// properties file (nothing is run).
+    pub fn wrapper_version(self, root: &Path) -> Option<String> {
+        match self {
+            Tool::Gradle => gradle_wrapper_url(root).and_then(|u| gradle_wrapper_version(&u)),
+            Tool::Maven => maven_wrapper_url(root).and_then(|u| maven_wrapper_version(&u)),
+        }
+    }
+}
+
+/// Whether the project in `root` has a wrapper whose distribution is not
+/// downloaded, `chosen` being the rule's program for it: the wrapper's
+/// script is there and the rule did not take it as [`How::Wrapper`]. While
+/// so, the build tool's tree offers [`Tool::download_label`].
+pub fn wrapper_not_downloaded(tool: Tool, chosen: &Program, root: &Path) -> bool {
+    chosen.how != How::Wrapper && tool.wrapper(root).is_some()
+}
+
+/// What is said where the rule starts the machine's Gradle or Maven
+/// (`PATH`'s, or Fleet's `maven.home`) although the project in `root` has
+/// a wrapper whose distribution is not downloaded ([`passed_over_words`]);
+/// `None` where it starts the wrapper, or the project has none. The
+/// wanted version is read from the wrapper's properties file; `PATH`'s is
+/// not known (no process is started to learn it), so it is not said.
+pub fn passed_over(tool: Tool, chosen: &Program, root: &Path) -> Option<String> {
+    if !matches!(chosen.how, How::Path | How::Home) {
+        return None;
+    }
+    tool.wrapper(root)?;
+    Some(passed_over_words(
+        tool,
+        chosen,
+        tool.wrapper_version(root).as_deref(),
+    ))
+}
+
+/// [`passed_over`]'s words: `gradle from PATH; this project's wrapper
+/// asks for Gradle 8.7, not yet downloaded`, `mvn from maven.home
+/// (/opt/maven/bin/mvn); …`; without a version `… this project's
+/// wrapper's Gradle is not yet downloaded`.
+pub fn passed_over_words(tool: Tool, chosen: &Program, wanted: Option<&str>) -> String {
+    let used = match (tool, &chosen.how) {
+        (Tool::Maven, How::Home) => format!("mvn from maven.home ({})", chosen.program),
+        (Tool::Maven, _) => "mvn from PATH".to_string(),
+        (Tool::Gradle, _) => "gradle from PATH".to_string(),
+    };
+    let name = tool.name();
+    match wanted {
+        Some(v) => {
+            format!("{used}; this project's wrapper asks for {name} {v}, not yet downloaded")
+        }
+        None => format!("{used}; this project's wrapper's {name} is not yet downloaded"),
+    }
+}
+
+/// [`passed_over`]'s words as a run says them before its output: with
+/// where the download is offered (the build tool's tree,
+/// [`Tool::download_label`]).
+pub fn passed_over_said(tool: Tool, chosen: &Program, root: &Path) -> Option<String> {
+    let words = passed_over(tool, chosen, root)?;
+    Some(format!(
+        "{words} (the build tool's \u{201c}{}\u{201d} downloads it)",
+        tool.download_label()
+    ))
+}
+
 /// Fleet's `maven.home` and `maven.user.settings` of a workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MavenSettings {
@@ -497,6 +617,108 @@ mod tests {
         std::fs::write(dist.join("mvn"), "").unwrap();
         let m = maven_with(&root, mh.to_str(), Some(&home), true);
         assert_eq!(m.how, How::Wrapper);
+    }
+
+    #[test]
+    fn a_wrappers_version_is_read_from_its_url() {
+        let g = "https://services.gradle.org/distributions/gradle-8.7-bin.zip";
+        assert_eq!(gradle_wrapper_version(g).as_deref(), Some("8.7"));
+        let g = "https://services.gradle.org/distributions/gradle-8.14.4-all.zip";
+        assert_eq!(gradle_wrapper_version(g).as_deref(), Some("8.14.4"));
+        let m = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip";
+        assert_eq!(maven_wrapper_version(m).as_deref(), Some("3.9.9"));
+        assert_eq!(gradle_wrapper_version("https://example.com/odd.zip"), None);
+        assert_eq!(maven_wrapper_version(g), None);
+    }
+
+    /// The words, each branch: `PATH`'s Gradle, `PATH`'s and
+    /// `maven.home`'s Maven, a version known or not.
+    #[test]
+    fn the_passed_over_wrapper_is_said_in_words() {
+        let path = |p: &str| Program {
+            program: p.into(),
+            how: How::Path,
+        };
+        assert_eq!(
+            passed_over_words(Tool::Gradle, &path("gradle"), Some("8.7")),
+            "gradle from PATH; this project's wrapper asks for Gradle 8.7, not yet downloaded"
+        );
+        assert_eq!(
+            passed_over_words(Tool::Gradle, &path("gradle"), None),
+            "gradle from PATH; this project's wrapper's Gradle is not yet downloaded"
+        );
+        assert_eq!(
+            passed_over_words(Tool::Maven, &path("mvn"), Some("3.9.9")),
+            "mvn from PATH; this project's wrapper asks for Maven 3.9.9, not yet downloaded"
+        );
+        let home = Program {
+            program: "/opt/maven/bin/mvn".into(),
+            how: How::Home,
+        };
+        assert_eq!(
+            passed_over_words(Tool::Maven, &home, Some("3.9.9")),
+            "mvn from maven.home (/opt/maven/bin/mvn); this project's wrapper asks for Maven 3.9.9, not yet downloaded"
+        );
+    }
+
+    /// When it is said and when the download is offered: only with a
+    /// wrapper not downloaded; said only where the machine's program
+    /// starts in its place, offered also where the wrapper itself will
+    /// download on the click.
+    #[test]
+    fn the_passed_over_wrapper_is_said_only_while_not_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, home) = (dir.path().join("p"), dir.path().join("home"));
+        std::fs::create_dir_all(&root).unwrap();
+        // No wrapper: nothing said, nothing offered.
+        let g = gradle_with(&root, Some(&home), true);
+        assert_eq!(passed_over(Tool::Gradle, &g, &root), None);
+        assert!(!wrapper_not_downloaded(Tool::Gradle, &g, &root));
+        let m = maven_with(&root, None, Some(&home), true);
+        assert_eq!(passed_over(Tool::Maven, &m, &root), None);
+        assert!(!wrapper_not_downloaded(Tool::Maven, &m, &root));
+        wrapped(&root, true);
+        wrapped(&root, false);
+        // Not downloaded, `PATH`'s in its place: said, and offered.
+        let g = gradle_with(&root, Some(&home), true);
+        assert_eq!(
+            passed_over(Tool::Gradle, &g, &root).as_deref(),
+            Some("gradle from PATH; this project's wrapper asks for Gradle 8.14.4, not yet downloaded")
+        );
+        assert!(wrapper_not_downloaded(Tool::Gradle, &g, &root));
+        assert_eq!(
+            passed_over_said(Tool::Gradle, &g, &root).as_deref(),
+            Some("gradle from PATH; this project's wrapper asks for Gradle 8.14.4, not yet downloaded (the build tool's \u{201c}Download the wrapper's Gradle\u{201d} downloads it)")
+        );
+        let m = maven_with(&root, None, Some(&home), true);
+        assert_eq!(
+            passed_over(Tool::Maven, &m, &root).as_deref(),
+            Some("mvn from PATH; this project's wrapper asks for Maven 3.9.9, not yet downloaded")
+        );
+        assert!(wrapper_not_downloaded(Tool::Maven, &m, &root));
+        // Nothing on `PATH`: the wrapper starts (and downloads); nothing
+        // passed over to say, the download still offered.
+        let g = gradle_with(&root, Some(&home), false);
+        assert_eq!(passed_over(Tool::Gradle, &g, &root), None);
+        assert!(wrapper_not_downloaded(Tool::Gradle, &g, &root));
+        // Downloaded: the wrapper; nothing said, nothing offered.
+        let bin = if cfg!(windows) {
+            "gradle.bat"
+        } else {
+            "gradle"
+        };
+        let dist = home.join("wrapper/dists/gradle-8.14.4-bin/abc/gradle-8.14.4/bin");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join(bin), "").unwrap();
+        let g = gradle_with(&root, Some(&home), true);
+        assert_eq!(passed_over(Tool::Gradle, &g, &root), None);
+        assert!(!wrapper_not_downloaded(Tool::Gradle, &g, &root));
+        let dist = home.join("wrapper/dists/apache-maven-3.9.9/h1/bin");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("mvn"), "").unwrap();
+        let m = maven_with(&root, None, Some(&home), true);
+        assert_eq!(passed_over(Tool::Maven, &m, &root), None);
+        assert!(!wrapper_not_downloaded(Tool::Maven, &m, &root));
     }
 
     #[test]

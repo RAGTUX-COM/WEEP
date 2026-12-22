@@ -1313,6 +1313,12 @@ impl DebugSession {
         self.origin = Some(Origin::Prelude(prelude.clone(), adapter.clone()));
         self.follow_breakpoints(cx);
         self.push_output(RunLineKind::Command, prelude.command.display.clone());
+        // The Java and Kotlin pack: a debugged Gradle or Maven line on the
+        // machine's program in place of a wrapper not downloaded, said
+        // (`pack::start_notice`, decision 39).
+        if let Some(said) = crate::pack::start_notice(None, &prelude.command) {
+            self.push_output(RunLineKind::Stdout, said);
+        }
         let (tx, mut rx) = unbounded::<()>();
         let run = match weep_run::Run::spawn(&prelude.command, move || {
             let _ = tx.unbounded_send(());
