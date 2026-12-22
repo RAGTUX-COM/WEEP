@@ -206,7 +206,7 @@ pub struct RunView {
     compiler: Option<Vec<(PathBuf, cargo_messages::Diagnostic)>>,
     /// C and C++: the step's compiler messages read from its text (a
     /// CMake build's), with the folder their files are under.
-    text_messages: Option<(weep_cmake::messages::Reader, PathBuf)>,
+    text_messages: Option<(crate::pack::TextMessages, PathBuf)>,
     /// The step's command line and what a line of its output said of a
     /// failure (`pack::run_notice`), said when the step fails.
     step_args: Vec<String>,
@@ -835,7 +835,8 @@ impl RunView {
                 self.compiler.get_or_insert_with(Vec::new);
             }
         }
-        // C and C++: a CMake build's messages are its text's.
+        // C and C++: a CMake build's messages are its text's; a build
+        // tool's text lines (the Go pack's `go build`, `go vet`) too.
         self.text_messages = crate::pack::text_messages(&step.kind, &command).map(|reader| {
             self.compiler.get_or_insert_with(Vec::new);
             (reader, command.cwd.clone())

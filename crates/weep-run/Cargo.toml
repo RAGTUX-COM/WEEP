@@ -15,6 +15,10 @@ weep-toolchain.workspace = true
 weep-cmake.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The Go pack's rung 3: Go's coverage profile as the Coverage tool's neutral shape
+# (`testing::go::cover`), the coverer a build tool hands the tool. weep-cmake already
+# brings it in.
+weep-cargo.workspace = true
 
 # The run's process group: `kill`, `waitid` and SIGCHLD's disposition,
 # which the standard library has no calls for.

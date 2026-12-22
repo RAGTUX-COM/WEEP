@@ -69,6 +69,7 @@ pub mod command;
 pub mod dotnet;
 pub mod event;
 pub mod failure;
+pub mod go;
 pub mod python;
 pub mod runner;
 pub mod tree;

@@ -339,3 +339,32 @@ Steps 16 and 17 together:
 4. Both: the Database tool's note of an open encrypted and tunnelled connection reads
    "PostgreSQL 17.x, TLS, SSH" and its tooltip names the TLS version and the SSH host; at the
    panel's narrowest the row's name stays readable.
+
+## Go
+
+Built and seen on Linux only (`docs/go.md`, "What was seen"); nothing of it was run on Windows
+or macOS. With Go 1.26 installed the usual way (the MSI into `C:\Program Files\Go`; on macOS
+the `.pkg` into `/usr/local/go`, or Homebrew's), gopls and Delve on `PATH` or installed from the
+links:
+
+Windows:
+
+1. A folder with a `go.work` and two modules: the status item "Go go1.26.x windows/amd64", the
+   "Toolchains" selector listing `C:\Program Files\Go` (and each `%USERPROFILE%\sdk\go*`), a
+   `go.roots` entry added by hand found.
+2. gopls' install link and Delve's: each runs `go.exe install` into WEEP's folder (`GOBIN`) with
+   no console window, and the installed `gopls.exe`/`dlv.exe` is found afterwards; the user's
+   own in `%USERPROFILE%\go\bin` is found first (Delve) or after WEEP's (gopls).
+3. A run from `func main` (`go run .` in its module's folder), the Go tool's rows (`go vet
+   ./...`): the findings `.\main.go:33:14: …` reach Problems with the backslash path; the
+   paths with a drive letter (`C:\…\b.go:3:17:`) too.
+4. Tests from the gutter and the Tests tool with subtests folding; Run with Coverage (the
+   profile in `%TEMP%`, removed after); a failed build's lines in "(build failed)".
+5. Delve: a `go` row and a test debugged to a stop, goroutines, a slice paged; attach by pid
+   (Windows needs no ptrace rule; Delve may need the console's privileges), the window closed
+   while attached: the program runs on.
+
+macOS (Intel and Apple Silicon): items 1 to 5, with Delve's own code signing (`dlv` from
+`go install` is unsigned: macOS asks for the developer tools' permission on the first debug,
+`DevToolsSecurity -enable`; note the words), the usual folders `/usr/local/go` and
+`/opt/homebrew/opt/go/libexec`.

@@ -89,6 +89,10 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
         Language::FSharpSignature => tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
         Language::Razor => tree_sitter_razor_modern::LANGUAGE.into(),
+        Language::Go => tree_sitter_go::LANGUAGE.into(),
+        Language::GoMod => tree_sitter_go_modules::LANGUAGE_GOMOD.into(),
+        Language::GoSum => tree_sitter_go_modules::LANGUAGE_GOSUM.into(),
+        Language::GoWork => tree_sitter_go_modules::LANGUAGE_GOWORK.into(),
         Language::Pack(grammar) => grammar.language().clone(),
     })
 }
@@ -866,6 +870,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             | Language::C
             | Language::Cpp
             | Language::CSharp
+            | Language::Go
             | Language::Css
             | Language::Scss
             | Language::Less,
@@ -939,6 +944,13 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),
+        // The Go pack: a `go.mod`'s or `go.work`'s directive block between
+        // its parentheses (`require (` … `)`).
+        (
+            Language::GoMod | Language::GoWork,
+            "module_directive" | "require_directive" | "exclude_directive" | "replace_directive"
+            | "retract_directive" | "tool_directive" | "ignore_directive" | "use_directive",
+        ) => crate::go::directive_fold(node),
         // A block, from its head's `:` to its last line of code; a string
         // over several lines (a docstring) between its quotes.
         (Language::Python, "block") => python_block_fold(node, text),

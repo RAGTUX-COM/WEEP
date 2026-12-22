@@ -919,6 +919,13 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "On: the project names you list in pyproject.toml or a requirements file are sent to pypi.org to show their versions, unless the project names another index. Off: WEEP sends nothing",
                     ),
+                    // The Go pack, WEEP's own row (`docs/go.md`, rung 5).
+                    described(
+                        "Look up modules on the Go module proxy",
+                        "weep.go.registryLookups",
+                        "false",
+                        "On: the module paths you list in go.mod are sent to the module proxy GOPROXY names (proxy.golang.org by default) to show their versions, unless GOPRIVATE or GONOPROXY names them or go.mod replaces them with a folder. Off: WEEP sends nothing",
+                    ),
                 ],
             },
             Group {

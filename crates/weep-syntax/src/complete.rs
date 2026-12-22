@@ -145,6 +145,11 @@ fn inside_string_or_comment(
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Jig => matches!(kind, "string" | "raw_string" | "backtick"),
             Language::Python => matches!(kind, "string" | "concatenated_string"),
+            Language::Go => matches!(
+                kind,
+                "interpreted_string_literal" | "raw_string_literal" | "rune_literal"
+            ),
+            Language::GoMod | Language::GoSum | Language::GoWork => false,
             Language::CSharp | Language::Razor => matches!(
                 kind,
                 "string_literal"
@@ -327,6 +332,37 @@ const CSHARP_LISTS: &[&str] = &[
     "property_pattern_clause",
 ];
 
+/// Go's lists: their items end `,` (gofmt's: a list whose closer stands on
+/// a line of its own ends every item with one).
+const GO_LISTS: &[&str] = &[
+    "argument_list",
+    "parameter_list",
+    "type_parameter_list",
+    "type_arguments",
+    "literal_value",
+];
+
+/// Go's blocks: their statements end nothing.
+const GO_BLOCKS: &[&str] = &[
+    "block",
+    "field_declaration_list",
+    "interface_type",
+    "import_spec_list",
+    "const_declaration",
+    "var_spec_list",
+    "type_declaration",
+];
+
+/// What holds Go's statements without a closer of its own: the file and a
+/// `case`.
+const GO_ROOTS: &[&str] = &[
+    "source_file",
+    "expression_case",
+    "type_case",
+    "default_case",
+    "communication_case",
+];
+
 /// C#'s blocks: their items end `;` (a property's accessors too).
 const CSHARP_BLOCKS: &[&str] = &["block", "declaration_list", "accessor_list", "switch_body"];
 
@@ -348,6 +384,8 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         }
         Language::Python => [PYTHON_LISTS, &[], PYTHON_ROOTS],
         Language::CSharp => [CSHARP_LISTS, CSHARP_BLOCKS, CSHARP_ROOTS],
+        Language::Go => [GO_LISTS, GO_BLOCKS, GO_ROOTS],
+        Language::GoMod | Language::GoSum | Language::GoWork => return None,
         Language::C
         | Language::Cpp
         | Language::FSharp
@@ -420,6 +458,11 @@ fn statement_start(
                 CSHARP_ROOTS.contains(&kind),
                 CSHARP_BLOCKS.contains(&kind) || CSHARP_LISTS.contains(&kind),
             ),
+            Language::Go => (
+                GO_ROOTS.contains(&kind),
+                GO_BLOCKS.contains(&kind) || GO_LISTS.contains(&kind),
+            ),
+            Language::GoMod | Language::GoSum | Language::GoWork => return None,
             Language::C
             | Language::Cpp
             | Language::FSharp
@@ -556,7 +599,10 @@ fn several_lines(
         return None;
     }
     // A block's brace is no list's: the tree lost the statement.
-    if (language == Language::Rust || is_web(language) || language == Language::CSharp)
+    if (language == Language::Rust
+        || is_web(language)
+        || language == Language::CSharp
+        || language == Language::Go)
         && outer.iter().any(|&&(open, at)| {
             let before = text[line_bounds(text, at).0..at].trim();
             open == '{'
@@ -599,7 +645,7 @@ fn several_lines(
     }
     let trailing_comma = matches!(
         language,
-        Language::Rust | Language::Toml | Language::Python | Language::CSharp
+        Language::Rust | Language::Toml | Language::Python | Language::CSharp | Language::Go
     ) || is_web(language);
     let mut tail_at = None;
     for &&(open, at) in outer.iter().rev() {
@@ -648,6 +694,19 @@ fn several_lines(
                 ';'
             });
         }
+        // Go ends no statement; a list's item takes its `,`.
+        Language::Go => {
+            if takes_body(language, Some(tree), item, head) {
+                insert.push_str(&format!(" {{\n{item_indent}{unit}"));
+                let caret = insert.len() + tail_len;
+                insert.push_str(&format!("\n{item_indent}}}"));
+                let text = with_tail(insert, tail, tail_at);
+                return Some(StatementEdit { range, text, caret });
+            }
+            if list_item(language, Some(tree), in_tree) {
+                insert.push(',');
+            }
+        }
         Language::Json => {
             let next = next_code_line(&text[end..]);
             if next.is_some_and(|(_, rest)| !rest.starts_with(['}', ']'])) {
@@ -678,6 +737,9 @@ fn several_lines(
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::GoMod
+        | Language::GoSum
+        | Language::GoWork
         | Language::Pack(_)
         | Language::Sql => {}
     }
@@ -835,6 +897,27 @@ fn complete_line(
                 });
             }
         }
+        // Go: a head takes its body; a list's item its `,`; nothing ends a
+        // statement (gofmt writes no `;`).
+        Language::Go => {
+            let first = start + indent.len();
+            if takes_body(language, tree, first, &finished)
+                && !ends_with_any(&finished, &["}", "{"])
+            {
+                let text = format!("{insert} {{{tail}\n{indent}{unit}");
+                let caret = text.len();
+                let text = format!("{text}\n{indent}}}");
+                return StatementEdit {
+                    range: start + scan.code_end..line_end,
+                    text,
+                    caret,
+                };
+            }
+            if list_item(language, tree, first) && !ends_with_any(&finished, &[",", "{", "(", "["])
+            {
+                insert.push(',');
+            }
+        }
         Language::Json => {
             let continues = next.is_some_and(|(_, rest)| !rest.starts_with(['}', ']']));
             if continues && !ends_with_any(&finished, &[",", "{", "[", ":"]) {
@@ -879,6 +962,9 @@ fn complete_line(
         | Language::Svelte
         | Language::Astro
         | Language::Jig
+        | Language::GoMod
+        | Language::GoSum
+        | Language::GoWork
         | Language::Pack(_)
         | Language::Sql => {}
     }
@@ -925,6 +1011,18 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         | Language::TypeScript
         | Language::Tsx
         | Language::CSharp => open == '{',
+        // Go's `{`, and the `(` of a grouped `import`, `const`, `var` or
+        // `type`.
+        Language::Go => {
+            open == '{'
+                || (open == '('
+                    && matches!(
+                        first_word(code.trim_start()),
+                        "import" | "const" | "var" | "type"
+                    ))
+        }
+        Language::GoMod | Language::GoWork => open == '(',
+        Language::GoSum => false,
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
@@ -993,7 +1091,10 @@ fn rust_complete(code: &str) -> bool {
 fn list_item(language: Language, tree: Option<&SyntaxTree>, first: usize) -> bool {
     tree.and_then(|tree| container_around(language, tree, first))
         .is_some_and(|kind| {
-            RUST_LISTS.contains(&kind) || WEB_LISTS.contains(&kind) || CSHARP_LISTS.contains(&kind)
+            RUST_LISTS.contains(&kind)
+                || WEB_LISTS.contains(&kind)
+                || CSHARP_LISTS.contains(&kind)
+                || (language == Language::Go && GO_LISTS.contains(&kind))
         })
 }
 
@@ -1012,6 +1113,8 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
             let member = tree.and_then(|t| csharp_member_of(t, first));
             is_csharp_head(code, member)
         }
+        Language::Go => is_go_head(code),
+        Language::GoMod | Language::GoSum | Language::GoWork => false,
         Language::C
         | Language::Cpp
         | Language::FSharp
@@ -1070,6 +1173,25 @@ fn is_web_head(code: &str, in_class: bool) -> bool {
             (Some(_), None) => true,
             _ => false,
         },
+    }
+}
+
+/// Go's block heads: `if`, `for`, `switch`, `select`, `func` (a function's
+/// or a method's declaration; a literal is an expression's), an `else`
+/// (with an `if` or alone) and a type's `struct` or `interface`, unless the
+/// line already holds its `{`.
+fn is_go_head(code: &str) -> bool {
+    let code = code.trim_start_matches('}').trim_start();
+    if code.contains('{') {
+        return false;
+    }
+    let word = first_word(code);
+    let rest = code[word.len()..].trim_start();
+    match word {
+        "if" | "for" | "switch" | "select" | "func" => true,
+        "else" => rest.is_empty() || is_go_head(rest),
+        "type" => code.ends_with("struct") || code.ends_with("interface"),
+        _ => false,
     }
 }
 
@@ -1235,8 +1357,12 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::C
             | Language::Cpp
             | Language::CSharp
+            | Language::Go
+            | Language::GoMod
+            | Language::GoWork
             | Language::FSharp
             | Language::FSharpSignature => rest.starts_with("//"),
+            Language::GoSum => false,
             Language::Toml | Language::Jig | Language::Python => b == b'#',
             Language::Sql => rest.starts_with("--"),
             // A pack's grammar: its row's line comment.
@@ -1260,9 +1386,12 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
         }
         let block = match language {
             Language::FSharp | Language::FSharpSignature => Some(("(*", "*)")),
-            Language::Rust | Language::C | Language::Cpp | Language::Sql | Language::CSharp => {
-                Some(("/*", "*/"))
-            }
+            Language::Rust
+            | Language::C
+            | Language::Cpp
+            | Language::Sql
+            | Language::CSharp
+            | Language::Go => Some(("/*", "*/")),
             _ if is_web(language) => Some(("/*", "*/")),
             _ => None,
         };
@@ -1362,6 +1491,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {
                 Some((1, "`", true))
             }
+            // Go's rune and its raw string (no escapes in it).
+            (Language::Go, b'\'') => Some((1, "'", true)),
+            (Language::Go | Language::GoMod | Language::GoWork, b'`') => Some((1, "`", false)),
             (_, b'"') => Some((1, "\"", true)),
             _ => None,
         };

@@ -147,7 +147,16 @@ pub(in crate::workspace) fn status_words(
     chosen: Option<&str>,
 ) -> ToolchainStatus {
     // Fleet's pattern: "Select Node.js Interpreter...".
-    let tooltip: SharedString = format!("Select {} {}...", kind.name, kind.noun).into();
+    let mut tooltip = format!("Select {} {}...", kind.name, kind.noun);
+    // A pin nothing installed meets while one with a version runs (Go's
+    // `go 1.99` under `GOTOOLCHAIN=local`): said where the pointer rests.
+    if let (Some(missing), Some(t)) = (&found.missing, found.effective(chosen)) {
+        if t.version.is_some() && !found.chosen_missing(chosen) {
+            let from = found.reason.as_deref().unwrap_or("the workspace");
+            tooltip = format!("{tooltip} ({from} asks for {missing}, which is not installed)");
+        }
+    }
+    let tooltip: SharedString = tooltip.into();
     let text = if found.chosen_missing(chosen) {
         format!("{}: not found", kind.name)
     } else {
@@ -1293,6 +1302,45 @@ mod tests {
             "/w/.venv/bin/python3 is gone (deleted, or a link to one that was), \
              and none is used in its place. Choose one: Select Python Interpreter..."
         );
+    }
+
+    /// The Go pack's rung 2: Fleet's words, `go version`'s ("Go
+    /// go1.26.10 linux/amd64"); a `go` line nothing installed meets is
+    /// said in the tooltip and as the selector's missing row.
+    #[test]
+    fn gos_item_is_go_versions_words_and_a_newer_go_line_is_said() {
+        let kind = weep_toolchain::kind("go").unwrap();
+        let t = Toolchain {
+            kind: "go",
+            key: "/usr/local/go".into(),
+            version: Some("go1.26.10 linux/amd64".into()),
+            ..Toolchain::default()
+        };
+        let mut found = Discovery {
+            toolchains: vec![t],
+            detected: Some("/usr/local/go".into()),
+            reason: Some("PATH".into()),
+            ..Discovery::default()
+        };
+        let s = status_words(kind, &found, None);
+        assert_eq!(s.text.as_ref(), "Go go1.26.10 linux/amd64");
+        assert_eq!(s.tooltip.as_ref(), "Select Go SDK...");
+        found.missing = Some("go1.99".into());
+        found.reason = Some("go.mod".into());
+        let s = status_words(kind, &found, None);
+        assert_eq!(s.text.as_ref(), "Go go1.26.10 linux/amd64");
+        assert_eq!(
+            s.tooltip.as_ref(),
+            "Select Go SDK... (go.mod asks for go1.99, which is not installed)"
+        );
+        let items = popup_items(kind, &found, None);
+        assert_eq!(items[0].name, "Go go1.26.10 linux/amd64");
+        assert_eq!(
+            (items[1].name.as_str(), items[1].path.as_str()),
+            ("Go go1.99", "not installed (go.mod)")
+        );
+        assert_eq!(kind.list_key, Some("go.roots"));
+        assert!(kind.follows_pin);
     }
 
     #[test]

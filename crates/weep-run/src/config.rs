@@ -368,6 +368,16 @@ impl RunConfig {
                 default_cwd = line.dir;
                 (line.program, line.args)
             }
+            // The Go pack's rung 2: Fleet's `go` rows (`go.rs`).
+            kind if crate::go::is_row(kind) => {
+                let line = crate::go::row_line(self, root, &x)?;
+                (line.program, line.args)
+            }
+            // The Go pack's rung 3: Fleet's `go-test` rows (`go_test.rs`).
+            kind if crate::go_test::is_row(kind) => {
+                let line = crate::go_test::test_line(self, &x);
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program
@@ -403,6 +413,14 @@ impl RunConfig {
         // .NET's environment under the row's own variables.
         if crate::dotnet::is_row(&self.kind) {
             let mut all = crate::dotnet::environment(&cwd);
+            all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
+            all.append(&mut env);
+            env = all;
+        }
+        // Go's runs and test runs: no toolchain downloaded, under the
+        // row's own variables.
+        if crate::go::is_row(&self.kind) || crate::go_test::is_row(&self.kind) {
+            let mut all = crate::go::environment();
             all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
             all.append(&mut env);
             env = all;

@@ -480,6 +480,10 @@ impl TestTree {
         self.running = false;
         let whole = completed && self.build_ok != Some(false);
         for id in self.tests() {
+            // Taken out with the test it ran inside (Go's subtests).
+            if self.node(id).removed {
+                continue;
+            }
             let node = self.node(id);
             let stale = node.test.as_ref().is_some_and(|t| t.stale);
             let suite = self.suite_of(id);
@@ -741,8 +745,14 @@ impl TestTree {
         }
     }
 
-    /// Takes a test out, and every node above that is left empty.
+    /// Takes a test out, with the tests that ran inside it, and every
+    /// node above that is left empty (a test above stays: it is one).
     fn remove(&mut self, id: NodeId) {
+        for inner in self.node(id).children.clone() {
+            if self.node(inner).kind == NodeKind::Test && !self.node(inner).removed {
+                self.remove(inner);
+            }
+        }
         let state = self.node(id).state;
         let mut at = self.node(id).parent;
         while let Some(up) = at {
@@ -758,7 +768,10 @@ impl TestTree {
                 break;
             };
             self.node_mut(parent).children.retain(|c| *c != gone);
-            if parent == self.root() || !self.node(parent).children.is_empty() {
+            if parent == self.root()
+                || self.node(parent).kind == NodeKind::Test
+                || !self.node(parent).children.is_empty()
+            {
                 break;
             }
             gone = parent;
@@ -847,11 +860,23 @@ impl TestTree {
             return id;
         }
         let path = (self.dialect.path)(full_name);
-        let mut parent = suite;
-        for group in &path.groups {
-            parent = self.group(parent, NodeKind::Group, group);
-        }
-        let (leaf, location) = (path.leaf, path.location);
+        // The test it runs inside, when that is one of the suite's: its
+        // row goes under that test's (Go's subtests).
+        let container = path.within.iter().find_map(|(outer, shown)| {
+            let id = *self.tests.get(&(suite, outer.clone()))?;
+            (!self.node(id).removed).then(|| (id, shown.clone()))
+        });
+        let (parent, leaf) = match container {
+            Some((outer, shown)) => (outer, shown),
+            None => {
+                let mut parent = suite;
+                for group in &path.groups {
+                    parent = self.group(parent, NodeKind::Group, group);
+                }
+                (parent, path.leaf)
+            }
+        };
+        let location = path.location;
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             kind: NodeKind::Test,

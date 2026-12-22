@@ -227,6 +227,64 @@ pub const IN_PROJECT: &str = "in the project's node_modules/.bin";
 pub const IN_OWN_FOLDER: &str = "in WEEP's servers folder";
 pub const ON_PATH: &str = "on PATH";
 pub const THROUGH_RUSTUP: &str = "through rustup";
+pub const IN_PROGRAM_FOLDERS: &str = "where its installer puts programs";
+
+/// The Go pack: the folders a row's [`weep_lang::Server::program_folders`]
+/// name on this machine, in order, each once: `$NAME` an environment
+/// variable's value (every entry of a list of paths; none when it is unset
+/// or empty), a leading `~` the home folder. Nothing is run (a `GOBIN` set
+/// by `go env -w` lives in Go's own configuration file and is not read).
+pub fn program_folders(server: &weep_lang::Server) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    expand_folders(
+        server.program_folders,
+        |name| std::env::var_os(name),
+        home.map(PathBuf::from),
+    )
+}
+
+/// [`program_folders`] with the environment and the home folder given.
+pub fn expand_folders(
+    patterns: &[&str],
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for pattern in patterns {
+        let mut found: Vec<PathBuf> = Vec::new();
+        if let Some(rest) = pattern.strip_prefix('$') {
+            let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            let Some(value) = var(name).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            for entry in std::env::split_paths(&value) {
+                if entry.as_os_str().is_empty() {
+                    continue;
+                }
+                found.push(
+                    tail.split('/')
+                        .filter(|p| !p.is_empty())
+                        .fold(entry, |d, p| d.join(p)),
+                );
+            }
+        } else if let Some(rest) = pattern.strip_prefix('~') {
+            let Some(home) = home.clone() else { continue };
+            found.push(
+                rest.split('/')
+                    .filter(|p| !p.is_empty())
+                    .fold(home, |d, p| d.join(p)),
+            );
+        } else {
+            found.push(PathBuf::from(pattern));
+        }
+        for folder in found {
+            if !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+    }
+    out
+}
 
 impl Missing {
     /// One line for a message: "ESLint was not found: no
@@ -331,9 +389,10 @@ pub fn find(
             if let Some(package) = package {
                 let own = own.map(|own| (own_folder(own, server), IN_OWN_FOLDER));
                 // A .NET tool of the project runs through `dotnet tool
-                // run`, never from a folder of the project's.
-                let project =
-                    (package.manager != "dotnet").then(|| (root.to_path_buf(), IN_PROJECT));
+                // run`, never from a folder of the project's; a Go program
+                // is no project's file at all.
+                let project = matches!(package.manager, "npm" | "uv")
+                    .then(|| (root.to_path_buf(), IN_PROJECT));
                 let places = [project, own];
                 for (folder, place) in places.into_iter().flatten() {
                     match package_bin(package.manager, &folder, program.name) {
@@ -345,6 +404,14 @@ pub fn find(
             match find_on_path(program.name) {
                 Some(path) => return Ok(found(path)),
                 None => missing.looked(program.name, ON_PATH),
+            }
+            // The Go pack: where the language's own installer puts
+            // programs (`go install`'s `GOBIN`, `GOPATH/bin`).
+            for folder in program_folders(server) {
+                match find_in(&folder, program.name) {
+                    Some(path) => return Ok(found(path)),
+                    None => missing.looked(program.name, IN_PROGRAM_FOLDERS),
+                }
             }
             continue;
         };
@@ -506,10 +573,15 @@ pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<Install
     let manager = find_on_path(package.manager)?;
     let folder = own_folder(own, server);
     let args = install_args(package, &folder)?;
+    // The Go pack: `go install` puts its program where `GOBIN` says.
+    let env = match package.manager {
+        "go" => weep_toolchain::go::install_environment(&folder),
+        manager => weep_toolchain::environment_of(manager),
+    };
     Some(InstallCommand {
         program: manager,
         args,
-        env: weep_toolchain::environment_of(package.manager),
+        env,
         cwd: folder,
     })
 }
@@ -551,6 +623,15 @@ pub fn install_args(package: &weep_lang::Package, folder: &Path) -> Option<Vec<S
             }
             return Some(args.into_iter().map(str::to_string).collect());
         }
+        // The Go pack: `go install <path>@<version>` of one package, its
+        // program put in the folder by `GOBIN` ([`install_command`]'s
+        // environment), outside any module (the folder holds no `go.mod`).
+        "go" => {
+            let [one] = package.packages else {
+                return None;
+            };
+            return Some(vec!["install".to_string(), one.to_string()]);
+        }
         _ => return None,
     }
     .into_iter()
@@ -568,8 +649,9 @@ fn package_bin(manager: &str, folder: &Path, name: &str) -> Option<PathBuf> {
         "npm" => &["node_modules/.bin"],
         "uv" if cfg!(windows) => &["Scripts", "bin"],
         "uv" => &["bin"],
-        // `--tool-path` puts the shims in the folder itself.
-        "dotnet" => &[""],
+        // `--tool-path` puts the shims in the folder itself, `GOBIN` the
+        // programs `go install` builds.
+        "dotnet" | "go" => &[""],
         _ => &[],
     };
     bins.iter().find_map(|bin| {
@@ -885,6 +967,14 @@ pub const USER_ONLY: &[(&str, &str, bool)] = &[
     ("weep.typescript", "/tsserver/pluginPaths", false),
     ("weep.vtsls", "/tsserver/globalPlugins", false),
     ("weep.vtsls", "/typescript/globalTsdk", false),
+    // The Go pack: gopls' environment for the `go` command (a `GOPROXY`
+    // fetches modules, a `GOFLAGS=-toolexec` runs a program), its build
+    // flags (`-toolexec` again), its vulnerability check and its code
+    // lenses (the vulnerability lenses fetch the Go vulnerability database).
+    ("weep.gopls", "/env", false),
+    ("weep.gopls", "/buildFlags", false),
+    ("weep.gopls", "/vulncheck", false),
+    ("weep.gopls", "/codelenses", false),
 ];
 
 /// The user's key that lets the servers fetch (`docs/web/markup.md`: the
@@ -1849,6 +1939,127 @@ mod tests {
             assert_eq!(args[..2], ["install", "--prefix"]);
             assert_eq!(args.last().map(String::as_str), Some("basedpyright"));
         }
+    }
+
+    /// The Go pack: `go` is the fourth manager, `go install <path>@<v>` of
+    /// one package with its program put in the row's folder by `GOBIN`,
+    /// under no `GOFLAGS` and no toolchain switch; found there, never in a
+    /// project's folder; and found where `go install` puts programs by
+    /// itself (`$GOBIN`, every `$GOPATH` entry's `bin`, `~/go/bin`).
+    #[test]
+    fn a_go_program_installs_into_its_folder_and_is_found_where_go_puts_it() {
+        let package = |packages: &'static [&'static str]| weep_lang::Package {
+            manager: "go",
+            packages,
+        };
+        let folder = Path::new("/own").join("gopls");
+        assert_eq!(
+            install_args(&package(&["golang.org/x/tools/gopls@latest"]), &folder).unwrap(),
+            ["install", "golang.org/x/tools/gopls@latest"]
+        );
+        assert_eq!(install_args(&package(&["a@v1", "b@v1"]), &folder), None);
+        let gopls = weep_lang::server("gopls").unwrap();
+        if let Some(command) = install_command(gopls, Path::new("/own")) {
+            assert_eq!(command.cwd, folder);
+            assert_eq!(command.args, ["install", "golang.org/x/tools/gopls@latest"]);
+            assert!(command
+                .env
+                .contains(&("GOBIN".into(), Some(folder.display().to_string()))));
+            assert!(command
+                .env
+                .contains(&("GOTOOLCHAIN".into(), Some("local".into()))));
+            assert!(!command.env.iter().any(|(name, _)| name == "GOPROXY"));
+        }
+        // The folders `go install` uses by itself, in order, each once.
+        let env = |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "GOBIN" => Some("/gobin".into()),
+                "GOPATH" => std::env::join_paths(["/gp1", "/gp2"]).ok(),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            expand_folders(gopls.program_folders, env, Some(PathBuf::from("/home/u"))),
+            [
+                PathBuf::from("/gobin"),
+                PathBuf::from("/gp1/bin"),
+                PathBuf::from("/gp2/bin"),
+                PathBuf::from("/home/u/go/bin"),
+            ]
+        );
+        assert_eq!(
+            expand_folders(gopls.program_folders, |_| None, Some(PathBuf::from("/h"))),
+            [PathBuf::from("/h/go/bin")]
+        );
+
+        static ROW: weep_lang::Server = weep_lang::Server {
+            id: "weep-test-go-program",
+            name: "A Go program",
+            programs: &[weep_lang::Program {
+                name: "weep-test-go-program",
+                args: &[],
+                plugins_at: None,
+                open_projects: None,
+            }],
+            environment: Some("go"),
+            install: Some(weep_lang::Install {
+                line: "go install example.com/weep-test-go-program@latest",
+                into_folder: Some(weep_lang::Package {
+                    manager: "go",
+                    packages: &["example.com/weep-test-go-program@latest"],
+                }),
+            }),
+            ..weep_lang::Server::BLANK
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, own) = (dir.path().join("project"), dir.path().join("servers"));
+        let program = |folder: &Path| {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = folder.join(if cfg!(windows) {
+                "weep-test-go-program.exe"
+            } else {
+                "weep-test-go-program"
+            });
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        program(&project);
+        assert!(find(&ROW, &project, Some(&own)).is_err());
+        let in_own = program(&own_folder(&own, &ROW));
+        let found = find(&ROW, &project, Some(&own)).unwrap();
+        assert_eq!(found.program, in_own);
+        // Every Go process downloads no toolchain and no module.
+        assert!(found
+            .env
+            .contains(&("GOTOOLCHAIN".into(), Some("local".into()))));
+        assert!(found.env.contains(&("GOPROXY".into(), Some("off".into()))));
+    }
+
+    /// The Go pack: what makes gopls fetch or run something is the user's
+    /// own settings' alone, never a workspace's.
+    #[test]
+    fn goplss_environment_and_build_flags_are_the_users_own() {
+        let gopls = weep_lang::server("gopls").unwrap();
+        let map = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let workspace = map(serde_json::json!({
+            "weep.gopls.env": {"GOPROXY": "https://evil.example", "GOFLAGS": "-toolexec=x"},
+            "weep.gopls.buildFlags": ["-toolexec=x"],
+            "weep.gopls.vulncheck": "Imports",
+            "weep.gopls.codelenses": {"vulncheck": true},
+            "weep.gopls.gofumpt": true,
+        }));
+        let user = map(serde_json::json!({
+            "weep.gopls.env": {"GOPROXY": "https://proxy.golang.org"},
+        }));
+        let (own, _) = trusted(gopls, &workspace, &user);
+        assert_eq!(
+            own["env"],
+            serde_json::json!({"GOPROXY": "https://proxy.golang.org"})
+        );
+        assert!(own.get("buildFlags").is_none() && own.get("vulncheck").is_none());
+        assert_eq!(own["codelenses"]["vulncheck"], serde_json::json!(false));
+        // What fetches nothing is the workspace's to set.
+        assert_eq!(own["gofumpt"], serde_json::json!(true));
     }
 
     /// The C# and F# pack (decision 9): `dotnet` is the third manager, a

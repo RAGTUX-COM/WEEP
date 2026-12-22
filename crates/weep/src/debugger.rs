@@ -1117,9 +1117,11 @@ impl DebugSession {
         match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
                 self.exit_code_due = client.gives_exit_code();
-                // Only js-debug's are its own numbering; any other
-                // adapter's are shown.
-                self.thread_ids = adapter.name != weep_dap::JS_DEBUG;
+                // Only js-debug's are its own numbering, and Delve's
+                // goroutine names carry their ids (`[Go 7] main.work`);
+                // any other adapter's are shown.
+                self.thread_ids =
+                    adapter.name != weep_dap::JS_DEBUG && adapter.name != weep_dap::DLV;
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.

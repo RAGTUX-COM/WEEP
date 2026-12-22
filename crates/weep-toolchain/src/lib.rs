@@ -8,8 +8,8 @@
 //!   ([`Kind::probe`], which runs it) and when a command line picks its own
 //!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
 //!   ([`rust`]), Node.js's ([`node`], the web pack), Python's
-//!   ([`python`], the Python pack) and the .NET SDK's ([`dotnet::sdk`],
-//!   the C# and F# pack). The language
+//!   ([`python`], the Python pack), the .NET SDK's ([`dotnet::sdk`],
+//!   the C# and F# pack) and Go's ([`go::toolchain`], the Go pack). The language
 //!   table's rows name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
@@ -28,6 +28,8 @@
 //! - [`dotnet`]: the environment of every .NET process WEEP starts
 //!   ([`environment_of`] and [`environment_of_at`] by name), and the .NET
 //!   SDK's kind.
+//! - [`go`]: the environment of every Go process WEEP starts (the Go pack),
+//!   and the Go toolchain's kind.
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -36,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub mod dotnet;
+pub mod go;
 #[cfg(windows)]
 pub mod job;
 pub mod node;
@@ -108,7 +111,7 @@ pub struct Kind {
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 4] = [rust::KIND, node::KIND, python::KIND, dotnet::KIND];
+    static KINDS: [Kind; 5] = [rust::KIND, node::KIND, python::KIND, dotnet::KIND, go::KIND];
     &KINDS
 }
 
@@ -116,10 +119,12 @@ pub fn kinds() -> &'static [Kind] {
 /// it, by the name a language server's row (`weep_lang::Server::environment`),
 /// a formatter's row and an install manager give: each variable set, or
 /// taken away with `None`; nothing for a name of no such family. `dotnet`
-/// is the .NET SDK's ([`dotnet::environment`]).
+/// is the .NET SDK's ([`dotnet::environment`]), `go` Go's
+/// ([`go::environment`]: no toolchain or module downloaded).
 pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment(),
+        "go" => go::environment(),
         _ => Vec::new(),
     }
 }
@@ -130,6 +135,7 @@ pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
 pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment_at(dir),
+        "go" => go::environment(),
         _ => Vec::new(),
     }
 }

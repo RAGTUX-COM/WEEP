@@ -766,6 +766,11 @@ pub fn row_text(row: &TreeRow) -> (String, Vec<(Range<usize>, Tint)>) {
             push(&mut text, &row.name, Tint::Name);
             let separator = row_separator(&row.kind);
             match &row.value {
+                // A row with no value and no type (a range of an array's
+                // elements, `[0…99]`, as Delve and lldb-dap name one): its
+                // name alone, no separator left trailing.
+                Some(value)
+                    if value.is_empty() && row.type_name.as_deref().is_none_or(str::is_empty) => {}
                 Some(value) => {
                     push(&mut text, separator, Tint::Punctuation);
                     if let Some(t) = row.type_name.as_deref().filter(|t| !t.is_empty()) {
@@ -2764,6 +2769,21 @@ mod tests {
         let (clipped, runs) = clip_runs("count: {i32} 3", &row_text(&rows[3]).1, 9);
         assert_eq!(clipped, "count: {…");
         assert_eq!(runs.last().unwrap(), &(7..clipped.len(), Tint::Type));
+        // A range of an array's elements has no value and no type: its
+        // name alone, no colon after it.
+        let range = TreeRow {
+            name: "[0…99]".into(),
+            value: Some(String::new()),
+            type_name: Some(String::new()),
+            ..rows[3].clone()
+        };
+        assert_eq!(row_text(&range).0, "[0…99]");
+        let empty_string = TreeRow {
+            value: Some(String::new()),
+            type_name: Some("string".into()),
+            ..rows[3].clone()
+        };
+        assert_eq!(row_text(&empty_string).0, "count: {string} ");
     }
 
     #[test]

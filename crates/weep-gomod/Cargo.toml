@@ -1,0 +1,24 @@
+[package]
+name = "weep-gomod"
+description = "go.mod and go.work for WEEP's common tools, free of gpui: the module as a build tool's project, version help over the Go module proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The neutral shapes the build tool's tool reads (`build`) and the row a build tool is found by.
+weep-cargo.workspace = true
+# The manifest help's seam (`Helper`, `Survey`, the completion's `Item`).
+weep-crates.workspace = true
+# Fleet's `go` rows a main package starts, the main packages of a folder.
+weep-run.workspace = true
+# Go's versions, its settings from its files, the module cache's folder.
+weep-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

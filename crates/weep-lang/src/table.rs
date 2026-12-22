@@ -63,6 +63,11 @@ pub static PACKS: &[Bundled] = &[
         manifest: include_str!("../../../packs/dotnet/pack.toml"),
         languages: include_str!("../../../packs/dotnet/languages.toml"),
     },
+    Bundled {
+        id: "go",
+        manifest: include_str!("../../../packs/go/pack.toml"),
+        languages: include_str!("../../../packs/go/languages.toml"),
+    },
 ];
 
 /// The bundled table, in its order: the table WEEP had before its rows
@@ -80,4 +85,5 @@ pub static PARTS: &[Part] = &[
     Part::Pack(&PACKS[8]),
     Part::Pack(&PACKS[9]),
     Part::Pack(&PACKS[10]),
+    Part::Pack(&PACKS[11]),
 ];

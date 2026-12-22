@@ -23,6 +23,7 @@ mod connection_forms; // the databases pack's revisit, step 12: the connection f
 mod console; // the databases pack: the SQL console (a .sql file run on a connection)
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
+mod debug_go; // the Go pack: Delve installed by `go install` on the click
 mod debug_tools; // M9: the dap lane
 mod desktop; // Linux: the desktop entry's actions and its one offer
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing

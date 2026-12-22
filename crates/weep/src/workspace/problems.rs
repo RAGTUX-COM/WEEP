@@ -154,6 +154,9 @@ fn build_entry(root: &Path, d: &BuildDiagnostic) -> Option<(PathBuf, Entry)> {
             who.to_string(),
             (!code.is_empty()).then(|| code.to_string()),
         ),
+        // A build tool's text lines (`weep_cargo::build::TextLines`) say
+        // who reports them and no code: `go::`.
+        Some((tool, "")) => (tool.to_string(), None),
         Some((tool, _)) => (tool.to_string(), d.code.clone()),
         None => ("rustc".to_string(), d.code.clone()),
     };
@@ -554,6 +557,11 @@ mod tests {
         clippy.code = Some("clippy::needless_return".into());
         let (_, entry) = build_entry(Path::new("/w"), &clippy).unwrap();
         assert_eq!(entry.source, "clippy");
+        // A build tool's text line names the tool alone (`go::`).
+        let mut text_line = m.diagnostic.clone();
+        text_line.code = Some("go::".into());
+        let (_, entry) = build_entry(Path::new("/w"), &text_line).unwrap();
+        assert_eq!((entry.origin(), entry.code), ("go".to_string(), None));
         let mut summary = m.diagnostic.clone();
         summary.spans.clear();
         assert!(build_entry(Path::new("/w"), &summary).is_none());

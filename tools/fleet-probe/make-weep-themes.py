@@ -43,7 +43,12 @@ ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","edi
   "identifier.variable.css","keyword.css","keyword.important.css","mixin.css","number.css",
   "number.unit.css","propertyName.css","propertyValue.css","punctuation.css","selector.css",
   "selector.class.css","selector.id.css","selector.pseudo.css","selector.tag.css","string.css",
-  "tag.html","tagName.custom.html"]
+  "tag.html","tagName.custom.html",
+  # The Go pack: Fleet's nine Go keys (a struct tag's is weep-syntax's; the rest for gopls'
+  # semantic tokens).
+  "comment.buildConstraint.go","identifier.methodReceiver.go","identifier.package.go",
+  "identifier.typeDeclaration.go","identifier.typeReference.go","identifier.variable.shadowing.go",
+  "metadata.structTag.arbitraryText.go","metadata.structTag.key.go","metadata.structTag.value.go"]
 for f in sorted(src.glob("*.resolved.json")):
     name = f.name.replace(".resolved.json", "")
     r = json.load(open(f))

@@ -50,6 +50,7 @@ pub const CMAKE: BuildTool = BuildTool {
     with_messages: |_| None,
     coverage: None,
     places: Some(places::places),
+    text_lines: None,
 };
 
 /// The build tools this crate has.

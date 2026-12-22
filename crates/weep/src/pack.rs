@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -69,37 +69,86 @@ pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
 /// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
-/// `pyproject` in `weep-pyproject`).
+/// `pyproject` in `weep-pyproject`; Go's `gomod` in `weep-gomod`).
 pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name)
         .or_else(|| weep_npm::build_tool(name))
         .or_else(|| weep_cmake::build_tool(name))
         .or_else(|| weep_pyproject::build_tool(name))
+        .or_else(|| weep_gomod::build_tool(name))
 }
 
-/// C and C++: the reader of a run step's compiler messages where its
-/// build tool prints them as text, not in a form it can be asked for
-/// (`BuildTool::with_messages`): CMake's builds, through the launcher's
-/// call the step's command is (its source and build folders place the
-/// messages' files). `None` for any other step.
-pub fn text_messages(kind: &str, command: &Command) -> Option<weep_cmake::messages::Reader> {
-    if build_tool_of_run_type(kind)?.id != weep_cmake::CMAKE.id {
-        return None;
+/// What reads a run step's findings where its build tool prints them as
+/// text, not in a form it can be asked for (`BuildTool::with_messages`).
+pub enum TextMessages {
+    /// C and C++: CMake's builds, through the launcher's call the step's
+    /// command is (its source and build folders place the messages' files).
+    Cmake(weep_cmake::messages::Reader),
+    /// A build tool's text lines (`BuildTool::text_lines`), the files
+    /// against the step's folder.
+    Lines(weep_cargo::build::TextLines, PathBuf),
+}
+
+impl TextMessages {
+    /// The findings a line of the step's output ends or makes.
+    pub fn feed(&mut self, line: &str) -> Vec<weep_cargo::messages::Diagnostic> {
+        match self {
+            TextMessages::Cmake(reader) => reader.feed(line),
+            TextMessages::Lines(lines, cwd) => lines.read(line, cwd).into_iter().collect(),
+        }
     }
-    let call = weep_run::cmake::call_of(command)?;
-    Some(weep_cmake::messages::Reader::new(&call.source, &call.build))
+
+    /// The findings still held at the step's end.
+    pub fn finish(&mut self) -> Vec<weep_cargo::messages::Diagnostic> {
+        match self {
+            TextMessages::Cmake(reader) => reader.finish(),
+            TextMessages::Lines(..) => Vec::new(),
+        }
+    }
+}
+
+/// The reader of a run step's findings printed as text: a CMake row's
+/// build; else the text lines of the build tool of the row's type, or,
+/// for a row of no language's type (`command`), of the first build tool
+/// of the table whose `reads` takes the step's program and arguments (the
+/// Go pack's `go build` and `go vet` rows are `command` rows). `None` for
+/// any other step.
+pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
+    let own = build_tool_of_run_type(kind);
+    if own.as_ref().is_some_and(|t| t.id == weep_cmake::CMAKE.id) {
+        let call = weep_run::cmake::call_of(command)?;
+        return Some(TextMessages::Cmake(weep_cmake::messages::Reader::new(
+            &call.source,
+            &call.build,
+        )));
+    }
+    let candidates: Vec<Arc<BuildTool>> = match own {
+        Some(tool) => vec![tool],
+        None if weep_lang::of_run_type(kind).is_none() => {
+            LANGUAGES.iter().filter_map(build_tool).collect()
+        }
+        None => Vec::new(),
+    };
+    candidates.iter().find_map(|tool| {
+        let lines = tool.text_lines?;
+        (lines.reads)(&command.program, &command.args)
+            .then(|| TextMessages::Lines(lines, command.cwd.clone()))
+    })
 }
 
 /// C and C++: the languages whose program a build tool builds from their
 /// sources, so that a source's `main` gets a run icon: each with that
 /// build tool. The C# and F# pack's rung 2: C#'s and F#'s entry points
 /// (`weep_syntax`'s `entry_points`) run their project, a script or a
-/// file-based program through the .NET SDK (`weep_run::dotnet`).
+/// file-based program through the .NET SDK (`weep_run::dotnet`). The Go
+/// pack's rung 2: Go's `func main` in `package main` runs its package as
+/// Fleet's `go` row (`weep_run::go`).
 const SOURCE_PROGRAMS: &[(&str, &str)] = &[
     ("c", "cmake"),
     ("cpp", "cmake"),
     ("csharp", "dotnet"),
     ("fsharp", "dotnet"),
+    ("go", "go"),
 ];
 
 /// Whether a file's `main` may get a run icon ([`program_launch`]).
@@ -120,6 +169,12 @@ pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Lau
         "dotnet" => weep_run::dotnet::launch_of(path, root).map(|row| {
             let debug = row.get("type").and_then(|t| t.as_str()) != Some(weep_run::dotnet::FSI);
             weep_cargo::build::Launch { row, debug }
+        }),
+        // The Go pack: the package's `go` row, which Delve debugs (rung 4,
+        // `go_debug.rs`) where the row's adapter is there to name.
+        "go" => weep_run::go::launch_of(path, root).map(|row| weep_cargo::build::Launch {
+            debug: debuggable(weep_run::go::RUN),
+            row,
         }),
         _ => None,
     }
@@ -163,8 +218,11 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
 /// the languages present (rule 4): the C# and F# pack's rung 2 offers a
 /// `dotnet` row for each executable project among the workspace's files
 /// (`entries`, relative to `root`), as Rider makes one, and rung 3 a
-/// `dotnet-test-experimental` row for each test project VSTest runs,
-/// written into run.json only once the user edits it.
+/// `dotnet-test-experimental` row for each test project VSTest runs; the
+/// Go pack's rung 2 a `go` row for each main package and rung 3 a
+/// `go-test` row per module with test files and per test package of a
+/// module with several; each written into run.json only once the user
+/// edits it.
 pub fn offered_runs(
     root: &Path,
     entries: &[String],
@@ -180,6 +238,18 @@ pub fn offered_runs(
         let mut taken = existing.to_vec();
         taken.extend(out.iter().cloned());
         out.extend(weep_run::dotnet::offered_test_rows(root, &files, &taken));
+    }
+    if present.runs_type(weep_run::go::RUN) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::go::offered_rows(root, &files, &taken));
+    }
+    // The Go pack's rung 3: a `go-test` row per module with tests, and
+    // one per test package of a module that has several.
+    if present.runs_type(weep_run::go_test::TEST) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::go_test::offered_test_rows(root, &files, &taken));
     }
     out
 }
@@ -226,11 +296,12 @@ fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
     weep_crates::help(name)
         .or_else(|| weep_npm::manifest_help(name))
         .or_else(|| weep_pyproject::manifest_help(name))
+        .or_else(|| weep_gomod::manifest_help(name))
 }
 
 /// Whether `key` is a manifest help's switch for its registry lookups
 /// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`,
-/// `weep.pypi.registryLookups`): its
+/// `weep.pypi.registryLookups`, `weep.go.registryLookups`): its
 /// settings row shows only where the build tool is present
 /// ([`Present::lookups_keys`], rule 4 of admission).
 pub fn is_lookups_key(key: &str) -> bool {
@@ -248,7 +319,7 @@ pub fn is_lookups_key(key: &str) -> bool {
 /// The build tools WEEP has a native manifest help for: their lookups
 /// rows are hidden until the tool is present even while no row of the
 /// table names it (a pack disabled, a row not yet merged).
-const NATIVE_HELPS: [&str; 3] = ["cargo", "npm", "pyproject"];
+const NATIVE_HELPS: [&str; 4] = ["cargo", "npm", "pyproject", "gomod"];
 
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
@@ -529,6 +600,18 @@ pub fn adapter_package_install(
     weep_dap::install::package_install(name, root, &own)
 }
 
+/// The Go pack: whether a configuration of this `"type"` is debugged by
+/// Delve, which is not on this machine and which `go install` (the Go SDK
+/// chosen for the workspace at `root`, else `go` on `PATH`) can put into
+/// WEEP's own folder on the user's click.
+pub fn delve_to_install(kind: &str, root: &Path) -> bool {
+    adapter_name(kind) == Some(weep_dap::DLV)
+        && adapters_dir().is_some_and(|own| {
+            weep_dap::find_adapter_in(weep_dap::DLV, Some(&own)).is_none()
+                && weep_dap::go::install_command(&own, root).is_some()
+        })
+}
+
 /// What makes a debug session's start out of a run.json row, for the
 /// types whose adapter takes a configuration of its own rather than a
 /// program to launch: the adapter's module, found by the adapter's name.
@@ -542,6 +625,9 @@ pub fn debug_start(kind: &str) -> Option<DebugStart> {
         // The C# and F# pack: a project built first, a test's host
         // attached to (`dotnet_debug.rs`).
         weep_dap::NETCOREDBG => Some(crate::dotnet_debug::start),
+        // The Go pack: Fleet's `go` and `go-test` rows, WEEP's
+        // `weep.go-attach`.
+        weep_dap::DLV => Some(|c, cx| crate::go_debug::start(c, cx).map(DebugPlan::Start)),
         _ => None,
     }
 }
@@ -578,6 +664,20 @@ pub fn attach_start(
         let adapter = weep_dap::find_adapter_at(name, adapters_dir().as_deref(), root)?;
         Some((adapter, start))
     })
+}
+
+/// The attach dialog's header for the process `pid` (program `process`):
+/// the title of the adapter [`attach_start`] would choose by the
+/// languages present (`weep_dap::attach_to`, which only reads), else the
+/// native adapter's. No adapter is looked for on the disk here.
+pub fn attach_title(present: &Present, process: &str, pid: u32, root: &Path) -> &'static str {
+    let mut names: Vec<&'static str> = present.0.iter().filter_map(|row| row.adapter).collect();
+    names.dedup();
+    let name = names
+        .into_iter()
+        .find(|name| weep_dap::attach_to(name, process, pid, root).is_some())
+        .unwrap_or(weep_dap::NATIVE_ADAPTER);
+    weep_dap::adapter_title(name)
 }
 
 /// Why a configuration is not debugged.
@@ -985,6 +1085,185 @@ mod tests {
         assert!(present(&["Pages/A.razor"]).has(Rung::NativeDebug));
     }
 
+    /// The Go pack's rungs 0 and 1 (rule 4): a Go module's files without a
+    /// `.go` file (`go.mod`, `go.sum`, `go.work`, a vendor list) make only
+    /// their own text rows present, which bring no tool, toolchain item,
+    /// adapter or run type; a Go file makes Go present with nothing of a
+    /// later rung (they are the next lanes'), so no Tests tool, no build
+    /// tool and no adapter of its own.
+    #[test]
+    fn a_go_module_brings_nothing_and_its_files_only_text() {
+        let module = [
+            "go.mod",
+            "go.sum",
+            "go.work",
+            "vendor/modules.txt",
+            "tools/go.mod",
+        ];
+        let quiet = present(&module);
+        assert!(!quiet.has_language("go"));
+        for id in ["go.mod", "go.sum", "go.work"] {
+            assert!(quiet.has_language(id), "{id}");
+        }
+        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
+        assert!(!quiet.has(Rung::Coverage) && !quiet.has(Rung::Checker));
+        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
+        assert!(quiet.build_tools().is_empty() && build_tools_among(&module).is_empty());
+        assert_eq!(quiet.debug_types(), "'command'");
+        assert!(!quiet.runs_type("go") && !quiet.runs_type("go-test"));
+        // Rungs 2 and 5: the toolchain's kind owns no module file.
+        let kind = weep_toolchain::kind("go").unwrap();
+        assert!(module.iter().all(|f| !kind_owns(kind, f)));
+        let with: Vec<&str> = module.iter().copied().chain(["cmd/app/main.go"]).collect();
+        let here = present(&with);
+        assert!(here.has_language("go"));
+        // Rung 3: a Go file brings the Tests tool and the `go-test` rows.
+        assert!(here.has(Rung::TestRunner) && here.offers(Tool::Tests));
+        assert!(here.runs_type("go-test") && here.runs_type("go"));
+        // Rung 5: the build tool's tool, called Go, over the modules, and
+        // Coverage through the build tool's coverer (rung 3's `go test
+        // -coverprofile`).
+        assert!(here.has(Rung::BuildTool) && here.offers(Tool::Cargo));
+        assert!(here.has(Rung::Coverage) && here.offers(Tool::Coverage));
+        assert_eq!(
+            here.build_tool_title().map(|(name, _)| name).as_deref(),
+            Some("Go")
+        );
+        let read = build_tools_among(&with);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].tool.id, "gomod");
+        assert!(read[0].tool.coverage.is_some());
+        assert_eq!(
+            read[0].paths,
+            [
+                PathBuf::from("go.mod"),
+                "go.work".into(),
+                "tools/go.mod".into()
+            ]
+        );
+        // Rung 4: Delve debugs the `go` row's three types.
+        assert_eq!(
+            here.debug_types(),
+            "'go', 'go-test', 'weep.go-attach' and 'command'"
+        );
+        assert!(kind_owns(kind, "cmd/app/main.go"));
+        assert!(toolchain_kinds().iter().any(|k| k.id == "go"));
+        for id in ["go.mod", "go.sum", "go.work"] {
+            let row = weep_lang::language(id).unwrap();
+            assert!(row.toolchain.is_none() && row.adapter.is_none(), "{id}");
+        }
+        let go = weep_lang::language("go").unwrap();
+        assert_eq!(go.adapter, Some(weep_dap::DLV));
+        assert_eq!(go.toolchain, Some("go"));
+    }
+
+    /// The Go pack's rung 2 (rule 4): the rows offered for main packages
+    /// and the icons on `func main` come with a Go file; a module without
+    /// one offers none. A `go` row is debugged by Delve (rung 4).
+    #[test]
+    fn gos_runs_wait_for_a_go_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/weepgo\n\ngo 1.26\n");
+        let main = "package main\n\nfunc main() {}\n";
+        write("cmd/app/main.go", main);
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["go.mod"];
+        assert!(offered_runs(root, &entries(&alone), &[], &present(&alone)).is_empty());
+        let with = ["go.mod", "cmd/app/main.go"];
+        let offered = offered_runs(root, &entries(&with), &[], &present(&with));
+        assert_eq!(offered.len(), 1);
+        assert_eq!(
+            (offered[0].kind.as_str(), offered[0].name.as_str()),
+            ("go", "app")
+        );
+        assert_eq!(offered[0].rest["buildParams"], "./cmd/app");
+        let file = root.join("cmd/app/main.go");
+        assert!(runs_programs(&file));
+        let launch = program_launch(&file, root).unwrap();
+        assert_eq!(launch.row["type"], "go");
+        assert_eq!(launch.row["buildParams"], "./cmd/app");
+        assert!(launch.debug && debuggable("go"));
+        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::Go, main).unwrap();
+        let points = program_entries(&file, &tree, main);
+        assert_eq!(points.len(), 1);
+        assert_eq!(&main[points[0].clone()], "main");
+        // The Go tool's `go build` and `go vet` rows (`command` rows) and a
+        // `go` row's run read the `go` command's lines for Problems, through
+        // the build tool's text lines.
+        let vet = Command {
+            program: "go".into(),
+            args: vec!["vet".into(), "./...".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "go vet ./...".into(),
+        };
+        let mut reader = text_messages(COMMAND, &vet).unwrap();
+        let found = reader.feed("vet: ./cmd/app/main.go:3:14: declared and not used: x");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            PathBuf::from(&found[0].spans[0].file_name),
+            root.join("./cmd/app/main.go")
+        );
+        assert!(reader.feed("# example.com/weepgo").is_empty());
+        let run = Command {
+            args: vec!["run".into(), "./cmd/app".into()],
+            ..vet.clone()
+        };
+        assert!(text_messages("go", &run).is_some());
+        let make = Command {
+            program: "make".into(),
+            ..vet
+        };
+        assert!(text_messages(COMMAND, &make).is_none());
+    }
+
+    /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
+    /// runner that reads `go test` come with a Go file; a module without
+    /// one offers nothing.
+    #[test]
+    fn gos_test_rows_wait_for_a_go_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("geo")).unwrap();
+        std::fs::write(root.join("go.mod"), "module example.com/shapes\n").unwrap();
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["go.mod", "go.sum"];
+        let quiet = present(&alone);
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        let with = ["go.mod", "go.sum", "geo/area.go", "geo/area_test.go"];
+        let here = present(&with);
+        let offered = offered_runs(root, &entries(&with), &[], &here);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].kind, "go-test");
+        assert_eq!(offered[0].name, "All tests in example.com/shapes");
+        // A `go-test` row is the Go runner's; so is a `command` row that
+        // runs `go test`, and not one that builds.
+        let command = offered[0].command(root, None).unwrap();
+        let runner = test_runner_for("go-test", &command).unwrap();
+        assert_eq!(runner.id, "go-test");
+        let typed = Command {
+            program: "go".into(),
+            args: vec!["test".into(), "./...".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "go test ./...".into(),
+        };
+        assert_eq!(test_runner_for("command", &typed).unwrap().id, "go-test");
+        let build = Command {
+            args: vec!["build".into()],
+            ..typed
+        };
+        assert!(test_runner_for("command", &build).is_none());
+        // Rung 4: a `go-test` row is debugged by Delve in its test mode.
+        assert!(debuggable("go-test"));
+    }
+
     /// The C# and F# pack's rung 2 (rule 4): the .NET SDK's kind, its
     /// status item and its rows, the rows offered for projects, the
     /// launch profiles' icons and the entry points' icons come with a C# or
@@ -1224,7 +1503,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
-        assert_eq!(kinds, ["rust", "node", "python", "dotnet"]);
+        assert_eq!(kinds, ["rust", "node", "python", "dotnet", "go"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {
@@ -1339,6 +1618,28 @@ mod tests {
             Some("weep.pypi.registryLookups")
         );
         assert!(is_lookups_key("weep.pypi.registryLookups"));
+        // Go's (`weep-gomod`, rung 5): `go.mod` and `go.work` are its
+        // manifests, read beside a Go file.
+        assert_eq!(
+            manifest_help_named("gomod").map(|h| h.lookups_key),
+            Some("weep.go.registryLookups")
+        );
+        assert!(is_lookups_key("weep.go.registryLookups"));
+        for manifest in ["/w/go.mod", "/w/svc/go.work"] {
+            assert_eq!(
+                build_tool_of_manifest(Path::new(manifest))
+                    .map(|t| t.id.to_string())
+                    .as_deref(),
+                Some("gomod"),
+                "{manifest}"
+            );
+            assert_eq!(
+                manifest_help(Path::new(manifest))
+                    .map(|h| h.build_tool.to_string())
+                    .as_deref(),
+                Some("gomod")
+            );
+        }
         assert!(!is_lookups_key("weep.other.registryLookups"));
         assert_eq!(
             build_tool_of_manifest(file)
@@ -1778,6 +2079,29 @@ mod tests {
             assert_eq!(adapter.name, weep_dap::JS_DEBUG);
             assert!(start.is_attach());
         }
+    }
+
+    /// The joined tree (2026-12-22): the attach dialog's header names the
+    /// adapter of a language present that claims the process, else LLDB,
+    /// whether or not that adapter is on this machine.
+    #[test]
+    fn the_attach_header_names_the_processs_adapter() {
+        let root = Path::new("/w");
+        let rust = present(&["src/lib.rs"]);
+        for process in ["node", "python3", "dotnet", "cargo"] {
+            assert_eq!(attach_title(&rust, process, 7, root), "LLDB", "{process}");
+        }
+        let mixed = present(&["src/lib.rs", "main.js", "app.py", "Program.cs"]);
+        assert_eq!(attach_title(&mixed, "node", 7, root), "js-debug");
+        assert_eq!(attach_title(&mixed, "python3", 7, root), "debugpy");
+        // pid 0 has no maps: a .NET process by its host's name alone.
+        assert_eq!(attach_title(&mixed, "dotnet", 0, root), "netcoredbg");
+        assert_eq!(attach_title(&mixed, "cargo", 0, root), "LLDB");
+        // Go's: a process is Delve's by its executable's build info, which
+        // this test's own process (Rust's) has not; the title is Delve's.
+        let go = present(&["src/lib.rs", "main.go", "go.mod"]);
+        assert_eq!(attach_title(&go, "weep", std::process::id(), root), "LLDB");
+        assert_eq!(weep_dap::adapter_title(weep_dap::DLV), "Delve");
     }
 
     /// The Python pack, rule 4 measured as plain functions: a workspace

@@ -521,6 +521,12 @@ pub struct Server {
     /// `workspace/didChangeConfiguration`), so a change of them restarts
     /// it.
     pub restart_on_settings: bool,
+    /// The Go pack: folders the language's own installer puts programs in,
+    /// looked in after `PATH` (`weep_lsp::servers::program_folders`): `$NAME`
+    /// is an environment variable's value (each entry of a list of paths,
+    /// none when it is unset or empty), a leading `~` the home folder
+    /// (gopls' `$GOBIN`, `$GOPATH/bin`, `~/go/bin`).
+    pub program_folders: &'static [&'static str],
 }
 
 /// Fleet's keys naming more folders a language's imports are looked for in
@@ -845,6 +851,7 @@ impl Server {
         semantic_keys: &[],
         import_paths: None,
         restart_on_settings: false,
+        program_folders: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1697,10 +1704,11 @@ mod tests {
         for path in ["requirements-dev.txt", "requirements/base.txt", "uv.lock"] {
             assert_eq!(of_manifest(Path::new(path)), None, "{path}");
         }
-        // Every other row's manifest brings its language.
+        // Every other row's manifest brings its language, but Go's (its
+        // rung 5: a `go.mod` alone brings nothing, decision 2).
         assert!(LANGUAGES
             .iter()
-            .filter(|l| l.id != "python" && !l.manifests.is_empty())
+            .filter(|l| !["python", "go"].contains(&l.id) && !l.manifests.is_empty())
             .all(|l| l.manifest_alone));
         assert_eq!(of_run_type("python"), Some(py));
         assert_eq!(of_run_type("python-tests"), Some(py));
@@ -1753,6 +1761,75 @@ mod tests {
     /// grammars and comment marks (and rung 1's server), and nothing of either
     /// present without one of their files: the solution and project files,
     /// `global.json` and the rest of a .NET folder bring no row (rule 4).
+    /// The Go pack: Go and its three module files, each a row of its own,
+    /// gopls on Go, `go.mod` and `go.work`; rungs 2 to 5's names on the `go`
+    /// row alone, so a module file alone makes only its own row present
+    /// (no Go file, so nothing of Go's tools).
+    #[test]
+    fn go_and_its_module_files_are_rows_and_gopls_serves_them() {
+        let go = language("go").unwrap();
+        assert_eq!((go.name, go.grammar), ("Go", Some("go")));
+        assert_eq!(
+            (go.line_comment, go.block_comment),
+            (Some("// "), Some(("/*", "*/")))
+        );
+        for (path, id, grammar) in [
+            ("main.go", "go", "go"),
+            ("cmd/tool/MAIN.GO", "go", "go"),
+            ("go.mod", "go.mod", "gomod"),
+            ("sub/go.mod", "go.mod", "gomod"),
+            ("go.work", "go.work", "gowork"),
+            ("go.sum", "go.sum", "gosum"),
+        ] {
+            let row = of_path(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!((row.id, row.grammar), (id, Some(grammar)), "{path}");
+            assert_eq!(present([path]), [row], "{path}");
+        }
+        for id in ["go", "go.mod", "go.work"] {
+            assert_eq!(language(id).unwrap().servers, ["gopls"], "{id}");
+        }
+        assert!(language("go.sum").unwrap().servers.is_empty());
+        // Rungs 2 to 5: the toolchain, Fleet's `go` and `go-test` types and
+        // WEEP's attach, the runner, Delve, the build tool with its
+        // manifests, which bring nothing alone.
+        assert_eq!(go.toolchain, Some("go"));
+        assert_eq!(go.run_types, ["go", "go-test", "weep.go-attach"]);
+        assert_eq!(go.test_runners, [("go-test", "go-test")]);
+        assert_eq!(go.adapter, Some("dlv"));
+        assert_eq!(go.build_tool, Some("gomod"));
+        assert_eq!(go.manifests, ["go.mod", "go.work"]);
+        assert!(!go.manifest_alone);
+        for kind in ["go", "go-test", "weep.go-attach"] {
+            assert_eq!(of_run_type(kind).map(|r| r.id), Some("go"), "{kind}");
+        }
+        assert_eq!(test_runner_of_run_type("go-test"), Some("go-test"));
+        // The module files' rows run nothing and debug nothing.
+        for row in ["go.mod", "go.work", "go.sum"].map(|id| language(id).unwrap()) {
+            assert!(
+                row.toolchain.is_none() && row.build_tool.is_none() && row.adapter.is_none(),
+                "{}",
+                row.id
+            );
+            assert!(row.run_types.is_empty() && row.manifests.is_empty());
+            assert!(row.test_runners.is_empty());
+        }
+        let gopls = server("gopls").unwrap();
+        assert_eq!(gopls.programs, [Program::new("gopls", &[])]);
+        assert_eq!(gopls.root_markers, ["go.work", "go.mod"]);
+        assert_eq!(gopls.roots, Roots::Workspace);
+        assert_eq!((gopls.settings, gopls.section), ("weep.gopls", "gopls"));
+        assert!(gopls.init_from_settings);
+        assert_eq!(gopls.environment, Some("go"));
+        assert_eq!(gopls.toolchain, Some("go"));
+        assert_eq!(gopls.program_folders, ["$GOBIN", "$GOPATH/bin", "~/go/bin"]);
+        let install = gopls.install.as_ref().unwrap();
+        assert_eq!(install.line, "go install golang.org/x/tools/gopls@latest");
+        let package = install.into_folder.as_ref().unwrap();
+        assert_eq!(package.manager, "go");
+        assert_eq!(package.packages, ["golang.org/x/tools/gopls@latest"]);
+        assert!(!gopls.optional);
+    }
+
     #[test]
     fn csharp_and_fsharp_are_text_and_a_project_alone_is_nothing() {
         let cs = language("csharp").unwrap();

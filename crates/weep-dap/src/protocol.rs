@@ -42,6 +42,17 @@ pub(crate) enum Pending {
     StackTrace(i64),
     Scopes(i64),
     Variables(i64),
+    /// A container's named children, asked first of a paging adapter
+    /// (`paging.rs`); its `count` elements follow.
+    PagedNamed {
+        reference: i64,
+        count: i64,
+    },
+    /// ... then its elements, the named children kept for the answer.
+    PagedIndexed {
+        reference: i64,
+        named: Vec<Variable>,
+    },
     Evaluate(EvalRequest),
     /// An evaluation through the variables tree, waiting on `scopes`.
     WalkScopes(Walk),
@@ -111,7 +122,9 @@ pub(crate) fn initialize_arguments(adapter: &str) -> Value {
         "columnsStartAt1": true,
         "pathFormat": "path",
         "supportsVariableType": true,
-        "supportsVariablePaging": false,
+        // Delve alone loads a container's elements by the range asked
+        // (`paging.rs`); the others give them all.
+        "supportsVariablePaging": adapter == crate::adapters::DLV,
         "supportsRunInTerminalRequest": true,
         "supportsMemoryReferences": true,
         "supportsProgressReporting": false,
@@ -440,6 +453,11 @@ pub fn scope(v: &Value) -> Option<Scope> {
         variables_reference: int_field(v, "variablesReference").unwrap_or(0),
         expensive: v.get("expensive").and_then(Value::as_bool).unwrap_or(false),
     })
+}
+
+/// The variables of a `variables` answer.
+pub(crate) fn variables_of(body: &Value) -> Vec<Variable> {
+    list(body, "variables", variable)
 }
 
 pub fn variable(v: &Value) -> Option<Variable> {

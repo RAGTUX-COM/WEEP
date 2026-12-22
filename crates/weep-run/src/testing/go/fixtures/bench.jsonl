@@ -1,0 +1,12 @@
+{"Time":"2026-12-22T02:22:46.480336886-06:00","Action":"start","Package":"example.com/shapes/geo"}
+{"Time":"2026-12-22T02:22:46.487892227-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"goos: linux\n"}
+{"Time":"2026-12-22T02:22:46.487934808-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"goarch: amd64\n"}
+{"Time":"2026-12-22T02:22:46.487939307-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"pkg: example.com/shapes/geo\n"}
+{"Time":"2026-12-22T02:22:46.487988971-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"cpu: AMD Ryzen Threadripper PRO 3995WX 64-Cores     \n"}
+{"Time":"2026-12-22T02:22:46.487996836-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"BenchmarkArea"}
+{"Time":"2026-12-22T02:22:46.487999902-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"BenchmarkArea","Output":"=== RUN   BenchmarkArea\n"}
+{"Time":"2026-12-22T02:22:46.48800439-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"BenchmarkArea","Output":"BenchmarkArea\n"}
+{"Time":"2026-12-22T02:22:46.491829661-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"BenchmarkArea","Output":"BenchmarkArea-128     \t      10\t        26.00 ns/op\n"}
+{"Time":"2026-12-22T02:22:46.491867102-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"PASS\n"}
+{"Time":"2026-12-22T02:22:46.492599954-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"ok  \texample.com/shapes/geo\t0.012s\n"}
+{"Time":"2026-12-22T02:22:46.492649407-06:00","Action":"pass","Package":"example.com/shapes/geo","Elapsed":0.012}

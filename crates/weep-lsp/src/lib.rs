@@ -138,6 +138,10 @@ mod csharp;
 #[cfg(test)]
 mod fsharp;
 
+// The Go pack's rung 1: gopls against the real server.
+#[cfg(test)]
+mod go;
+
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]
 mod frameworks;

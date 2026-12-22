@@ -27,6 +27,7 @@ members = [
     "crates/weep-npm",
     "crates/weep-pyproject",
     "crates/weep-repl",
+    "crates/weep-gomod",
     "crates/weep-cmake",
     "crates/weep-vim",
     "crates/weep-spell",
@@ -40,6 +41,7 @@ exclude = [
     "crates/tree-sitter-c-sharp",
     "crates/tree-sitter-fsharp",
     "crates/tree-sitter-razor-modern",
+    "crates/tree-sitter-go-modules",
 ]
 
 [workspace.package]
@@ -75,6 +77,7 @@ weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
 weep-pyproject = { path = "crates/weep-pyproject" }
 weep-repl = { path = "crates/weep-repl" }
+weep-gomod = { path = "crates/weep-gomod" }
 weep-cmake = { path = "crates/weep-cmake" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }
@@ -127,6 +130,10 @@ tree-sitter-c-sharp = "0.25"
 tree-sitter-fsharp = "0.3"
 # Razor's (MIT; alfpricot/tree-sitter-razor-modern, a fork of tris203/tree-sitter-razor).
 tree-sitter-razor-modern = "1.2"
+# The Go pack's grammars (MIT): tree-sitter/tree-sitter-go, and the module files' three
+# (go.mod, go.sum, go.work) vendored in crates/tree-sitter-go-modules (its Cargo.toml).
+tree-sitter-go = "0.25"
+tree-sitter-go-modules = { path = "crates/tree-sitter-go-modules" }
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).

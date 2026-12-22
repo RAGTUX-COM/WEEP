@@ -10,7 +10,8 @@
 //! JavaScript and TypeScript grammars (interfaces and their members,
 //! classes and their members, a class with an `extends` or `implements`
 //! clause), and Python's (every class, its methods and class attributes,
-//! a class with a base; `crate::python`). A grammar without a row here
+//! a class with a base; `crate::python`), and Go's (interfaces and their
+//! methods, every method with a receiver; `crate::go`). A grammar without a row here
 //! ([`super_via`] is `None`) has no such declarations.
 
 use crate::structure::SyntaxTree;
@@ -51,9 +52,12 @@ pub enum SuperVia {
 pub fn super_via(language: Language) -> Option<SuperVia> {
     match language {
         Language::Rust => Some(SuperVia::Declaration),
-        Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Python => {
-            Some(SuperVia::Supertypes)
-        }
+        Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx
+        | Language::Python
+        | Language::Go => Some(SuperVia::Supertypes),
+        Language::GoMod | Language::GoSum | Language::GoWork => None,
         Language::C
         | Language::Cpp
         | Language::Json
@@ -107,6 +111,8 @@ impl SyntaxTree {
                 walk_script(root, text, &mut out)
             }
             Language::Python => crate::python::declarations(root, text, &mut out),
+            Language::Go => crate::go::declarations(root, text, &mut out),
+            Language::GoMod | Language::GoSum | Language::GoWork => {}
             Language::C
             | Language::Cpp
             | Language::Json
@@ -191,6 +197,8 @@ fn is_type_kind(language: Language, kind: &str) -> bool {
             kind,
             "trait_item" | "struct_item" | "enum_item" | "union_item"
         ),
+        // Go: a named type's spec holds an interface's methods.
+        Language::Go => kind == "type_spec",
         _ => matches!(
             kind,
             "interface_declaration"

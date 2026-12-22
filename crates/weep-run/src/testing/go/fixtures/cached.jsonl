@@ -1,0 +1,9 @@
+{"Time":"2026-12-22T02:22:46.238529344-06:00","Action":"start","Package":"example.com/shapes/panics"}
+{"Time":"2026-12-22T02:22:46.238658299-06:00","Action":"run","Package":"example.com/shapes/panics","Test":"TestPrints"}
+{"Time":"2026-12-22T02:22:46.238662186-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPrints","Output":"=== RUN   TestPrints\n"}
+{"Time":"2026-12-22T02:22:46.238672846-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPrints","Output":"to stderr\n"}
+{"Time":"2026-12-22T02:22:46.238678096-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPrints","Output":"--- PASS: TestPrints (0.00s)\n"}
+{"Time":"2026-12-22T02:22:46.238681392-06:00","Action":"pass","Package":"example.com/shapes/panics","Test":"TestPrints","Elapsed":0}
+{"Time":"2026-12-22T02:22:46.238685671-06:00","Action":"output","Package":"example.com/shapes/panics","Output":"PASS\n"}
+{"Time":"2026-12-22T02:22:46.238688626-06:00","Action":"output","Package":"example.com/shapes/panics","Output":"ok  \texample.com/shapes/panics\t(cached)\n"}
+{"Time":"2026-12-22T02:22:46.238692373-06:00","Action":"pass","Package":"example.com/shapes/panics","Elapsed":0}

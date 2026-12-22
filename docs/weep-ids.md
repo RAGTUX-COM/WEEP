@@ -429,6 +429,51 @@ id or setting is added; WEEP's own:
 | `dotnet-debug/build-<pid>-<n>.json` in WEEP's cache folder | file location | The answer of a debug build (`-getResultOutputFile`): the target's path, read once and removed |
 | `VSTEST_HOST_DEBUG` | environment variable, VSTest's own | Set to `1` on the `dotnet test` of a debugged test: its host prints its process id and waits for netcoredbg |
 
+## The Go pack (`docs/go.md`)
+
+Rungs 0, 1, 2 and 5 add no action. Fleet's `go.imports`, `go.imports.params`, `go.roots` and the
+run.json types `go` and `go-test` are Fleet's and come with the rungs that do what they name.
+The rows' ids `go`, `go.mod`, `go.work`, `go.sum` are VS Code's and gopls'. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `go` | bundled pack id | The pack, "Go" in the Plugins tab, `packs/go`; `weep.packs.disabled` takes it out whole |
+| `gomod`, `gowork`, `gosum` | grammar names | The module files' grammars (`crates/tree-sitter-go-modules`), named by the rows `go.mod`, `go.work`, `go.sum` |
+| `go.tag` | highlight capture name | `weep-syntax`'s capture table: a struct field's tag, painted Fleet's `metadata.structTag.key.go` |
+| `Go Checksums` | row name | `go.sum`'s name in the status bar (Fleet showed "Plain Text") |
+| `weep.gopls.*` | settings prefix | gopls' own settings by their names (`weep.gopls.hints.parameterNames`, `weep.gopls.semanticTokens`, `weep.gopls.gofumpt`), its `workspace/configuration` section `gopls` and its `initializationOptions`; the row's defaults turn the two vulnerability lenses off; `weep.gopls.env`, `weep.gopls.buildFlags`, `weep.gopls.vulncheck` and `weep.gopls.codelenses` read from the user's own settings alone (`servers::USER_ONLY`) |
+| `servers/gopls` | folder in WEEP's data folder | Where the click's `go install` puts gopls (`GOBIN`) |
+| `go` | install manager (`into_folder.manager`) | `go install <path>@<version>` with `GOBIN` the row's folder, `GOTOOLCHAIN=local`, no `GOFLAGS`, `GOWORK=off` (`weep_lsp::servers::install_args`, `weep_toolchain::go::install_environment`) |
+| `go` | environment family (`environment = "go"`) | `GOTOOLCHAIN=local`, `GOPROXY=off` on every Go process WEEP starts (`weep_toolchain::go::environment`) |
+| `program_folders` | server row field (pack format) | Folders a language's installer puts programs in, looked in after `PATH`: `$NAME`, `~` expanded (gopls' `$GOBIN`, `$GOPATH/bin`, `~/go/bin`) |
+| `weep/file-go` | icon name | WEEP's own outline, a G and an o (`crates/weep/assets/icons/weep/`) |
+| `go` | toolchain kind (`toolchains` entry's `kind`) | The Go toolchain (rung 2, `weep_toolchain::go::toolchain`): its key a GOROOT, whose `bin` runs first on `PATH`, with `GOROOT` and `GOTOOLCHAIN=local`, for every process under the workspace; its list key Fleet's `go.roots`. The item reads as `go version` ("Go go1.26.10 linux/amd64"); "Select Go SDK...", "Add Go SDK..." (estimates) |
+| `gomod` | build tool name | The Go row's `build_tool` (rung 5, `weep-gomod`): the build tool's tool ("Go", "Modules") over `go.mod` and `go.work`. A manifest help registered under the same name is found by it |
+| `weep.go.registryLookups` | setting, bool, default `false` | Lets WEEP ask the module proxy `GOPROXY` names (proxy.golang.org by default) for the versions, retractions and deprecation of the modules a `go.mod` requires (rung 5, as `weep.pypi.registryLookups`). Read from the user's own settings. Never for a path `GOPRIVATE` or `GONOPROXY` names, a replaced requirement or a path with no dot in its first element, nor with `GOPROXY` `off` or `direct` first. Its Settings row ("Look up modules on the Go module proxy", beside PyPI's) shows only where the `gomod` build tool is present |
+| `goproxy/` in WEEP's cache folder | file location | Earlier module proxy answers, `goproxy/modules/<escaped path>.json` (each `/` written `!!`), the versions, `@latest`, retractions and deprecation, used for 30 minutes |
+
+Rung 3, the tests (`docs/go.md`, "Rung 3: tests", `lane/go-test`). Fleet's own taken: the
+run.json type `go-test` with `buildParams`, `goExecPath`, `testRunParams` and `testRunPattern`
+as Fleet 1.48's `documentation.yaml` says them. No action id or settings key. WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `go-test` | test runner name (a `test_runners` entry of `packs/go`) | `go test -json` read live (`weep_run::testing::go`), on Go's row for Fleet's `go-test` type and any `command` row running `go test` |
+| `(build failed)` | test row name | A package that did not build, as a failed row under its package with the compiler's lines; its rerun runs the package whole |
+| `(package failed)` | test row name | A package that failed outside any test (its `TestMain`, a crash before the first test), with the package's output |
+| ` (cached)` | suite label mark | After a package's label (`geo (cached)`) when `go test` answered it from its cache |
+| `All tests in <module path>`, `Tests in <import path>` | offered row names | The `go-test` rows offered per module and per test package of a module with several (`weep_run::go_test::offered_test_rows`), written into run.json only on Edit |
+| `WEEP_TEST_GOMODCACHE` | environment variable, for tests | A Go module cache holding `github.com/stretchr/testify@v1.10.0` and its requirements; `weep-run`'s `testing::go` runs testify for real with it (`GOPROXY=off`, `-mod=mod`) and skips with a message without it |
+
+Rung 4 (the debugger, lane `go-debug`): no action and no setting. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dlv` | adapter name (the row's `adapter`, pack format) | Delve's `dlv dap`, `weep_dap::DLV` (`weep_dap::go`) |
+| `weep.go-attach` | run.json type | An attach to a headless Delve (`host`, default `127.0.0.1`; `port`; `substitutePath`, Delve's `[{"from", "to"}]`, `from` relative to the root) or to a local Go process (`processId`); Fleet's `go` type has no attach form. One of the `go` row's `run_types` with Fleet's `go` and `go-test` |
+| `adapters/dlv` | folder in WEEP's config folder | Where the install link's `go install github.com/go-delve/delve/cmd/dlv@latest` puts `dlv` (`GOBIN`) |
+| `__debug_bin` | file name | The program Delve builds for a `debug` or `test` launch, named by WEEP in the session's own folder (beside the socket), removed with it |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,
@@ -608,7 +653,7 @@ the ids they stand next to.
 | Id | Kind | Does |
 |---|---|---|
 | `buildChoicesByTool` | key in a `layout.json` entry | The build tools' choices, one value per build tool by its id (`{"cargo": ..., "npm": ..., "pyproject": ...}`), each written by its tool's first project (2026-12-22). The single `buildChoices` an older WEEP wrote is kept as it was and read by a build tool with no value of its own, so nobody's saved choices are lost; each build tool takes from it only what it can read |
-| `exceptionBreakpoints[].adapter` | key in a `layout.json` entry | The adapter that offered an exception filter (`debugpy`, `js-debug`, `lldb-dap`): each adapter's filter is its own, so one id two adapters offer (`uncaught`, on by default in debugpy and off in js-debug) keeps a state each (2026-12-22). An entry without it (an older WEEP's, and the Rust panic's) stands for every adapter's filter of its id until that adapter first offers it, which then takes its state |
+| `exceptionBreakpoints[].adapter` | key in a `layout.json` entry | The adapter that offered an exception filter (`debugpy`, `js-debug`, `lldb-dap`, `netcoredbg`): each adapter's filter is its own, so one id two adapters offer (`uncaught`, on by default in debugpy and off in js-debug; `all`, js-debug's and netcoredbg's) keeps a state each (2026-12-22). An entry without it (an older WEEP's, and the Rust panic's) stands for every adapter's filter of its id until that adapter first offers it, which then takes its state |
 
 ### Symbols (Fleet's tool: `jump-to-symbols-tree-tool`, `new-symbols-tree-tool`)
 

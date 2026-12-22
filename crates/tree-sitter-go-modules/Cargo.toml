@@ -1,0 +1,33 @@
+# The Go pack's three grammars for the module files (`docs/go.md`, "Rung 0: text"), vendored as
+# their repositories generated them, each with its own LICENSE (all three MIT) and its own
+# `tree_sitter/parser.h`, compiled with cc alone. None is on crates.io in a form WEEP's
+# tree-sitter takes (the published tree-sitter-gomod 1.0.1 and tree-sitter-go-sum 1.0.0 bind
+# tree-sitter 0.20; tree-sitter-go-work was never published):
+#
+# - `gomod/`: camdencheek/tree-sitter-go-mod at 2e88687 (2025-10-22, after v1.1.0: Go 1.24's
+#   `tool` and 1.25's `ignore` directives; no `godebug`), ABI 15.
+# - `gosum/`: tree-sitter-grammars/tree-sitter-go-sum at 27816eb (v1.0.0), ABI 14.
+# - `gowork/`: omertuc/tree-sitter-go-work at 949a8a4 (2022-10-04; `go`, `use`, `replace`,
+#   no `toolchain` or `godebug`), ABI 13.
+#
+# Only the generated parsers are kept (no grammar.js, node-types.json or queries: WEEP writes
+# its own). Outside the workspace, as the other vendored grammars.
+[package]
+name = "tree-sitter-go-modules"
+description = "go.mod, go.sum and go.work grammars for tree-sitter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+build = "bindings/rust/build.rs"
+publish = false
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2"
+
+[workspace]

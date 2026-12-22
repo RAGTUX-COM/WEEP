@@ -654,6 +654,88 @@ fn attach_to_a_running_process() {
     let _ = child.wait();
 }
 
+/// A C program that lets any process of the user trace it (Yama's
+/// `ptrace_scope` 1 lets only a parent) and loops through `spin`.
+const C_TRACEABLE: &str = r#"#include <sys/prctl.h>
+#include <unistd.h>
+
+static volatile int spins = 0;
+
+void spin(void) {
+    spins++;
+}
+
+int main(void) {
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    for (;;) {
+        spin();
+        usleep(1000);
+    }
+}
+"#;
+
+/// 0-based line of `C_TRACEABLE`'s `spins++`.
+const C_TRACEABLE_SPIN_LINE: usize = 6;
+
+/// The common close path (the window closes, the session is dropped): an
+/// attached program stopped at a breakpoint is detached by the session's
+/// `disconnect` before the adapter is killed, and runs on through the
+/// place of its breakpoint; killed without it, it would die at its next
+/// trap.
+#[test]
+#[cfg(target_os = "linux")]
+fn closing_an_attached_session_leaves_the_program_running() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_c_from(C_TRACEABLE) else {
+        return;
+    };
+    let mut child = Reaped(
+        Command::new(&program)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let mut s = Session::start(
+        &adapter,
+        Start::Attach {
+            pid: child.id(),
+            rust_formatters: None,
+        },
+        vec![(source.clone(), vec![line(C_TRACEABLE_SPIN_LINE)])],
+    );
+    let outcome = s.wait("a stop or an error", |e| match e {
+        Event::Stopped {
+            reason,
+            thread_id: Some(t),
+            ..
+        } => Some(Ok((reason.clone(), *t))),
+        Event::Error(m) if !m.starts_with("lldb-dap:") => Some(Err(m.clone())),
+        _ => None,
+    });
+    let (mut reason, mut thread) = match outcome {
+        Ok(stop) => stop,
+        Err(e) => {
+            eprintln!("skipped: the OS refused the attach: {e}");
+            return;
+        }
+    };
+    // lldb-dap stops the process it attached to; on to the breakpoint.
+    while reason != "breakpoint" {
+        let id = s.client.resume(thread);
+        assert_eq!(s.ok(id), Response::Ack);
+        (reason, thread) = s.stopped();
+    }
+    assert_eq!(s.top_frame(thread).name, "spin");
+    // The window closes: no stop, the client killed.
+    s.client.kill();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the attached program died after the close"
+    );
+}
+
 /// Starts `program`, attaches to it naming no folder for Rust's formatters
 /// and pauses it: the session, the process and the stopped thread, or none
 /// when the OS refused the attach.

@@ -34,6 +34,11 @@ pub const DEBUGPY: &str = "debugpy";
 /// and F#. An adapter on its pipes (`dotnet.rs`).
 pub const NETCOREDBG: &str = "netcoredbg";
 
+/// Delve (the Go pack): the language table's `adapter` for Go. `dlv dap`
+/// listens on a socket and serves one session; WEEP starts it for each
+/// session and speaks to it there (`go.rs`, `tree.rs`).
+pub const DLV: &str = "dlv";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
@@ -59,6 +64,7 @@ pub fn find_at(name: &str, own: Option<&Path>, dir: &Path) -> Option<AdapterComm
         JS_DEBUG => find_js_debug(own),
         DEBUGPY => crate::python::adapter(dir, own).ok(),
         NETCOREDBG => crate::dotnet::find(own),
+        DLV => crate::go::adapter(own),
         _ => None,
     }
 }
@@ -81,7 +87,22 @@ pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crat
         NETCOREDBG if crate::dotnet::is_dotnet(process, pid) => {
             Some(crate::dotnet::attach_pid(process, pid, cwd, false))
         }
+        // A Go program has no name of its own: its executable says.
+        DLV if crate::go::is_go_process(pid) => Some(crate::go::attach_local(process, pid, cwd)),
         _ => None,
+    }
+}
+
+/// What the attach dialog's group header calls an adapter: the debugger
+/// a chosen process is attached with. LLDB's is batch 13's "LLDB"; the
+/// others are their own projects' names (estimates).
+pub fn title(name: &str) -> &'static str {
+    match name {
+        JS_DEBUG => "js-debug",
+        DEBUGPY => "debugpy",
+        NETCOREDBG => "netcoredbg",
+        DLV => "Delve",
+        _ => "LLDB",
     }
 }
 
@@ -96,7 +117,7 @@ pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY || name == NETCOREDBG
+    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY || name == NETCOREDBG || name == DLV
 }
 
 /// Whether a program the adapter launches outlives it when it is killed:
@@ -106,6 +127,13 @@ pub fn known(name: &str) -> bool {
 /// debuggee goes with it; debugpy's launcher kills its own.
 pub(crate) fn leaves_its_debuggee(adapter: &AdapterCommand) -> bool {
     adapter.name == NETCOREDBG
+}
+
+/// Whether WEEP starts the adapter listening on a socket for one session
+/// and speaks to it there (`dlv dap`, `go.rs`), though it is no server
+/// with sessions of its own to give.
+pub(crate) fn listens(adapter: &AdapterCommand) -> bool {
+    adapter.name == DLV
 }
 
 /// Whether the adapter's child sessions are reached at an address its
@@ -137,15 +165,20 @@ pub(crate) fn first_address(
 ) -> Option<(String, u16)> {
     match adapter.name.as_str() {
         DEBUGPY => crate::python::connect_address(start),
+        DLV => crate::go::remote_address(start),
         _ => None,
     }
 }
 
 /// The adapter `name` for a start that needs no adapter process of
-/// WEEP's (debugpy's attach by `connect`): the link is all.
+/// WEEP's (debugpy's attach by `connect`, Delve's `remote` attach): the
+/// link is all.
 pub fn link_only(name: &str, start: &crate::Start) -> Option<AdapterCommand> {
     match name {
         DEBUGPY => crate::python::link_only(start),
+        // The joined tree: an attach to a headless Delve the user started
+        // speaks to that Delve, so no `dlv` is needed here.
+        DLV => crate::go::link_only(start),
         _ => None,
     }
 }
@@ -188,6 +221,7 @@ pub fn missing_at(name: &str, dir: &Path) -> String {
     match name {
         DEBUGPY => crate::python::missing(dir),
         NETCOREDBG => crate::dotnet::missing(),
+        DLV => crate::go::missing(),
         LLDB_DAP => {
             let how = if cfg!(target_os = "macos") {
                 "It comes with Xcode or its command line tools (xcode-select --install)"
@@ -522,6 +556,10 @@ mod tests {
         assert!(attach_to(DEBUGPY, "python3.13", 7, cwd).is_some_and(|s| s.is_attach()));
         assert!(attach_to(DEBUGPY, "node", 7, cwd).is_none());
         assert!(attach_to(JS_DEBUG, "python3", 7, cwd).is_none());
+        // Not a Go program (this test's own process is Rust's).
+        assert!(attach_to(DLV, "app", std::process::id(), cwd).is_none());
+        assert!(known(DLV));
+        assert!(missing(DLV).contains("go install github.com/go-delve/delve/cmd/dlv@latest"));
     }
 
     #[test]

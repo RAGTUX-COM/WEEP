@@ -18,6 +18,12 @@
 //! adapter process at all: the first session is a connection to the
 //! adapter the debuggee started.
 //!
+//! Delve (Go pack, `go.rs`) is one session on a socket: WEEP starts
+//! `dlv dap` listening, connects once, and keeps the process (a
+//! `listener`) until the session ends, when it is killed with whatever it
+//! started and its folder removed. To this module it is an adapter on its
+//! pipes: one session, no children.
+//!
 //! The owner still sees **one** session (`docs/web/debug.md`, "One
 //! session, its processes as threads"):
 //!
@@ -212,8 +218,12 @@ pub struct Prepared {
     wake: Wake,
     server: Option<(Server, crate::server::Stream, Receiver<String>)>,
     /// The first session's connection when no process of WEEP's is the
-    /// adapter (debugpy's attach by `connect`).
+    /// adapter (debugpy's attach by `connect`), or the one connection to
+    /// a `listener`.
     link: Option<crate::server::Stream>,
+    /// An adapter WEEP started listening for its one session (Delve's
+    /// `dlv dap`), with its stderr.
+    listener: Option<(Server, Receiver<String>)>,
 }
 
 /// One debug session: the adapter, and every session it asked for.
@@ -224,6 +234,9 @@ pub struct Client {
     ids: Ids,
     /// A server adapter's process (none for an adapter on its pipes).
     server: Option<Server>,
+    /// The process of an adapter that listens for its one session (Delve),
+    /// killed, its folder removed, when the session ends.
+    listener: Option<Server>,
     /// The adapter may have child sessions: a server, or an adapter that
     /// names where its children are reached (debugpy,
     /// `adapters::connects_children`). Its sessions' breakpoint ids are the
@@ -293,6 +306,18 @@ impl Client {
                 wake,
                 server: None,
                 link: Some(link),
+                listener: None,
+            });
+        }
+        if crate::adapters::listens(adapter) {
+            let (err_tx, err_rx) = channel::<String>();
+            let listener = crate::go::start_dlv(adapter, start.cwd(), err_tx, wake.clone())?;
+            let link = listener.connect()?;
+            return Ok(Prepared {
+                wake,
+                server: None,
+                link: Some(link),
+                listener: Some((listener, err_rx)),
             });
         }
         let server = if adapter.server {
@@ -308,6 +333,7 @@ impl Client {
             wake,
             server,
             link: None,
+            listener: None,
         })
     }
 
@@ -317,15 +343,21 @@ impl Client {
     pub fn open(
         adapter: &AdapterCommand,
         prepared: Prepared,
-        start: Start,
+        mut start: Start,
         breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
     ) -> Result<Client, String> {
-        let Prepared { wake, server, link } = prepared;
+        let Prepared {
+            wake,
+            server,
+            link,
+            listener,
+        } = prepared;
         let mut client = Client {
             adapter: adapter.clone(),
             nodes: Vec::new(),
             ids: Ids::default(),
             server: None,
+            listener: None,
             many: adapter.server || crate::adapters::connects_children(adapter),
             wake: wake.clone(),
             breakpoints: BTreeMap::new(),
@@ -350,6 +382,17 @@ impl Client {
                 let pid = server.pid();
                 client.server = Some(server);
                 Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
+            }
+            // The one session of an adapter WEEP started listening
+            // (Delve): its program built in the session's folder.
+            (false, None, Some(stream)) if listener.is_some() => {
+                let (process, stderr) = listener.expect("the listener");
+                if let Some(folder) = process.folder() {
+                    crate::go::place_output(&mut start, folder);
+                }
+                let pid = process.pid();
+                client.listener = Some(process);
+                Connection::connect(adapter, stream, pid, stderr, start, breakpoints, wake)
             }
             // No process to read the stderr of: a channel nothing writes to.
             (false, None, Some(stream)) => {
@@ -547,7 +590,9 @@ impl Client {
     /// js-debug 1.117 sends no `exited` at all (its sessions end with
     /// `terminated` alone), so an end without a code is no failure there.
     pub fn gives_exit_code(&self) -> bool {
-        !self.adapter.server
+        // Delve 1.26 neither: its console's "Process N has exited with
+        // status S" follows its `terminated`.
+        !self.adapter.server && !crate::adapters::listens(&self.adapter)
     }
 
     /// Whether [`Client::drop_frame`] can work: the adapter's
@@ -918,6 +963,7 @@ impl Client {
             }
         }
         self.server = None;
+        self.listener = None;
     }
 
     // ---- events ---------------------------------------------------------------------
@@ -1583,6 +1629,7 @@ mod tests {
             wake: Arc::new(|| {}),
             server: Some((Server::stand_in(child), stream, stderr)),
             link: None,
+            listener: None,
         };
         Client::open(&adapter, prepared, start, breakpoints).unwrap()
     }

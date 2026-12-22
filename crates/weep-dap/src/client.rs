@@ -42,6 +42,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
+/// How long a session's close waits for the adapter's answer to its
+/// `disconnect` before the adapter is killed ([`Connection::part`]; an
+/// estimate, `docs/fleet-probe.md`).
+pub const PART_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// What a connection ends with: the adapter's own process (an adapter on
 /// its pipes), or one connection to a server adapter (`server.rs`), whose
 /// process the session tree owns.
@@ -250,6 +255,9 @@ pub(crate) struct Connection {
     /// Stops held back by [`Connection::emulation`], by key.
     held: HashMap<u64, Held>,
     next_held: u64,
+    /// The containers shown in pages, for an adapter that pages (Delve's,
+    /// `paging.rs`); `None` for the others.
+    pages: Option<crate::paging::Pages>,
 }
 
 impl Connection {
@@ -424,6 +432,7 @@ impl Connection {
             emulation: Emulation::default(),
             held: HashMap::new(),
             next_held: 0,
+            pages: (adapter.name == crate::adapters::DLV).then(Default::default),
         };
         client.initial_breakpoints = breakpoints
             .into_iter()
@@ -1032,7 +1041,38 @@ impl Connection {
         body: &Value,
         events: &mut Vec<Event>,
     ) {
+        if let (Some(pages), None) = (self.pages.as_mut(), &error) {
+            match &pending {
+                Pending::Evaluate(_) => pages.note(body),
+                Pending::Variables(_)
+                | Pending::PagedNamed { .. }
+                | Pending::PagedIndexed { .. } => pages.note_all(body),
+                _ => {}
+            }
+        }
         match pending {
+            Pending::PagedNamed { reference, count } => {
+                self.paged_named(id, reference, count, error, body, events)
+            }
+            Pending::PagedIndexed { reference, named } => {
+                if error.is_none() {
+                    self.remember_variables(reference, body);
+                }
+                if let Some(id) = id {
+                    let result = match error {
+                        Some(e) => Err(e),
+                        None => {
+                            let mut variables = named;
+                            variables.extend(protocol::variables_of(body));
+                            Ok(Response::Variables {
+                                reference,
+                                variables,
+                            })
+                        }
+                    };
+                    events.push(Event::Response { id, result });
+                }
+            }
             Pending::Initialize => match error {
                 None => {
                     self.capabilities = body.clone();
@@ -1227,6 +1267,47 @@ impl Connection {
         }
     }
 
+    /// A container's named children arrived (`paging.rs`): its elements
+    /// follow, asked for as one range when they are few, else as ranges of
+    /// the client's own.
+    fn paged_named(
+        &mut self,
+        id: Option<RequestId>,
+        reference: i64,
+        count: i64,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(id) = id else { return };
+        if let Some(e) = error {
+            events.push(Event::Response { id, result: Err(e) });
+            return;
+        }
+        self.remember_variables(reference, body);
+        let mut named = protocol::variables_of(body);
+        if count <= crate::paging::CHUNK {
+            self.write(
+                Some(id),
+                "variables",
+                json!({"variablesReference": reference, "filter": "indexed",
+                    "start": 0, "count": count}),
+                Pending::PagedIndexed { reference, named },
+            );
+            return;
+        }
+        if let Some(pages) = self.pages.as_mut() {
+            named.extend(pages.ranges(reference, 0, count));
+        }
+        events.push(Event::Response {
+            id,
+            result: Ok(Response::Variables {
+                reference,
+                variables: named,
+            }),
+        });
+    }
+
     /// The session cannot go on: says why, ends the adapter.
     fn give_up(&mut self, message: String, events: &mut Vec<Event>) {
         events.push(Event::Error(message));
@@ -1278,6 +1359,9 @@ impl Connection {
                     self.instruction_pointers.clear();
                     self.memory_references.clear();
                     self.frame_paths.clear();
+                    if let Some(pages) = self.pages.as_mut() {
+                        pages.clear();
+                    }
                     let sigstop = reason == "exception"
                         && description
                             .as_deref()
@@ -1847,6 +1931,41 @@ impl Connection {
     }
 
     pub fn variables(&mut self, reference: i64) -> RequestId {
+        use crate::paging::Plan;
+        let plan = match self.pages.as_mut() {
+            Some(pages) => pages.plan(reference),
+            None => Plan::Plain,
+        };
+        match plan {
+            Plan::Plain => {}
+            Plan::Container { count } => {
+                return self.request(
+                    "variables",
+                    json!({"variablesReference": reference, "filter": "named"}),
+                    Pending::PagedNamed { reference, count },
+                )
+            }
+            Plan::Slice { real, start, count } => {
+                return self.request(
+                    "variables",
+                    json!({"variablesReference": real, "filter": "indexed",
+                        "start": start, "count": count}),
+                    Pending::Variables(reference),
+                )
+            }
+            Plan::Ranges(variables) => {
+                let id = self.allocate();
+                self.local.push(Event::Response {
+                    id,
+                    result: Ok(Response::Variables {
+                        reference,
+                        variables,
+                    }),
+                });
+                (self.wake)();
+                return id;
+            }
+        }
         self.request(
             "variables",
             json!({"variablesReference": reference}),
@@ -2142,8 +2261,39 @@ impl Connection {
 
     fn kill_now(&mut self) {
         if self.phase != Phase::Over {
+            self.part(PART_WAIT);
             self.close_link(true);
             self.phase = Phase::Over;
+        }
+    }
+
+    /// Before the link is cut without a stop (the window closes, the
+    /// session is dropped): a session under way is told to end with
+    /// `disconnect`, `terminateDebuggee` true for a launch and false for an
+    /// attach, and its answer awaited for at most `wait`. An attached
+    /// program is so detached and runs on; killed without it, the adapter
+    /// leaves its breakpoints in the program, which dies at the next one
+    /// it reaches (seen with Delve). Nothing is sent where a stop already
+    /// asked (`terminate` or `disconnect` sent) or the session has not
+    /// started.
+    fn part(&mut self, wait: std::time::Duration) {
+        let under_way = matches!(self.phase, Phase::Configuring | Phase::Configured);
+        if !under_way || self.disconnect_sent || self.terminate_sent {
+            return;
+        }
+        self.disconnect();
+        let seq = self.next_seq - 1;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self.incoming.recv_timeout(left) {
+                Ok(Incoming::Response { request_seq, .. }) if request_seq == seq => break,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
         }
     }
 

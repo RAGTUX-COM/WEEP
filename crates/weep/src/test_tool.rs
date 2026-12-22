@@ -100,7 +100,8 @@ pub enum TestToolEvent {
 pub struct Row {
     pub id: NodeId,
     pub depth: usize,
-    /// `None` for a test; else whether its children are shown.
+    /// `None` for a test with none inside it; else whether its children are
+    /// shown.
     pub expanded: Option<bool>,
     pub name: String,
     pub state: State,
@@ -120,17 +121,18 @@ pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> V
         out: &mut Vec<Row>,
     ) {
         let node = tree.node(id);
-        let test = node.kind == NodeKind::Test;
+        // A test with tests inside it (Go's subtests) folds as a group.
+        let leaf = node.kind == NodeKind::Test && node.children.is_empty();
         let open = !collapsed.contains(&id);
         out.push(Row {
             id,
             depth,
-            expanded: (!test).then_some(open),
+            expanded: (!leaf).then_some(open),
             name: node.name.clone(),
             state: node.state,
             time: tree.duration(id),
         });
-        if !test && open {
+        if !leaf && open {
             for child in tree.children(id) {
                 walk(tree, *child, depth + 1, collapsed, out);
             }
@@ -1919,6 +1921,56 @@ mod tests {
                 format!("{}{mark}{} {:?}", "  ".repeat(r.depth), r.name, r.state)
             })
             .collect()
+    }
+
+    /// Go's subtests: a test with tests inside it folds like a group and
+    /// keeps its own state and output.
+    #[test]
+    fn a_test_with_subtests_folds_as_a_group() {
+        let mut tree = TestTree::new(weep_run::testing::go::DIALECT);
+        tree.begin_run(Rerun::All);
+        tree.apply(&TestEvent::Suite {
+            suite: 0,
+            info: Suite::named("geo"),
+        });
+        for name in ["TestArea", "TestArea/wrong", "TestArea/square"] {
+            tree.apply(&TestEvent::Started {
+                suite: 0,
+                name: name.into(),
+            });
+        }
+        tree.apply(&finished(
+            0,
+            "TestArea/wrong",
+            Outcome::Failed,
+            "    a_test.go:9: no\n",
+        ));
+        tree.apply(&finished(0, "TestArea/square", Outcome::Passed, ""));
+        tree.apply(&finished(
+            0,
+            "TestArea",
+            Outcome::Failed,
+            "    a_test.go:3: own\n",
+        ));
+        tree.finish_run(true);
+        let rows = tree_rows(&tree, "go test", &HashSet::new());
+        assert_eq!(
+            shown(&rows),
+            [
+                "v go test Failed",
+                "  v geo Failed",
+                "    v TestArea Failed",
+                "      square Passed",
+                "      wrong Failed",
+            ]
+        );
+        let collapsed: HashSet<NodeId> = [rows[2].id].into();
+        assert_eq!(
+            shown(&tree_rows(&tree, "go test", &collapsed))[2],
+            "    > TestArea Failed"
+        );
+        let out = node_output(&tree, rows[2].id);
+        assert_eq!(out[0].0, "    a_test.go:3: own");
     }
 
     #[test]

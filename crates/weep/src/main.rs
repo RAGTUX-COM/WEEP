@@ -50,6 +50,7 @@ mod focus_cycle; // `focus-next`, `focus-prev`: a component's own stops, their r
 mod frame_meter; // the frame rate counter (`weep.showFrameRate`)
 mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history lane)
 mod git_tool;
+mod go_debug; // the Go pack: run.json's go, go-test and weep.go-attach rows for Delve
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod history_popup; // the databases pack: the query history's list (`weep/database/history`)

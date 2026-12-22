@@ -329,6 +329,7 @@ pub fn binary_path(name: &str) -> TestPath {
             groups: vec![suite.to_string()],
             leaf: test.to_string(),
             location: None,
+            within: Vec::new(),
         },
         _ => TestPath::plain(name),
     }

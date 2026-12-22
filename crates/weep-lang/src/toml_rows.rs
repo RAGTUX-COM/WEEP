@@ -289,6 +289,8 @@ struct ServerDoc {
     import_paths: Option<ImportPathsDoc>,
     #[serde(default)]
     restart_on_settings: bool,
+    #[serde(default)]
+    program_folders: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -539,6 +541,7 @@ impl ServerDoc {
                 into: texts(i.into),
             }),
             restart_on_settings: self.restart_on_settings,
+            program_folders: texts(self.program_folders),
         }
     }
 }
@@ -775,6 +778,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                     into: v(i.into),
                 }),
                 restart_on_settings: r.restart_on_settings,
+                program_folders: v(r.program_folders),
             })
             .collect(),
         formatters: rows
@@ -845,7 +849,8 @@ mod tests {
                 "sql",
                 "web-frameworks",
                 "python",
-                "dotnet"
+                "dotnet",
+                "go"
             ]
         );
         for pack in crate::bundled_packs() {
@@ -1034,6 +1039,10 @@ mod tests {
                 "csharp",
                 "fsharp",
                 "razor",
+                "go",
+                "go.mod",
+                "go.work",
+                "go.sum",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
@@ -1054,6 +1063,7 @@ mod tests {
                 "ruff",
                 "fsautocomplete",
                 "roslyn",
+                "gopls",
             ]
         );
     }

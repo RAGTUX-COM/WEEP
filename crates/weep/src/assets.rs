@@ -157,6 +157,9 @@ bundle!(
     "icons/weep/file-fsharp.svg",
     // Razor and Blazor: an @, WEEP's own outline.
     "icons/weep/file-razor.svg",
+    // The Go pack: a G and an o, WEEP's own outline (no Fleet or GoLand
+    // drawing; the expui set has none).
+    "icons/weep/file-go.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -574,6 +577,10 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("csharp") => "weep/file-csharp",
         Some("fsharp") => "weep/file-fsharp",
         Some("razor") => "weep/file-razor",
+        // The Go pack: WEEP's own outline for a Go file; the module files
+        // the text icon, as Fleet shows them.
+        Some("go") => "weep/file-go",
+        Some("go.mod" | "go.work" | "go.sum") => TEXT_FILE_ICON,
         Some("sql") => "expui/fileTypes/sql",
         Some("csv" | "tsv") => "expui/fileTypes/csv",
         _ => match ext.as_str() {
@@ -675,6 +682,10 @@ mod tests {
             ("App.csproj", "weep/file-text"),
             ("Index.razor", "weep/file-razor"),
             ("Home.cshtml", "weep/file-razor"),
+            ("main.go", "weep/file-go"),
+            ("go.mod", "expui/fileTypes/text"),
+            ("go.work", "expui/fileTypes/text"),
+            ("go.sum", "expui/fileTypes/text"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),

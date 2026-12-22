@@ -958,6 +958,33 @@
     },
     "tagName.custom.html": {
       "foregroundColor": "#E09B70"
+    },
+    "comment.buildConstraint.go": {
+      "foregroundColor": "#E0E1E4"
+    },
+    "identifier.methodReceiver.go": {
+      "foregroundColor": "#E0E1E4"
+    },
+    "identifier.package.go": {
+      "foregroundColor": "#A8CC7C"
+    },
+    "identifier.typeDeclaration.go": {
+      "foregroundColor": "#E0E1E4"
+    },
+    "identifier.typeReference.go": {
+      "foregroundColor": "#87C3FF"
+    },
+    "identifier.variable.shadowing.go": {
+      "foregroundColor": "#E09B70"
+    },
+    "metadata.structTag.arbitraryText.go": {
+      "foregroundColor": "#7A7F86"
+    },
+    "metadata.structTag.key.go": {
+      "foregroundColor": "#E0E1E4"
+    },
+    "metadata.structTag.value.go": {
+      "foregroundColor": "#E394DC"
     }
   }
 }

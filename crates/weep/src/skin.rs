@@ -618,6 +618,9 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         Some("csharp") => ("C", theme.icon_green),
         Some("fsharp") => ("F", theme.icon_blue),
         Some("razor") => ("@", theme.icon_green),
+        // The Go pack: its letter in the blue of Fleet's "GO" tile (an
+        // estimate); the module files a text file's dot.
+        Some("go") => ("G", theme.icon_blue),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),

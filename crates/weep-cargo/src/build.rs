@@ -311,6 +311,96 @@ pub struct Coverage {
 /// A coverage run: the project's root, where it builds, the arguments.
 pub type CoverageRun = fn(&Path, Option<&Path>, &[String]) -> Result<Coverage, String>;
 
+/// A build tool whose compiler and checkers print their findings as text
+/// lines `<file>:<line>[:<column>]: <message>`, the file relative to the
+/// folder the step ran in (or absolute), maybe after a word of the tool's
+/// own (`vet: `): what a run tab reads of such a step for the Problems
+/// tool. No language's form is named here: a build tool gives its own
+/// words, files and commands.
+#[derive(Clone, Copy, Debug)]
+pub struct TextLines {
+    /// Who the Problems tool says reported them (the code's prefix).
+    pub source: &'static str,
+    /// Words a line may start with before its file.
+    pub prefixes: &'static [&'static str],
+    /// The extensions a line's file has (the tool's sources'), so that a
+    /// program's own output of another form is left alone.
+    pub extensions: &'static [&'static str],
+    /// Whether a step's program and arguments are one whose lines are
+    /// read (a build, a check, a run that builds first).
+    pub reads: fn(&str, &[String]) -> bool,
+}
+
+impl TextLines {
+    /// The finding a line says, its file against `cwd`; `None` for any
+    /// other line. Every finding is an error: the step failed by it.
+    pub fn read(&self, line: &str, cwd: &Path) -> Option<crate::messages::Diagnostic> {
+        use crate::messages::{Diagnostic, Level, Span};
+        let mut line = line.trim_end_matches(['\r', '\n']);
+        for prefix in self.prefixes {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                line = rest;
+                break;
+            }
+        }
+        // The file ends at the first `.<extension>:<digits>`.
+        let (file, rest) = self.extensions.iter().find_map(|ext| {
+            let mark = format!(".{ext}:");
+            let at = line.find(&mark)? + mark.len();
+            Some((&line[..at - 1], &line[at..]))
+        })?;
+        if file.is_empty() || file.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let number = |text: &str| -> Option<(usize, usize)> {
+            let digits = text.chars().take_while(char::is_ascii_digit).count();
+            Some((text[..digits].parse().ok()?, digits))
+        };
+        let (line_no, digits) = number(rest)?;
+        let mut rest = &rest[digits..];
+        let mut column = 1;
+        if let Some(after) = rest.strip_prefix(':') {
+            if let Some((c, d)) = number(after) {
+                column = c;
+                rest = &after[d..];
+            }
+        }
+        let message = rest.strip_prefix(": ")?.trim();
+        if message.is_empty() || line_no == 0 {
+            return None;
+        }
+        let path = if Path::new(file).is_absolute() {
+            PathBuf::from(file)
+        } else {
+            cwd.join(file)
+        };
+        Some(Diagnostic {
+            message: message.to_string(),
+            // Who says it and no code of its own (`go::`), as the
+            // Problems tool reads a tool's lint's name (`tool::lint`).
+            code: Some(format!("{}::", self.source)),
+            level: Level::Error,
+            spans: vec![Span {
+                file_name: path.display().to_string(),
+                byte_start: 0,
+                byte_end: 0,
+                line_start: line_no,
+                line_end: line_no,
+                column_start: column.max(1),
+                column_end: column.max(1) + 1,
+                is_primary: true,
+                text: Vec::new(),
+                label: None,
+                suggested_replacement: None,
+                suggestion_applicability: None,
+                expansion: None,
+            }],
+            children: Vec::new(),
+            rendered: None,
+        })
+    }
+}
+
 /// How a build tool runs tests under coverage.
 #[derive(Clone, Copy, Debug)]
 pub struct Coverer {
@@ -518,6 +608,40 @@ pub(crate) mod scripts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_line_is_a_file_a_place_and_a_message() {
+        let lines = TextLines {
+            source: "tool",
+            prefixes: &["vet: "],
+            extensions: &["x"],
+            reads: |_, _| true,
+        };
+        let cwd = Path::new("/w/m");
+        let d = lines
+            .read("./a.x:2:14: declared and not used: v", cwd)
+            .unwrap();
+        assert_eq!(d.message, "declared and not used: v");
+        assert_eq!(d.code.as_deref(), Some("tool::"));
+        let span = &d.spans[0];
+        assert_eq!(Path::new(&span.file_name), cwd.join("./a.x"));
+        assert_eq!((span.line_start, span.column_start), (2, 14));
+        let d = lines.read("vet: sub/b.x:7: odd: thing", cwd).unwrap();
+        assert_eq!(d.message, "odd: thing");
+        assert_eq!((d.spans[0].line_start, d.spans[0].column_start), (7, 1));
+        let d = lines.read("/abs/c d.x:3:1: m\n", cwd).unwrap();
+        assert_eq!(d.spans[0].file_name, "/abs/c d.x");
+        for other in [
+            "# example.com/m",
+            "a.y:1:2: another tool's",
+            "a.x:: nothing",
+            "a.x:1:2:",
+            "    a.x:1:2: indented output",
+            "ok  \texample.com/m\t0.01s",
+        ] {
+            assert!(lines.read(other, cwd).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn manifests_are_read_from_the_root_down() {

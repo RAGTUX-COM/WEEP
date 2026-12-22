@@ -330,6 +330,7 @@ pub fn path(name: &str) -> TestPath {
         groups,
         leaf,
         location: None,
+        within: Vec::new(),
     }
 }
 

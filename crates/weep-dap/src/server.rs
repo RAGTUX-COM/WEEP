@@ -122,7 +122,13 @@ pub enum Address {
 /// follows `listening at ` (js-debug's `Debug server listening at
 /// 127.0.0.1:8123`, or a socket's path).
 pub fn announced(line: &str) -> Option<Address> {
-    let at = line.split_once("listening at ")?.1.trim();
+    // Delve's `DAP server listening at: 127.0.0.1:40123` has a colon.
+    let at = line.split_once("listening at")?.1;
+    let at = at.strip_prefix(':').unwrap_or(at);
+    if !at.starts_with(' ') {
+        return None;
+    }
+    let at = at.trim();
     if at.is_empty() {
         return None;
     }
@@ -200,8 +206,28 @@ impl Server {
             pipe::name(std::process::id(), n, pipe::secret())
         });
         let folder = listen.folder();
+        let args = listen.args();
+        Server::start_listening(adapter, cwd, stderr, wake, &listen, args, folder, &[])
+    }
+
+    /// [`Server::start`] with the place to listen already chosen: `args`
+    /// follow the adapter's own (how this adapter is told `listen`),
+    /// `folder` is removed with the server, `env` is set on its process.
+    /// Delve's `dlv dap` (`go.rs`) is started this way: one session, on a
+    /// socket in a folder of its own that also takes the program it builds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_listening(
+        adapter: &AdapterCommand,
+        cwd: Option<&std::path::Path>,
+        stderr: Sender<String>,
+        wake: Wake,
+        listen: &Listen,
+        listen_args: Vec<OsString>,
+        folder: Option<PathBuf>,
+        env: &[(String, String)],
+    ) -> Result<Server, String> {
         let mut args: Vec<OsString> = adapter.args.iter().map(|a| a.into()).collect();
-        args.extend(listen.args());
+        args.extend(listen_args);
         let cwd = cwd.filter(|c| c.is_dir());
         let mut cmd = match cwd {
             // Under the workspace's toolchain (its `bin` first on `PATH`),
@@ -222,6 +248,7 @@ impl Server {
                 cmd
             }
         };
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -291,6 +318,11 @@ impl Server {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// The folder removed with the server, when it has one.
+    pub fn folder(&self) -> Option<&std::path::Path> {
+        self.folder.as_deref()
     }
 
     #[cfg(test)]
@@ -426,7 +458,7 @@ fn remove_folder(folder: &Option<PathBuf>) {
 /// `None` where there are no Unix sockets or no folder could be made:
 /// only then does the server listen on TCP.
 #[cfg(unix)]
-fn socket_folder() -> Option<PathBuf> {
+pub(crate) fn socket_folder() -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
@@ -465,7 +497,7 @@ fn socket_folder_in(base: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(unix))]
-fn socket_folder() -> Option<PathBuf> {
+pub(crate) fn socket_folder() -> Option<PathBuf> {
     None
 }
 
@@ -527,6 +559,18 @@ mod tests {
                 "/run/user/1000/weep-dap-1-0-0/dap"
             )))
         );
+        // Delve's, with a colon; on a Unix socket its path.
+        assert_eq!(
+            announced("DAP server listening at: 127.0.0.1:42323"),
+            Some(Address::Tcp("127.0.0.1".into(), 42323))
+        );
+        assert_eq!(
+            announced("DAP server listening at: /run/user/1000/weep-dap-1-0-0/dap"),
+            Some(Address::Path(PathBuf::from(
+                "/run/user/1000/weep-dap-1-0-0/dap"
+            )))
+        );
+        assert_eq!(announced("listening at:127.0.0.1:1"), None);
         assert_eq!(announced("Debug server listening at "), None);
         assert_eq!(announced("something else"), None);
         assert_eq!(announced("listening at host:port"), None);

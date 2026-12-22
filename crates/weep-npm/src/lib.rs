@@ -55,6 +55,7 @@ pub const NPM: BuildTool = BuildTool {
     with_messages: |_| None,
     coverage: Some(cover::COVERER),
     places: Some(project::places),
+    text_lines: None,
 };
 
 /// The build tools this crate has.

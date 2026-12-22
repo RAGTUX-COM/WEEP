@@ -145,6 +145,7 @@ pub fn test_path(name: &str) -> TestPath {
             line: doc.line,
             column: 1,
         }),
+        within: Vec::new(),
     }
 }
 
