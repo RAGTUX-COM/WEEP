@@ -527,7 +527,7 @@ pub(crate) fn socket_folder() -> Option<PathBuf> {
 /// terminal's Ctrl+C ends WEEP, not it), and on the pipe's end kills and
 /// removes `folder` (the socket's, which this process no longer can). No
 /// `--` before the group: dash, Debian's `/bin/sh`, takes it for a number
-/// and kills nothing.
+/// and kills nothing. `rm` by `PATH`: NixOS has no `/bin/rm`.
 #[cfg(unix)]
 pub(crate) fn watchdog(pgid: u32, folder: Option<&std::path::Path>) -> Option<Child> {
     use std::os::unix::process::CommandExt;
@@ -535,7 +535,7 @@ pub(crate) fn watchdog(pgid: u32, folder: Option<&std::path::Path>) -> Option<Ch
     cmd.args([
         "-c",
         "while read -r _; do :; done; kill -KILL \"-$0\" 2>/dev/null; \
-         [ -z \"$1\" ] || /bin/rm -rf -- \"$1\"",
+         [ -z \"$1\" ] || rm -rf -- \"$1\"",
         &pgid.to_string(),
     ])
     .arg(folder.unwrap_or(std::path::Path::new("")))
