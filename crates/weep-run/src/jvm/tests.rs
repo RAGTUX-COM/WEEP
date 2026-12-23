@@ -709,6 +709,22 @@ fn java_major(java: &Path, env: &[(String, String)]) -> Option<u32> {
     first.parse().ok()
 }
 
+/// Whether the JDK a real `gradle` starts on (`JAVA_HOME`'s, else `PATH`'s,
+/// as its launcher reads them) is one a current Gradle runs on: 17 or
+/// newer. Said when not, so a skipped test is seen.
+fn gradles_java_runs_it(env: &[(String, String)]) -> bool {
+    let java = std::env::var_os("JAVA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| Path::new(&home).join("bin").join("java"))
+        .or_else(|| on_path("java"));
+    let major = java.and_then(|java| java_major(&java, env));
+    if major.is_some_and(|major| major >= 17) {
+        return true;
+    }
+    eprintln!("skipped: gradle's java is {major:?}, older than Gradle runs on");
+    false
+}
+
 /// `java-source-run` against the real `java` (skipped without one on
 /// `PATH`): a class's `main` with its arguments, Java 25's compact source
 /// file (with `--enable-preview --source <N>` as the row's `options`
@@ -734,6 +750,11 @@ fn the_real_java_runs_a_source_file() {
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("hello one|two three"), "{out}");
 
+    // Instance `main` in a class of no name came as a preview in Java 21.
+    if major < 21 {
+        eprintln!("skipped the compact source file and two files: java {major}");
+        return;
+    }
     write(&root, "Compact.java", "void main() {\n    System.out.println(\"compact \" + greeting());\n}\n\nString greeting() { return \"main\"; }\n");
     let mut r = row(launch_of(&root.join("Compact.java"), &root, "Compact").unwrap());
     if major < 25 {
@@ -780,12 +801,12 @@ fn the_real_gradle_runs_the_offered_row_and_an_icons_class() {
     let Some(_gradle) = on_path("gradle") else {
         return;
     };
-    if on_path("java").is_none() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("w");
     let env = jvm_env(&dir.path().join("home"));
+    if !gradles_java_runs_it(&env) {
+        return;
+    }
     let scripts = dir.path().join("cache/gradle-init");
     write(
         &root,

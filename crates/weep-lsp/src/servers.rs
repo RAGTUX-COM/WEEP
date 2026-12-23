@@ -2532,10 +2532,9 @@ mod tests {
             );
             config
         };
-        assert_eq!(
-            configured(&[], &[]).pointer("/configuration/runtimes"),
-            None
-        );
+        // With nothing chosen the answer is this machine's (its environment's
+        // JDK where the server had to leave it): `weep_toolchain`'s
+        // `with_no_jdk_chosen_a_java_server_finds_its_own` holds that case.
         weep_toolchain::activate(&root, "jdk", Some(jdk.clone()));
         let config = configured(&[], &[]);
         assert_eq!(

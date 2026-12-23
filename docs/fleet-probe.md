@@ -8366,6 +8366,18 @@ Seen headless at scale 2 (`xprobe.py`): 24 device px at rest on a README, the wa
 across it. With it `weep.editor.proofreadingMarks` (off): typos and the proofreader's rows leave
 no mark on the bar.
 
+`weep.scrollbar.thumb` `vscode` (the owner's request of 2026-12-22), read from VS Code 1.149's
+bundled source, not measured and not Fleet's: the editor's `verticalScrollbarSize` 14, a fixed
+size in CSS px that follows the window's zoom and neither the font nor the line height, filled by
+its slider at rest and under the pointer (`SCROLLBAR_THUMB_VSCODE`); the slider's least length 20
+(`SCROLLBAR_THUMB_MIN_VSCODE`); square ends and no track (`Metrics::scrollbar_square`), the
+corners rounded by 3, WEEP's own estimate where VS Code's are sharp (`SCROLLBAR_CORNER_VSCODE`); the bar
+there while the pointer is over the editor (`BarState::keep`). Left as WEEP's: the colours (the
+theme's `scrollbar.thumb.*`), the fades' times (VS Code's are 100 ms in, 500 ms then 800 ms out),
+the bottom bar's 14 (VS Code's 12), a list's 14 (VS Code's 10), the marks' full width (VS Code's
+three lanes) and the text running under the bar (VS Code keeps the column clear). Not yet seen
+on a screen: tested as plain numbers only.
+
 ### The selection toolbar (WEEP's own, 2026-12-21)
 
 The toolbar over a Markdown selection (`editor/md_select.rs`, `weep.markdown.selectionToolbar`)

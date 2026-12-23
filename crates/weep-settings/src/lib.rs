@@ -600,12 +600,14 @@ impl Settings {
 
     /// `weep.scrollbar.thumb`: how wide the scroll bars' thumb is, `wide`
     /// (the default, the owner's request of 2026-12-21 after VS Code's bar:
-    /// 12 px, 14 under the pointer) or `fleet` (Fleet's measured 6 and 8).
-    /// The narrower bars of popups and menus keep their own widths. An
-    /// unknown value is `wide`.
+    /// 12 px, 14 under the pointer), `fleet` (Fleet's measured 6 and 8) or
+    /// `vscode` (VS Code's editor bar, the owner's request of 2026-12-22:
+    /// 14 px with square ends and no track, the editor's there while the
+    /// pointer is over the editor). The narrower bars of popups and menus
+    /// keep their own widths. An unknown value is `wide`.
     pub fn weep_scrollbar_thumb(&self) -> &str {
         match self.str("weep.scrollbar.thumb") {
-            Some(s @ ("wide" | "fleet")) => s,
+            Some(s @ ("wide" | "fleet" | "vscode")) => s,
             _ => "wide",
         }
     }
@@ -1094,10 +1096,11 @@ impl Settings {
 
     /// `editor.alwaysShowVerticalScrollbar`: "Always show vertical
     /// scrollbar"; off, the editor's bar shows for a while after a scroll and
-    /// under the pointer. True (Fleet's page, the 1.48.261 probe).
+    /// under the pointer. True (Fleet's page, the 1.48.261 probe); unset
+    /// with `weep.scrollbar.thumb` `vscode`, false, VS Code's `auto`.
     pub fn editor_always_show_vertical_scrollbar(&self) -> bool {
         self.bool("editor.alwaysShowVerticalScrollbar")
-            .unwrap_or(true)
+            .unwrap_or(self.weep_scrollbar_thumb() != "vscode")
     }
 
     /// `editor.alwaysShowHorizontalScrollbar`: as the vertical one. False
@@ -1870,6 +1873,16 @@ mod tests {
         assert!(s.weep_editor_proofreading_marks());
         let s = Settings::parse(r#"{"weep.scrollbar.thumb": 14}"#).unwrap();
         assert_eq!(s.weep_scrollbar_thumb(), "wide");
+        assert!(s.editor_always_show_vertical_scrollbar());
+        // VS Code's bar comes and goes with the pointer unless the key says otherwise.
+        let s = Settings::parse(r#"{"weep.scrollbar.thumb": "vscode"}"#).unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "vscode");
+        assert!(!s.editor_always_show_vertical_scrollbar());
+        let s = Settings::parse(
+            r#"{"weep.scrollbar.thumb": "vscode", "editor.alwaysShowVerticalScrollbar": true}"#,
+        )
+        .unwrap();
+        assert!(s.editor_always_show_vertical_scrollbar());
     }
 
     #[test]

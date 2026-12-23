@@ -363,6 +363,36 @@ fn jvm_env(cmd: &mut Command, home: &Path) {
     .env("HOME", home);
 }
 
+/// Whether the JDK a real `gradle` starts on (`JAVA_HOME`'s, else `PATH`'s,
+/// as its launcher reads them) is one a current Gradle runs on: 17 or
+/// newer, by its `release` file. Said when not, so a skipped test is seen.
+fn gradles_java_runs_it() -> bool {
+    let home = std::env::var_os("JAVA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let java = std::fs::canonicalize(tools::on_path("java")?).ok()?;
+            Some(java.parent()?.parent()?.to_path_buf())
+        });
+    let major = home.and_then(|home| {
+        let release = std::fs::read_to_string(home.join("release")).ok()?;
+        let version = release
+            .lines()
+            .find_map(|line| line.strip_prefix("JAVA_VERSION="))?;
+        version
+            .trim_matches('"')
+            .split('.')
+            .next()?
+            .parse::<u32>()
+            .ok()
+    });
+    if major.is_some_and(|major| major >= 17) {
+        return true;
+    }
+    eprintln!("skipped: gradle's java is {major:?}, older than Gradle runs on");
+    false
+}
+
 /// Gradle itself on a dependency-free two-project build, offline and with
 /// no daemon (`--offline --no-daemon` added to the rows the tree starts):
 /// "Reload project" lists the projects and tasks through WEEP's init
@@ -373,6 +403,9 @@ fn jvm_env(cmd: &mut Command, home: &Path) {
 fn real_gradle_lists_its_tasks_and_a_rows_errors_are_read() {
     if tools::on_path("gradle").is_none() {
         eprintln!("skipped: no gradle on PATH");
+        return;
+    }
+    if !gradles_java_runs_it() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

@@ -1306,6 +1306,18 @@ pub mod metrics {
     /// or held. Estimates, not Fleet's; `fleet` keeps the measured 6 and 8.
     pub const SCROLLBAR_THUMB_WIDE: f32 = 12.;
     pub const SCROLLBAR_THUMB_WIDE_HOVERED: f32 = 14.;
+    /// WEEP's own `weep.scrollbar.thumb` `vscode` (the owner's request of
+    /// 2026-12-22), from VS Code 1.149's source, not Fleet's: the editor's
+    /// `verticalScrollbarSize` 14, which its slider fills at rest and under
+    /// the pointer alike, and the slider's least length 20.
+    pub const SCROLLBAR_THUMB_VSCODE: f32 = 14.;
+    pub const SCROLLBAR_THUMB_MIN_VSCODE: f32 = 20.;
+    /// Above nought only with `vscode` (`Metrics::for_settings`): the thumb's
+    /// ends are square, its corners rounded by this much, and it has no
+    /// track. 3 is WEEP's own (the owner's request of 2026-12-22; VS Code's
+    /// slider has sharp corners), an estimate.
+    pub const SCROLLBAR_SQUARE: f32 = 0.;
+    pub const SCROLLBAR_CORNER_VSCODE: f32 = 3.;
     /// With the pointer on the bar, or the thumb held, the thumb is 8 wide over a
     /// track of the same 8 (Linux, 2026-12-07, "The scrollbar under the pointer":
     /// 1264-1272 in the editor, 360-368 in Files).
@@ -2726,6 +2738,7 @@ scaled_metrics!(
     scrollbar_thumb_hovered = SCROLLBAR_THUMB_HOVERED,
     scrollbar_hit = SCROLLBAR_HIT,
     scrollbar_track_end = SCROLLBAR_TRACK_END,
+    scrollbar_square = SCROLLBAR_SQUARE,
     popup_scrollbar_thumb = POPUP_SCROLLBAR_THUMB,
     ui_font_size = UI_FONT_SIZE,
     tile_width = TILE_WIDTH,
@@ -3165,14 +3178,24 @@ impl Global for Metrics {}
 impl Metrics {
     /// The metrics at `zoom` with the scroll bars' thumb of
     /// `weep.scrollbar.thumb`: `wide` (WEEP's own 12, 14 under the pointer,
-    /// which is then what takes the pointer too) or Fleet's.
+    /// which is then what takes the pointer too), `vscode` (VS Code's 14 at
+    /// rest and under the pointer, square, no track) or Fleet's.
     pub fn for_settings(zoom: f32, settings: &weep_settings::Settings) -> Metrics {
         let mut m = Metrics::at(zoom);
-        if settings.weep_scrollbar_thumb() == "wide" {
-            m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_WIDE * zoom;
-            m.scrollbar_thumb_hovered = metrics::SCROLLBAR_THUMB_WIDE_HOVERED * zoom;
-            m.scrollbar_hit = m.scrollbar_hit.max(m.scrollbar_thumb_hovered);
+        match settings.weep_scrollbar_thumb() {
+            "wide" => {
+                m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_WIDE * zoom;
+                m.scrollbar_thumb_hovered = metrics::SCROLLBAR_THUMB_WIDE_HOVERED * zoom;
+            }
+            "vscode" => {
+                m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_VSCODE * zoom;
+                m.scrollbar_thumb_hovered = m.scrollbar_thumb;
+                m.scrollbar_thumb_min = metrics::SCROLLBAR_THUMB_MIN_VSCODE * zoom;
+                m.scrollbar_square = metrics::SCROLLBAR_CORNER_VSCODE * zoom;
+            }
+            _ => {}
         }
+        m.scrollbar_hit = m.scrollbar_hit.max(m.scrollbar_thumb_hovered);
         m
     }
 

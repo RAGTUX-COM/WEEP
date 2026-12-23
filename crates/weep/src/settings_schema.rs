@@ -198,7 +198,11 @@ const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
     ("\"off\"", "Off"),
 ];
 // WEEP's own (`weep.scrollbar.thumb`).
-const SCROLLBAR_THUMBS: &[(&str, &str)] = &[("\"wide\"", "Wide"), ("\"fleet\"", "Fleet")];
+const SCROLLBAR_THUMBS: &[(&str, &str)] = &[
+    ("\"wide\"", "Wide"),
+    ("\"fleet\"", "Fleet"),
+    ("\"vscode\"", "VS Code"),
+];
 // WEEP's own (`weep.editor.currentLineHighlight`).
 const CURRENT_LINE_HIGHLIGHTS: &[(&str, &str)] = &[
     ("\"row\"", "The caret's row"),

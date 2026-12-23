@@ -1458,6 +1458,9 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// The pointer is over the view: a bar that follows it
+    /// (`weep.scrollbar.thumb` `vscode`) is drawn again when this changes.
+    pointer_over: bool,
     /// The pointer is on a fold chevron: it is the hand there, as the
     /// IDEs' is on what the gutter lets one click.
     chevron_hovered: bool,
@@ -1652,6 +1655,7 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            pointer_over: false,
             chevron_hovered: false,
             bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
@@ -4736,6 +4740,10 @@ impl EditorView {
             cx.notify();
         }
         let bounds = self.last_bounds;
+        if bounds.contains(&position) != self.pointer_over {
+            self.pointer_over = !self.pointer_over;
+            cx.notify();
+        }
         let x_in = position.x - bounds.origin.x - self.text_offset();
         let in_gutter = bounds.contains(&position) && x_in < px(self.tm.gutter_width);
         let mut lens = None;
@@ -9195,8 +9203,11 @@ impl Element for EditorElement {
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
                 let shown = options.vertical_bar;
+                // VS Code's bar is there while the pointer is over the editor.
+                let follows = cx.global::<Metrics>().scrollbar_square > 0.;
                 let (look, animating, wake) = self.editor.update(cx, |e, _| {
                     let hovered = e.bar_hovered && over;
+                    e.bar.keep(follows && over, now);
                     let look = e.bar.frame(hovered, thumb.start, shown, now);
                     (look, e.bar.animating(shown, now), e.bar.wake_at(shown, now))
                 });
@@ -9205,17 +9216,16 @@ impl Element for EditorElement {
                 }
                 wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
-                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
-                let short = m.scrollbar_track_end;
+                let shape = crate::scrollbar::Shape::of(tm.scrollbar_thumb, m);
                 crate::scrollbar::paint_track(
                     window,
                     bar_bounds,
                     gpui::Axis::Vertical,
                     &look,
-                    (wide, short),
+                    &shape,
                     &theme,
                 );
-                (thumb, look, wide)
+                (thumb, look, shape)
             });
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
@@ -9249,14 +9259,14 @@ impl Element for EditorElement {
             }
             // The thumb goes over the marks: Fleet's translucent thumb lightens a mark
             // under it (`#D49550` shows as `#DAA367`, M10 pass, `find`).
-            if let Some((thumb, look, wide)) = bar {
+            if let Some((thumb, look, shape)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
                     bar_bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
-                    (tm.scrollbar_thumb, wide),
+                    &shape,
                     &theme,
                 );
             }
@@ -9265,7 +9275,10 @@ impl Element for EditorElement {
             let level = self.editor.update(cx, |e, cx| {
                 let thumb = e.hbar_thumb(cx)?;
                 let now = std::time::Instant::now();
-                let hovered = e.hbar_hovered && prepaint.hitbox.is_hovered(window);
+                let over = prepaint.hitbox.is_hovered(window);
+                let hovered = e.hbar_hovered && over;
+                e.hbar
+                    .keep(cx.global::<Metrics>().scrollbar_square > 0. && over, now);
                 let shown = options.horizontal_bar;
                 let look = e.hbar.frame(hovered, thumb.start, shown, now);
                 let wake = e.hbar.wake_at(shown, now);
@@ -9283,7 +9296,10 @@ impl Element for EditorElement {
                 }
                 wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
-                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
+                let shape = crate::scrollbar::Shape {
+                    short: 0.,
+                    ..crate::scrollbar::Shape::of(tm.scrollbar_thumb, m)
+                };
                 let area = Bounds::new(
                     point(bounds.origin.x + left, bounds.origin.y),
                     size(width, bounds.size.height),
@@ -9293,7 +9309,7 @@ impl Element for EditorElement {
                     area,
                     gpui::Axis::Horizontal,
                     &look,
-                    (wide, 0.),
+                    &shape,
                     &theme,
                 );
                 crate::scrollbar::paint_thumb(
@@ -9302,7 +9318,7 @@ impl Element for EditorElement {
                     gpui::Axis::Horizontal,
                     &thumb,
                     &look,
-                    (tm.scrollbar_thumb, wide),
+                    &shape,
                     &theme,
                 );
             }

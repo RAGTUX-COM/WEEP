@@ -300,7 +300,7 @@ impl Session {
                 }
             }
             if Instant::now() > deadline {
-                let tail: Vec<&Event> = self.seen.iter().rev().take(16).collect();
+                let tail: Vec<&Event> = self.seen.iter().rev().take(400).collect();
                 panic!("timed out waiting for {what}; the last events, newest first: {tail:#?}");
             }
             self.pump(Duration::from_millis(50));
