@@ -168,12 +168,15 @@ const TICK: Duration = Duration::from_millis(5);
 
 /// Runs `request` here and now.
 pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
+    // Windows: a real path's `\\?\` taken off (Node.js starts no script
+    // from one, cmd.exe runs in no folder of one); elsewhere as it is.
+    let plain = |p: &PathBuf| weep_toolchain::drive_path(p.clone());
     let (program, mut args) = match &request.node {
         Some(node) => (
             node.clone(),
-            vec![request.program.to_string_lossy().to_string()],
+            vec![plain(&request.program).to_string_lossy().to_string()],
         ),
-        None => (request.program.clone(), Vec::new()),
+        None => (plain(&request.program), Vec::new()),
     };
     args.extend(request.args.iter().cloned());
     let mut command = Command::new(&program);
@@ -182,7 +185,7 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
     }
     command
         .args(&args)
-        .current_dir(&request.cwd)
+        .current_dir(plain(&request.cwd))
         .envs(request.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

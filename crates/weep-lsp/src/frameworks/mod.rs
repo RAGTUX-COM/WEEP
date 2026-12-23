@@ -35,18 +35,38 @@ pub(super) fn node_modules() -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-/// A program of the scratch `node_modules`, else on `PATH`.
+/// A program of the scratch `node_modules`, else on `PATH` (on Windows
+/// npm's `.cmd` shim, as the app finds one in a `node_modules/.bin`).
 pub(super) fn program(name: &str) -> Option<PathBuf> {
-    let in_scratch = node_modules()
-        .map(|m| m.join(".bin").join(name))
-        .filter(|p| p.is_file());
+    let in_scratch = node_modules().and_then(|m| servers::find_in(&m.join(".bin"), name));
     in_scratch.or_else(|| servers::find_on_path(name))
+}
+
+/// A link to the folder `target` at `link`. Windows makes a symbolic link
+/// only with Developer Mode on (or as an administrator), so a directory
+/// junction, which needs neither, stands in.
+pub(super) fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(target, link).is_err() {
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "mklink /J {}", link.display());
+    }
 }
 
 /// A project folder in a temporary folder, with `files` written.
 pub(super) fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // Real (macOS' temporary folder is a link), and on Windows without
+    // `canonicalize`'s `\\?\`, as a workspace's root is named.
+    let root = servers::drive_path(std::fs::canonicalize(dir.path()).unwrap());
     for (name, text) in files {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

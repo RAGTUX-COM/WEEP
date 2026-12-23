@@ -96,16 +96,8 @@ impl Pair {
             eprintln!("skipped: no vue in the test's node_modules");
             return None;
         };
-        // The project's `node_modules` is a link, made on Unix only.
-        if cfg!(not(unix)) {
-            eprintln!("skipped: the test's node_modules is linked, on Unix only");
-            return None;
-        }
         let (dir, root) = project(files);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
-        #[cfg(not(unix))]
-        let _ = &modules;
+        link_folder(&modules, &root.join("node_modules"));
         let plugins = plugins(&root, &vue_program);
         let at = plugins_at();
         let types = start_with("typescript", vtsls, &root, |config| {
@@ -465,7 +457,24 @@ const count: number = 1
     let types = pair.published(To::Types, &app, 60, |d| {
         d.iter().any(|m| m.contains("nope"))
     });
-    assert!(types.iter().any(|m| m.contains("nope")), "{types:?}");
+    let published: Vec<String> = pair
+        .types
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Diagnostics(p) => Some(format!(
+                "{} {:?}",
+                p.uri.as_str(),
+                p.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+            )),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        types.iter().any(|m| m.contains("nope")),
+        "{types:?}; published for {published:?}, asked of {}",
+        app.as_str()
+    );
     // The template's own rules: the Vue server's, asked for (pull,
     // registered after the handshake, not advertised).
     assert!(crate::pull::pulls(&pair.vue.client));

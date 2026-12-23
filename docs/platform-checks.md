@@ -88,16 +88,65 @@ Windows:
    `Get-NetTCPConnection` now lists js-debug's port on 127.0.0.1.
 7. Open the attach dialog (a `nodeAttach` row with no `pid`, or the attach action). The
    process list shows; no console window flashes up (`tasklist`).
+   On Windows 11 (2026-12-22), below the GUI only: `tasklist /fo csv /nh` gives the quoted
+   rows `parse_tasklist` reads (`"System","4","Services","0","14,748 K"`), and the listing's
+   spawn sets `CREATE_NO_WINDOW` (`attach_popup.rs`, read). The dialog and the flash: not
+   seen, still open.
 8. With `vscode-langservers-extracted` not installed and `npm` on `PATH`, open an `.html`
    file and click the notification's "Install into WEEP's folder". No console window
    appears; "Installed …" follows and the HTML server answers (completion after `<`).
+   On Windows 11 (2026-12-22), below the GUI only: the new
+   `web_markup::the_html_server_installed_into_weeps_folder_answers` runs
+   `servers::install_command` as the app's `install.rs` runs it (`npm.cmd` by its full path,
+   in WEEP's folder, standard input closed, `CREATE_NO_WINDOW`), offline from the test's npm
+   cache. It passes: `servers::find` then gives the folder's `.bin\…-language-server.cmd`, the
+   server answers `div` after `<`, and once the client is dropped no `node.exe` naming the
+   folder is left. Fixed on the way: a server from a `.bin` is cmd.exe running `node.exe`,
+   and the client killed cmd.exe only; on Windows it now starts the server in a Job Object
+   (`client.rs`). Not changed: the app's install has no time limit and no job. The
+   notification, the click and the window: not seen, still open.
 9. A project with Prettier in `node_modules` and `editor.formatOnSave` on: save a badly
    indented `.ts` file. It is reformatted; no console window flashes; afterwards
    `Get-Process node` shows no `node` left by Prettier.
+   On Windows 11 (2026-12-22), below the GUI only, Node.js 24.14.1 from
+   `C:\Program Files\nodejs`: weep-format's tests against the real Prettier 3.10.3 and
+   Stylelint 17.16.0 run and pass. Prettier started through `prettier.cmd` on `PATH`: after a
+   format no `node.exe` naming the project is left; a format past its time limit ends as
+   timed out and its `node.exe` is gone within 5 s (the Job Object). A `.prettierrc` with
+   `endOfLine: crlf` answers CRLF, read back to the buffer's LF. Fixed on the way: the
+   formatter's package was not found from a `.bin` shim or npm's global folder (`real.rs`,
+   so these tests had all skipped); a `\\?\` script path or folder handed to node (Node.js 24
+   fails, `EISDIR lstat 'C:'`) is now written plain (`weep_toolchain::drive_path`, `run.rs`).
+   ESLint as a formatter: not run. The save and the window: not seen, still open.
 10. The closing pass' Fleet-skin list (`docs/web.md`, "The closing pass", "Seen") in one
     go: the npm tool and a script run from it, `package.json`'s hints, HTML and CSS
     completion and rename, the Tests tool with Jest, Coverage on a Vitest project, the
     Toolchains selector with an `.nvmrc` (nvm-windows' versions listed).
+    On Windows 11 (2026-12-22), below the GUI only, the tools from a scratch `node_modules`
+    (`WEEP_TEST_NODE_MODULES`, a directory junction for each test's link: Developer Mode is
+    off, so no symbolic links): weep-npm's tests pass, Coverage with the real Vitest 5.1.2
+    and c8 among them; weep-run's `testing::web` passes against the real Vitest, Jest 30.5.2,
+    Mocha 12.0.3 and node:test, and `node::` with the real node, npm and pnpm (yarn and bun
+    not installed). weep-lsp's `web::` (vtsls 0.3.0, TypeScript 6.0.3), `web_markup::`
+    (`vscode-langservers-extracted` 4.10.0) and `frameworks` (Svelte, Astro, Tailwind CSS,
+    Vue) run; see the failures below. The Toolchains: a new test finds nvm-windows'
+    versions under the `root:` of its `settings.txt`, fnm's under `%APPDATA%\fnm` and Volta's
+    under `%LOCALAPPDATA%\Volta`, none with a `bin`; Volta's `node.exe` beside
+    `volta-shim.exe` is a shim, `C:\Program Files\nodejs`'s is not. An `.nvmrc` with CRLF is
+    read. Fixed on the way: those three defaults (only `NVM_HOME` itself and `~/.volta` were
+    looked in); the servers' `file:///c%3A/…` URIs, which matched none of WEEP's
+    `file:///c:/…` (no diagnostics found for an open file, a class listed as its own
+    implementation): `file_uri::repair_json` now writes a drive in WEEP's form on Windows; a
+    framework's TypeScript or plugin folder handed over with `\\?\`, as a test's
+    canonicalized root gave it (Vue's server fails to start, `EISDIR lstat 'C:'`):
+    `servers.rs` now writes those folders plain whichever way they come. Failing, not fixed: in the HTML server a
+    script's completion lacks the TypeScript library (`toFixed`): its npm package looks for
+    TypeScript at `node_modules\node_modules\typescript`, the package's layout and not
+    Windows'. Vue: `the_vue_server_asks_the_type_server_through_the_client` (no relayed
+    request in the first 20 s) and `directives_are_the_vue_servers_and_both_servers_say_whats_wrong`
+    (vtsls publishes nothing for `App.vue`) fail with `@vue/language-server` 3.4.4; the
+    relay itself works (the other Vue tests pass); not traced. The Fleet-skin list itself:
+    not seen, still open.
 
 macOS:
 

@@ -53,7 +53,9 @@ fn make_fixture() -> Result<Fixture, String> {
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     // macOS's temporary folder is a link; the runners print real paths.
-    let base = dir.path().canonicalize().map_err(|e| e.to_string())?;
+    // On Windows without `canonicalize`'s `\\?\`, which Node.js starts no
+    // script from, as a workspace's files are named.
+    let base = weep_toolchain::drive_path(dir.path().canonicalize().map_err(|e| e.to_string())?);
     let root = base.join("proj");
     let home = base.join("home");
     let env: BTreeMap<String, String> = [
@@ -87,11 +89,7 @@ fn make_fixture() -> Result<Fixture, String> {
             if !modules.join("vitest").is_dir() {
                 return Err(format!("no vitest in {}", modules.display()));
             }
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&modules, root.join("node_modules"))
-                .map_err(|e| e.to_string())?;
-            #[cfg(not(unix))]
-            return Err("WEEP_TEST_NODE_MODULES needs symbolic links".into());
+            link_folder(&modules, &root.join("node_modules")).map_err(|e| e.to_string())?;
         }
         // Installing reaches the registry: only when asked, so that
         // `cargo test --workspace` and CI download nothing.
@@ -137,6 +135,31 @@ fn make_fixture() -> Result<Fixture, String> {
         root,
         env,
     })
+}
+
+/// A link to the folder `target` at `link`. Windows makes a symbolic link
+/// only with Developer Mode on (or as an administrator), so a directory
+/// junction, which needs neither, stands in.
+fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+            return Ok(());
+        }
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        match made.success() {
+            true => Ok(()),
+            false => Err(std::io::Error::other("mklink /J failed")),
+        }
+    }
 }
 
 /// One test at a time in a runner's project: `mended` changes what its
@@ -1028,4 +1051,8 @@ fn the_reporters_are_written_once_and_whole() {
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), REPORTERS.len());
     assert_eq!(file_url(Path::new("/a b/r.mjs")), "file:///a%20b/r.mjs");
     assert_eq!(file_url(Path::new("C:\\a\\r.mjs")), "file:///C:/a/r.mjs");
+    // A real path as `canonicalize` writes it on Windows.
+    if cfg!(windows) {
+        assert_eq!(file_url(Path::new(r"\\?\C:\a\r.mjs")), "file:///C:/a/r.mjs");
+    }
 }

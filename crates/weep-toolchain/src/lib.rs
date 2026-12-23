@@ -674,6 +674,28 @@ pub fn tools_in(bin: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// A path as Windows writes it to a program: `canonicalize` gives the
+/// verbatim form (`\\?\C:\…`), which Node.js cannot start a script from
+/// (its `realpath` reads `C:` as a folder) and cmd.exe cannot run in. A
+/// drive's path loses the prefix; a UNC path and every path elsewhere stay
+/// as they are.
+pub fn drive_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let plain = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            let b = rest.as_bytes();
+            b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+    match plain {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
 /// The user's home folder.
 pub fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
@@ -744,6 +766,23 @@ mod tests {
         // A path is left as it is.
         let abs = resolve_with::<&str>(Path::new("/x/cargo"), &[], &[t], None);
         assert_eq!(abs.program, PathBuf::from("/x/cargo"));
+    }
+
+    /// Windows: a drive's verbatim path loses its `\\?\`; a UNC one and a
+    /// plain one stay.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_drive_path_is_written_plain() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(drive_path(p(r"\\?\C:\w\a.ts")), p(r"C:\w\a.ts"));
+        assert_eq!(drive_path(p(r"C:\w")), p(r"C:\w"));
+        assert_eq!(
+            drive_path(p(r"\\?\UNC\server\share\a")),
+            p(r"\\?\UNC\server\share\a")
+        );
+        assert_eq!(drive_path(p(r"\\?\C:")), p(r"\\?\C:"));
+        let real = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(!drive_path(real).to_string_lossy().starts_with(r"\\"));
     }
 
     /// Windows: a bare name that is a `.cmd` file on the `PATH` is named

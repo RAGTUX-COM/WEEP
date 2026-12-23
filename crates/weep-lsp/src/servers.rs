@@ -923,7 +923,9 @@ pub fn plugin_location(
 fn resolution_folders(root: &Path, program: Option<&Path>, own: Option<&Path>) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
     if let Some(program) = program {
-        let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+        let real = std::fs::canonicalize(program)
+            .map(drive_path)
+            .unwrap_or_else(|_| program.to_path_buf());
         for folder in real.ancestors().skip(1) {
             // `…/node_modules/<package>/bin/x`: the folders holding a
             // `node_modules` on the way up.
@@ -937,9 +939,20 @@ fn resolution_folders(root: &Path, program: Option<&Path>, own: Option<&Path>) -
         }
     }
     folders.extend(own.map(Path::to_path_buf));
+    // Node.js resolves no module from a verbatim path (`require.resolve`
+    // reads its `C:` as a folder), whichever way one came.
+    let mut folders: Vec<PathBuf> = folders.into_iter().map(drive_path).collect();
     let mut seen = std::collections::HashSet::new();
     folders.retain(|f| seen.insert(f.clone()));
     folders
+}
+
+/// A real path as Windows writes it to a program
+/// (`weep_toolchain::drive_path`): the folders handed to a server
+/// (`typescript.tsdk`, a plugin's `location`) must not carry `\\?\`, as
+/// `canonicalize` writes them: TypeScript reads paths with its own rules.
+pub(crate) fn drive_path(path: PathBuf) -> PathBuf {
+    weep_toolchain::drive_path(path)
 }
 
 /// The web pack's step 7: the list a TypeScript server is handed in its
@@ -1246,7 +1259,7 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// `name` (with the platform's executable suffixes) in the folder `dir`.
-fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![
             format!("{name}.exe"),
@@ -1699,6 +1712,47 @@ mod tests {
         assert_eq!(
             sections(typescript, &on)[0].1,
             json!({"disableAutomaticTypeAcquisition": false})
+        );
+    }
+
+    /// Windows: npm's `.bin` holds `.cmd` shims, no links. The TypeScript
+    /// and the plugin beside a server's `vue-language-server.cmd` are
+    /// found from its folder, as drive paths without `\\?\` (what a
+    /// server is told), and the shim is what `find_in` takes.
+    #[cfg(windows)]
+    #[test]
+    fn a_frameworks_typescript_is_found_beside_a_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = drive_path(std::fs::canonicalize(dir.path()).unwrap());
+        assert!(!base.to_string_lossy().starts_with(r"\\?\"));
+        let (project, install) = (base.join("w"), base.join("inst"));
+        std::fs::create_dir_all(&project).unwrap();
+        let modules = install.join("node_modules");
+        for rel in [
+            "@vue/language-server/bin/vue-language-server.js",
+            "@vue/typescript-plugin/index.js",
+            "typescript/lib/typescript.js",
+            ".bin/vue-language-server",
+            ".bin/vue-language-server.cmd",
+            ".bin/vue-language-server.ps1",
+        ] {
+            let path = modules.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let program = find_in(&modules.join(".bin"), "vue-language-server").unwrap();
+        assert_eq!(program, modules.join(".bin/vue-language-server.cmd"));
+        assert_eq!(
+            tsdk(&project, Some(&program), None),
+            Some(modules.join("typescript").join("lib"))
+        );
+        assert_eq!(
+            plugin_location("@vue/typescript-plugin", &project, Some(&program), None),
+            Some(install.clone())
+        );
+        assert_eq!(
+            drive_path(PathBuf::from(r"\\?\UNC\server\share\a")),
+            PathBuf::from(r"\\?\UNC\server\share\a")
         );
     }
 

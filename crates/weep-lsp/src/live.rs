@@ -85,11 +85,20 @@ impl Harness {
             events: Vec::new(),
             seen: 0,
         };
-        assert!(
-            h.wait(60, |e| matches!(e, Event::Ready).then_some(()))
-                .is_some(),
-            "the server did not become ready"
-        );
+        if h.wait(60, |e| matches!(e, Event::Ready).then_some(()))
+            .is_none()
+        {
+            // What it said on its error output, the likeliest why.
+            let said: Vec<&str> = h
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Log(line) => Some(line.as_str()),
+                    _ => None,
+                })
+                .collect();
+            panic!("the server did not become ready: {said:#?}");
+        }
         h
     }
 

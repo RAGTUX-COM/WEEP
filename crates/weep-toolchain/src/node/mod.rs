@@ -114,6 +114,18 @@ impl Env {
                 _ => all.find(|d| d.is_dir()).or(first),
             }
         };
+        // Windows: fnm's default is `%APPDATA%\fnm` and Volta's
+        // `%LOCALAPPDATA%\Volta`; elsewhere neither variable is read.
+        let windows_dir = |name: &str, folder: &str| {
+            cfg!(windows)
+                .then(|| var(name))
+                .flatten()
+                .map(|d| d.join(folder))
+        };
+        let volta_default = match windows_dir("LOCALAPPDATA", "Volta") {
+            Some(dir) => Some(dir),
+            None => under_home(".volta"),
+        };
         Env {
             path: std::env::var_os("PATH"),
             nvm: var("NVM_DIR").or_else(|| under_home(".nvm")),
@@ -122,15 +134,30 @@ impl Env {
                     data.as_ref().map(|d| d.join("fnm")),
                     under_home(".fnm"),
                     under_home("Library/Application Support/fnm"),
+                    windows_dir("APPDATA", "fnm"),
                 ])
             }),
-            volta: var("VOLTA_HOME").or_else(|| under_home(".volta")),
+            volta: var("VOLTA_HOME").or(volta_default),
             asdf: var("ASDF_DATA_DIR").or_else(|| under_home(".asdf")),
             mise: var("MISE_DATA_DIR").or_else(|| data.as_ref().map(|d| d.join("mise"))),
             n: var("N_PREFIX").or_else(|| Some(PathBuf::from("/usr/local"))),
-            nvm_windows: var("NVM_HOME"),
+            nvm_windows: var("NVM_HOME").map(|home| nvm_windows_root(&home)),
         }
     }
+}
+
+/// The folder nvm-windows keeps its versions in: the `root:` line of the
+/// `settings.txt` in its own folder (`%NVM_HOME%`), which its installer
+/// and `nvm root <path>` write; else that folder itself.
+fn nvm_windows_root(home: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(home.join("settings.txt")).unwrap_or_default();
+    text.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            let value = value.trim();
+            (key.trim().eq_ignore_ascii_case("root") && !value.is_empty()).then(|| value.into())
+        })
+        .unwrap_or_else(|| home.to_path_buf())
 }
 
 fn exe(name: &str) -> String {
@@ -640,6 +667,11 @@ pub fn is_manager_shim(node: &Path, env: &Env) -> bool {
     if named(&real, "volta-shim") {
         return true;
     }
+    // Windows: Volta's installer puts its `node.exe` beside `volta-shim.exe`
+    // in its own folder (`C:\Program Files\Volta`), a copy and no link.
+    if cfg!(windows) && node.with_file_name("volta-shim.exe").is_file() {
+        return true;
+    }
     if let Some(volta) = &env.volta {
         if node.starts_with(volta.join("bin")) || real.starts_with(volta.join("bin")) {
             return true;
@@ -901,6 +933,11 @@ mod tests {
         let is = |key: &str, why: &str| (key.to_string(), why.to_string(), None);
         // Found from a folder below the file, as the managers find it.
         assert_eq!(detected(".nvmrc", "v20.9.0\n"), is("nvm:20.9.0", ".nvmrc"));
+        // As a Windows editor writes it.
+        assert_eq!(
+            detected(".nvmrc", "v20.9.0\r\n"),
+            is("nvm:20.9.0", ".nvmrc")
+        );
         assert_eq!(detected(".nvmrc", "20\n"), is("nvm:20.11.0", ".nvmrc"));
         assert_eq!(
             detected(".nvmrc", "# ours\n18 # lts\n"),
@@ -1123,6 +1160,74 @@ mod tests {
                 .iter()
                 .all(|t| t.version.as_deref() != Some("99.0.0")));
         }
+    }
+
+    /// Windows' layouts: nvm-windows' versions under the `root:` its
+    /// `settings.txt` names (`<root>\v22.3.0\node.exe`, no `bin`), fnm's
+    /// and Volta's without a `bin` too, `C:\Program Files\nodejs`'s
+    /// `npm.cmd` beside `node.exe`, and Volta's `node.exe` beside its
+    /// `volta-shim.exe` a shim.
+    #[cfg(windows)]
+    #[test]
+    fn windows_layouts_are_found() {
+        let m = Machine::new();
+        let home = m.home();
+        // Each a version's folder holding `node.exe` and `npm.cmd`.
+        let put = |dir: PathBuf| {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("node.exe"), "").unwrap();
+            fs::write(dir.join("npm.cmd"), "").unwrap();
+            dir
+        };
+        let nvm_home = home.join("AppData/Local/nvm");
+        fs::create_dir_all(&nvm_home).unwrap();
+        let versions = home.join("nodes");
+        fs::write(
+            nvm_home.join("settings.txt"),
+            format!(
+                "root: {}\r\narch: 64\r\npath: C:\\Program Files\\nodejs\r\n",
+                versions.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(nvm_windows_root(&nvm_home), versions);
+        assert_eq!(nvm_windows_root(&home.join("none")), home.join("none"));
+        let nvm = put(versions.join("v22.3.0"));
+        put(home.join("fnm/node-versions/v20.11.0/installation"));
+        put(home.join(".volta/tools/image/node/21.7.3"));
+        let env = Env {
+            nvm_windows: Some(nvm_windows_root(&nvm_home)),
+            ..m.env(None)
+        };
+        let found = discover_in(&m.workspace(), &env);
+        assert_eq!(
+            keys(&found),
+            ["fnm:20.11.0", "volta:21.7.3", "nvm-windows:22.3.0"]
+        );
+        let t = found.find("nvm-windows:22.3.0").unwrap();
+        assert_eq!(t.tool("node"), Some(nvm.join("node.exe").as_path()));
+        assert_eq!(t.tool("npm"), Some(nvm.join("npm.cmd").as_path()));
+        assert_eq!(t.path, vec![nvm.clone()]);
+
+        let program_files = put(home.join("Program Files/nodejs"));
+        let path = std::env::join_paths([&program_files]).unwrap();
+        let found = discover_in(
+            &m.workspace(),
+            &Env {
+                path: Some(path.clone()),
+                ..env.clone()
+            },
+        );
+        let on_path = found.find(PATH_KEY).unwrap();
+        assert_eq!(
+            on_path.tool("npm"),
+            Some(program_files.join("npm.cmd").as_path())
+        );
+
+        let volta = put(home.join("Program Files/Volta"));
+        fs::write(volta.join("volta-shim.exe"), "").unwrap();
+        assert!(is_manager_shim(&volta.join("node.exe"), &env));
+        assert!(!is_manager_shim(&program_files.join("node.exe"), &env));
     }
 
     /// The real `node` on this machine's PATH: its version asked, the

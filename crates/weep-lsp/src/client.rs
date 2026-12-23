@@ -182,6 +182,10 @@ pub struct Client {
     /// The section of `workspace/configuration` that is the server's own.
     section: String,
     child: Child,
+    /// Windows: the job the server runs in (`None` where one could not be
+    /// made); its processes die with it when the client goes.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
     stderr: Receiver<String>,
@@ -256,11 +260,15 @@ impl Client {
                 None => cmd.env_remove(name),
             };
         }
+        // Windows: in a Job Object of its own, so a kill reaches what the
+        // server started too: a server from a `node_modules/.bin` is
+        // npm's `.cmd` shim, cmd.exe running `node.exe`, and killing
+        // cmd.exe alone would leave node running.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(crate::servers::CREATE_NO_WINDOW);
-        }
+        let (mut child, job) =
+            weep_toolchain::job::Job::spawn(&mut cmd, crate::servers::CREATE_NO_WINDOW)
+                .map_err(|e| format!("cannot start {}: {e}", command.program.display()))?;
+        #[cfg(not(windows))]
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", command.program.display()))?;
@@ -277,6 +285,8 @@ impl Client {
             name: command.name.clone(),
             section: command.section().to_string(),
             child,
+            #[cfg(windows)]
+            job,
             out: out_tx,
             incoming: in_rx,
             stderr: err_rx,
@@ -583,9 +593,19 @@ impl Client {
     }
 
     pub fn kill(&mut self) {
+        self.kill_job();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.state = State::Exited;
+    }
+
+    /// Windows: kills every process of the server's job (what a `.cmd`
+    /// shim's cmd.exe started). Nothing elsewhere.
+    fn kill_job(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
     }
 
     /// The exit code of a server whose output ended. One that is exiting
@@ -604,6 +624,7 @@ impl Client {
                 _ => break,
             }
         }
+        self.kill_job();
         self.child.kill().ok()?;
         self.child.wait().ok()?.code()
     }
@@ -985,6 +1006,7 @@ fn configuration(
 impl Drop for Client {
     fn drop(&mut self) {
         if self.state != State::Exited {
+            self.kill_job();
             let _ = self.child.kill();
             let _ = self.child.wait();
         }

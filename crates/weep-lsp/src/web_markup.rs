@@ -48,7 +48,8 @@ fn start(id: &str, root: &Path, user: &[(&str, Value)]) -> Option<Harness> {
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // A path as a server's URI gives it back: on Windows without `\\?\`.
+    let root = crate::servers::drive_path(std::fs::canonicalize(dir.path()).unwrap());
     (dir, root)
 }
 
@@ -470,4 +471,122 @@ fn the_html_server_documents_a_tag_of_a_document_no_file_is_behind() {
     let img = hover(3, 4);
     assert!(img.contains("img"), "{img}");
     assert!(!path.exists());
+}
+
+/// Item 8 of `docs/platform-checks.md` below the GUI: the HTML server
+/// installed into WEEP's folder by the install line the app runs on the
+/// click (`servers::install_command`, run as the app runs it: in the
+/// folder, standard input closed, `CREATE_NO_WINDOW` on Windows, where
+/// the program is npm's `npm.cmd`), then found there and answering a
+/// completion after `<`. npm is told to work offline (`npm_config_offline`),
+/// so it installs from the npm cache the test is given
+/// (`npm_config_cache`) and reaches no registry; skipped without npm, without
+/// that cache, or when the cache lacks the package.
+#[test]
+fn the_html_server_installed_into_weeps_folder_answers() {
+    let Some(cache) = std::env::var_os("npm_config_cache").filter(|c| !c.is_empty()) else {
+        eprintln!("skipped: no npm_config_cache to install from offline");
+        return;
+    };
+    let row = weep_lang::server("html").unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let own = crate::servers::drive_path(std::fs::canonicalize(own.path()).unwrap());
+    let Some(install) = servers::install_command(row, &own) else {
+        eprintln!("skipped: no npm on PATH");
+        return;
+    };
+    if cfg!(windows) {
+        let ext = install.program.extension().and_then(|e| e.to_str());
+        assert_eq!(ext.map(str::to_ascii_lowercase).as_deref(), Some("cmd"));
+    }
+    std::fs::create_dir_all(&install.cwd).unwrap();
+    let mut command = std::process::Command::new(&install.program);
+    command
+        .args(&install.args)
+        .current_dir(&install.cwd)
+        .env("npm_config_cache", &cache)
+        .env("npm_config_offline", "true")
+        .env("npm_config_update_notifier", "false")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let out = command.output().unwrap();
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        eprintln!(
+            "skipped: the offline install failed (not in the cache?): {}",
+            said.lines().last().unwrap_or_default()
+        );
+        return;
+    }
+    let (_dir, root) = folder();
+    let found = servers::find(row, &root, Some(&own)).unwrap();
+    assert!(
+        found.program.starts_with(&own),
+        "{}",
+        found.program.display()
+    );
+    if cfg!(windows) {
+        assert!(found.program.to_string_lossy().ends_with(".cmd"));
+    }
+    let settings = serde_json::Map::new();
+    let mut html = Harness::start_command(
+        &found,
+        &root,
+        servers::config(row, &settings),
+        servers::sections(row, &settings),
+    );
+    let text = "<!doctype html>\n<html><body>\n<\n</body></html>\n";
+    let uri = open(&mut html, &root, "index.html", text);
+    let answer = html.ask::<Completion>(
+        60,
+        || CompletionParams {
+            text_document_position: text_position(uri.clone(), 2, 1),
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+            context: None,
+        },
+        |v| !v.is_null(),
+    );
+    let items = answer.get("items").unwrap_or(&answer).as_array().cloned();
+    let labels: Vec<String> = items
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|i| i["label"].as_str().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l == "div"), "{labels:?}");
+    html.client.shutdown();
+    drop(html);
+    // The server's `node.exe` is gone with its client: on Windows the
+    // job's kill reaches the one behind the `.cmd` shim's cmd.exe. Only
+    // this test's processes name its own scratch folder.
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | \
+             Where-Object {{ $_.CommandLine -like '*{}*' }} | \
+             ForEach-Object {{ $_.ProcessId }}",
+            own.display()
+        );
+        let left = || {
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let ids = left();
+            if ids.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "node.exe left: {ids}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }

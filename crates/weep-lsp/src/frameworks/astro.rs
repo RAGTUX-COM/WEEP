@@ -401,7 +401,6 @@ fn the_servers_warnings_are_the_ones_the_row_rewords() {
 /// The TypeScript the server is told of: the project's own where it has
 /// one it can load (6 or older), the one beside the server where the
 /// project's cannot be (TypeScript 7 has no `typescript.js`).
-#[cfg(unix)]
 #[test]
 fn the_server_loads_the_projects_typescript_where_it_can() {
     let (Some(server), Some(modules)) = (program("astro-ls"), node_modules()) else {
@@ -415,11 +414,10 @@ fn the_server_loads_the_projects_typescript_where_it_can() {
         ("package.json", "{\"name\": \"p\", \"private\": true}"),
     ]);
     std::fs::create_dir_all(root.join("node_modules")).unwrap();
-    std::os::unix::fs::symlink(
-        modules.join("typescript"),
-        root.join("node_modules/typescript"),
-    )
-    .unwrap();
+    link_folder(
+        &modules.join("typescript"),
+        &root.join("node_modules").join("typescript"),
+    );
     assert_eq!(
         servers::tsdk(&root, Some(&server), None),
         Some(root.join("node_modules/typescript/lib"))

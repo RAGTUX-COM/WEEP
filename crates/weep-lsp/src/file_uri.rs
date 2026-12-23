@@ -281,12 +281,58 @@ fn to_windows_path(host: &str, path: &str) -> Option<String> {
     Some(out)
 }
 
+/// A Windows drive's URI as WEEP writes it (`file:///c:/…`, [`from_path`])
+/// when a server spelled the drive otherwise: its letter in upper case, its
+/// colon as `%3A`, `%3a` or `|` (VS Code's own form is `file:///c%3A/…`,
+/// which vtsls and the other Node.js servers answer with). The rest is
+/// left as it is. `None` when the URI names no drive or is in that form
+/// already. Read on Windows alone: elsewhere `/C:` is a folder's name.
+pub fn drive_form(uri: &str) -> Option<String> {
+    let rest = strip_scheme(uri)?;
+    let path = rest.strip_prefix("///").or_else(|| {
+        let after = rest.strip_prefix("//")?;
+        let (host, path) = after.split_at(after.find('/')?);
+        host.eq_ignore_ascii_case("localhost")
+            .then(|| path.strip_prefix('/'))
+            .flatten()
+    })?;
+    let letter = path.chars().next().filter(char::is_ascii_alphabetic)?;
+    let after = &path[1..];
+    let tail = [":", "%3A", "%3a", "|"]
+        .iter()
+        .find_map(|colon| after.strip_prefix(colon))?;
+    if !(tail.is_empty() || tail.starts_with('/')) {
+        return None;
+    }
+    let mended = format!("file:///{}:{tail}", letter.to_ascii_lowercase());
+    (mended != uri).then_some(mended)
+}
+
 /// Every URI a server's message holds, mended by [`repair`] where RFC 3986
 /// refuses it: the values of the protocol's URI fields and the keys of its
 /// maps by URI (a workspace edit's `changes`, a diagnostic report's
 /// `relatedDocuments`). Nothing else is touched, so text that merely
-/// starts with `file:` (a completion's insert text) stays as it is.
+/// starts with `file:` (a completion's insert text) stays as it is. On
+/// Windows a drive's URI is also put in WEEP's form ([`drive_form`]), so a
+/// URI a server answers with compares equal to the one WEEP sent.
 pub fn repair_json(value: &mut serde_json::Value) {
+    repair_json_on(value, Platform::HOST);
+}
+
+/// [`repair_json`] as on `platform`.
+pub fn repair_json_on(value: &mut serde_json::Value, platform: Platform) {
+    let mend = |s: &str| -> Option<String> {
+        let repaired = repair(s);
+        let now = repaired.as_deref().unwrap_or(s);
+        match platform {
+            Platform::Windows => drive_form(now).or(repaired),
+            Platform::Unix => repaired,
+        }
+    };
+    repair_with(value, &mend);
+}
+
+fn repair_with(value: &mut serde_json::Value, mend: &dyn Fn(&str) -> Option<String>) {
     use serde_json::Value;
     const FIELDS: &[&str] = &[
         "uri",
@@ -301,25 +347,25 @@ pub fn repair_json(value: &mut serde_json::Value) {
     ];
     const MAPS: &[&str] = &["changes", "relatedDocuments"];
     match value {
-        Value::Array(items) => items.iter_mut().for_each(repair_json),
+        Value::Array(items) => items.iter_mut().for_each(|i| repair_with(i, mend)),
         Value::Object(map) => {
             for (key, item) in map.iter_mut() {
                 match item {
                     Value::String(s) if FIELDS.contains(&key.as_str()) => {
-                        if let Some(mended) = repair(s) {
+                        if let Some(mended) = mend(s) {
                             *s = mended;
                         }
                     }
                     Value::Object(inner) if MAPS.contains(&key.as_str()) => {
-                        if inner.keys().any(|k| repair(k).is_some()) {
+                        if inner.keys().any(|k| mend(k).is_some()) {
                             *inner = std::mem::take(inner)
                                 .into_iter()
-                                .map(|(k, v)| (repair(&k).unwrap_or(k), v))
+                                .map(|(k, v)| (mend(&k).unwrap_or(k), v))
                                 .collect();
                         }
-                        inner.values_mut().for_each(repair_json);
+                        inner.values_mut().for_each(|i| repair_with(i, mend));
                     }
-                    _ => repair_json(item),
+                    _ => repair_with(item, mend),
                 }
             }
         }
@@ -616,6 +662,62 @@ mod tests {
                 "relatedDocuments": {"file:///w/%5Ba%5D/z.rs": {"kind": "full", "items": []}},
                 "insertText": "file:///[c]"
             })
+        );
+    }
+
+    /// A drive's URI as a Node.js server answers (`c%3A`, VS Code's form)
+    /// or in upper case is put in the form WEEP sends, so the two compare
+    /// equal; on Windows alone, as part of a message's mending.
+    #[test]
+    fn a_drives_uri_is_put_in_weeps_form_on_windows() {
+        for (given, want) in [
+            (
+                "file:///c%3A/Users/me/a.ts",
+                Some("file:///c:/Users/me/a.ts"),
+            ),
+            ("file:///C%3a/a.ts", Some("file:///c:/a.ts")),
+            ("file:///C:/a%20b.ts", Some("file:///c:/a%20b.ts")),
+            ("file:///D|/a.ts", Some("file:///d:/a.ts")),
+            ("file://localhost/C:/a.ts", Some("file:///c:/a.ts")),
+            ("file:///c%3A", Some("file:///c:")),
+            ("file:///c:/a.ts", None),
+            ("file:///cd/a.ts", None),
+            ("file:///c%3Ab/a.ts", None),
+            ("file://server/share/a.ts", None),
+            ("https:///c%3A/a", None),
+        ] {
+            assert_eq!(drive_form(given).as_deref(), want, "{given}");
+        }
+        let vtsls = || {
+            serde_json::json!({
+                "uri": "file:///c%3A/w/a.ts",
+                "diagnostics": [{"relatedInformation": [{"location": {"uri": "file:///C%3A/w/[b].ts"}}]}],
+                "edit": {"changes": {"file:///c%3A/w/a.ts": []}},
+                "message": "file:///c%3A/w stays"
+            })
+        };
+        let mut on_windows = vtsls();
+        repair_json_on(&mut on_windows, Windows);
+        assert_eq!(
+            on_windows,
+            serde_json::json!({
+                "uri": "file:///c:/w/a.ts",
+                "diagnostics": [{"relatedInformation": [{"location": {"uri": "file:///c:/w/%5Bb%5D.ts"}}]}],
+                "edit": {"changes": {"file:///c:/w/a.ts": []}},
+                "message": "file:///c%3A/w stays"
+            })
+        );
+        assert_eq!(
+            on_windows["uri"].as_str(),
+            from_path(r"C:\w\a.ts", Windows).as_deref()
+        );
+        // Elsewhere only RFC 3986's mending.
+        let mut on_unix = vtsls();
+        repair_json_on(&mut on_unix, Unix);
+        assert_eq!(on_unix["uri"], "file:///c%3A/w/a.ts");
+        assert_eq!(
+            on_unix["diagnostics"][0]["relatedInformation"][0]["location"]["uri"],
+            "file:///C%3A/w/%5Bb%5D.ts"
         );
     }
 }
