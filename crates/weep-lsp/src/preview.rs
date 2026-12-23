@@ -690,19 +690,26 @@ mod tests {
             }
         }
 
+        /// The path below `/w` (on Windows a `/w/…` URI comes back as
+        /// `C:\w\…`: the folder is found by its name there).
+        fn below(path: &Path) -> Option<&Path> {
+            path.strip_prefix("/w").ok().or_else(|| {
+                let parent = path.parent()?;
+                (cfg!(windows) && parent.file_name()? == "w")
+                    .then(|| Path::new(path.file_name().unwrap()))
+            })
+        }
+
         fn texts(path: &Path) -> Option<String> {
-            match path.to_str()? {
-                "/w/Program.cs" => Some("class P {\n    void M() { Lib.Go(); }\n}\n".into()),
-                "/w/Lib.cs" => Some("static class Lib {\n}\n".into()),
+            match below(path)?.to_str()? {
+                "Program.cs" => Some("class P {\n    void M() { Lib.Go(); }\n}\n".into()),
+                "Lib.cs" => Some("static class Lib {\n}\n".into()),
                 _ => None,
             }
         }
 
         fn name(path: &Path) -> String {
-            path.strip_prefix("/w")
-                .unwrap_or(path)
-                .display()
-                .to_string()
+            below(path).unwrap_or(path).display().to_string()
         }
 
         fn shown(lines: &[PreviewLine]) -> Vec<String> {
@@ -742,7 +749,7 @@ mod tests {
                 &edit,
                 Encoding::Utf16,
                 Options::default(),
-                Some(Path::new("/w/Program.cs")),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
                 &texts,
                 &name,
             );
@@ -765,7 +772,7 @@ mod tests {
                 &edit,
                 Encoding::Utf16,
                 Options::default(),
-                Some(Path::new("/w/Program.cs")),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
                 &texts,
                 &name,
             );
@@ -784,7 +791,7 @@ mod tests {
                 &edit,
                 Encoding::Utf16,
                 Options::default(),
-                Some(Path::new("/w/Program.cs")),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
                 &texts,
                 &name,
             );
@@ -818,7 +825,7 @@ mod tests {
                 &edit,
                 Encoding::Utf16,
                 Options::default(),
-                Some(Path::new("/w/Program.cs")),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
                 &texts,
                 &name,
             );

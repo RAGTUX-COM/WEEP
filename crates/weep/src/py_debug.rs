@@ -215,14 +215,18 @@ mod tests {
         assert_eq!(a["justMyCode"], true);
         let maps = a["pathMappings"].as_array().unwrap();
         assert_eq!(maps.len(), 2);
-        assert_eq!(maps[0]["localRoot"], root.join("app").to_str().unwrap());
+        let local = |i: usize| PathBuf::from(maps[i]["localRoot"].as_str().unwrap());
+        assert_eq!(local(0), root.join("app"));
         assert_eq!(maps[0]["remoteRoot"], "/srv/app");
-        assert_eq!(maps[1]["localRoot"], "/w/lib");
+        assert_eq!(local(1), root.join("lib"));
         // A host, a port as text; no mappings: none sent.
         let dot = row(r#"{"type": "weep.python-attach", "name": "d", "port": 1,
                 "pathMappings": [{"localRoot": ".", "remoteRoot": "/srv"}]}"#);
         let a = arguments(start(&dot, &cx).unwrap());
-        assert_eq!(a["pathMappings"][0]["localRoot"], root.to_str().unwrap());
+        assert_eq!(
+            PathBuf::from(a["pathMappings"][0]["localRoot"].as_str().unwrap()),
+            root
+        );
         let plain =
             row(r#"{"type": "weep.python-attach", "name": "p", "host": "box", "port": "6000"}"#);
         let a = arguments(start(&plain, &cx).unwrap());

@@ -472,7 +472,7 @@ mod tests {
         let host = root.join("README.md");
         let card = image_card(root, &host, "assets/logo.png?raw=1").unwrap();
         assert!(
-            card.contains("assets/logo.png") && card.contains("16×16 px"),
+            card.contains("logo.png") && card.contains("16×16 px"),
             "{card}"
         );
         assert!(

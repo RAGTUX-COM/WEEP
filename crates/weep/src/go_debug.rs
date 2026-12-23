@@ -274,7 +274,7 @@ mod tests {
         let a = arguments(start(&app, &cx).unwrap());
         assert_eq!(a["request"], "launch");
         assert_eq!(a["mode"], "debug");
-        assert_eq!(a["program"], json!(root.join("cmd/app")));
+        assert_eq!(a["program"], json!(root.join("cmd").join("app")));
         assert_eq!(a["buildFlags"], json!(["-tags", "a b", "-race"]));
         assert_eq!(a["args"], json!(["--port", "8080", "two words"]));
         assert_eq!(a["cwd"], "/w");

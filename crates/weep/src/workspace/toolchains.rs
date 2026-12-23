@@ -1372,7 +1372,7 @@ mod tests {
             key: key.into(),
             version: Some("3.13.18".into()),
             tag: tag.map(Into::into),
-            tools: vec![("python".into(), PathBuf::from(key).join("bin/python"))],
+            tools: vec![("python".into(), PathBuf::from(format!("{key}/bin/python")))],
             ..Toolchain::default()
         };
         let found = Discovery {
@@ -1411,7 +1411,7 @@ mod tests {
             version: version.map(Into::into),
             tag: tag.map(Into::into),
             home: Some(PathBuf::from(key)),
-            tools: vec![("python".into(), PathBuf::from(key).join("bin/python3"))],
+            tools: vec![("python".into(), PathBuf::from(format!("{key}/bin/python3")))],
             ..Toolchain::default()
         };
         let gone = t("/w/.venv", Some("3.12.4"), Some("venv"));

@@ -233,6 +233,7 @@ fn the_wrapper_is_the_program_once_its_maven_is_downloaded() {
         "<project><artifactId>w</artifactId></project>",
     );
     write(root, "mvnw", "#!/bin/sh\n");
+    write(root, "mvnw.cmd", "");
     let url = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip";
     write(
         root,

@@ -509,7 +509,11 @@ mod tests {
         assert!(c.arguments["env"].get("JAVA_TOOL_OPTIONS").is_some());
         // A file with no main is said.
         let none = next(&[json!(1), json!([])]);
-        assert!(matches!(none, Err(e) if e.contains("no class with main in /w/src/Hello.java")));
+        assert!(
+            matches!(none, Err(e) if e.contains("no class with main in ")
+            && Path::new(e.rsplit(" in ").next().unwrap().split_whitespace().next().unwrap())
+                .ends_with("src/Hello.java"))
+        );
     }
 
     #[test]

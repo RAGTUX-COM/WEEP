@@ -118,8 +118,7 @@ impl Session {
         // the code started too; the console of its own that CREATE_NO_WINDOW
         // gives it is where Ctrl+C goes ([`Session::interrupt`]).
         #[cfg(windows)]
-        let spawned =
-            weep_toolchain::job::Job::spawn(&mut cmd, 0x0800_0000 /* CREATE_NO_WINDOW */);
+        let spawned = weep_toolchain::job::Job::spawn(&mut cmd, CREATE_NO_WINDOW);
         #[cfg(not(windows))]
         let spawned = cmd.spawn().map(|child| (child, None::<()>));
         let (mut child, job) = spawned.map_err(|e| {
