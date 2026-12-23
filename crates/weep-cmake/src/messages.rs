@@ -466,6 +466,45 @@ mod tests {
         );
     }
 
+    /// The lines Windows 11's compilers printed for `return missing;` on
+    /// line 2 (2026-12-22): MSVC through MSBuild (Visual Studio's
+    /// generator) and through Ninja, and clang-cl through Ninja, with the
+    /// lines around them.
+    #[test]
+    fn the_lines_msvc_and_clang_cl_printed_on_windows() {
+        let got = read(&[
+            "MSBuild version 17.14.60+43b635718 for .NET Framework",
+            "  Building Custom Rule C:/w/CMakeLists.txt",
+            "  bad.c",
+            r"C:\w\bad.c(2,10): error C2065: 'missing': undeclared identifier [C:\w\build\bad.vcxproj]",
+            r"C:\w\bad.c(2): error C2065: 'missing': undeclared identifier",
+            "ninja: build stopped: subcommand failed.",
+            r"C:\w\bad.c(2,10): error: use of undeclared identifier 'missing'",
+            "1 error generated.",
+        ]);
+        let places: Vec<(String, usize, usize, Level, Option<String>)> = got
+            .into_iter()
+            .map(|(f, l, c, level, _, code)| (f, l, c, level, code))
+            .collect();
+        let at = |column, code: &str| {
+            (
+                r"C:\w\bad.c".to_string(),
+                2,
+                column,
+                Level::Error,
+                Some(code.to_string()),
+            )
+        };
+        assert_eq!(
+            places,
+            [
+                at(10, "compiler::C2065"),
+                at(1, "compiler::C2065"),
+                at(10, "compiler::")
+            ]
+        );
+    }
+
     #[test]
     fn other_lines_are_no_problems() {
         for line in [

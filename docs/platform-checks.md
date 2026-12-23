@@ -136,9 +136,29 @@ Windows (LLVM's installer: clangd and lldb-dap on `PATH`):
 
 1. A folder with `compile_commands.json`, a `.c` and a `.cpp` file: errors underlined,
    completion, go to declaration in both; one `clangd.exe` for the folder.
+   On Windows 11, 2026-12-22, below the GUI: `cargo test -p weep-lsp live::clangd` with
+   LLVM 23.1.5's clangd on `PATH` passed (one clangd for `a.c` and `b.cpp`: the unknown
+   field's error, completion, go to definition, the header's path compared as real paths).
+   The underlines and the one `clangd.exe` need the GUI: open.
+   Seen too: this machine's clang finds no MSVC headers by itself (`'cstdio' file not
+   found`, with a database from Ninja and without one), as the newest Visual Studio here
+   (Community 2026) has no C++ tools and Build Tools 2022 has them. Inside Build Tools'
+   developer prompt (`INCLUDE` set) the same file checks with no error
+   (`clangd --check`). So clangd's standard headers on Windows depend on how WEEP was
+   started.
 2. `"lsp.clangd.arguments": ["--compile-commands-dir=<a build folder>"]` in the user's
    settings, the database moved there: clangd finds it (the errors stay right).
+   On Windows 11, 2026-12-22, below the GUI: the live test's `lsp.clangd.arguments`
+   (`-j=1`) reach clangd's command line; `clangd --check --compile-commands-dir=bninja`
+   says "Loaded compilation database from ...\bninja\compile_commands.json" and takes its
+   `-I`. The errors in the editor need the GUI: open.
 3. A file `x.C` opens as C (C's colours, clangd's C diagnostics).
+   On Windows 11, 2026-12-22: half of it holds. WEEP reads `x.C` as C (`weep-lang`'s tests,
+   extensions without regard to case). clangd reads it as C++ whatever the `languageId`:
+   opened over LSP with `"c"` and with `"cpp"`, `int class = 1;` gave the same C++ errors
+   both times (clang's driver takes `.C` as C++, on every platform). Not fixed: whether
+   `.C` is C++ in WEEP, as clang, GCC and CMake have it, is the owner's decision. The
+   colours need the GUI: open.
 4. Build a program with `clang -g -o hello.exe hello.c`, a `command` row naming
    `hello.exe`: Debug it from Run & Debug. It stops at a breakpoint with its variables.
 5. If an `lldb-python` folder sits beside `lldb-dap.exe` (LLVM builds that link one Python):
@@ -152,23 +172,85 @@ developer prompt, then inside one with Ninja on `PATH`):
    appears** for `cmake`, the build or the program (the launcher, WEEP's own GUI program,
    starts them with `CREATE_NO_WINDOW` since 2026-12-20). Note the generator WEEP picked
    (Visual Studio's outside the prompt, Ninja inside) and the build folder.
+   On Windows 11, 2026-12-22, below the GUI, with Kitware's CMake 4.4.4 and Build Tools
+   2022 (MSVC 19.44): `cargo test -p weep-cmake` passed, lib 29, `tests/real.rs` 3, once
+   outside a developer prompt and once inside Build Tools' (`VsDevCmd.bat -arch=x64`, its
+   own Ninja on `PATH`). `tests/real.rs` skipped before: it looked for `cc`, `gcc` or
+   `clang` on `PATH`, and outside a prompt there is none; it now also takes a Visual
+   Studio with C++ tools (`vswhere`). The launcher by hand: outside the prompt
+   `cmake -S <p> -B <p>\build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, CMake chose
+   "Visual Studio 17 2022" (Build Tools; Community 2026 has no C++ tools), the folder
+   `build`, the program `build\Debug\hello.exe`; inside the prompt `-G Ninja
+   -DCMAKE_BUILD_TYPE=Debug`, the program `build\hello.exe`. Both spawns of the launcher
+   (each step and the program) set `CREATE_NO_WINDOW`; the program had a console host of
+   its own as a child, which a process started without a window gets. The tool's tree,
+   the run tab and the absence of windows need the GUI: open.
+   Seen too: the launcher prints the executable with mixed separators
+   (`C:/.../build\Debug/hello.exe`), the reply's folder joined with its artifact; it runs.
 7. **Likely wrong, look first:** outside a developer prompt WEEP's own folder is configured
    with Visual Studio's generator, and CMake ignores `CMAKE_EXPORT_COMPILE_COMMANDS` for it
    (only the Makefile and Ninja generators write `compile_commands.json`). Expected from the
    code: clangd finds no database for the project, so its errors are wrong (no include
    paths). If so, note it; the fix is a decision (Ninja through a developer environment, or
    clangd told of nothing).
+   On Windows 11, 2026-12-22: so it is. CMake 4.4.4 with "Visual Studio 17 2022" and
+   `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes no `compile_commands.json`; Ninja inside the
+   prompt does. Without a database `clangd --check` takes its fallback (`clang <file>`):
+   the project's own `-I` is missing (`use of undeclared identifier 'add'`, inside the
+   prompt), and on this machine the standard headers too (item 1). Not fixed; the options
+   are the owner's: (a) leave it and say so in `docs/c-cpp.md`; (b) the launcher loads
+   Build Tools' environment (`vswhere`, `VsDevCmd.bat` or `vcvarsall.bat`) for the
+   configure and every build, and takes Visual Studio's own Ninja: a batch file run and
+   its variables read for each step, an instance and architecture to choose, no `.sln`
+   for the user; (c) WEEP writes `build\compile_commands.json` itself from the file API's
+   reply it already reads (each target's `compileGroups`: fragments, includes, defines;
+   the compiler from the cache): a writer and its tests, the Debug configuration's flags
+   only, nothing for the standard headers where clang finds no MSVC; (d) a second
+   folder configured with Ninja for clangd alone: (b)'s environment, and a configure
+   twice.
 8. A compile error in the build: the Problems tool has it at its file and line, from MSVC's
    `file(line,col): error C…` line (and from clang-cl's if that is the compiler).
+   On Windows 11, 2026-12-22, below the GUI: MSVC through MSBuild printed
+   `C:\...\bad.c(2,10): error C2065: 'missing': undeclared identifier [C:\...\bad.vcxproj]`,
+   through Ninja `C:\...\bad.c(2): error C2065: ...`, clang-cl through Ninja
+   `C:\...\bad.c(2,10): error: use of undeclared identifier 'missing'`. `tests/real.rs`
+   read MSVC's at `bad.c` line 2, with both generators; the three lines are now a unit
+   test (`messages::tests::the_lines_msvc_and_clang_cl_printed_on_windows`). The Problems
+   tool needs the GUI: open.
 9. Stop a long-running target from its run tab: the program is gone (`Get-Process`), the
    launcher too.
+   On Windows 11, 2026-12-22, below the GUI: the launcher running a target that sleeps,
+   stopped as `Run::kill` stops a run (`taskkill /PID <launcher> /T /F`): the target, its
+   console host and the launcher ended; `Get-Process` found none a second later. Seen
+   too: an MSBuild node (`/nodemode:1 /nodeReuse:true`) from a build under Visual Studio's
+   generator stays after the build, as MSBuild means it to, and ends by itself when idle;
+   `MSBUILDDISABLENODEREUSE=1` on the launcher's build would keep it from staying (not
+   done). From the run tab needs the GUI: open.
 10. The GoogleTest target from its `TEST` run icon: the Tests tool's tree, a failed
     assertion's place and values; Catch2 the same; a `weep.ctest` row runs CTest with its
     tests in the tree. In a multi-configuration folder the executable is under `Debug\`.
+    On Windows 11, 2026-12-22, below the GUI: `cargo test -p weep-run --lib -- cmake
+    testing::cc` passed, 32, outside a prompt (Visual Studio's generator, a
+    multi-configuration folder) and inside one (Ninja), against GoogleTest 1.15.2 and
+    Catch2 3.7.1 built into a scratch prefix (`CMAKE_PREFIX_PATH`) and CTest 4.4.4. Found
+    and fixed: in a multi-configuration folder the CTest listing and the debugging of one
+    CTest test named no configuration, and CTest then lists no test (the run passes
+    `-C Debug`, the listing gave none); they now take the launcher's `Debug` there, a
+    single-configuration folder is listed as before. Two of the test's own Unix habits
+    fixed with it: its stand-in for the launcher ran `ctest` without `-C`, and it expected
+    the test's program at `build/gt` (it is `build\Debug\gt.exe`). The tree, the failed
+    assertion's place and the `weep.ctest` row need the GUI: open.
 11. Debug the executable from `main`'s run icon (lldb-dap from LLVM's installer, item 4):
     it is built, then stops at a breakpoint. MSVC's PDB with lldb is LLVM's to read: note
     what shows.
+    On Windows 11, 2026-12-22, below the GUI: the launcher's debugger build (`artifact`)
+    named an executable that is a file, in `tests/real.rs`, with both generators. The
+    debugging is the debugger lane's: open.
 12. Switch Header/Source (`weep/switch-source-header`) on a `.cpp` with its `.h`.
+    On Windows 11, 2026-12-22, below the GUI: in `live::clangd` clangd's
+    `textDocument/switchSourceHeader` answered `shape.h` for `shape.cpp` and back, and
+    `null` for a `.cpp` with no header, the paths read from its `file:///C:/` URIs. The
+    action needs the GUI: open.
 
 macOS (Xcode's command line tools):
 
