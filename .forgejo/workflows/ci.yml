@@ -124,7 +124,8 @@ jobs:
 
       - name: cmake, which tree-sitter's `wasm` feature builds with
         shell: bash
-        run: cmake --version || { echo "cmake is not on PATH: install it on this runner"; exit 1; }
+        run: |
+          cmake --version || { echo "cmake is not on PATH: install it on this runner"; exit 1; }
 
       - name: Test
         shell: bash
@@ -165,7 +166,8 @@ jobs:
 
       - name: cmake, which tree-sitter's `wasm` feature builds with
         shell: bash
-        run: cmake --version || { echo "cmake is not on PATH: install it on this runner"; exit 1; }
+        run: |
+          cmake --version || { echo "cmake is not on PATH: install it on this runner"; exit 1; }
 
       - name: Test
         shell: bash
