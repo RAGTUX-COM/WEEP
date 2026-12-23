@@ -424,6 +424,87 @@ fn the_handshake_and_the_tools_list() {
     );
 }
 
+/// Windows: the server listens on 127.0.0.1 alone (as the system lists its
+/// listening sockets), and a scripted client in Node.js, configured by the
+/// `.mcp.json` WEEP writes and the variables its terminals get, shakes
+/// hands and lists the connections. Skipped without `node` on PATH.
+#[cfg(windows)]
+#[test]
+fn the_server_listens_on_the_loopback_alone_and_a_scripted_client_connects() {
+    let f = Fixture::new();
+    let port = f.server.port();
+    let script = format!(
+        "Get-NetTCPConnection -State Listen -LocalPort {port} | ForEach-Object {{ $_.LocalAddress }}"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .unwrap();
+    let addresses: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(addresses, ["127.0.0.1"], "{port}");
+
+    let node = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("node.exe"))
+            .find(|file| file.is_file())
+    });
+    let Some(node) = node else {
+        eprintln!("skipped, the scripted client: no node.exe on PATH");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(weep_mcp::config::FILE);
+    std::fs::write(&config, weep_mcp::config::with_entry(None).unwrap()).unwrap();
+    let client = dir.path().join("client.mjs");
+    std::fs::write(
+        &client,
+        r#"import { readFileSync } from "node:fs";
+const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const entry = config.mcpServers["weep-database"];
+const fill = (text) => text.replace(/\$\{(\w+)\}/g, (_, name) => process.env[name] ?? "");
+const url = fill(entry.url);
+const headers = { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+for (const [name, value] of Object.entries(entry.headers)) headers[name] = fill(value);
+let id = 0;
+async function call(method, params) {
+  const body = { jsonrpc: "2.0", method, params };
+  if (!method.startsWith("notifications/")) body.id = ++id;
+  const answer = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  if (answer.status === 202) return null;
+  if (answer.status !== 200) throw new Error(method + ": " + answer.status + " " + await answer.text());
+  return (await answer.json()).result;
+}
+const init = await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "node", version: "1" } });
+headers["MCP-Protocol-Version"] = init.protocolVersion;
+await call("notifications/initialized", {});
+const tools = await call("tools/list", {});
+const listed = await call("tools/call", { name: "list_connections", arguments: {} });
+console.log(JSON.stringify({ server: init.serverInfo.name, tools: tools.tools.length, listed: JSON.parse(listed.content[0].text) }));
+"#,
+    )
+    .unwrap();
+    let key = f.path.strip_prefix("/mcp/").unwrap();
+    let out = std::process::Command::new(node)
+        .arg(&client)
+        .arg(&config)
+        .envs(f.server.env(key))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["server"], "weep");
+    assert!(said["tools"].as_u64().unwrap() >= 14, "{said}");
+    let names = said["listed"]["connections"].to_string();
+    assert!(names.contains("Shop"), "{said}");
+}
+
 #[test]
 fn the_door_is_shut_without_the_token() {
     let f = Fixture::new();
@@ -911,7 +992,9 @@ fn import_and_history_on_an_encrypted_and_a_tunnelled_connection() {
     let mut f = Fixture::new();
     *f.host.password.lock().unwrap() = Some(PASSWORD.to_string());
     let ca = certs.ca.display().to_string();
-    let user = std::env::var("USER").unwrap();
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap();
     for (name, ssh) in [
         ("Direct", Value::Null),
         (

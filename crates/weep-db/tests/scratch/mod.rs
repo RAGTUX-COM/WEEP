@@ -17,19 +17,40 @@ use weep_db::{
 
 pub const PASSWORD: &str = "s3cret pass'word";
 
+/// A program's file names in a folder: on Windows with `.exe`.
+fn names(program: &str) -> Vec<String> {
+    if cfg!(windows) {
+        vec![format!("{program}.exe"), program.to_string()]
+    } else {
+        vec![program.to_string()]
+    }
+}
+
 pub fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    find(program).is_some()
+}
+
+fn find(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .flat_map(|dir| names(program).into_iter().map(move |name| dir.join(name)))
+            .find(|file| file.is_file())
+    })
 }
 
 pub fn which(program: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join(program))
-                .find(|file| file.is_file())
-        })
-        .unwrap_or_else(|| panic!("{program} is on PATH"))
+    find(program).unwrap_or_else(|| panic!("{program} is on PATH"))
+}
+
+/// A path as OpenSSH's configuration files take it: on Windows with `/`,
+/// since a backslash there escapes the next character.
+pub fn conf_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
 }
 
 pub fn missing(programs: &[&str]) -> Option<String> {
@@ -218,20 +239,35 @@ pub fn postgres(dir: &Path, certs: Option<&Certs>) -> Postgres {
         .args(["-U", "weep", "--auth=scram-sha-256", "-E", "UTF8"])
         .args(["--no-sync", "--locale=C"])
         .arg(format!("--pwfile={}", pwfile.display())));
+    // Windows: on the IPv6 loopback too, since Win32-OpenSSH's `sshd`
+    // forwards a tunnel to `localhost` to `::1` alone (10.0p2).
     let mut settings = vec![
-        "listen_addresses=127.0.0.1".to_string(),
-        format!("unix_socket_directories={}", dir.display()),
+        if cfg!(windows) {
+            "listen_addresses=127.0.0.1,::1".to_string()
+        } else {
+            "listen_addresses=127.0.0.1".to_string()
+        },
+        // Windows: no socket (WEEP's client has none there); the roles are
+        // made over TCP below.
+        if cfg!(windows) {
+            "unix_socket_directories=".to_string()
+        } else {
+            format!("unix_socket_directories={}", dir.display())
+        },
         "fsync=off".to_string(),
     ];
     if let Some(certs) = certs {
-        std::fs::write(
-            data.join("pg_hba.conf"),
-            "local all all trust\n\
+        let mut hba = "local all all trust\n\
              hostssl all certuser 127.0.0.1/32 cert\n\
              hostssl all weep 127.0.0.1/32 scram-sha-256\n\
-             hostnossl all clear 127.0.0.1/32 scram-sha-256\n",
-        )
-        .unwrap();
+             hostnossl all clear 127.0.0.1/32 scram-sha-256\n"
+            .to_string();
+        if cfg!(windows) {
+            hba += "hostssl all certuser ::1/128 cert\n\
+                    hostssl all weep ::1/128 scram-sha-256\n\
+                    hostnossl all clear ::1/128 scram-sha-256\n";
+        }
+        std::fs::write(data.join("pg_hba.conf"), hba).unwrap();
         settings.extend([
             "ssl=on".to_string(),
             format!("ssl_cert_file={}", certs.server.display()),
@@ -262,19 +298,28 @@ pub fn postgres(dir: &Path, certs: Option<&Certs>) -> Postgres {
         port,
         dir: dir.to_path_buf(),
     };
-    // Up, and the roles made, over the socket.
+    // Up, and the roles made, over the socket (Windows: over TCP as `weep`
+    // with its password, which every pg_hba.conf here lets in).
     let started = Instant::now();
     let mut admin = loop {
         let socket = Target::Server(Box::new(ServerTarget {
-            host: server.dir.display().to_string(),
+            host: if cfg!(windows) {
+                "127.0.0.1".to_string()
+            } else {
+                server.dir.display().to_string()
+            },
             port,
             database: Some("postgres".to_string()),
             user: Some("weep".to_string()),
             ..ServerTarget::default()
         }));
-        let none = Credentials {
-            auth: Auth::None,
-            ..Credentials::default()
+        let none = if cfg!(windows) {
+            password()
+        } else {
+            Credentials {
+                auth: Auth::None,
+                ..Credentials::default()
+            }
         };
         match Session::open(&Driver::Postgresql, &socket, &Options::default(), &none) {
             Ok(session) => break session,
@@ -340,7 +385,11 @@ pub struct Mysql {
 pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
     let mariadb = on_path("mariadb-install-db") && on_path("mariadbd");
     let data = dir.join("data");
-    if mariadb {
+    if mariadb && cfg!(windows) {
+        // Windows' `mariadb-install-db.exe` is another program, with its own
+        // options; its `root` has no password from 127.0.0.1.
+        run(Command::new("mariadb-install-db").arg(format!("--datadir={}", data.display())));
+    } else if mariadb {
         run(Command::new("mariadb-install-db")
             .arg("--no-defaults")
             .arg(format!("--datadir={}", data.display()))
@@ -394,17 +443,11 @@ pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
     };
     let started = Instant::now();
     let mut root = loop {
-        let target = Target::Server(Box::new(ServerTarget {
-            host: server.socket.display().to_string(),
-            port: 3306,
-            user: Some("root".to_string()),
-            ..ServerTarget::default()
-        }));
         let none = Credentials {
             auth: Auth::None,
             ..Credentials::default()
         };
-        match Session::open(&driver(&server), &target, &Options::default(), &none) {
+        match Session::open(&driver(&server), &root(&server), &Options::default(), &none) {
             Ok(session) => break session,
             Err(e) if started.elapsed() > Duration::from_secs(60) => panic!("no server: {e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -421,6 +464,26 @@ pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
         root.run(&sql, 10).unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
     server
+}
+
+/// `root` with no password: over the server's socket, on Windows (where
+/// WEEP's client takes no named pipe) over TCP from 127.0.0.1.
+pub fn root(server: &Mysql) -> Target {
+    Target::Server(Box::new(if cfg!(windows) {
+        ServerTarget {
+            host: "127.0.0.1".to_string(),
+            port: server.port,
+            user: Some("root".to_string()),
+            ..ServerTarget::default()
+        }
+    } else {
+        ServerTarget {
+            host: server.socket.display().to_string(),
+            port: 3306,
+            user: Some("root".to_string()),
+            ..ServerTarget::default()
+        }
+    }))
 }
 
 pub fn driver(server: &Mysql) -> Driver {
@@ -467,7 +530,8 @@ static SSH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Sshd {
     pub _lock: std::sync::MutexGuard<'static, ()>,
     pub _child: Process,
-    pub _agent: Process,
+    /// `None` on Windows (no agent of the test's own there).
+    pub _agent: Option<Process>,
     pub port: u16,
     pub dir: PathBuf,
     pub host_key: PathBuf,
@@ -511,9 +575,9 @@ pub fn sshd(dir: &Path) -> Sshd {
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
              PidFile {}\nStrictModes no\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nAllowTcpForwarding yes\nLogLevel VERBOSE\n",
-            host_key.display(),
-            dir.join("authorized_keys").display(),
-            dir.join("sshd.pid").display(),
+            conf_path(&host_key),
+            conf_path(&dir.join("authorized_keys")),
+            conf_path(&dir.join("sshd.pid")),
         ),
     )
     .unwrap();
@@ -524,56 +588,101 @@ pub fn sshd(dir: &Path) -> Sshd {
         .stderr(std::fs::File::create(dir.join("sshd.log")).unwrap())
         .spawn()
         .unwrap();
-    // An agent of the test's own, holding `id_agent`.
+    // An agent of the test's own, holding `id_agent`. Windows has none: its
+    // `ssh-agent.exe` is the system's service alone (run by hand it wants
+    // to write the machine's registry), and a key added there would stay
+    // in the user's agent. There `agent-host` names `id_agent` as a key
+    // file, so the alias, the unknown host and the tunnel's loss still run.
     let agent_socket = dir.join("agent.sock");
-    let agent = Command::new("ssh-agent")
-        .args(["-D", "-a"])
-        .arg(&agent_socket)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while !agent_socket.exists() && started.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    run(Command::new("ssh-add")
-        .arg(dir.join("id_agent"))
-        .env("SSH_AUTH_SOCK", &agent_socket));
+    let agent = if cfg!(windows) {
+        None
+    } else {
+        let agent = Command::new("ssh-agent")
+            .args(["-D", "-a"])
+            .arg(&agent_socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while !agent_socket.exists() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        run(Command::new("ssh-add")
+            .arg(dir.join("id_agent"))
+            .env("SSH_AUTH_SOCK", &agent_socket));
+        Some(Process(agent))
+    };
     // The client's configuration: this folder's known hosts; the alias
     // `agent-host` for the agent's key (named, `IdentitiesOnly`, so no key
     // of the account's own `~/.ssh` is offered), no agent for the rest.
     // `ssh` is a wrapper that names it.
+    let agent_host = if cfg!(windows) {
+        format!(
+            "Host agent-host\n  HostName 127.0.0.1\n  IdentityFile {}\n",
+            conf_path(&dir.join("id_agent"))
+        )
+    } else {
+        format!(
+            "Host agent-host\n  HostName 127.0.0.1\n  IdentityAgent {}\n  IdentityFile {}\n",
+            agent_socket.display(),
+            dir.join("id_agent.pub").display(),
+        )
+    };
     std::fs::write(
         dir.join("ssh_config"),
         format!(
-            "Host agent-host\n  HostName 127.0.0.1\n  IdentityAgent {}\n  IdentityFile {}\n\
-             Host *\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n  \
+            "{agent_host}\
+             Host *\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile {}\n  \
              IdentityAgent none\n  IdentitiesOnly yes\n  UpdateHostKeys no\n  CheckHostIP no\n",
-            agent_socket.display(),
-            dir.join("id_agent.pub").display(),
-            dir.join("known_hosts").display(),
+            conf_path(&dir.join("known_hosts")),
+            if cfg!(windows) {
+                conf_path(&dir.join("no_global_known_hosts"))
+            } else {
+                "/dev/null".to_string()
+            },
         ),
     )
     .unwrap();
-    let wrapper = dir.join("ssh");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nexec {} -F {} \"$@\"\n",
-            which("ssh").display(),
-            dir.join("ssh_config").display()
-        ),
-    )
-    .unwrap();
-    chmod(&wrapper, 0o755);
+    let wrapper = if cfg!(windows) {
+        // A batch file: `ssh` is then `cmd.exe` running `ssh.exe`, both in
+        // the tunnel's Job Object.
+        let wrapper = dir.join("ssh.cmd");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "@\"{}\" -F \"{}\" %*\r\n",
+                which("ssh").display(),
+                dir.join("ssh_config").display()
+            ),
+        )
+        .unwrap();
+        wrapper
+    } else {
+        let wrapper = dir.join("ssh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec {} -F {} \"$@\"\n",
+                which("ssh").display(),
+                dir.join("ssh_config").display()
+            ),
+        )
+        .unwrap();
+        chmod(&wrapper, 0o755);
+        wrapper
+    };
     weep_db::ssh::set_program(wrapper);
     // WEEP's askpass, built as this crate's example.
     let exe = std::env::current_exe().unwrap();
     // (Another crate's tests, which build no askpass, use the agent alone.)
     let askpass = exe
         .ancestors()
-        .map(|folder| folder.join("examples").join("askpass"))
+        .map(|folder| {
+            folder
+                .join("examples")
+                .join(format!("askpass{}", std::env::consts::EXE_SUFFIX))
+        })
         .find(|file| file.is_file());
     let found = askpass.is_some();
     if let Some(askpass) = askpass {
@@ -582,7 +691,7 @@ pub fn sshd(dir: &Path) -> Sshd {
     let server = Sshd {
         _lock: lock,
         _child: Process(child),
-        _agent: Process(agent),
+        _agent: agent,
         port,
         dir: dir.to_path_buf(),
         host_key,

@@ -55,7 +55,7 @@ impl Job {
         command.creation_flags(flags | CREATE_SUSPENDED);
         let mut child = command.spawn()?;
         let job = Job::new().and_then(|job| job.assign(&child).map(|()| job));
-        if let Err(e) = resume(child.id()) {
+        if let Err(e) = resume_main(&child).or_else(|_| resume(child.id())) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
@@ -154,8 +154,20 @@ pub fn alive(pid: u32) -> bool {
     ok != 0 && code == STILL_ACTIVE as u32
 }
 
-/// Lets a process started suspended run: its one thread resumed (the
-/// standard library keeps no handle of it, so it is found by a snapshot).
+/// Lets a process started suspended run: its one thread resumed, by the
+/// handle the standard library keeps. A snapshot of every thread of the
+/// system ([`resume`]) took 0.5 to 0.8 s with five started at once on a
+/// busy machine, past a pack call's budget.
+fn resume_main(child: &Child) -> io::Result<()> {
+    use std::os::windows::process::ChildExt;
+    let thread = child.main_thread_handle().as_raw_handle() as HANDLE;
+    match unsafe { ResumeThread(thread) } {
+        u32::MAX => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// [`resume_main`]'s fallback: every thread of `pid`, found in a snapshot.
 fn resume(pid: u32) -> io::Result<()> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {

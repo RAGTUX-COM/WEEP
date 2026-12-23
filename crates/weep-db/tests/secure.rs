@@ -471,10 +471,11 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
     let info = session.info().unwrap();
     assert_eq!(info.tunnel.as_deref(), Some("agent-host"));
     assert_eq!(info.link().as_deref(), Some("TLS 1.3, SSH agent-host"));
-    // The server sees the connection come from its own host's loopback.
+    // The server sees the connection come from its own host's loopback
+    // (Windows' `sshd` reaches `localhost` as `::1`).
     assert_eq!(
         one(&mut session, "SELECT host(inet_client_addr())"),
-        "127.0.0.1"
+        if cfg!(windows) { "::1" } else { "127.0.0.1" }
     );
     drop(session);
 
@@ -551,9 +552,18 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
         }
         other => panic!("{other:?}"),
     }
+    #[cfg(not(windows))]
     run(Command::new("pkill")
         .arg("-f")
         .arg(format!("127.0.0.1:{local}:localhost")));
+    #[cfg(windows)]
+    {
+        let pids = tunnel_pids(local);
+        assert!(!pids.is_empty(), "no ssh.exe forwards {local}");
+        for pid in pids {
+            run(Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]));
+        }
+    }
     std::thread::sleep(Duration::from_millis(300));
     worker.run("SELECT 1", 10);
     let mut closed = None;
@@ -567,6 +577,124 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
         Some(Closed::Lost(e)) => assert!(e.message.contains("SSH tunnel"), "{e}"),
         other => panic!("{other:?}"),
     }
+
+    // Windows: the tunnel's `ssh.exe` is gone after the connection closes,
+    // and after the process holding it is killed (its Job Object).
+    #[cfg(windows)]
+    {
+        let local = free_port();
+        let ssh = Ssh {
+            local_port: Some(local),
+            ..tunnel(&sshd, SshAuth::Agent, None)
+        };
+        let Target::Server(mut target) = pg_target(&pg, "localhost", "weep", verify()) else {
+            unreachable!()
+        };
+        target.ssh = Some(ssh.clone());
+        let mut session = Session::open(
+            &Driver::Postgresql,
+            &Target::Server(target),
+            &Options::default(),
+            &password(),
+        )
+        .unwrap();
+        assert_eq!(one(&mut session, "SELECT 1"), "1");
+        assert!(!tunnel_pids(local).is_empty());
+        drop(session);
+        assert!(
+            gone(local),
+            "ssh.exe still forwards {local} after the close"
+        );
+
+        let local = free_port();
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_tunnel_held_for_a_parent",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(
+                "WEEP_TEST_HOLD",
+                format!(
+                    "{}|{}|{}",
+                    sshd.dir.join("ssh.cmd").display(),
+                    sshd.port,
+                    local
+                ),
+            )
+            .env("WEEP_TEST_HOLD_TO", pg.port.to_string())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(holder.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("tunnel up") {
+            line.clear();
+            use std::io::BufRead;
+            assert!(out.read_line(&mut line).unwrap() > 0, "the holder ended");
+        }
+        assert!(!tunnel_pids(local).is_empty());
+        // Killed as Task Manager's End task kills it: no destructor runs.
+        holder.kill().unwrap();
+        let _ = holder.wait();
+        assert!(gone(local), "ssh.exe outlived the process holding it");
+    }
+}
+
+/// Run by the test above as a child process: opens a tunnel and waits to
+/// be killed.
+#[cfg(windows)]
+#[test]
+#[ignore = "a helper of the SSH tunnel test"]
+fn a_tunnel_held_for_a_parent() {
+    let Ok(hold) = std::env::var("WEEP_TEST_HOLD") else {
+        return;
+    };
+    let mut parts = hold.split('|');
+    let (program, port, local) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    let to: u16 = std::env::var("WEEP_TEST_HOLD_TO").unwrap().parse().unwrap();
+    weep_db::ssh::set_program(program.into());
+    let ssh = Ssh {
+        host: "agent-host".to_string(),
+        port: Some(port.parse().unwrap()),
+        local_port: Some(local.parse().unwrap()),
+        ..Ssh::default()
+    };
+    let _tunnel = weep_db::ssh::Tunnel::open(&ssh, ("localhost", to), None).unwrap();
+    println!("tunnel up");
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// The pids of the `ssh.exe` processes forwarding the local port `local`.
+#[cfg(windows)]
+fn tunnel_pids(local: u16) -> Vec<u32> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" | Where-Object {{ \
+         $_.CommandLine -like '*127.0.0.1:{local}:*' }} | ForEach-Object {{ $_.ProcessId }}"
+    );
+    run(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]))
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect()
+}
+
+/// Whether no `ssh.exe` forwards `local` within a few seconds.
+#[cfg(windows)]
+fn gone(local: u16) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if tunnel_pids(local).is_empty() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
 }
 
 /// Step 17's join hints read the catalog an encrypted session and a
@@ -647,17 +775,12 @@ fn mysql_join_hints_on_an_encrypted_session() {
     }
     let certs = certs(&dir.join("pki"), "certuser");
     let server = mysql(&dir.join("my"), Some(&certs));
-    let socket = Target::Server(Box::new(ServerTarget {
-        host: server.socket.display().to_string(),
-        port: 3306,
-        user: Some("root".to_string()),
-        ..ServerTarget::default()
-    }));
     let none = Credentials {
         auth: Auth::None,
         ..Credentials::default()
     };
-    let mut root = Session::open(&driver(&server), &socket, &Options::default(), &none).unwrap();
+    let mut root =
+        Session::open(&driver(&server), &root(&server), &Options::default(), &none).unwrap();
     for sql in [
         "CREATE DATABASE hints",
         "GRANT ALL ON hints.* TO 'weep'@'%'",

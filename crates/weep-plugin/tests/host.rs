@@ -415,7 +415,36 @@ fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+#[cfg(windows)]
+fn alive(pid: i32) -> bool {
+    weep_toolchain::job::alive(pid as u32)
+}
+
+/// Windows: the Windows id of the MSYS process `msys` (`$!` in Git's
+/// `sh`), from Git's `ps`, whose `WINPID` column gives it.
+#[cfg(windows)]
+fn windows_pid(msys: i32) -> Option<i32> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &msys.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let row = text.lines().nth(1)?;
+    row.split_whitespace().nth(3)?.parse().ok()
+}
+
+/// Whether Git's or MSYS2's `sh` and `sleep` are on PATH (Windows).
+#[cfg(windows)]
+fn has_shell() -> bool {
+    on_path("sh") && on_path("sleep") && on_path("ps")
+}
+
 #[cfg(unix)]
+fn has_shell() -> bool {
+    true
+}
+
+#[cfg(any(unix, windows))]
 fn gone_soon(pid: i32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -427,8 +456,9 @@ fn gone_soon(pid: i32) -> bool {
     false
 }
 
-/// Starts `sh -c 'sleep 30 & echo $!; wait'` and waits for the child's pid.
-#[cfg(unix)]
+/// Starts `sh -c 'sleep 30 & echo $!; wait'` and waits for the child's pid
+/// (Windows: `$!` is MSYS's own id, turned into Windows' by Git's `ps`).
+#[cfg(any(unix, windows))]
 fn shell_with_child(pack: &mut Pack) -> (i32, i32) {
     let out = pack.run("test:group", Context::default()).unwrap();
     let process: u32 = out.notices[0]
@@ -444,13 +474,19 @@ fn shell_with_child(pack: &mut Pack) -> (i32, i32) {
         .unwrap()
         .parse()
         .unwrap();
+    #[cfg(windows)]
+    let child = windows_pid(child).expect("the sleep's Windows id");
     assert!(alive(shell) && alive(child));
     (shell, child)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_stopped_process_takes_its_group_with_it() {
+    if !has_shell() {
+        eprintln!("skipped: no sh and sleep programs on PATH");
+        return;
+    }
     let f = Fixture::new();
     let mut pack = f.load(all());
     let (shell, child) = shell_with_child(&mut pack);
@@ -460,9 +496,13 @@ fn a_stopped_process_takes_its_group_with_it() {
     assert_eq!(pack.processes(), 0);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn dropping_the_pack_kills_its_process_groups() {
+    if !has_shell() {
+        eprintln!("skipped: no sh and sleep programs on PATH");
+        return;
+    }
     let f = Fixture::new();
     let mut pack = f.load(all());
     let (shell, child) = shell_with_child(&mut pack);
@@ -471,9 +511,13 @@ fn dropping_the_pack_kills_its_process_groups() {
     assert!(gone_soon(child), "the shell's child lives on");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_timed_out_group_dies_whole() {
+    if !has_shell() {
+        eprintln!("skipped: no sh and sleep programs on PATH");
+        return;
+    }
     let f = Fixture::new();
     let mut setup = f.setup(all());
     setup.process_timeout = Duration::from_millis(500);

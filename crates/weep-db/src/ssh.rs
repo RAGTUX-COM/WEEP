@@ -72,6 +72,59 @@ fn ssh_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("ssh"))
 }
 
+/// A program of the same OpenSSH as the `ssh` WEEP runs (`ssh-keyscan`):
+/// beside it where it names a folder holding one, else by its name. On
+/// Windows also beside the `ssh.exe` `PATH` gives: a machine may have
+/// several OpenSSH installs (Windows' own, a newer Win32-OpenSSH, Git's),
+/// and the 9.5 `ssh-keyscan.exe` of Windows' own refuses a 10.0 server's
+/// key exchange.
+fn companion(name: &str) -> PathBuf {
+    let ssh = ssh_program();
+    let mut folders: Vec<PathBuf> = ssh
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .into_iter()
+        .collect();
+    #[cfg(windows)]
+    if folders.is_empty() {
+        folders.extend(on_path(&ssh).and_then(|file| file.parent().map(Path::to_path_buf)));
+    }
+    for folder in folders {
+        for file in [folder.join(name), folder.join(format!("{name}.exe"))] {
+            if file.is_file() {
+                return file;
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+
+/// The file `PATH` gives for a bare program name, `.exe` added.
+#[cfg(windows)]
+fn on_path(program: &Path) -> Option<PathBuf> {
+    let name = program.file_name()?;
+    let mut exe = name.to_os_string();
+    exe.push(".exe");
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|folder| [folder.join(&exe), folder.join(name)])
+        .find(|file| file.is_file())
+}
+
+/// A child that is no window's: on Windows `CREATE_NO_WINDOW`, so a console
+/// program started from WEEP (a windowed program) flashes no console up.
+fn no_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The program `ssh` runs to ask for a passphrase or a password: WEEP's own
 /// executable unless set (the tests set a script).
 pub fn set_askpass(program: PathBuf) {
@@ -229,12 +282,7 @@ fn command(ssh: &Ssh, local: u16, to: (&str, u16), secret: Option<&str>) -> Comm
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    no_window(&mut command);
     command
 }
 
@@ -270,6 +318,22 @@ pub struct Tunnel {
     pub host: String,
     said: Arc<Mutex<Said>>,
     reader: Option<std::thread::JoinHandle<()>>,
+    /// Windows: the Job Object `ssh` runs in, which ends it (and an askpass
+    /// it started) when the tunnel is dropped and when WEEP ends however it
+    /// ends (Unix has none here).
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
+}
+
+/// Starts the tunnel's `ssh`: on Windows inside a Job Object of its own.
+#[cfg(windows)]
+fn spawn(command: &mut Command) -> std::io::Result<(Child, Option<weep_toolchain::job::Job>)> {
+    weep_toolchain::job::Job::spawn(command, CREATE_NO_WINDOW)
+}
+
+#[cfg(not(windows))]
+fn spawn(command: &mut Command) -> std::io::Result<(Child, ())> {
+    command.spawn().map(|child| (child, ()))
 }
 
 impl Tunnel {
@@ -313,7 +377,8 @@ impl Tunnel {
         to: (&str, u16),
         secret: Option<&str>,
     ) -> Result<Tunnel, (Error, bool)> {
-        let mut child = command(ssh, port, to, secret).spawn().map_err(|e| {
+        #[cfg_attr(not(windows), allow(unused_variables))]
+        let (mut child, job) = spawn(&mut command(ssh, port, to, secret)).map_err(|e| {
             let words = if e.kind() == std::io::ErrorKind::NotFound {
                 "no `ssh` was found on PATH: WEEP's SSH tunnels run the system's OpenSSH client \
                  (on Windows, the optional feature \"OpenSSH Client\")"
@@ -351,6 +416,8 @@ impl Tunnel {
             host: ssh.host.clone(),
             said,
             reader: Some(reader),
+            #[cfg(windows)]
+            job,
         };
         let started = Instant::now();
         loop {
@@ -403,6 +470,10 @@ impl Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
@@ -578,7 +649,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 /// What `ssh -G` resolves for the tunnel's host: the user's configuration
 /// applied (`hostname`, `port`, `hostkeyalias`, `userknownhostsfile`).
 fn resolved(ssh: &Ssh) -> Result<std::collections::HashMap<String, String>, Error> {
-    let output = Command::new(ssh_program())
+    let output = no_window(&mut Command::new(ssh_program()))
         .arg("-G")
         .args(where_args(ssh))
         .arg("--")
@@ -603,17 +674,49 @@ fn resolved(ssh: &Ssh) -> Result<std::collections::HashMap<String, String>, Erro
     Ok(out)
 }
 
+/// The home `ssh` takes `~` for. Win32-OpenSSH's is the user's profile
+/// whatever `HOME` says (Git's shells set one of their own).
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    #[cfg(windows)]
+    let order = ["USERPROFILE", "HOME"];
+    #[cfg(not(windows))]
+    let order = ["HOME", "USERPROFILE"];
+    order
+        .into_iter()
+        .find_map(std::env::var_os)
         .map(PathBuf::from)
+}
+
+/// The first file of `ssh -G`'s `userknownhostsfile` line. Its files are
+/// separated by spaces, unquoted; on Windows a profile's folder may hold
+/// one (`C:\Users\Ann Lee/.ssh/known_hosts`), so a word there starts the
+/// next file only when it starts a path (`C:`, `\`, `/`, `~`, `%d`).
+fn first_file(value: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let starts_path = |word: &str| {
+            let bytes = word.as_bytes();
+            word.starts_with(['\\', '/', '~'])
+                || word.starts_with("%d")
+                || bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        };
+        let mut words = value.split_whitespace();
+        let mut first = words.next()?.to_string();
+        for word in words.take_while(|word| !starts_path(word)) {
+            first.push(' ');
+            first.push_str(word);
+        }
+        Some(first)
+    }
+    #[cfg(not(windows))]
+    value.split_whitespace().next().map(str::to_string)
 }
 
 /// The first of `UserKnownHostsFile`'s files, `~` and `%d` as the home.
 fn known_hosts_file(value: Option<&str>) -> Option<PathBuf> {
     let first = value
-        .and_then(|value| value.split_whitespace().next())
-        .unwrap_or("~/.ssh/known_hosts");
+        .and_then(first_file)
+        .unwrap_or_else(|| "~/.ssh/known_hosts".to_string());
     let home = home()?;
     let text = first.replace("%d", &home.to_string_lossy());
     Some(match text.strip_prefix("~/") {
@@ -643,7 +746,7 @@ pub fn trust(ssh: &Ssh, seen: &str) -> Result<PathBuf, Error> {
         .and_then(|port| port.parse().ok())
         .unwrap_or(22);
     let real = config.get("hostname").cloned().unwrap_or(name.clone());
-    let output = Command::new("ssh-keyscan")
+    let output = no_window(&mut Command::new(companion("ssh-keyscan")))
         .args(["-T", "10", "-p", &port.to_string(), "-t", scan_type(kind)])
         .arg("--")
         .arg(&real)
@@ -651,6 +754,14 @@ pub fn trust(ssh: &Ssh, seen: &str) -> Result<PathBuf, Error> {
         .output()
         .map_err(|e| Error::new(format!("`ssh-keyscan` could not be run: {e}")))?;
     let scanned = String::from_utf8_lossy(&output.stdout);
+    // What it said where it read no key (an unsupported key exchange, say),
+    // its `#` banner lines left out.
+    let why = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| format!(" ({line})"))
+        .unwrap_or_default();
     let found = scanned.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let (_, kind, blob) = (fields.next()?, fields.next()?, fields.next()?);
@@ -659,8 +770,8 @@ pub fn trust(ssh: &Ssh, seen: &str) -> Result<PathBuf, Error> {
     let Some((kind, blob)) = found else {
         return Err(Error::new(if scanned.trim().is_empty() {
             format!(
-                "`ssh-keyscan` could not reach `{real}` (behind a ProxyJump, say): add its key \
-                 by connecting once with `ssh {}` in a terminal",
+                "`ssh-keyscan` could not reach `{real}`{why} (behind a ProxyJump, say): add its \
+                 key by connecting once with `ssh {}` in a terminal",
                 ssh.host
             )
         } else {
@@ -830,6 +941,55 @@ mod tests {
         );
         assert_eq!(base64_encode(b"ab"), "YWI");
         assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_known_hosts_file_in_a_profile_with_a_space_is_read_whole() {
+        let line = r"C:\Users\Ann Lee/.ssh/known_hosts C:\Users\Ann Lee/.ssh/known_hosts2";
+        assert_eq!(
+            known_hosts_file(Some(line)),
+            Some(PathBuf::from(r"C:\Users\Ann Lee/.ssh/known_hosts"))
+        );
+        assert_eq!(
+            first_file(r"C:\k ~/.ssh/k2 \\share\k3").as_deref(),
+            Some(r"C:\k")
+        );
+        assert_eq!(first_file("").as_deref(), None);
+        // `ssh -G` itself names the profile's file (`C:\Users\<name>/.ssh/known_hosts`).
+        let home = home().unwrap();
+        assert_eq!(
+            known_hosts_file(None),
+            Some(home.join(".ssh").join("known_hosts"))
+        );
+    }
+
+    /// Windows: `ssh-keyscan.exe` is the one beside the `ssh.exe` PATH
+    /// gives, and both are started with no console window.
+    #[cfg(windows)]
+    #[test]
+    fn ssh_keyscan_is_the_one_beside_ssh() {
+        let Some(ssh) = on_path(Path::new("ssh")) else {
+            eprintln!("skipped: no ssh.exe on PATH");
+            return;
+        };
+        let scan = companion("ssh-keyscan");
+        eprintln!("ssh: {}, ssh-keyscan: {}", ssh.display(), scan.display());
+        if ssh.with_file_name("ssh-keyscan.exe").is_file() {
+            assert_eq!(scan, ssh.with_file_name("ssh-keyscan.exe"));
+        }
+        // The `ssh` a tunnel starts by its bare name is the one PATH gives.
+        let version = |program: &Path| {
+            let output = no_window(&mut Command::new(program))
+                .arg("-V")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stderr).trim().to_string()
+        };
+        let started = version(&ssh_program());
+        assert!(started.contains("OpenSSH"), "{started}");
+        assert_eq!(started, version(&ssh));
+        eprintln!("ssh -V: {started}");
     }
 
     #[test]

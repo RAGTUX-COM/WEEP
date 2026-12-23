@@ -28,6 +28,10 @@ wasmtime = { version = "=48.0.12", default-features = false, features = ["std", 
 # A process's group, killed whole.
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# A process's Job Object, killed whole (`process.rs`).
+weep-toolchain.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 # The manifest's capabilities table, as pack.toml carries it.

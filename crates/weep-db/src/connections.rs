@@ -791,7 +791,11 @@ pub fn resolve_path(root: &Path, text: &str) -> PathBuf {
             return home;
         }
     }
-    if let Some(rest) = text.strip_prefix("~/") {
+    // On Windows `~\certs\ca.pem` too.
+    let rest = text
+        .strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    if let Some(rest) = rest {
         if let Some(home) = home() {
             return home.join(rest);
         }
@@ -1293,11 +1297,10 @@ mod tests {
         let Ok(Target::Server(server)) = connection.target(Path::new("/w"), None) else {
             panic!("a server");
         };
-        assert_eq!(
-            server.ssl.as_ref().unwrap().ca.as_deref(),
-            Some("/w/certs/ca.pem")
-        );
-        assert_eq!(server.ssh.unwrap().key.as_deref(), Some("/w/keys/id"));
+        // `/w/<file>` on Unix, `/w\<file>` as Windows joins it.
+        let w = |file: &str| Some(Path::new("/w").join(file).display().to_string());
+        assert_eq!(server.ssl.as_ref().unwrap().ca, w("certs/ca.pem"));
+        assert_eq!(server.ssh.unwrap().key, w("keys/id"));
         // libpq's names in a URL, the file's `ssl` over them field by field.
         let mut url = postgres();
         url.url = Some(
@@ -1314,9 +1317,9 @@ mod tests {
         };
         let ssl = server.ssl.unwrap();
         assert_eq!(ssl.mode, SslMode::VerifyFull);
-        assert_eq!(ssl.ca.as_deref(), Some("/w/ca.pem"));
-        assert_eq!(ssl.cert.as_deref(), Some("/w/mine.pem"));
-        assert_eq!(ssl.key.as_deref(), Some("/w/k.pem"));
+        assert_eq!(ssl.ca, w("ca.pem"));
+        assert_eq!(ssl.cert, w("mine.pem"));
+        assert_eq!(ssl.key, w("k.pem"));
         assert!(server.params.is_empty());
         // MySQL's client's and Connector/J's; `system` is the system's roots.
         for (key, value, mode) in [
@@ -1719,6 +1722,64 @@ mod tests {
         assert_eq!(
             resolve_path(root, &store_path(root, Path::new("/work/shop/data/a.db"))),
             PathBuf::from("/work/shop/data/a.db")
+        );
+    }
+
+    /// Windows: a connections file's paths with backslashes and drives are
+    /// written back as written, and resolve as Windows reads them; `~\` and
+    /// `~/` are the home.
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_kept_as_written_and_resolved_as_windows_reads_them() {
+        let text = r#"{"connections": [
+            {"id": "a", "name": "app", "driver": "postgresql", "host": "db",
+             "ssl": {"mode": "verify-full", "ca": "C:\\certs\\ca.pem",
+                     "cert": "~\\certs\\client.pem", "key": "~/certs/client.key"},
+             "ssh": {"host": "bastion", "auth": "key", "key": "keys\\id_ed25519"}},
+            {"id": "b", "name": "dev", "driver": "sqlite", "file": "db\\development.sqlite3"}
+        ]}"#;
+        let file = SharedFile::parse(text).unwrap();
+        let written = file.to_text();
+        for kept in [
+            r#""ca": "C:\\certs\\ca.pem""#,
+            r#""cert": "~\\certs\\client.pem""#,
+            r#""key": "keys\\id_ed25519""#,
+            r#""file": "db\\development.sqlite3""#,
+        ] {
+            assert!(written.contains(kept), "{kept} in {written}");
+        }
+        let root = Path::new(r"C:\work\shop");
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap();
+        let Ok(Target::Server(server)) = file.connections[0].target(root, None) else {
+            panic!("a server");
+        };
+        let ssl = server.ssl.clone().unwrap();
+        assert_eq!(ssl.ca.as_deref(), Some(r"C:\certs\ca.pem"));
+        assert_eq!(
+            ssl.cert.map(PathBuf::from),
+            Some(home.join(r"certs\client.pem"))
+        );
+        assert_eq!(
+            ssl.key.map(PathBuf::from),
+            Some(home.join("certs/client.key"))
+        );
+        assert_eq!(
+            server.ssh.unwrap().key.map(PathBuf::from),
+            Some(PathBuf::from(r"C:\work\shop\keys\id_ed25519"))
+        );
+        assert_eq!(
+            file.connections[1].target(root, None),
+            Ok(Target::File(PathBuf::from(
+                r"C:\work\shop\db\development.sqlite3"
+            )))
+        );
+        // A file inside the root is stored with `/`, as on every system.
+        assert_eq!(
+            store_path(root, Path::new(r"C:\work\shop\db\development.sqlite3")),
+            "db/development.sqlite3"
         );
     }
 

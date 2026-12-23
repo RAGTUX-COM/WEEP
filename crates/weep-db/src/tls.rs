@@ -676,6 +676,72 @@ mod tests {
         }
     }
 
+    /// Windows: the system's roots are read from its certificate stores
+    /// (rustls-native-certs on schannel's store API), read only.
+    #[cfg(windows)]
+    #[test]
+    fn the_systems_roots_are_read_from_its_store() {
+        let found = rustls_native_certs::load_native_certs();
+        eprintln!(
+            "{} roots, {} errors: {:?}",
+            found.certs.len(),
+            found.errors.len(),
+            found.errors
+        );
+        let roots = system_roots().unwrap();
+        assert!(roots.len() > 10, "{}", roots.len());
+        let tls = Tls::of(&server(Some(Ssl {
+            mode: SslMode::VerifyFull,
+            ..Ssl::default()
+        })));
+        assert!(tls.roots().unwrap().len() > 10);
+        tls.config().unwrap();
+    }
+
+    /// A `verify-full` handshake with a public host's chain against the
+    /// system's roots, and the words when the name is not the
+    /// certificate's: only with `WEEP_TEST_TLS_HOST` (`host:port`), as it
+    /// asks the network.
+    #[test]
+    fn a_public_hosts_chain_is_checked_against_the_systems_roots() {
+        let Some(at) = std::env::var("WEEP_TEST_TLS_HOST").ok() else {
+            eprintln!("skipped: WEEP_TEST_TLS_HOST=<host:port> shakes hands with a public host");
+            return;
+        };
+        let (host, port) = at.rsplit_once(':').unwrap();
+        let port: u16 = port.parse().unwrap();
+        let address = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+            .unwrap()
+            .find(|address| address.is_ipv4())
+            .unwrap();
+        let shake = |name: &str| {
+            let tls = Tls::of(&ServerTarget {
+                host: name.to_string(),
+                port,
+                ssl: Some(Ssl {
+                    mode: SslMode::VerifyFull,
+                    ..Ssl::default()
+                }),
+                ..ServerTarget::default()
+            });
+            let config = tls.config().unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+                    tls.connect(config, stream)
+                        .await
+                        .map(|stream| format!("{:?}", stream.get_ref().1.protocol_version()))
+                })
+        };
+        let version = shake(host).unwrap();
+        eprintln!("{at}: {version}");
+        let e = shake(&address.ip().to_string()).unwrap_err();
+        assert!(e.message.contains("is not for"), "{e}");
+    }
+
     #[test]
     fn modes_are_tried_in_the_clients_order() {
         let tries = |mode| {

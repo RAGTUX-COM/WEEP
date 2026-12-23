@@ -400,8 +400,9 @@ impl Drop for Server {
 }
 
 fn on_path(program: &str) -> bool {
+    let exe = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&exe).is_file()))
 }
 
 fn start() -> Option<Server> {
@@ -447,7 +448,12 @@ fn start() -> Option<Server> {
             "fsync=off",
         ])
         .arg("-c")
-        .arg(format!("unix_socket_directories={}", dir.display()))
+        // Windows: no socket, which WEEP's client has none of there.
+        .arg(if cfg!(windows) {
+            "unix_socket_directories=".to_string()
+        } else {
+            format!("unix_socket_directories={}", dir.display())
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

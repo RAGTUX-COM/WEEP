@@ -176,6 +176,17 @@ Windows (Credential Manager, Windows Credentials):
 6. The Database tool, the grid, an edit submitted, a CSV file as a table, completion in a
    `.sql` file: as on Linux (`docs/databases.md`, "What was seen").
 
+2026-12-22, on Windows 11: items 1 to 6 not looked at; they need the GUI and the Credential
+Manager. Underneath, `cargo test -p weep-db` passes whole: lib 275, `ddl` 3, `drivers` 33,
+`edit` 3, `files` 6, `hints` 4, `mysql` 1, `postgres` 1, `secure` 5 (and 1 ignored, a helper
+of the tunnel test). `postgres` and `edit` ran on a scratch PostgreSQL 17.7 (EDB's zip),
+`mysql` on a scratch MariaDB 11.4.9 (its zip), both on 127.0.0.1; with
+`WEEP_TEST_DUCKDB_INSTALL=1` every DuckDB test ran. The tests' own Unix assumptions were
+mended: `on_path` without `.exe`, the servers' sockets (WEEP's client has none on Windows;
+the setup connects over TCP), Windows' `mariadb-install-db.exe` (another program with other
+options), a lib test that expected Unix's `/w/certs/ca.pem` join. The keyring itself is
+gpui's, not in weep-db: nothing of it ran.
+
 macOS (Keychain Access, the login keychain): items 1 to 6. Also note whether macOS asks to
 let WEEP use the keychain item after a rebuild (an unsigned build is a new program to it).
 
@@ -460,12 +471,36 @@ Windows:
 1. Install a pack from a folder and from a `.zip` (the Plugins tab, `weep/install-pack`);
    enable it; then install it again over itself (an update in place renames the old folder
    aside: if a file in it is held open, Windows refuses the rename; note the words).
+   2026-12-22, on Windows 11, at library level (the Plugins tab not looked at):
+   `cargo test -p weep-pack` passes, lib 40, `reload` 1; its tests install from a folder and
+   from a `.zip`. A file of the installed folder held open, however it is shared (Rust's own
+   `File::open` shares deletion), makes the move fail with "Access is denied" (os error 5).
+   The words were that bare error after the folder's name; they are now "<folder> is in use:
+   a file in it is open in another program, or a program from it runs. Close it, then install
+   again; the installed version is unchanged (Windows: ...)" (`install.rs`, with a test),
+   and the old version stays whole. A zip whose names escape Windows' way (`..\x`,
+   `sub\..\..\x`, `C:\x`, `C:x`, `\\server\share\x`, `\x`) was already refused whole; a
+   part of dots and spaces alone (`...`, `.. `), which Windows reads as `..` or the folder
+   itself, is now refused too.
 2. The sample pack (`examples/pack`): its action, its tool, status item, code vision, Goto
    group and settings page show; its `tap` test runner runs. A pack's process starts with no
    console window and dies with its time limit or a stop (`taskkill /T`).
+   2026-12-22, on Windows 11, at library level (the sample pack's surfaces need the GUI):
+   `cargo test -p weep-plugin` passes, lib 8, `host` 26, `seams` 5, with Git's `usr\bin`
+   on `PATH` for `echo`, `sh` and `sleep`. A stop or a time limit ran `taskkill /T` alone,
+   which misses a child whose parent has ended: a pack's process now runs in a Job Object
+   with `CREATE_NO_WINDOW` (`process.rs`), and the group tests, now run on Windows too,
+   find the `sh`'s `sleep.exe` gone after a stop, a drop and a time limit. Starting a process
+   in a Job took some 0.5 to 0.8 s with five at once, past a call's budget: the job's resume
+   read a snapshot of every thread of the system; it now resumes the main thread by its
+   handle (`weep-toolchain`'s `job.rs`), some 20 ms. No window was looked at.
 3. With `weep.packs.index.enable` on: the "Available" half lists the index; Install
    downloads, checks and unpacks; the kept copy is `weep\pack-index` under
    `%LOCALAPPDATA%`.
+   2026-12-22, on Windows 11: `cargo test -p weep-pack-index` passes, lib 6, `server` 5
+   (a local server: the index read, kept, read again from the copy). The folder is
+   `pack_host::cache_dir`'s parent (`%LOCALAPPDATA%\weep`) joined with `pack-index`, read
+   in the code; the app was not run, so the file there was not seen.
 4. `weep --check-pack <folder>` from PowerShell prints its words to the console (the release
    build attaches to its parent's console).
 
@@ -480,6 +515,15 @@ as on Linux; with `weep.database.mcp.enabled` the server listens on 127.0.0.1 on
 with the written `.mcp.json` lists the connections. DuckDB's library installed on the click
 loads (it may need Microsoft's C++ runtime, `docs/databases.md`).
 
+2026-12-22, on Windows 11, at library level (the surfaces and the firewall prompt need the
+GUI): `cargo test -p weep-mcp` passes, lib 23, `handshake` 10. A new Windows test starts the
+server, finds it in `Get-NetTCPConnection -State Listen` on 127.0.0.1 alone, writes
+`.mcp.json` with `config::with_entry`, and a Node.js 24 client reads that file, fills
+`WEEP_MCP_URL` and `WEEP_MCP_TOKEN` from the variables a terminal gets, shakes hands, lists
+the tools and calls `list_connections`. DuckDB 2.0.1's `duckdb.dll`, installed through
+`library::install` and loaded: it imports only `KERNEL32`, `WS2_32` and `RstrtMgr`
+(`dumpbin /dependents`), so it needs no C++ runtime.
+
 ## Encrypted connections and SSH tunnels (2026-12-22)
 
 `docs/databases.md`, step 16. Linux was tested against real servers; nothing of it was run on
@@ -492,11 +536,21 @@ a public authority signed, a managed PostgreSQL or MySQL say):
    "Trusted Root Certification Authorities"). The connect is encrypted ("TLS 1.3" in the Database
    tool's note); a root the user added to the store counts; one removed is refused with "not
    signed by an authority the system trusts".
+   2026-12-22, on Windows 11: the roots load from the store (`tls::tests`, read only), and
+   with `WEEP_TEST_TLS_HOST=<host:443>` a `verify-full` handshake through WEEP's own
+   verifier takes a public host's chain against them and refuses the host's IP address with
+   "is not for". No managed database was reached; the store was not changed, so an added or
+   removed root is not checked.
 2. macOS: the roots are the Keychain's (`security-framework`, the System Roots and the user's
    trust settings). As 1; also a root the user marked "Never Trust" in Keychain Access is
    refused.
 3. Both: a CA file named with a Windows path (`C:\certs\ca.pem`) or `~/certs/ca.pem`; a client
    certificate and key exported from the system's store as PEM.
+   2026-12-22, on Windows 11: `C:\certs\ca.pem` is kept as written and read as absolute;
+   `~/certs/ca.pem` is the home's; `~\certs\ca.pem` was read as a folder named `~` in the
+   workspace and is now the home's too on Windows (`connections.rs`, `resolve_path`, with a
+   test). `secure`'s PostgreSQL and MariaDB tests pass in every mode with the scratch CA's
+   Windows paths. A certificate exported from the store is not checked.
 
 SSH (`ssh` is the system's OpenSSH client):
 
@@ -504,15 +558,44 @@ SSH (`ssh` is the system's OpenSSH client):
    "OpenSSH Client"); without it a tunnel says no `ssh` was found. A tunnel opens without a
    console window flashing (`CREATE_NO_WINDOW`), and closes with its connection: no `ssh.exe` is
    left in Task Manager after Disconnect, after the idle disconnect and after WEEP quits.
+   2026-12-22, on Windows 11 (`secure`'s tunnel test, a scratch Win32-OpenSSH 10.0p2 `sshd.exe`
+   as a plain user process on a high port: it runs so, key logins and `-L` work): WEEP starts
+   `ssh` by its bare name, the first on `PATH` (here `C:\Program Files\OpenSSH\ssh.exe`,
+   10.0p2; System32's 9.5p2 was tried by hand and tunnels as well). After the connection
+   closes no `ssh.exe` forwards its port. A process holding a tunnel, killed as End task
+   kills it, would leave its `ssh.exe` running: fixed, the tunnel's `ssh` now runs in a Job
+   Object (`ssh.rs`, `weep_toolchain::job`), and the test kills such a holder and finds no
+   `ssh.exe` left. `ssh -G` and `ssh-keyscan` were started without `CREATE_NO_WINDOW`: fixed.
+   The idle disconnect and the window were not looked at.
 2. Windows: Win32-OpenSSH runs `WEEP.exe` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`): a key
    with a passphrase is asked for in WEEP's dialog, the passphrase is taken, and it is in the
    Credential Manager as `weep://connection/<key>/ssh`. Note whether the WEEP executable, a
    windowed program, hands its answer back on its standard output to `ssh` (the askpass path is
    the one most likely to differ there).
+   2026-12-22, on Windows 11: it does. weep-db's `askpass` example is now a windowed program
+   on Windows that attaches to its parent's console first, as WEEP's release build does; with
+   `SSH_ASKPASS_REQUIRE=force` Win32-OpenSSH 10.0p2 (in the test) and 9.5p2 (by hand, with a
+   stand-in of the same kind) run it, read the passphrase from its standard output and log
+   in; a wrong one and none give "SSH did not take it" and "SSH asks: Enter passphrase for key
+   ...". The dialog and the Credential Manager were not looked at.
 3. Windows: the agent is the "OpenSSH Authentication Agent" service (a named pipe): `ssh-add` a
    key, choose "Agent and config", connect without a prompt. Known hosts are
    `%USERPROFILE%\.ssh\known_hosts`: an unknown host is asked about with its fingerprint, and
    "Trust and Connect" adds one line there (`ssh-keyscan.exe` is beside `ssh.exe`).
+   2026-12-22, on Windows 11: the agent is not checked. Win32's `ssh-agent.exe` is the
+   service alone (run by hand it wants to write the machine's registry), and a test key
+   added there would stay in the user's agent; on Windows the test's `agent-host` names its
+   key as a file. The unknown host (its fingerprint as `ssh-keygen -l` prints it), a wrong
+   fingerprint refused and `trust` writing `[127.0.0.1]:<port>` ran against a scratch known
+   hosts file named through `-F`, never the user's. Found and fixed (`ssh.rs`):
+   `ssh-keyscan` is now the one beside the `ssh` in use (System32's 9.5p2 `ssh-keyscan.exe`
+   fails against a 10.0 server, "choose_kex: unsupported KEX method
+   sntrup761x25519-sha512@openssh.com", while its `ssh.exe` connects; those words are now in
+   the refusal); `~` is `%USERPROFILE%` before `HOME` on Windows (Win32-OpenSSH's own rule;
+   Git's shells set a `HOME`); a known hosts path with a space (`C:\Users\Ann
+   Lee/.ssh/known_hosts`, as `ssh -G` prints it) is read whole. Win32-OpenSSH's `sshd` forwards
+   `-L ...:localhost:<port>` to `::1` alone, so a database on 127.0.0.1 behind such a server is
+   not reached by `localhost` (the scratch PostgreSQL listens on `::1` too on Windows).
 4. macOS: `/usr/bin/ssh`; the agent is launchd's (`SSH_AUTH_SOCK` as WEEP was started: from the
    Dock, not a terminal); a key whose passphrase the Keychain keeps (`UseKeychain yes`,
    `AddKeysToAgent yes`) connects without WEEP's prompt. As 2 and 3 with `~/.ssh/known_hosts`.
@@ -530,15 +613,25 @@ Step 17:
 1. Both: Copy as Markdown and Copy as SQL INSERTs (the grid's export menu) put text on the
    clipboard that pastes whole into Notepad or TextEdit and into another program; note the line
    ends (Windows: whether a paste into Notepad shows one row a line).
+   2026-12-22, on Windows 11: not pasted (the GUI). What the export writes: CSV ends its rows
+   `\r\n`, TSV, Markdown, SQL INSERTs and JSON `\n` (`export.rs`); the copy hands that text to
+   gpui's clipboard unchanged.
 2. Both: a CSV file with unsaved edits: the import form says "The file has unsaved changes" and
    Import waits; after Ctrl+S (Cmd+S) the count follows the saved file.
 3. Both: a database file git ignores below the root (`db\development.sqlite3` on Windows) makes
    the Database tool show; a `node_modules` or a folder with a `CACHEDIR.TAG` is not walked.
+   2026-12-22, on Windows 11: the walk (`ignored_database_file`, copied whole into a scratch
+   program; the app crate was not built) finds `db\development.sqlite3` in a Windows tree and
+   passes over a `node_modules` and a `CACHEDIR.TAG` folder holding database files. The tool
+   showing is not looked at.
 4. Both: the join hints (`1 ↔ 0..n`) draw their arrow in the editor's font; on Windows with
    Consolas or Cascadia, note whether `↔` falls back to another font and how it lines up.
 5. Both: an agent's client over the MCP server (`.mcp.json` written by
    `weep/database/mcp/write-config`) calls `query_history` and `import_file`; the import's card
    shows its statements, Allow imports, and the notification says what was imported.
+   2026-12-22, on Windows 11: `handshake`'s import and history test passes on a scratch
+   PostgreSQL with `verify-full`, directly and through the scratch `sshd`'s tunnel; the card
+   and the notification need the GUI.
 
 Steps 16 and 17 together:
 
@@ -551,6 +644,9 @@ Steps 16 and 17 together:
    with backslashes on Windows kept as written); `edit_connection` that would lower `ssl.mode`,
    change `ssl.ca` of a checked connection or drop `ssh` is refused with words; a passphrase in
    any argument is refused.
+   2026-12-22, on Windows 11: `handshake`'s tests of these pass, the CA named by its Windows
+   path; a connections file with `C:\certs\ca.pem`, `~\certs\client.pem`, `keys\id_ed25519`
+   and `db\development.sqlite3` is written back as written (a new lib test).
 3. Both: a SQL file open on the workspace's only connection stays on it (the status bar item
    keeps its name) after an agent or a paste adds a second connection.
 4. Both: the Database tool's note of an open encrypted and tunnelled connection reads

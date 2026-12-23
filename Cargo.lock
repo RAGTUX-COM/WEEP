@@ -7870,6 +7870,7 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "weep-folder",
+ "weep-toolchain",
  "zip",
 ]
 
@@ -8084,6 +8085,7 @@ dependencies = [
  "weep-crates",
  "weep-pack",
  "weep-run",
+ "weep-toolchain",
 ]
 
 [[package]]

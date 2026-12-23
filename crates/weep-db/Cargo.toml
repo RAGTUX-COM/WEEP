@@ -53,6 +53,10 @@ sha2.workspace = true
 flate2.workspace = true
 tar.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The SSH tunnel's `ssh.exe` in a Job Object (`ssh.rs`), so it ends with WEEP however WEEP ends.
+weep-toolchain.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 # The tests' spreadsheet, zipped by hand (MIT; calamine reads through it already).

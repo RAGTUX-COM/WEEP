@@ -54,6 +54,9 @@ pub fn entry_path(name: &str) -> Option<PathBuf> {
             "" | "." => {}
             ".." => return None,
             p if p.contains(':') => return None,
+            // Windows drops a name's trailing dots and spaces: `...` and
+            // `.. ` are no names of their own there.
+            p if cfg!(windows) && p.trim_end_matches(['.', ' ']).is_empty() => return None,
             p => out.push(p),
         }
     }
@@ -250,13 +253,13 @@ fn install_in(
         // The old version goes aside first, into the staging folder that
         // is removed after, so a failed move leaves it where it was.
         let aside = staging.join("replaced");
-        std::fs::rename(&target, &aside).map_err(|e| one(format!("{}: {e}", target.display())))?;
+        std::fs::rename(&target, &aside).map_err(|e| one(not_moved(&target, &e)))?;
         if let Err(e) = std::fs::rename(&staged, &target) {
             let _ = std::fs::rename(&aside, &target);
-            return Err(one(format!("{}: {e}", target.display())));
+            return Err(one(not_moved(&target, &e)));
         }
     } else {
-        std::fs::rename(&staged, &target).map_err(|e| one(format!("{}: {e}", target.display())))?;
+        std::fs::rename(&staged, &target).map_err(|e| one(not_moved(&target, &e)))?;
     }
     Ok(Installed {
         id,
@@ -265,6 +268,27 @@ fn install_in(
         replaced,
         updated: old.is_some(),
     })
+}
+
+/// Why the pack's folder could not be moved, in words. Windows refuses to
+/// move a folder while a file in it is open (in an editor, a virus scanner,
+/// any program, however it shares the file) or a program from it runs:
+/// "Access is denied" or a sharing violation, which say nothing of what to
+/// do.
+fn not_moved(target: &Path, e: &std::io::Error) -> String {
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        if matches!(e.raw_os_error(), Some(5 | 32 | 33)) {
+            return format!(
+                "{} is in use: a file in it is open in another program, or a program from it \
+                 runs. Close it, then install again; the installed version is unchanged \
+                 (Windows: {e})",
+                target.display()
+            );
+        }
+    }
+    format!("{}: {e}", target.display())
 }
 
 /// Whether `path` names a `.zip`, by its extension.
@@ -412,6 +436,46 @@ mod tests {
         }
     }
 
+    /// Windows: an update in place while a file of the installed folder is
+    /// open is refused in words, the old version kept; closed, it goes in.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_over_a_folder_in_use_says_so_and_keeps_the_old_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("packs");
+        let v1 = tmp.path().join("v1");
+        write_pack(&v1, MANIFEST);
+        install(&v1, &user).unwrap();
+        let v2 = tmp.path().join("v2");
+        write_pack(&v2, &MANIFEST.replace("0.2.0", "0.3.0"));
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(user.join("zig").join("languages.toml"))
+            .unwrap();
+        let why = install(&v2, &user).unwrap_err();
+        assert!(
+            why[0].contains("is in use") && why[0].contains("install again"),
+            "{why:?}"
+        );
+        eprintln!("{}", why[0]);
+        let text = std::fs::read_to_string(user.join("zig/pack.toml")).unwrap();
+        assert!(text.contains("0.2.0"), "{text}");
+        assert_eq!(user_folders(&user), vec!["zig".to_string()]);
+        // Opened sharing its deletion (as Rust's own `File::open` does), it
+        // is refused all the same: Windows moves no folder with a file in it
+        // open.
+        drop(held);
+        let shared = std::fs::File::open(user.join("zig").join("languages.toml")).unwrap();
+        assert!(install(&v2, &user).unwrap_err()[0].contains("is in use"));
+        drop(shared);
+        assert!(install(&v2, &user).unwrap().updated);
+        let text = std::fs::read_to_string(user.join("zig/pack.toml")).unwrap();
+        assert!(text.contains("0.3.0"), "{text}");
+    }
+
     #[test]
     fn a_pack_that_fails_its_check_is_not_installed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -448,6 +512,50 @@ mod tests {
         zip_of(&flat, &[("pack.toml", MANIFEST), ("languages.toml", ROWS)]);
         assert_eq!(install(&flat, &user).unwrap().id, "zig");
         assert_eq!(user_folders(&user), vec!["zig".to_string()]);
+    }
+
+    /// Windows: entries named with backslashes, a drive, a share or a name
+    /// Windows would shorten to `..` refuse the archive.
+    #[cfg(windows)]
+    #[test]
+    fn a_zip_with_windows_escapes_is_refused_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("packs");
+        for (k, bad) in [
+            "..\\escaped.txt",
+            "sub\\..\\..\\escaped.txt",
+            "C:\\escaped.txt",
+            "C:escaped.txt",
+            "\\\\server\\share\\escaped.txt",
+            "\\escaped.txt",
+            "sub\\...\\escaped.txt",
+            "sub/.. /escaped.txt",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let evil = tmp.path().join(format!("evil{k}.zip"));
+            zip_of(
+                &evil,
+                &[
+                    ("pack.toml", MANIFEST),
+                    ("languages.toml", ROWS),
+                    (bad, "x"),
+                ],
+            );
+            let why = install(&evil, &user).unwrap_err();
+            assert!(why[0].contains("outside"), "{bad:?}: {why:?}");
+            assert!(!tmp.path().join("escaped.txt").exists(), "{bad:?}");
+            assert!(user_folders(&user).is_empty(), "{bad:?}");
+        }
+        // A backslash inside the folder is a separator, not an escape.
+        let fine = tmp.path().join("fine.zip");
+        zip_of(
+            &fine,
+            &[("zig\\pack.toml", MANIFEST), ("zig\\languages.toml", ROWS)],
+        );
+        assert_eq!(install(&fine, &user).unwrap().id, "zig");
+        assert!(user.join("zig").join("languages.toml").is_file());
     }
 
     #[test]
