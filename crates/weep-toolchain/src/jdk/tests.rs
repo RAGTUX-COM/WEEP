@@ -949,6 +949,7 @@ fn windows_jdks_are_found_in_their_usual_folders() {
         path: path_of(&[&temurin.join("bin")]),
         java_home: Some(microsoft.clone()),
         parents,
+        ..Env::default()
     };
     let root = d.join("work");
     std::fs::create_dir_all(&root).unwrap();
