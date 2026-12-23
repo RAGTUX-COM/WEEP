@@ -47,6 +47,17 @@ def _weep_console():
         import queue
         import threading
 
+        # A process started by one that ignores Ctrl+C (a new process group's,
+        # as a CI runner's or a detached launcher's are) inherits that, and
+        # the event below would reach nobody: taken again here, for this
+        # process and what its code starts.
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+        except (ImportError, AttributeError, OSError):
+            pass
+
         # The frames' pipe on a descriptor of its own that no child gets:
         # while a read waits on it, Windows holds up every other call on the
         # same pipe, a child's start among them. The code's processes get

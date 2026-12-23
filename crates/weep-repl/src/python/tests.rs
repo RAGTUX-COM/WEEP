@@ -333,7 +333,9 @@ fn a_console_runs_entries_in_one_namespace() {
     // The working folder is the workspace's root, which imports resolve
     // from.
     std::fs::write(root.path().join("helper.py"), "VALUE = 7\n").unwrap();
-    let cwd = p.run("import os; os.getcwd()").0;
+    // Resolved on both sides: a temporary folder's path may hold a link, or
+    // on Windows a short name (`RUNNER~1`), which the canonical form has not.
+    let cwd = p.run("import os; os.path.realpath(os.getcwd())").0;
     // Python's folder on Windows is without the `\\?\` of the canonical
     // form.
     let real = root.path().canonicalize().unwrap().display().to_string();
