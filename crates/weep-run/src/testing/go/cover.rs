@@ -210,6 +210,8 @@ pub fn cover(root: &Path, _output: Option<&Path>, args: &[String]) -> Result<Cov
     for (key, value) in crate::go::environment() {
         command.env(key, value);
     }
+    // No console window on Windows, as every process WEEP starts.
+    weep_toolchain::no_window(&mut command);
     let output = command
         .output()
         .map_err(|e| format!("{}: {e}", crate::go::PROGRAM))?;

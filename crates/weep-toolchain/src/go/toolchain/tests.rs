@@ -14,7 +14,7 @@ fn goroot_at(root: &Path, version: &str) {
 }
 
 fn canonical(p: &Path) -> String {
-    std::fs::canonicalize(p).unwrap().display().to_string()
+    real_path(p).unwrap().display().to_string()
 }
 
 fn v(text: &str) -> GoVersion {
@@ -132,6 +132,90 @@ fn gos_are_found_on_path_in_goroot_the_usual_folders_sdk_and_the_module_cache() 
     }
     let _ = seen;
     assert!(discover_in(&ws, &Env::default()).toolchains.is_empty());
+}
+
+/// Windows' places: `go.exe` in a GOROOT's `bin` on `PATH` (no link), the
+/// MSI's `Program Files\Go` from `ProgramFiles`, `%USERPROFILE%\sdk\go*`;
+/// each key and name in Windows' plain form, never `\\?\`.
+#[cfg(windows)]
+#[test]
+fn gos_are_found_in_windows_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (on_path, program_files, home) = (d.join("tools/go"), d.join("pf"), d.join("home"));
+    goroot_at(&on_path, "go1.26.1");
+    goroot_at(&program_files.join("Go"), "go1.25.4");
+    goroot_at(&home.join("sdk/go1.22.5"), "go1.22.5");
+    let var = |name: &str| (name == "ProgramFiles").then(|| program_files.clone());
+    let env = Env {
+        path: Some(std::env::join_paths([d.join("none"), on_path.join("bin")]).unwrap()),
+        home: Some(home.clone()),
+        folders: usual_folders(&var),
+        ..Env::default()
+    };
+    let found = discover_in(d, &env);
+    let seen: Vec<(&str, &str)> = found
+        .toolchains
+        .iter()
+        .map(|t| (t.version.as_deref().unwrap(), t.source.as_str()))
+        .collect();
+    assert_eq!(seen[0], ("go1.26.1 linux/amd64", "PATH"));
+    assert_eq!(seen[1].0, "go1.25.4 linux/amd64");
+    assert_eq!(seen[2], ("go1.22.5 linux/amd64", "~/sdk"));
+    for t in &found.toolchains {
+        assert!(!t.key.starts_with(r"\\?\"), "{}", t.key);
+        assert!(!t.name.contains(r"\\?\"), "{}", t.name);
+        assert!(t.env.iter().all(|(_, v)| !v.starts_with(r"\\?\")));
+        assert!(t
+            .path
+            .iter()
+            .all(|p| !p.to_string_lossy().starts_with(r"\\?\")));
+    }
+    assert_eq!(
+        found.detected.as_deref(),
+        Some(canonical(&on_path).as_str())
+    );
+    assert!(!canonical(&on_path).starts_with(r"\\?\"));
+}
+
+/// The MSI's install as this machine has it (skipped without one): found
+/// in `Program Files\Go` by the process's own environment, its words
+/// `go1.26.x windows/amd64` from its files, a `go.roots` entry naming the
+/// folder or its `go.exe` the same toolchain.
+#[cfg(windows)]
+#[test]
+fn the_real_msi_go_is_found_in_program_files() {
+    let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) else {
+        return;
+    };
+    let root = pf.join("Go");
+    if !is_root(&root) {
+        eprintln!("skipped: no Go in {}", root.display());
+        return;
+    }
+    let found = discover_in(Path::new("."), &Env::from_process());
+    let key = root.display().to_string();
+    let t = found
+        .toolchains
+        .iter()
+        .find(|t| t.key.eq_ignore_ascii_case(&key))
+        .unwrap_or_else(|| panic!("{key} among {:?}", found.toolchains));
+    let version = t.version.as_deref().unwrap();
+    assert!(
+        version.starts_with("go1.") && version.ends_with(" windows/amd64"),
+        "{version}"
+    );
+    assert_eq!(t.label(), format!("Go {version}"));
+    assert_eq!(
+        t.tool("go"),
+        Some(root.join("bin").join("go.exe").as_path())
+    );
+    let entry = from_folder(&root).unwrap();
+    assert_eq!(entry.key, t.key);
+    assert_eq!(
+        from_folder(&root.join("bin").join("go.exe")).unwrap().key,
+        t.key
+    );
 }
 
 #[test]

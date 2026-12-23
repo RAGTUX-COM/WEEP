@@ -2212,7 +2212,9 @@ exec sleep 30
                 },
             });
         let found = h.wait(120, |e| match e {
-            Event::Diagnostics(p) if p.uri == uri => p
+            // By path: gopls on Windows writes the drive's letter in upper
+            // case (`file:///C:/…`), WEEP in lower case.
+            Event::Diagnostics(p) if crate::path(&p.uri) == crate::path(&uri) => p
                 .diagnostics
                 .iter()
                 .find(|d| d.message.contains("cannot use"))
@@ -2304,7 +2306,7 @@ exec sleep 30
         assert_eq!(names, ["Named", "Shape"]);
         let shape = supers.iter().find(|i| i.name == "Shape").unwrap();
         assert_eq!(shape.selection.start.line, line_of("type Shape"));
-        assert_eq!(shape.uri, uri);
+        assert_eq!(crate::path(&shape.uri), crate::path(&uri));
         // Downwards from the interface, with the item a supertypes answer gave.
         let id = harness
             .client

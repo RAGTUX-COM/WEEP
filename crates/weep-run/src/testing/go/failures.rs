@@ -46,6 +46,20 @@ pub fn log_line(line: &str) -> Option<(Location, String)> {
     ))
 }
 
+/// A file's path as a trace writes it, in the system's own form: Go writes
+/// the files it compiled with `/` on every system (`C:/w/p_test.go` on
+/// Windows, in a panic's frames and testify's `Error Trace`), so on
+/// Windows a path with a drive letter gets `\` between its parts, as every
+/// other path WEEP holds for the file has. Elsewhere as written.
+fn native(path: &str) -> String {
+    let drive = path.as_bytes();
+    if cfg!(windows) && drive.len() > 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':' {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
 /// The first frame of a goroutine trace outside the runtime and the
 /// `testing` package: `\t/w/p_test.go:7 +0x28` under its function's line.
 fn trace_frame(lines: &[&str]) -> Option<Location> {
@@ -65,7 +79,7 @@ fn trace_frame(lines: &[&str]) -> Option<Location> {
             let place = rest.split(" +0x").next().unwrap_or(rest).trim_end();
             let (path, number) = place.rsplit_once(':')?;
             return Some(Location {
-                path: path.to_string(),
+                path: native(path),
                 line: number.parse().ok()?,
                 column: 1,
             });
@@ -148,7 +162,7 @@ fn testify(lines: &[&str]) -> Option<Failure> {
     let location = trace.iter().find_map(|t| {
         let (path, number) = t.trim().rsplit_once(':')?;
         Some(Location {
-            path: path.to_string(),
+            path: native(path),
             line: number.parse().ok()?,
             column: 1,
         })

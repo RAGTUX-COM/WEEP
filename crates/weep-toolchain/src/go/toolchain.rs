@@ -234,10 +234,33 @@ fn exe(name: &str) -> String {
     }
 }
 
+/// `path` with links followed (`canonicalize`), on Windows in the form
+/// Windows writes it: `canonicalize` there gives the verbatim
+/// `\\?\C:\Program Files\Go`, which the list would show, `~` would not
+/// shorten and `GOROOT` and `PATH` would carry. A path the plain form
+/// cannot hold (past `MAX_PATH`, or not Unicode) stays verbatim.
+fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let disk = matches!(
+            real.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_))
+        );
+        if let Some(plain) = real.to_str().and_then(|t| t.strip_prefix(r"\\?\")) {
+            if disk && plain.len() < 260 {
+                return Ok(PathBuf::from(plain));
+            }
+        }
+    }
+    Ok(real)
+}
+
 /// The GOROOT of a `go` program: the folder above its `bin`, links
 /// followed, where that folder is a GOROOT.
 pub fn root_of(go: &Path) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(go).ok()?;
+    let real = real_path(go).ok()?;
     let bin = real.parent()?;
     if bin.file_name()? != "bin" {
         return None;
@@ -280,7 +303,7 @@ fn installation(root: &Path) -> Option<Toolchain> {
     if !is_root(root) {
         return None;
     }
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = real_path(root).unwrap_or_else(|_| root.to_path_buf());
     let bin = root.join("bin");
     let version = version_in(&root);
     let word = version

@@ -170,9 +170,29 @@ fn caches() -> PathBuf {
 /// and programs run with: nothing of the real home, nothing fetched.
 fn module() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = plain(dir.path().canonicalize().unwrap());
     write_module(&root);
     (dir, root)
+}
+
+/// A canonical path in the form a user's folder has: on Windows
+/// `canonicalize` gives the verbatim `\\?\C:\…`, which the `go` command
+/// does not take as a module's folder ("outside main module").
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => path,
+    }
+}
+
+/// A program's file name: `.exe` on Windows, which `go build -o` writes
+/// as named.
+fn exe(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
 }
 
 fn write_module(root: &Path) {
@@ -471,7 +491,7 @@ fn a_package_stops_with_goroutines_frames_and_a_paged_slice() {
     assert_eq!(hit.len(), 1);
     let program = s.program();
     assert!(!program.starts_with(&root), "{}", program.display());
-    assert_eq!(program.file_name().unwrap(), go::OUTPUT);
+    assert_eq!(program.file_name().unwrap(), exe(go::OUTPUT).as_str());
     let folder = program.parent().unwrap().to_path_buf();
     assert!(folder.is_dir());
 
@@ -767,7 +787,7 @@ fn build(root: &Path, out: &Path) {
 fn a_built_program_runs_under_exec() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = module();
-    let program = root.join("bin/app");
+    let program = root.join(exe("bin/app"));
     build(&root, &program);
     let mut l = package(&root, &[]);
     l.mode = Mode::Exec(program.clone());
@@ -815,7 +835,7 @@ fn ticking(root: &Path, program: &Path) -> (Reaped, u32) {
 fn a_go_process_is_attached_by_its_id_and_left_running() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = module();
-    let program = root.join("bin/app");
+    let program = root.join(exe("bin/app"));
     build(&root, &program);
     let (mut child, pid) = ticking(&root, &program);
     assert!(go::is_go_process(pid));
@@ -843,7 +863,7 @@ fn a_go_process_is_attached_by_its_id_and_left_running() {
 fn closing_an_attached_session_leaves_the_program_running() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = module();
-    let program = root.join("bin/app");
+    let program = root.join(exe("bin/app"));
     build(&root, &program);
     let (mut child, pid) = ticking(&root, &program);
     let start = weep_dap::attach_to(weep_dap::DLV, "app", pid, &root).expect("a Go process");
@@ -868,10 +888,10 @@ fn closing_an_attached_session_leaves_the_program_running() {
 fn a_headless_delve_is_attached_to_with_its_paths_substituted() {
     let Some(adapter) = adapter() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = plain(dir.path().canonicalize().unwrap());
     let built = base.join("built");
     write_module(&built);
-    let program = base.join("app");
+    let program = base.join(exe("app"));
     build(&built, &program);
     let here = base.join("here");
     std::fs::rename(&built, &here).unwrap();

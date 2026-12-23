@@ -119,14 +119,17 @@ fn command(args: &[&str], cwd: &Path) -> Command {
     }
 }
 
-/// A captured run read into a tree, its module at `root`.
+/// A captured run read into a tree, its module at `root` (written as Go
+/// writes a compiled file's path: with `/`, `C:/…` on Windows, which also
+/// keeps the JSON's strings free of backslashes).
 fn read(fixture: &str, root: &Path, from: &str) -> (TestTree, Vec<TestEvent>) {
     let mut tree = TestTree::new(DIALECT);
     let mut reader = GoReader::new(root.to_path_buf());
     let mut all = Vec::new();
     tree.begin_run(Rerun::All);
+    let as_go = root.display().to_string().replace('\\', "/");
     for line in fixture.lines() {
-        let line = line.replace(from, &root.display().to_string());
+        let line = line.replace(from, &as_go);
         for event in reader.feed(Stream::Stdout, &line) {
             tree.apply(&event);
             all.push(event);
@@ -871,6 +874,66 @@ fn the_real_go_test_measures_coverage() {
     assert_eq!(line(13).hits, 0);
 }
 
+/// The Coverage tool's own run (`cover::cover`): the profile in the
+/// temporary folder (`%TEMP%` on Windows), named on `go test`'s line with
+/// the system's path and removed after; the files' paths the system's.
+/// `cover` takes this process's variables, so it runs only where the
+/// caller gave Go a scratch build cache (`GOCACHE` set), else skips.
+#[test]
+fn the_real_coverage_run_keeps_its_profile_in_the_temporary_folder() {
+    if std::env::var_os("GOCACHE").is_none_or(|v| v.is_empty()) {
+        eprintln!("skipped: GOCACHE names no scratch build cache for the coverage run");
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    if real_go(scratch.path()).is_none() {
+        return;
+    }
+    let dir = shapes();
+    let root = dir.path().to_path_buf();
+    let before = profiles();
+    let coverage = cover::cover(&root, None, &["./geo".to_string()]).unwrap();
+    assert!(coverage.tests_failed.is_some(), "TestArea/wrong fails");
+    let area = coverage
+        .files
+        .iter()
+        .find(|f| f.path.file_name().is_some_and(|n| n == "area.go"))
+        .unwrap_or_else(|| panic!("{:?}", coverage.files));
+    assert_eq!(
+        std::fs::canonicalize(&area.path).unwrap(),
+        std::fs::canonicalize(root.join("geo").join("area.go")).unwrap()
+    );
+    if cfg!(windows) {
+        assert!(
+            !area.path.to_string_lossy().contains('/'),
+            "{:?}",
+            area.path
+        );
+    }
+    // The profile was written in the temporary folder and is gone.
+    assert_eq!(profiles(), before);
+    let args = cover::cover_args(&[], &std::env::temp_dir().join("p.out"));
+    assert_eq!(
+        args[1],
+        format!(
+            "-coverprofile={}",
+            std::env::temp_dir().join("p.out").display()
+        )
+    );
+}
+
+/// The coverage profiles of this process in the temporary folder.
+fn profiles() -> Vec<PathBuf> {
+    let mine = format!("weep-gocover-{}-", std::process::id());
+    std::fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&mine))
+        .map(|e| e.path())
+        .collect()
+}
+
 #[test]
 fn the_real_testify_says_its_two_sides() {
     let Some(cache) = std::env::var_os("WEEP_TEST_GOMODCACHE") else {
@@ -903,7 +966,15 @@ fn the_real_testify_says_its_two_sides() {
     let failure = tree.failure(by_name(&tree, "TestEq")).unwrap();
     let c = failure.comparison.unwrap();
     assert_eq!((c.left.as_str(), c.right.as_str()), ("7", "6"));
-    assert_eq!(failure.location.unwrap().line, 10);
+    let location = failure.location.unwrap();
+    assert_eq!(location.line, 10);
+    // testify's `Error Trace` names the file whole (Go writes it with `/`
+    // on Windows too: `C:/…/t_test.go`), held in the system's own form.
+    let file = std::fs::canonicalize(&location.path).unwrap();
+    assert_eq!(file, std::fs::canonicalize(root.join("t_test.go")).unwrap());
+    if cfg!(windows) {
+        assert!(!location.path.contains('/'), "{}", location.path);
+    }
 }
 
 /// Debug one test from the Tests tool: a `go-test` row of its package with

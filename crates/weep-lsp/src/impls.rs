@@ -138,6 +138,17 @@ pub fn locations(answer: &serde_json::Value) -> Vec<Location> {
     }
 }
 
+/// Whether a server's URI names the file WEEP sent as `ours`: the same
+/// text, or on Windows the same path, as a server may write the drive's
+/// letter in the other case (gopls answers `file:///C:/…` to WEEP's
+/// `file:///c:/…`).
+fn same_file(theirs: &Uri, ours: &Uri) -> bool {
+    theirs == ours
+        || (cfg!(windows)
+            && crate::path(theirs).is_some()
+            && crate::path(theirs) == crate::path(ours))
+}
+
 /// The mark for `target` of the file at `uri` from the answer to its
 /// implementation or declaration request, `None` when it gets none: the
 /// answers but the target itself (a server may answer a whole declaration
@@ -146,7 +157,7 @@ pub fn mark(target: &Target, uri: &Uri, answer: &serde_json::Value) -> Option<Ma
     let targets: Vec<Location> = locations(answer)
         .into_iter()
         .filter(|l| {
-            !(l.uri == *uri
+            !(same_file(&l.uri, uri)
                 && (contains(&target.selection, &l.range) || contains(&l.range, &target.selection)))
         })
         .collect();
@@ -323,6 +334,23 @@ mod tests {
         assert!(symbols(&json!([{"name": "x", "kind": 12, "location":
             {"uri": "file:///a.rs", "range": r(0, 0, 0, 1)}}]))
         .is_empty());
+    }
+
+    /// gopls on Windows answers with the drive's letter in upper case
+    /// (`file:///C:/…`, gopls v0.25.0, seen) where WEEP sent it in lower
+    /// case: the item itself is still left out.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_written_in_the_other_case_is_the_same_file() {
+        let ours: Uri = "file:///c:/w/main.go".parse().unwrap();
+        let shape = target(Subject::Type, "Shape", range(2, 5, 2, 10), false);
+        let answer = json!([{"uri": "file:///C:/w/main.go", "range": r(2, 5, 2, 10)},
+            {"uri": "file:///C:/w/main.go", "range": r(10, 5, 10, 11)}]);
+        let got = mark(&shape, &ours, &answer).unwrap();
+        assert_eq!(got.targets.len(), 1);
+        assert_eq!(got.targets[0].range.start.line, 10);
+        let itself = json!([{"uri": "file:///C%3A/w/main.go", "range": r(2, 5, 2, 10)}]);
+        assert_eq!(mark(&shape, &ours, &itself), None);
     }
 
     fn ty(name: &str, line: u32) -> Item {

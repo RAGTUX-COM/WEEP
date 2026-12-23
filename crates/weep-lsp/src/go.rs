@@ -6,7 +6,8 @@
 //!
 //! Skipped with a message when gopls or `go` is missing. Every Go folder
 //! the run would write (`GOPATH`, `GOCACHE`, `GOMODCACHE`, gopls' own cache
-//! and Go's telemetry under the home and XDG folders) is the test's
+//! and Go's telemetry under the home and XDG folders, Windows'
+//! `%LocalAppData%` and `%AppData%`) is the test's
 //! temporary folder, so nothing reaches the user's home; nothing is
 //! downloaded (`GOPROXY=off`, and the module needs nothing outside it).
 
@@ -94,8 +95,14 @@ impl Fixture {
             std::fs::create_dir_all(&path).unwrap();
             Some(path.display().to_string())
         };
+        // On Windows Go's user folders are `%LocalAppData%` (gopls' cache,
+        // the build cache's default) and `%AppData%` (telemetry, `go env
+        // -w`), not the home's or XDG's.
         vec![
             ("HOME".into(), at("home")),
+            ("USERPROFILE".into(), at("home")),
+            ("LOCALAPPDATA".into(), at("cache")),
+            ("APPDATA".into(), at("config")),
             ("XDG_CACHE_HOME".into(), at("cache")),
             ("XDG_CONFIG_HOME".into(), at("config")),
             ("GOPATH".into(), at("gopath")),
@@ -158,12 +165,20 @@ fn diagnostics(
     good: impl Fn(&[Diagnostic]) -> bool,
 ) -> Vec<Diagnostic> {
     h.wait(secs, |e| match e {
-        Event::Diagnostics(p) if &p.uri == uri && good(&p.diagnostics) => {
+        Event::Diagnostics(p) if same(&p.uri, uri) && good(&p.diagnostics) => {
             Some(p.diagnostics.clone())
         }
         _ => None,
     })
     .unwrap_or_default()
+}
+
+/// Whether two URIs name one file: by its path, as the app reads a
+/// server's URIs (`weep_lsp::path`). gopls on Windows writes a drive's
+/// letter in upper case (`file:///C:/…`) where WEEP sends it in lower case
+/// (`file:///c:/…`, VS Code's form).
+fn same(a: &Uri, b: &Uri) -> bool {
+    crate::path(a).is_some() && crate::path(a) == crate::path(b)
 }
 
 fn position(uri: &Uri, line: u32, character: u32) -> TextDocumentPositionParams {
@@ -504,7 +519,7 @@ fn gopls_reads_go_mod_and_fetches_nothing() {
     let mut said: Vec<String> = Vec::new();
     h.wait(90, |e| {
         if let Event::Diagnostics(p) = e {
-            if p.uri == go_mod || p.uri == file {
+            if same(&p.uri, &go_mod) || same(&p.uri, &file) {
                 said.extend(p.diagnostics.iter().map(|d| d.message.clone()));
             }
         }
@@ -573,14 +588,14 @@ fn one_gopls_serves_every_module_below_the_workspace() {
     let mut seen_b = false;
     h.wait(90, |e| {
         if let Event::Diagnostics(p) = e {
-            if p.uri == a
+            if same(&p.uri, &a)
                 && p.diagnostics
                     .iter()
                     .any(|d| d.message.contains("cannot use"))
             {
                 seen_a = true;
             }
-            if p.uri == b
+            if same(&p.uri, &b)
                 && p.diagnostics
                     .iter()
                     .any(|d| d.message.contains("cannot use"))

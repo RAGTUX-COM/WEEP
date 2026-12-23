@@ -434,17 +434,55 @@ Windows:
 1. A folder with a `go.work` and two modules: the status item "Go go1.26.x windows/amd64", the
    "Toolchains" selector listing `C:\Program Files\Go` (and each `%USERPROFILE%\sdk\go*`), a
    `go.roots` entry added by hand found.
+   On Windows 11, 2026-12-22, library level (Go 1.26.1 from the MSI): discovery finds `C:\Program
+   Files\Go` from `ProgramFiles`, its words `go1.26.1 windows/amd64` from its files; a
+   `go.roots` entry naming the folder or its `go.exe` is the same toolchain; a GOROOT's `bin` on
+   `PATH` and `~\sdk\go*` found in fake folders. Fixed: keys, names, `GOROOT` and `PATH` carried
+   the verbatim `\\?\C:\…` of `canonicalize` (`~` never shortened it); now Windows' plain form.
+   The status item and the selector need the GUI: not looked at.
 2. gopls' install link and Delve's: each runs `go.exe install` into WEEP's folder (`GOBIN`) with
    no console window, and the installed `gopls.exe`/`dlv.exe` is found afterwards; the user's
    own in `%USERPROFILE%\go\bin` is found first (Delve) or after WEEP's (gopls).
+   On Windows 11, 2026-12-22: `go install` with `GOBIN` a scratch folder put `gopls.exe`
+   (v0.25.0) and `dlv.exe` (1.28.0) there; WEEP's own commands for it and its search for the
+   `.exe` (Delve: `PATH`, `GOBIN`, `GOPATH\bin`, `~\go\bin`, then WEEP's folder) pass their
+   tests; both installs and the probe set `CREATE_NO_WINDOW`. The click's install itself was not
+   run. gopls' row has the toolchain kind `go`, so `servers::find` looks in WEEP's folder and on
+   `PATH` and never in its `program_folders`: a `gopls.exe` in `%USERPROFILE%\go\bin` is found
+   only through `PATH` (the MSI puts that folder on the user's `PATH`). Every system alike; not
+   changed. weep-lsp's gopls tests pass against gopls v0.25.0, which answers `file:///C:/…` to
+   WEEP's `file:///c:/…`; fixed: the gutter's implementation marks kept the item itself.
 3. A run from `func main` (`go run .` in its module's folder), the Go tool's rows (`go vet
    ./...`): the findings `.\main.go:33:14: …` reach Problems with the backslash path; the
    paths with a drive letter (`C:\…\b.go:3:17:`) too.
+   On Windows 11, 2026-12-22, Go 1.26.1: `go vet ./...` prints `main.go:6:14: …` and
+   `app\main.go:6:14: …`, its compile errors after `vet.exe: ` (`vet.exe: ..\lib\b.go:3:23:
+   undefined: y`), not `vet: `. Fixed: the reader (`weep-gomod`'s `TEXT_LINES`) took
+   `vet.exe: lib\b.go` as the file; `vet.exe: ` is now a prefix. Backslash paths and a drive's
+   colon read right (`C:\…\b.go:3:17:` is line 3, column 17; tested). Problems itself needs the
+   GUI: not looked at.
 4. Tests from the gutter and the Tests tool with subtests folding; Run with Coverage (the
    profile in `%TEMP%`, removed after); a failed build's lines in "(build failed)".
+   On Windows 11, 2026-12-22: `go test -json` against the real `go` and testify v1.10.0 read
+   into the tree, subtests under their tests, "(build failed)" with the compiler's place, rerun
+   by `-run` (an argument, no shell: nothing to quote for `cmd.exe`). Go writes a panic's frames
+   and testify's `Error Trace` as `C:/…/x_test.go:4`; fixed: held with `\`. Coverage's own run
+   wrote its profile in `%TEMP%` and removed it (tested); fixed: it started `go` without
+   `CREATE_NO_WINDOW`. The gutter and the tool need the GUI: not looked at.
 5. Delve: a `go` row and a test debugged to a stop, goroutines, a slice paged; attach by pid
    (Windows needs no ptrace rule; Delve may need the console's privileges), the window closed
    while attached: the program runs on.
+   On Windows 11, 2026-12-22, Delve 1.28.0: `tests/go.rs` 9 of 10 pass: `debug`, `test` and
+   `exec` launches, a stop, 1024 of 10000 goroutines, a slice of 1000 paged, a panic, attach by
+   pid, the session closed while attached (the program ran on). `dlv dap` listens on
+   `127.0.0.1:0` (no Unix socket); the program is built in `%TEMP%\weep-dlv-…`, gone with the
+   session. Delve checks the same user only on Linux, so on Windows any local user may connect
+   to that port first. Fixed: attach never knew a Go process on Windows (the check read ELF from
+   `/proc`); it now reads the PE file's build info. Fixed: a headless Delve's `substitutePath`
+   `to` with `\` matched nothing; sent as Go records it (`C:/…`). Delve lowercases a mapped
+   path's rest on Windows. Not fixed: Delve 1.28.0 sends `exited` (1.26.3 did not), which
+   `conditions_hit_counts_log_points_and_function_breakpoints` says it never does. The
+   Debug tool needs the GUI: not looked at.
 
 macOS (Intel and Apple Silicon): items 1 to 5, with Delve's own code signing (`dlv` from
 `go install` is unsigned: macOS asks for the developer tools' permission on the first debug,

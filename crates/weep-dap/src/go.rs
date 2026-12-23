@@ -238,11 +238,26 @@ pub fn attach_remote(
     if !substitute.is_empty() {
         let list: Vec<Value> = substitute
             .iter()
-            .map(|s| json!({"from": s.from, "to": s.to}))
+            .map(|s| json!({"from": s.from, "to": as_compiled(&s.to)}))
             .collect();
         m.insert("substitutePath".into(), json!(list));
     }
     configured(true, m, cwd)
+}
+
+/// A debuggee's path as Go's compiler recorded it: a Windows path (one
+/// with a drive) with `/` between its parts (`C:/w/app`), the form Delve
+/// matches a `substitutePath`'s `to` against (by prefix, a drive's letter
+/// in either case, its separators as written: `C:\w\app` matched nothing,
+/// Delve 1.28.0 on Windows, seen). Any other path as it is.
+fn as_compiled(path: &str) -> String {
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    if drive {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
 }
 
 /// The adapter of an attach to a headless Delve ([`attach_remote`]): no
@@ -519,17 +534,121 @@ pub fn install(own: &Path, root: &Path) -> Result<PathBuf, String> {
 
 /// Whether the running process `pid` is a Go program, by its executable:
 /// a Go linker's ELF file has a `.go.buildinfo` section (every Go program
-/// since Go 1.13). Read from `/proc/<pid>/exe` on Linux, nothing run; on
-/// other systems nothing is read and no process is taken as Go's (macOS
-/// and Windows: not seen).
+/// since Go 1.13), its PE file the build info's magic at the head of its
+/// first writable data section ([`pe_has_build_info`]). Read from
+/// `/proc/<pid>/exe` on Linux and from the file Windows names for the
+/// process (`QueryFullProcessImageNameW`), nothing run; on other systems
+/// nothing is read and no process is taken as Go's (macOS: not seen).
 pub fn is_go_process(pid: u32) -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
+    #[cfg(target_os = "linux")]
+    {
+        let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+        std::fs::File::open(exe)
+            .ok()
+            .is_some_and(|mut f| elf_has_section(&mut f, ".go.buildinfo").unwrap_or(false))
     }
-    let exe = PathBuf::from(format!("/proc/{pid}/exe"));
-    std::fs::File::open(exe)
-        .ok()
-        .is_some_and(|mut f| elf_has_section(&mut f, ".go.buildinfo").unwrap_or(false))
+    #[cfg(windows)]
+    {
+        process_image(pid)
+            .and_then(|exe| std::fs::File::open(exe).ok())
+            .is_some_and(|mut f| pe_has_build_info(&mut f).unwrap_or(false))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// The executable of the process `pid`, as Windows names it (a process of
+/// another user, or one gone, gives `None`).
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked, used only here and closed; the buffer
+    // outlives the call and its length is passed in and read back.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        (ok != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+    }
+}
+
+/// Go's build info magic (`debug/buildinfo`'s `buildInfoMagic`), 16-byte
+/// aligned, the 32-byte header it starts.
+const BUILD_INFO_MAGIC: &[u8] = b"\xff Go buildinf:";
+
+/// Whether the PE file `f` is a Go program: Go's linker puts its build
+/// info near the start of the first section that is initialised, readable
+/// and writable data, as `debug/buildinfo` finds it (`peExe.DataStart`,
+/// `searchMagic`: the magic at a 16-byte boundary of the section, a whole
+/// header after it). Every Go program since Go 1.13 has it.
+pub fn pe_has_build_info(f: &mut (impl std::io::Read + std::io::Seek)) -> std::io::Result<bool> {
+    use std::io::SeekFrom;
+    const DATA: u32 = 0x0000_0040 | 0x4000_0000 | 0x8000_0000;
+    const ALIGN_32BYTES: u32 = 0x0060_0000;
+    const HEADER: usize = 32;
+    // At most this much of the section is read (Go's own is at its head).
+    const MOST: u64 = 16 << 20;
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as u64;
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut dos = [0u8; 64];
+    f.seek(SeekFrom::Start(0))?;
+    f.read_exact(&mut dos)?;
+    if &dos[..2] != b"MZ" {
+        return Ok(false);
+    }
+    let pe_at = u32_at(&dos, 0x3c) as u64;
+    let mut coff = [0u8; 24];
+    f.seek(SeekFrom::Start(pe_at))?;
+    f.read_exact(&mut coff)?;
+    if &coff[..4] != b"PE\0\0" {
+        return Ok(false);
+    }
+    let sections = u16_at(&coff, 6);
+    let optional = u16_at(&coff, 20);
+    if sections == 0 || sections > 96 {
+        return Ok(false);
+    }
+    let mut table = vec![0u8; sections as usize * 40];
+    f.seek(SeekFrom::Start(pe_at + 24 + optional))?;
+    f.read_exact(&mut table)?;
+    let data = table.as_chunks::<40>().0.iter().find(|h| {
+        let h: &[u8] = &h[..];
+        let (virtual_size, address, raw_size) = (u32_at(h, 8), u32_at(h, 12), u32_at(h, 16));
+        address != 0 && raw_size != 0 && virtual_size != 0 && u32_at(h, 36) & !ALIGN_32BYTES == DATA
+    });
+    let Some(h) = data else {
+        return Ok(false);
+    };
+    let size = u32_at(h, 8).min(u32_at(h, 16)) as u64;
+    let size = size.min(MOST) as usize;
+    let mut bytes = vec![0u8; size];
+    f.seek(SeekFrom::Start(u32_at(h, 20) as u64))?;
+    let mut got = 0;
+    while got < size {
+        match f.read(&mut bytes[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    bytes.truncate(got);
+    // The section starts at an aligned address (its alignment is at least
+    // 16), so a boundary of the address is one of the section.
+    Ok((0..bytes.len())
+        .step_by(16)
+        .any(|at| bytes[at..].starts_with(BUILD_INFO_MAGIC) && bytes.len() - at >= HEADER))
 }
 
 /// Whether the ELF file `f` (32 or 64 bits, either byte order) has a
@@ -724,6 +843,17 @@ mod tests {
             a["substitutePath"],
             json!([{"from": "/w", "to": "/build/src"}])
         );
+        // A program built on Windows: its paths as Go recorded them, with
+        // `/`; the local side as written.
+        let maps = [Substitute {
+            from: r"C:\Users\u\here".into(),
+            to: r"C:\Users\u\built".into(),
+        }];
+        let (_, a) = arguments(attach_remote("r", "h", 1, &maps, Path::new("/w")));
+        assert_eq!(
+            a["substitutePath"],
+            json!([{"from": r"C:\Users\u\here", "to": "C:/Users/u/built"}])
+        );
         let plain = attach_remote("r", "box", 1, &[], Path::new("/w"));
         assert!(arguments(plain).1.get("substitutePath").is_none());
         let l = Launch::new("app", Mode::Debug("/w".into()), Path::new("/w"));
@@ -827,5 +957,67 @@ mod tests {
         assert!(!elf_has_section(&mut Cursor::new(b"#!/bin/sh\n".repeat(10)), ".x").unwrap());
         // This process is Rust's, not Go's.
         assert!(!is_go_process(std::process::id()));
+    }
+
+    #[test]
+    fn a_go_program_for_windows_is_known_by_its_build_info() {
+        use std::io::Cursor;
+        // A minimal PE file: the DOS header, the PE signature and COFF
+        // header, no optional header, a `.text` section and a data section
+        // (initialised, readable, writable) whose head is `data`.
+        fn pe(data: &[u8], characteristics: u32) -> Vec<u8> {
+            let mut f = vec![0u8; 0x40];
+            f[..2].copy_from_slice(b"MZ");
+            f[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            f.extend_from_slice(b"PE\0\0");
+            let mut coff = [0u8; 20];
+            coff[2..4].copy_from_slice(&2u16.to_le_bytes());
+            f.extend_from_slice(&coff);
+            let raw_at = 0x200u32;
+            let section = |name: &[u8], address: u32, raw: u32, chars: u32| {
+                let mut h = [0u8; 40];
+                h[..name.len()].copy_from_slice(name);
+                h[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+                h[12..16].copy_from_slice(&address.to_le_bytes());
+                h[16..20].copy_from_slice(&(data.len() as u32).to_le_bytes());
+                h[20..24].copy_from_slice(&raw.to_le_bytes());
+                h[36..40].copy_from_slice(&chars.to_le_bytes());
+                h
+            };
+            f.extend(section(b".text", 0x1000, raw_at, 0x6000_0020));
+            f.extend(section(b".data", 0x2000, raw_at, characteristics));
+            f.resize(raw_at as usize, 0);
+            f.extend_from_slice(data);
+            f
+        }
+        let mut info = vec![0u8; 48];
+        info[16..30].copy_from_slice(BUILD_INFO_MAGIC);
+        let data = 0xC000_0040;
+        assert!(pe_has_build_info(&mut Cursor::new(pe(&info, data))).unwrap());
+        // Go's linker aligns the section to 32 bytes: still data.
+        assert!(pe_has_build_info(&mut Cursor::new(pe(&info, data | 0x0060_0000))).unwrap());
+        // Off a 16-byte boundary, or with no header after it: not Go's.
+        let mut odd = vec![0u8; 48];
+        odd[8..22].copy_from_slice(BUILD_INFO_MAGIC);
+        assert!(!pe_has_build_info(&mut Cursor::new(pe(&odd, data))).unwrap());
+        assert!(!pe_has_build_info(&mut Cursor::new(pe(&info[..40], data))).unwrap());
+        // The magic in a section that is not writable data: not looked at.
+        assert!(!pe_has_build_info(&mut Cursor::new(pe(&info, 0x4000_0040))).unwrap());
+        assert!(!pe_has_build_info(&mut Cursor::new(b"#!/bin/sh\n".repeat(10))).unwrap());
+    }
+
+    /// This test's own executable is a PE file Rust's linker made: no Go
+    /// build info in it, read through the process's own image name.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_process_is_read_from_its_image() {
+        let exe = process_image(std::process::id()).expect("this process's image");
+        assert_eq!(
+            exe.canonicalize().unwrap(),
+            std::env::current_exe().unwrap().canonicalize().unwrap()
+        );
+        let mut f = std::fs::File::open(exe).unwrap();
+        assert!(!pe_has_build_info(&mut f).unwrap());
+        assert!(process_image(u32::MAX - 2).is_none());
     }
 }

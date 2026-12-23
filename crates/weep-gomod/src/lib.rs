@@ -45,12 +45,14 @@ pub const GOMOD: BuildTool = BuildTool {
 
 /// What the `go` command prints of a build's and `go vet`'s findings:
 /// `./main.go:5:2: undefined: x`, relative to the folder it ran in, `go
-/// vet`'s compile errors after `vet: ` (Go 1.26.10, checked). Read from
-/// the steps that build Go: `go build`, `go vet`, `go run`, `go test`,
-/// `go install`, `go generate` leaves its generators' own output alone.
+/// vet`'s compile errors after `vet: ` (Go 1.26.10, checked), `vet.exe: `
+/// on Windows (Go 1.26.1, checked: the tool's file name), with `\` in the
+/// paths there (`lib\b.go:3:23:`, `..\lib\b.go`). Read from the steps
+/// that build Go: `go build`, `go vet`, `go run`, `go test`, `go install`;
+/// `go generate` leaves its generators' own output alone.
 pub const TEXT_LINES: weep_cargo::build::TextLines = weep_cargo::build::TextLines {
     source: "go",
-    prefixes: &["vet: "],
+    prefixes: &["vet: ", "vet.exe: "],
     extensions: &["go"],
     reads: |program, args| {
         let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -107,6 +109,82 @@ mod tests {
         assert!(build_tool("npm").is_none());
         // Beside cargo's, not in its place.
         assert!(weep_cargo::build_tool("gomod").is_none());
+    }
+
+    /// The `go` command's lines on Windows (Go 1.26.1 windows/amd64, seen):
+    /// `go vet` names a file with `\`, its compile errors after `vet.exe: `
+    /// (`vet.exe: ..\lib\b.go:3:23: undefined: y`); a file with its drive
+    /// (`.\main.go` and `C:\…` as the platform list has them): the drive's
+    /// colon is no place's. The line, column and message are read the same
+    /// on every system.
+    #[test]
+    fn windows_paths_are_read_with_their_drive_and_backslashes() {
+        let lines = TEXT_LINES;
+        let cwd = std::path::Path::new(r"C:\w\m");
+        let d = lines
+            .read(r"vet.exe: ..\lib\b.go:3:23: undefined: y", cwd)
+            .unwrap();
+        assert_eq!(d.message, "undefined: y");
+        assert_eq!(
+            d.spans[0].file_name,
+            cwd.join(r"..\lib\b.go").display().to_string()
+        );
+        assert_eq!((d.spans[0].line_start, d.spans[0].column_start), (3, 23));
+        let d = lines
+            .read(
+                r#"app\main.go:6:14: fmt.Printf format %d has arg "s" of wrong type string"#,
+                cwd,
+            )
+            .unwrap();
+        assert_eq!(
+            d.spans[0].file_name,
+            cwd.join(r"app\main.go").display().to_string()
+        );
+        let d = lines
+            .read(
+                r".\main.go:33:14: fmt.Sprintf format %d has arg s of wrong type string",
+                cwd,
+            )
+            .unwrap();
+        let span = &d.spans[0];
+        assert_eq!((span.line_start, span.column_start), (33, 14));
+        assert_eq!(
+            d.message,
+            "fmt.Sprintf format %d has arg s of wrong type string"
+        );
+        let d = lines
+            .read(
+                r"vet: C:\Users\u\AppData\Local\Temp\w\lib\b.go:3:17: undefined: y",
+                cwd,
+            )
+            .unwrap();
+        let span = &d.spans[0];
+        assert_eq!((span.line_start, span.column_start), (3, 17));
+        assert_eq!(d.message, "undefined: y");
+        let d = lines
+            .read("C:/w/m/c.go:2:1: missing return\r\n", cwd)
+            .unwrap();
+        assert_eq!(d.spans[0].line_start, 2);
+        #[cfg(windows)]
+        {
+            let d = lines
+                .read(r".\main.go:33:14: fmt.Sprintf format", cwd)
+                .unwrap();
+            assert_eq!(
+                std::path::Path::new(&d.spans[0].file_name),
+                cwd.join("main.go")
+            );
+            let d = lines
+                .read(
+                    r"vet: C:\Users\u\AppData\Local\Temp\w\lib\b.go:3:17: undefined: y",
+                    cwd,
+                )
+                .unwrap();
+            assert_eq!(
+                d.spans[0].file_name,
+                r"C:\Users\u\AppData\Local\Temp\w\lib\b.go"
+            );
+        }
     }
 
     #[test]
