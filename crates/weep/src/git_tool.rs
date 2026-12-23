@@ -544,19 +544,23 @@ impl GitTool {
         }
     }
 
-    /// The Push button's label: "Push 1 commit to origin/main", or "to a
-    /// new remote branch" without an upstream (the ninth pass; the upstream
-    /// wording is an estimate).
-    pub fn push_label(&self) -> String {
-        let target = match &self.upstream {
-            Some(u) => u.clone(),
-            None => "a new remote branch".to_string(),
+    /// Only the no-upstream panel uses the single Push button.
+    fn push_label(&self, theme: &Theme) -> gpui::StyledText {
+        let action: SharedString = match self.unsynced {
+            0 => "Push the current branch".into(),
+            1 => "Push 1 commit".into(),
+            n => format!("Push {n} commits").into(),
         };
-        format!(
-            "Push {} commit{} to {target}",
-            self.unsynced,
-            if self.unsynced == 1 { "" } else { "s" }
-        )
+        let accent = gpui::HighlightStyle {
+            color: Some(theme.link),
+            ..Default::default()
+        };
+        gpui::StyledText::new(format!("{action} to a new remote branch"))
+            .with_highlights([(0..action.len(), accent)])
+    }
+
+    pub fn needs_first_commit(&self) -> bool {
+        self.branch.is_some() && self.upstream.is_none() && self.unsynced == 0
     }
 
     /// The push dialog's question, as Fleet asks it (M10 git pass): "Do you
@@ -1475,7 +1479,6 @@ impl Render for GitTool {
             .collect();
         let count = self.entries.len();
         let branch: SharedString = self.branch.clone().unwrap_or_default().into();
-        let push_label: SharedString = self.push_label().into();
         let commit_entity = entity.clone();
         let rebasing = self.rebasing();
         let synced = !rebasing && self.upstream.is_some();
@@ -1705,7 +1708,7 @@ impl Render for GitTool {
                             div()
                                 .flex_shrink_0()
                                 .mt(px(m.git_unsynced_top))
-                                .px(px(m.panel_pad_x + m.git_lower_x))
+                                .px(px(m.panel_pad_x + m.git_publish_inset))
                                 .h(px(m.git_header_height))
                                 .flex()
                                 .items_center()
@@ -1720,19 +1723,24 @@ impl Render for GitTool {
                             div()
                                 .flex_shrink_0()
                                 .mt(px(m.git_push_gap))
-                                .ml(px(m.panel_pad_x + m.git_lower_x))
+                                .mx(px(m.panel_pad_x + m.git_publish_inset))
                                 .flex()
                                 .child(focus_cycle::stop(
-                                    crate::dialog::button(
+                                    crate::dialog::button_frame(
                                         "git-push",
-                                        push_label,
                                         crate::dialog::ButtonKind::Secondary,
                                         st.push.is_focused(window),
                                         &theme,
                                         &m,
                                     )
                                     .h(px(m.git_push_height))
-                                    .text_color(theme.text_secondary)
+                                    .px(px(m.text_button_pad_x))
+                                    .max_w_full()
+                                    .text_color(theme.text_primary)
+                                    .child(
+                                        div().min_w_0().truncate().child(self.push_label(&theme)),
+                                    )
+                                    .active(move |s| s.bg(theme.button_secondary_bg_pressed))
                                     .on_click(
                                         move |_, _, cx| {
                                             push_entity
@@ -1762,7 +1770,7 @@ impl Render for GitTool {
                                             .items_center()
                                             .gap(px(m.git_chip_pad_x / 4.))
                                             .rounded(px(m.button_radius))
-                                            .border_1()
+                                            .border(px(m.control_border))
                                             .border_color(theme.git_branch_tag_border)
                                             .text_color(theme.git_branch_tag_text)
                                             .cursor_pointer()

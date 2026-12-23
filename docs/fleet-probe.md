@@ -8457,3 +8457,26 @@ checkbox twice after the three detents adds and removes that path in
 `git diff --cached --name-only`. In General settings, focus Zoom with
 Tab, open with Down and use End and Home. The highlight must remain
 visible. Escape dismisses the list without applying the highlighted zoom.
+
+### Publishing a new branch on Windows
+
+In that same empty repository Fleet shows the actual branch in the title
+bar and the Git chip before the first commit. A symbolic HEAD still names
+the branch even though `rev-parse --abbrev-ref HEAD` fails. Detached HEAD
+continues to use the short commit id. A click on Push in WEEP before the
+first commit explains the prerequisite locally. No remote was contacted.
+
+The left edge of the publish button at 90, 100, 110, 120, 130 and 150%
+was 18, 20, 22, 24, 26 and 30 device pixels from the left of the window.
+The height was 34, 38, 42, 46, 49 and 57 pixels in both applications.
+At 110% both span y=465..506 inclusive (WEEP previously 471..497).
+The gap to the chip measures 17 px in Fleet, 18 in WEEP. The button
+width remains text dependent (355 vs 351 px). The first phrase uses the
+link colour. The WEEP chip keeps its own branch menu affordance.
+
+For a second wheel check at 120%, the top of the empty square for
+`view-01.js` moved from y=272 to y=182 in WEEP. Measure one named row
+before and after each scroll. Comparing the repeated file icons alone
+can give a match one row off. Some automated scroll attempts produced no
+movement when switching windows. A complete run in a single window
+confirmed the distance at both 110% and 120%.

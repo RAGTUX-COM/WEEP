@@ -346,6 +346,18 @@ pub fn button(
     theme: &Theme,
     m: &Metrics,
 ) -> gpui::Stateful<gpui::Div> {
+    button_frame(id, kind, focused, theme, m).child(label)
+}
+
+/// Buttons with rich labels clip the text inside the frame so the keyboard
+/// focus ring can still extend beyond it.
+pub(crate) fn button_frame(
+    id: impl Into<ElementId>,
+    kind: ButtonKind,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
     let (bg, bg_hovered, text, border, focus_border, focus_outline) = match kind {
         ButtonKind::Primary => (
             theme.button_primary_bg,
@@ -396,7 +408,6 @@ pub fn button(
         })
         .hover(move |s| s.bg(bg_hovered))
         .whitespace_nowrap()
-        .child(label)
 }
 
 pub fn check_box(on: bool, theme: &Theme, m: &Metrics) -> gpui::Div {

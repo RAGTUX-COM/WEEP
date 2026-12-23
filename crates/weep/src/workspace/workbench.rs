@@ -1211,6 +1211,15 @@ impl Workspace {
         if self.repo.is_none() {
             return;
         }
+        if self.git_tool.read(cx).needs_first_commit() {
+            self.notify(
+                Level::Info,
+                "Git Push",
+                Some("Create the first commit before pushing this branch.".into()),
+                cx,
+            );
+            return;
+        }
         if !Self::settings(cx).git_push_confirm() {
             self.run_git("Push", |repo| repo.push(), cx);
             return;

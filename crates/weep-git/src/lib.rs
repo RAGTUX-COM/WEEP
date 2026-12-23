@@ -178,18 +178,14 @@ fn root_spelled_like(dir: &Path, top: &str, prefix: &str) -> PathBuf {
 }
 
 impl Repo {
-    /// The checked-out branch, or the short commit id when detached.
+    /// HEAD names a branch even before the first commit. A detached HEAD
+    /// instead displays its short commit id.
     pub fn branch(&self) -> Option<String> {
-        let out = git(&self.root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
+        let out = git(&self.root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .or_else(|_| git(&self.root, &["rev-parse", "--short", "HEAD"]))
+            .ok()?;
         let name = String::from_utf8_lossy(&out).trim().to_string();
-        if name.is_empty() {
-            return None;
-        }
-        if name == "HEAD" {
-            let out = git(&self.root, &["rev-parse", "--short", "HEAD"]).ok()?;
-            return Some(String::from_utf8_lossy(&out).trim().to_string());
-        }
-        Some(name)
+        (!name.is_empty()).then_some(name)
     }
 
     /// Every file with a status, by absolute path. Folders are not listed;
@@ -644,6 +640,7 @@ impl Repo {
     /// when there is none yet (the Git tool's "Push N commits to a new
     /// remote branch"). Returns what git printed.
     pub fn push(&self) -> Result<String> {
+        anyhow::ensure!(self.head_id().is_some(), "no commits to push");
         if self.upstream().is_some() {
             return git_report(&self.root, &["push"]);
         }
@@ -2098,6 +2095,9 @@ mod tests {
             assert!(ok, "git {}", args.join(" "));
         };
         run(&["init", "-q", "-b", "trunk"]);
+        let empty = Repo::discover(dir.path()).unwrap();
+        assert_eq!(empty.branch().as_deref(), Some("trunk"));
+        assert_eq!(empty.push().unwrap_err().to_string(), "no commits to push");
         run(&["config", "user.email", "weep@example.com"]);
         run(&["config", "user.name", "WEEP"]);
         // Windows installs set `core.autocrlf`; the test compares bytes.
@@ -2105,6 +2105,10 @@ mod tests {
         std::fs::write(dir.path().join("kept.txt"), "a\n").unwrap();
         run(&["add", "kept.txt"]);
         run(&["commit", "-q", "-m", "one"]);
+        run(&["checkout", "-q", "--detach"]);
+        let id = git(dir.path(), &["rev-parse", "--short", "HEAD"]).unwrap();
+        assert_eq!(empty.branch().unwrap(), String::from_utf8_lossy(&id).trim());
+        run(&["checkout", "-q", "trunk"]);
         std::fs::write(dir.path().join("kept.txt"), "b\n").unwrap();
         std::fs::write(dir.path().join("new.txt"), "n\n").unwrap();
         let nested = dir.path().join("sub");

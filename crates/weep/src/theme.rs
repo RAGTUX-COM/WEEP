@@ -863,7 +863,8 @@ pub mod metrics {
     pub const BRANCH_MENU_OFFSET_X: f32 = 20.;
     /// The Git and History tools (ninth pass). The field's top is at y 76,
     /// 1 under where WEEP's panel body begins; 24 tall. The island splits in
-    /// two equal blocks; the lower one's texts and buttons start 22 in.
+    /// two equal blocks. On Windows the publish button and heading line
+    /// up with Changed files (see the Windows pass in docs/fleet-probe.md).
     /// Then 8 (8.67 in the ninth pass) to the 24 px Commit button, 12 to the 24 px "Changed files"
     /// header, 2 to the first 26 px row; in a row the glyph ends 16.67 in,
     /// the icon is centred 34 in, the name starts 46.67 in, the 14 px
@@ -902,9 +903,26 @@ pub mod metrics {
     pub const GIT_CHECKBOX_RIGHT: f32 = 6.67;
     pub const GIT_SPLIT_GAP: f32 = 2.;
     pub const GIT_UNSYNCED_TOP: f32 = 8.;
-    pub const GIT_PUSH_GAP: f32 = 13.33;
-    pub const GIT_PUSH_HEIGHT: f32 = 24.67;
-    pub const GIT_CHIP_GAP: f32 = 24.;
+    pub const GIT_PUBLISH_INSET: f32 = if cfg!(target_os = "windows") {
+        PANEL_PAD_X
+    } else {
+        GIT_LOWER_X
+    };
+    pub const GIT_PUSH_GAP: f32 = if cfg!(target_os = "windows") {
+        8.
+    } else {
+        13.33
+    };
+    pub const GIT_PUSH_HEIGHT: f32 = if cfg!(target_os = "windows") {
+        38.
+    } else {
+        24.67
+    };
+    pub const GIT_CHIP_GAP: f32 = if cfg!(target_os = "windows") {
+        16.
+    } else {
+        24.
+    };
     pub const GIT_CHIP_X: f32 = 26.67;
     pub const GIT_CHIP_HEIGHT: f32 = 21.33;
     pub const GIT_CHIP_PAD_X: f32 = 6.67;
@@ -2551,6 +2569,7 @@ scaled_metrics!(
     git_checkbox_right = GIT_CHECKBOX_RIGHT,
     git_split_gap = GIT_SPLIT_GAP,
     git_unsynced_top = GIT_UNSYNCED_TOP,
+    git_publish_inset = GIT_PUBLISH_INSET,
     git_push_gap = GIT_PUSH_GAP,
     git_push_height = GIT_PUSH_HEIGHT,
     git_chip_gap = GIT_CHIP_GAP,
