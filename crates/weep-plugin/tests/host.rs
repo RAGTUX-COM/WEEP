@@ -409,7 +409,19 @@ fn a_process_past_its_time_limit_is_killed() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
-#[cfg(unix)]
+/// Whether a process is still there. A zombie is not: in a container whose
+/// first process reaps nothing, a killed orphan stays one.
+#[cfg(target_os = "linux")]
+fn alive(pid: i32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        Err(_) => false,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
