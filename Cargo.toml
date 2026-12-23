@@ -173,7 +173,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-width = "0.2"
 # A preview image's pixel size from its header (MIT; gpui depends on it already), so the
 # image is drawn at the zoom like the text round it.
-imagesize = "0.13"
+imagesize = "0.15"
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
 # A process tree as one Job Object and a named pipe's client on Windows (MIT/Apache-2.0;
