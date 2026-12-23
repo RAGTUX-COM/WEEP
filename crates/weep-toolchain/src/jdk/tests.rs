@@ -581,21 +581,33 @@ fn a_java_server_is_told_the_chosen_jdk() {
     .unwrap();
     let path = path_of(&[&dist.join("bin")]);
     assert_eq!(
-        server::gradle_home(&root, path.as_deref()),
+        server::gradle_home_in(&root, None, path.as_deref()),
         None,
         "no build file"
     );
     std::fs::write(root.join("build.gradle"), "plugins { id 'java' }\n").unwrap();
     assert_eq!(
-        server::gradle_home(&root, path.as_deref()),
+        server::gradle_home_in(&root, None, path.as_deref()),
         Some(dist.join("libexec/gradle"))
+    );
+    // `GRADLE_HOME` goes before it where it names a distribution.
+    let named = d.join("named");
+    assert_eq!(
+        server::gradle_home_in(&root, Some(named.clone()), path.as_deref()),
+        Some(dist.join("libexec/gradle"))
+    );
+    std::fs::create_dir_all(named.join("lib")).unwrap();
+    std::fs::write(named.join("lib/gradle-launcher-9.0.jar"), "").unwrap();
+    assert_eq!(
+        server::gradle_home_in(&root, Some(named.clone()), path.as_deref()),
+        Some(named)
     );
     let values = server::settings_for(None, &root, path.as_deref());
     assert_eq!(values[0].0, "/import/gradle/home");
     std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
     std::fs::write(root.join("gradle/wrapper/gradle-wrapper.properties"), "").unwrap();
     assert_eq!(
-        server::gradle_home(&root, path.as_deref()),
+        server::gradle_home_in(&root, None, path.as_deref()),
         None,
         "the wrapper's"
     );
@@ -937,6 +949,7 @@ fn windows_jdks_are_found_in_their_usual_folders() {
         path: path_of(&[&temurin.join("bin")]),
         java_home: Some(microsoft.clone()),
         parents,
+        ..Env::default()
     };
     let root = d.join("work");
     std::fs::create_dir_all(&root).unwrap();

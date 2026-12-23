@@ -333,7 +333,9 @@ fn a_console_runs_entries_in_one_namespace() {
     // The working folder is the workspace's root, which imports resolve
     // from.
     std::fs::write(root.path().join("helper.py"), "VALUE = 7\n").unwrap();
-    let cwd = p.run("import os; os.getcwd()").0;
+    // Resolved on both sides: a temporary folder's path may hold a link, or
+    // on Windows a short name (`RUNNER~1`), which the canonical form has not.
+    let cwd = p.run("import os; os.path.realpath(os.getcwd())").0;
     // Python's folder on Windows is without the `\\?\` of the canonical
     // form.
     let real = root.path().canonicalize().unwrap().display().to_string();
@@ -429,6 +431,30 @@ fn ctrl_c_interrupts_the_running_code_and_what_it_started() {
     assert_eq!(split(&events).2, Status::Interrupted);
     assert!(t.elapsed() < Duration::from_secs(10));
     assert_eq!(p.run("'alive'").0, "'alive'\n");
+}
+
+/// A WEEP started with Ctrl+C off, which Windows hands on to every process
+/// below it, starts a console that Ctrl+C reaches all the same.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_reaches_a_console_whatever_weep_inherited() {
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+    let Some(python) = python() else { return };
+    let root = tempfile::tempdir().unwrap();
+    // SAFETY: no handler is given; the process' own flag is set, then put
+    // back to its default once the console has it.
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1) };
+    let mut p = Probe::start(&python, root.path(), Vec::new());
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
+    p.session
+        .execute("import time\nprint('start')\nwhile True:\n    time.sleep(0.05)\n")
+        .unwrap();
+    p.until(|e| matches!(e, Event::Output { text, .. } if text.contains("start")));
+    p.session.interrupt().unwrap();
+    let events = p.until(|e| matches!(e, Event::Done(_)));
+    assert_eq!(split(&events).2, Status::Interrupted);
 }
 
 #[test]
