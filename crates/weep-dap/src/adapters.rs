@@ -161,6 +161,16 @@ pub(crate) fn listens(adapter: &AdapterCommand) -> bool {
     adapter.name == DLV
 }
 
+/// Whether the adapter tells the debuggee's exit code (`exited`) when it
+/// ends by itself. lldb-dap, debugpy and netcoredbg do. js-debug 1.117
+/// sends none (its sessions end with `terminated` alone), nor does
+/// java-debug 0.53.1, whose code has the event and never sends it; Delve
+/// only since 1.27.2, before which its console's "Process N has exited with
+/// status S" followed its `terminated`: a code is not waited for there.
+pub(crate) fn gives_exit_code(adapter: &AdapterCommand) -> bool {
+    !adapter.server && !listens(adapter) && adapter.name != JAVA_DEBUG
+}
+
 /// Whether the adapter's child sessions are reached at an address its
 /// `startDebugging` names (debugpy's listener for more clients), though
 /// it is no server of WEEP's starting: the session tree keeps such an
@@ -629,6 +639,23 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert!(got[1].starts_with("command source -s true \""));
         assert!(got[2].starts_with("settings append target.source-map /rustc/abc \""));
+    }
+
+    #[test]
+    fn a_code_is_waited_for_only_where_the_adapter_sends_one() {
+        let adapter = |name: &str, server| AdapterCommand {
+            name: name.into(),
+            program: "adapter".into(),
+            args: Vec::new(),
+            server,
+        };
+        for name in [LLDB_DAP, DEBUGPY, NETCOREDBG] {
+            assert!(gives_exit_code(&adapter(name, false)), "{name}");
+        }
+        assert!(!gives_exit_code(&adapter(JS_DEBUG, true)));
+        assert!(!gives_exit_code(&adapter(DLV, false)));
+        // A Java program that ended well was shown as failed.
+        assert!(!gives_exit_code(&adapter(JAVA_DEBUG, false)));
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //! (`nix-shell -p postgresql --run 'target/debug/deps/edit-<hash>'`).
 
 mod common;
+#[path = "scratch/stop.rs"]
+mod stop;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -394,8 +396,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop::stop(&mut self.child);
     }
 }
 

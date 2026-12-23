@@ -103,6 +103,8 @@ impl Machine {
             pipenv_venv_name: None,
             tool_vars: Vec::new(),
             installs: Vec::new(),
+            frameworks: Vec::new(),
+            homebrew: Vec::new(),
         }
     }
 
@@ -1398,5 +1400,83 @@ fn poetry_pipenv_and_hatch_asked_for_their_environments() {
     }
     if !ran {
         eprintln!("skipped: neither poetry, pipenv nor hatch on PATH");
+    }
+}
+
+/// Apple's `/usr/bin/python3` is run only with the developer tools' Python
+/// behind it: without, it asks on the screen to install them.
+#[test]
+fn apples_stub_is_passed_over_without_the_developer_tools() {
+    let m = Machine::new();
+    let apple = Path::new("/usr/bin/python3");
+    let tools = m.home().join("CommandLineTools");
+    let folders = [m.home().join("Xcode"), tools.clone()];
+    assert!(apple_stub(apple, &folders));
+    assert!(apple_stub(apple, &[]));
+    touch(&tools.join("usr/bin/python3"));
+    assert!(!apple_stub(apple, &folders));
+    // Another program is none, whatever is installed.
+    assert!(!apple_stub(Path::new("/usr/local/bin/python3"), &[]));
+}
+
+/// python.org's framework and Homebrew's kegs are listed with neither on
+/// `PATH`, and once with one there.
+#[cfg(unix)]
+#[test]
+fn python_orgs_framework_and_homebrews_kegs_are_found() {
+    use std::os::unix::fs::symlink;
+    let m = Machine::new();
+    let root = m.workspace();
+    let versions = m.home().join("Python.framework/Versions");
+    for minor in ["3.9", "3.13"] {
+        touch(
+            &versions
+                .join(minor)
+                .join("bin")
+                .join(format!("python{minor}")),
+        );
+        touch(&versions.join(minor).join("bin/python3"));
+    }
+    symlink("3.13", versions.join("Current")).unwrap();
+    let keg = m.home().join("Cellar/python@3.12/3.12.9");
+    touch(&keg.join("bin/python3.12"));
+    touch(&keg.join("bin/pip3.12"));
+    touch(&keg.join("libexec/bin/pip"));
+    symlink("../../bin/python3.12", keg.join("libexec/bin/python3")).unwrap();
+    let opt = m.home().join("opt");
+    fs::create_dir_all(&opt).unwrap();
+    for name in ["python@3.12", "python3", "python"] {
+        symlink(&keg, opt.join(name)).unwrap();
+    }
+    // Homebrew's own `bin`, on `PATH` in a terminal.
+    let brew = m.home().join("homebrew/bin");
+    fs::create_dir_all(&brew).unwrap();
+    symlink(keg.join("bin/python3.12"), brew.join("python3.12")).unwrap();
+    for path in [None, path_of(&[brew])] {
+        let env = Env {
+            frameworks: vec![versions.clone()],
+            homebrew: vec![opt.clone(), m.home().join("absent")],
+            ..m.env(path)
+        };
+        let found = discover_in(&root, &env);
+        assert_eq!(
+            keys(&found),
+            ["python.org:3.9", "python.org:3.13", "homebrew:python@3.12"]
+        );
+        let org = found.find("python.org:3.13").unwrap();
+        assert_eq!(org.path, [versions.join("3.13/bin")]);
+        assert_eq!(org.version, None);
+        let brewed = found.find("homebrew:python@3.12").unwrap();
+        let prefix = opt.join("python@3.12");
+        assert_eq!(
+            brewed.path,
+            [prefix.join("libexec/bin"), prefix.join("bin")]
+        );
+        let python = prefix.join("bin/python3.12");
+        for name in ["python", "python3", "python3.12"] {
+            assert_eq!(brewed.tool(name), Some(python.as_path()), "{name}");
+        }
+        let pip = prefix.join("libexec/bin/pip");
+        assert_eq!(brewed.tool("pip"), Some(pip.as_path()));
     }
 }

@@ -55,6 +55,10 @@ fn start() -> Option<Server> {
     let holder = tempfile::tempdir().unwrap();
     let dir = holder.path().to_path_buf();
     let data = dir.join("data");
+    // A temporary folder of its own: a server starting clears the `#sql`
+    // files out of the one it is given, another running server's too.
+    let tmp = data.with_extension("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     let made = if mariadb && cfg!(windows) {
         // Windows' `mariadb-install-db.exe` is another program, with its own
         // options; its `root` has no password from 127.0.0.1.
@@ -66,6 +70,7 @@ fn start() -> Option<Server> {
         Command::new("mariadb-install-db")
             .arg("--no-defaults")
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
             .args([
                 "--auth-root-authentication-method=normal",
                 "--skip-test-db",
@@ -78,6 +83,7 @@ fn start() -> Option<Server> {
             .arg("--no-defaults")
             .arg("--initialize-insecure")
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
             .output()
             .unwrap()
     };
@@ -96,6 +102,7 @@ fn start() -> Option<Server> {
     server
         .arg("--no-defaults")
         .arg(format!("--datadir={}", data.display()))
+        .arg(format!("--tmpdir={}", tmp.display()))
         .arg(format!("--socket={}", socket.display()))
         .arg(format!("--pid-file={}", dir.join("pid").display()))
         .arg(format!("--port={port}"))

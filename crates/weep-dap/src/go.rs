@@ -535,10 +535,12 @@ pub fn install(own: &Path, root: &Path) -> Result<PathBuf, String> {
 /// Whether the running process `pid` is a Go program, by its executable:
 /// a Go linker's ELF file has a `.go.buildinfo` section (every Go program
 /// since Go 1.13), its PE file the build info's magic at the head of its
-/// first writable data section ([`pe_has_build_info`]). Read from
-/// `/proc/<pid>/exe` on Linux and from the file Windows names for the
-/// process (`QueryFullProcessImageNameW`), nothing run; on other systems
-/// nothing is read and no process is taken as Go's (macOS: not seen).
+/// first writable data section ([`pe_has_build_info`]), its Mach-O file a
+/// `__go_buildinfo` section ([`macho_has_section`]). Read from
+/// `/proc/<pid>/exe` on Linux and from the file Windows
+/// (`QueryFullProcessImageNameW`) or macOS (`proc_pidpath`) names for the
+/// process, nothing run; on other systems nothing is read and no process
+/// is taken as Go's.
 pub fn is_go_process(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -553,11 +555,126 @@ pub fn is_go_process(pid: u32) -> bool {
             .and_then(|exe| std::fs::File::open(exe).ok())
             .is_some_and(|mut f| pe_has_build_info(&mut f).unwrap_or(false))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        process_image(pid)
+            .and_then(|exe| std::fs::File::open(exe).ok())
+            .is_some_and(|mut f| macho_has_section(&mut f, "__go_buildinfo").unwrap_or(false))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = pid;
         false
     }
+}
+
+/// The executable of the process `pid`, as macOS names it (a process of
+/// another user, or one gone, may give `None`).
+#[cfg(target_os = "macos")]
+pub(crate) fn process_image(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer outlives the call, its size is passed in, and the
+    // length written is checked before it is read.
+    let len = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    let len = usize::try_from(len).ok().filter(|n| *n > 0)?;
+    buf.truncate(len);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+/// Whether the Mach-O file `f` has a section named `name` in any segment:
+/// a 64-bit little-endian file (every Mac's, Intel and Apple silicon), or
+/// a universal one with any such slice. Its load commands read, nothing
+/// else.
+pub fn macho_has_section(
+    f: &mut (impl std::io::Read + std::io::Seek),
+    name: &str,
+) -> std::io::Result<bool> {
+    use std::io::SeekFrom;
+    const FAT: u32 = 0xcafe_babe;
+    const FAT_64: u32 = 0xcafe_babf;
+    let mut head = [0u8; 8];
+    f.seek(SeekFrom::Start(0))?;
+    f.read_exact(&mut head)?;
+    // The universal header and its table are big-endian.
+    let be32 = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let magic = be32(&head, 0);
+    if magic != FAT && magic != FAT_64 {
+        return macho_slice_has_section(f, 0, name);
+    }
+    let slices = be32(&head, 4) as usize;
+    // Java's class files share the magic; their version reads as a count
+    // far past any universal file's.
+    if slices > 16 {
+        return Ok(false);
+    }
+    let entry = if magic == FAT_64 { 32 } else { 20 };
+    let mut table = vec![0u8; slices * entry];
+    f.read_exact(&mut table)?;
+    for slice in table.chunks_exact(entry) {
+        let at = if magic == FAT_64 {
+            (u64::from(be32(slice, 8)) << 32) | u64::from(be32(slice, 12))
+        } else {
+            u64::from(be32(slice, 8))
+        };
+        if macho_slice_has_section(f, at, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`macho_has_section`] for the one Mach-O image that starts at `base`.
+fn macho_slice_has_section(
+    f: &mut (impl std::io::Read + std::io::Seek),
+    base: u64,
+    name: &str,
+) -> std::io::Result<bool> {
+    use std::io::SeekFrom;
+    const MAGIC_64: u32 = 0xfeed_facf;
+    const SEGMENT_64: u32 = 0x19;
+    const SEGMENT_SIZE: usize = 72;
+    const SECTION_SIZE: usize = 80;
+    let le32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut head = [0u8; 32];
+    f.seek(SeekFrom::Start(base))?;
+    f.read_exact(&mut head)?;
+    let size = le32(&head, 20) as usize;
+    if le32(&head, 0) != MAGIC_64 || size > 16 << 20 {
+        return Ok(false);
+    }
+    let mut commands = vec![0u8; size];
+    f.read_exact(&mut commands)?;
+    let mut rest = &commands[..];
+    for _ in 0..le32(&head, 16) {
+        if rest.len() < 8 {
+            return Ok(false);
+        }
+        let len = le32(rest, 4) as usize;
+        if len < 8 || len > rest.len() {
+            return Ok(false);
+        }
+        let (command, after) = rest.split_at(len);
+        if le32(command, 0) == SEGMENT_64 && len >= SEGMENT_SIZE {
+            // A section's name: 16 bytes, padded with zeros.
+            let sections = command[SEGMENT_SIZE..].as_chunks::<SECTION_SIZE>().0;
+            let found = sections.iter().any(|s| {
+                let end = s[..16].iter().position(|b| *b == 0).unwrap_or(16);
+                &s[..end] == name.as_bytes()
+            });
+            if found {
+                return Ok(true);
+            }
+        }
+        rest = after;
+    }
+    Ok(false)
 }
 
 /// The executable of the process `pid`, as Windows names it (a process of
@@ -957,6 +1074,55 @@ mod tests {
         assert!(!elf_has_section(&mut Cursor::new(b"#!/bin/sh\n".repeat(10)), ".x").unwrap());
         // This process is Rust's, not Go's.
         assert!(!is_go_process(std::process::id()));
+    }
+
+    #[test]
+    fn a_go_program_for_macos_is_known_by_its_section() {
+        use std::io::Cursor;
+        // A minimal 64-bit Mach-O file: its header, a load command that is
+        // no segment, and a segment with two sections, `name` the second.
+        fn macho(name: &str) -> Vec<u8> {
+            let mut commands = Vec::new();
+            commands.extend_from_slice(&0x1bu32.to_le_bytes());
+            commands.extend_from_slice(&24u32.to_le_bytes());
+            commands.extend_from_slice(&[0; 16]);
+            let mut segment = vec![0u8; 72 + 2 * 80];
+            segment[..4].copy_from_slice(&0x19u32.to_le_bytes());
+            segment[4..8].copy_from_slice(&(72u32 + 2 * 80).to_le_bytes());
+            segment[72..78].copy_from_slice(b"__data");
+            segment[152..152 + name.len()].copy_from_slice(name.as_bytes());
+            commands.extend(segment);
+            let mut f = vec![0u8; 32];
+            f[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+            f[16..20].copy_from_slice(&2u32.to_le_bytes());
+            f[20..24].copy_from_slice(&(commands.len() as u32).to_le_bytes());
+            f.extend(commands);
+            f
+        }
+        let has = |f: Vec<u8>| macho_has_section(&mut Cursor::new(f), "__go_buildinfo").unwrap();
+        assert!(has(macho("__go_buildinfo")));
+        // The name fills all 16 bytes: another section.
+        assert!(!has(macho("__go_buildinfoX")));
+        assert!(!has(macho("__const")));
+        assert!(!has(b"#!/bin/sh\n".repeat(10)));
+        // A universal file: any slice will do.
+        let universal = |slices: [Vec<u8>; 2]| {
+            let mut f = vec![0u8; 0x100];
+            f[..4].copy_from_slice(&0xcafe_babeu32.to_be_bytes());
+            f[4..8].copy_from_slice(&2u32.to_be_bytes());
+            for (i, slice) in slices.iter().enumerate() {
+                let at = f.len() as u32;
+                f[8 + i * 20 + 8..8 + i * 20 + 12].copy_from_slice(&at.to_be_bytes());
+                f.extend(slice);
+            }
+            f
+        };
+        assert!(has(universal([macho("__const"), macho("__go_buildinfo")])));
+        assert!(!has(universal([macho("__const"), macho("__data")])));
+        // A Java class file has the universal file's magic.
+        let mut class = vec![0u8; 64];
+        class[..8].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65]);
+        assert!(!has(class));
     }
 
     #[test]

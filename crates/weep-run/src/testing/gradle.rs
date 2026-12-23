@@ -460,7 +460,8 @@ impl GradleReader {
         match l.event.as_str() {
             "task" => {
                 if let Some(dir) = &l.dir {
-                    self.tasks.insert(l.task.clone(), PathBuf::from(dir));
+                    let dir = junit::spelled(Path::new(dir), &self.cwd);
+                    self.tasks.insert(l.task.clone(), dir);
                 }
             }
             "suite" => {

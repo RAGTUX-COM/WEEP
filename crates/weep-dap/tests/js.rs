@@ -1075,6 +1075,21 @@ fn processes_naming(needle: &str) -> Vec<u32> {
     out
 }
 
+/// The processes whose command line names `needle` (macOS has no `/proc`).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn processes_naming(needle: &str) -> Vec<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| line.contains(needle))
+        .filter_map(|line| line.trim().split(' ').next()?.parse().ok())
+        .filter(|pid| alive(*pid))
+        .collect()
+}
+
 /// A page in a headless Chromium: the browser found on this machine (or
 /// named by `WEEP_TEST_BROWSER`), a profile and a home of the test's own,
 /// a page served by the test itself; no network.
@@ -1092,6 +1107,12 @@ fn a_page_stops_in_a_headless_browser() {
     let source = root.join("app.js");
     let port = serve(root.clone());
     let profile = root.join(".profile");
+    let mut args = vec!["--headless=new", "--disable-gpu", "--no-first-run"];
+    // Under the scratch home Chrome finds no login keychain, and macOS asks
+    // on the screen to make one. (With the real home it has its own entry.)
+    if cfg!(target_os = "macos") {
+        args.push("--use-mock-keychain");
+    }
     let start = js::browser_launch(&BrowserLaunch {
         name: "page".into(),
         browser: Browser::Chrome,
@@ -1099,9 +1120,7 @@ fn a_page_stops_in_a_headless_browser() {
         web_root: root.clone(),
         executable: browser,
         user_data_dir: profile.clone(),
-        args: ["--headless=new", "--disable-gpu", "--no-first-run"]
-            .map(String::from)
-            .to_vec(),
+        args: args.into_iter().map(String::from).collect(),
         env: scratch_env(&root),
         skip_files: Vec::new(),
     });
@@ -1150,7 +1169,7 @@ fn a_page_stops_in_a_headless_browser() {
     drop(s);
     wait_gone(&[server], "the server after the browser session");
     // The browser went with the session: nothing runs on the profile.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let needle = profile.display().to_string();
         let deadline = Instant::now() + Duration::from_secs(20);

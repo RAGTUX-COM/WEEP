@@ -154,7 +154,8 @@ and data breakpoints (`Rung::NativeDebug`, as for Python). No startup hook and n
 `DOTNET_MODIFIABLE_ASSEMBLIES` on a debuggee: nothing armed unasked (Rider arms Hot Reload on
 every debug start). **Decided by the owner (2026-12-20), as recommended:** netcoredbg as above; macOS on Apple silicon
 without a .NET debugger is accepted for now (that netcoredbg has no release there is recalled,
-to check; building it from source is the later way).
+to check; building it from source is the later way). Since 2026-06 netcoredbg has a release for
+it, 3.2.0-1092: pinned 2026-12-22 (rung 4's record, "Apple silicon").
 
 ### 4. Tests: `dotnet test`, and which protocol
 
@@ -450,9 +451,8 @@ re-read when a rung is built.
 6. Completion and checks in project files (MSBuild properties, items, targets): a community
    MSBuild server exists (recalled, unchecked); package versions come from decision 8.
 7. Roslyn's syntax tree view: roslyn-ls's syntax-tree request (recalled) to check.
-8. The debugger on macOS Apple silicon: no netcoredbg release for it (checked at rung 4: the
-   3.1.3-1062 release's assets are Linux x64 and arm64, macOS x64, Windows x64); said in the
-   missing adapter's words, no install offered. Building netcoredbg from source is the later way.
+8. ~~The debugger on macOS Apple silicon: no netcoredbg release for it.~~ Settled 2026-12-22:
+   3.2.0-1092 has one, installed on the click as the other systems' are.
 9. ~~Debugging a test from its icon: rides on decision 4's protocol.~~ Settled at rung 4:
    `VSTEST_HOST_DEBUG=1` and netcoredbg's attach, from the icon and the Tests tool.
 10. Microsoft.Testing.Platform projects (TUnit; xUnit v3 and MSTest in that mode): their output
@@ -1472,9 +1472,10 @@ and the distributions'), else the pinned release in WEEP's adapters folder.
   executable keeps its mode, a zip, a tar called a zip refused); the real download was not
   run through WEEP, and the release's own Linux binary was not run on this NixOS machine
   (nixpkgs' build is the one tested).
-- **Apple silicon** has no netcoredbg build (its macOS release is x64's) and no other open .NET
-  debugger exists: there the missing words say so, with no link: "... WEEP cannot debug C# or
-  F# on this Mac for now. Running and testing work." (D.8, decision 3: accepted for now.)
+- **Apple silicon** had no netcoredbg build in 3.1.3 (its macOS release is x64's). 3.2.0-1092
+  (2026-06-25) has one, `netcoredbg-osx-arm64.zip`, pinned 2026-12-22 for that system alone:
+  `tests/dotnet.rs` passes with it on macOS 27.2 (launch, attach, a test's host, F#, exception
+  filters). The other systems stay on 3.1.3, the version they were tested with.
   Windows on Arm likewise has no pin; its words name building netcoredbg from source.
 - **Its environment**: netcoredbg starts under WEEP's .NET environment for the workspace
   (`weep_toolchain::dotnet::environment_at`). Managed debugging goes through the runtime's own

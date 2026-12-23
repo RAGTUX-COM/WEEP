@@ -331,4 +331,15 @@ fn a_kill_ends_a_busy_session_and_input_is_refused() {
     p.session.kill();
     let events = p.until(|e| matches!(e, Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Exited(_))));
+    // `dotnet fsi` runs F# Interactive as a child of its own: it goes too.
+    #[cfg(unix)]
+    {
+        let group = -(p.session.pid() as libc::pid_t);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // SAFETY: signal 0 only asks whether the group has a process.
+        while unsafe { libc::kill(group, 0) } == 0 {
+            assert!(Instant::now() < deadline, "left running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }

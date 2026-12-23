@@ -349,7 +349,7 @@ impl Connection {
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
         let pid = child.id();
         let watchdog = if group {
-            crate::server::watchdog(pid)
+            crate::server::watchdog(pid, None)
         } else {
             None
         };
@@ -511,6 +511,13 @@ impl Connection {
     /// launching one).
     pub fn is_attach(&self) -> bool {
         self.attach
+    }
+
+    /// Whether a `disconnect` went out and neither its answer nor the end of
+    /// the link came yet.
+    pub fn is_parting(&self) -> bool {
+        self.phase != Phase::Over
+            && (self.pending.values()).any(|(_, p)| matches!(p, Pending::Disconnect))
     }
 
     /// Whether the session is over (the adapter exited or was killed).

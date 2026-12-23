@@ -1873,7 +1873,8 @@ takes no password, so the password rows are PostgreSQL's alone.
 | SQL highlighting, folds, outline | Not seen | Not seen | Not seen | Tested in `weep-syntax` |
 | Light theme | Not seen | Not seen | Not seen | |
 | A second window on one workspace | Not seen | Not seen | Not seen | |
-| macOS, Windows (and their keyrings) | Not seen | Not seen | Not seen | |
+| macOS and its Keychain (2026-12-22) | Seen | Not seen | Seen | `docs/platform-checks.md` |
+| Windows (and its keyring) | Not seen | Not seen | Not seen | |
 | Step 16: the form's encryption and SSH fields | n/a | n/a | Seen, both skins (2026-12-22): the chips, the CA file, the tunnel's fields, Key file's field; an edited row read back | MySQL's chips (its client's words) tested, not seen |
 | Step 16: an encrypted and a tunnelled connection in the explorer | n/a | n/a | Seen, both skins: "PostgreSQL 17.12, TLS 1.3" (`verify-full`, a scratch CA); through a scratch `sshd` the tree read, its note cut by the panel's width. Joined (2026-12-22): "PostgreSQL 17.12, TLS, SSH" with the whole in the tooltip, both skins (the tui skin's cells still cut it at the panel's default width, the tooltip whole) | MySQL 8.4.11 over `verify-full` seen, both skins (joined) |
 | Step 16: the unknown SSH host's question, Trust and Connect | n/a | n/a | Seen, Fleet: the fingerprint, the key added to the (scratch) known hosts, the connect went on. Joined: the tui skin's dialog; the passphrase prompt (asked, a wrong one asked again with "SSH did not take it", a right one taken), both skins; a changed host key refused, its words in the row's tooltip, Fleet | The refusal's tooltip runs past the window's edge (one long line) |

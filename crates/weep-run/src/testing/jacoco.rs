@@ -321,7 +321,7 @@ fn gradle_cover_on(
     for (project, file) in gradle_reports(&said) {
         if let Ok(text) = std::fs::read_to_string(&file) {
             any = true;
-            files.extend(file_hits(&text, &project));
+            files.extend(file_hits(&text, &junit::spelled(&project, root)));
         }
         let _ = std::fs::remove_file(&file);
     }

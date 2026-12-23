@@ -196,6 +196,8 @@ impl Harness {
                     R::METHOD
                 ),
                 Err(e) if e.code == -32801 => {}
+                // FsAutoComplete, before its first check of the file ended.
+                Err(e) if e.message.starts_with("No check results found") => {}
                 Err(e) => panic!("{} answered an error: {e:?}", R::METHOD),
             }
             assert!(Instant::now() < deadline, "{} timed out", R::METHOD);

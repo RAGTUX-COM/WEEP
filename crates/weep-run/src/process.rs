@@ -146,6 +146,14 @@ impl Run {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // The folder as WEEP spells it, as a shell's `cd` leaves it: `/tmp`
+        // and `/var` are links on macOS, and a tool that asks the system
+        // alone (Go, for the files a panic names) says `/private/tmp/…`,
+        // which would open beside the workspace's own `/tmp/…`.
+        #[cfg(target_os = "macos")]
+        if command.cwd.is_absolute() && !command.env.iter().any(|(k, _)| k == "PWD") {
+            cmd.env("PWD", &command.cwd);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -541,6 +549,40 @@ mod tests {
     }
 
     /// The pids of the running processes whose command line is `argv`.
+    #[cfg(target_os = "macos")]
+    fn running(argv: &[&str]) -> Vec<u32> {
+        let want = argv.join(" ");
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-axo", "pid=,args="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim_start().split_once(' '))
+            .filter(|(_, args)| args.trim() == want)
+            .filter_map(|(pid, _)| pid.parse().ok())
+            .collect()
+    }
+
+    /// Whether the process `pid` is in the state `letter` (`Z`, a zombie;
+    /// `T`, stopped), `gone` when there is none.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn in_state(pid: u32, letter: char, gone: bool) -> bool {
+        if cfg!(target_os = "linux") {
+            return std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map_or(gone, |s| s.contains(&format!(") {letter} ")));
+        }
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        match String::from_utf8_lossy(&out.stdout).trim() {
+            "" => gone,
+            state => state.starts_with(letter),
+        }
+    }
+
+    /// The pids of the running processes whose command line is `argv`.
     #[cfg(target_os = "linux")]
     fn running(argv: &[&str]) -> Vec<u32> {
         let want: Vec<u8> = argv
@@ -556,7 +598,7 @@ mod tests {
     }
 
     /// Waits until `done`, for a few seconds at most; whether it was.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn until(mut done: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
@@ -569,10 +611,10 @@ mod tests {
     }
 
     /// Ends the test's own sleeps whatever the test found.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct Cleanup(Vec<&'static str>);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for pid in self.0.iter().flat_map(|d| running(&["sleep", d])) {
@@ -583,7 +625,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn stopping_ends_everything_the_run_started() {
         let _cleanup = Cleanup(vec!["3111.71", "3112.71"]);
@@ -600,7 +642,7 @@ mod tests {
         assert!(until(|| gone() && gone2()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn stopping_reaches_a_child_whose_parent_has_exited() {
         let _cleanup = Cleanup(vec!["3113.71"]);
@@ -613,10 +655,7 @@ mod tests {
         }));
         // The shell has exited (a zombie until it is reaped); the sleep
         // still holds the pipes, so nothing else arrives.
-        let stat = format!("/proc/{}/stat", run.pid());
-        assert!(until(
-            || std::fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z "))
-        ));
+        assert!(until(|| in_state(run.pid(), 'Z', true)));
         assert_eq!(events, vec![Event::Line("started".into())]);
         let stopped = Instant::now();
         run.kill();
@@ -626,7 +665,7 @@ mod tests {
         assert!(until(|| running(&["sleep", "3113.71"]).is_empty()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn stopping_leaves_processes_outside_the_group() {
         // This test's own process (and its group) is outside too.
@@ -770,6 +809,8 @@ mod tests {
         let mut scripts = vec!["read x </dev/tty"];
         if cfg!(target_os = "linux") {
             scripts.push("stty -F /dev/tty sane");
+        } else if cfg!(target_os = "macos") {
+            scripts.push("stty -f /dev/tty sane");
         }
         for script in scripts {
             let command = Command::shell(script, Path::new("."));
@@ -785,7 +826,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn stopping_ends_a_stopped_run() {
         let _cleanup = Cleanup(vec!["3116.71"]);
@@ -794,10 +835,7 @@ mod tests {
         assert!(until(|| !running(&["sleep", "3116.71"]).is_empty()));
         let pid = run.0.pid() as libc::pid_t;
         unsafe { libc::kill(-pid, libc::SIGSTOP) };
-        let stat = format!("/proc/{pid}/stat");
-        assert!(until(
-            || std::fs::read_to_string(&stat).is_ok_and(|s| s.contains(") T "))
-        ));
+        assert!(until(|| in_state(run.0.pid(), 'T', false)));
         let stopped = Instant::now();
         run.0.kill();
         assert_eq!(drain(&mut run.0), vec![Event::Exited(None)]);
@@ -805,7 +843,7 @@ mod tests {
         assert!(until(|| running(&["sleep", "3116.71"]).is_empty()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_run_leads_its_own_session_and_group() {
         let _cleanup = Cleanup(vec!["3117.71"]);
@@ -867,6 +905,31 @@ mod tests {
         }
     }
 
+    /// A folder reached through a link is `PWD` as WEEP spells it, unless
+    /// the row sets its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_run_is_told_its_folder_as_weep_spells_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut command = Command {
+            program: "/usr/bin/printenv".into(),
+            args: vec!["PWD".into()],
+            cwd: link.clone(),
+            env: Vec::new(),
+            display: String::new(),
+        };
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        let spelled = Event::Line(link.display().to_string());
+        assert_eq!(drain(&mut run).remove(0), spelled);
+        command.env = vec![("PWD".into(), "/own".into())];
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        assert_eq!(drain(&mut run).remove(0), Event::Line("/own".into()));
+    }
+
     #[test]
     fn a_missing_program_is_an_error() {
         let command = Command {
@@ -880,23 +943,23 @@ mod tests {
     }
 
     /// A shell script's `go` file, and the number it last wrote to `n`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn written(path: &Path) -> u64 {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         text.trim().parse().unwrap_or(0)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct StopLeft<'a>(&'a LeftRuns);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     impl Drop for StopLeft<'_> {
         fn drop(&mut self) {
             self.0.stop();
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_left_run_keeps_printing_until_it_is_stopped() {
         for script in [
@@ -927,7 +990,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_left_run_can_print_more_than_a_pipe_holds() {
         for print in [
@@ -945,7 +1008,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_run_left_with_a_full_pipe_goes_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -971,7 +1034,7 @@ mod tests {
         assert_eq!(written(&n), 300);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn leaving_a_run_lets_its_unfinished_line_go() {
         let dir = tempfile::tempdir().unwrap();

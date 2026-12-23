@@ -607,8 +607,8 @@ fn a_running_program_is_attached_to_by_its_process_id() {
         std::thread::sleep(Duration::from_millis(50));
     };
     // Known as .NET's though named as its project (on Linux by its maps,
-    // on Windows by its `coreclr.dll`).
-    if cfg!(any(target_os = "linux", windows)) {
+    // on Windows by its `coreclr.dll`, on macOS by the files beside it).
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         assert!(dotnet::is_dotnet("Loop", pid));
     }
     let start = weep_dap::attach_to(weep_dap::NETCOREDBG, "Loop", pid, &root)

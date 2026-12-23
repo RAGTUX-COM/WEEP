@@ -54,7 +54,7 @@ and Win32 as Wine has them; nothing about Windows' own behaviour.
   release build; not seen, the flag is what every other crate's spawns use).
 - macOS: nothing compiled or ran for it in this pass; the type-check of 2026-12-13 predates
   C and C++'s rungs 2, 3 and 5, the Python pack, the databases' revisit and the packs, whose
-  macOS items below are all still to do.
+  macOS items below were gone through on 2026-12-22.
 - The app's own tests, `tools/windows/cross.sh test -p weep --bins`: 895 passed (py_debug's
   two among them, after their expected paths were joined as Windows joins them).
 
@@ -114,6 +114,8 @@ and Win32 as Wine has them; nothing about Windows' own behaviour.
     nothing outside a developer environment; the tests ran with Build Tools 2022's `LIB` and
     `INCLUDE`.
 - **macOS**, with the same tools: `cargo test -p weep-dap --test js`.
+  Seen 2026-12-22, on macOS 27.2 (Apple silicon), js-debug 1.140: it passes, Chrome started with
+  `--use-mock-keychain` (with a scratch `HOME` it otherwise asks for a login keychain).
 
 ## Web
 
@@ -223,6 +225,13 @@ macOS:
 3. Items 4, 5, 8, 9 and 10 above (`pgrep -fl node` for `Get-Process node`; no console window
    to watch for).
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), in the app: 1 as written; 2, no `node`
+left within a second (the empty socket folder stayed; the watchdog now removes it, tested below
+the GUI); of 3, a Vitest test stopped in its fork (Vitest's own 5 s limit then fails a test held
+longer), Chrome debugged and only its own window closed by Stop, a missing server said once,
+Prettier on save. Fixed (every system): the first component of a workspace whose vtsls already ran
+got no answers from it; vtsls is now started again with Vue's plugin.
+
 ## Databases, with the keyrings
 
 Windows (Credential Manager, Windows Credentials):
@@ -254,6 +263,12 @@ gpui's, not in weep-db: nothing of it ran.
 
 macOS (Keychain Access, the login keychain): items 1 to 6. Also note whether macOS asks to
 let WEEP use the keychain item after a rebuild (an unsigned build is a new program to it).
+
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), in the app: 1 to 5 as written (an
+internet password, server `weep://connection/<key>`). After a rebuild macOS does ask, an ad-hoc
+signature being a new program to it, and WEEP says "connecting" until the answer. 6: the tree, the
+grid, a cell edited and submitted, completion, a CSV file as text and as a table. Fixed: a double
+click opened the cell's editor and left the focus on the grid, so typing missed it (every system).
 
 ## C and C++
 
@@ -395,6 +410,13 @@ macOS (Xcode's command line tools):
 3. Items 6, 8 to 12 with Homebrew's or Kitware's CMake (Unix Makefiles or Ninja; no
    multi-configuration folder unless Xcode's generator is asked for).
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), CMake 4.1, Make and Ninja: clangd's
+problems, completion and hints; lldb-dap through `xcrun` (its first start took over 5 s); a target
+run, stopped and debugged, GoogleTest's rows, a compile error in Problems. Not seen in the app:
+Catch2, CTest rows, `x.C`, `lsp.clangd.arguments`. A file open before the first configure keeps
+clangd's "file not found" until it is edited. Fixed: a run's `PWD` named WEEP's folder, not the
+run's.
+
 ## Python
 
 Windows (python.org's installer, then a project with a `.venv` made by `python -m venv` and
@@ -474,6 +496,14 @@ one by `uv venv`, `pytest` and `debugpy` in them; basedpyright and Ruff):
 macOS (Homebrew's Python and python.org's, a `.venv`): items 1 to 6 (`bin/python3`; pyenv's
 shims on `PATH` are passed over and never run). Not looked at either.
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), Python 3.13 and a `.venv`, in the app:
+the status item and the selector, basedpyright's and Ruff's problems, a pytest failure in the
+Tests tool, a test debugged with debugpy. Homebrew's and python.org's Pythons are now found with
+neither on `PATH` (an app opened from the Finder; tested on made-up folders, neither being
+installed). Fixed (every system): with a child process under debugpy its output came twice and its
+end could take the whole session with it. debugpy's own attach by process id times out here. Not
+checked: pyenv, conda.
+
 The pack's last passes (2026-12-22: the project's tools, the console, environments and paths),
 on Windows:
 
@@ -539,6 +569,9 @@ on Windows:
 macOS: items 8 to 13, with Poetry's `~/Library/Caches/pypoetry/virtualenvs`, the console's
 Ctrl+C (a process group's SIGINT, as Linux), and `sys_platform == "darwin"` for 13.
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100): the console and its Ctrl+C in the app;
+the rest by the library tests only.
+
 ## Packs and the pack index
 
 Windows:
@@ -581,6 +614,10 @@ Windows:
 
 macOS: items 1 to 4 (`--check-pack` from Terminal).
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), in the app: 1 to 4, from a folder, a
+zip and the index on weep.cc, the sample pack's settings page too. Its `tap` runner is on no
+language's row, so the app has nothing to start it with.
+
 ## The databases' revisit and the MCP server
 
 Windows (and macOS): the revisit's surfaces (`docs/databases.md`, "What was seen": the
@@ -598,6 +635,13 @@ server, finds it in `Get-NetTCPConnection -State Listen` on 127.0.0.1 alone, wri
 the tools and calls `list_connections`. DuckDB 2.0.1's `duckdb.dll`, installed through
 `library::install` and loaded: it imports only `KERNEL32`, `WS2_32` and `RstrtMgr`
 (`dumpbin /dependents`), so it needs no C++ runtime.
+
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100): the server listens on 127.0.0.1 alone,
+401 without the token, a client in WEEP's terminal lists the connections, an agent's question
+shows as a card, a CSV file imported on Allow. Fixed (every system): the frame rate counter, on by
+default, covered the card's Allow and Deny; an import was refused, "the connection is not open:
+ask for its schema first", where the kept catalog answered for the schema and so opened nothing:
+it now opens it.
 
 ## Encrypted connections and SSH tunnels (2026-12-22)
 
@@ -619,6 +663,8 @@ a public authority signed, a managed PostgreSQL or MySQL say):
 2. macOS: the roots are the Keychain's (`security-framework`, the System Roots and the user's
    trust settings). As 1; also a root the user marked "Never Trust" in Keychain Access is
    refused.
+   Seen 2026-12-22, on macOS 27.2: 150 roots load without an error and a public server is
+   trusted by them. "Never Trust" not checked: the machine's trust settings were left alone.
 3. Both: a CA file named with a Windows path (`C:\certs\ca.pem`) or `~/certs/ca.pem`; a client
    certificate and key exported from the system's store as PEM.
    2026-12-22, on Windows 11: `C:\certs\ca.pem` is kept as written and read as absolute;
@@ -674,9 +720,17 @@ SSH (`ssh` is the system's OpenSSH client):
 4. macOS: `/usr/bin/ssh`; the agent is launchd's (`SSH_AUTH_SOCK` as WEEP was started: from the
    Dock, not a terminal); a key whose passphrase the Keychain keeps (`UseKeychain yes`,
    `AddKeysToAgent yes`) connects without WEEP's prompt. As 2 and 3 with `~/.ssh/known_hosts`.
+   2026-12-22, on macOS 27.2, below the GUI: weep-db's `secure` tests pass with Apple's `ssh` and
+   scratch `sshd`s. Fixed (every Unix): a killed WEEP left its tunnel's `ssh` running. Not
+   checked: a passphrase kept by the Keychain, a start from the Dock. Two faults of the tests:
+   OpenSSH since 9.8 refuses an address after a few failed logins (now off in the scratch
+   server), and each PostgreSQL killed outright left one of macOS' 32 shared memory segments
+   behind, until none started any more (now asked to quit first).
 5. Both: an alias of `~/.ssh/config` with `ProxyJump` connects (after the jump host is known); a
    tunnel whose network goes (Wi-Fi off) ends within some 45 s (`ServerAliveInterval` 15, three
    misses) and the connection says it was lost.
+   2026-12-22, on macOS 27.2, below the GUI: the `ProxyJump` tunnel opens; with the network
+   stalled it ended after 59 s.
 
 ## The databases' work of 2026-12-22 joined (steps 16 and 17)
 
@@ -795,6 +849,12 @@ macOS (Intel and Apple Silicon): items 1 to 5, with Delve's own code signing (`d
 `DevToolsSecurity -enable`; note the words), the usual folders `/usr/local/go` and
 `/opt/homebrew/opt/go/libexec`.
 
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), Go 1.26.10, Delve 1.27.2 and 1.28.0:
+gopls, a panicking test, `main` run and debugged in the app; `tests/go.rs` passes. Developer mode
+was on already, so macOS asked nothing. Fixed: a Go process was not recognised for an attach (no
+`/proc`; now by its Mach-O build info), and a terminal's relative links ignored `cd`. Not checked:
+the usual folders.
+
 ## C# and F#, rungs 5 and 6
 
 Built and seen on Linux only (`docs/csharp.md`, "The join" and its "What was seen"); it
@@ -893,8 +953,13 @@ tools from a lane's worktree, no WEEP window opened. What needs the app stays op
 macOS (Intel and Apple Silicon): items 1 to 11 with the paths' usual forms (the user's
 `NuGet.Config` is `~/.nuget/NuGet/NuGet.Config`, WEEP's folders under `~/Library`), Ctrl+C in
 F# Interactive as SIGINT, and the short `TMPDIR` .NET's sockets need (104 bytes there). Rung
-4's debugger has no adapter on Apple Silicon, which rungs 5 and 6 do not change: the tree's
-Debug says so.
+4's debugger on Apple Silicon is netcoredbg 3.2.0-1092, installed on the click.
+
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), SDK 10.0.404 from Nix, in the app:
+Roslyn's hints, a project run, netcoredbg installed on the click and stopping at a breakpoint, F#
+Interactive and its Ctrl+C (fixed, every Unix: a console started where SIGINT was ignored could
+not be interrupted). Packages, EF Core and coverage by the library tests only. Not checked: the
+`.pkg`'s and Homebrew's SDK (read from made-up folders in tests), an Intel Mac.
 
 ## Java and Kotlin
 
@@ -980,4 +1045,12 @@ selector's list; `/usr/bin/java` with no JDK installed is Apple's stub (it opens
 note whether the probe's `java -version` shows one); WEEP's cache under `~/Library/Caches`
 (no space in it: the registry option is said); the Kotlin server's own JDK passes Gatekeeper
 or not.
+
+Seen 2026-12-22, on macOS 27.2 (Apple silicon, Rust 1.100), JDK 21 (Zulu) from Nix, in the app:
+JDT LS's hints, a `main` run and debugged, the selector. Gradle, Maven, JUnit and JaCoCo by the
+library tests. With no JDK Apple's `/usr/bin/java` is now passed over by discovery (fixed), but a
+`java-source-run` row and JDT LS' launcher still reach it. Fixed: reports naming `/private/...`
+matched no file of the workspace; a debugged program that ended well was marked failed, java-debug
+sending no exit code (every system). Not checked: Homebrew's JDKs. Kotlin's launchers are not
+notarized.
 

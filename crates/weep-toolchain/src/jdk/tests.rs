@@ -657,6 +657,137 @@ fn a_java_server_is_told_the_chosen_jdk() {
     }
 }
 
+/// macOS' `/usr/bin/java` is Apple's launcher: `PATH`'s JDK is the newest
+/// of the `JavaVirtualMachines` folders, which it runs, and with none there
+/// it is no JDK: nothing found, nothing to probe (it is never started).
+#[test]
+fn apples_java_is_the_jdk_it_launches() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = real_path(dir.path()).unwrap();
+    let bin = d.join("usr/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let java = bin.join(exe("java"));
+    std::fs::write(&java, "").unwrap();
+    let home = d.join("Users/u");
+    let mut parents = vec![Parent::new("system", d.join(JAVA_VIRTUAL_MACHINES))];
+    parents.push(Parent::new("user", home.join(JAVA_VIRTUAL_MACHINES)));
+    parents.push(Parent {
+        prefix: Some("openjdk"),
+        ..Parent::new("Homebrew", d.join("opt"))
+    });
+    let env = Env {
+        path: path_of(&[&bin]),
+        parents,
+        apple_java: Some(java.clone()),
+        ..Env::default()
+    };
+    // No JDK: no toolchain, by discovery, by its path or by its folder.
+    let found = discover_in(&d, &env);
+    assert!(found.toolchains.is_empty(), "{:?}", found.toolchains);
+    assert_eq!(found.detected, None);
+    assert_eq!(from_folder(&java), None);
+    assert_eq!(from_folder(&d.join("usr")), None);
+    // Homebrew's alone: found, but not what the launcher runs.
+    let brew = d.join("opt/openjdk/libexec/openjdk.jdk/Contents/Home");
+    jdk_at(&brew, "26.0.1", "Homebrew");
+    let found = discover_in(&d, &env);
+    assert_eq!(found.reason.as_deref(), Some("newest found"));
+    assert!(server::environment_jdk(&found.toolchains, false).is_none());
+    // The newest of the system's folder and the user's, whatever Homebrew
+    // has: a shell's `java`, which the server is told of where it moves.
+    let system = d.join(JAVA_VIRTUAL_MACHINES);
+    let at = |parent: &Path, name: &str| parent.join(name).join("Contents/Home");
+    jdk_at(
+        &at(&system, "temurin-11.jdk"),
+        "11.0.25",
+        "Eclipse Adoptium",
+    );
+    let user = home.join(JAVA_VIRTUAL_MACHINES);
+    jdk_at(&at(&user, "corretto-17.jdk"), "17.0.13", "Amazon.com Inc.");
+    let found = discover_in(&d, &env);
+    let corretto = canonical(&at(&user, "corretto-17.jdk"));
+    assert_eq!(found.reason.as_deref(), Some("PATH"));
+    assert_eq!(found.detected.as_deref(), Some(corretto.as_str()));
+    assert_eq!(found.toolchains.len(), 3, "each home once");
+    let jdk = server::server_jdk(None, &found.toolchains, false);
+    assert_eq!(jdk.told.map(|t| t.key), Some(corretto));
+    assert_eq!(jdk.home, Some(PathBuf::from(canonical(&brew))));
+}
+
+/// Homebrew's layout: `opt/openjdk@21` and `opt/openjdk` are links to one
+/// keg in the `Cellar`, whose `bin/java` is a link into its `libexec`'s
+/// bundle; a `java` of the prefix's `bin` leads there too.
+#[cfg(unix)]
+#[test]
+fn homebrews_kegs_are_found_once_through_their_links() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let d = real_path(dir.path()).unwrap();
+    let keg = d.join("Cellar/openjdk@21/21.0.5");
+    let home = keg.join("libexec/openjdk.jdk/Contents/Home");
+    jdk_at(&home, "21.0.5", "Homebrew");
+    for folder in ["opt", "bin", "Cellar/openjdk@21/21.0.5/bin"] {
+        std::fs::create_dir_all(d.join(folder)).unwrap();
+    }
+    symlink(
+        "../libexec/openjdk.jdk/Contents/Home/bin/java",
+        keg.join("bin/java"),
+    )
+    .unwrap();
+    for name in ["openjdk", "openjdk@21"] {
+        symlink("../Cellar/openjdk@21/21.0.5", d.join("opt").join(name)).unwrap();
+    }
+    symlink("../opt/openjdk@21/bin/java", d.join("bin/java")).unwrap();
+    let mut env = Env {
+        parents: vec![Parent {
+            prefix: Some("openjdk"),
+            ..Parent::new("Homebrew", d.join("opt"))
+        }],
+        ..Env::default()
+    };
+    let found = discover_in(&d, &env);
+    assert_eq!(found.toolchains.len(), 1, "one keg");
+    assert_eq!(found.toolchains[0].key, home.display().to_string());
+    assert_eq!(found.toolchains[0].source, "Homebrew");
+    env.path = path_of(&[&d.join("bin")]);
+    let found = discover_in(&d, &env);
+    assert_eq!(found.toolchains[0].source, "PATH");
+    for named in ["opt/openjdk@21", "opt/openjdk/bin/java", "bin/java"] {
+        let t = from_folder(&d.join(named)).expect(named);
+        assert_eq!(t.key, home.display().to_string(), "{named}");
+    }
+}
+
+/// This Mac's `/usr/libexec/java_home` against the list (it prints and
+/// opens nothing, with a JDK or none): the JDK it answers is found, and is
+/// the one `/usr/bin/java` alone on `PATH` means; where it answers none
+/// neither does `/usr/bin/java`.
+#[cfg(target_os = "macos")]
+#[test]
+fn java_homes_answer_is_the_jdk_of_apples_java() {
+    let out = std::process::Command::new("/usr/libexec/java_home")
+        .env_remove("JAVA_HOME")
+        .env_remove("JAVA_VERSION")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let answer = (out.status.success() && !said.is_empty())
+        .then(|| from_folder(Path::new(&said)).expect("a home"));
+    eprintln!("java_home: {:?}", answer.as_ref().map(|t| &t.key));
+    let env = Env {
+        path: Some("/usr/bin".into()),
+        java_home: None,
+        ..Env::from_process()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let found = discover_in(dir.path(), &env);
+    for t in &found.toolchains {
+        eprintln!("{} {}: {}", t.source, t.name, t.key);
+    }
+    let on_path = found.toolchains.iter().find(|t| t.source == "PATH");
+    assert_eq!(on_path.map(|t| &t.key), answer.as_ref().map(|t| &t.key));
+}
+
 /// The owner's decision of 2026-12-22 (`docs/java.md` point 10): with
 /// nothing chosen a Java server is told no JDK and runs on the
 /// environment's (`JAVA_HOME`'s, else `PATH`'s), as .NET's servers keep the

@@ -578,9 +578,8 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
         other => panic!("{other:?}"),
     }
 
-    // Windows: the tunnel's `ssh.exe` is gone after the connection closes,
-    // and after the process holding it is killed (its Job Object).
-    #[cfg(windows)]
+    // The tunnel's `ssh` is gone after the connection closes, and after the
+    // process holding it is killed (Windows' Job Object, Unix' watchdog).
     {
         let local = free_port();
         let ssh = Ssh {
@@ -601,10 +600,7 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
         assert_eq!(one(&mut session, "SELECT 1"), "1");
         assert!(!tunnel_pids(local).is_empty());
         drop(session);
-        assert!(
-            gone(local),
-            "ssh.exe still forwards {local} after the close"
-        );
+        assert!(gone(local), "ssh still forwards {local} after the close");
 
         let local = free_port();
         let mut holder = Command::new(std::env::current_exe().unwrap())
@@ -618,7 +614,9 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
                 "WEEP_TEST_HOLD",
                 format!(
                     "{}|{}|{}",
-                    sshd.dir.join("ssh.cmd").display(),
+                    sshd.dir
+                        .join(if cfg!(windows) { "ssh.cmd" } else { "ssh" })
+                        .display(),
                     sshd.port,
                     local
                 ),
@@ -636,16 +634,16 @@ fn an_ssh_tunnel_asks_about_an_unknown_host_takes_a_passphrase_and_is_lost_as_a_
             assert!(out.read_line(&mut line).unwrap() > 0, "the holder ended");
         }
         assert!(!tunnel_pids(local).is_empty());
-        // Killed as Task Manager's End task kills it: no destructor runs.
+        // Killed as Task Manager's End task or `kill -9` kills it: no
+        // destructor runs.
         holder.kill().unwrap();
         let _ = holder.wait();
-        assert!(gone(local), "ssh.exe outlived the process holding it");
+        assert!(gone(local), "ssh outlived the process holding it");
     }
 }
 
 /// Run by the test above as a child process: opens a tunnel and waits to
 /// be killed.
-#[cfg(windows)]
 #[test]
 #[ignore = "a helper of the SSH tunnel test"]
 fn a_tunnel_held_for_a_parent() {
@@ -684,8 +682,21 @@ fn tunnel_pids(local: u16) -> Vec<u32> {
         .collect()
 }
 
-/// Whether no `ssh.exe` forwards `local` within a few seconds.
-#[cfg(windows)]
+/// The pids of the `ssh` processes forwarding the local port `local`.
+#[cfg(not(windows))]
+fn tunnel_pids(local: u16) -> Vec<u32> {
+    // `pgrep` ends with 1 where nothing matches: no `run`.
+    let out = Command::new("pgrep")
+        .args(["-f", &format!("127.0.0.1:{local}:")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect()
+}
+
+/// Whether no `ssh` forwards `local` within a few seconds.
 fn gone(local: u16) -> bool {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {

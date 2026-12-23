@@ -179,7 +179,10 @@ pub fn host_pid(line: &str) -> Option<u32> {
 /// Whether a running process is a .NET program: the `dotnet` host by its
 /// name, or any program with the runtime loaded (on Linux `libcoreclr.so`
 /// in the process's maps, on Windows `coreclr.dll` among its modules), an
-/// apphost named as its project among them.
+/// apphost named as its project among them. On macOS an apphost is known by
+/// its files ([`is_apphost`]): asking for every region mapped by every
+/// process the attach dialog lists would be slow. One published as a single
+/// file has none beside it and is not known there.
 pub fn is_dotnet(process: &str, pid: u32) -> bool {
     let file = process
         .rsplit(['/', '\\'])
@@ -200,7 +203,23 @@ pub fn is_dotnet(process: &str, pid: u32) -> bool {
     if weep_toolchain::job::has_module(pid, "coreclr.dll") {
         return true;
     }
-    false
+    #[cfg(target_os = "macos")]
+    let apphost = crate::go::process_image(pid).is_some_and(|exe| is_apphost(&exe));
+    #[cfg(not(target_os = "macos"))]
+    let apphost = false;
+    apphost
+}
+
+/// Whether the program `exe` is a .NET project's apphost: its assembly and
+/// the `runtimeconfig.json` its host reads lie beside it under its name.
+#[cfg(target_os = "macos")]
+fn is_apphost(exe: &Path) -> bool {
+    let beside = |suffix: &str| {
+        let mut path = exe.as_os_str().to_owned();
+        path.push(suffix);
+        Path::new(&path).is_file()
+    };
+    beside(".runtimeconfig.json") && beside(".dll")
 }
 
 /// Whether a `/proc/<pid>/maps` text has the .NET runtime mapped.
@@ -283,8 +302,8 @@ pub fn find(own: Option<&Path>) -> Option<AdapterCommand> {
 }
 
 /// What to say where [`find`] found nothing: where it is looked for, and
-/// what brings it; on a system it has no build for, that there is no .NET
-/// debugger there for now (estimate: the words).
+/// what brings it; on a system WEEP has no release pinned for, that it is
+/// the user's to put on `PATH` (estimate: the words).
 pub fn missing() -> String {
     missing_for(std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -296,11 +315,6 @@ pub(crate) fn missing_for(os: &str, arch: &str) -> String {
              PATH, or its release {} in WEEP's adapters folder ({}).",
             r.version, r.url
         ),
-        None if os == "macos" => "Debugging C# and F# needs netcoredbg, which has no build for \
-             Apple silicon (its macOS release is for Intel Macs), and no other open .NET \
-             debugger exists: WEEP cannot debug C# or F# on this Mac for now. Running and \
-             testing work."
-            .to_string(),
         None => format!(
             "Debugging C# and F# needs netcoredbg, Samsung's open .NET debugger, which has no \
              release for {os} on {arch}: netcoredbg built from its sources and put on PATH."
@@ -382,6 +396,20 @@ mod tests {
         assert!(!is_dotnet("weep", std::process::id()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_apphost_is_known_by_the_files_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // A project's name may hold dots.
+        let exe = dir.path().join("My.App");
+        std::fs::write(&exe, "").unwrap();
+        assert!(!is_apphost(&exe));
+        std::fs::write(dir.path().join("My.App.dll"), "").unwrap();
+        assert!(!is_apphost(&exe));
+        std::fs::write(dir.path().join("My.App.runtimeconfig.json"), "{}").unwrap();
+        assert!(is_apphost(&exe));
+    }
+
     #[test]
     fn what_netcoredbg_cannot_evaluate_is_said() {
         let fs = Path::new("/w/Program.fs");
@@ -421,8 +449,8 @@ mod tests {
         assert!(linux.contains("3.1.3-1062"), "{linux}");
         assert!(linux.contains("netcoredbg-linux-amd64.tar.gz"), "{linux}");
         let mac = missing_for("macos", "aarch64");
-        assert!(mac.contains("no build for Apple silicon"), "{mac}");
-        assert!(!mac.contains("https://"), "{mac}");
+        assert!(mac.contains("netcoredbg on PATH"), "{mac}");
+        assert!(mac.contains("3.2.0-1092/netcoredbg-osx-arm64.zip"), "{mac}");
         let arm = missing_for("windows", "aarch64");
         assert!(arm.contains("no release for windows on aarch64"), "{arm}");
     }

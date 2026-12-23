@@ -4,7 +4,7 @@
 //! their child processes through the sessions debugpy announces. Each test
 //! skips itself (saying why) without an interpreter that has debugpy
 //! (`nix-shell -p 'python3.withPackages(ps: [ps.debugpy ps.pytest])'`);
-//! the attach by process id also needs gdb on `PATH`.
+//! the attach by process id also needs gdb (lldb on macOS) on `PATH`.
 //!
 //! Nothing here touches the network or the home folder: the debuggees get
 //! a scratch `HOME`. Every test ends what it started, a failure's
@@ -803,7 +803,9 @@ fn a_child_process_stops_in_a_session_of_its_own() {
     assert_eq!(s.exited(), 0);
     s.terminated();
     let out = s.output(OutputCategory::Stdout);
+    // Once: the parent's pipe, not the child's session beside it.
     assert!(out.contains("in child 36"), "{out}");
+    assert_eq!(out.matches("in child").count(), 1, "{out}");
     assert!(out.contains("child exit 0"), "{out}");
 }
 
@@ -835,6 +837,7 @@ fn a_multiprocessing_worker_stops_in_a_session_of_its_own() {
     s.terminated();
     let out = s.output(OutputCategory::Stdout);
     assert!(out.contains("in worker 25"), "{out}");
+    assert_eq!(out.matches("in worker").count(), 1, "{out}");
     assert!(out.contains("worker exit 0"), "{out}");
 }
 
@@ -1156,6 +1159,45 @@ fn debugpy_installed_into_weeps_folder_debugs() {
     s.terminated();
 }
 
+/// Whether `python`'s debugpy can attach by process id here: it goes
+/// through gdb, on macOS through lldb (Xcode's `/usr/bin/lldb`), on Windows by
+/// itself.
+///
+/// On macOS debugpy 1.8.23 cannot, whatever the client: its
+/// `lldb_prepare.py` runs `DoAttach` with the program's other threads held
+/// (`run_others=False`), where pydevd waits for a thread it starts, and LLDB
+/// gives up after 10 s (seen 2026-12-22 with CPython 3.12, 3.13 and 3.14).
+/// With `run_others=True` in that file the program is attached to and
+/// stops. A debugpy without that word is tried.
+fn can_inject(python: &Path) -> bool {
+    let debugger = match std::env::consts::OS {
+        "windows" => return true,
+        "macos" => "lldb",
+        _ => "gdb",
+    };
+    if weep_dap::find_on_path(debugger).is_none() {
+        eprintln!("skipped: debugpy attaches to a process through {debugger}, and none is on PATH");
+        return false;
+    }
+    let script = "debugpy/_vendored/pydevd/pydevd_attach_to_process/linux_and_mac/lldb_prepare.py";
+    let holds_threads = |folder: PathBuf| {
+        std::fs::read_to_string(folder.join(script)).is_ok_and(|s| s.contains("run_others=False"))
+    };
+    if cfg!(target_os = "macos") && python::site_packages(python).into_iter().any(holds_threads) {
+        eprintln!(
+            "skipped: this debugpy cannot attach by process id on macOS (its lldb script holds the \
+             thread it waits for)"
+        );
+        return false;
+    }
+    true
+}
+
+/// What debugpy prints where the system refuses it the process.
+fn refused(said: &str) -> Option<String> {
+    (said.contains("ptrace") || said.contains("Operation not permitted")).then(|| said.to_string())
+}
+
 /// The child's exit code, once it ended (within the timeout).
 fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
     let deadline = Instant::now() + TIMEOUT;
@@ -1177,13 +1219,11 @@ fn closing_an_attached_session_leaves_the_process_running() {
     let Some(adapter) = adapter(&root) else {
         return;
     };
-    // On Windows debugpy injects itself without gdb.
-    if cfg!(not(windows)) && weep_dap::find_on_path("gdb").is_none() {
-        eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
-        return;
-    }
     let source = root.join("tick.py");
     let python = python::interpreter(&root).expect("an interpreter");
+    if !can_inject(&python) {
+        return;
+    }
     let ticking = std::process::Command::new(&python)
         .args(["tick.py", "tick.pid"])
         .current_dir(&root)
@@ -1198,15 +1238,11 @@ fn closing_an_attached_session_leaves_the_process_running() {
     let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TICK_LINE)])]);
     let found = s.next("a stop or a refusal", |e| match e {
         Event::Stopped { .. } => Some(Ok(())),
-        Event::Error(text) | Event::Output { text, .. }
-            if text.contains("ptrace") || text.contains("Operation not permitted") =>
-        {
-            Some(Err(text.clone()))
-        }
+        Event::Error(text) | Event::Output { text, .. } => refused(text).map(Err),
         _ => None,
     });
     if let Err(why) = found {
-        eprintln!("skipped: this machine does not let gdb trace the process: {why}");
+        eprintln!("skipped: this machine does not let the debugger trace the process: {why}");
         return;
     }
     let (reason, _, _) = s.stopped_again();
@@ -1226,13 +1262,11 @@ fn a_running_process_is_attached_to_by_its_id() {
     let Some(adapter) = adapter(&root) else {
         return;
     };
-    // On Windows debugpy injects itself without gdb.
-    if cfg!(not(windows)) && weep_dap::find_on_path("gdb").is_none() {
-        eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
-        return;
-    }
     let source = root.join("tick.py");
     let python = python::interpreter(&root).expect("an interpreter");
+    if !can_inject(&python) {
+        return;
+    }
     let ticking = std::process::Command::new(&python)
         .args(["tick.py", "tick.pid"])
         .current_dir(&root)
@@ -1247,15 +1281,11 @@ fn a_running_process_is_attached_to_by_its_id() {
     let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TICK_LINE)])]);
     let found = s.next("a stop or a refusal", |e| match e {
         Event::Stopped { .. } => Some(Ok(())),
-        Event::Error(text) | Event::Output { text, .. }
-            if text.contains("ptrace") || text.contains("Operation not permitted") =>
-        {
-            Some(Err(text.clone()))
-        }
+        Event::Error(text) | Event::Output { text, .. } => refused(text).map(Err),
         _ => None,
     });
     if let Err(why) = found {
-        eprintln!("skipped: this machine does not let gdb trace the process: {why}");
+        eprintln!("skipped: this machine does not let the debugger trace the process: {why}");
         return;
     }
     let (reason, thread, _) = s.stopped_again();

@@ -167,8 +167,11 @@ pub fn launch(launch: &Launch) -> Start {
     if launch.run_in_terminal {
         m.insert("console".into(), json!("integratedTerminal"));
     } else {
+        // debugpy's launcher reads the pipes of such a debuggee, its
+        // children's prints among them. No `redirectOutput`: it says no
+        // more here, but debugpy hands it on to each child's session,
+        // which then sends what the child prints a second time.
         m.insert("console".into(), json!("internalConsole"));
-        m.insert("redirectOutput".into(), json!(true));
     }
     configured(false, m, &launch.cwd)
 }
@@ -226,6 +229,10 @@ pub fn test_launch(
 /// allow it, or `ptrace_scope` be 0). The injected debugpy is the
 /// adapter's, whose interpreter should be the process's Python version.
 /// debugpy reports no child processes of a process attached this way.
+/// On macOS debugpy 1.8.23 fails at it by itself (its lldb script holds
+/// the thread pydevd waits for; `tests/python.rs`' `can_inject`): the
+/// adapter answers "Timed out waiting for debug server to connect." after
+/// a minute. [`attach_connect`] works there.
 pub fn attach_pid(name: &str, pid: u32, cwd: &Path, just_my_code: bool) -> Start {
     let mut m = common("attach", name, just_my_code);
     m.insert("processId".into(), json!(pid));
@@ -568,7 +575,7 @@ mod tests {
         assert_eq!(a["env"]["A"], json!("1"));
         assert_eq!(a["env"]["PYTHONUNBUFFERED"], json!("1"));
         assert_eq!(a["console"], json!("internalConsole"));
-        assert_eq!(a["redirectOutput"], json!(true));
+        assert_eq!(a.get("redirectOutput"), None);
         assert_eq!(a["justMyCode"], json!(true));
         assert_eq!(a["subProcess"], json!(true));
         assert_eq!(a["showReturnValue"], json!(true));

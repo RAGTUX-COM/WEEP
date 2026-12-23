@@ -190,15 +190,21 @@ pub(crate) fn root_of_arch() -> &'static str {
 
 /// The install a `dotnet` program is in: its folder, links followed, when
 /// it holds the host resolver (`host/fxr`); a `dotnet` that is a script
-/// of a wrapper elsewhere gives none.
+/// of a wrapper elsewhere gives none, but for Homebrew's on macOS: its
+/// `bin/dotnet` is a script that starts the one in the `libexec` beside
+/// `bin` with that folder as `DOTNET_ROOT`.
 pub fn install_root(dotnet: &Path) -> Option<PathBuf> {
     let real = canonical(dotnet).ok()?;
     let folder = real.parent()?;
-    folder
-        .join("host")
-        .join("fxr")
-        .is_dir()
-        .then(|| folder.to_path_buf())
+    let holds_host = |folder: &Path| folder.join("host").join("fxr").is_dir();
+    if holds_host(folder) {
+        return Some(folder.to_path_buf());
+    }
+    if cfg!(target_os = "macos") && folder.ends_with("bin") {
+        let libexec = folder.with_file_name("libexec");
+        return holds_host(&libexec).then_some(libexec);
+    }
+    None
 }
 
 /// `path` with its links resolved, as a .NET process takes a path: on

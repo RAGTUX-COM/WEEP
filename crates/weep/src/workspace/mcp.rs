@@ -219,6 +219,36 @@ struct CatalogWait {
     reply: Sender<Result<Catalog, String>>,
 }
 
+/// An import whose connection is not open yet: the schema it was planned on
+/// may come from the catalog kept on the disk, which opens nothing.
+struct ImportWait {
+    id: ConnectionId,
+    job: weep_db::import::Job,
+    connect_asked: bool,
+    reply: Sender<Result<weep_db::import::Imported, String>>,
+}
+
+/// What an [`ImportWait`] does next, by its connection's state.
+#[derive(Debug, PartialEq, Eq)]
+enum ImportStep {
+    Start,
+    Connect,
+    Wait,
+    Refuse(String),
+}
+
+fn import_step(state: &ConnectionState, connect_asked: bool) -> ImportStep {
+    match state {
+        ConnectionState::Connected => ImportStep::Start,
+        ConnectionState::Connecting => ImportStep::Wait,
+        ConnectionState::Failed(words) if connect_asked => ImportStep::Refuse(words.clone()),
+        ConnectionState::Disconnected if connect_asked => {
+            ImportStep::Refuse("the connection did not open".into())
+        }
+        ConnectionState::Disconnected | ConnectionState::Failed(_) => ImportStep::Connect,
+    }
+}
+
 /// An asked call on the screen.
 pub(super) struct AgentAsk {
     id: u64,
@@ -236,6 +266,7 @@ pub(super) struct McpState {
     fetches: HashMap<RequestId, Sender<Result<ResultSet, weep_db::Error>>>,
     tests: Vec<(ConnectionId, Sender<Result<Tested, String>>)>,
     catalogs: Vec<CatalogWait>,
+    import_waits: Vec<ImportWait>,
     /// An agent's imports running, with the table's name for the words.
     imports: HashMap<RequestId, (String, Sender<Result<weep_db::import::Imported, String>>)>,
     asks: Vec<AgentAsk>,
@@ -253,6 +284,7 @@ impl McpState {
             fetches: HashMap::new(),
             tests: Vec::new(),
             catalogs: Vec::new(),
+            import_waits: Vec::new(),
             imports: HashMap::new(),
             asks: Vec::new(),
             next_ask: 0,
@@ -607,19 +639,13 @@ impl Workspace {
                 .detach();
             }
             Job::Import(agent, job, reply) => {
-                let id = connection_id(&agent);
-                let table = job.table.clone();
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                match store.update(cx, |s, cx| s.import(&id, job, cancel, cx)) {
-                    Some(request) => {
-                        self.mcp.imports.insert(request, (table, reply));
-                    }
-                    None => {
-                        let _ = reply.send(Err(
-                            "the connection is not open: ask for its schema first".into(),
-                        ));
-                    }
-                }
+                self.mcp.import_waits.push(ImportWait {
+                    id: connection_id(&agent),
+                    job,
+                    connect_asked: false,
+                    reply,
+                });
+                self.mcp_imports_again(cx);
             }
         }
     }
@@ -704,8 +730,49 @@ impl Workspace {
             }
             StoreEvent::Connection(_) | StoreEvent::Connections | StoreEvent::Closed { .. } => {
                 self.mcp_catalogs_again(cx);
+                self.mcp_imports_again(cx);
             }
             _ => {}
+        }
+    }
+
+    /// Starts the agents' imports whose connection is open, and opens the
+    /// others' (once, the user asked for a password as at any connect).
+    fn mcp_imports_again(&mut self, cx: &mut Context<Self>) {
+        if self.mcp.import_waits.is_empty() {
+            return;
+        }
+        let store = self.databases.store.clone();
+        for mut wait in std::mem::take(&mut self.mcp.import_waits) {
+            let step = match store.read(cx).info(&wait.id) {
+                Some(info) => import_step(&info.state, wait.connect_asked),
+                None => ImportStep::Refuse("the connection is gone".into()),
+            };
+            match step {
+                ImportStep::Start => {
+                    let ImportWait { id, job, reply, .. } = wait;
+                    let table = job.table.clone();
+                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    match store.update(cx, |s, cx| s.import(&id, job, cancel, cx)) {
+                        Some(request) => {
+                            self.mcp.imports.insert(request, (table, reply));
+                        }
+                        None => {
+                            let _ = reply.send(Err("the connection closed".into()));
+                        }
+                    }
+                }
+                ImportStep::Connect => {
+                    wait.connect_asked = true;
+                    let id = wait.id.clone();
+                    self.mcp.import_waits.push(wait);
+                    store.update(cx, |s, cx| s.connect(&id, cx));
+                }
+                ImportStep::Wait => self.mcp.import_waits.push(wait),
+                ImportStep::Refuse(words) => {
+                    let _ = wait.reply.send(Err(words));
+                }
+            }
         }
     }
 
@@ -935,11 +1002,14 @@ impl Workspace {
                         .child(allow),
                 )
         });
+        // The frame rate counter, on by default, is painted over all in the
+        // same corner: it hid Allow and Deny.
+        let below = crate::frame_meter::top_in_fleet(m, cx).unwrap_or(m.status_bar_height);
         Some(
             div()
                 .absolute()
                 .right(px(m.notifications_right))
-                .bottom(px(m.status_bar_height + m.notifications_top_gap))
+                .bottom(px(below + m.notifications_top_gap))
                 .flex()
                 .flex_col()
                 .gap(px(m.toast_gap))
@@ -1094,6 +1164,27 @@ mod tests {
             what: "Run SQL".into(),
             sql: sql.map(str::to_string),
         }
+    }
+
+    /// The catalog kept on the disk answers for the schema with the
+    /// connection closed: the import opens it, once.
+    #[test]
+    fn an_import_opens_its_connection_once() {
+        use super::{import_step, ImportStep};
+        use crate::database_store::ConnectionState as State;
+        assert_eq!(
+            import_step(&State::Disconnected, false),
+            ImportStep::Connect
+        );
+        let lost = State::Failed("lost".into());
+        assert_eq!(import_step(&lost, false), ImportStep::Connect);
+        assert_eq!(import_step(&State::Connecting, true), ImportStep::Wait);
+        assert_eq!(import_step(&State::Connected, true), ImportStep::Start);
+        assert_eq!(import_step(&lost, true), ImportStep::Refuse("lost".into()));
+        assert!(matches!(
+            import_step(&State::Disconnected, true),
+            ImportStep::Refuse(_)
+        ));
     }
 
     #[test]

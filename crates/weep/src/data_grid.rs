@@ -803,6 +803,9 @@ impl DataGrid {
                 };
                 if event.click_count >= 2 && !shift && self.edit.is_some() {
                     self.start_edit(None, window, cx);
+                    // The cell's field has the focus now: the press's own
+                    // default would hand it back to the grid.
+                    window.prevent_default();
                 } else {
                     self.drag = Some(Drag::Select);
                 }

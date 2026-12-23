@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::testing::{NodeId, NodeKind, Rerun, State};
-use std::io::BufRead;
+use crate::{Event, Run};
 
 const SHAPES: &str = include_str!("fixtures/shapes.jsonl");
 const CACHED: &str = include_str!("fixtures/cached.jsonl");
@@ -727,32 +727,33 @@ fn real_go(scratch: &Path) -> Option<Vec<(String, String)>> {
     ])
 }
 
-/// Runs a plan's command and reads it into `tree`; its exit success.
+/// Runs a plan's command as the Tests tool does ([`Run::spawn`]) and reads
+/// it into `tree`; its exit success.
 fn run(plan: &dyn Plan, env: &[(String, String)], tree: &mut TestTree, rerun: Rerun) -> bool {
-    let command = plan.command();
-    let mut child = std::process::Command::new(&command.program)
-        .args(&command.args)
-        .current_dir(&command.cwd)
-        .envs(command.env.iter().cloned())
-        .envs(env.iter().cloned())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut command = plan.command().clone();
+    command.env.extend(env.iter().cloned());
+    let mut process = Run::spawn(&command, || {}).unwrap();
     let mut reader = plan.reader();
+    let mut success = false;
     tree.begin_run(rerun);
-    for line in stdout.lines() {
-        for event in reader.feed(Stream::Stdout, &line.unwrap()) {
-            tree.apply(&event);
+    while !process.exited() {
+        for event in process.poll() {
+            let events = match event {
+                Event::Line(line) => reader.feed(Stream::Stdout, &line),
+                Event::Stderr(line) => reader.feed(Stream::Stderr, &line),
+                Event::Exited(code) => {
+                    success = code == Some(0);
+                    reader.finish()
+                }
+            };
+            for event in events {
+                tree.apply(&event);
+            }
         }
-    }
-    let status = child.wait().unwrap();
-    for event in reader.finish() {
-        tree.apply(&event);
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     tree.finish_run(true);
-    status.success()
+    success
 }
 
 #[test]

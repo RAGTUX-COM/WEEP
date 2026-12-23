@@ -333,15 +333,22 @@ mod live {
             ]
         }
 
-        /// JDT LS as the app starts it, java-debug handed to it.
-        fn start(&self, jar: &Path) -> Harness {
+        /// JDT LS as the app starts it, java-debug handed to it, and the
+        /// JDK of the debuggee's `java` chosen for the workspace: it
+        /// compiles for that one, whatever newer JDK its launcher runs it
+        /// on (nixpkgs' runs 25, Homebrew's its newest `openjdk`).
+        fn start(&self, tools: &Tools) -> Harness {
+            let jar = &tools.jar;
+            if let Some(jdk) = weep_toolchain::jdk::from_folder(&tools.java) {
+                weep_toolchain::activate(&self.root, "jdk", Some(jdk));
+            }
             let row = weep_lang::server("jdtls").unwrap();
             let none = serde_json::Map::new();
             let mut command = servers::find_for_user(row, &self.root, None, &none)
                 .map_err(|m| m.summary())
                 .unwrap();
             command.set_state_folder(&self.cache, &self.root);
-            command.set_bundles(|name| (name == weep_dap::JAVA_DEBUG).then(|| jar.to_path_buf()));
+            command.set_bundles(|name| (name == weep_dap::JAVA_DEBUG).then(|| jar.clone()));
             let home = self.home.display().to_string();
             for (name, value) in command.env.iter_mut() {
                 if name == "JAVA_TOOL_OPTIONS" {
@@ -352,7 +359,8 @@ mod live {
             command
                 .env
                 .extend(self.jvm_env().into_iter().map(|(k, v)| (k, Some(v))));
-            let (config, sections) = servers::trusted(row, &none, &none);
+            let (mut config, mut sections) = servers::trusted(row, &none, &none);
+            servers::import_paths(row, &none, &self.root, &mut config, &mut sections);
             command.set_init_settings(&config, &sections);
             Harness::start_command(&command, &self.root, config, sections)
         }
@@ -495,7 +503,7 @@ mod live {
     fn java_debug_inside_jdtls_launches_stops_steps_and_attaches() {
         let Some(tools) = tools() else { return };
         let fx = Fixture::new();
-        let mut h = fx.start(&tools.jar);
+        let mut h = fx.start(&tools);
         let file = fx.root.join("Hello.java");
         let uri = crate::uri(&file).unwrap();
         h.client

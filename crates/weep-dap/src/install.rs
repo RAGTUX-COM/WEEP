@@ -81,9 +81,11 @@ pub const JAVA_DEBUG_RELEASE: Release = Release {
 /// the one `tests/dotnet.rs` ran against. One archive for each system it
 /// is built for; the sizes and hashes are those GitHub lists for the
 /// release's assets, and the Linux x64 and Windows archives downloaded on
-/// 2026-12-22 had them. There is none for macOS on Apple silicon (its macOS
-/// build is x64's) nor for Windows on Arm.
-pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
+/// 2026-12-22 had them. macOS on Apple silicon has a build since 3.2.0-1092
+/// (2026-06, a `.zip`), whose download had GitHub's hash and which ran
+/// `tests/dotnet.rs` on 2026-12-22; that release has none for an Intel Mac,
+/// which keeps 3.1.3's. There is none for Windows on Arm.
+pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 5] = [
     (
         "linux",
         "x86_64",
@@ -123,6 +125,20 @@ pub const NETCOREDBG_RELEASES: [(&str, &str, Release); 4] = [
             sha256: "49459b066836b6a452f418501d7ecab57bcd7e60d8464faac21ff70b496b8634",
             entry: "netcoredbg/netcoredbg",
             zip: false,
+            whole: false,
+        },
+    ),
+    (
+        "macos",
+        "aarch64",
+        Release {
+            adapter: crate::NETCOREDBG,
+            version: "3.2.0-1092",
+            url: "https://github.com/Samsung/netcoredbg/releases/download/3.2.0-1092/netcoredbg-osx-arm64.zip",
+            size: 3_389_504,
+            sha256: "f4fa33b3ff874910cc184b4bb3b9c56d0abdf5c6521cee0b144d7c6e4a6e59ea",
+            entry: "netcoredbg/netcoredbg",
+            zip: true,
             whole: false,
         },
     ),
@@ -500,6 +516,23 @@ mod tests {
         let entry = unpack(&release, &bytes, own.path()).unwrap();
         let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+
+        // A zip's too (netcoredbg's for Apple silicon).
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        zip.start_file("x/prog", options).unwrap();
+        std::io::Write::write_all(&mut zip, b"#!").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let hash: &'static str = Box::leak(sha256_hex(&bytes).into_boxed_str());
+        let release = Release {
+            entry: "x/prog",
+            zip: true,
+            ..pinned(&bytes, hash)
+        };
+        let own = tempfile::tempdir().unwrap();
+        let entry = unpack(&release, &bytes, own.path()).unwrap();
+        let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
     }
 
     #[test]
@@ -637,14 +670,12 @@ mod tests {
                 r.version
             )));
             assert_eq!(r.sha256.len(), 64);
-            assert_eq!(r.zip, *os == "windows");
             assert_eq!(r.zip, r.url.ends_with(".zip"));
             assert_eq!(r.entry.ends_with(".exe"), *os == "windows");
             assert!(r.size < SIZE_LIMIT);
             assert_eq!(netcoredbg_release_for(os, arch), Some(r));
         }
-        // Apple silicon and Windows on Arm have none.
-        assert_eq!(netcoredbg_release_for("macos", "aarch64"), None);
+        // Windows on Arm has none.
         assert_eq!(netcoredbg_release_for("windows", "aarch64"), None);
         assert_eq!(release(crate::NETCOREDBG), netcoredbg_release());
     }

@@ -250,6 +250,13 @@ pub struct Client {
     /// ... the function breakpoints and the exception filters.
     function: Option<Vec<FunctionBreakpoint>>,
     exceptions: Option<Vec<String>>,
+    /// Children that ended, their links open until their `disconnect` is
+    /// answered: debugpy's adapter, one process for every session, exits at
+    /// once (`os._exit(1)`) where it finds a link closed before it wrote
+    /// that answer, and the program's end and its exit code are lost. The
+    /// answers still under way (a `continue`'s, as the program ends) reach
+    /// the owner meanwhile. Each with its session's number.
+    parting: Vec<(usize, Connection)>,
     /// Requests the tree made of a child for itself: their answers are its own.
     own: HashSet<RequestId>,
     joins: HashMap<RequestId, Join>,
@@ -364,6 +371,7 @@ impl Client {
             next_breakpoint: BREAKPOINT_BASE,
             function: None,
             exceptions: None,
+            parting: Vec::new(),
             own: HashSet::new(),
             joins: HashMap::new(),
             part_of: HashMap::new(),
@@ -404,7 +412,7 @@ impl Client {
                 return Err(format!(
                     "{}: prepared for another kind of adapter",
                     adapter.name
-                ))
+                ));
             }
         };
         client.nodes.push(Node::new(root));
@@ -586,13 +594,10 @@ impl Client {
     }
 
     /// Whether the adapter tells the debuggee's exit code
-    /// ([`Event::Exited`]) when it ends by itself. lldb-dap does;
-    /// js-debug 1.117 sends no `exited` at all (its sessions end with
-    /// `terminated` alone), so an end without a code is no failure there.
+    /// ([`Event::Exited`]) when it ends by itself; an end without a code
+    /// is no failure where it does not.
     pub fn gives_exit_code(&self) -> bool {
-        // Delve 1.26 neither: its console's "Process N has exited with
-        // status S" follows its `terminated`.
-        !self.adapter.server && !crate::adapters::listens(&self.adapter)
+        crate::adapters::gives_exit_code(&self.adapter)
     }
 
     /// Whether [`Client::drop_frame`] can work: the adapter's
@@ -978,6 +983,9 @@ impl Client {
                 conn.close();
             }
         }
+        for (_, mut conn) in std::mem::take(&mut self.parting) {
+            conn.close();
+        }
         self.server = None;
         self.listener = None;
     }
@@ -1003,6 +1011,20 @@ impl Client {
                 self.start_child(session, start, &mut events);
             }
             session += 1;
+        }
+        for (session, mut conn) in std::mem::take(&mut self.parting) {
+            // Its answers; what else it says is nobody's.
+            for event in conn.poll() {
+                if matches!(event, Event::Response { .. }) {
+                    self.arrived(session, event, &mut events);
+                }
+            }
+            if conn.is_parting() {
+                self.parting.push((session, conn));
+            } else {
+                conn.close();
+                self.own.retain(|id| self.ids.split(id.0).0 != session);
+            }
         }
         if !self.over && self.root().is_over() {
             self.end();
@@ -1116,7 +1138,12 @@ impl Client {
         let Some(mut conn) = node.conn.take() else {
             return;
         };
-        conn.close();
+        let parting = conn.is_parting();
+        if parting {
+            self.parting.push((session, conn));
+        } else {
+            conn.close();
+        }
         let threads = std::mem::take(&mut node.threads);
         if node.stopped.take().is_some() {
             events.push(Event::Continued {
@@ -1136,8 +1163,12 @@ impl Client {
             .collect();
         for part in parts {
             self.joined(session, part, Err(String::new()), events);
+            // An answer that comes all the same is nobody's.
+            self.own.insert(part);
         }
-        self.own.retain(|id| self.ids.split(id.0).0 != session);
+        if !parting {
+            self.own.retain(|id| self.ids.split(id.0).0 != session);
+        }
         self.next_stop(events);
     }
 
@@ -1787,6 +1818,100 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(client.merged(&path, 0, new).verified);
+    }
+
+    /// A child that ended keeps its link until its `disconnect` is answered:
+    /// an adapter that finds the link closed as it answers (debugpy's) dies
+    /// with every session it serves.
+    #[cfg(unix)]
+    #[test]
+    fn an_ended_childs_link_stays_until_its_disconnect_is_answered() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let mut client = played(|_, _, _| {}, Vec::new());
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (told, answered) = channel();
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(theirs.try_clone().unwrap());
+            let mut writer = theirs;
+            let mut send =
+                |body: Value| writer.write_all(&crate::transport::frame(&body.to_string()));
+            let mut resumed = None;
+            while let Ok(Some(text)) = crate::transport::read_message(&mut reader) {
+                let m: Value = serde_json::from_str(&text).unwrap();
+                let command = m["command"].as_str().unwrap_or("").to_string();
+                let answer = serde_json::json!({"seq": 0, "type": "response",
+                    "request_seq": m["seq"], "success": true, "command": command, "body": {}});
+                if command == "continue" {
+                    // The program ends at once, its answer still to come.
+                    resumed = Some(answer);
+                    let _ =
+                        send(serde_json::json!({"seq": 0, "type": "event", "event": "terminated"}));
+                    continue;
+                }
+                if command == "disconnect" {
+                    // A busy machine's adapter.
+                    std::thread::sleep(Duration::from_millis(200));
+                    if let Some(late) = resumed.take() {
+                        let _ = send(late);
+                    }
+                    let _ = told.send(send(answer).is_ok());
+                    continue;
+                }
+                let _ = send(answer);
+                if command == "initialize" {
+                    let _ = send(
+                        serde_json::json!({"seq": 0, "type": "event", "event": "initialized"}),
+                    );
+                }
+            }
+        });
+        let stream = crate::server::Stream {
+            reader: Box::new(ours.try_clone().unwrap()),
+            writer: Box::new(ours.try_clone().unwrap()),
+            closer: crate::server::Closer::Unix(ours),
+        };
+        let start = Start::Configured(Configuration {
+            attach: true,
+            arguments: serde_json::json!({"type": "played", "request": "attach"}),
+            cwd: PathBuf::new(),
+            before: Vec::new(),
+            address: None,
+        });
+        let (_, no_stderr): (_, Receiver<String>) = channel();
+        let adapter = client.adapter.clone();
+        let wake = client.wake.clone();
+        let conn = Connection::connect(&adapter, stream, 0, no_stderr, start, Vec::new(), wake);
+        client.nodes.push(Node::new(conn));
+        let resume = client.resume(outer(1, 1));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut parted = false;
+        let mut seen = Vec::new();
+        let written = loop {
+            assert!(Instant::now() < deadline, "no disconnect");
+            seen.extend(client.poll());
+            // Ended for the owner at once, whatever its link still waits for.
+            parted |= !client.live(1) && !client.parting.is_empty();
+            if let Ok(written) = answered.try_recv() {
+                break written;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(written, "the link was closed before the answer");
+        assert!(parted);
+        while !client.parting.is_empty() {
+            assert!(Instant::now() < deadline, "the link stays after the answer");
+            seen.extend(client.poll());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The answer that came after the end is the owner's still.
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, Event::Response { id, .. } if *id == resume)),
+            "{seen:?}"
+        );
+        assert!(!client.is_over());
     }
 
     #[test]

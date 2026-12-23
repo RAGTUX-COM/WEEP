@@ -200,6 +200,26 @@ pub fn frame(line: &str) -> Option<(String, String, u32)> {
     Some((class.to_string(), file.to_string(), number.parse().ok()?))
 }
 
+/// A project's folder as the build tool says it, its links followed, in the
+/// spelling of `cwd`, the folder the tool ran in: a workspace opened
+/// through a link (macOS' `/tmp` and `/var` are links into `/private`) has
+/// its files under the link's name, and Gradle names them by the real
+/// one. A folder beside `cwd` (another project of the build) is spelled
+/// from the nearest folder above both.
+pub fn spelled(dir: &Path, cwd: &Path) -> PathBuf {
+    cwd.ancestors()
+        .find_map(|above| {
+            let real = weep_toolchain::drive_path(std::fs::canonicalize(above).ok()?);
+            let rest = dir.strip_prefix(real).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                above.to_path_buf()
+            } else {
+                above.join(rest)
+            })
+        })
+        .unwrap_or_else(|| dir.to_path_buf())
+}
+
 /// The folders a project keeps its sources in: `src/<set>/<language>`
 /// below its folder (Gradle's and Maven's conventions).
 pub fn source_roots(project: &Path) -> Vec<PathBuf> {
@@ -904,6 +924,33 @@ mod tests {
         assert_eq!(
             failure(&[thrown], "demo.CalcTest", None).unwrap().message,
             "java.lang.IllegalStateException: boom"
+        );
+    }
+
+    /// A build in a workspace opened through a link: the folders the tool
+    /// names by their real paths are the workspace's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_folder_is_spelled_as_the_workspace_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("real/shop/app")).unwrap();
+        std::fs::create_dir_all(base.join("real/shop/lib")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        let (shop, real) = (base.join("link/shop"), base.join("real/shop"));
+        assert_eq!(spelled(&real, &shop), shop);
+        assert_eq!(spelled(&real.join("app"), &shop), shop.join("app"));
+        // A sibling of the folder the tool ran in, and the build's root.
+        assert_eq!(
+            spelled(&real.join("lib"), &shop.join("app")),
+            shop.join("lib")
+        );
+        assert_eq!(spelled(&real, &shop.join("app")), shop);
+        // With no link, and for a folder that is not there, as it was.
+        assert_eq!(spelled(&real.join("app"), &real), real.join("app"));
+        assert_eq!(
+            spelled(Path::new("/no/w"), Path::new("/no/w")),
+            Path::new("/no/w")
         );
     }
 }

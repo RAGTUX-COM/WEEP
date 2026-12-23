@@ -561,7 +561,8 @@ listened"). The build does not count against it: Delve builds inside `launch`, w
 comes when the build ends (2.8 s for the probe's program with a warm cache; a cold cache builds
 the standard library with Delve's flags once, some tens of seconds). To the session tree it is
 an adapter on its pipes: one session, no children, and its process killed with the session (its
-group, so a launched program goes with it). Delve sends no `exited`: its console says "Process N
+group, so a launched program goes with it). Delve sends no `exited` before 1.27.2 (it does
+since, seen on macOS 2026-12-22): its console says "Process N
 has exited with status S" after its `terminated` (`Client::gives_exit_code` is false for it).
 
 **What it leaves.** Delve builds a `debug` or `test` launch with `go build -gcflags all=-N -l`

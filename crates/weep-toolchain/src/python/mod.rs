@@ -174,6 +174,10 @@ pub struct Env {
     /// (python.org's `Python312`, the Python install manager's
     /// `pythoncore-3.14-64`) with `python.exe` in it; none elsewhere.
     pub installs: Vec<PathBuf>,
+    /// macOS' python.org framework's `Versions`, a folder a version.
+    pub frameworks: Vec<PathBuf>,
+    /// Homebrew's `opt` folders, where a `python@3.N` is a link to its keg.
+    pub homebrew: Vec<PathBuf>,
 }
 
 impl Env {
@@ -300,6 +304,17 @@ impl Env {
                 .into_iter()
                 .flatten()
                 .collect()
+            } else {
+                Vec::new()
+            },
+            // An app opened from the Finder has neither on its `PATH`.
+            frameworks: if cfg!(target_os = "macos") {
+                vec!["/Library/Frameworks/Python.framework/Versions".into()]
+            } else {
+                Vec::new()
+            },
+            homebrew: if cfg!(target_os = "macos") {
+                vec!["/opt/homebrew/opt".into(), "/usr/local/opt".into()]
             } else {
                 Vec::new()
             },
@@ -786,6 +801,67 @@ fn installs_in(folder: &Path) -> Vec<Toolchain> {
     out
 }
 
+/// The folders of `dir` that `minor` names a Python of (`3.N`), oldest
+/// first: the minor, the folder's name, its path.
+fn minors_in(dir: &Path, minor: impl Fn(&str) -> Option<u32>) -> Vec<(u32, String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            Some((minor(&name)?, name, e.path()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// python.org's installs on macOS ([`Env::frameworks`]): `Versions/3.13`
+/// (`Current` is a link to one), its `bin` first on `PATH`. The version
+/// waits for the probe, which says the patch release.
+fn frameworks_in(versions: &Path) -> Vec<Toolchain> {
+    minors_in(versions, |name| name.strip_prefix("3.")?.parse().ok())
+        .into_iter()
+        .filter_map(|(_, name, dir)| {
+            let mut t = toolchain_at(&dir, Layout::Own, interpreter_in(&dir)?);
+            t.key = format!("python.org:{name}");
+            t.short = format!("Python {name}");
+            t.source = "python.org".into();
+            t.tag = Some("python.org".into());
+            Some(t)
+        })
+        .collect()
+}
+
+/// Homebrew's Pythons ([`Env::homebrew`]): `opt/python@3.13`, whose `bin`
+/// may hold only versioned names; `libexec/bin` has the bare ones
+/// (`python`, `python3`, `pip`) and goes before it on `PATH`.
+fn brewed(opt: &Path) -> Vec<Toolchain> {
+    minors_in(opt, |name| name.strip_prefix("python@3.")?.parse().ok())
+        .into_iter()
+        .filter_map(|(_, name, dir)| {
+            let mut t = toolchain_at(&dir, Layout::Own, interpreter_in(&dir)?);
+            let bare = dir.join("libexec").join("bin");
+            if bare.is_dir() {
+                for (name, program) in tools_in(&bare) {
+                    if !t.tools.iter().any(|(n, _)| *n == name) {
+                        t.tools.push((name, program));
+                    }
+                }
+                t.tools.sort();
+                t.path.insert(0, bare);
+            }
+            t.key = format!("homebrew:{name}");
+            t.short = name;
+            t.source = "Homebrew".into();
+            t.tag = Some("Homebrew".into());
+            Some(t)
+        })
+        .collect()
+}
+
 /// conda's environments: each install's base and `envs`, and those
 /// `environments.txt` lists. Named `conda:<name>` (`conda:base`); a name
 /// two of them share, and an environment made by its path, by its folder.
@@ -854,9 +930,10 @@ fn conda_envs(env: &Env) -> Vec<Toolchain> {
 }
 
 /// Whether `program` is a version manager's shim (pyenv's, asdf's, mise's,
-/// any `shims` folder) or the Windows Store's stub: a shim picks an
-/// interpreter by the folder it runs in and may install one, the stub
-/// opens the Store, so neither is listed nor run.
+/// any `shims` folder), the Windows Store's stub or Apple's: a shim picks an
+/// interpreter by the folder it runs in and may install one, the Store's stub
+/// opens the Store, Apple's asks on the screen to install the developer
+/// tools ([`apple_stub`]), so none is listed nor run.
 pub fn is_shim(program: &Path) -> bool {
     let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
     let in_named = |p: &Path, name: &str| {
@@ -865,9 +942,36 @@ pub fn is_shim(program: &Path) -> bool {
             .and_then(OsStr::to_str)
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
     };
-    [program, real.as_path()]
-        .iter()
-        .any(|p| in_named(p, "shims") || in_named(p, "WindowsApps"))
+    [program, real.as_path()].iter().any(|p| {
+        in_named(p, "shims")
+            || in_named(p, "WindowsApps")
+            || (cfg!(target_os = "macos") && apple_stub(p, &developer_folders()))
+    })
+}
+
+/// Where macOS looks for the developer tools: the folder `DEVELOPER_DIR`
+/// names, the one `xcode-select` chose, Xcode's and the command line tools'.
+fn developer_folders() -> Vec<PathBuf> {
+    std::env::var_os("DEVELOPER_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(
+            [
+                "/var/db/xcode_select_link",
+                "/Applications/Xcode.app/Contents/Developer",
+                "/Library/Developer/CommandLineTools",
+            ]
+            .map(PathBuf::from),
+        )
+        .collect()
+}
+
+/// Whether `program` is macOS' `/usr/bin/python3` with no Python behind it:
+/// it runs the developer tools' `python3`, and with none in any of
+/// `folders` puts up a dialog that offers to install them.
+fn apple_stub(program: &Path, folders: &[PathBuf]) -> bool {
+    program == Path::new("/usr/bin/python3")
+        && !folders.iter().any(|f| f.join("usr/bin/python3").is_file())
 }
 
 /// The names looked for in each folder of `PATH`, in order: what a bare
@@ -1128,6 +1232,12 @@ pub fn discover_in(root: &Path, env: &Env) -> Discovery {
         for t in installs_in(folder) {
             push(t, &mut found);
         }
+    }
+    for t in env.frameworks.iter().flat_map(|f| frameworks_in(f)) {
+        push(t, &mut found);
+    }
+    for t in env.homebrew.iter().flat_map(|f| brewed(f)) {
+        push(t, &mut found);
     }
     for t in conda_envs(env) {
         push(t, &mut found);

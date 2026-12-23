@@ -676,9 +676,10 @@ mod tests {
         }
     }
 
-    /// Windows: the system's roots are read from its certificate stores
-    /// (rustls-native-certs on schannel's store API), read only.
-    #[cfg(windows)]
+    /// Windows and macOS: the system's roots are read from its certificate
+    /// stores (rustls-native-certs on schannel's store API) or its Keychain
+    /// (on the Security framework's trust settings), read only.
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_systems_roots_are_read_from_its_store() {
         let found = rustls_native_certs::load_native_certs();

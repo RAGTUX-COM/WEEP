@@ -7,7 +7,9 @@
 //! - **Found** from files alone ([`discover`]): `JAVA_HOME`, the `java` on
 //!   `PATH` (links followed: a distribution's `/usr/bin/java` through
 //!   `/etc/alternatives`, nixpkgs' into `lib/openjdk`; a version manager's
-//!   shim, which is no home's, is passed over), IntelliJ's downloads
+//!   shim, which is no home's, is passed over; macOS' own `/usr/bin/java`
+//!   is Apple's launcher, whose JDK is read from the folders it looks in,
+//!   [`Env::apple_java`], and which is never run), IntelliJ's downloads
 //!   (`~/.jdks`), SDKMAN's, asdf's, mise's and jenv's installs, Gradle's
 //!   provisioned toolchains (`~/.gradle/jdks`), the platform's usual folders
 //!   ([`usual_folders`]: `/usr/lib/jvm` and its kin; macOS'
@@ -380,6 +382,11 @@ pub struct Env {
     /// The folders whose subfolders are homes, in the order they are read:
     /// the version managers', the IDEs' and Gradle's, then the platform's.
     pub parents: Vec<Parent>,
+    /// macOS' `/usr/bin/java`, there with or without a JDK: Apple's
+    /// launcher (the program `/usr/libexec/java_home` is too), which runs
+    /// the newest JDK of the `JavaVirtualMachines` folders, and with none
+    /// there says how to get one. `None` on the other platforms.
+    pub apple_java: Option<PathBuf>,
 }
 
 impl Env {
@@ -396,9 +403,34 @@ impl Env {
             path: std::env::var_os("PATH"),
             java_home: var("JAVA_HOME"),
             parents,
+            apple_java: cfg!(target_os = "macos").then(|| PathBuf::from(APPLE_JAVA)),
         }
     }
+
+    /// The home of the `java` on `PATH`: the one its links lead into, or
+    /// the one Apple's launcher runs ([`Env::apple_java`]; seen on macOS
+    /// 27.2: `java_home` answers the highest version of the system's and
+    /// the user's folder together). Files alone: the launcher with no JDK
+    /// to run would send the user to a download.
+    fn path_home(&self) -> Option<PathBuf> {
+        let java = crate::find_on("java", self.path.as_deref())?;
+        if self.apple_java.as_ref() != Some(&java) {
+            return home_of_program(&java);
+        }
+        self.parents
+            .iter()
+            .filter(|p| p.dir.ends_with(JAVA_VIRTUAL_MACHINES))
+            .flat_map(Parent::folders)
+            .filter_map(|dir| from_folder(&dir))
+            .max_by_key(version_of)
+            .and_then(|t| t.home)
+    }
 }
+
+/// Apple's launcher ([`Env::apple_java`]).
+const APPLE_JAVA: &str = "/usr/bin/java";
+/// The folder macOS' JDKs are installed in, under `/` and the user's home.
+const JAVA_VIRTUAL_MACHINES: &str = "Library/Java/JavaVirtualMachines";
 
 /// The folders the user's own tools put JDKs in: SDKMAN's
 /// (`$SDKMAN_DIR`, else `~/.sdkman`), asdf's (`$ASDF_DATA_DIR`, else
@@ -484,11 +516,12 @@ pub fn usual_folders(
             "/opt/jdk",
         ]),
         Os::Mac => {
-            let mut out = fixed(&["/Library/Java/JavaVirtualMachines"]);
+            let system = Path::new("/").join(JAVA_VIRTUAL_MACHINES);
+            let mut out = vec![Parent::new(system.display().to_string(), system)];
             if let Some(home) = home {
                 out.push(Parent::new(
                     "~/Library/Java/JavaVirtualMachines",
-                    home.join("Library/Java/JavaVirtualMachines"),
+                    home.join(JAVA_VIRTUAL_MACHINES),
                 ));
             }
             for brew in ["/opt/homebrew/opt", "/usr/local/opt"] {
@@ -546,8 +579,7 @@ pub fn discover_in(root: &Path, env: &Env) -> Discovery {
     if let Some(dir) = &env.java_home {
         add(from_folder(dir), "JAVA_HOME");
     }
-    let on_path = crate::find_on("java", env.path.as_deref()).and_then(|j| home_of_program(&j));
-    if let Some(home) = on_path {
+    if let Some(home) = env.path_home() {
         add(installation(&home), "PATH");
     }
     for parent in &env.parents {

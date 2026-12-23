@@ -4,6 +4,8 @@
 //! (`nix-shell -p postgresql cargo rustc gcc --run 'cargo test -p weep-db --test postgres'`).
 
 mod common;
+#[path = "scratch/stop.rs"]
+mod stop;
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -26,8 +28,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop::stop(&mut self.child);
     }
 }
 

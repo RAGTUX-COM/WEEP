@@ -1369,8 +1369,9 @@ pub(crate) mod tests {
             .package("weep-no-such-package-9f2c1e", Network::On)
             .unwrap();
         assert_eq!(none.package, None);
-        // The search matches words, not their beginnings: a whole name.
-        let hits = reg.search("left-pad", 5, Network::On).unwrap();
-        assert!(hits.iter().any(|h| h.name == "left-pad"), "{hits:?}");
+        // The search matches words, not their beginnings: a whole name (of a
+        // package in use: the deprecated left-pad is no longer among its hits).
+        let hits = reg.search("typescript", 5, Network::On).unwrap();
+        assert!(hits.iter().any(|h| h.name == "typescript"), "{hits:?}");
     }
 }

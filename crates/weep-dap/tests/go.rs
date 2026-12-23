@@ -608,8 +608,8 @@ fn a_package_stops_with_goroutines_frames_and_a_paged_slice() {
 }
 
 /// Delve's own conditions, hit counts and log points, a function
-/// breakpoint, a step out, and a program's end by itself (Delve gives no
-/// exit code but in its console).
+/// breakpoint, a step out, and a program's end by itself (its exit code in
+/// Delve's console, and since 1.27 in an `exited` too).
 #[test]
 fn conditions_hit_counts_log_points_and_function_breakpoints() {
     let Some(adapter) = adapter() else { return };
@@ -694,7 +694,16 @@ fn conditions_hit_counts_log_points_and_function_breakpoints() {
     s.terminated();
     s.wait_output(OutputCategory::Stdout, "done [a b c]");
     s.wait_output(OutputCategory::Console, "has exited with status 0");
-    assert!(!s.seen.iter().any(|e| matches!(e, Event::Exited(_))));
+    // Delve 1.27 and later also say it as `exited`; 1.26 never did.
+    let codes: Vec<i64> = s
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Exited(code) => Some(*code),
+            _ => None,
+        })
+        .collect();
+    assert!(codes.is_empty() || codes == [0], "{codes:?}");
     no_debug_program(&root);
 }
 
@@ -827,6 +836,76 @@ fn ticking(root: &Path, program: &Path) -> (Reaped, u32) {
         assert!(Instant::now() < deadline, "the program wrote no pid");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Every form a Go program takes on macOS is known while it runs: as `go
+/// build` links it, stripped, through cgo and Apple's linker, and in a
+/// universal file; a program that is not Go's is not.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_running_go_program_is_known_in_every_form() {
+    if weep_dap::find_on_path("go").is_none() {
+        eprintln!("skipped: no go on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sources = [
+        ("go.mod", "module example.com/forms\n\ngo 1.21\n"),
+        (
+            "plain/main.go",
+            "package main\n\nimport \"time\"\n\nfunc main() { time.Sleep(time.Minute) }\n",
+        ),
+        (
+            "cgo/main.go",
+            "package main\n\n// #include <unistd.h>\nimport \"C\"\n\nfunc main() { C.sleep(60) }\n",
+        ),
+    ];
+    for (name, text) in sources {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let run = |program: &str, args: &[&str], env: &[(&str, &str)]| {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .current_dir(root)
+            .envs(scratch_env(env))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run("go", &["build", "-o", "linked", "./plain"], &[]);
+    run(
+        "go",
+        &["build", "-ldflags=-s -w", "-o", "stripped", "./plain"],
+        &[],
+    );
+    let cgo = [("CGO_ENABLED", "1"), ("CC", "/usr/bin/cc")];
+    let external = "-ldflags=-linkmode=external";
+    run("go", &["build", external, "-o", "cgoed", "./cgo"], &cgo);
+    let other = if cfg!(target_arch = "aarch64") {
+        "amd64"
+    } else {
+        "arm64"
+    };
+    let foreign = [("GOARCH", other), ("CGO_ENABLED", "0")];
+    run("go", &["build", "-o", "foreign", "./plain"], &foreign);
+    let join = ["-create", "foreign", "linked", "-output", "universal"];
+    run("/usr/bin/lipo", &join, &[]);
+    let known = |program: &Path, args: &[&str]| {
+        let mut command = std::process::Command::new(program);
+        let child = Reaped(command.args(args).spawn().unwrap());
+        go::is_go_process(child.0.id())
+    };
+    for form in ["linked", "stripped", "cgoed", "universal"] {
+        assert!(known(&root.join(form), &[]), "{form}");
+    }
+    assert!(!known(Path::new("/bin/sleep"), &["60"]));
 }
 
 /// A running Go program attached to by its process id (known as Go's by
@@ -1000,18 +1079,28 @@ fn a_step_that_lands_in_another_goroutine_is_said() {
         go::launch(&l),
         vec![(main, vec![at(line(MAIN, "work"))])],
     );
-    let (_, first, _, _) = s.stopped();
+    let (_, mut first, _, _) = s.stopped();
     let mut moved = None;
-    for _ in 0..40 {
+    let mut stops = Vec::new();
+    for attempt in 1..=120 {
+        // On macOS Delve now and then leaves the other worker's new thread
+        // held through every step (seen with 1.27.2 and 1.28.0: still at the
+        // head of `work` after 40); a plain resume, to whichever worker's
+        // breakpoint is next, lets it go.
+        if attempt % 10 == 0 {
+            s.resume(first);
+            first = s.stopped().1;
+        }
         let id = s.client.step_over(first);
         let _ = s.answer(id);
-        let (_, thread, _, _) = s.stopped();
+        let (reason, thread, _, _) = s.stopped();
+        stops.push((reason, thread, s.frames(thread)[0].line));
         if thread != first {
             moved = Some(thread);
             break;
         }
     }
-    let other = moved.expect("a step landed in the other goroutine");
+    let other = moved.unwrap_or_else(|| panic!("no step landed in the other goroutine: {stops:?}"));
     assert_ne!(other, first);
     s.wait_output(OutputCategory::Console, "Step interrupted by a breakpoint");
     s.client.stop();

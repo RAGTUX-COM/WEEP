@@ -106,11 +106,18 @@ impl Session {
         {
             use std::os::unix::process::CommandExt;
             // A group of its own: Ctrl+C goes to it alone, a restart ends
-            // what its code started. setsid is async-signal-safe.
+            // what its code started. SIGINT is taken back to its default: a
+            // WEEP started with it ignored (`weep &` in a script) hands that
+            // on, and F# Interactive then never sees a Ctrl+C. setsid and
+            // signal are async-signal-safe.
             unsafe {
-                cmd.pre_exec(|| match libc::setsid() {
-                    -1 => Err(std::io::Error::last_os_error()),
-                    _ => Ok(()),
+                cmd.pre_exec(|| {
+                    if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR
+                        || libc::setsid() == -1
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
                 });
             }
         }
@@ -419,5 +426,41 @@ fn read_text(mut err: impl Read, tx: &Sender<Event>, wake: &Wake) {
     if !pending.is_empty() {
         let text = String::from_utf8_lossy(&pending).into_owned();
         let _ = tx.send(Event::Output { text, error: true });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A WEEP started with SIGINT ignored (`weep &` in a script) starts a
+    /// console that Ctrl+C reaches all the same.
+    #[test]
+    fn a_console_takes_sigint_whatever_weep_inherited() {
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "kill -INT $$; exit 0".into()],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            protocol: Protocol::Driver,
+        };
+        // SAFETY: the disposition is put back below; no handler is set.
+        let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let started = Session::start(&spec, || {});
+        unsafe { libc::signal(libc::SIGINT, before) };
+        let mut session = started.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let code = loop {
+            let ended = session.poll().into_iter().find_map(|e| match e {
+                Event::Exited(code) => Some(code),
+                _ => None,
+            });
+            if let Some(code) = ended {
+                break code;
+            }
+            assert!(std::time::Instant::now() < deadline, "no end");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(code, None, "ended by the signal");
     }
 }

@@ -6,6 +6,8 @@
 //! folder the caller gives.
 #![allow(dead_code)]
 
+mod stop;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -100,10 +102,16 @@ pub struct Certs {
     pub other_client_key: PathBuf,
 }
 
+/// What OpenSSL does unasked and macOS' `openssl` (LibreSSL) does not: the
+/// curve by its name, not its parameters, and a SHA-256 signature, not
+/// SHA-1. rustls refuses a certificate of the other kind, rightly.
+const NAMED_SHA256: [&str; 3] = ["-pkeyopt", "ec_param_enc:named_curve", "-sha256"];
+
 pub fn key_and_request(dir: &Path, name: &str, subject: &str) {
     run(Command::new("openssl")
         .args(["req", "-new", "-newkey", "ec", "-pkeyopt"])
         .args(["ec_paramgen_curve:prime256v1", "-nodes", "-subj", subject])
+        .args(NAMED_SHA256)
         .arg("-keyout")
         .arg(dir.join(format!("{name}.key")))
         .arg("-out")
@@ -111,9 +119,22 @@ pub fn key_and_request(dir: &Path, name: &str, subject: &str) {
 }
 
 pub fn authority(dir: &Path, name: &str) {
+    // The extensions named here, not left to the system's configuration:
+    // LibreSSL without them writes a version 1 certificate, which rustls
+    // takes for no authority.
+    let config = dir.join(format!("{name}.cnf"));
+    std::fs::write(
+        &config,
+        "[req]\ndistinguished_name = name\n[name]\n[ca]\n\
+         basicConstraints = critical, CA:TRUE\nsubjectKeyIdentifier = hash\n",
+    )
+    .unwrap();
     run(Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt"])
+        .args(["req", "-x509", "-extensions", "ca", "-config"])
+        .arg(&config)
+        .args(["-newkey", "ec", "-pkeyopt"])
         .args(["ec_paramgen_curve:prime256v1", "-nodes", "-days", "2"])
+        .args(NAMED_SHA256)
         .args(["-subj", &format!("/CN=WEEP test {name}")])
         .arg("-keyout")
         .arg(dir.join(format!("{name}.key")))
@@ -125,7 +146,7 @@ pub fn sign(dir: &Path, name: &str, ca: &str, extensions: &str) {
     let ext = dir.join(format!("{name}.ext"));
     std::fs::write(&ext, extensions).unwrap();
     run(Command::new("openssl")
-        .args(["x509", "-req", "-days", "2", "-in"])
+        .args(["x509", "-req", "-sha256", "-days", "2", "-in"])
         .arg(dir.join(format!("{name}.csr")))
         .arg("-CA")
         .arg(dir.join(format!("{ca}.pem")))
@@ -224,6 +245,12 @@ pub struct Postgres {
     pub _child: Process,
     pub port: u16,
     pub dir: PathBuf,
+}
+
+impl Drop for Postgres {
+    fn drop(&mut self) {
+        stop::stop(&mut self._child.0);
+    }
 }
 
 /// A scratch cluster; with `certs`, encrypting, where `weep` may connect
@@ -385,6 +412,10 @@ pub struct Mysql {
 pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
     let mariadb = on_path("mariadb-install-db") && on_path("mariadbd");
     let data = dir.join("data");
+    // A temporary folder of its own: a server starting clears the `#sql`
+    // files out of the one it is given, another running server's too.
+    let tmp = data.with_extension("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     if mariadb && cfg!(windows) {
         // Windows' `mariadb-install-db.exe` is another program, with its own
         // options; its `root` has no password from 127.0.0.1.
@@ -393,12 +424,14 @@ pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
         run(Command::new("mariadb-install-db")
             .arg("--no-defaults")
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
             .args(["--auth-root-authentication-method=normal", "--skip-test-db"])
             .arg("--skip-name-resolve"));
     } else {
         run(Command::new("mysqld")
             .args(["--no-defaults", "--initialize-insecure"])
-            .arg(format!("--datadir={}", data.display())));
+            .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display())));
     }
     let port = free_port();
     let socket = dir.join("sock");
@@ -406,6 +439,7 @@ pub fn mysql(dir: &Path, certs: Option<&Certs>) -> Mysql {
     command
         .arg("--no-defaults")
         .arg(format!("--datadir={}", data.display()))
+        .arg(format!("--tmpdir={}", tmp.display()))
         .arg(format!("--socket={}", socket.display()))
         .arg(format!("--pid-file={}", dir.join("pid").display()))
         .arg(format!("--port={port}"))
@@ -554,6 +588,23 @@ pub fn keygen(file: &Path, passphrase: &str) {
         .arg(file));
 }
 
+/// The example `askpass` where cargo's `build.build-dir` is a folder of its
+/// own: a test then runs from `build/<package>/<hash>/out`, and the example
+/// is in the `out` of another hash, the newest where several are.
+fn askpass_in_build_dir(exe: &Path) -> Option<PathBuf> {
+    let package = exe.parent()?.parent()?.parent()?;
+    std::fs::read_dir(package)
+        .ok()?
+        .flatten()
+        .map(|unit| {
+            unit.path()
+                .join("out")
+                .join(format!("askpass{}", std::env::consts::EXE_SUFFIX))
+        })
+        .filter(|file| file.is_file())
+        .max_by_key(|file| file.metadata().and_then(|m| m.modified()).ok())
+}
+
 pub fn sshd(dir: &Path) -> Sshd {
     let lock = SSH.lock().unwrap_or_else(|e| e.into_inner());
     let host_key = dir.join("host_key");
@@ -581,6 +632,21 @@ pub fn sshd(dir: &Path) -> Sshd {
         ),
     )
     .unwrap();
+    // Since OpenSSH 9.8 an address that failed to log in a few times is
+    // refused for some seconds, and the tests fail on purpose: by their
+    // timing a later connection was reset. Off, where this sshd has it
+    // (`-t` refuses a word it does not know).
+    let plain = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{plain}PerSourcePenalties no\n")).unwrap();
+    let known = Command::new(which("sshd"))
+        .args(["-t", "-f"])
+        .arg(&config)
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !known {
+        std::fs::write(&config, plain).unwrap();
+    }
     let child = Command::new(which("sshd"))
         .args(["-D", "-e", "-f"])
         .arg(&config)
@@ -683,7 +749,8 @@ pub fn sshd(dir: &Path) -> Sshd {
                 .join("examples")
                 .join(format!("askpass{}", std::env::consts::EXE_SUFFIX))
         })
-        .find(|file| file.is_file());
+        .find(|file| file.is_file())
+        .or_else(|| askpass_in_build_dir(&exe));
     let found = askpass.is_some();
     if let Some(askpass) = askpass {
         weep_db::ssh::set_askpass(askpass);

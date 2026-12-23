@@ -320,9 +320,32 @@ pub struct Tunnel {
     reader: Option<std::thread::JoinHandle<()>>,
     /// Windows: the Job Object `ssh` runs in, which ends it (and an askpass
     /// it started) when the tunnel is dropped and when WEEP ends however it
-    /// ends (Unix has none here).
+    /// ends.
     #[cfg(windows)]
     job: Option<weep_toolchain::job::Job>,
+    /// Unix: the same for a WEEP that is killed ([`watchdog`]).
+    #[cfg(unix)]
+    watchdog: Option<Child>,
+}
+
+/// A shell that waits on a pipe only WEEP holds, and kills `ssh`'s process
+/// group once WEEP is gone, killed or crashed: no destructor runs then
+/// (weep-dap's debug adapters have the same).
+#[cfg(unix)]
+fn watchdog(group: u32) -> Option<Child> {
+    use std::os::unix::process::CommandExt;
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "while read -r _; do :; done; kill -KILL -- \"-$0\" 2>/dev/null",
+            &group.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()
 }
 
 /// Starts the tunnel's `ssh`: on Windows inside a Job Object of its own.
@@ -410,6 +433,8 @@ impl Tunnel {
                 said.ended = true;
             }
         });
+        #[cfg(unix)]
+        let watchdog = watchdog(child.id());
         let mut tunnel = Tunnel {
             child,
             port,
@@ -418,6 +443,8 @@ impl Tunnel {
             reader: Some(reader),
             #[cfg(windows)]
             job,
+            #[cfg(unix)]
+            watchdog,
         };
         let started = Instant::now();
         loop {
@@ -473,6 +500,12 @@ impl Drop for Tunnel {
         #[cfg(windows)]
         if let Some(job) = &self.job {
             job.kill();
+        }
+        #[cfg(unix)]
+        if let Some(mut watchdog) = self.watchdog.take() {
+            // First, so it does not fire on a group id used again.
+            let _ = watchdog.kill();
+            let _ = watchdog.wait();
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
