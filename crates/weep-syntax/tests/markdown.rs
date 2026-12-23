@@ -111,8 +111,8 @@ fn emphasis_is_bold_italic_and_both() {
     assert_eq!(keys("~~"), ["weep.markup.strikethrough+keyword"]);
     // A code span: its text the code block's colour, its backticks the
     // text's.
-    assert_eq!(keys("code"), ["markup.code.block"]);
-    assert_eq!(keys("`code")[0], "markup.code.block+punctuation");
+    assert_eq!(keys("code"), ["weep.markup.code.span"]);
+    assert_eq!(keys("`code")[0], "weep.markup.code.span+punctuation");
 }
 
 #[test]
@@ -429,4 +429,27 @@ fn a_key_in_a_large_file_costs() {
         println!("a line in the {what}: {:?}", started.elapsed());
     }
     assert_eq!(t.folds(&text), tree(&text).folds(&text));
+}
+
+#[test]
+fn a_table_has_coloured_marks_and_inlines_in_its_cells() {
+    let text = "| A | B |\n| --- | :-: |\n| x | on `keys` and *it* |\n";
+    assert_eq!(keys_at(text, "|", 0), ["keyword"]);
+    assert_eq!(keys_at(text, "---", 0), ["keyword"]);
+    assert_eq!(keys_at(text, "|", 6), ["keyword"], "a row's pipe");
+    assert_eq!(keys_at(text, "keys", 0), ["weep.markup.code.span"]);
+    assert_eq!(keys_at(text, "it", 0), ["markup.italic"]);
+    assert!(keys_at(text, "x", 0).is_empty());
+}
+
+#[test]
+fn a_links_address_is_what_its_parentheses_hold() {
+    let text = "on [GPUI](https://gpui.rs), an ![a](b.png \"t\") and [![i](i.svg)](x/y)\n\n[r][ref] (no)\n";
+    let found: Vec<&str> = tree(text)
+        .link_addresses()
+        .into_iter()
+        .map(|r| &text[r])
+        .collect();
+    assert_eq!(found, ["https://gpui.rs", "b.png \"t\"", "i.svg", "x/y"]);
+    assert!(tree("fn f(a: u8) {}").link_addresses().is_empty());
 }

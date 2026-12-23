@@ -366,6 +366,64 @@ pub fn parse_hunks(diff: &str) -> Vec<Hunk> {
     hunks
 }
 
+/// The changed runs of `new` against `old` (HEAD's text), as
+/// [`Repo::line_status`] reads them from git's own diff, without git: for a
+/// text with unsaved edits. Lines are compared without their line ends
+/// (a buffer holds none of a file's carriage returns); a text's last line
+/// break ends its last line, it starts no empty one.
+pub fn line_hunks(old: &str, new: &str) -> Vec<Hunk> {
+    fn lines(text: &str) -> Vec<&str> {
+        let mut lines: Vec<&str> = text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        if lines.last() == Some(&"") {
+            lines.pop();
+        }
+        lines
+    }
+    let (old, new) = (lines(old), lines(new));
+    let mut hunks: Vec<Hunk> = Vec::new();
+    // The run being gathered: the removed lines, the first added row and
+    // how many were added.
+    let mut removed: Vec<String> = Vec::new();
+    let mut added: Option<(usize, usize)> = None;
+    let mut close = |removed: &mut Vec<String>, added: &mut Option<(usize, usize)>, next: usize| {
+        let old = std::mem::take(removed);
+        match added.take() {
+            Some((row, rows)) => hunks.push(Hunk {
+                row,
+                rows,
+                kind: if old.is_empty() {
+                    HunkKind::Added
+                } else {
+                    HunkKind::Modified
+                },
+                old,
+            }),
+            None if !old.is_empty() => hunks.push(Hunk {
+                row: next,
+                rows: 0,
+                kind: HunkKind::Deleted,
+                old,
+            }),
+            None => {}
+        }
+    };
+    for op in diff_lines(&old, &new) {
+        match op {
+            LineOp::Keep(_, y) => close(&mut removed, &mut added, y),
+            LineOp::Remove(x) => removed.push(old[x].to_string()),
+            LineOp::Add(y) => match &mut added {
+                Some((_, rows)) => *rows += 1,
+                None => added = Some((y, 1)),
+            },
+        }
+    }
+    close(&mut removed, &mut added, new.len());
+    hunks
+}
+
 /// One commit of a history (`git/history/*`, `git/file-history`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
@@ -1666,6 +1724,53 @@ mod tests {
             ]
         );
         assert!(parse_hunks("").is_empty());
+    }
+
+    #[test]
+    fn line_hunks_are_the_diffs_own() {
+        // The same changes as `parses_hunk_headers`' first three: a line
+        // changed, two added, two removed.
+        let old = "a\n2\n3\n4\n5\n6\n7\np\nq\n10\n";
+        let new = "b\n2\n3\nx\ny\n4\n5\n6\n7\n10\n";
+        let hunks = line_hunks(old, new);
+        assert_eq!(
+            hunks,
+            vec![
+                Hunk {
+                    row: 0,
+                    rows: 1,
+                    kind: HunkKind::Modified,
+                    old: vec!["a".to_string()],
+                },
+                Hunk {
+                    row: 3,
+                    rows: 2,
+                    kind: HunkKind::Added,
+                    old: vec![],
+                },
+                Hunk {
+                    row: 9,
+                    rows: 0,
+                    kind: HunkKind::Deleted,
+                    old: vec!["p".to_string(), "q".to_string()],
+                },
+            ]
+        );
+        // The same text is no change, whatever its line ends; lines taken
+        // from the end sit after the last one.
+        assert!(line_hunks("a\r\nb\r\n", "a\nb\n").is_empty());
+        assert!(line_hunks("", "").is_empty());
+        let cut = line_hunks("a\nb\n", "a\n");
+        assert_eq!(
+            (cut[0].row, cut[0].rows, cut[0].kind),
+            (1, 0, HunkKind::Deleted)
+        );
+        // An empty line added in the middle is one added row.
+        let added = line_hunks("a\nb\n", "a\n\nb\n");
+        assert_eq!(
+            (added[0].row, added[0].rows, added[0].kind),
+            (1, 1, HunkKind::Added)
+        );
     }
 
     #[test]

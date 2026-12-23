@@ -368,6 +368,22 @@ impl RunConfig {
                 default_cwd = line.dir;
                 (line.program, line.args)
             }
+            // The Go pack's rung 2: Fleet's `go` rows (`go.rs`).
+            kind if crate::go::is_row(kind) => {
+                let line = crate::go::row_line(self, root, &x)?;
+                (line.program, line.args)
+            }
+            // The Java and Kotlin pack's rung 2: Fleet's `gradle`, `maven`,
+            // `maven-run` and `java-source-run` rows (`jvm.rs`).
+            kind if crate::jvm::is_row(kind) => {
+                let line = crate::jvm::row_line(self, root, &x)?;
+                (line.program, line.args)
+            }
+            // The Go pack's rung 3: Fleet's `go-test` rows (`go_test.rs`).
+            kind if crate::go_test::is_row(kind) => {
+                let line = crate::go_test::test_line(self, &x);
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program
@@ -402,7 +418,17 @@ impl RunConfig {
         let (cwd, mut env) = self.place_with_home(root, default_env_file, default_cwd, home);
         // .NET's environment under the row's own variables.
         if crate::dotnet::is_row(&self.kind) {
-            let mut all = crate::dotnet::environment(&cwd);
+            // With it the switch that keeps MSBuild's NuGet SDK resolver
+            // off the network for a line that says `--no-restore`.
+            let mut all = crate::dotnet::line_environment(&args, &cwd);
+            all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
+            all.append(&mut env);
+            env = all;
+        }
+        // Go's runs and test runs: no toolchain downloaded, under the
+        // row's own variables.
+        if crate::go::is_row(&self.kind) || crate::go_test::is_row(&self.kind) {
+            let mut all = crate::go::environment();
             all.retain(|(k, _)| !env.iter().any(|(own, _)| own == k));
             all.append(&mut env);
             env = all;
@@ -624,12 +650,13 @@ mod tests {
             (c.program.as_str(), c.display.as_str()),
             ("cargo", "cargo run")
         );
-        let gradle = RunConfig {
-            kind: "gradle".into(),
+        // Fleet's `jps-run` is IntelliJ's own build, which WEEP keeps out.
+        let jps = RunConfig {
+            kind: "jps-run".into(),
             name: "build".into(),
             ..file.configurations[2].clone()
         };
-        assert!(gradle.command(root, None).unwrap_err().contains("gradle"));
+        assert!(jps.command(root, None).unwrap_err().contains("jps-run"));
     }
 
     #[test]

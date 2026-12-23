@@ -528,6 +528,11 @@ const DOTNET_PIECES: &[&str] = &[
     "///", "#if X\n", "#endif\n", "@", "<p>", "</p>", "@{", "@*",
 ];
 
+/// The Go pack's: a file of every kind of declaration, and its module files.
+const GO: &str = "package p\n\nimport (\n\t\"fmt\"\n)\n\nconst A = iota\n\ntype S[T any] struct {\n\tX int `json:\"x\"`\n}\n\ntype I interface{ M() }\n\nfunc (s *S[T]) M() {\n\tfor i := range 3 {\n\t\tfmt.Println(i, 'x', `raw\nraw`, 1.5i)\n\t}\n}\n";
+const GO_MOD: &str = "module m\n\ngo 1.22\n\nrequire (\n\tx.org/a v1.0.0 // indirect\n)\n\nreplace x.org/b => ../b\n";
+const GO_WORK: &str = "go 1.22\n\nuse (\n\t.\n\t./b\n)\n";
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -728,6 +733,9 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::FSharp, FSHARP),
         (Language::FSharpSignature, FSHARP_SIGNATURE),
         (Language::Razor, RAZOR),
+        (Language::Go, GO),
+        (Language::GoMod, GO_MOD),
+        (Language::GoWork, GO_WORK),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -808,6 +816,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::CSharp, CSHARP),
         (Language::FSharp, FSHARP),
         (Language::FSharpSignature, FSHARP_SIGNATURE),
+        (Language::Go, GO),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

@@ -618,6 +618,15 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         Some("csharp") => ("C", theme.icon_green),
         Some("fsharp") => ("F", theme.icon_blue),
         Some("razor") => ("@", theme.icon_green),
+        // The Go pack: its letter in the blue of Fleet's "GO" tile (an
+        // estimate); the module files a text file's dot.
+        Some("go") => ("G", theme.icon_blue),
+        // The Java and Kotlin pack: the letters, Java's in the blue of
+        // Fleet's "J", Kotlin's red, Groovy's green (estimates); a
+        // properties file a text file's dot.
+        Some("java") => ("J", theme.icon_blue),
+        Some("kotlin" | "kotlinscript") => ("K", theme.icon_red),
+        Some("groovy") => ("G", theme.icon_green),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),
@@ -1440,12 +1449,11 @@ mod glyph_tests {
     fn every_build_tools_glyph_is_in_the_bundled_mono_font() {
         let fonts = fonts();
         for row in weep_lang::LANGUAGES {
-            let Some(tool) = crate::pack::build_tool(row) else {
-                continue;
-            };
-            for c in tool.words.glyph.chars() {
-                for (name, font) in &fonts {
-                    assert!(font.has(c), "{}'s glyph {c:?} is not in {name}", tool.id);
+            for (tool, _) in crate::pack::build_tools(row) {
+                for c in tool.words.glyph.chars() {
+                    for (name, font) in &fonts {
+                        assert!(font.has(c), "{}'s glyph {c:?} is not in {name}", tool.id);
+                    }
                 }
             }
         }

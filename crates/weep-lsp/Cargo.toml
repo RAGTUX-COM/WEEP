@@ -24,3 +24,6 @@ ureq.workspace = true
 # The gutter marks' candidates in the tests against the real servers.
 weep-syntax.workspace = true
 tempfile.workspace = true
+# The Java and Kotlin pack's rung 4: java-debug's sessions against the real
+# JDT LS (`jdt.rs`' live test).
+weep-dap.workspace = true

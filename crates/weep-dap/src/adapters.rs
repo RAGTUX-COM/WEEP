@@ -30,6 +30,21 @@ pub const JS_DEBUG: &str = "js-debug";
 /// `tree.rs`).
 pub const DEBUGPY: &str = "debugpy";
 
+/// netcoredbg (the C# and F# pack): the language table's `adapter` for C#
+/// and F#. An adapter on its pipes (`dotnet.rs`).
+pub const NETCOREDBG: &str = "netcoredbg";
+
+/// Delve (the Go pack): the language table's `adapter` for Go. `dlv dap`
+/// listens on a socket and serves one session; WEEP starts it for each
+/// session and speaks to it there (`go.rs`, `tree.rs`).
+pub const DLV: &str = "dlv";
+
+/// java-debug (the Java and Kotlin pack): the language table's `adapter`
+/// for Java. No program of its own: a plugin JDT LS loads at its start
+/// (the server row's `bundles`), whose command opens a DAP server and
+/// gives its port (`jvm.rs`). Found is its jar.
+pub const JAVA_DEBUG: &str = "java-debug";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
@@ -54,6 +69,20 @@ pub fn find_at(name: &str, own: Option<&Path>, dir: &Path) -> Option<AdapterComm
         LLDB_DAP => AdapterCommand::find_lldb(),
         JS_DEBUG => find_js_debug(own),
         DEBUGPY => crate::python::adapter(dir, own).ok(),
+        NETCOREDBG => crate::dotnet::find(own),
+        DLV => crate::go::adapter(own),
+        JAVA_DEBUG => crate::jvm::adapter(own),
+        _ => None,
+    }
+}
+
+/// The file of a language server's plugin named `name` (a server row's
+/// `weep_lang::Bundles`), where it is on this machine: java-debug's jar,
+/// the user's own or the one installed into WEEP's folder `own`. `None`:
+/// not here, or no plugin WEEP knows.
+pub fn bundle_file(name: &str, own: Option<&Path>) -> Option<PathBuf> {
+    match name {
+        JAVA_DEBUG => crate::jvm::find_jar(own),
         _ => None,
     }
 }
@@ -73,7 +102,26 @@ pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crat
         DEBUGPY if crate::python::is_python(process) => {
             Some(crate::python::attach_pid(process, pid, cwd, true))
         }
+        NETCOREDBG if crate::dotnet::is_dotnet(process, pid) => {
+            Some(crate::dotnet::attach_pid(process, pid, cwd, false))
+        }
+        // A Go program has no name of its own: its executable says.
+        DLV if crate::go::is_go_process(pid) => Some(crate::go::attach_local(process, pid, cwd)),
         _ => None,
+    }
+}
+
+/// What the attach dialog's group header calls an adapter: the debugger
+/// a chosen process is attached with. LLDB's is batch 13's "LLDB"; the
+/// others are their own projects' names (estimates).
+pub fn title(name: &str) -> &'static str {
+    match name {
+        JS_DEBUG => "js-debug",
+        DEBUGPY => "debugpy",
+        NETCOREDBG => "netcoredbg",
+        DLV => "Delve",
+        JAVA_DEBUG => "java-debug",
+        _ => "LLDB",
     }
 }
 
@@ -88,7 +136,39 @@ pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP || name == JS_DEBUG || name == DEBUGPY
+    name == LLDB_DAP
+        || name == JS_DEBUG
+        || name == DEBUGPY
+        || name == NETCOREDBG
+        || name == DLV
+        || name == JAVA_DEBUG
+}
+
+/// Whether a program the adapter launches outlives it when it is killed:
+/// netcoredbg's debuggee does (seen: left stopped at its breakpoint), so
+/// netcoredbg starts in a process group of its own, which its kill (and
+/// WEEP's end, through a watchdog) takes whole (`client.rs`); on Windows
+/// a Job Object, which the kernel also closes when WEEP ends. lldb-dap's
+/// debuggee goes with it; debugpy's launcher kills its own.
+pub(crate) fn leaves_its_debuggee(adapter: &AdapterCommand) -> bool {
+    adapter.name == NETCOREDBG
+}
+
+/// Whether WEEP starts the adapter listening on a socket for one session
+/// and speaks to it there (`dlv dap`, `go.rs`), though it is no server
+/// with sessions of its own to give.
+pub(crate) fn listens(adapter: &AdapterCommand) -> bool {
+    adapter.name == DLV
+}
+
+/// Whether the adapter tells the debuggee's exit code (`exited`) when it
+/// ends by itself. lldb-dap, debugpy and netcoredbg do. js-debug 1.117
+/// sends none (its sessions end with `terminated` alone), nor does
+/// java-debug 0.53.1, whose code has the event and never sends it; Delve
+/// only since 1.27.2, before which its console's "Process N has exited with
+/// status S" followed its `terminated`: a code is not waited for there.
+pub(crate) fn gives_exit_code(adapter: &AdapterCommand) -> bool {
+    !adapter.server && !listens(adapter) && adapter.name != JAVA_DEBUG
 }
 
 /// Whether the adapter's child sessions are reached at an address its
@@ -118,8 +198,31 @@ pub(crate) fn first_address(
     adapter: &AdapterCommand,
     start: &crate::Start,
 ) -> Option<(String, u16)> {
+    // An adapter that already listens where its start says (one inside a
+    // language server), whichever it is.
+    if let crate::Start::Configured(crate::Configuration {
+        address: Some(address),
+        ..
+    }) = start
+    {
+        return Some(address.clone());
+    }
     match adapter.name.as_str() {
         DEBUGPY => crate::python::connect_address(start),
+        DLV => crate::go::remote_address(start),
+        _ => None,
+    }
+}
+
+/// The adapter `name` for a start that needs no adapter process of
+/// WEEP's (debugpy's attach by `connect`, Delve's `remote` attach): the
+/// link is all.
+pub fn link_only(name: &str, start: &crate::Start) -> Option<AdapterCommand> {
+    match name {
+        DEBUGPY => crate::python::link_only(start),
+        // The joined tree: an attach to a headless Delve the user started
+        // speaks to that Delve, so no `dlv` is needed here.
+        DLV => crate::go::link_only(start),
         _ => None,
     }
 }
@@ -161,6 +264,9 @@ pub fn missing(name: &str) -> String {
 pub fn missing_at(name: &str, dir: &Path) -> String {
     match name {
         DEBUGPY => crate::python::missing(dir),
+        NETCOREDBG => crate::dotnet::missing(),
+        DLV => crate::go::missing(),
+        JAVA_DEBUG => crate::jvm::missing(),
         LLDB_DAP => {
             let how = if cfg!(target_os = "macos") {
                 "It comes with Xcode or its command line tools (xcode-select --install)"
@@ -495,6 +601,10 @@ mod tests {
         assert!(attach_to(DEBUGPY, "python3.13", 7, cwd).is_some_and(|s| s.is_attach()));
         assert!(attach_to(DEBUGPY, "node", 7, cwd).is_none());
         assert!(attach_to(JS_DEBUG, "python3", 7, cwd).is_none());
+        // Not a Go program (this test's own process is Rust's).
+        assert!(attach_to(DLV, "app", std::process::id(), cwd).is_none());
+        assert!(known(DLV));
+        assert!(missing(DLV).contains("go install github.com/go-delve/delve/cmd/dlv@latest"));
     }
 
     #[test]
@@ -529,6 +639,23 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert!(got[1].starts_with("command source -s true \""));
         assert!(got[2].starts_with("settings append target.source-map /rustc/abc \""));
+    }
+
+    #[test]
+    fn a_code_is_waited_for_only_where_the_adapter_sends_one() {
+        let adapter = |name: &str, server| AdapterCommand {
+            name: name.into(),
+            program: "adapter".into(),
+            args: Vec::new(),
+            server,
+        };
+        for name in [LLDB_DAP, DEBUGPY, NETCOREDBG] {
+            assert!(gives_exit_code(&adapter(name, false)), "{name}");
+        }
+        assert!(!gives_exit_code(&adapter(JS_DEBUG, true)));
+        assert!(!gives_exit_code(&adapter(DLV, false)));
+        // A Java program that ended well was shown as failed.
+        assert!(!gives_exit_code(&adapter(JAVA_DEBUG, false)));
     }
 
     #[test]

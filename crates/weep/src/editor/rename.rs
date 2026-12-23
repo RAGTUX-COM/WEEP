@@ -405,11 +405,7 @@ pub(super) fn paint_rename(
     window.with_content_mask(Some(text_mask), |window| {
         for laid in &prepaint.rows {
             let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
-            let row_text_x = if laid.continuation {
-                text_x + px(tm.wrap_indent)
-            } else {
-                text_x
-            };
+            let row_text_x = text_x + px(laid.wrap_x);
             for (range, kind) in &laid.boxes {
                 if *kind != BoxKind::Rename {
                     continue;

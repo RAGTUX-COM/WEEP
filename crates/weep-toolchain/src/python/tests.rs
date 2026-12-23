@@ -96,6 +96,15 @@ impl Machine {
             mise: Some(home.join("mise")),
             conda_installs: vec![home.join("miniconda3"), home.join("anaconda3")],
             conda_environments: Some(home.join(".conda/environments.txt")),
+            poetry_virtualenvs: None,
+            poetry_config: None,
+            poetry_cache: Some(home.join(".cache/pypoetry")),
+            workon_home: Some(home.join(".local/share/virtualenvs")),
+            pipenv_venv_name: None,
+            tool_vars: Vec::new(),
+            installs: Vec::new(),
+            frameworks: Vec::new(),
+            homebrew: Vec::new(),
         }
     }
 
@@ -400,6 +409,97 @@ fn pyenvs_shims_stand_for_its_global_version() {
     let found = discover_in(&root, &env);
     assert_eq!(found.detected, Some(key(&usr)));
     assert_eq!(found.reason.as_deref(), Some("PATH"));
+}
+
+/// pyenv-win's shims are batch files (`shims\python.bat`, and a shell
+/// script `python` beside it): first on PATH they stand for its global
+/// version, and neither is listed nor run.
+#[cfg(windows)]
+#[test]
+fn pyenv_wins_batch_shims_stand_for_its_global_version() {
+    let m = Machine::new();
+    let home = m.home();
+    m.install(".pyenv/versions/3.12.4");
+    m.install(".pyenv/versions/3.11.9");
+    let shims = home.join(".pyenv/shims");
+    for name in ["python", "python.bat", "python3", "python3.bat"] {
+        touch(&shims.join(name));
+    }
+    fs::write(home.join(".pyenv/version"), "3.11.9\n").unwrap();
+    let org = m.install("Programs/Python/Python313");
+    let env = Env {
+        installs: vec![home.join("Programs/Python")],
+        ..m.env(path_of(&[shims.clone(), org.clone()]))
+    };
+    let root = m.workspace();
+    let found = discover_in(&root, &env);
+    assert_eq!(
+        keys(&found),
+        ["pyenv:3.11.9", "pyenv:3.12.4", "python.org:Python313"]
+    );
+    assert_eq!(found.detected.as_deref(), Some("pyenv:3.11.9"));
+    assert_eq!(found.reason.as_deref(), Some("pyenv global"));
+    // Without the shims, python.org's install on PATH is the one, found
+    // by its folder.
+    let env = Env {
+        path: path_of(&[org.clone()]),
+        ..env
+    };
+    let found = discover_in(&root, &env);
+    assert_eq!(found.detected.as_deref(), Some("python.org:Python313"));
+    assert_eq!(found.reason.as_deref(), Some("PATH"));
+}
+
+/// python.org's installs (and the Python install manager's) are found in
+/// their folders whether or not they are on PATH; a folder of another
+/// name, or one without `python.exe`, is none.
+#[test]
+fn windows_installs_are_found_in_their_folders() {
+    let m = Machine::new();
+    let home = m.home();
+    let user = home.join("Programs/Python");
+    let py312 = user.join("Python312");
+    touch(&py312.join("python.exe"));
+    touch(&py312.join("Scripts").join("pip.exe"));
+    touch(&user.join("Python311-32").join("python.exe"));
+    fs::create_dir_all(user.join("Launcher")).unwrap();
+    fs::create_dir_all(user.join("Python310")).unwrap();
+    let manager = home.join("Python");
+    touch(&manager.join("pythoncore-3.14-64").join("python.exe"));
+    let env = Env {
+        installs: vec![user, manager],
+        ..m.env(None)
+    };
+    let found = discover_in(&m.workspace(), &env);
+    assert_eq!(
+        keys(&found),
+        [
+            "python.org:Python311-32",
+            "python.org:Python312",
+            "python.org:pythoncore-3.14-64"
+        ]
+    );
+    let t = found.find("python.org:Python312").unwrap();
+    assert_eq!(t.tag.as_deref(), Some("python.org"));
+    assert_eq!(t.short, "Python312");
+    assert_eq!(t.version, None, "known once it is asked");
+    assert_eq!(t.tool("python"), Some(py312.join("python.exe").as_path()));
+    assert!(t.env.is_empty(), "a base interpreter sets no variable");
+    if cfg!(windows) {
+        assert_eq!(t.path, vec![py312.clone(), py312.join("Scripts")]);
+        assert!(t.tool("pip").is_some());
+    }
+}
+
+/// uv on Windows keeps its interpreters in `%APPDATA%\uv\python`, or
+/// under its older `data` folder while that is there.
+#[test]
+fn uvs_windows_folder_follows_its_data_folder() {
+    let m = Machine::new();
+    let uv = m.home().join("uv");
+    assert_eq!(uv_windows_python(&uv), uv.join("python"));
+    fs::create_dir_all(uv.join("data")).unwrap();
+    assert_eq!(uv_windows_python(&uv), uv.join("data").join("python"));
 }
 
 /// What discovery says: the key detected, why, and what is missing.
@@ -929,4 +1029,454 @@ fn a_real_interpreter_and_a_real_venv() {
     assert_eq!(t.version.as_deref(), Some(said.version.as_str()));
     let probed = probe_program(t.tool("python").unwrap(), &uv_root).unwrap();
     assert!(probed.is_venv());
+}
+
+/// The URL-safe base64 of a SHA-256's first `bytes`, eight characters, as
+/// Poetry (32 bytes, the folder) and pipenv (6, the `Pipfile`) name an
+/// environment.
+fn tool_hash(text: &str, bytes: usize) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(text.as_bytes());
+    base64::engine::general_purpose::URL_SAFE
+        .encode(&digest[..bytes])
+        .chars()
+        .take(8)
+        .collect()
+}
+
+/// Poetry's environments are found by the hash of the project's folder in
+/// its cache's `virtualenvs`, only where the project is Poetry's; the one
+/// `envs.toml` names is detected for the workspace; an in-project `.venv`
+/// comes first, as Poetry takes it first.
+#[test]
+fn poetrys_environments_are_found_by_the_projects_hash() {
+    let m = Machine::new();
+    let root = m.workspace();
+    let hash = tool_hash(&root.display().to_string(), 32);
+    let venvs = ".cache/pypoetry/virtualenvs";
+    let older = m.venv(&format!("{venvs}/work-{hash}-py3.12"), "3.12.4");
+    let newer = m.venv(&format!("{venvs}/work-{hash}-py3.13"), "3.13.1");
+    // Another project's, by its hash.
+    m.venv(&format!("{venvs}/work-AAAAAAAA-py3.13"), "3.13.1");
+    let env = m.env(None);
+    // No marker: nothing of Poetry's is looked for.
+    fs::write(root.join("pyproject.toml"), "[project]\nname = \"work\"\n").unwrap();
+    assert!(discover_in(&root, &env).toolchains.is_empty());
+    fs::write(root.join("poetry.lock"), "").unwrap();
+    let found = discover_in(&root, &env);
+    assert_eq!(keys(&found), [key(&older), key(&newer)]);
+    assert_eq!(found.detected, Some(key(&older)));
+    assert_eq!(found.reason.as_deref(), Some("Poetry"));
+    let t = found.find(&key(&older)).unwrap();
+    assert_eq!(t.tag.as_deref(), Some("Poetry"));
+    assert_eq!(t.project.as_deref(), Some(root.as_path()));
+    assert_eq!(
+        t.env,
+        vec![("VIRTUAL_ENV".to_string(), older.display().to_string())]
+    );
+    // `envs.toml` names the one in use.
+    fs::write(
+        m.home().join(venvs).join("envs.toml"),
+        format!("[work-{hash}]\nminor = \"3.13\"\npatch = \"3.13.1\"\n"),
+    )
+    .unwrap();
+    let found = discover_in(&root, &env);
+    assert_eq!(found.detected, Some(key(&newer)));
+    // `POETRY_VIRTUALENVS_PATH` moves the folder.
+    let moved = Env {
+        poetry_virtualenvs: Some(m.home().join("elsewhere")),
+        ..m.env(None)
+    };
+    assert!(discover_in(&root, &moved).detected.is_none());
+    // The in-project environment wins, and says it is Poetry's.
+    let dot = m.venv("work/.venv", "3.12.4");
+    let found = discover_in(&root, &env);
+    assert_eq!(found.detected, Some(key(&dot)));
+    assert_eq!(
+        found.find(&key(&dot)).unwrap().tag.as_deref(),
+        Some("Poetry")
+    );
+}
+
+/// pipenv's environment is found by the hash of the `Pipfile`'s path in
+/// `WORKON_HOME`, or by what a `.venv` file names; a project one folder
+/// down is the workspace's when it is the only one.
+#[test]
+fn pipenvs_environment_is_found_by_the_pipfiles_hash() {
+    let m = Machine::new();
+    let root = m.workspace();
+    let api = root.join("api");
+    fs::create_dir_all(&api).unwrap();
+    let env = m.env(None);
+    let hash = tool_hash(&api.join("Pipfile").display().to_string(), 6);
+    let venv = m.venv(&format!(".local/share/virtualenvs/api-{hash}"), "3.11.9");
+    assert!(discover_in(&root, &env).toolchains.is_empty());
+    fs::write(api.join("Pipfile"), "[packages]\n").unwrap();
+    let found = discover_in(&root, &env);
+    assert_eq!(keys(&found), [key(&venv)]);
+    assert_eq!(found.detected, Some(key(&venv)));
+    let t = found.find(&key(&venv)).unwrap();
+    assert_eq!(t.tag.as_deref(), Some("pipenv"));
+    assert_eq!(t.project.as_deref(), Some(api.as_path()));
+    // A `.venv` file names the environment by its name under WORKON_HOME.
+    let named = m.venv(".local/share/virtualenvs/custom", "3.12.4");
+    fs::write(api.join(".venv"), "custom\n").unwrap();
+    assert_eq!(discover_in(&root, &env).detected, Some(key(&named)));
+}
+
+/// PDM's `.pdm-python` names its environment; a uv workspace's member
+/// gets the workspace's environment, which `uv run` would use.
+#[test]
+fn pdms_interpreter_and_a_uv_workspaces_environment() {
+    let m = Machine::new();
+    let root = m.workspace();
+    let pdm_env = m.venv(".cache/pdm/venvs/work-x-3.12", "3.12.4");
+    fs::write(
+        root.join(".pdm-python"),
+        install_python_of_venv(&pdm_env).display().to_string(),
+    )
+    .unwrap();
+    let found = discover_in(&root, &m.env(None));
+    assert_eq!(found.detected, Some(key(&pdm_env)));
+    assert_eq!(found.reason.as_deref(), Some("PDM"));
+
+    let top = m.home().join("mono");
+    let member = top.join("packages/core");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        top.join("pyproject.toml"),
+        "[project]\nname = \"mono\"\n\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+    )
+    .unwrap();
+    let shared = m.venv("mono/.venv", "3.13.1");
+    // Not a project: no workspace's environment.
+    assert!(discover_in(&member, &m.env(None)).detected.is_none());
+    fs::write(
+        member.join("pyproject.toml"),
+        "[project]\nname = \"core\"\n",
+    )
+    .unwrap();
+    let found = discover_in(&member, &m.env(None));
+    assert_eq!(found.detected, Some(key(&shared)));
+    assert_eq!(found.reason.as_deref(), Some("uv workspace"));
+    assert_eq!(
+        found.find(&key(&shared)).unwrap().tag.as_deref(),
+        Some("uv")
+    );
+    // An excluded folder is no member.
+    fs::write(
+        top.join("pyproject.toml"),
+        "[tool.uv.workspace]\nmembers = [\"packages/*\"]\nexclude = [\"packages/core\"]\n",
+    )
+    .unwrap();
+    assert!(discover_in(&member, &m.env(None)).detected.is_none());
+}
+
+/// Each row says what it is beside its version and path.
+#[test]
+fn every_row_has_its_tag() {
+    let m = Machine::new();
+    let root = m.workspace();
+    let dot = m.venv("work/.venv", "3.12.4");
+    let uv = m.venv_with(
+        "work/backend/.venv",
+        "home = /x\nuv = 0.11.21\nversion_info = 3.12.4\n",
+    );
+    m.install(".pyenv/versions/3.11.9");
+    m.install("uv/python/cpython-3.13.1-linux-x86_64-gnu");
+    m.conda("miniconda3", "3.12.4");
+    m.conda("miniconda3/envs/sci", "3.11.9");
+    let bin = m.home().join("usr/bin");
+    touch(&bin.join(exe("python3")));
+    let found = discover_in(&root, &m.env(path_of(std::slice::from_ref(&bin))));
+    let tag = |k: &str| found.find(k).and_then(|t| t.tag.clone());
+    assert_eq!(tag(&key(&dot)).as_deref(), Some("venv"));
+    assert_eq!(tag(&key(&uv)).as_deref(), Some("uv"));
+    assert_eq!(tag("pyenv:3.11.9").as_deref(), Some("pyenv 3.11.9"));
+    assert_eq!(
+        tag("uv:cpython-3.13.1-linux-x86_64-gnu").as_deref(),
+        Some("uv managed")
+    );
+    assert_eq!(tag("conda:base").as_deref(), Some("conda: base"));
+    assert_eq!(tag("conda:sci").as_deref(), Some("conda: sci"));
+    assert_eq!(
+        tag(&key(&bin.join(exe("python3")))).as_deref(),
+        Some("system")
+    );
+}
+
+/// Fleet's `conda.executable` names conda's install, as `CONDA_EXE` does.
+#[test]
+fn condas_executable_key_names_its_install() {
+    let m = Machine::new();
+    let install = m.conda("opt/forge", "3.12.4");
+    m.conda("opt/forge/envs/ml", "3.11.9");
+    let conda = install.join("bin").join(exe("conda"));
+    touch(&conda);
+    let before = crate::program_setting("conda");
+    crate::set_programs(vec![("conda".into(), conda.clone())]);
+    let env = Env::from_process();
+    crate::set_programs(
+        before
+            .map(|p| vec![("conda".into(), p)])
+            .unwrap_or_default(),
+    );
+    assert_eq!(env.conda_installs.first(), Some(&install));
+    let env = Env {
+        conda_installs: vec![install.clone()],
+        ..m.env(None)
+    };
+    let found = discover_in(&m.workspace(), &env);
+    assert!(found.find("conda:ml").is_some());
+}
+
+/// Poetry, pipenv and Hatch asked for a project's environment, against the
+/// real tools when they are on `PATH` (`nix-shell -p poetry pipenv hatch
+/// python3`):
+/// each makes one with this machine's interpreter, offline, into folders
+/// of the test's own (their homes, caches and `WORKON_HOME` pointed
+/// there), and discovery finds it from files and the probe from the tool.
+/// A project without the marker asks neither. Skipped without them.
+#[test]
+fn poetry_pipenv_and_hatch_asked_for_their_environments() {
+    let real_path = std::env::var_os("PATH");
+    let Some(python) = ["python3", "python"]
+        .iter()
+        .filter_map(|n| find_on(n, real_path.as_deref()))
+        .find(|p| !is_shim(p))
+    else {
+        eprintln!("skipped: no python3 on PATH");
+        return;
+    };
+    let m = Machine::new();
+    let home = m.home();
+    let vars: Vec<(String, String)> = [
+        ("HOME", home.clone()),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("WORKON_HOME", home.join(".local/share/virtualenvs")),
+        ("POETRY_CONFIG_DIR", home.join(".config/pypoetry")),
+        ("POETRY_CACHE_DIR", home.join(".cache/pypoetry")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.display().to_string()))
+    .chain(
+        [
+            // Nothing is fetched: virtualenv's seed wheels stay its own,
+            // no index is asked, pipenv writes no lock.
+            ("VIRTUALENV_NO_PERIODIC_UPDATE", "1"),
+            ("PIP_NO_INDEX", "1"),
+            ("PIPENV_SKIP_LOCK", "1"),
+            ("PIPENV_YES", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    )
+    .collect();
+    let env = Env {
+        path: real_path.clone(),
+        tool_vars: vars.clone(),
+        ..m.env(None)
+    };
+    let make = |program: &Path, args: &[&str], dir: &Path| {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .env_remove("VIRTUAL_ENV")
+            .envs(vars.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let python = python.display().to_string();
+    let mut ran = false;
+    if let Some(poetry) = find_on("poetry", real_path.as_deref()) {
+        ran = true;
+        let root = home.join("poetry-project");
+        fs::create_dir_all(&root).unwrap();
+        // Before the marker nothing is asked: no answer, nothing made.
+        assert!(managers::asked(&root, &env).is_empty());
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.poetry]\nname = \"Demo Project\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\npackage-mode = false\n\n[tool.poetry.dependencies]\npython = \">=3.8\"\n",
+        )
+        .unwrap();
+        // The project has no environment yet: none, and none made.
+        assert!(managers::asked(&root, &env).is_empty());
+        assert!(!home
+            .join(".cache/pypoetry/virtualenvs")
+            .join("envs.toml")
+            .exists());
+        make(&poetry, &["env", "use", &python], &root);
+        let asked = managers::asked(&root, &env);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].tag.as_deref(), Some("Poetry"));
+        let prefix = asked[0].home.clone().unwrap();
+        assert!(prefix.starts_with(home.join(".cache/pypoetry/virtualenvs")));
+        // Files alone find the same folder, detected for the workspace.
+        let env_files = Env {
+            poetry_cache: Some(home.join(".cache/pypoetry")),
+            ..env.clone()
+        };
+        let found = discover_in(&root, &env_files);
+        assert_eq!(found.detected, Some(key(&prefix)));
+        // The probe asks Poetry and keeps the one row.
+        let mut probed = found.clone();
+        probe_in(&root, &mut probed, &env_files);
+        assert_eq!(
+            probed
+                .toolchains
+                .iter()
+                .filter(|t| t.home.as_deref() == Some(prefix.as_path()))
+                .count(),
+            1
+        );
+        assert!(probed.find(&key(&prefix)).unwrap().version.is_some());
+    } else {
+        eprintln!("skipped Poetry's part: no poetry on PATH");
+    }
+    if let Some(pipenv) = find_on("pipenv", real_path.as_deref()) {
+        ran = true;
+        let root = home.join("pipenv-project");
+        fs::create_dir_all(&root).unwrap();
+        assert!(managers::asked(&root, &env).is_empty());
+        fs::write(root.join("Pipfile"), "[packages]\n\n[requires]\n").unwrap();
+        assert!(managers::asked(&root, &env).is_empty());
+        make(&pipenv, &["--python", &python], &root);
+        let asked = managers::asked(&root, &env);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].tag.as_deref(), Some("pipenv"));
+        let prefix = asked[0].home.clone().unwrap();
+        assert!(prefix.starts_with(home.join(".local/share/virtualenvs")));
+        let found = discover_in(&root, &env);
+        assert_eq!(found.detected, Some(key(&prefix)));
+    } else {
+        eprintln!("skipped pipenv's part: no pipenv on PATH");
+    }
+    // Hatch names its environment's folder whether or not it is there:
+    // nothing is taken (or made) until it is, and then it is Hatch's.
+    if let Some(hatch) = find_on("hatch", real_path.as_deref()) {
+        ran = true;
+        let root = home.join("hatch-project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = \"hdemo\"\nversion = \"0.1\"\n\n[tool.hatch.envs.default]\n",
+        )
+        .unwrap();
+        assert!(managers::asked(&root, &env).is_empty());
+        assert!(!home.join(".local/share/hatch/env").exists());
+        let out = std::process::Command::new(&hatch)
+            .args(["env", "find", "default"])
+            .current_dir(&root)
+            .envs(vars.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let folder = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        make(
+            Path::new(&python),
+            &[
+                "-I",
+                "-m",
+                "venv",
+                "--without-pip",
+                &folder.display().to_string(),
+            ],
+            &root,
+        );
+        let asked = managers::asked(&root, &env);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].tag.as_deref(), Some("Hatch"));
+        assert_eq!(asked[0].home.as_deref(), Some(folder.as_path()));
+    } else {
+        eprintln!("skipped Hatch's part: no hatch on PATH");
+    }
+    if !ran {
+        eprintln!("skipped: neither poetry, pipenv nor hatch on PATH");
+    }
+}
+
+/// Apple's `/usr/bin/python3` is run only with the developer tools' Python
+/// behind it: without, it asks on the screen to install them.
+#[test]
+fn apples_stub_is_passed_over_without_the_developer_tools() {
+    let m = Machine::new();
+    let apple = Path::new("/usr/bin/python3");
+    let tools = m.home().join("CommandLineTools");
+    let folders = [m.home().join("Xcode"), tools.clone()];
+    assert!(apple_stub(apple, &folders));
+    assert!(apple_stub(apple, &[]));
+    touch(&tools.join("usr/bin/python3"));
+    assert!(!apple_stub(apple, &folders));
+    // Another program is none, whatever is installed.
+    assert!(!apple_stub(Path::new("/usr/local/bin/python3"), &[]));
+}
+
+/// python.org's framework and Homebrew's kegs are listed with neither on
+/// `PATH`, and once with one there.
+#[cfg(unix)]
+#[test]
+fn python_orgs_framework_and_homebrews_kegs_are_found() {
+    use std::os::unix::fs::symlink;
+    let m = Machine::new();
+    let root = m.workspace();
+    let versions = m.home().join("Python.framework/Versions");
+    for minor in ["3.9", "3.13"] {
+        touch(
+            &versions
+                .join(minor)
+                .join("bin")
+                .join(format!("python{minor}")),
+        );
+        touch(&versions.join(minor).join("bin/python3"));
+    }
+    symlink("3.13", versions.join("Current")).unwrap();
+    let keg = m.home().join("Cellar/python@3.12/3.12.9");
+    touch(&keg.join("bin/python3.12"));
+    touch(&keg.join("bin/pip3.12"));
+    touch(&keg.join("libexec/bin/pip"));
+    symlink("../../bin/python3.12", keg.join("libexec/bin/python3")).unwrap();
+    let opt = m.home().join("opt");
+    fs::create_dir_all(&opt).unwrap();
+    for name in ["python@3.12", "python3", "python"] {
+        symlink(&keg, opt.join(name)).unwrap();
+    }
+    // Homebrew's own `bin`, on `PATH` in a terminal.
+    let brew = m.home().join("homebrew/bin");
+    fs::create_dir_all(&brew).unwrap();
+    symlink(keg.join("bin/python3.12"), brew.join("python3.12")).unwrap();
+    for path in [None, path_of(&[brew])] {
+        let env = Env {
+            frameworks: vec![versions.clone()],
+            homebrew: vec![opt.clone(), m.home().join("absent")],
+            ..m.env(path)
+        };
+        let found = discover_in(&root, &env);
+        assert_eq!(
+            keys(&found),
+            ["python.org:3.9", "python.org:3.13", "homebrew:python@3.12"]
+        );
+        let org = found.find("python.org:3.13").unwrap();
+        assert_eq!(org.path, [versions.join("3.13/bin")]);
+        assert_eq!(org.version, None);
+        let brewed = found.find("homebrew:python@3.12").unwrap();
+        let prefix = opt.join("python@3.12");
+        assert_eq!(
+            brewed.path,
+            [prefix.join("libexec/bin"), prefix.join("bin")]
+        );
+        let python = prefix.join("bin/python3.12");
+        for name in ["python", "python3", "python3.12"] {
+            assert_eq!(brewed.tool(name), Some(python.as_path()), "{name}");
+        }
+        let pip = prefix.join("libexec/bin/pip");
+        assert_eq!(brewed.tool("pip"), Some(pip.as_path()));
+    }
 }

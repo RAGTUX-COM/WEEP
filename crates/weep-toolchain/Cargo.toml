@@ -10,6 +10,10 @@ publish.workspace = true
 [dependencies]
 # `package.json`'s `engines` and `volta`, Volta's own default (the Node.js kind).
 serde_json.workspace = true
+# The names Poetry and pipenv give a project's environment, a hash of its
+# folder (the Python kind's `python/managers.rs`).
+sha2.workspace = true
+base64.workspace = true
 
 # The .NET short temporary folder's owner check (`dotnet.rs`).
 [target.'cfg(unix)'.dependencies]

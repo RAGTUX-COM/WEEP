@@ -365,9 +365,12 @@ impl Entry {
     pub fn words(&self, file: Option<&str>) -> String {
         match &self.what {
             What::Connected { info, took } => format!(
-                "connected to {} {} in {}",
+                "connected to {} {}{} in {}",
                 info.product,
                 info.version,
+                info.link()
+                    .map(|link| format!(" ({link})"))
+                    .unwrap_or_default(),
                 duration(*took)
             ),
             What::NotConnected(error) => format!("could not connect: {error}"),
@@ -544,11 +547,24 @@ mod tests {
             words(What::Connected {
                 info: ServerInfo {
                     product: "PostgreSQL".to_string(),
-                    version: "17.2".to_string()
+                    version: "17.2".to_string(),
+                    ..ServerInfo::default()
                 },
                 took: ms(12)
             }),
             "connected to PostgreSQL 17.2 in 12 ms"
+        );
+        assert_eq!(
+            words(What::Connected {
+                info: ServerInfo {
+                    product: "MySQL".to_string(),
+                    version: "8.4.11".to_string(),
+                    tls: Some("TLS 1.3".to_string()),
+                    tunnel: Some("bastion".to_string()),
+                },
+                took: ms(40)
+            }),
+            "connected to MySQL 8.4.11 (TLS 1.3, SSH bastion) in 40 ms"
         );
         assert_eq!(
             words(What::NotConnected(Error::new("refused"))),

@@ -201,6 +201,31 @@ mod tests {
         }
     }
 
+    /// A link to the folder `target` at `link`. Windows makes a symbolic
+    /// link only with Developer Mode on (or as an administrator), so a
+    /// directory junction, which needs neither, stands in.
+    fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return Ok(());
+            }
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()?;
+            match made.success() {
+                true => Ok(()),
+                false => Err(std::io::Error::other("mklink /J failed")),
+            }
+        }
+    }
+
     const PACKAGES: [&str; 5] = ["vitest", "@vitest/coverage-v8", "jest", "mocha", "c8"];
 
     fn make_fixture() -> Result<Fixture, String> {
@@ -209,7 +234,9 @@ mod tests {
         }
         let error = |e: std::io::Error| e.to_string();
         let dir = tempfile::tempdir().map_err(error)?;
-        let base = dir.path().canonicalize().map_err(error)?;
+        // Real, and on Windows without `\\?\` (Node.js starts no script
+        // from one), as a workspace's files are named.
+        let base = weep_toolchain::drive_path(dir.path().canonicalize().map_err(error)?);
         let root = base.join("proj");
         let home = base.join("home");
         let env: BTreeMap<String, String> = [
@@ -236,10 +263,7 @@ mod tests {
                 if let Some(missing) = PACKAGES.iter().find(|p| !modules.join(p).is_dir()) {
                     return Err(format!("no {missing} in {}", modules.display()));
                 }
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&modules, root.join("node_modules")).map_err(error)?;
-                #[cfg(not(unix))]
-                return Err("WEEP_TEST_NODE_MODULES needs symbolic links".into());
+                link_folder(&modules, &root.join("node_modules")).map_err(error)?;
             }
             // Installing reaches the registry: only when asked, so that
             // `cargo test --workspace` and CI download nothing.

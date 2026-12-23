@@ -7,11 +7,11 @@
 <p align="center"><strong>Fleet's shape, the IDEs' tools, native.</strong></p>
 
 <p align="center">
-  <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
-  <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
-  <img alt="v0.7.0" src="https://img.shields.io/badge/release-v0.7.0-EC5D6F?style=flat-square">
-  <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <img alt="100% Rust" src="docs/img/badges/rust.svg">
+  <img alt="Linux, Windows, macOS" src="docs/img/badges/platforms.svg">
+  <img alt="MIT licensed" src="docs/img/badges/license.svg">
+  <img alt="v0.7.0" src="docs/img/badges/release.svg">
+  <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="docs/img/badges/discord.svg"></a>
 </p>
 
 <p align="center">
@@ -232,7 +232,7 @@ Fleet distribution ships except the openly licensed fonts.
 
 | Fleet | WEEP |
 | --- | --- |
-| TextMate grammars | tree-sitter, mapped onto the same `textAttributes` keys |
+| TextMate grammars| tree-sitter, mapped onto the same `textAttributes` keys |
 | The IntelliJ backend | LSP and DAP servers; the lightning and its states stay Fleet's |
 | A Chromium (JCEF) Markdown preview | Markdown painted natively |
 | JVM, account, telemetry | None of them |
@@ -244,7 +244,7 @@ platform — `linux-x64.tar.gz`, `macos-universal.zip`, `windows-x64.zip` — ea
 `.sha256`. Nothing is signed; on macOS the first launch needs right-click > Open. From
 source:
 
-```
+```sh
 cargo run --release -p weep -- <folder-or-file>
 cargo run --release -p weep -- --theme dark_purple --zoom 1.5 <folder-or-file>
 nix-shell --run 'cargo run --release -p weep -- <folder-or-file>'   # NixOS: X11, Wayland and Vulkan

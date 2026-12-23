@@ -15,6 +15,7 @@
 //! is false and the view keeps no state.
 
 use super::{EditorEvent, EditorView, Folded};
+use crate::theme::metrics::EDITOR_OVERSCROLL_LINES;
 use crate::vim::{self as app, effects, Status};
 use gpui::{px, App, ClipboardItem, Context, Pixels};
 use std::collections::BTreeMap;
@@ -63,6 +64,21 @@ impl EditorView {
             && !self.bare
             && self.embed.is_none()
             && self.rename.is_none()
+    }
+
+    /// The room the view scrolls past the text's end: Fleet's few lines, and
+    /// with vim mode on Vim's, the last row up to the view's top
+    /// (`crate::vim::effects::overscroll`) over rows marked `~`.
+    pub(super) fn overscroll(&self, cx: &App) -> Pixels {
+        let lh = self.line_height();
+        if !self.vim_active(cx) {
+            return lh * EDITOR_OVERSCROLL_LINES;
+        }
+        px(effects::overscroll(
+            f32::from(self.last_bounds.size.height),
+            f32::from(self.top_inset),
+            f32::from(lh),
+        ))
     }
 
     /// Vim mode hides the row after the text's final line break
@@ -589,7 +605,8 @@ impl EditorView {
     /// The caret vim's mode draws, and whether it blinks: a block in
     /// normal, visual and operator-pending mode, still; a bar in insert and
     /// select mode, blinking as `editor.caretBlinkingEnabled` says; a line
-    /// under the cell for `r` and replace mode. None with vim mode off.
+    /// under the cell for `r` and replace mode; a bar too while the mouse
+    /// drags a selection (`held_shape`). None with vim mode off.
     pub(super) fn vim_caret(&self, blink: bool, cx: &App) -> Option<(CaretShape, bool)> {
         if !self.vim_active(cx) {
             return None;
@@ -598,7 +615,10 @@ impl EditorView {
             .vim
             .as_ref()
             .map_or(weep_vim::CaretShape::Block, |s| s.view.caret_shape());
-        Some(match shape {
+        // Still while the mouse drags: the bar is where the selection ends.
+        let held = self.dragging || self.carries_text();
+        let blink = blink && !held;
+        Some(match held_shape(shape, held) {
             weep_vim::CaretShape::Block => (CaretShape::Block, false),
             weep_vim::CaretShape::Bar => (CaretShape::Line, blink),
             weep_vim::CaretShape::Underline => (CaretShape::Underline, blink),
@@ -726,5 +746,30 @@ impl EditorView {
             let at = buffer.line_to_char(first) + blank;
             cur.set_cursor(buffer, at);
         });
+    }
+}
+
+/// The caret's shape while the mouse button is held on the text (`held`): a
+/// block becomes a bar, the place a drag's selection ends at being between
+/// two chars, and is a block again once the button is let go (as the
+/// JetBrains IDEs' vim mode shows it; the owner's request, 2026-12-21).
+fn held_shape(shape: weep_vim::CaretShape, held: bool) -> weep_vim::CaretShape {
+    match (shape, held) {
+        (weep_vim::CaretShape::Block, true) => weep_vim::CaretShape::Bar,
+        (shape, _) => shape,
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::held_shape;
+    use weep_vim::CaretShape::{Bar, Block, Underline};
+
+    #[test]
+    fn a_block_caret_is_a_bar_while_the_mouse_drags() {
+        assert!(matches!(held_shape(Block, true), Bar));
+        assert!(matches!(held_shape(Block, false), Block));
+        assert!(matches!(held_shape(Underline, true), Underline));
+        assert!(matches!(held_shape(Bar, false), Bar));
     }
 }

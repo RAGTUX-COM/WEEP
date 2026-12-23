@@ -74,6 +74,7 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         Tool::Database => Side::Right,
         // What a run gave, below with the run-time tools (estimate).
         Tool::QueryOutput => Side::Bottom,
+        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages => Side::Bottom,
         // M12: on the left, by Files, as RustRover's Structure opens
         // (estimate: Fleet's place unseen).
         Tool::Structure => Side::Left,
@@ -239,6 +240,9 @@ impl Workspace {
                 this.present = found.present;
                 // A pack's runners and build tool, once its language is here.
                 this.pack_seams_present(cx);
+                // The C# and F# pack's rung 6: the output's links by the
+                // languages present.
+                this.link_forms_present(cx);
                 // Web pack: what only a native debugger has is not listed
                 // where the languages present are debugged by another.
                 let native = this.present.has(crate::pack::Rung::NativeDebug);
@@ -765,7 +769,7 @@ impl Workspace {
         // five seconds (`docs/fleet-probe.md`).
         let known = self.file_tree.read(cx).statuses();
         cx.spawn(async move |this, cx| {
-            let (branch, statuses, conflicted, hunks, blame_lines) = cx
+            let (branch, statuses, conflicted, hunks, heads, blame_lines) = cx
                 .background_spawn(async move {
                     // A stopped merge or rebase names the tag ("Merging",
                     // "Rebasing feature": the git probe's merge-01, rebase-01).
@@ -796,11 +800,20 @@ impl Workspace {
                             }
                         })
                         .collect();
+                    // HEAD's text of each, for the line status of unsaved
+                    // edits (`document/line_status.rs`).
+                    let heads: Vec<Option<Arc<str>>> = doc_paths
+                        .iter()
+                        .map(|path| match show {
+                            true => repo.head_text(path).map(Arc::from),
+                            false => None,
+                        })
+                        .collect();
                     let blame_lines: Vec<Option<Vec<weep_git::BlameLine>>> = blame_paths
                         .iter()
                         .map(|path| repo.blame(path).ok())
                         .collect();
-                    (branch, statuses, conflicted, hunks, blame_lines)
+                    (branch, statuses, conflicted, hunks, heads, blame_lines)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -819,8 +832,11 @@ impl Workspace {
                     Ok(None) => {}
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
-                for (((doc, _), hunks), conflicted) in docs.into_iter().zip(hunks).zip(conflicted) {
+                for ((((doc, _), hunks), conflicted), head) in
+                    docs.into_iter().zip(hunks).zip(conflicted).zip(heads)
+                {
                     doc.update(cx, |d, cx| {
+                        d.set_head_text(head, cx);
                         d.set_hunks(hunks, cx);
                         d.set_merge_conflict(conflicted, cx);
                     });
@@ -2311,6 +2327,8 @@ impl Workspace {
             ));
             entries.push(MenuEntry::Separator);
         }
+        // A Python file: its code to the console (`workspace/repl.rs`).
+        entries.extend(self.repl_menu(editor, cx));
         // A Markdown table at the caret: its actions (`workspace/markdown.rs`).
         entries.extend(Self::markdown_table_menu(editor, cx));
         entries.extend(Self::editor_menu(cx));

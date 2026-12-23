@@ -126,3 +126,17 @@ fn a_set_operation_s_columns_are_the_first_branch_s() {
         assert_eq!(columns(&mut s, sql), ["id", "who"], "{driver:?}");
     }
 }
+
+#[test]
+fn a_join_s_cardinality_from_the_engine_s_own_keys() {
+    for driver in drivers() {
+        let mut s = Session::open(
+            &driver,
+            &Target::Memory,
+            &Options::default(),
+            &Credentials::default(),
+        )
+        .unwrap();
+        common::join_cardinalities(&mut s, &driver);
+    }
+}

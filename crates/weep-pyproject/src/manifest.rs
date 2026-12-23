@@ -328,12 +328,17 @@ fn pyproject(text: &str) -> Manifest {
         for s in items.iter().filter_map(Value::as_str) {
             // Read from the string's text, not its value, so that the
             // ranges hold: an escape (`\"` in a marker) is left as written,
-            // and names and specifiers have none.
+            // and names and specifiers have none. The marker, which has
+            // no range, is the value's: decoded, so `python_version <
+            // \"3.11\"` is told against the interpreter as it means.
             let Some(raw) = text.get(s.content.clone()) else {
                 continue;
             };
             let content = chars.range(&s.content);
-            if let Some(requirement) = placed(raw, content.start) {
+            if let Some(mut requirement) = placed(raw, content.start) {
+                if requirement.marker.is_some() {
+                    requirement.marker = spec::parse(&s.value).and_then(|r| r.marker);
+                }
                 out.dependencies.push(Dependency {
                     group: group.clone(),
                     requirement,
@@ -934,5 +939,30 @@ python = "^3.12"
         );
         assert_eq!(Kind::guess("[project]\n"), Kind::Pyproject);
         assert_eq!(Kind::guess("requests\n"), Kind::Requirements);
+    }
+
+    /// A marker written with TOML's escaped quotes in a basic string is
+    /// read as its value says (`"3.11"`), the name's and specifier's
+    /// ranges still on the text.
+    #[test]
+    fn a_markers_escaped_quotes_are_its_values() {
+        let text = "[project]\ndependencies = [\n    \"tomli>=2.0; python_version < \\\"3.11\\\"\",\n    'attrs ; sys_platform == \"win32\"',\n]\n";
+        let m = Manifest::parse(Kind::Pyproject, text);
+        let markers: Vec<Option<&str>> = m
+            .dependencies
+            .iter()
+            .map(|d| d.requirement.marker.as_deref())
+            .collect();
+        assert_eq!(
+            markers,
+            [
+                Some("python_version < \"3.11\""),
+                Some("sys_platform == \"win32\"")
+            ]
+        );
+        let tomli = &m.dependencies[0].requirement;
+        let chars: Vec<char> = text.chars().collect();
+        let name: String = chars[tomli.name_range.clone()].iter().collect();
+        assert_eq!(name, "tomli");
     }
 }

@@ -90,12 +90,15 @@ pub fn for_each_word(
     let masked = masked(s, region);
     let mut humps: Vec<Range<usize>> = Vec::new();
     for_each_raw_word(s, &masked, |at, w| {
-        if !is_checked(w) {
+        // A possessive is checked by its word (`WEEP's` is `WEEP`, which
+        // is not checked; `workspace's` is right when `workspace` is).
+        let core = without_possessive(w);
+        if !is_checked(core) || is_acronym_plural(core) {
             return;
         }
         humps.clear();
-        camel_humps(w, |h| {
-            let hw = &w[h.clone()];
+        camel_humps(core, |h| {
+            let hw = &core[h.clone()];
             if is_checked(hw) {
                 humps.push(base + at + h.start..base + at + h.end);
             }
@@ -105,6 +108,25 @@ pub fn for_each_word(
         }
         f(base + at..base + at + w.len(), &humps);
     });
+}
+
+/// A word without its possessive ending (`'s`, with any apostrophe); the
+/// word itself when it has none.
+pub fn without_possessive(word: &str) -> &str {
+    let Some(rest) = word.strip_suffix(['s', 'S']) else {
+        return word;
+    };
+    match rest.chars().next_back() {
+        Some(c) if is_joiner(c) && rest.len() > c.len_utf8() => &rest[..rest.len() - c.len_utf8()],
+        _ => word,
+    }
+}
+
+/// Whether a word is an acronym's plural (`IDEs`, `URLs`): capitals, two or
+/// more, then one `s`. An acronym is not checked, nor is its plural.
+pub fn is_acronym_plural(word: &str) -> bool {
+    word.strip_suffix('s')
+        .is_some_and(|caps| caps.chars().count() > 1 && caps.chars().all(|c| c.is_uppercase()))
 }
 
 /// Whether a word is checked at all: a letter in it, no digit, more than
@@ -386,7 +408,7 @@ mod tests {
                 "don't",
                 "quoted",
                 "wrold",
-                "recieve's"
+                "recieve's=recieve"
             ]
         );
         assert_eq!(

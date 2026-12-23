@@ -143,6 +143,13 @@ pub enum BreakpointsEvent {
 /// the Breakpoints tool; kept per workspace in `layout.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExceptionBreakpoint {
+    /// The adapter that offered it (`DebugSession::adapter`'s name): two
+    /// adapters may offer the same filter id (`uncaught` is debugpy's and
+    /// js-debug's, on by default in one and off in the other), and each
+    /// keeps its own. Empty for [`RUST_PANIC`] and for what an older WEEP
+    /// kept without one, which stands for every adapter's filter of its id
+    /// until that adapter offers it ([`offer_filters`]).
+    pub adapter: String,
     /// The adapter's `filter` id (or [`RUST_PANIC`]).
     pub filter: String,
     /// The adapter's `label`, as the Breakpoints tool shows it.
@@ -152,6 +159,101 @@ pub struct ExceptionBreakpoint {
 
 /// WEEP's exception breakpoint for Rust panics.
 pub const RUST_PANIC: &str = "rust_panic";
+
+/// Whether `e` is the adapter `adapter`'s own (or [`RUST_PANIC`], which is
+/// every native debugger's).
+fn belongs(e: &ExceptionBreakpoint, adapter: &str, filter: &str) -> bool {
+    e.filter == filter && (e.adapter == adapter || (filter == RUST_PANIC && e.adapter.is_empty()))
+}
+
+/// The enabled filter ids of the adapter `adapter`, [`RUST_PANIC`]
+/// among them when it is on (what a native adapter's session sends; the
+/// client sends only what its adapter offered). An older WEEP's entry with
+/// no adapter is not sent: its adapter's own entry took its state when
+/// offered.
+pub fn enabled_filters(list: &[ExceptionBreakpoint], adapter: &str) -> Vec<String> {
+    list.iter()
+        .filter(|e| e.enabled && belongs(e, adapter, &e.filter))
+        .map(|e| e.filter.clone())
+        .collect()
+}
+
+/// Sets one exception breakpoint's state; whether it changed.
+pub fn set_filter_enabled(
+    list: &mut [ExceptionBreakpoint],
+    adapter: &str,
+    filter: &str,
+    enabled: bool,
+) -> bool {
+    match list.iter_mut().find(|e| belongs(e, adapter, filter)) {
+        Some(e) if e.enabled != enabled => {
+            e.enabled = enabled;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// An adapter's offer of its filters (`filter`, `label`, its `default`):
+/// one unknown for this adapter is added with the state an older WEEP kept
+/// for its id without an adapter, else with the adapter's default; a known
+/// one keeps the user's choice and takes the adapter's label. Another
+/// adapter's filter of the same id is left as it is. Whether anything
+/// changed.
+pub fn offer_filters(
+    list: &mut Vec<ExceptionBreakpoint>,
+    adapter: &str,
+    filters: Vec<(String, String, bool)>,
+) -> bool {
+    let mut changed = false;
+    for (filter, label, default) in filters {
+        if let Some(e) = list.iter_mut().find(|e| belongs(e, adapter, &filter)) {
+            if e.label != label {
+                e.label = label;
+                changed = true;
+            }
+            continue;
+        }
+        let kept = list
+            .iter()
+            .find(|e| e.adapter.is_empty() && e.filter == filter)
+            .map(|e| e.enabled);
+        list.push(ExceptionBreakpoint {
+            adapter: adapter.to_string(),
+            filter,
+            label,
+            enabled: kept.unwrap_or(default),
+        });
+        changed = true;
+    }
+    changed
+}
+
+/// What `layout.json` kept laid over the list: a known entry (the same
+/// adapter and filter) takes the saved state and keeps its label, an
+/// unknown one (an adapter of an earlier session offered it) comes back
+/// as saved. Whether anything changed.
+pub fn restore_filters(list: &mut Vec<ExceptionBreakpoint>, saved: &[ExceptionBreakpoint]) -> bool {
+    let mut changed = false;
+    for s in saved {
+        match list
+            .iter_mut()
+            .find(|e| e.adapter == s.adapter && e.filter == s.filter)
+        {
+            Some(e) => {
+                if e.enabled != s.enabled {
+                    e.enabled = s.enabled;
+                    changed = true;
+                }
+            }
+            None => {
+                list.push(s.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
 
 #[derive(Default)]
 pub struct BreakpointStore {
@@ -171,6 +273,7 @@ impl BreakpointStore {
     pub fn init(cx: &mut App) {
         let store = cx.new(|_| BreakpointStore {
             exceptions: vec![ExceptionBreakpoint {
+                adapter: String::new(),
                 filter: RUST_PANIC.to_string(),
                 // Estimate: codelldb's label for its Rust panic filter.
                 label: "Rust: on panic".to_string(),
@@ -195,55 +298,37 @@ impl BreakpointStore {
         &self.exceptions
     }
 
-    /// The `filter` ids to send with `setExceptionBreakpoints` (or, for
-    /// [`RUST_PANIC`], as a function breakpoint): the enabled ones.
-    pub fn enabled_exception_filters(&self) -> Vec<String> {
-        self.exceptions
-            .iter()
-            .filter(|e| e.enabled)
-            .map(|e| e.filter.clone())
-            .collect()
+    /// The `filter` ids to send with `setExceptionBreakpoints` to the
+    /// adapter `adapter` (or, for [`RUST_PANIC`], as a function
+    /// breakpoint): the enabled ones it offered ([`enabled_filters`]).
+    pub fn enabled_exception_filters(&self, adapter: &str) -> Vec<String> {
+        enabled_filters(&self.exceptions, adapter)
     }
 
-    /// Enables or disables an exception breakpoint by its filter id.
-    pub fn set_exception_enabled(&mut self, filter: &str, enabled: bool, cx: &mut Context<Self>) {
-        if let Some(e) = self.exceptions.iter_mut().find(|e| e.filter == filter) {
-            if e.enabled != enabled {
-                e.enabled = enabled;
-                cx.emit(BreakpointsEvent::ExceptionsChanged);
-                cx.notify();
-            }
+    /// Enables or disables an exception breakpoint by its adapter and
+    /// filter id.
+    pub fn set_exception_enabled(
+        &mut self,
+        adapter: &str,
+        filter: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if set_filter_enabled(&mut self.exceptions, adapter, filter, enabled) {
+            cx.emit(BreakpointsEvent::ExceptionsChanged);
+            cx.notify();
         }
     }
 
-    /// A session's adapter offers these filters (`filter`, `label`, the
-    /// adapter's `default`): unknown ones are added with their default,
-    /// known ones keep the user's choice and take the adapter's label.
+    /// The adapter `adapter` offers these filters (`filter`, `label`, the
+    /// adapter's `default`): [`offer_filters`].
     pub fn offer_exception_filters(
         &mut self,
+        adapter: &str,
         filters: Vec<(String, String, bool)>,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = false;
-        for (filter, label, default) in filters {
-            match self.exceptions.iter_mut().find(|e| e.filter == filter) {
-                Some(e) => {
-                    if e.label != label {
-                        e.label = label;
-                        changed = true;
-                    }
-                }
-                None => {
-                    self.exceptions.push(ExceptionBreakpoint {
-                        filter,
-                        label,
-                        enabled: default,
-                    });
-                    changed = true;
-                }
-            }
-        }
-        if changed {
+        if offer_filters(&mut self.exceptions, adapter, filters) {
             cx.emit(BreakpointsEvent::ExceptionsChanged);
             cx.notify();
         }
@@ -331,26 +416,9 @@ impl BreakpointStore {
         }
     }
 
-    /// The exception breakpoints `layout.json` kept: known filters take the
-    /// saved choice (and keep their label), unknown ones (an adapter of an
-    /// earlier launch offered them) come back as saved.
+    /// The exception breakpoints `layout.json` kept: [`restore_filters`].
     pub fn restore_exceptions(&mut self, saved: &[ExceptionBreakpoint], cx: &mut Context<Self>) {
-        let mut changed = false;
-        for s in saved {
-            match self.exceptions.iter_mut().find(|e| e.filter == s.filter) {
-                Some(e) => {
-                    if e.enabled != s.enabled {
-                        e.enabled = s.enabled;
-                        changed = true;
-                    }
-                }
-                None => {
-                    self.exceptions.push(s.clone());
-                    changed = true;
-                }
-            }
-        }
-        if changed {
+        if restore_filters(&mut self.exceptions, saved) {
             cx.emit(BreakpointsEvent::ExceptionsChanged);
             cx.notify();
         }
@@ -1041,6 +1109,147 @@ pub fn persist<T: 'static>(root: PathBuf, cx: &mut Context<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn filter(adapter: &str, filter: &str, enabled: bool) -> ExceptionBreakpoint {
+        ExceptionBreakpoint {
+            adapter: adapter.into(),
+            filter: filter.into(),
+            label: filter.into(),
+            enabled,
+        }
+    }
+
+    /// 2026-12-22: `uncaught` is debugpy's (on by default) and js-debug's
+    /// (off): each adapter's own, so a JavaScript session leaves Python's on.
+    #[test]
+    fn a_filter_belongs_to_its_adapter() {
+        let mut list = vec![filter("", RUST_PANIC, false)];
+        let js = vec![
+            ("all".to_string(), "Caught Exceptions".to_string(), false),
+            (
+                "uncaught".to_string(),
+                "Uncaught Exceptions".to_string(),
+                false,
+            ),
+        ];
+        let py = vec![
+            ("raised".to_string(), "Raised Exceptions".to_string(), false),
+            (
+                "uncaught".to_string(),
+                "Uncaught Exceptions".to_string(),
+                true,
+            ),
+        ];
+        assert!(offer_filters(&mut list, "js-debug", js.clone()));
+        assert!(offer_filters(&mut list, "debugpy", py.clone()));
+        assert_eq!(enabled_filters(&list, "debugpy"), ["uncaught"]);
+        assert!(enabled_filters(&list, "js-debug").is_empty());
+        // The panic's entry is every adapter's (`exception_requests` sends it
+        // to LLDB alone).
+        assert!(set_filter_enabled(&mut list, "lldb-dap", RUST_PANIC, true));
+        assert_eq!(enabled_filters(&list, "lldb-dap"), [RUST_PANIC]);
+        assert!(set_filter_enabled(&mut list, "lldb-dap", RUST_PANIC, false));
+        // Turning JavaScript's on leaves Python's alone, and the other way.
+        assert!(set_filter_enabled(&mut list, "js-debug", "uncaught", true));
+        assert!(set_filter_enabled(&mut list, "debugpy", "uncaught", false));
+        assert_eq!(enabled_filters(&list, "js-debug"), ["uncaught"]);
+        assert!(enabled_filters(&list, "debugpy").is_empty());
+        // Offered again: the choices stay.
+        assert!(!offer_filters(&mut list, "debugpy", py));
+        assert!(!offer_filters(&mut list, "js-debug", js));
+        assert_eq!(enabled_filters(&list, "js-debug"), ["uncaught"]);
+    }
+
+    /// The joined tree (2026-12-22): netcoredbg's `all` (its 3.1.3
+    /// `exceptionBreakpointFilters`, beside `user-unhandled`) and
+    /// js-debug's `all` are two entries, each its adapter's, by the names
+    /// the sessions take from `weep_dap`.
+    #[test]
+    fn netcoredbgs_all_is_not_js_debugs() {
+        let mut list = vec![filter("", RUST_PANIC, false)];
+        let js = vec![
+            ("all".to_string(), "Caught Exceptions".to_string(), false),
+            (
+                "uncaught".to_string(),
+                "Uncaught Exceptions".to_string(),
+                false,
+            ),
+        ];
+        let dotnet = vec![
+            (
+                "user-unhandled".to_string(),
+                "user-unhandled".to_string(),
+                false,
+            ),
+            ("all".to_string(), "all".to_string(), false),
+        ];
+        assert!(offer_filters(&mut list, weep_dap::JS_DEBUG, js.clone()));
+        assert!(offer_filters(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            dotnet.clone()
+        ));
+        assert_eq!(list.iter().filter(|e| e.filter == "all").count(), 2);
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            "all",
+            true
+        ));
+        assert_eq!(enabled_filters(&list, weep_dap::NETCOREDBG), ["all"]);
+        assert!(enabled_filters(&list, weep_dap::JS_DEBUG).is_empty());
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::JS_DEBUG,
+            "all",
+            true
+        ));
+        assert!(set_filter_enabled(
+            &mut list,
+            weep_dap::NETCOREDBG,
+            "all",
+            false
+        ));
+        assert_eq!(enabled_filters(&list, weep_dap::JS_DEBUG), ["all"]);
+        assert!(enabled_filters(&list, weep_dap::NETCOREDBG).is_empty());
+        // Offered again: the choices and the labels stay each adapter's.
+        assert!(!offer_filters(&mut list, weep_dap::NETCOREDBG, dotnet));
+        assert!(!offer_filters(&mut list, weep_dap::JS_DEBUG, js));
+        let labels: Vec<_> = list
+            .iter()
+            .filter(|e| e.filter == "all")
+            .map(|e| (e.adapter.as_str(), e.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (weep_dap::JS_DEBUG, "Caught Exceptions"),
+                (weep_dap::NETCOREDBG, "all")
+            ]
+        );
+    }
+
+    /// An older WEEP's entries name no adapter: their state is taken by each
+    /// adapter's first offer of the id, and nothing of them is lost.
+    #[test]
+    fn an_older_saved_filter_stands_for_every_adapters() {
+        let mut list = vec![filter("", RUST_PANIC, false)];
+        let saved = vec![filter("", "uncaught", true), filter("", RUST_PANIC, true)];
+        assert!(restore_filters(&mut list, &saved));
+        assert_eq!(list.len(), 2);
+        // Not sent as anyone's own before it is offered.
+        assert_eq!(enabled_filters(&list, "debugpy"), [RUST_PANIC]);
+        let offer = vec![("uncaught".to_string(), "U".to_string(), false)];
+        offer_filters(&mut list, "js-debug", offer.clone());
+        offer_filters(&mut list, "debugpy", offer);
+        assert!(enabled_filters(&list, "js-debug").contains(&"uncaught".to_string()));
+        assert!(enabled_filters(&list, "debugpy").contains(&"uncaught".to_string()));
+        // Restored by adapter and id.
+        let mut fresh = vec![filter("", RUST_PANIC, false)];
+        restore_filters(&mut fresh, &list);
+        assert_eq!(fresh.len(), list.len());
+        assert!(fresh.iter().any(|e| e.adapter == "debugpy" && e.enabled));
+    }
 
     #[test]
     fn a_path_moves_with_itself_and_its_folders() {

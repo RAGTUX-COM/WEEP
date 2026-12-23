@@ -24,11 +24,35 @@ fn tools() -> bool {
             .is_ok_and(|o| o.status.success())
     };
     let cmake = ok("cmake", "--version");
-    let cc = ok("cc", "--version") || ok("gcc", "--version") || ok("clang", "--version");
+    let cc = ok("cc", "--version")
+        || ok("gcc", "--version")
+        || ok("clang", "--version")
+        || (cfg!(windows) && visual_cpp());
     if !(cmake && cc) {
         eprintln!("skipped: cmake and a C compiler are not on PATH (nix-shell -p cmake ninja gcc)");
     }
     cmake && cc
+}
+
+/// On Windows, whether a Visual Studio with its C++ tools is installed:
+/// outside a developer prompt no compiler is on `PATH`, and CMake's Visual
+/// Studio generator finds MSVC through `vswhere`'s instances itself.
+fn visual_cpp() -> bool {
+    let Some(x86) = std::env::var_os("ProgramFiles(x86)") else {
+        return false;
+    };
+    let vswhere = Path::new(&x86).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    Command::new(vswhere)
+        .args([
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
 }
 
 fn write(root: &Path, files: &[(&str, &str)]) {
@@ -101,7 +125,11 @@ fn a_target_is_configured_built_and_run_in_one_call() {
         said.contains("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"),
         "{said}"
     );
-    assert!(build.path.join("compile_commands.json").is_file());
+    // Only the Makefile and Ninja generators write it: Visual Studio's, CMake's
+    // default on Windows outside a developer prompt, ignores the variable.
+    if !cfg!(windows) || said.contains("-G Ninja") {
+        assert!(build.path.join("compile_commands.json").is_file());
+    }
     assert!(weep_cmake::api::query_file(&build.path).is_file());
     // GCC's or Clang's warning, read as a problem in its file and line.
     let mut reader = messages::Reader::new(root, &build.path);

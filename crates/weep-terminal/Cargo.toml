@@ -15,5 +15,9 @@ serde.workspace = true
 serde_json.workspace = true
 weep-search.workspace = true
 
+# The shell's current folder (`proc_pidinfo`), as `/proc` tells it on Linux.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

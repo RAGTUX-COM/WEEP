@@ -932,6 +932,42 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &MarkdownCreateLink, window, cx| {
                 this.markdown_edit(window, cx, weep_markdown::create_link)
             }))
+            .on_action(cx.listener(|this, _: &MdSetParagraph, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 0))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading1, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 1))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading2, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 2))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading3, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 3))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading4, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 4))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading5, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 5))
+            }))
+            .on_action(cx.listener(|this, _: &MdSetHeading6, window, cx| {
+                this.markdown_edit(window, cx, |t, s| weep_markdown::set_heading(t, s, 6))
+            }))
+            .on_action(cx.listener(|this, _: &MdToggleBulletList, window, cx| {
+                this.markdown_edit(window, cx, |t, s| {
+                    weep_markdown::toggle_list(t, s, weep_markdown::ListKind::Bullet)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdToggleNumberedList, window, cx| {
+                this.markdown_edit(window, cx, |t, s| {
+                    weep_markdown::toggle_list(t, s, weep_markdown::ListKind::Numbered)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &MdToggleTaskList, window, cx| {
+                this.markdown_edit(window, cx, |t, s| {
+                    weep_markdown::toggle_list(t, s, weep_markdown::ListKind::Task)
+                })
+            }))
             .on_action(cx.listener(|this, _: &MdTableMoveColumnLeft, window, cx| {
                 this.markdown_table(window, cx, |v, cx| {
                     v.md_table_op(Op::MoveColumn(-1), None, None, cx)

@@ -32,6 +32,7 @@ use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
 use weep_text::{Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Indent, Piece};
 
+mod line_status;
 mod spell;
 pub use spell::SpellKind;
 
@@ -160,6 +161,9 @@ struct AuthorBlame {
     lines: Vec<weep_git::BlameLine>,
 }
 
+/// A text's link addresses, shared with the views that fold them.
+pub type LinkAddresses = Rc<Vec<Range<usize>>>;
+
 pub struct Document {
     pub path: Option<PathBuf>,
     pub buffer: Buffer,
@@ -230,6 +234,8 @@ pub struct Document {
     /// a view asks several times a frame, and moving every lens (with its
     /// command's arguments) was 8 ms a call in a long file.
     code_vision_rows: RefCell<Option<(CodeVisionKey, Rc<CodeVisionRows>)>>,
+    /// A Markdown text's link addresses as last asked for (`link_addresses`).
+    link_addresses: RefCell<Option<((u64, u64), LinkAddresses)>>,
     code_vision_generation: u64,
     /// M12: the blame the code vision's author entries are counted from
     /// (`code_author.rs`), while `weep.editor.showCodeAuthor` is on.
@@ -265,10 +271,12 @@ pub struct Document {
     /// The file changed on disk while this text had unsaved edits: the editor
     /// shows Fleet's banner until Overwrite or Reload.
     pub conflict: bool,
-    /// The changed runs against HEAD (`editor.showLineStatus`), read with the
-    /// git status; against the saved text, not the unsaved edits (estimate:
-    /// Fleet diffs the buffer).
+    /// The changed runs against HEAD (`editor.showLineStatus`): git's own
+    /// diff of the saved file, read with the git status, and while the text
+    /// has unsaved edits the buffer's against HEAD's text
+    /// (`document/line_status.rs`), so the bars follow what is typed.
     pub hunks: Vec<weep_git::Hunk>,
+    line_status: line_status::LineStatus,
     /// M10: git holds the file unmerged (read with the git status): its
     /// editors draw the marker blocks with Fleet's chips (merge-20).
     pub merge_conflict: bool,
@@ -347,6 +355,7 @@ impl Document {
             semantic_generation: 0,
             code_vision: None,
             code_vision_rows: RefCell::new(None),
+            link_addresses: RefCell::new(None),
             code_vision_generation: 0,
             author_blame: None,
             pack_vision: Vec::new(),
@@ -359,6 +368,7 @@ impl Document {
             disk_modified: None,
             conflict: false,
             hunks: Vec::new(),
+            line_status: Default::default(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),
             removed_bookmarks: Removed::default(),
@@ -379,7 +389,13 @@ impl Document {
         doc
     }
 
+    /// Git's diff of the saved file against HEAD. While the text has
+    /// unsaved edits and HEAD's text is known, the buffer's own diff stands.
     pub fn set_hunks(&mut self, hunks: Vec<weep_git::Hunk>, cx: &mut Context<Self>) {
+        if self.is_dirty() && self.line_status.follows() {
+            self.schedule_line_status(cx);
+            return;
+        }
         if self.hunks != hunks {
             self.hunks = hunks;
             cx.emit(DocumentEvent::StatusChanged);
@@ -665,6 +681,7 @@ impl Document {
         if self.buffer.version() != before {
             self.schedule_parse(cx);
             self.schedule_spelling(cx);
+            self.schedule_line_status(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
@@ -1838,6 +1855,36 @@ impl Document {
         *at = version;
     }
 
+    /// A Markdown text's link addresses (what the parentheses of an inline
+    /// link or image hold), as char ranges in the text's order: those the
+    /// last parse found, moved through the edits since. Text typed at an
+    /// address's either end is the address's.
+    pub fn link_addresses(&self) -> LinkAddresses {
+        let key = self.shown_key();
+        if let Some((made, list)) = &*self.link_addresses.borrow() {
+            if *made == key {
+                return list.clone();
+            }
+        }
+        let found = self.analysis.as_ref().and_then(|a| {
+            let edits = self.buffer.byte_edits_since(a.version)?;
+            Some((&a.links, edits))
+        });
+        let len = self.buffer.rope().len_bytes();
+        let list: Vec<Range<usize>> = match found {
+            Some((links, edits)) => links
+                .iter()
+                .map(|r| moved(r.start, &edits, Bias::Before)..moved(r.end, &edits, Bias::After))
+                .filter(|r| r.start < r.end && r.end <= len)
+                .map(|r| self.buffer.byte_to_char(r.start)..self.buffer.byte_to_char(r.end))
+                .collect(),
+            None => Vec::new(),
+        };
+        let list: LinkAddresses = Rc::new(list);
+        *self.link_addresses.borrow_mut() = Some((key, list.clone()));
+        list
+    }
+
     /// The folds as last computed (`folds` refreshes them each frame).
     pub fn cached_folds(&self) -> &[Fold] {
         &self.folds
@@ -1962,6 +2009,8 @@ struct Analysis {
     /// regions in code).
     comments: Vec<Range<usize>>,
     strings: Vec<Range<usize>>,
+    /// A Markdown text's link addresses, byte ranges.
+    links: Vec<Range<usize>>,
 }
 
 impl Analysis {
@@ -1973,6 +2022,7 @@ impl Analysis {
             symbols: tree.symbols(text),
             comments: tree.comments(text),
             strings: tree.strings(),
+            links: tree.link_addresses(),
         }
     }
 }

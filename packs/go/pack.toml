@@ -1,0 +1,6 @@
+# A bundled pack (`docs/plugins.md`): Go (`docs/go.md`), in the format a
+# third party writes.
+id = "go"
+name = "Go"
+version = "0.1.0"
+description = "Go: the grammars of Go and its module files, gopls"

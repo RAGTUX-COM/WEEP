@@ -248,10 +248,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let entries: Vec<MenuEntry> = ExportFormat::ALL
+        let mut entries: Vec<MenuEntry> = ExportFormat::ALL
             .into_iter()
             .filter_map(|f| MenuEntry::labelled(format!("{}...", f.label()), export_action(f), cx))
             .collect();
+        // Step 17: the same text to the clipboard, for an issue or a script.
+        entries.push(MenuEntry::Separator);
+        entries.extend(
+            [
+                ("Copy as Markdown", "weep/grid/copy-as-markdown"),
+                ("Copy as SQL INSERTs", "weep/grid/copy-as-sql-inserts"),
+            ]
+            .into_iter()
+            .filter_map(|(label, id)| MenuEntry::labelled(label, id, cx)),
+        );
         let focus = window.focused(cx);
         self.open_menu(entries, at, focus, cx);
     }
@@ -1005,7 +1015,12 @@ impl Workspace {
             return;
         }
         let options = table.options.clone();
-        let form = cx.new(|cx| ImportForm::new(store, path, options, target, cx));
+        let document = editor.read(cx).document.clone();
+        let form = cx.new(|cx| {
+            let mut form = ImportForm::new(store, path, options, target, cx);
+            form.watch_document(document, cx);
+            form
+        });
         cx.subscribe_in(
             &form,
             window,

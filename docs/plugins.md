@@ -105,7 +105,10 @@ A pack is a folder:
   table in this form and reads it back equal (`toml_rows.rs`), so no row needs Rust. A
   language's `manifest_alone` (on unless set) says whether one of its `manifests` alone makes
   the language present; Python's is off (`pyproject.toml` is read only beside a `.py` file,
-  rule 4), added on branch `lane/py-build`. A server's `install.into_folder` names its
+  rule 4), added on branch `lane/py-build`. A manifest is a file's whole name, or, written
+  `*.<extension>`, any name ending so whatever the case (a file named after its project:
+  `*.csproj`, `*.sln`; `weep_lang::manifest_named`, and `weep_cargo::build::discover` reads
+  the same two forms), added on `lane/dotnet5` for the C# and F# pack's rung 5. A server's `install.into_folder` names its
   `manager`: `npm`, `uv` or `dotnet` (the C# and F# pack's rung 1, `docs/csharp.md`: `dotnet
   tool install --tool-path <WEEP's folder> <id>`, one package, a pin written `<id>@<version>`);
   another manager gives the line alone. A server's `environment` (added on branch
@@ -114,7 +117,26 @@ A pack is a folder:
   side effects off, Hot Reload's hooks taken away, a short `TMPDIR`, `DOTNET_ROOT`); a
   formatter's `runs.cli` takes the same `environment`, and `source = "dotnet_tool"` with
   `configs = [...]` for a tool a project keeps as a .NET local tool (`npm` is the default
-  source).
+  source). Two language fields came with the C# and F# pack's rung 6 (branch `lane/dotnet6a`):
+  `test_names`, how a test is named from what it tests, each with `{}` for the tested name
+  (`["{}Tests", "{}Test"]`, the common test-to-tested jump's rule), and `output_links`,
+  regular expressions with the groups `path` and `line` (and an optional `column`) for the
+  places the language's tools print their own way, made links in run, debug and test output
+  and the terminal while the language is present (a .NET stack frame's `in <path>:line <n>`).
+  A server's `bundles` (the Java and Kotlin pack's rung 4, `docs/java.md`,
+  "Rung 4: debug") names plugins the server loads from files handed at its start, `bundles =
+  { at = "bundles", names = ["java-debug"] }`: each name's file, where it is on this machine
+  (`weep_dap::bundle_file`: java-debug's jar, the user's VS Code extension or the release
+  installed into WEEP's folder on a click), goes into the list at `at` (dotted) in
+  `initializationOptions`; a name with no file is left out and the server starts without it.
+  JDT LS' `bundles` is the one so far; a server's plugin installed on a click starts its
+  running servers again with it. The same pack's other fields: a server's `network_key` (rung 1:
+  a key of the user's own settings that, true, starts the server under `<environment>.online`
+  in place of its `environment`, `"jvm"` here: the family that keeps a JVM and the Gradle
+  daemons it starts from resolving any host name), and a language's `more_build_tools` (rung
+  5: `[{ name = "maven", manifests = ["pom.xml"] }]`, further build tools beside `build_tool`
+  with their own manifests, for a language two build tools build; a build tool is claimed
+  once a pack, whichever of its rows name it).
 - **Where packs live.** Bundled packs are compiled in. A user's packs are in `packs/<id>/`
   in WEEP's config folder. Nothing is read from a workspace's `.weep/` or `.fleet/` folder.
 - **Enabled by the user alone.** `weep.packs.enabled` (a list of ids) is read from the user's
@@ -379,8 +401,8 @@ the fixture does not need.
      table dumped the same, byte for byte, as this branch's before the merge, and as a set
      of rows the same as `packs`' before it. The table is now the packs `rust`, `c-cpp`,
      `toml`, `jig`, `web`, `json`, `markdown`, `sql`, `web-frameworks` (since the merges of
-     2026-12-20 also `python` after them, then `dotnet` (C#, F#, Razor), and CMake's row in
-     `c-cpp`), and `table.rs` holds
+     2026-12-20 also `python` after them, then `dotnet` (C#, F#, Razor), then `go` (Go and its module files, gopls,
+     2026-12-22), and CMake's row in `c-cpp`), and `table.rs` holds
      only `PACKS` and `PARTS`; the servers rust-analyzer, clangd, jig, typescript, eslint,
      html, css, tailwind, json, vue, svelte, astro. Nothing reads the order between these
      rows but `present`'s list (`package.json` gives JavaScript, then JSON) and

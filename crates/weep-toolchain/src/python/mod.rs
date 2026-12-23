@@ -78,6 +78,7 @@
 //! [`runtime`] and [`interpreter`] are what the debugger and the test
 //! runner start from: the interpreter and the environment for a folder.
 
+pub mod managers;
 pub mod spec;
 
 use crate::{tilde, tools_in, Discovery, Kind, Toolchain};
@@ -104,6 +105,15 @@ pub const KIND: Kind = Kind {
     noun: "Interpreter",
     list_key: Some("python.interpreters"),
     follows_pin: true,
+    // Fleet's keys for the tools whose environments discovery asks for
+    // (`docs/python.md`): conda's install is found from its program too.
+    program_keys: &[
+        ("poetry.executable", "poetry"),
+        ("pipenv.executable", "pipenv"),
+        ("conda.executable", "conda"),
+    ],
+    terminal_key: Some("python.terminal.activateVirtualEnv"),
+    run_paths_key: Some("python.extraPaths"),
 };
 
 /// The folder names of a project's environment, in the order they win.
@@ -146,6 +156,28 @@ pub struct Env {
     pub conda_installs: Vec<PathBuf>,
     /// conda's list of environments (`~/.conda/environments.txt`).
     pub conda_environments: Option<PathBuf>,
+    /// Poetry's `POETRY_VIRTUALENVS_PATH`.
+    pub poetry_virtualenvs: Option<PathBuf>,
+    /// Poetry's user `config.toml`.
+    pub poetry_config: Option<PathBuf>,
+    /// Poetry's cache folder (`POETRY_CACHE_DIR`, else the platform's).
+    pub poetry_cache: Option<PathBuf>,
+    /// pipenv's folder of environments (`WORKON_HOME`, else
+    /// `virtualenvs` in the data folder).
+    pub workon_home: Option<PathBuf>,
+    /// pipenv's `PIPENV_CUSTOM_VENV_NAME`.
+    pub pipenv_venv_name: Option<String>,
+    /// Variables set for the project tools asked ([`managers::asked`]):
+    /// none but in tests, which point their folders into a scratch one.
+    pub tool_vars: Vec<(String, String)>,
+    /// Folders holding Windows installs, one folder each named `Python*`
+    /// (python.org's `Python312`, the Python install manager's
+    /// `pythoncore-3.14-64`) with `python.exe` in it; none elsewhere.
+    pub installs: Vec<PathBuf>,
+    /// macOS' python.org framework's `Versions`, a folder a version.
+    pub frameworks: Vec<PathBuf>,
+    /// Homebrew's `opt` folders, where a `python@3.N` is a link to its keg.
+    pub homebrew: Vec<PathBuf>,
 }
 
 impl Env {
@@ -160,7 +192,7 @@ impl Env {
         let data = var("XDG_DATA_HOME").or_else(|| under_home(".local/share"));
         let uv_python = var("UV_PYTHON_INSTALL_DIR").or_else(|| {
             if cfg!(windows) {
-                var("APPDATA").map(|a| a.join("uv").join("data").join("python"))
+                var("APPDATA").map(|a| uv_windows_python(&a.join("uv")))
             } else {
                 data.as_ref().map(|d| d.join("uv").join("python"))
             }
@@ -184,14 +216,60 @@ impl Env {
         .collect();
         conda_installs.extend(var("MAMBA_ROOT_PREFIX"));
         // `CONDA_EXE` is `<install>/bin/conda` (`Scripts\conda.exe`,
-        // `condabin/conda`).
-        if let Some(install) =
-            var("CONDA_EXE").and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
-        {
-            if !conda_installs.contains(&install) {
+        // `condabin/conda`); Fleet's `conda.executable` names it too, and
+        // comes first.
+        let conda_set = crate::program_setting("conda").and_then(|p| {
+            if p.components().count() == 1 {
+                crate::find_on(&p.to_string_lossy(), std::env::var_os("PATH").as_deref())
+            } else {
+                Some(p)
+            }
+        });
+        for exe in [var("CONDA_EXE"), conda_set].into_iter().flatten() {
+            // A link to the program (`~/bin/conda`) is followed when its
+            // own folder is no install.
+            let up = |e: &Path| Some(e.parent()?.parent()?.to_path_buf());
+            let install = up(&exe)
+                .filter(|i| is_conda(i))
+                .or_else(|| std::fs::canonicalize(&exe).ok().and_then(|r| up(&r)))
+                .or_else(|| up(&exe));
+            if let Some(install) = install {
+                conda_installs.retain(|i| *i != install);
                 conda_installs.insert(0, install);
             }
         }
+        let cache = var("XDG_CACHE_HOME").or_else(|| under_home(".cache"));
+        let config = var("XDG_CONFIG_HOME").or_else(|| under_home(".config"));
+        let local_app_data = var("LOCALAPPDATA");
+        let poetry_cache = var("POETRY_CACHE_DIR").or_else(|| {
+            if cfg!(windows) {
+                local_app_data
+                    .as_ref()
+                    .map(|l| l.join("pypoetry").join("Cache"))
+            } else if cfg!(target_os = "macos") {
+                under_home("Library/Caches/pypoetry")
+            } else {
+                cache.as_ref().map(|c| c.join("pypoetry"))
+            }
+        });
+        let poetry_config = var("POETRY_CONFIG_DIR")
+            .or_else(|| {
+                if cfg!(windows) {
+                    var("APPDATA").map(|a| a.join("pypoetry"))
+                } else if cfg!(target_os = "macos") {
+                    under_home("Library/Application Support/pypoetry")
+                } else {
+                    config.as_ref().map(|c| c.join("pypoetry"))
+                }
+            })
+            .map(|d| d.join("config.toml"));
+        let workon_home = var("WORKON_HOME").or_else(|| {
+            if cfg!(windows) {
+                under_home(".virtualenvs")
+            } else {
+                data.as_ref().map(|d| d.join("virtualenvs"))
+            }
+        });
         Env {
             path: std::env::var_os("PATH"),
             virtual_env: var("VIRTUAL_ENV"),
@@ -203,7 +281,57 @@ impl Env {
             mise: var("MISE_DATA_DIR").or_else(|| data.as_ref().map(|d| d.join("mise"))),
             conda_installs,
             conda_environments: under_home(".conda/environments.txt"),
+            poetry_virtualenvs: var("POETRY_VIRTUALENVS_PATH"),
+            poetry_config,
+            poetry_cache,
+            workon_home,
+            pipenv_venv_name: std::env::var("PIPENV_CUSTOM_VENV_NAME")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            tool_vars: Vec::new(),
+            installs: if cfg!(windows) {
+                // python.org's installer: `%LOCALAPPDATA%\Programs\Python`
+                // for the user, `%ProgramFiles%` for all users; the Python
+                // install manager: `%LOCALAPPDATA%\Python`.
+                [
+                    local_app_data
+                        .as_ref()
+                        .map(|l| l.join("Programs").join("Python")),
+                    var("ProgramFiles"),
+                    var("ProgramFiles(x86)"),
+                    local_app_data.as_ref().map(|l| l.join("Python")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            } else {
+                Vec::new()
+            },
+            // An app opened from the Finder has neither on its `PATH`.
+            frameworks: if cfg!(target_os = "macos") {
+                vec!["/Library/Frameworks/Python.framework/Versions".into()]
+            } else {
+                Vec::new()
+            },
+            homebrew: if cfg!(target_os = "macos") {
+                vec!["/opt/homebrew/opt".into(), "/usr/local/opt".into()]
+            } else {
+                Vec::new()
+            },
         }
+    }
+}
+
+/// uv's managed interpreters' folder on Windows under `%APPDATA%\uv`:
+/// `data\python` when uv's older data folder `data` is there (uv keeps
+/// using it), else `python` (what `uv python dir` prints since uv moved
+/// off it).
+fn uv_windows_python(uv: &Path) -> PathBuf {
+    let legacy = uv.join("data");
+    if legacy.is_dir() {
+        legacy.join("python")
+    } else {
+        uv.join("python")
     }
 }
 
@@ -315,6 +443,13 @@ fn venv_version(prefix: &Path) -> Option<String> {
 fn venv_implementation(prefix: &Path) -> Option<String> {
     let text = std::fs::read_to_string(prefix.join("pyvenv.cfg")).ok()?;
     cfg_value(&text, "implementation").map(|i| i.to_ascii_lowercase())
+}
+
+/// Whether uv made the venv (its `pyvenv.cfg` has a `uv` line).
+fn made_by_uv(prefix: &Path) -> bool {
+    std::fs::read_to_string(prefix.join("pyvenv.cfg"))
+        .ok()
+        .is_some_and(|text| cfg_value(&text, "uv").is_some())
 }
 
 /// A conda prefix's Python version: `conda-meta/python-3.12.4-<build>.json`.
@@ -463,6 +598,14 @@ fn toolchain_at(prefix: &Path, layout: Layout, python: PathBuf) -> Toolchain {
         tools,
         path,
         env,
+        tag: match layout {
+            Layout::Venv if made_by_uv(prefix) => Some("uv".into()),
+            Layout::Venv => Some("venv".into()),
+            Layout::Conda => Some("conda".into()),
+            Layout::Own => None,
+            Layout::Shared => Some("system".into()),
+        },
+        project: None,
     };
     if layout == Layout::Venv {
         if let Some(implementation) = venv_implementation(prefix).filter(|i| i != "cpython") {
@@ -613,11 +756,110 @@ fn managed(manager: &str, versions: &Path, links: bool) -> Vec<Toolchain> {
         t.key = format!("{manager}:{name}");
         t.short = format!("{manager} {name}");
         t.source = manager.to_string();
+        // uv's folder names say the platform too: its own word for them.
+        t.tag = Some(match manager {
+            "uv" => "uv managed".to_string(),
+            _ => format!("{manager} {name}"),
+        });
         found.push(t);
     }
     let version = |t: &Toolchain| t.version.as_deref().and_then(Version::parse);
     found.sort_by(|a, b| version(a).cmp(&version(b)).then_with(|| a.key.cmp(&b.key)));
     found
+}
+
+/// The Windows installs in `folder` ([`Env::installs`]): each folder named
+/// `Python*` (any case) with its own `python.exe`, an installation of its
+/// own (its folder and `Scripts` first on `PATH`), named
+/// `python.org:<folder>`. Its version waits for the probe (`Python312`
+/// says no patch release, the install manager's `pythoncore-3.14-64` none
+/// either).
+fn installs_in(folder: &Path) -> Vec<Toolchain> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with("python"))
+        .collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for (name, dir) in dirs {
+        let python = dir.join("python.exe");
+        if !python.is_file() || is_venv(&dir) || is_conda(&dir) {
+            continue;
+        }
+        let mut t = toolchain_at(&dir, Layout::Own, python);
+        t.key = format!("python.org:{name}");
+        t.short = name;
+        t.source = "python.org".into();
+        t.tag = Some("python.org".into());
+        out.push(t);
+    }
+    out
+}
+
+/// The folders of `dir` that `minor` names a Python of (`3.N`), oldest
+/// first: the minor, the folder's name, its path.
+fn minors_in(dir: &Path, minor: impl Fn(&str) -> Option<u32>) -> Vec<(u32, String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            Some((minor(&name)?, name, e.path()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// python.org's installs on macOS ([`Env::frameworks`]): `Versions/3.13`
+/// (`Current` is a link to one), its `bin` first on `PATH`. The version
+/// waits for the probe, which says the patch release.
+fn frameworks_in(versions: &Path) -> Vec<Toolchain> {
+    minors_in(versions, |name| name.strip_prefix("3.")?.parse().ok())
+        .into_iter()
+        .filter_map(|(_, name, dir)| {
+            let mut t = toolchain_at(&dir, Layout::Own, interpreter_in(&dir)?);
+            t.key = format!("python.org:{name}");
+            t.short = format!("Python {name}");
+            t.source = "python.org".into();
+            t.tag = Some("python.org".into());
+            Some(t)
+        })
+        .collect()
+}
+
+/// Homebrew's Pythons ([`Env::homebrew`]): `opt/python@3.13`, whose `bin`
+/// may hold only versioned names; `libexec/bin` has the bare ones
+/// (`python`, `python3`, `pip`) and goes before it on `PATH`.
+fn brewed(opt: &Path) -> Vec<Toolchain> {
+    minors_in(opt, |name| name.strip_prefix("python@3.")?.parse().ok())
+        .into_iter()
+        .filter_map(|(_, name, dir)| {
+            let mut t = toolchain_at(&dir, Layout::Own, interpreter_in(&dir)?);
+            let bare = dir.join("libexec").join("bin");
+            if bare.is_dir() {
+                for (name, program) in tools_in(&bare) {
+                    if !t.tools.iter().any(|(n, _)| *n == name) {
+                        t.tools.push((name, program));
+                    }
+                }
+                t.tools.sort();
+                t.path.insert(0, bare);
+            }
+            t.key = format!("homebrew:{name}");
+            t.short = name;
+            t.source = "Homebrew".into();
+            t.tag = Some("Homebrew".into());
+            Some(t)
+        })
+        .collect()
 }
 
 /// conda's environments: each install's base and `envs`, and those
@@ -679,6 +921,7 @@ fn conda_envs(env: &Env) -> Vec<Toolchain> {
         if !name.is_empty() && !out.iter().any(|o| o.key == key) {
             t.key = key;
             t.short = format!("conda {name}");
+            t.tag = Some(format!("conda: {name}"));
         }
         t.source = "conda".into();
         out.push(t);
@@ -687,9 +930,10 @@ fn conda_envs(env: &Env) -> Vec<Toolchain> {
 }
 
 /// Whether `program` is a version manager's shim (pyenv's, asdf's, mise's,
-/// any `shims` folder) or the Windows Store's stub: a shim picks an
-/// interpreter by the folder it runs in and may install one, the stub
-/// opens the Store, so neither is listed nor run.
+/// any `shims` folder), the Windows Store's stub or Apple's: a shim picks an
+/// interpreter by the folder it runs in and may install one, the Store's stub
+/// opens the Store, Apple's asks on the screen to install the developer
+/// tools ([`apple_stub`]), so none is listed nor run.
 pub fn is_shim(program: &Path) -> bool {
     let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
     let in_named = |p: &Path, name: &str| {
@@ -698,9 +942,36 @@ pub fn is_shim(program: &Path) -> bool {
             .and_then(OsStr::to_str)
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
     };
-    [program, real.as_path()]
-        .iter()
-        .any(|p| in_named(p, "shims") || in_named(p, "WindowsApps"))
+    [program, real.as_path()].iter().any(|p| {
+        in_named(p, "shims")
+            || in_named(p, "WindowsApps")
+            || (cfg!(target_os = "macos") && apple_stub(p, &developer_folders()))
+    })
+}
+
+/// Where macOS looks for the developer tools: the folder `DEVELOPER_DIR`
+/// names, the one `xcode-select` chose, Xcode's and the command line tools'.
+fn developer_folders() -> Vec<PathBuf> {
+    std::env::var_os("DEVELOPER_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(
+            [
+                "/var/db/xcode_select_link",
+                "/Applications/Xcode.app/Contents/Developer",
+                "/Library/Developer/CommandLineTools",
+            ]
+            .map(PathBuf::from),
+        )
+        .collect()
+}
+
+/// Whether `program` is macOS' `/usr/bin/python3` with no Python behind it:
+/// it runs the developer tools' `python3`, and with none in any of
+/// `folders` puts up a dialog that offers to install them.
+fn apple_stub(program: &Path, folders: &[PathBuf]) -> bool {
+    program == Path::new("/usr/bin/python3")
+        && !folders.iter().any(|f| f.join("usr/bin/python3").is_file())
 }
 
 /// The names looked for in each folder of `PATH`, in order: what a bare
@@ -726,7 +997,18 @@ fn walk_path(env: &Env) -> Vec<OnPath> {
     let names = path_names();
     let mut out = Vec::new();
     for dir in std::env::split_paths(path) {
-        for name in &names {
+        // pyenv-win's shims are batch files (`python.bat`), which a bare
+        // `python` runs first from their folder.
+        let shims: &[&str] = if cfg!(windows) && is_shim(&dir.join("python.bat")) {
+            &["python.bat", "python3.bat"]
+        } else {
+            &[]
+        };
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(shims.iter().copied())
+        {
             let p = dir.join(name);
             if !p.is_file() {
                 continue;
@@ -824,6 +1106,17 @@ fn workspace_envs(root: &Path, env: &Env) -> Vec<Toolchain> {
             if let Ok(rel) = prefix.strip_prefix(root) {
                 t.short = rel.display().to_string();
             }
+            // A project tool's own in-project environment (Poetry's
+            // `virtualenvs.in-project`, `PIPENV_VENV_IN_PROJECT`, PDM's
+            // default) says the tool.
+            if let Some(tool) = prefix
+                .parent()
+                .and_then(|project| managers::markers(project).into_iter().next())
+            {
+                if t.tag.as_deref() != Some("uv") {
+                    t.tag = Some(tool.tag().to_string());
+                }
+            }
             out.push(t);
         }
     };
@@ -862,23 +1155,33 @@ fn workspace_envs(root: &Path, env: &Env) -> Vec<Toolchain> {
     out
 }
 
+/// Adds `t` unless a toolchain of the same key or folder is there.
+fn push_new(t: Toolchain, found: &mut Vec<Toolchain>) {
+    let real = |t: &Toolchain| {
+        t.home
+            .as_ref()
+            .map(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.clone()))
+    };
+    let this = real(&t);
+    let dup = found
+        .iter()
+        .any(|o| o.key == t.key || (this.is_some() && real(o) == this));
+    if !dup {
+        found.push(t);
+    }
+}
+
 /// [`discover`] against a given environment.
 pub fn discover_in(root: &Path, env: &Env) -> Discovery {
     let mut found: Vec<Toolchain> = workspace_envs(root, env);
     let push = |t: Toolchain, found: &mut Vec<Toolchain>| {
-        let real = |t: &Toolchain| {
-            t.home
-                .as_ref()
-                .map(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.clone()))
-        };
-        let this = real(&t);
-        let dup = found
-            .iter()
-            .any(|o| o.key == t.key || (this.is_some() && real(o) == this));
-        if !dup {
-            found.push(t);
-        }
+        push_new(t, found);
     };
+    // The environments project tools keep elsewhere (Poetry's, pipenv's,
+    // PDM's, a uv workspace's), from files.
+    for t in managers::from_files(root, env) {
+        push(t, &mut found);
+    }
     for (var, prefix) in [
         ("VIRTUAL_ENV", &env.virtual_env),
         ("CONDA_PREFIX", &env.conda_prefix),
@@ -924,6 +1227,17 @@ pub fn discover_in(root: &Path, env: &Env) -> Discovery {
                 push(t, &mut found);
             }
         }
+    }
+    for folder in &env.installs {
+        for t in installs_in(folder) {
+            push(t, &mut found);
+        }
+    }
+    for t in env.frameworks.iter().flat_map(|f| frameworks_in(f)) {
+        push(t, &mut found);
+    }
+    for t in env.homebrew.iter().flat_map(|f| brewed(f)) {
+        push(t, &mut found);
     }
     for t in conda_envs(env) {
         push(t, &mut found);
@@ -1175,21 +1489,42 @@ fn detect(out: &mut Discovery, root: &Path, path_keys: &[(String, &'static str)]
         .iter()
         .filter(|t| t.source == "workspace" || t.source == "UV_PROJECT_ENVIRONMENT")
         .collect();
+    // The environments project tools keep elsewhere, by their project.
+    let kept: Vec<&Toolchain> = out
+        .toolchains
+        .iter()
+        .filter(|t| t.project.is_some())
+        .collect();
     let at_root = own
         .iter()
-        .find(|t| t.source == "UV_PROJECT_ENVIRONMENT" || relative(t) == Some(1));
-    let below: Vec<&&Toolchain> = own.iter().filter(|t| relative(t) == Some(2)).collect();
-    let chosen = at_root.or(match below.as_slice() {
-        [one] => Some(*one),
+        .find(|t| t.source == "UV_PROJECT_ENVIRONMENT" || relative(t) == Some(1))
+        .or_else(|| kept.iter().find(|t| t.project.as_deref() == Some(root)));
+    // One folder down: the one project there that has an environment
+    // (two are two projects', neither the workspace's).
+    let mut below: Vec<(PathBuf, &Toolchain)> = Vec::new();
+    for t in own.iter().filter(|t| relative(t) == Some(2)) {
+        if let Some(project) = t.home.as_ref().and_then(|h| h.parent()) {
+            below.push((project.to_path_buf(), t));
+        }
+    }
+    for t in &kept {
+        if let Some(project) = t.project.as_ref().filter(|p| p.parent() == Some(root)) {
+            below.push((project.clone(), t));
+        }
+    }
+    let one_below = match below.first() {
+        Some((project, t)) if below.iter().all(|(p, _)| p == project) => Some(*t),
         _ => None,
-    });
-    if let Some(t) = chosen {
+    };
+    if let Some(t) = at_root.copied().or(one_below) {
         out.detected = Some(t.key.clone());
-        out.reason = Some(if t.source == "UV_PROJECT_ENVIRONMENT" {
-            t.source.clone()
-        } else {
-            t.short.clone()
-        });
+        out.reason = Some(
+            if t.source == "UV_PROJECT_ENVIRONMENT" || t.project.is_some() {
+                t.source.clone()
+            } else {
+                t.short.clone()
+            },
+        );
         return;
     }
     // What PATH runs: the first that is not known to be Python 2.
@@ -1412,6 +1747,25 @@ pub fn probe_in(root: &Path, found: &mut Discovery, env: &Env) {
         }
         if said.implementation != "cpython" {
             mark_implementation(t, &said.implementation);
+        }
+    }
+    // What the project tools say of their environments, where the files
+    // did not tell (a `virtualenvs.path` set otherwise, Hatch's).
+    for t in managers::asked(root, env) {
+        let same = found.toolchains.iter_mut().find(|o| o.home == t.home);
+        match same {
+            // An in-project environment is the tool's.
+            Some(o) if o.project.is_none() && o.tag.as_deref() != Some("uv") => o.tag = t.tag,
+            Some(_) => {}
+            None => {
+                let mut t = t;
+                if t.version.is_none() {
+                    if let Some(python) = t.tool("python").map(Path::to_path_buf) {
+                        t.version = probe_program(&python, root).map(|p| p.version);
+                    }
+                }
+                push_new(t, &mut found.toolchains);
+            }
         }
     }
     let keys = path_keys(found, env);

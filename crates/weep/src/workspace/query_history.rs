@@ -30,7 +30,11 @@ pub(super) type HistoryList = Option<(Entity<HistoryPopup>, ConnectionId)>;
 impl Workspace {
     /// Where a connection's history is kept: WEEP's config folder, and the
     /// folder its connection files are relative to (the cache's two).
-    fn history_place(&self, connection: &ConnectionId, cx: &App) -> Option<(PathBuf, PathBuf)> {
+    pub(super) fn history_place(
+        &self,
+        connection: &ConnectionId,
+        cx: &App,
+    ) -> Option<(PathBuf, PathBuf)> {
         let config = weep_settings::weep_config_dir()?;
         let root = self.databases.store.read(cx).files(connection.scope)?.root;
         Some((config, root))

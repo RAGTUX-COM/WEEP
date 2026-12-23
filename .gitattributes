@@ -1,0 +1,5 @@
+# Text is checked out with LF ends on every system: tests and include_str! data
+# look for "\n", and a CRLF checkout (core.autocrlf=true) fails three tests.
+* text=auto eol=lf
+# Kept byte for byte: a test tool's console output, its line ends mixed.
+crates/weep-run/src/testing/dotnet/fixtures/mstest.console -text

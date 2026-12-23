@@ -3,6 +3,10 @@
 //! `postgres` on `PATH` and is skipped without them
 //! (`nix-shell -p postgresql cargo rustc gcc --run 'cargo test -p weep-db --test postgres'`).
 
+mod common;
+#[path = "scratch/stop.rs"]
+mod stop;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -24,14 +28,14 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop::stop(&mut self.child);
     }
 }
 
 fn on_path(program: &str) -> bool {
+    let exe = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&exe).is_file()))
 }
 
 fn start() -> Option<Server> {
@@ -82,7 +86,12 @@ fn start() -> Option<Server> {
             "timezone=UTC",
         ])
         .arg("-c")
-        .arg(format!("unix_socket_directories={}", dir.display()))
+        // Windows: no socket, which WEEP's client has none of there.
+        .arg(if cfg!(windows) {
+            "unix_socket_directories=".to_string()
+        } else {
+            format!("unix_socket_directories={}", dir.display())
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -109,6 +118,7 @@ fn password() -> Credentials<'static> {
     Credentials {
         auth: Auth::Password,
         password: Some(PASSWORD),
+        ..Credentials::default()
     }
 }
 
@@ -172,6 +182,12 @@ fn postgres_sessions() {
     notices(&server);
     kept_results(&server);
     ddl(&server);
+    join_hints(&server);
+}
+
+fn join_hints(server: &Server) {
+    let mut session = open(server, &Options::default());
+    common::join_cardinalities(&mut session, &Driver::Postgresql);
 }
 
 fn connecting(server: &Server) {
@@ -195,6 +211,7 @@ fn connecting(server: &Server) {
     let wrong = Credentials {
         auth: Auth::Password,
         password: Some("wrong"),
+        ..Credentials::default()
     };
     let error = Session::open(
         &Driver::Postgresql,
@@ -211,6 +228,7 @@ fn connecting(server: &Server) {
         Credentials {
             auth: Auth::None,
             password: Some(PASSWORD),
+            ..Credentials::default()
         },
     ] {
         let error = Session::open(
@@ -245,7 +263,8 @@ fn connecting(server: &Server) {
     assert_eq!(error.kind, ErrorKind::Other);
     assert!(error.message.to_lowercase().contains("refused"), "{error}");
 
-    // What is not built says so instead of connecting in the clear.
+    // `require` against a server without encryption says so instead of
+    // connecting in the clear (`tests/secure.rs` has the rest).
     let Target::Server(mut encrypted) = target(server) else {
         unreachable!()
     };
@@ -258,21 +277,29 @@ fn connecting(server: &Server) {
     )
     .err()
     .unwrap();
-    assert!(error.message.contains("not built yet"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("does not take encrypted connections"),
+        "{error}"
+    );
 
-    // Through the socket's folder too.
-    let Target::Server(mut socket) = target(server) else {
-        unreachable!()
-    };
-    socket.host = server.dir.to_string_lossy().into_owned();
-    let mut session = Session::open(
-        &Driver::Postgresql,
-        &Target::Server(socket),
-        &Options::default(),
-        &password(),
-    )
-    .unwrap();
-    assert_eq!(one(&mut session, "select 1"), "1");
+    // Through the socket's folder too (Unix's alone).
+    #[cfg(unix)]
+    {
+        let Target::Server(mut socket) = target(server) else {
+            unreachable!()
+        };
+        socket.host = server.dir.to_string_lossy().into_owned();
+        let mut session = Session::open(
+            &Driver::Postgresql,
+            &Target::Server(socket),
+            &Options::default(),
+            &password(),
+        )
+        .unwrap();
+        assert_eq!(one(&mut session, "select 1"), "1");
+    }
 }
 
 fn statements(server: &Server) {
@@ -455,11 +482,14 @@ fn origins(server: &Server) {
 
 fn pages_and_cancel(server: &Server) {
     let mut session = open(server, &Options::default());
-    // A statement that only reads is stopped once the page is full.
+    // A statement that only reads is stopped once the page is full. The
+    // series is in the select list, where it streams: in `FROM` PostgreSQL
+    // writes all of it to a temporary file before the first row (13 s here,
+    // past 20 s under load), which this bound would time instead of the stop.
     let started = Instant::now();
     let Outcome::Rows(result) = session
         .run(
-            "select i, repeat('x', 200) from generate_series(1, 200000000) i",
+            "select i, repeat('x', 200) from (select generate_series(1, 200000000) as i) s",
             10,
         )
         .unwrap()
@@ -469,7 +499,7 @@ fn pages_and_cancel(server: &Server) {
     assert_eq!(result.rows.len(), 10);
     assert!(result.more);
     assert!(
-        started.elapsed() < Duration::from_secs(20),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -592,6 +622,7 @@ fn pgpass(server: &Server) {
     let from_file = Credentials {
         auth: Auth::Pgpass,
         password: None,
+        ..Credentials::default()
     };
     let escaped = PASSWORD.replace('\\', "\\\\").replace(':', "\\:");
     write_private(
@@ -669,6 +700,7 @@ fn worker(server: &Server) {
         },
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open.clone(), || {});
@@ -749,6 +781,7 @@ fn worker(server: &Server) {
     let mut worker = Worker::spawn(
         Open {
             password: Some("wrong".to_string()),
+            ssh_secret: None,
             home: None,
             ..open
         },
@@ -1129,6 +1162,7 @@ fn notices(server: &Server) {
             options: Options::default(),
             auth: Auth::Password,
             password: Some(PASSWORD.to_string()),
+            ssh_secret: None,
             home: None,
         },
         || {},

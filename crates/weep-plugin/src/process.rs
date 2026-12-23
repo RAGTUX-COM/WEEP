@@ -1,5 +1,6 @@
 //! The processes a pack starts (`processes`): programs its manifest names,
-//! never a shell line, each in a process group of its own that is killed
+//! never a shell line, each in a process group (Windows: a Job Object) of
+//! its own that is killed
 //! whole on its time limit, on [`Processes::stop`], and when the
 //! [`Processes`] are dropped (the pack closed, the workspace closed, the
 //! instance started again after a trap). Output waits here until the guest
@@ -144,12 +145,15 @@ impl Processes {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        // Windows: a job of its own, so a kill reaches what the program
+        // started even once the program itself has ended (`taskkill /T`
+        // finds a tree only through processes still running), and WEEP's
+        // end, however it ends, ends them all.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+        let spawned = weep_toolchain::job::Job::spawn(&mut command, CREATE_NO_WINDOW);
+        #[cfg(not(windows))]
+        let spawned = command.spawn().map(|child| (child, Tree));
+        let (mut child, tree) = spawned.map_err(|e| format!("{program}: {e}"))?;
         let pid = child.id();
         let shared = Arc::new(Mutex::new(Shared {
             open_pipes: 2,
@@ -171,7 +175,7 @@ impl Processes {
             let (shared, stop, timeout) = (shared.clone(), stop.clone(), self.timeout);
             std::thread::Builder::new()
                 .name("weep-plugin-process".into())
-                .spawn(move || watch(child, shared, stop, timeout, wake))
+                .spawn(move || watch(child, tree, shared, stop, timeout, wake))
                 .map_err(|e| e.to_string())?
         };
         let id = self.next;
@@ -331,6 +335,7 @@ fn read_lines(
 /// and once it ended kills what it left in its group.
 fn watch(
     mut child: Child,
+    tree: Tree,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     timeout: Duration,
@@ -343,7 +348,7 @@ fn watch(
         // before the reap, while the ended leader keeps the group's id from
         // being given to another process.
         if ended_unreaped(&mut child) {
-            kill_group(child.id());
+            kill_group(child.id(), &tree);
             match child.wait() {
                 Ok(status) => break exit_of(status),
                 Err(_) => break Exit::Stopped,
@@ -351,7 +356,7 @@ fn watch(
         }
         let stopped = stop.load(Ordering::SeqCst);
         if stopped || Instant::now() >= deadline {
-            kill_group(child.id());
+            kill_group(child.id(), &tree);
             let _ = child.kill();
             let _ = child.wait();
             break if stopped {
@@ -413,9 +418,24 @@ fn exit_of(status: std::process::ExitStatus) -> Exit {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Kills the process group `pid` leads (Unix), or the tree under `pid`
-/// (Windows, `taskkill /T`), as weep-format's run does.
-fn kill_group(pid: u32) {
+/// What holds the program and all it starts: on Unix its process group
+/// (the program's id names it), on Windows its job, when one could be made.
+#[cfg(not(windows))]
+struct Tree;
+#[cfg(windows)]
+type Tree = Option<weep_toolchain::job::Job>;
+
+/// Kills the process group `pid` leads (Unix), or the job the program runs
+/// in (Windows; without one, the tree under `pid`, `taskkill /T`), as
+/// weep-format's run does.
+fn kill_group(pid: u32, tree: &Tree) {
+    #[cfg(not(windows))]
+    let _ = tree;
+    #[cfg(windows)]
+    if let Some(job) = tree {
+        job.kill();
+        return;
+    }
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(pid) {
         // SAFETY: a plain system call on a process group id; no memory is

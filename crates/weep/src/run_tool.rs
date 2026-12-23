@@ -143,8 +143,10 @@ enum OutLine {
     Text(SharedString, bool),
     Fix(usize),
     Command(SharedString),
-    /// The chain ended early ([`halt_note`]): whether by a failure (else
-    /// the user's stop).
+    /// WEEP's own words in the output: the chain ended early
+    /// ([`halt_note`]), whether by a failure (else the user's stop); or,
+    /// not failed, what a step says before it runs
+    /// (`pack::start_notice`).
     Note(SharedString, bool),
 }
 
@@ -167,7 +169,7 @@ struct Row {
     fix: Option<usize>,
     /// The step whose output it is (its working directory for the links).
     step: usize,
-    /// The chain's end row ([`OutLine::Note`]): whether by a failure.
+    /// A row of WEEP's words ([`OutLine::Note`]): whether by a failure.
     note: Option<bool>,
 }
 
@@ -206,7 +208,7 @@ pub struct RunView {
     compiler: Option<Vec<(PathBuf, cargo_messages::Diagnostic)>>,
     /// C and C++: the step's compiler messages read from its text (a
     /// CMake build's), with the folder their files are under.
-    text_messages: Option<(weep_cmake::messages::Reader, PathBuf)>,
+    text_messages: Option<(crate::pack::TextMessages, PathBuf)>,
     /// The step's command line and what a line of its output said of a
     /// failure (`pack::run_notice`), said when the step fails.
     step_args: Vec<String>,
@@ -234,6 +236,9 @@ pub struct RunView {
     /// The workspace's root: where relative paths are looked for after the
     /// step's working directory and cargo's workspace roots.
     link_root: Option<PathBuf>,
+    /// The places the languages present print their own way (a .NET stack
+    /// frame's `in <path>:line <n>`; `pack::Present::link_forms`).
+    link_forms: Rc<[links::LineForm]>,
     /// The link under the pointer (its row and its index there), and
     /// whether Ctrl (Cmd) is held.
     hover_link: Option<(usize, usize)>,
@@ -296,6 +301,7 @@ impl RunView {
             width: Default::default(),
             links: Vec::new(),
             link_root: None,
+            link_forms: Rc::from([]),
             hover_link: None,
             link_mods: false,
         }
@@ -344,6 +350,15 @@ impl RunView {
     /// The workspace's root, for the links' relative paths.
     pub fn set_link_root(&mut self, root: PathBuf) {
         self.link_root = Some(root);
+    }
+
+    /// The languages' own forms of a place, for the links read from now on.
+    /// The rows' links are read again with them where they changed.
+    pub fn set_link_forms(&mut self, forms: Rc<[links::LineForm]>) {
+        if *self.link_forms != *forms {
+            self.link_forms = forms;
+            self.links.clear();
+        }
     }
 
     /// Where relative paths in step `step`'s output are looked for: that
@@ -395,6 +410,7 @@ impl RunView {
                         bases: bases.as_ref().map_or(&[][..], |(_, b)| b.as_slice()),
                         home: home.as_deref(),
                         is_file: &Resolver::disk,
+                        forms: &self.link_forms,
                     };
                     links::find_links(&row.text, &resolver)
                 };
@@ -457,7 +473,12 @@ impl RunView {
                 div()
                     .flex_shrink_0()
                     .id(ElementId::NamedInteger(
-                        SharedString::from(format!("run-link-{}-{}", piece.source, ix)),
+                        // A wrapped line's rows each hold a part of the link:
+                        // the row's start tells their ids apart.
+                        SharedString::from(format!(
+                            "run-link-{}-{}-{}",
+                            piece.source, ix, piece.span.start
+                        )),
                         k as u64,
                     ))
                     .when(hovered, |d| {
@@ -501,6 +522,13 @@ impl RunView {
 
     pub fn kind(&self) -> &str {
         &self.steps[self.at].kind
+    }
+
+    /// The tab's icon: the current step's type's, or what its command
+    /// says (`run_popup::step_icon`).
+    pub fn icon(&self) -> &'static str {
+        let step = &self.steps[self.at];
+        crate::run_popup::step_icon(&step.kind, &step.command)
     }
 
     /// The name a later start of the same configuration looks for to reuse
@@ -835,13 +863,20 @@ impl RunView {
                 self.compiler.get_or_insert_with(Vec::new);
             }
         }
-        // C and C++: a CMake build's messages are its text's.
+        // C and C++: a CMake build's messages are its text's; a build
+        // tool's text lines (the Go pack's `go build`, `go vet`) too.
         self.text_messages = crate::pack::text_messages(&step.kind, &command).map(|reader| {
             self.compiler.get_or_insert_with(Vec::new);
             (reader, command.cwd.clone())
         });
         self.step_args = command.args.clone();
         self.notice = None;
+        // The Java and Kotlin pack: the machine's Gradle or Maven started
+        // in place of a wrapper not downloaded, said before the output
+        // (`pack::start_notice`, decision 39), as a chain's end is.
+        if let Some(said) = crate::pack::start_notice(Some(&step.kind), &command) {
+            self.lines.push(OutLine::Note(said.into(), false));
+        }
         // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {
@@ -1004,6 +1039,7 @@ impl RunView {
 /// indent past half the row is dropped (estimate) so a row keeps room.
 /// One column per char, a tab included (estimate: the output seen had none).
 /// The tool lays out [`wrap_spans`], the same rows as parts of the line.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     wrap_spans(text, cols)
@@ -1018,7 +1054,7 @@ pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
 
 /// [`wrap_hanging`]'s rows as the blanks each starts with and the chars of
 /// the line it shows after them.
-fn wrap_spans(text: &str, cols: usize) -> Vec<(usize, Range<usize>)> {
+pub(crate) fn wrap_spans(text: &str, cols: usize) -> Vec<(usize, Range<usize>)> {
     let cols = cols.max(1);
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= cols {
@@ -1107,7 +1143,11 @@ fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
 /// The parts of `links` (chars of a whole row) on a piece showing the
 /// row's chars `span` after `pad` blanks: each as the piece's own chars
 /// and the link's index, in order.
-fn link_parts(links: &[Link], pad: usize, span: &Range<usize>) -> Vec<(Range<usize>, usize)> {
+pub(crate) fn link_parts(
+    links: &[Link],
+    pad: usize,
+    span: &Range<usize>,
+) -> Vec<(Range<usize>, usize)> {
     links
         .iter()
         .enumerate()

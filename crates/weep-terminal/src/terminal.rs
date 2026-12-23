@@ -377,14 +377,11 @@ impl Terminal {
     }
 
     /// The shell's current folder, where the platform tells it without
-    /// asking the shell: Linux's `/proc/<pid>/cwd`; `None` elsewhere (links
-    /// then resolve against the folder the shell started in).
+    /// asking the shell: Linux's `/proc/<pid>/cwd`, macOS'
+    /// `proc_pidinfo`; `None` elsewhere (links then resolve against the
+    /// folder the shell started in).
     pub fn current_dir(&self) -> Option<std::path::PathBuf> {
-        if cfg!(target_os = "linux") {
-            std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
-        } else {
-            None
-        }
+        folder_of(self.pid?)
     }
 
     /// Drains Alacritty's events; true when the grid may have changed.
@@ -1007,6 +1004,44 @@ fn centred_offset(line: i32, rows: usize, history: usize) -> usize {
     want.clamp(0, history as i32) as usize
 }
 
+/// The current folder of the process `pid` (see [`Terminal::current_dir`]).
+#[cfg(target_os = "linux")]
+fn folder_of(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// The current folder of the process `pid` (see [`Terminal::current_dir`]).
+#[cfg(target_os = "macos")]
+fn folder_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    // SAFETY: the buffer is the struct this flavor fills, its size passed
+    // in; it is read only when the whole of it was written.
+    let info = unsafe {
+        let got = libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        if got != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    // SAFETY: the kernel ends the path with a zero inside the array.
+    let path = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
+    (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path.to_bytes()).into())
+}
+
+/// The current folder of a process: not told here.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn folder_of(_pid: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1152,7 +1187,7 @@ mod tests {
     /// A shell's output read for links: a path relative to the folder it
     /// moved to (read back from the platform), wrapped over two rows, and
     /// an OSC 8 hyperlink round a word.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn links_in_a_shells_output() {
         use crate::links::{grid_links, Kind, Resolver, Target};
@@ -1195,6 +1230,7 @@ mod tests {
             bases: &bases,
             home: None,
             is_file: &Resolver::disk,
+            forms: &[],
         };
         let links = grid_links(&snap, &resolver);
         let text: Vec<String> = (0..snap.rows).map(|r| snap.row_text(r)).collect();
@@ -1261,6 +1297,7 @@ mod tests {
             bases: &bases,
             home: None,
             is_file: &Resolver::disk,
+            forms: &[],
         };
         let links = grid_links(&snap, &resolver);
         assert_eq!(links.len(), 1, "{links:?}");

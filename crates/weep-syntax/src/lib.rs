@@ -16,13 +16,21 @@ mod cctests;
 pub mod complete;
 mod dotnet;
 mod dotnettests;
+pub mod dotnettypes;
 mod entry;
+mod go;
+mod gotests;
 pub mod grammars;
 mod highlight;
 pub mod indent;
+mod jvm;
+mod jvm_tests;
 pub mod layers;
 mod markdown;
+/// A Markdown code span's key (WEEP's own, `docs/weep-ids.md`).
+pub const MARKDOWN_CODE_SPAN: &str = markdown::CODE_SPAN;
 mod markup;
+pub mod obsolete;
 pub mod outline;
 mod python;
 pub mod relations;
@@ -87,6 +95,19 @@ pub enum Language {
     /// Razor and Blazor (`.razor`, `.cshtml`, decision 10): C# with HTML's
     /// elements as a layer.
     Razor,
+    /// The Go pack (`docs/go.md`): Go, and its module files `go.mod`,
+    /// `go.sum` and `go.work`, each a grammar of its own.
+    Go,
+    GoMod,
+    GoSum,
+    GoWork,
+    /// The Java and Kotlin pack (`docs/java.md`): Java, Kotlin (`.kt` and
+    /// the `.kts` scripts, one grammar for both rows), Groovy for Gradle's
+    /// `build.gradle`, and `.properties` files.
+    Java,
+    Kotlin,
+    Groovy,
+    Properties,
     /// Markdown's inline grammar (tree-sitter-md's second): emphasis, links,
     /// code spans and inline HTML inside a paragraph or a heading. Never a
     /// file's own grammar: a layer of a Markdown file per `inline` node
@@ -99,7 +120,7 @@ pub enum Language {
 }
 
 /// How many grammars WEEP ships ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 24;
+pub(crate) const LANGUAGES: usize = 32;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -177,6 +198,14 @@ impl Language {
             Language::FSharp => "fsharp",
             Language::FSharpSignature => "fsharp_signature",
             Language::Razor => "razor",
+            Language::Go => "go",
+            Language::GoMod => "gomod",
+            Language::GoSum => "gosum",
+            Language::GoWork => "gowork",
+            Language::Java => "java",
+            Language::Kotlin => "kotlin",
+            Language::Groovy => "groovy",
+            Language::Properties => "properties",
             Language::MarkdownInline => "markdown_inline",
             Language::Pack(grammar) => grammar.name(),
         }
@@ -197,6 +226,12 @@ impl Language {
             Language::Tsx => "typescriptreact",
             Language::FSharpSignature => "fsharp",
             Language::MarkdownInline => "markdown",
+            // The Go pack: VS Code's ids for the module files.
+            Language::GoMod => "go.mod",
+            Language::GoSum => "go.sum",
+            Language::GoWork => "go.work",
+            // The Java and Kotlin pack: the id vscode-java gives the files.
+            Language::Properties => "java-properties",
             other => other.grammar(),
         }
     }
@@ -278,6 +313,19 @@ impl Language {
     /// two real projects (some 21,000 lines that compile), a `#nowarn`
     /// between a union's cases among them (`tests/dotnet.rs`); FsAutoComplete
     /// says what is wrong, at rung 1.
+    ///
+    /// Go's are problems: its grammar is tree-sitter's own, kept with the
+    /// language (generics, `for range` over a function, labels and
+    /// struct tags parse clean in `tests/go.rs`), and Go has no
+    /// preprocessor (a build constraint is a comment). The module files'
+    /// are not: their grammars lag the `go` command (`go.mod`'s has no
+    /// `godebug`, `go.work`'s no `toolchain`), and gopls says what is
+    /// wrong in a `go.mod`.
+    ///
+    /// Java's, Kotlin's and Groovy's are not: Java's grammar lags the
+    /// language (Java 25's `import module java.base;` reads as an error),
+    /// Kotlin's and Groovy's are younger still, and the servers say what
+    /// is wrong (`docs/java.md`, "Rung 0: text").
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
@@ -295,6 +343,13 @@ impl Language {
                 | Language::FSharp
                 | Language::FSharpSignature
                 | Language::Razor
+                | Language::GoMod
+                | Language::GoSum
+                | Language::GoWork
+                | Language::Java
+                | Language::Kotlin
+                | Language::Groovy
+                | Language::Properties
         )
     }
 
@@ -323,6 +378,14 @@ impl Language {
             Language::FSharp,
             Language::FSharpSignature,
             Language::Razor,
+            Language::Go,
+            Language::GoMod,
+            Language::GoSum,
+            Language::GoWork,
+            Language::Java,
+            Language::Kotlin,
+            Language::Groovy,
+            Language::Properties,
             Language::MarkdownInline,
         ]
     }
@@ -409,6 +472,13 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     // `identifier.method.static`, the colour of a call, in italics).
     ("type.value", "identifier.typeParameter"),
     ("function.static", "identifier.method.static"),
+    // The Go pack (`docs/fleet-probe.md`, "Go: the colours of a file"): a
+    // struct field's tag, Fleet's own Go key (the text's colour).
+    ("go.tag", "metadata.structTag.key.go"),
+    // The Java and Kotlin pack (`docs/fleet-probe.md`, "Java and Kotlin:
+    // the colours of a file"): an enum's constant where it is declared, in
+    // the italics Fleet paints it (its theme's `identifier.field.static`).
+    ("constant.enum", "identifier.field.static"),
     // Markdown (`markdown`): WEEP's own capture names, on the keys Fleet
     // paints a Markdown editor with (`docs/fleet-probe.md`, "Markdown's
     // source: colours and folds"); a link's and its parts' keys are several at once.
@@ -698,6 +768,62 @@ fn compile(language: Language) -> Option<Compiled> {
             injections(language),
             "",
         ),
+        Language::Go => HighlightConfiguration::new(
+            tree_sitter_go::LANGUAGE.into(),
+            "go",
+            go::go_highlights(),
+            "",
+            "",
+        ),
+        Language::GoMod => HighlightConfiguration::new(
+            tree_sitter_go_modules::LANGUAGE_GOMOD.into(),
+            "gomod",
+            go::GOMOD_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::GoSum => HighlightConfiguration::new(
+            tree_sitter_go_modules::LANGUAGE_GOSUM.into(),
+            "gosum",
+            go::GOSUM_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::GoWork => HighlightConfiguration::new(
+            tree_sitter_go_modules::LANGUAGE_GOWORK.into(),
+            "gowork",
+            go::GOWORK_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Java => HighlightConfiguration::new(
+            tree_sitter_java::LANGUAGE.into(),
+            "java",
+            jvm::JAVA_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Kotlin => HighlightConfiguration::new(
+            tree_sitter_kotlin_ng::LANGUAGE.into(),
+            "kotlin",
+            jvm::KOTLIN_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Groovy => HighlightConfiguration::new(
+            tree_sitter_groovy::LANGUAGE.into(),
+            "groovy",
+            jvm::GROOVY_HIGHLIGHTS,
+            "",
+            "",
+        ),
+        Language::Properties => HighlightConfiguration::new(
+            tree_sitter_properties::LANGUAGE.into(),
+            "properties",
+            jvm::PROPERTIES_HIGHLIGHTS,
+            "",
+            "",
+        ),
         Language::Pack(_) => return None,
     };
     match config {
@@ -866,6 +992,14 @@ fn injections(language: Language) -> &'static str {
         | Language::CSharp
         | Language::FSharp
         | Language::FSharpSignature
+        | Language::Go
+        | Language::GoMod
+        | Language::GoSum
+        | Language::GoWork
+        | Language::Java
+        | Language::Kotlin
+        | Language::Groovy
+        | Language::Properties
         | Language::Pack(_) => "",
     }
 }
@@ -1295,14 +1429,13 @@ mod tests {
                 continue;
             }
             assert_eq!(l.row().grammar, Some(l.grammar()));
-            assert_eq!(
-                Language::from_path(
-                    Path::new("x")
-                        .with_extension(l.row().extensions[0])
-                        .as_path()
-                ),
-                Some(l)
-            );
+            // A row of whole file names (the Go pack's module files) by
+            // its first; every other by its first extension.
+            let path = match l.row().extensions.first() {
+                Some(ext) => Path::new("x").with_extension(ext),
+                None => Path::new(l.row().file_names[0]).to_path_buf(),
+            };
+            assert_eq!(Language::from_path(&path), Some(l));
             assert_eq!(Language::from_grammar(l.grammar()), Some(l));
         }
         for row in weep_lang::LANGUAGES {

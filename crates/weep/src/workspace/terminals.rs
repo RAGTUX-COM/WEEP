@@ -46,6 +46,10 @@ impl Workspace {
                 .terminal_view(tab.instance)
                 .map(|v| v.read(cx).title())
                 .unwrap_or_else(|| Tool::Terminal.label().into()),
+            Tool::PythonConsole | Tool::FsharpConsole => self
+                .repl_view(tab.instance)
+                .map(|v| v.read(cx).title().into())
+                .unwrap_or_else(|| tab.tool.label().into()),
             Tool::Run => self
                 .run_view(tab.instance)
                 .map(|v| v.read(cx).name().to_string().into())
@@ -91,11 +95,15 @@ impl Workspace {
             Tool::Todo => self.todo.tool.read(cx).focus_handle(cx), // M12
             // M12: the Bookmarks tool.
             Tool::Bookmarks => self.bookmarks.read(cx).focus_handle(cx),
+            Tool::DotnetPackages => self.dotnet.packages.read(cx).focus_handle(cx),
             // The databases pack: the Database tool's tree.
             Tool::Database => self.databases.tool.read(cx).focus_handle(cx),
             // M12: the Symbols in File tool's tree.
             Tool::Structure => self.structure.read(cx).focus_handle(cx),
             Tool::QueryOutput => self.console.output.read(cx).focus_handle(cx),
+            Tool::PythonConsole | Tool::FsharpConsole => {
+                self.repl_view(tab.instance)?.read(cx).focus_handle(cx)
+            }
             // An editor tab dropped on a panel: what it shows.
             Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),
             Tool::Pack(ix) => self.pack_tool_view(ix)?.read(cx).focus_handle(cx),
@@ -130,6 +138,11 @@ impl Workspace {
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
         }
+        // The Python pack: a console's process goes with its tab (F#
+        // Interactive's too).
+        if matches!(tab.tool, Tool::PythonConsole | Tool::FsharpConsole) {
+            self.drop_repl(tab.instance, cx);
+        }
         // M8: the last Debug tab takes the ended debug sessions with it.
         if tab.tool == Tool::Debug {
             self.debug_tab_closed(cx);
@@ -154,10 +167,27 @@ impl Workspace {
             return;
         };
         let root = self.root.clone();
-        let mut env = node_modules_path(&root, Self::settings(cx));
+        // The toolchain applied, where it is an environment and its kind's
+        // terminal key is on (`python.terminal.activateVirtualEnv`), then
+        // `node_modules/.bin` before its `PATH`.
+        let mut env = self.toolchain_terminal_env(cx);
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        let modules = node_modules_path(&root, Self::settings(cx), path);
+        if !modules.is_empty() {
+            env.retain(|(k, _)| k != "PATH");
+            env.extend(modules);
+        }
         // Step 14: the database server for agents, while it runs.
         env.extend(self.mcp_env());
         let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
+        // The C# and F# pack's rung 6: a stack frame's place a link where
+        // its language is present.
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| v.set_link_forms(forms));
         cx.subscribe_in(&view, window, Self::on_terminal_event)
             .detach();
         let id = self.next_terminal;
@@ -211,6 +241,8 @@ impl Workspace {
             .filter_map(|(k, v)| Some((k.clone(), v.clone()?)))
             .collect();
         let view = cx.new(|cx| TerminalView::with_env(profile, cwd, &env, cx));
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| v.set_link_forms(forms));
         let pid = match view.read(cx).pid() {
             Some(pid) => pid,
             None => {
@@ -266,6 +298,21 @@ impl Workspace {
             }
             TerminalEvent::OpenLink(target) => self.open_link(target.clone(), cx),
         }
+    }
+
+    /// The languages present changed (the index was read): the terminals
+    /// and run tabs read their links with those languages' own forms (the C#
+    /// and F# pack's rung 6: a .NET stack frame's place), and the Tests
+    /// tool's output too.
+    pub(super) fn link_forms_present(&mut self, cx: &mut Context<Self>) {
+        let forms = self.present.link_forms();
+        for (_, view) in &self.terminals {
+            view.update(cx, |v, _| v.set_link_forms(forms.clone()));
+        }
+        for (_, view) in &self.runs {
+            view.update(cx, |v, _| v.set_link_forms(forms.clone()));
+        }
+        self.test_tool_link_forms(forms, cx);
     }
 
     /// A link clicked in the terminal or the run tool: a URL goes to the
@@ -626,12 +673,15 @@ impl Workspace {
 
 /// `nodejs.terminal.addNodeModules`: a new terminal's `PATH` starts with the
 /// workspace's `node_modules/.bin`, where it has one.
-fn node_modules_path(root: &Path, settings: &weep_settings::Settings) -> Vec<(String, String)> {
+fn node_modules_path(
+    root: &Path,
+    settings: &weep_settings::Settings,
+    path: Option<std::ffi::OsString>,
+) -> Vec<(String, String)> {
     let bin = root.join("node_modules").join(".bin");
     if !settings.nodejs_terminal_add_node_modules() || !bin.is_dir() {
         return Vec::new();
     }
-    let path = std::env::var_os("PATH");
     weep_terminal::profile::path_with(&bin, path.as_deref())
         .map(|path| vec![("PATH".to_string(), path)])
         .unwrap_or_default()

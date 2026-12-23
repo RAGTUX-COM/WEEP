@@ -7,9 +7,17 @@
 //! the database may open the connection: the agent asked for it and the
 //! user allowed it, which is the "asked" of WEEP's quiet rule.
 //!
-//! Left for other steps, with their seam here: the recent queries (the
-//! history step) and an import (the files step) are a [`TOOLS`] row and an
-//! arm of [`call`] each.
+//! The recent queries (`query_history`, the history step's) and a file's
+//! import (`import_file`, the files step's) came on 2026-12-22, each a
+//! [`TOOLS`] row and an arm of [`call`].
+//!
+//! A connection's encryption (`ssl`) and SSH tunnel (`ssh`, step 16) are
+//! fields of `create_connection` and `edit_connection` ([`apply_secure`]),
+//! with two rules: no secret passes through a tool (a passphrase or password
+//! is the keyring's and the app's prompt's), and an edit never loosens an
+//! existing connection's encryption nor takes its tunnel away
+//! ([`loosens`]). A host key is never trusted here: an unknown SSH host is
+//! the user's question, on screen, at the connect.
 
 use crate::host::{target_words, Answer, Ask, ConnectionSummary, Host};
 use crate::permission::{classify_text, Category, Decision, Permissions};
@@ -20,7 +28,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use weep_db::catalog::{Schema, Table, TableKind};
-use weep_db::{Connection, Connections, Driver, Files, Local, Options, Outcome};
+use weep_db::{
+    Connection, Connections, Driver, Files, Local, Options, Outcome, ServerTarget, SshAuth,
+    SslMode, Target,
+};
 
 /// The rows a page gives when the agent names no size, and the most it may.
 pub const PAGE: usize = 100;
@@ -48,6 +59,18 @@ const CONNECTION: (&str, &str, &str, bool) = (
     "The connection's id, as list_connections gives it",
     true,
 );
+const SSL: (&str, &str, &str, bool) = (
+    "ssl",
+    "object",
+    "A server's encryption: {\"mode\": disable, allow, prefer, require, verify-ca or verify-full (MySQL's DISABLED, PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY too), \"ca\": the authority's certificate file (unset: the system's roots), \"cert\" and \"key\": a client certificate and its key file}. Files relative to the workspace or absolute; never a passphrase. Absent, prefer",
+    false,
+);
+const SSH: (&str, &str, &str, bool) = (
+    "ssh",
+    "object",
+    "A server reached through an SSH tunnel run by the system's ssh: {\"host\": a host or an alias of the user's ~/.ssh/config, \"port\", \"user\", \"auth\": agent (the default: the user's agent and configuration), key or password, \"key\": the private key file for key, \"localPort\": the tunnel's local port (unset: any free one)}. Never a passphrase or password: WEEP asks the user when the tunnel needs one, and asks the user whether to trust a host it does not know",
+    false,
+);
 const SCHEMA: (&str, &str, &str, bool) = (
     "schema",
     "string",
@@ -69,10 +92,10 @@ pub const TOOLS: &[ToolRow] = &[
     },
     ToolRow {
         name: "create_connection",
-        description: "Add a connection to the workspace's .weep/connections.json. Give `file` for SQLite or DuckDB (relative to the workspace, or :memory:), or `host`, `port` and `database` (or one `url`) for PostgreSQL. Never a password: WEEP asks the user for one when the connection opens. Returns the new id.",
+        description: "Add a connection to the workspace's .weep/connections.json. Give `file` for SQLite or DuckDB (relative to the workspace, or :memory:), or `host`, `port` and `database` (or one `url`) for PostgreSQL, MySQL or MariaDB, with `ssl` and `ssh` where the server needs them. Never a password or an SSH passphrase: WEEP asks the user for one when the connection opens. Returns the new id.",
         arguments: &[
             ("name", "string", "A name for the connection", false),
-            ("driver", "string", "sqlite, postgresql or duckdb", true),
+            ("driver", "string", "sqlite, postgresql, mysql.8, mariadb or duckdb", true),
             ("file", "string", "A file database's path", false),
             ("host", "string", "A server's host", false),
             ("port", "integer", "A server's port", false),
@@ -80,11 +103,13 @@ pub const TOOLS: &[ToolRow] = &[
             ("url", "string", "The whole address instead (postgresql://user@host:port/db, sqlite:path); no password in it", false),
             ("user", "string", "The user name, kept in the per-user file", false),
             ("readOnly", "boolean", "Nothing is written through it", false),
+            SSL,
+            SSH,
         ],
     },
     ToolRow {
         name: "edit_connection",
-        description: "Change a connection of the workspace's .weep/connections.json: only the fields given change. The same fields as create_connection; never a password.",
+        description: "Change a connection of the workspace's .weep/connections.json: only the fields given change (within `ssl` and `ssh` too; null removes one). The same fields as create_connection; never a password or an SSH passphrase. An edit cannot make the encryption weaker (a lower `ssl.mode`, or another `ssl.ca` where the certificate is checked) nor take the SSH tunnel away: the user does that in WEEP's form.",
         arguments: &[
             CONNECTION,
             ("name", "string", "A new name", false),
@@ -95,6 +120,8 @@ pub const TOOLS: &[ToolRow] = &[
             ("url", "string", "The whole address; an empty text removes it", false),
             ("user", "string", "The user name", false),
             ("readOnly", "boolean", "Nothing is written through it", false),
+            SSL,
+            SSH,
         ],
     },
     ToolRow {
@@ -160,6 +187,30 @@ pub const TOOLS: &[ToolRow] = &[
             ("resultId", "string", "The result's id", true),
             ("path", "string", "The new file, relative to the workspace", true),
             ("format", "string", "csv (the default)", false),
+        ],
+    },
+    ToolRow {
+        name: "query_history",
+        description: "The statements recently run on a connection from WEEP's SQL files, newest first: the text, when it ran, how long it took, and what it gave (rows, rows changed, done, failed with the database's error code, cancelled). A statement that could hold a password, a key or a token is never kept. Needs the read-data permission (a statement's text may hold values).",
+        arguments: &[
+            CONNECTION,
+            ("search", "string", "Words each statement must hold, in any order, case aside", false),
+            ("limit", "integer", "At most this many runs (default 50, at most 1000)", false),
+            ("distinct", "boolean", "Each statement text once, with its newest run", false),
+        ],
+    },
+    ToolRow {
+        name: "import_file",
+        description: "Import a CSV, TSV, Parquet or spreadsheet file of the workspace into a table: the file's columns mapped to the table's by name, every row in one transaction, so a failure imports nothing and names the row. The table must exist, unless `create` is true: then it is made from the file's columns with types inferred for the database. Needs the read-schema and change-data permissions, and change-schema with `create`.",
+        arguments: &[
+            CONNECTION,
+            SCHEMA,
+            ("file", "string", "The file, relative to the workspace", true),
+            ("table", "string", "The table's name", true),
+            ("create", "boolean", "Make the table (it must not exist); default false", false),
+            ("delimiter", "string", "A CSV file's delimiter, one character (found out otherwise)", false),
+            ("header", "boolean", "Whether the first row names the columns (guessed otherwise)", false),
+            ("sheet", "string", "A spreadsheet's sheet (the first otherwise)", false),
         ],
     },
 ];
@@ -273,8 +324,8 @@ pub fn call(cx: &Context, name: &str, args: &Map<String, Value>) -> Answered {
         "fetch_rows" => fetch_rows(cx, args),
         "cancel" => cancel(cx, args),
         "export_result" => export_result(cx, args),
-        // The seam for the history step's `list_recent_queries` and the
-        // files step's `import_file`: a row in `TOOLS` and an arm here.
+        "query_history" => query_history(cx, args),
+        "import_file" => import_file(cx, args),
         _ => Err(format!("WEEP has no tool `{name}`")),
     }
 }
@@ -394,6 +445,7 @@ fn apply_fields(
         Some(Value::Bool(on)) => row.options.read_only = *on,
         Some(_) => return Err("`readOnly` must be true or false".into()),
     }
+    apply_secure(row, args)?;
     if args.keys().any(|k| k.eq_ignore_ascii_case("password")) || !row.leaks().is_empty() {
         return Err(
             "a password never goes through WEEP's server: leave it out, and WEEP asks the user for it when the connection opens"
@@ -401,6 +453,192 @@ fn apply_fields(
         );
     }
     Ok(())
+}
+
+/// The words of a refused secret.
+const NO_SECRET: &str = "a passphrase or password never goes through WEEP's server: leave it out, and WEEP asks the user for it when the tunnel needs it";
+
+/// Whether a key names a secret: what no tool takes.
+fn is_secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["password", "passphrase", "secret", "pass", "pwd", "token"]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// An object argument's fields, each key one of `allowed`; a secret's key
+/// refused with [`NO_SECRET`]. `None`: the argument is `null` (removed).
+fn object_arg<'a>(
+    value: &'a Value,
+    name: &str,
+    allowed: &[&str],
+) -> Result<Option<&'a Map<String, Value>>, String> {
+    let fields = match value {
+        Value::Null => return Ok(None),
+        Value::Object(fields) => fields,
+        _ => return Err(format!("`{name}` must be an object or null")),
+    };
+    for key in fields.keys() {
+        if is_secret_key(key) {
+            return Err(NO_SECRET.into());
+        }
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "`{name}` has no field `{key}`: {}",
+                allowed.join(", ")
+            ));
+        }
+    }
+    Ok(Some(fields))
+}
+
+/// A file field: a path, an empty text or null for none.
+fn file_field(
+    fields: &Map<String, Value>,
+    name: &str,
+    slot: &mut Option<String>,
+) -> Result<(), String> {
+    match fields.get(name) {
+        None => {}
+        Some(Value::Null) => *slot = None,
+        Some(Value::String(text)) => *slot = Some(text.clone()).filter(|t| !t.trim().is_empty()),
+        Some(_) => return Err(format!("`{name}` must be a string")),
+    }
+    Ok(())
+}
+
+fn port_field(
+    fields: &Map<String, Value>,
+    name: &str,
+    slot: &mut Option<u16>,
+) -> Result<(), String> {
+    match fields.get(name) {
+        None => {}
+        Some(Value::Null) => *slot = None,
+        Some(value) => {
+            let port = value
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p > 0)
+                .ok_or_else(|| format!("`{name}` must be a port, 1 to 65535"))?;
+            *slot = Some(port);
+        }
+    }
+    Ok(())
+}
+
+/// `ssl` and `ssh` of a create or an edit, each field given changing (a
+/// `null` object removes it). A file database has neither.
+fn apply_secure(row: &mut Connection, args: &Map<String, Value>) -> Result<(), String> {
+    let given = |name: &str| args.get(name).is_some();
+    if (given("ssl") || given("ssh")) && row.driver.is_file() {
+        return Err("only a server's connection is encrypted or goes through SSH".into());
+    }
+    if let Some(value) = args.get("ssl") {
+        match object_arg(value, "ssl", &["mode", "ca", "cert", "key"])? {
+            None => row.ssl = None,
+            Some(fields) => {
+                let mut ssl = row.ssl.clone().unwrap_or_default();
+                if row.ssl.is_none() {
+                    ssl.mode = SslMode::Prefer;
+                }
+                match fields.get("mode") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(word)) => {
+                        ssl.mode = SslMode::try_from(word.clone())?;
+                    }
+                    Some(_) => return Err("`mode` must be a string".into()),
+                }
+                file_field(fields, "ca", &mut ssl.ca)?;
+                file_field(fields, "cert", &mut ssl.cert)?;
+                file_field(fields, "key", &mut ssl.key)?;
+                if ssl.mode == SslMode::Disable
+                    && (ssl.ca.is_some() || ssl.cert.is_some() || ssl.key.is_some())
+                {
+                    return Err("`ssl.mode` disable takes no certificate files".into());
+                }
+                if ssl.cert.is_some() != ssl.key.is_some() {
+                    return Err("`ssl.cert` and `ssl.key` go together".into());
+                }
+                row.ssl = Some(ssl);
+            }
+        }
+    }
+    if let Some(value) = args.get("ssh") {
+        let allowed = ["host", "port", "user", "auth", "key", "localPort"];
+        match object_arg(value, "ssh", &allowed)? {
+            None => row.ssh = None,
+            Some(fields) => {
+                let mut ssh = row.ssh.clone().unwrap_or_default();
+                match fields.get("host") {
+                    None => {}
+                    Some(Value::String(host)) => ssh.host = host.trim().to_string(),
+                    Some(_) => return Err("`host` must be a string".into()),
+                }
+                if ssh.host.is_empty() {
+                    return Err("`ssh.host` is missing: a host or an alias of ~/.ssh/config".into());
+                }
+                if ssh.host.starts_with('-') {
+                    return Err("`ssh.host` cannot start with `-`".into());
+                }
+                port_field(fields, "port", &mut ssh.port)?;
+                port_field(fields, "localPort", &mut ssh.local_port)?;
+                file_field(fields, "user", &mut ssh.user)?;
+                file_field(fields, "key", &mut ssh.key)?;
+                match fields.get("auth") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(word)) => {
+                        ssh.auth = match word.to_ascii_lowercase().as_str() {
+                            "agent" => SshAuth::Agent,
+                            "key" => SshAuth::Key,
+                            "password" => SshAuth::Password,
+                            _ => {
+                                return Err(format!(
+                                    "`ssh.auth` `{word}` is none of agent, key or password"
+                                ))
+                            }
+                        }
+                    }
+                    Some(_) => return Err("`auth` must be a string".into()),
+                }
+                if ssh.auth == SshAuth::Key && ssh.key.is_none() {
+                    return Err("`ssh.auth` key needs `ssh.key`, the private key file".into());
+                }
+                row.ssh = Some(ssh);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why an edit from `before` to `after` is refused, where it would loosen
+/// what protects the connection: a weaker encryption mode, another CA
+/// where the certificate is checked, the SSH tunnel taken away. The modes
+/// are those a connect works by (`ServerTarget::effective_ssl_mode`), so a
+/// URL's `sslmode` counts as the field does.
+fn loosens(before: &ServerTarget, after: &ServerTarget) -> Option<String> {
+    let (was, now) = (before.effective_ssl_mode(), after.effective_ssl_mode());
+    if now.weaker_than(was) {
+        return Some(format!(
+            "an agent cannot make a connection's encryption weaker (`{}` to `{}`): the user does that in WEEP's form",
+            was.id(),
+            now.id()
+        ));
+    }
+    let ca = |server: &ServerTarget| server.ssl.as_ref().and_then(|ssl| ssl.ca.clone());
+    if was.verifies() && ca(before) != ca(after) {
+        return Some(
+            "an agent cannot change the authority a connection's certificate is checked against (`ssl.ca`): the user does that in WEEP's form"
+                .into(),
+        );
+    }
+    if before.ssh.is_some() && after.ssh.is_none() {
+        return Some(
+            "an agent cannot take a connection's SSH tunnel away: the user does that in WEEP's form"
+                .into(),
+        );
+    }
+    None
 }
 
 fn workspace_files(cx: &Context) -> (Files, PathBuf) {
@@ -412,7 +650,7 @@ fn create_connection(cx: &Context, args: &Map<String, Value>) -> Answered {
     let driver: Driver = text_arg(args, "driver")?.to_ascii_lowercase().into();
     if !driver.is_supported() {
         return Err(format!(
-            "WEEP has no driver `{}`: sqlite, postgresql or duckdb",
+            "WEEP has no driver `{}`: sqlite, postgresql, mysql.8, mariadb or duckdb",
             driver.id()
         ));
     }
@@ -457,8 +695,14 @@ fn edit_connection(cx: &Context, args: &Map<String, Value>) -> Answered {
         .unwrap_or_default();
     let mut edited = row.clone();
     let mut local = connections.local(id).cloned().unwrap_or_default();
+    let before = row.target(&root, connections.local(id)).ok();
     apply_fields(&mut edited, &mut local, args)?;
-    edited.target(&root, Some(&local))?;
+    let after = edited.target(&root, Some(&local))?;
+    if let (Some(Target::Server(before)), Target::Server(after)) = (&before, &after) {
+        if let Some(why) = loosens(before, after) {
+            return Err(why);
+        }
+    }
     let new_name = std::mem::replace(&mut edited.name, row.name.clone());
     if let Some(slot) = connections.get_mut(id) {
         *slot = edited;
@@ -520,6 +764,15 @@ fn loaded_schema(
         .schema(key)
         .or_else(|| catalog.schemas.iter().find(|s| s.name == key))
         .ok_or_else(|| format!("there is no schema `{key}`: list_schemas gives the keys"))?;
+    // Named by its name alone (`public` for PostgreSQL's `postgres:public`):
+    // the read above was for no schema, so read it by its key.
+    if !schema.loaded && schema.key() != key {
+        let real = schema.key();
+        let catalog = cx.host.catalog(&connection.id, Some(&real))?;
+        if let Some(schema) = catalog.schema(&real) {
+            return Ok(schema.clone());
+        }
+    }
     Ok(schema.clone())
 }
 
@@ -1009,6 +1262,285 @@ fn export_result(cx: &Context, args: &Map<String, Value>) -> Answered {
         "rows": written,
         "format": format.extension(),
     }))
+}
+
+/// The history rows an agent gets when it names no limit, and the most.
+pub const HISTORY_PAGE: usize = 50;
+pub const HISTORY_MAX: usize = 1000;
+
+fn bool_arg(args: &Map<String, Value>, name: &str) -> Result<Option<bool>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(on)) => Ok(Some(*on)),
+        Some(_) => Err(format!("`{name}` must be true or false")),
+    }
+}
+
+/// A run as the agent gets it.
+pub fn record_json(record: &weep_db::history::Record) -> Value {
+    use weep_db::history::Kept;
+    let mut out = json!({
+        "sql": record.sql,
+        "ranAtMs": record.at,
+        "tookMs": record.took,
+        "outcome": weep_db::history::outcome_words(&record.outcome),
+    });
+    let fields = out.as_object_mut().expect("an object");
+    match &record.outcome {
+        Kept::Rows { fetched, more } => {
+            fields.insert("rows".into(), json!(fetched));
+            fields.insert("more".into(), json!(more));
+        }
+        Kept::Changed(count) => {
+            fields.insert("rowsChanged".into(), json!(count));
+        }
+        Kept::Failed { code } => {
+            fields.insert("failed".into(), json!(true));
+            if let Some(code) = code {
+                fields.insert("errorCode".into(), json!(code));
+            }
+        }
+        Kept::Cancelled => {
+            fields.insert("cancelled".into(), json!(true));
+        }
+        Kept::Done => {}
+    }
+    if let Some(file) = &record.file {
+        fields.insert("file".into(), json!(file));
+    }
+    out
+}
+
+fn query_history(cx: &Context, args: &Map<String, Value>) -> Answered {
+    let connection = connection(cx, args)?;
+    let limit = match number_arg(args, "limit")? {
+        None => HISTORY_PAGE,
+        Some(0) => return Err("`limit` must be at least 1".into()),
+        Some(n) => (n as usize).min(HISTORY_MAX),
+    };
+    let query = weep_db::history::Query {
+        text: optional_text(args, "search")?.unwrap_or_default(),
+        limit,
+        distinct: bool_arg(args, "distinct")?.unwrap_or(false),
+    };
+    gate(
+        cx,
+        "query_history",
+        &connection,
+        &[Category::ReadData],
+        "Read the query history",
+        None,
+    )?;
+    let runs = cx.host.history(&connection.id, &query)?;
+    let runs: Vec<Value> = runs.iter().map(record_json).collect();
+    Ok(json!({ "connection": connection.id, "runs": runs }))
+}
+
+/// The file an import reads: inside the workspace, there, a file.
+pub fn import_path(root: &Path, text: &str) -> Result<PathBuf, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("`file` is empty".into());
+    }
+    let path = root.join(text);
+    if !crate::host::inside(root, &path) {
+        return Err("the file must be inside the workspace".into());
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(path),
+        Ok(_) => Err(format!("{} is no file", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// What an import is to do, worked out from the file and the catalog: the
+/// job, and the file's columns no table column takes.
+pub fn import_job(
+    path: &Path,
+    options: weep_db::datafile::Options,
+    driver: &Driver,
+    schema: &Schema,
+    table: &str,
+    create: bool,
+) -> Result<(weep_db::import::Job, Vec<String>), String> {
+    use weep_db::import;
+    let source = weep_db::datafile::Source::open(path, &options).map_err(|e| e.message)?;
+    let columns = source.columns();
+    if columns.is_empty() {
+        return Err(format!("{} has no columns", path.display()));
+    }
+    let existing = schema.table(table);
+    let (mapping, targets, new_types) = match (existing, create) {
+        (Some(_), true) => {
+            return Err(format!(
+                "“{table}” is a table already: leave `create` out to import into it"
+            ))
+        }
+        (None, false) => {
+            return Err(format!(
+                "there is no table “{table}” in {}: pass `create` true to make it from the file",
+                schema.name
+            ))
+        }
+        (Some(t), false) => (
+            import::auto_map(&columns, &t.columns),
+            t.columns.clone(),
+            None,
+        ),
+        (None, true) => {
+            let kinds = import::source_kinds(&source).map_err(|e| e.message)?;
+            let types: Vec<String> = kinds.iter().map(|k| k.sql(driver)).collect();
+            (
+                columns.iter().map(|c| Some(c.name.clone())).collect(),
+                Vec::new(),
+                Some(types),
+            )
+        }
+    };
+    let problems = import::check(&columns, &mapping, table, &targets, create);
+    if !problems.is_empty() {
+        let words: Vec<String> = problems.iter().map(|p| p.words()).collect();
+        return Err(format!("the import cannot start: {}", words.join("; ")));
+    }
+    let pairs: Vec<(usize, String, String)> = mapping
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, target)| {
+            let target = target.clone()?;
+            let type_name = match &new_types {
+                Some(types) => types[ix].clone(),
+                None => targets
+                    .iter()
+                    .find(|c| c.name == target)
+                    .map(|c| c.type_name.clone())
+                    .unwrap_or_default(),
+            };
+            Some((ix, target, type_name))
+        })
+        .collect();
+    let skipped: Vec<String> = mapping
+        .iter()
+        .zip(&columns)
+        .filter(|(t, _)| t.is_none())
+        .map(|(_, c)| c.name.clone())
+        .collect();
+    let create = create.then(|| {
+        pairs
+            .iter()
+            .map(|(_, name, ty)| (name.clone(), ty.clone()))
+            .collect()
+    });
+    Ok((
+        import::Job {
+            path: path.to_path_buf(),
+            options,
+            schema: Some(schema.name.clone()),
+            table: table.to_string(),
+            create,
+            pairs,
+        },
+        skipped,
+    ))
+}
+
+fn import_file(cx: &Context, args: &Map<String, Value>) -> Answered {
+    let connection = connection(cx, args)?;
+    let key = text_arg(args, "schema")?.to_string();
+    let table = text_arg(args, "table")?.trim().to_string();
+    if table.is_empty() {
+        return Err("`table` is empty".into());
+    }
+    let file = text_arg(args, "file")?;
+    let path = import_path(&cx.host.root(), file)?;
+    let create = bool_arg(args, "create")?.unwrap_or(false);
+    let mut options = weep_db::datafile::Options::for_path(&path);
+    if let Some(delimiter) = optional_text(args, "delimiter")? {
+        let mut chars = delimiter.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => options.csv.delimiter = Some(c),
+            _ => return Err("`delimiter` must be one character".into()),
+        }
+    }
+    if let Some(header) = bool_arg(args, "header")? {
+        options.csv.header = Some(header);
+        options.header = Some(header);
+    }
+    options.sheet = optional_text(args, "sheet")?;
+    let mut needed = vec![Category::ReadSchema, Category::WriteData];
+    if create {
+        needed.push(Category::WriteSchema);
+    }
+    // What the user is shown: the file and the statements, as a run's
+    // card shows its SQL (the new table's from the file's own columns;
+    // the existing table's columns are known only after the schema read).
+    let what = format!("Import {file}");
+    let sql = import_preview(
+        &path,
+        &options,
+        &connection.driver,
+        &key,
+        &table,
+        create,
+        file,
+    );
+    gate(cx, "import_file", &connection, &needed, &what, Some(sql))?;
+    let schema = loaded_schema(cx, &connection, &key)?;
+    let (job, skipped) = import_job(&path, options, &connection.driver, &schema, &table, create)?;
+    let imported = cx.host.import(&connection.id, job)?;
+    Ok(json!({
+        "table": table,
+        "schema": schema.key(),
+        "rows": imported.rows,
+        "created": imported.created,
+        "skippedColumns": skipped,
+    }))
+}
+
+/// The statements an import's card shows: the `CREATE TABLE` a new
+/// table gets, then the `INSERT` with a note of where its rows come from.
+fn import_preview(
+    path: &Path,
+    options: &weep_db::datafile::Options,
+    driver: &Driver,
+    key: &str,
+    table: &str,
+    create: bool,
+    file: &str,
+) -> String {
+    use weep_db::import;
+    let schema = key.rsplit(':').next().unwrap_or(key);
+    let name = import::table_name(Some(schema), table, driver);
+    let source = weep_db::datafile::Source::open(path, options).ok();
+    let columns: Vec<String> = source
+        .as_ref()
+        .map(|s| s.columns().into_iter().map(|c| c.name).collect())
+        .unwrap_or_default();
+    let mut out = String::new();
+    if create {
+        let kinds = source
+            .as_ref()
+            .and_then(|s| import::source_kinds(s).ok())
+            .unwrap_or_default();
+        if kinds.len() == columns.len() && !columns.is_empty() {
+            let typed: Vec<(String, String)> = columns
+                .iter()
+                .cloned()
+                .zip(kinds.iter().map(|k| k.sql(driver)))
+                .collect();
+            out.push_str(&import::create_sql(Some(schema), table, &typed, driver));
+            out.push_str(";\n");
+            let quoted: Vec<String> = columns.iter().map(|c| driver.quote(c)).collect();
+            out.push_str(&format!(
+                "INSERT INTO {name} ({}) VALUES ...; -- every row of {file}",
+                quoted.join(", ")
+            ));
+            return out;
+        }
+    }
+    out.push_str(&format!(
+        "INSERT INTO {name} VALUES ...; -- every row of {file}, its columns matched by name"
+    ));
+    out
 }
 
 /// The tools' names, for a test that each has a row and an arm.

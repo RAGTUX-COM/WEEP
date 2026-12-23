@@ -77,10 +77,7 @@ const PACKAGE: &str = r#"{"name": "p", "private": true, "type": "module"}"#;
 fn link_svelte(root: &Path, svelte: &Path) {
     let modules = root.join("node_modules");
     std::fs::create_dir_all(&modules).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(svelte, modules.join("svelte")).unwrap();
-    #[cfg(not(unix))]
-    let _ = svelte;
+    link_folder(svelte, &modules.join("svelte"));
 }
 
 /// The last diagnostics published for `uri` once `done` holds for them,

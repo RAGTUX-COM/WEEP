@@ -69,8 +69,13 @@ pub mod command;
 pub mod dotnet;
 pub mod event;
 pub mod failure;
+pub mod go;
+pub mod gradle;
+pub mod jacoco;
+pub mod junit;
 pub mod python;
 pub mod runner;
+pub mod surefire;
 pub mod tree;
 pub mod web;
 

@@ -16,6 +16,17 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// A temporary folder as the tools name it: links resolved (macOS's
+/// temporary folder sits behind one), without the `\\?\` Windows resolves
+/// to, which a JVM refuses as `user.home` or `-data` (`Bad pathname`).
+pub(crate) fn real(dir: &Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) client: Client,
     pub(crate) events: Vec<Event>,
@@ -85,11 +96,20 @@ impl Harness {
             events: Vec::new(),
             seen: 0,
         };
-        assert!(
-            h.wait(60, |e| matches!(e, Event::Ready).then_some(()))
-                .is_some(),
-            "the server did not become ready"
-        );
+        if h.wait(60, |e| matches!(e, Event::Ready).then_some(()))
+            .is_none()
+        {
+            // What it said on its error output, the likeliest why.
+            let said: Vec<&str> = h
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Log(line) => Some(line.as_str()),
+                    _ => None,
+                })
+                .collect();
+            panic!("the server did not become ready: {said:#?}");
+        }
         h
     }
 
@@ -176,6 +196,8 @@ impl Harness {
                     R::METHOD
                 ),
                 Err(e) if e.code == -32801 => {}
+                // FsAutoComplete, before its first check of the file ended.
+                Err(e) if e.message.starts_with("No check results found") => {}
                 Err(e) => panic!("{} answered an error: {e:?}", R::METHOD),
             }
             assert!(Instant::now() < deadline, "{} timed out", R::METHOD);
@@ -230,7 +252,7 @@ impl Harness {
         good: impl Fn(&PublishDiagnosticsParams) -> bool,
     ) -> Option<PublishDiagnosticsParams> {
         self.wait(secs, |e| match e {
-            Event::Diagnostics(p) if p.uri == *uri && good(p) => Some(p.clone()),
+            Event::Diagnostics(p) if same_document(&p.uri, uri) && good(p) => Some(p.clone()),
             _ => None,
         })
     }
@@ -1007,4 +1029,15 @@ fn a_folder_named_with_brackets_against_rust_analyzer() {
     let other = root.join("src/other.rs");
     assert_eq!(Some(&target), crate::uri(&other).as_ref());
     assert_eq!(crate::path(&target).as_deref(), Some(other.as_path()));
+}
+
+/// Whether two URIs name one document: the same file by its path, as the
+/// app matches a server's URIs (FsAutoComplete and roslyn-ls answer a
+/// Windows file as `file:///c%3A/…` to WEEP's `file:///c:/…`), else the
+/// same text.
+pub(crate) fn same_document(a: &Uri, b: &Uri) -> bool {
+    match (crate::path(a), crate::path(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
 }

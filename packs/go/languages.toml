@@ -1,0 +1,97 @@
+# The Go pack (`docs/go.md`): rung 0's grammars and comment marks, rung 1's
+# server (gopls). The ids are VS Code's and gopls' (`go`, `go.mod`,
+# `go.sum`, `go.work`); the names the status bar shows are Fleet's where
+# Fleet showed one ("Go", "Go Modules" for both `go.mod` and `go.work`).
+#
+# The later rungs put on the `go` row: rung 2 (run) the toolchain kind
+# `go` and Fleet's `go` run type, and the kind on the `gopls` row (gopls
+# then runs under the workspace's chosen Go); rung 3 (tests) Fleet's
+# `go-test` type and its runner `go-test`; rung 4 (debug) the adapter
+# `dlv` (Delve) and WEEP's own `weep.go-attach`; rung 5 (build) the build
+# tool `gomod` with its manifests, which bring nothing alone (decision 2: a
+# module file alone makes only its own row present).
+[[language]]
+id = "go"
+name = "Go"
+extensions = ["go"]
+grammar = "go"
+line_comment = "// "
+block_comment = ["/*", "*/"]
+servers = ["gopls"]
+# Rung 2: the Go toolchain (`weep_toolchain::go::toolchain`).
+toolchain = "go"
+# Fleet's `go` rows (rung 2, `weep_run::go`) and `go-test` rows (rung 3,
+# `weep_run::go_test`); WEEP's own attach to Delve or a Go process (rung 4,
+# `go_debug.rs`; Fleet's `go` type has no attach form).
+run_types = ["go", "go-test", "weep.go-attach"]
+# Rung 3: `go test -json`, read by the runner `go-test`
+# (`weep_run::testing::go`).
+test_runners = [{ run_type = "go-test", runner = "go-test" }]
+# Rung 4: Delve (`weep_dap::go`).
+adapter = "dlv"
+# Rung 5: the modules in the build tool's tool and `go.mod`'s help
+# (`weep-gomod`), read only beside a Go file (decision 2).
+build_tool = "gomod"
+manifests = ["go.mod", "go.work"]
+manifest_alone = false
+
+# `go.mod` and `go.work`: gopls reads both (its diagnostics, its hover and
+# its quick fixes on a `require`); a module file alone makes its own row
+# present, which brings no tool and starts nothing before Smart Mode with
+# the file open (rule 4).
+[[language]]
+id = "go.mod"
+name = "Go Modules"
+file_names = ["go.mod"]
+grammar = "gomod"
+line_comment = "// "
+servers = ["gopls"]
+
+[[language]]
+id = "go.work"
+name = "Go Modules"
+file_names = ["go.work"]
+grammar = "gowork"
+line_comment = "// "
+servers = ["gopls"]
+
+# `go.sum` is the `go` command's to write: text with colours, no server.
+# Fleet showed it as "Plain Text"; the name is WEEP's own.
+[[language]]
+id = "go.sum"
+name = "Go Checksums"
+file_names = ["go.sum"]
+grammar = "gosum"
+
+# gopls (BSD-3-Clause, the Go team's): one a workspace. Since gopls v0.15
+# it finds every module below its folder itself (a `go.work`, else each
+# `go.mod`, a view each) and shares one cache among them, so one process
+# serves a workspace of several modules (checked against gopls v0.22.0,
+# `docs/go.md`, "Rung 1"). Its settings are the user's `weep.gopls.*`
+# (Fleet has keys for goimports alone, `go.imports`, which gopls does not
+# read), asked for as the section `gopls`, an object, and sent as its
+# `initializationOptions` too: gopls declares semantic tokens only when
+# `semanticTokens` is on at the start (off by default, so Fleet's measured
+# colours stay; `weep.gopls.semanticTokens` turns them on). Every Go process WEEP
+# starts runs under the `go` environment (`weep_toolchain::go`): no
+# toolchain downloaded by `GOTOOLCHAIN`, no module fetched (`GOPROXY=off`)
+# unless the user's own `weep.gopls.env` says otherwise ("The network").
+# Found on `PATH`, then where `go install` puts it, then in WEEP's folder,
+# where `go install` puts it on the user's click (`GOBIN`).
+[[server]]
+id = "gopls"
+name = "gopls"
+programs = [{ name = "gopls" }]
+root_markers = ["go.work", "go.mod"]
+roots = "workspace"
+settings = "weep.gopls"
+section = "gopls"
+# Its vulnerability lenses on a `go.mod` fetch the Go vulnerability
+# database on their click: off unless the user's own settings turn them on.
+defaults = '{"codelenses": {"run_govulncheck": false, "vulncheck": false}}'
+init_from_settings = true
+environment = "go"
+# Rung 2: the workspace's chosen Go (its `bin` first on `PATH`, `GOROOT`).
+toolchain = "go"
+program_folders = ["$GOBIN", "$GOPATH/bin", "~/go/bin"]
+install = { line = "go install golang.org/x/tools/gopls@latest", into_folder = { manager = "go", packages = ["golang.org/x/tools/gopls@latest"] } }

@@ -937,15 +937,18 @@ impl Workspace {
     ) {
         self.smart.frameworks.languages = languages;
         self.smart.frameworks.beside.clear();
-        // A framework's file came or went: the TypeScript server's plugins
-        // follow, sent whole with its settings.
+        // A framework's file came or went: the TypeScript server starts
+        // again with the plugins there are now. Told in its settings alone
+        // it answers nothing in a component: vtsls fixes the languages its
+        // plugins bring when it starts.
         if let Some(host) = self.plugin_host() {
             let root = self.smart.servers[host].root.clone();
             let plugins = self.plugins_for(&root, servers_dir().as_deref(), cx);
-            if let Some((_, given)) = &mut self.smart.servers[host].plugins {
-                if *given != plugins {
-                    *given = plugins;
-                    self.server_config_changed(cx);
+            let given = self.smart.servers[host].plugins.as_ref();
+            if given.is_some_and(|(_, given)| *given != plugins) {
+                self.stop_server_because(host, "the plugins it loads changed", cx);
+                for doc in self.documents.clone() {
+                    self.smart_document_opened(&doc, cx);
                 }
             }
         }

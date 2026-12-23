@@ -79,7 +79,18 @@ fn configured(attach: bool, arguments: Map<String, Value>, cwd: &Path) -> Start 
         arguments: Value::Object(arguments),
         cwd: cwd.to_path_buf(),
         before: Vec::new(),
+        address: None,
     })
+}
+
+/// A debuggee's environment over js-debug's: the row's, and WEEP's own
+/// temporary folder where js-debug was given another
+/// (`server::long_temp`).
+fn environment(row: &[(String, String)]) -> Map<String, Value> {
+    let temp = crate::server::long_temp().map(|t| ("TMPDIR".to_string(), json!(t)));
+    temp.into_iter()
+        .chain(row.iter().map(|(k, v)| (k.clone(), json!(v))))
+        .collect()
 }
 
 /// `launch` of a Node program. The process's stdout and stderr are
@@ -102,12 +113,7 @@ pub fn node_launch(launch: &NodeLaunch) -> Start {
         &launch.root
     };
     source_maps(&mut m, root);
-    let env: Map<String, Value> = launch
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), json!(v)))
-        .collect();
-    m.insert("env".into(), Value::Object(env));
+    m.insert("env".into(), Value::Object(environment(&launch.env)));
     m.insert("stopOnEntry".into(), json!(launch.stop_on_entry));
     m.insert("console".into(), json!("internalConsole"));
     m.insert("outputCapture".into(), json!("std"));
@@ -427,12 +433,7 @@ pub fn browser_launch(launch: &BrowserLaunch) -> Start {
     m.insert("runtimeExecutable".into(), json!(launch.executable));
     m.insert("runtimeArgs".into(), json!(launch.args));
     m.insert("userDataDir".into(), json!(launch.user_data_dir));
-    let env: Map<String, Value> = launch
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), json!(v)))
-        .collect();
-    m.insert("env".into(), Value::Object(env));
+    m.insert("env".into(), Value::Object(environment(&launch.env)));
     // The browser goes with the session, not only its tab.
     m.insert("cleanUp".into(), json!("wholeBrowser"));
     configured(false, m, &launch.web_root)

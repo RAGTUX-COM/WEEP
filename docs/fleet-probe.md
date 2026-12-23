@@ -5264,6 +5264,9 @@ estimate, and every size and colour that could be is an existing metric or token
 | Data files as tables (revisit step 13) | the sheets' row above a spreadsheet's grid `GRID_FOOTER_HEIGHT` high, a sheet's choice 8 in, 4 apart, `md_layout_radius`, the shown one in `tab_bg_selected`; a file's error in `text_dangerous` 12 in; a cell's row of the tui skin | estimate, existing tokens and metrics |
 | The import form (revisit step 13) | `IMPORT_FORM_WIDTH` 380 at the table's right (48 cells in the tui skin), `IMPORT_FORM_PAD` 12, `IMPORT_FORM_ROW` 28, `IMPORT_FORM_SECTION_GAP` 12, `IMPORT_FORM_LABEL` 84 (the columns' source names 1.4 of it); a choice 24 high with a 4 radius in `dropdown_*`, chosen in `toggle_on_*`, a field in `input_bg` framed in `input_border`; Import in `button_primary_*`, greyed in `button_secondary_*`; a problem in `text_dangerous`, the outcome in `text_positive` or `text_dangerous`; the tui skin's choices in brackets | estimate, existing tokens |
 | Import and export (revisit step 13) | `BATCH_ROWS` 500 rows an `INSERT`, `BATCH_BYTES` 4 MB, `SAMPLE_ROWS` 10,000 rows of a CSV file for its types, progress at most ten times a second; a whole file's export written 64 KB at a time | estimate |
+| Step 17 (2026-12-22): the join hint | `1 ↔ 0..n` drawn by the editor's own inlay hints (their metrics and colours, whole cells in the tui skin), before the joined table | existing metrics and tokens |
+| Step 17: the walk for an ignored database file (`workspace/databases.rs`) | `IGNORED_DEPTH` 3 levels of folders, `IGNORED_ENTRIES` 2,000 entries read at most | estimate |
+| Step 17: the MCP history tool (`weep_mcp::tools`) | `HISTORY_PAGE` 50 runs when the agent names no limit, `HISTORY_MAX` 1,000 | estimate |
 
 ## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
 
@@ -5646,6 +5649,10 @@ measured against Fleet, and every size and colour is an existing metric or token
 | Empty tool's icon | `weep/check` (the badge's check), glyph `✓` | WEEP's own |
 | `REFRESH_DELAY` | 150 ms from a change to the open documents' problems being read again | estimate |
 | Where it opens | the bottom panel (`workbench::tool_side`, as it was while the tool only showed its name) | estimate |
+| A proofreader's rows (2026-12-21) | the icon the "ide" corner's counters give the kind (`corner::kind_icon`: `inspectionsGrammar`, `inspectionsTypos`, `grazie/styleSuggestion`), by the rule in the row's code; any other row its severity's outline as before | the corner's |
+| Show and Editor Preview buttons (2026-12-21) | two more of the sliders button's 20 px boxes before it, `problems_tag_gap` apart: `expui/general/show` and `expui/general/splitVertically` in `icon.secondary`; Editor Preview filled `problemsWidget.tag.weakWarning`'s background with the icon in `icon.primary` while on (the Markdown layout toggles' form); tooltips "Show", "Editor Preview", "Sort by" | estimates |
+| Show menu | the "Sort by" menu's form and place under its own button: the header "Show", then "Warnings", "Weak Warnings" and, while a proofreader reports one, "Grammar Errors", "Typos", "Style Suggestions", a check before each kind listed; the first two are the tags' own switches | estimate, the words WEEP's |
+| Editor Preview | the selected row's file in a read-only bare editor, its line washed as the inline usages' preview's (`interline_match_bg` at 0.4), beside the list behind a 1 px `border` line where the tool is at least as wide as tall, else under it; each takes half; the tui skin: the right half of the grid where both halves have 24 columns | estimates |
 
 Behaviour is from the live pass on RustRover and WebStorm
 (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 3), taken where both
@@ -5655,7 +5662,10 @@ analysers already running have reported. Not taken: the IDEs' two tabs (File is 
 problems widget; the workspace list is one), "errors only" for the project (WEEP lists every
 severity a server sends, the filter hides the rest), severity as the default order (the order
 is the widget's own "Sort by", whose default Fleet set to Line Number), sort by name, group by
-inspection, the bulb's fixes in place and the preview pane (left).
+inspection and the bulb's fixes in place. Taken on 2026-12-21, from RustRover's window alone
+(`../rust-rover-probe/reports/live-editor.md`, 1.7: "Left toolbar: eye (view options), preview
+toggle"): the view options as the Show menu and the preview pane as Editor Preview, both in the
+header beside the sliders button (WEEP has no left toolbar), neither yet seen on a screen.
 
 Seen on a screen (2026-12-07, `xprobe.py` display 103, scale 2, a debug build, the fixture
 with a type error appended to `src/main.rs` and to `misc/debuggee.rs`, which stays closed):
@@ -7546,6 +7556,287 @@ Symbols tool (Fleet's tool not seen on .NET files), C#'s `complete-statement` (I
 as JavaScript's), F#'s folds of a declaration over several lines, the tui glyphs (`C` in
 `icon_green`, `F` in `icon_blue`, `@` in `icon_green`) and the icons' drawings.
 
+## Go: the colours of a file (Linux, `xprobe.py` display 310, scale 2, 2026-12-22)
+
+The Go pack's rung 0 (`docs/go.md`, "Rung 0: text"). Fleet 1.48 on a Go module of four files:
+`shapes.go` of 84 lines (`SHAPES` in `crates/weep-syntax/tests/go.rs`, which asserts every
+byte of each token below), `go.mod`, `go.work` and `go.sum` (`GO_MOD`, `GO_WORK`, `GO_SUM`
+there), Smart Mode off (Escape on the Trust dialog), the dark theme, each opened through Goto in
+a 1400 x 1500 window, the `.go` file shot at its top and at its end. No backend ran (Fleet's
+GoLand backend was never on this disk): what Fleet paints is its own text highlighting, which
+tells a type by its place. Fleet's status bar read "Go" and "Go go1.26.10 linux/amd64" (its
+toolchain item) for the `.go` file, "Go Modules" for `go.mod` and `go.work`, "Plain Text" for
+`go.sum`; its tree and tab showed a blue "GO" tile for the `.go` file and the text icon for the
+module files (WEEP's Go icon is its own outline, `weep/file-go`: an estimate of nothing of
+Fleet's). Colours read off the shots by a script sampling each token's cells (kept with the
+shots in the lane's scratch folder, not in the repo); where several keys share a colour the key
+was chosen by meaning.
+
+**Go**
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `//` comments, a doc comment, `// TODO: more` (no TODO colour here) | `#909191` | `comment` |
+| `//go:build linux && amd64` | `//` and the condition `#8F97A0`, `go:build` `#E0E1E4` | `comment` whole (Fleet's `go:build` is `comment.buildConstraint.go`, `Neutral_140`; a query cannot split the comment) |
+| `package import const var type func return if for range switch case default goto go defer select interface struct map chan`, `.(type)`'s `type` | `#82D2CE` | `keyword` |
+| `iota true nil`; a builtin where called (`len append make panic`) | `#82D2CE` | `keyword` |
+| a type where used: `int float64 string error comparable any`, `Color` in `Red Color`, `*Square` (a receiver's, a `case`'s), `Shape` in `[]Shape` and a parameter, `Canvas` in `&Canvas{…}` and an embedded field, `K`, `V`, `T` where used, `fmt.Stringer` whole | `#82D2CE` | `keyword` |
+| a type's name where declared (`Color`, `Shape`, `Square`, `Pair`, `Canvas`), a type parameter where declared (`K`, `T`) | `#E0E1E4` | the text's |
+| a constant's name where declared (`Limit`, `Red`, `Green`) | `#AF9CFF` | `identifier.constant` |
+| every other name: `shapes` (the package), `str`, `errors`, `New`, `fmt`, `Sprintf`, `Println`, `ToUpper`, a function's and a method's name where declared (`Area`, `String`, `Max`, `Add`, `main`), fields, parameters, receivers, `Limit` where used, the label `end` | `#E0E1E4` | the text's (`identifier.variable`) |
+| strings, an import's path, a rune `'x'`, a raw string over two lines; `%v` and `\n` in a string | `#E394DC` | `string` |
+| numbers (`10`, `0x1F`, `2.5`) | `#EBC88D` | `number` |
+| a struct tag `` `json:"side" xml:"s,attr"` `` | the backquotes and `xml:"s,attr"` `#E0E1E4`, `json:` `#AF9CFF`, `"side"` `#E394DC` | `metadata.structTag.key.go` whole (`Neutral_140`, the text's colour) |
+| operators and punctuation | the text's | `punctuation.operator`, `punctuation` |
+
+**`go.mod`** (and `go.work`, which Fleet reads the same way)
+
+| Token | Fleet (dark) | WEEP's key |
+| --- | --- | --- |
+| `module go require replace exclude retract` | `#82D2CE` | `keyword` |
+| the module's own path after `module` | `#87C3FF` | `identifier.type` |
+| a required, replaced or excluded module's path; a replacement's folder (`../old`, `./tools`) | `#E394DC` | `string` |
+| versions (`v0.14.0`, `[v1.0.0, v1.0.5]`), the `go` line's `1.22` | `#EBC88D` | `number` |
+| `// indirect`, `// broken` | `#909191` | `comment` |
+| `=>`, `(`, `[`, `,` | the text's | `punctuation.operator`, `punctuation` |
+| `toolchain go1.22.4`; `go.work`'s `use` | the text's (Fleet's highlighting has neither word) | `keyword`, and the toolchain's name `number`: estimates |
+
+**Estimates** (Fleet's file did not show them, or WEEP differs on purpose): `go.mod`'s `tool`
+and `ignore` keywords and their paths strings; `go.sum` (Fleet: plain text) its paths
+`string`, versions `number`, `h1` `keyword`; an imaginary number `number`; `else`,
+`fallthrough`, `break`, `continue` keywords; the builtins `cap clear close complex copy delete
+imag max min new print println real recover` where called keywords, as the four seen. Also
+estimates, of the pack's other surfaces: the symbol kinds of the Symbols tool (Fleet's tool not
+seen on Go), `complete-statement`'s Go form, Enter's indent after `case …:` and `default:`
+(`weep_syntax::indent`), the tui glyph `G` in `icon_blue`, the name "Go Checksums" for
+`go.sum`'s row.
+
+## Java and Kotlin: the colours of a file (Linux, `xprobe.py` display 410, scale 2, 2026-12-22)
+
+The Java and Kotlin pack's rung 0 (`docs/java.md`, "Rung 0: text"). Fleet 1.48 on a folder of
+`Shapes.java` (78 lines), `Shapes.kt` (81 lines), `build.gradle`, `settings.gradle.kts`,
+`application.properties` and a `pom.xml`, Smart Mode off (Escape on the Trust dialog), the dark
+theme, a 1280 x 800 window at scale 2; the two long files shot at their top, middle and end. No
+backend ran: Fleet's JVM Smart Mode is an IntelliJ backend, so what was measured is Fleet's own
+text highlighting. The five files WEEP has rows for are `crates/weep-syntax/tests/data/jvm/`,
+and beside each stands what Fleet painted, one run of one colour a line (`<name>.fleet.tsv`:
+line, column, colour, text; 803 runs), read off the shots by a script sampling each character's
+cell (kept in the lane's scratch folder, not in the repo). `tests/jvm.rs` checks every run
+against what WEEP paints and names each difference.
+
+Fleet's status bar read "Java" and "Select JDK" for the `.java` file, "Kotlin" and "Select JDK"
+for `.kt`, "Kotlin Script" and "Select JDK" for `.kts`, "Groovy" for `build.gradle`, "Properties"
+for `.properties`, "XML" for `pom.xml`. Its tree showed a blue J tile for Java, Kotlin's violet
+K, Gradle's elephant for both Gradle files, a blue hexagon for `.properties` and an orange
+`</>` for `pom.xml`. WEEP's Java, Kotlin and Groovy icons are its own outlines (`weep/file-java`,
+`weep/file-kotlin`, `weep/file-groovy`): estimates of nothing of Fleet's; a Gradle file in WEEP
+takes its language's icon (Groovy's or Kotlin's), not an elephant.
+
+| Colour | Key | Java | Kotlin |
+|---|---|---|---|
+| `#82D2CE` | `keyword` | keywords, primitive types, `this`, `true`, `false`, `null`, `var` is a type | keywords, `true`, `false`, `null`; not `catch` and `finally` |
+| `#87C3FF` | `identifier.type` | a type's name where it is declared | every type, used or declared |
+| `#ADD1DE` | `identifier.typeParameter` | every type in use (`String`, `List`, `T`) | a type parameter where it is declared |
+| `#E0E1E4` | text | a type after `extends`, `implements`, `throws`, `new`; parameters, locals, packages, operators | parameters, locals, a constructor's `val`, a label's name |
+| `#FFFFFF` semi-bold | `identifier.function.declaration` | a method's and a constructor's declared name | a function's declared name |
+| `#EBC88D` | `identifier.function.call`, `number` | a called method; numbers | a called function, a constructor's call; numbers |
+| `#AF9CFF` | `identifier.field` | a declared field | a property declared in a file or a class |
+| `#AF9CFF` italic | `identifier.field.static` | an enum's constant | an enum's entry |
+| `#A8CC7C` | `metadata` | an annotation with its `@` | an annotation; a label's `@` |
+| `#E394DC` | `string` | strings, text blocks, characters, their escapes too | strings |
+| `#82D2CE` | `string.escape` | | an escape, a template's `${`, `}` and `$` |
+| `#8F97A0` | `comment` | a `//` comment | the same |
+| `#909191` | `comment.doc` | a `/* */` and a `/** */` comment | the same |
+| `#81DE8A` | `comment.todo` | `TODO` and what follows it in a line comment | the same |
+| `#82D2CE` | `comment.doc.tag` | `@param` in a doc comment | the same |
+
+Groovy (`build.gradle`): a call with parentheses or a closure (`plugins {`, `mavenCentral()`)
+`#EBC88D`, a command without either (`id`, `implementation`, `println`) the text's; strings
+`#E394DC` with a GString's template the text's; `def`, `if`, `return`, `true`, `null` keywords; a
+`//` comment `#8F97A0` (no `TODO` colour); one number in `def limit = 10` was left the text's.
+`.properties`: a `#` comment `#8F97A0`, a key before `=` `#82D2CE`, the rest the text's; Fleet
+does not know a `!` comment, a `:` separator or an escaped space in a key. `pom.xml` (no row in
+WEEP): tag names `#87C3FF`, brackets `#545556`, attributes `#AF9CFF`, values `#E394DC`, comments
+`#909191`.
+
+**Where WEEP differs, on purpose** (each named in `tests/jvm.rs`): a doc comment's tag keeps the
+comment's colour; Kotlin's `catch` and `finally` are keywords; a Kotlin label's `@` is the
+text's and `this@name`'s whole first token a keyword; a short template `$name` is the string's;
+a script's top-level `val` is a property's; in Groovy a call that is a command's argument is the
+text's and every number is a number; a `.properties` file is painted as the format reads.
+
+**Estimates** (WEEP's own, nothing of Fleet's measured): the three icons and their `tui` glyphs
+(`J` blue, `K` red, `G` green); the symbols' kinds (a Java interface and a Kotlin interface as a
+trait, a record as a struct, a Kotlin type alias as a type); `complete-statement`'s forms for
+Java (C#'s) and Kotlin (Go's); the Smart Mode card's words for a missing JDT LS or Kotlin
+server (the common card, with the rows' install lines).
+
+## Java and Kotlin: the JDK (WEEP's own, the `java-jdk` lane, 2026-12-22)
+
+The pack's rung 2, toolchain half (`docs/java.md`, "Rung 2: the JDK"). Fleet's JDK selector was
+not seen (its JVM Smart Mode is an IntelliJ backend); its status item read "Select JDK" with
+nothing chosen (the colours' run above), and its data gives `java.runtimes`,
+`java.terminal.addJavaToolchain` and `choose-jdk`. Every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The status item | "Java 21.0.13.1" (the `release` file's `JAVA_VERSION`), "Java" before a version is known, "No Java JDK" with none found | `weep_toolchain::jdk::KIND` (`name` "Java", `noun` "JDK"), `workspace/toolchains.rs`' `status_words` |
+| The selector's words | "Select Java JDK..." (tooltip and title), "Add Java JDK...", a row "Java 21.0.5 (Eclipse Adoptium)" with its `java`'s path, `JRE` added for a home without `javac` | Node's form with the kind's name and noun; the vendor from `IMPLEMENTOR` without its company's form (`Azul Systems, Inc.` reads `Azul Systems`), none for `N/A` |
+| A pin nothing meets | the tooltip "Select Java JDK... (.sdkmanrc asks for 17.0.12-tem, which is not installed)", the row "Java 17.0.12-tem", "not installed (.sdkmanrc)"; Gradle's `21`, Maven's `17 or later` | `status_words`, `popup_items` (every kind's) |
+| The install lines | `sdk install java <name>`; `asdf install java <name> (or mise install java@<name>)`; `sudo apt install openjdk-<N>-jdk (or your system's JDK <N> package)`, `brew install openjdk@<N>`, `winget install EclipseAdoptium.Temurin.<N>.JDK` | `jdk::install_on`, by the missing name's form and the platform |
+| With nothing pinned | `JAVA_HOME`'s, else `PATH`'s, else SDKMAN's `current`, else the newest found | `jdk::detect` |
+| `java -version`'s timeout | 5 s, run only for a home without a `release` file | `jdk::PROBE_TIMEOUT`, as Go's |
+| The oldest Java JDT LS runs on | 21 (its launcher's check, JDT LS 1.58) | `jdk::server::SERVER_JAVA` |
+| `java.terminal.addJavaToolchain` | on unless the settings say `false` | every terminal key's default (Python's); Fleet's default not seen |
+
+## Java and Kotlin: the runs (WEEP's own, the `java-run` lane, 2026-12-22)
+
+The pack's rung 2, run half (`docs/java.md`, "Rung 2: run"). Fleet's JVM rows were not run
+(its JVM runs went through an IntelliJ backend); Fleet's data gives the four types, their field
+names and sentences. No size or colour is new: the icons, the Run popup's rows and the run tab
+are the common ones. Every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A run icon's row name | the class's simple name (`App`, `AppKt`) | `weep_run::jvm::launch_of`, as the .NET pack's by its project |
+| An offered row's name | a Gradle project's folder (the root project's `rootProject.name`), a pom's `artifactId`; "name (folder)" where two share one | `weep_run::jvm::offered_rows` |
+| The task a run icon's init script registers | `<Class>.main` (`App.main`), on the `main` source set, `test` for a file under `src/test` | `main_task`, `main_init_script`; WEEP's own words |
+| The init script's prefix | `run-main` | `launch_of` |
+| `maven-run`'s goals | `compile exec:java`, `--projects` without `--also-make` | `row_line`: `exec:java` compiles nothing |
+| `-Dexec.args`' quoting | a word with a space in `"…"`, one with `"` in `'…'` | `exec_args`, for the exec plugin's own split |
+| A Gradle build file read for `application` | the `plugins { }` blocks' statements, `apply plugin:`, comments skipped | `gradle_app` |
+
+## Java and Kotlin: the tests (WEEP's own, the `java-test` lane, 2026-12-22)
+
+The pack's rung 3 (`docs/java.md`, "Rung 3: tests"). Fleet's JVM tests ran on its IntelliJ
+backend, not on this disk; IDEA's test tree was seen in the probe (`jetbrains-probe/idea`,
+behaviour only: its Gradle route's `--tests demo.AppTest.greetsTwice` filter form). The Tests
+and Coverage tools' surfaces are the common ones; every value below is an estimate or the build
+tools' own words.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A test's rows | the test task (`:test`, `:app:test`) or the Maven module (left out when alone), the outermost class by its simple name or `@DisplayName`, a nested class, a parameterized test's method (`positive(int)`) over its invocations, the test by its display name where the run gave one (`strings differ`, `[2] 2`), else by the build tool's name (`doubles()` from Gradle, `doubles` from Surefire) | `testing::junit::path`, `Displays` |
+| A class failing outside its tests | a failed row "(class failed)" | `gradle::CLASS_FAILED` |
+| A failed test's pane | its output, then each failure's stack trace | `junit::failure_text` |
+| The comparison's sides | "expected" and "actual", expected on the left | `gradle::dialect` |
+| A test's place | its method's name in its class's file (`void name(`, `fun name(`), the name's first column | `junit::declared` |
+| A failure's place | the stack trace's first frame in the test's class, else in the project's sources | `junit::place` |
+| An offered row's name | "All tests in <project folder>", "(<set>)" after it for a set other than `test`; Maven's by `artifactId` | `gradle::offered_test_rows`, `surefire::offered_test_rows` |
+| A gutter row's name | `<Class>.<method>` or `<Class>` | `from_source` |
+| Coverage's words | "JaCoCo through Gradle", "JaCoCo through Maven"; "all the projects' tests", "all the modules' tests"; a failed Gradle test said `<Class>.<name> failed` | `testing/jacoco.rs` |
+| Coverage's hits | a line that ran is 1 (JaCoCo counts none), partial where an instruction or a branch on it never ran | `jacoco::file_hits` |
+| The report's freshness | a report written from a second before the module's `T E S T S` banner (Maven), a second before the run (Gradle's XML) | file systems' coarse times |
+| Folders searched | four levels for `pom.xml` modules and `build/test-results` | as Go's and .NET's walks |
+
+## Java and Kotlin: the debugger (WEEP's own, the `java-debug` lane, 2026-12-22)
+
+The pack's rung 4 (`docs/java.md`, "Rung 4: debug"): java-debug inside JDT LS on the common
+Debug, Breakpoints and Debugger Console tools. Fleet's own JVM debugger ran on its IntelliJ
+backend, never on this disk. Every constant here is an estimate:
+
+| What | Value | Source |
+|---|---|---|
+| How long java-debug waits for a JVM's debug port (an attach) | 30 s (`ATTACH_TIMEOUT_MS`) | WEEP's own |
+| The address java-debug's server is reached at | `127.0.0.1` and the port `vscode.java.startDebugSession` answers | java-debug's |
+| The run tab's lines before the adapter | "<server's name>: <command>" each ("Eclipse JDT LS: vscode.java.resolveMainClass"), then "java-debug at 127.0.0.1:<port>" | WEEP's own |
+| The words of a missing jar | "Debugging Java needs java-debug, a plugin of JDT LS: VS Code's Java debugger extension (vscjava.vscode-java-debug) has its jar, or WEEP can put java-debug 0.53.1 from Maven Central into its adapters folder (<url>). JDT LS loads it when it starts."; the link "Install into WEEP's folder" (the adapters') | WEEP's own |
+| The console after a build or a replace | "Classes were compiled: Reload Changed Classes (debug/reload-changed-classes) puts them into the running program." (once a session, the setting off); "Reloaded Hello." / "Reloaded N classes: …" / "No class changed: nothing was reloaded." / "The classes were not reloaded: <the JVM's words>" | WEEP's own |
+| The action's title | "Reload Changed Classes" | IntelliJ's (Fleet's unprobed) |
+| Refusals | "JDT LS knows no class with main in <file> (yet: …)", "'<row>' names no port of a JVM to attach to", "'<row>': Gradle debugs the JVM of a run or test task (--debug-jvm), and the row runs …", "'<row>': Maven debugs Surefire's tests (-Dmaven.surefire.debug); debug a main class with a maven-run row", "<server> runs it, and Smart Mode is off: turn it on and debug again", "No Java debug session is running" | WEEP's own |
+| `java.debugger.reloadClassesAfterCompilation`'s default | off | WEEP's own (Fleet's not seen; IDEA's asks) |
+
+## Go: the debugger (WEEP's own, the `go-debug` lane, 2026-12-22)
+
+The Go pack's rung 4 (`docs/go.md`, "Rung 4: debug"): Delve over DAP on the common Debug,
+Breakpoints and Debugger Console tools. Fleet's own Go debugger ran on its GoLand backend, never
+on this disk: nothing of it was seen or taken. Every constant here is an estimate:
+
+| What | Value | Source |
+|---|---|---|
+| A container's elements under one node before ranges | 100 (`paging::CHUNK`), ranges of ranges past 10 000 | VS Code's chunking (behaviour only) |
+| A range's name | `[0…99]` (first and last index, an ellipsis between) | VS Code's form |
+| Delve's announcement awaited | 20 s, the server adapters' `ANNOUNCE_TIMEOUT`, reused | `server.rs` |
+| The goroutines listed | 1024 at most | Delve's own `maxGoroutines`, not WEEP's |
+| The words of a missing Delve | "Debugging Go needs Delve (dlv): none on PATH, in GOBIN, GOPATH/bin or ~/go/bin. Install it with: go install github.com/go-delve/delve/cmd/dlv@latest"; the link "Install into WEEP's folder" (the servers' and js-debug's); "Installing Delve: …", "Installed Delve (…)", "Delve was not installed" | WEEP's own |
+| A row Delve cannot debug | "'<name>': Delve debugs one package, and '<pattern>' names many" / "... the row names N: …" | WEEP's own |
+| Threads & Frames' row for a goroutine | `1: "* [Go 1] main.main (Thread 4057761)"`: Delve's name in quotes, no `tid=` | WEEP's form, as js-debug's rows |
+
+## Go: the closing pass (WEEP's own, the `go-int` lane, 2026-12-22)
+
+What the pack's closing pass added (`docs/go.md`, "The closing pass"); every value an
+estimate:
+
+| What | Value | Source |
+|---|---|---|
+| A session closed without a stop: the wait for the adapter's answer to `disconnect` before it is killed | 1.5 s (`weep_dap::client::PART_WAIT`), each session | WEEP's own |
+| A build tool's text lines in Problems | the source the build tool names (`go`), no code; every line an error | WEEP's own |
+| The Go tool's text lines | `<file>.go:<line>[:<col>]: <message>`, after `vet: ` or nothing; from `go build`, `vet`, `run`, `test`, `install` | Go 1.26.10's output, checked |
+| A range's row with no value and no type | its name alone (`[0…99]`), no `:` | WEEP's own |
+| A debug session's run tab while the debuggee is stopped at a breakpoint | the tab's running mark (Fleet skin: the green dot on its icon; tui skin: "running" under the command line) stays, as the adapter's process runs on; seen 2026-12-22 with Delve and with lldb-dap (a C program stopped in `add`). Fleet's own tab in that state is not recorded in this file (its debugger ran on its own backends), so it is left as measured | WEEP's own |
+
+## Go: the toolchain, the runs and the modules (WEEP's own, the `go-run` lane, 2026-12-22)
+
+The Go pack's rungs 2 and 5 (`docs/go.md`). Fleet's Go selector, its `go` rows' run tab and
+GoLand were not seen on this disk; Fleet's status item was (`"Go go1.26.10 linux/amd64"`, the
+colours' run above) and Fleet's data gives the type, field and key names. Every other value is
+an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The selector's words | "Select Go SDK..." (tooltip and title), "Add Go SDK..." | the kind's `noun` "SDK" (`weep_toolchain::go::toolchain::KIND`), GoLand's word for a GOROOT, in Node's form |
+| A pin nothing meets | the tooltip "Select Go SDK... (go.mod asks for go1.99, which is not installed)"; the selector's row "Go go1.99", "not installed (go.mod)" | `workspace/toolchains.rs`' `status_words` (every kind's); the install line `go install golang.org/dl/go1.99.0@latest && go1.99.0 download` |
+| `go version`'s timeout | 5 s | `PROBE_TIMEOUT`, as Python's |
+| A source file's head read for its package clause | 4 KB | `weep_run::go::read_head` |
+| An offered row's name | its folder's name (the module's last path element for the module's own folder); its path from the root where two share one | `weep_run::go::offered_rows`, as the .NET rows |
+| The build tool's tool | "Go", the header "Modules", the icon `weep/file-go`, the tui glyph `G`; "Open a folder with a go.mod to see its modules", "go.mod was not read", "Reading go.mod…" | `weep_gomod::project::WORDS` |
+| The tree's groups and notes | "Programs", "Dependencies", "Indirect", "Tools", "Replaced", "Excluded", "Retracted", each with its count; a module's note "go 1.26 · toolchain go1.26.10"; a replaced requirement's "v0.0.0 ⇒ ../lib" | `weep_gomod::project` |
+| A module's clicks and their rows | labelled by their command lines ("go mod tidy"), the row named "go mod tidy (app)" | `MODULE_ACTIONS`, `WORK_ACTIONS` |
+| The source files looked at for a module's programs | at most 5000 | `FILE_LIMIT` |
+| The lookups row | "Look up modules on the Go module proxy" | `settings_schema.rs`, beside PyPI's |
+| `go.mod` help's proxy answers kept | 30 minutes; a request's timeout 10 s; at most 60 versions in completion | `weep_gomod::registry`, `help`, as PyPI's and npm's |
+| `go.mod` help's words | "latest: vX", "not looked up: …", "`go mod tidy` adds it", "Update version to vX" | `weep_gomod::help` |
+
+## Java and Kotlin, rung 5: the build tools (WEEP's own, the `java-build` lane, 2026-12-22)
+
+`docs/java.md`, "Rung 5: build". Fleet 1.48 had a `gradle` and a `maven` run type, Gradle's
+import action and the keys `gradle.autoImportOnSave`, `maven.home`, `maven.user.settings`, but
+no tree of a build's projects that could be reached offline, and IDEA's Gradle and Maven tools
+were not seen live (the probe's Maven pass was not reached). Every value here is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Gradle's tool | "Gradle", the header "Projects", the icon `weep/file-groovy` (Fleet's `build.gradle` icon is Gradle's elephant, not taken), the tui glyph `▲`; "Open a folder with a Gradle build to see its projects", "The Gradle build was not read", "Reading the Gradle build…" | `weep_gradle::project::WORDS` |
+| Maven's tool | "Maven", the header "Modules", the icon `weep/file-java`, the tui glyph `▼`; "Open a folder with a pom.xml to see its modules", "pom.xml was not read", "Reading pom.xml…" | `weep_maven::project::WORDS` |
+| Both present | the tool's title "Gradle and Maven" under Gradle's icon | `pack::build_tool_title` (every pair's form) |
+| Gradle's tree | a project's "Tasks" (by Gradle's group, sorted, "other" last; the note "from the build script" until listed, then the count), "Dependencies" (`g:a`, note "version · configuration"), "Projects"; the root's note "Gradle 8.14.4 (wrapper)" or "gradle", its tooltip the folder and the program | `weep_gradle::project` |
+| The tasks a plugin brings before Gradle is asked | `assemble`, `build`, `clean`, `check`; with a JVM plugin `classes`, `jar`, `javadoc`, `test`; `application`'s `run`, `installDist`, `distZip`; Spring Boot's `bootRun`; always `dependencies`, `tasks` (Gradle's own names, groups and descriptions) | `weep_gradle::tasks::from_plugins` |
+| Maven's tree | a module's "Lifecycle" (`clean validate compile test package verify install site deploy`, IDEA's list by its help pages), "Plugins" (a plugin's prefix, else `g:a:v`, its executions' goals under it), "Dependencies" (note "version · scope"), "Modules"; the root's "Profiles" as check boxes ("active by default") | `weep_maven::project`, `pom::PHASES` |
+| The clicks' words | "Reload project", "Download dependencies"; a row named "gradle :app:run", "mvn compile (core)", "Reload project (shop)" | both `project.rs` |
+| The notes under the tree | "Tasks are read from the build scripts; Reload project asks Gradle for all of them", "The included build x is not shown", "gradlew downloads Gradle from services.gradle.org on the first click" (with "(not services.gradle.org)" for another host), "mvnw downloads Maven from … on the first click", "The module x holds no pom.xml" | both `project.rs` |
+| Modules followed | 8 levels deep | `weep_maven::project::DEPTH` |
+| The lookups row | "Look up artifacts on Maven Central" | `settings_schema.rs`, beside Go's |
+| Central's answers kept | 30 minutes; a request's timeout 10 s; at most 60 versions in completion; a metadata file read up to 4 MB | `weep_maven::central`, `help`, as Go's |
+| The helps' words | "latest: x", "not looked up: the build names the repository x", "not looked up: a SNAPSHOT", "A newer version of `g:a` is available: x", "No artifact `g:a` on Maven Central", "Update version to x" | `weep_maven::help` |
+| Maven's version order | Maven's `ComparableVersion` in its main rules (qualifiers `alpha` < `beta` < `milestone` < `rc` < `snapshot` < a release < `sp` < any other word, as `-jre`); `ea`, `preview`, `dev` read as `rc`'s rank (pre-releases) | `weep_maven::central::MavenVersion` |
+
+## Java and Kotlin: the join (WEEP's own, `lane/java-int`, 2026-12-22)
+
+What the join of the pack's lanes added (`docs/java.md`, "The join"). No size and no colour;
+every value below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| `choose-jdk`'s title in Actions | "Select JDK" | `keymap.rs`; the words Fleet's status item read with no JDK chosen (the colours' run above). The selector it opens keeps the kind's words ("Select Java JDK...", the JDK's section above) |
+| `choose-jdk` from a key with no Java or Kotlin file here | the notification "No JDK to select", "No Java or Kotlin file is in this workspace" | `workspace/toolchains.rs`' `choose_jdk`; the action is not offered in Actions there |
+| Coverage's route words | "through Gradle's JaCoCo", "through Maven's JaCoCo plugin" | `weep_run::testing::jacoco`; after the common "all the projects' tests, through …" |
+| The folder of the servers' Gradle daemons | `gradle-daemons` in WEEP's cache folder | `workspace/smart.rs`, `weep_toolchain::jvm::set_daemon_registry`; Gradle's own name for the folder is `daemon` |
+| Maven's test under the debugger: the line waited for | `[INFO]  T E S T S` | `weep_dap::jvm::surefire_banner`; Surefire 3.2.5's banner, after which it forks the JVM |
+| The port then looked at, and how often | 5005, every 200 ms, while the Maven process runs | `SUREFIRE_DEBUG_PORT` (Surefire's default `address=localhost:5005`), `debugger.rs`' `PORT_LOOK`; no time limit of its own: the run's end or Stop ends the wait |
+| JDT LS with `gradle.autoImportOnSave` false | `java.configuration.updateBuildConfiguration` = `disabled` | `pack::server_settings`; JDT LS' values are `disabled`, `interactive`, `automatic` |
+| A Kotlin `main`'s run tab icon | Kotlin's, when the class run ends in `Kt` | `pack::file_of_step`; Kotlin's own name for a file's class |
+| Folders no Gradle or Maven project is looked for in | `build`, `target`, `out`, `node_modules`, any hidden one | `weep_run::jvm::in_build_output` |
+
 ## F#'s server: what it paints and says (WEEP's own, the `fs-server` lane, 2026-12-20)
 
 The C# and F# pack's rung 1 for F# (`docs/csharp.md`, "Rung 1: F#'s server"). Fleet ran F# on
@@ -7608,6 +7899,181 @@ is an estimate or WEEP's reading of the tools' own output.
 | An offered test row's name | the test project file's name without its extension (its path where two share a name) | `weep_run::dotnet::offered_test_rows` |
 | A gutter row's name | the test's method name, or the class's or module's own (an outermost one by its full name) | `testing::dotnet::from_source` |
 
+## Python: Fleet's REPL actions (Linux, `xprobe.py` display 320, scale 2, 2026-12-22)
+
+Fleet 1.48.261, `--trust` (Smart Mode on), offline (the sandbox's network namespace), on a
+folder holding `main.py` alone (the `py-repl` lane). Shots in the lane's scratch folder, not
+kept.
+
+| What | Seen |
+|---|---|
+| Actions, "python" | Two rows: "Jump to Python REPL Tool", "New Python REPL Tool", greyed, the selection passing over them (Enter did nothing), before the workspace settled |
+| After Fleet's backend download failed ("Failed to download IntelliJ backend: Please check your interne…", Try again; the lightning red) | "New Python REPL Tool" first and selectable, "Jump to Python REPL Tool" under a separator, greyed; the same with no editor open |
+| New Python REPL Tool chosen | Nothing shown. Fleet's log: `ERROR f.l.python.PythonConsoleEntity Couldn't find PythonService for project root <folder> intellij` |
+| The status bar on `main.py` | "Python  3.13.18 (system)" |
+| The editor's menu on `main.py` (all selected) | "Smart Mode is starting...", Quick Fixes..., AI Actions ›, Refactor ›, Go To ›, Reformat Code, Git ›, Cut, Copy, Paste, Plugins › (greyed): no row for the console |
+
+Fleet's Python is the IntelliJ backend's (`fleet-backend-252.16528`), which this machine has
+never had (403 in the owner's own log), so the console itself (its look, prompt, keys, tab)
+is unseen. WEEP takes the two titles and the tool's word "Python REPL" from this.
+
+## Python: the console (WEEP's own, the `py-repl` lane, 2026-12-22)
+
+The Debugger Console's measured form (batch 13, `metrics::CONSOLE_*`) is reused as it is. Every
+value below is WEEP's own, an estimate: Fleet's console was not seen (above) and PyCharm was
+not run.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The tool's name and tab | "Python REPL", every tab alike (as every terminal tab is "Terminal"); icon `weep/console`; the bottom panel | `workspace.rs`' `Tool::PythonConsole`, `workbench::tool_side`; the word from Fleet's two actions' titles |
+| The field's hints | "Python code"; "Running… Ctrl+C interrupts"; "Input for the program" (while `input()` waits); "Enter starts a new process" (after an exit) | `repl_tool.rs` |
+| The band's link | "Restart", in `link.text.default`, at the band's bottom right (`console_block_meta_right` in from both edges); in the tui skin inside the rule over the field | `repl_tool.rs` |
+| Notes | "Restarted"; "Process finished with exit code N" (the run tool's words); "Could not start: …"; "Could not interrupt: …"; "Older output was dropped" | `repl_tool.rs`, `weep-repl/src/transcript.rs` |
+| Over the first block | the interpreter's version line (`Python <sys.version> on <platform>`) and the interpreter's path, `text.secondary` | `repl_tool.rs` |
+| An entry's input | each line its own row on the block's band, the chevron on the first; the band's padding `(console_block_input - line height) / 2` above and below | `repl_tool.rs`; one row is the Debugger Console's band |
+| The lines being typed | above the field on the bottom band, which grows by a line height for each | `repl_tool.rs` |
+| Tab in the field | four spaces at the end of the line | `repl_tool.rs` |
+| Enter's new line's indent | the last line's, four spaces more after a `:` | `weep-repl/src/python.rs`, `next_indent` |
+| History | 1000 entries a console, not kept between runs | `weep-repl/src/history.rs` |
+| Output kept | 20 000 rows a console, the oldest dropped first | `weep-repl/src/transcript.rs` |
+| Send to Python REPL | the menu's row and the Actions title; no chord | `keymap.rs`, `workspace/repl.rs` |
+| Titles of WEEP's own | "Interrupt Python REPL", "Restart Python REPL" | `keymap.rs` |
+
+## C# and F#: rung 6, Rider's own (WEEP's own, the `dotnet6b` lane, 2026-12-22)
+
+The C# and F# pack's rung 6 (`docs/csharp.md`, "Rung 6: F# Interactive, EF, packages, the fix's
+preview"). Fleet has no F# Interactive, EF Core or NuGet surface; Rider gave behaviour only
+(rule 6). Every value below is an estimate, built of pieces already measured.
+
+| What | Value | Where, and why |
+|---|---|---|
+| F# Interactive's tool | "F# Interactive", icon `weep/console`, the bottom panel; the Python console's form whole (`repl_tool.rs`) | `Tool::FsharpConsole`; Rider's tool's name (a name of the tool, not a word of its UI) |
+| Its field's hint | "F# code"; the others the Python console's | `repl_tool.rs`' `FSHARP` |
+| Over its first block | "F# Interactive <fsi's version> (.NET <runtime>)" and the `dotnet` that runs | `weep-repl/src/fsharp.rs`' prelude |
+| Enter's new line's indent in F# | the last line's, four spaces more after `=`, `->`, an operator or a block's word | `weep-repl/src/fsharp.rs`, `next_indent` |
+| Send to F# Interactive | the menu's row and the Actions title; no chord (Rider's Ctrl+\\ not taken) | `keymap.rs`, `workspace/repl.rs` |
+| Titles of WEEP's own | "New F# Interactive Tool", "Jump to F# Interactive Tool", "Interrupt F# Interactive", "Restart F# Interactive" | `keymap.rs` |
+| The NuGet Packages tool | "NuGet Packages", icon `expui/nodes/package`, the bottom panel; empty states as Fleet's empty tool (`□` in the tui skin): "Packages not checked", "Package lookups are off", "Checking packages…", "Nothing found", their buttons "Check Packages", "Edit Settings File", "Check Again" | `packages_tool.rs` |
+| Its rows | the Snapshots tool's two-line rows (`git_commit_*`): the dot in `problem.error` mark's colour for a high or critical vulnerability, `problem.warning`'s for any other and a deprecation, `text.secondary` for outdated alone; the id and its version, the project at the right in `text.tertiary`; the second line "High: GHSA-… · Deprecated (Legacy), use X · 13.0.4 available · transitive" | `packages_tool.rs`, `found_words` |
+| Its header | the target relative to the root in `text.secondary`, a secondary "Check Packages" button at the right; the command's problems under it (an error's in `text.dangerous`) | `packages_tool.rs` |
+| Problems' words | "Package 'X' 1.2.3 has a known high severity vulnerability[ (n advisories)][, brought by another package], <url>" (NuGet's own audit sentence), "Package 'X' 1.2.3 is deprecated (Legacy); use Y instead"; warnings, source `NuGet`, codes `NU1901`–`NU1904` | `weep_run::dotnet::packages::Row::problem_text` |
+| EF Core's titles | "EF Core: Add Migration...", "List Migrations", "Remove Last Migration", "Generate SQL Script...", "Update Database...", "Drop Database", "List DbContexts", "DbContext Information" | `weep_run::dotnet::ef::Command::title` |
+| EF Core's prompts | titles "EF Core Project" (the list) and the command's title; hints "Migration name, then any dotnet-ef options", "Target migration (none: the last), then any options", "From and to migrations (none: all), then any options" | `popup.rs`' `DotnetPrompt`, `ef::Command::ask` |
+| Drop's question | "Drop the database?", "dotnet-ef deletes the database <project>'s DbContext connects to. This cannot be undone", buttons "Drop Database", "Cancel" | `workspace/dotnet_tools.rs` |
+| A missing dotnet-ef | "dotnet-ef is missing" with its install lines, the link "Install into WEEP's folder" (the servers' link) | `weep_run::dotnet::ef::missing_words` |
+| The fix's preview over several files | a heading line per file (its path from the root) in the UI's face and `text.secondary`, the editor's file first and without one when alone; "Creates/Renames/Deletes <file>" headings; "WEEP applies text edits only: this fix is not applied" last; the tui skin's `── <name>` | `weep_lsp::preview::preview_workspace_edit`, `editor/problems.rs` |
+
+## C# and F#: the debugger (WEEP's own, the `dotnet4` lane, 2026-12-22)
+
+The C# and F# pack's rung 4 (`docs/csharp.md`, "Rung 4: debug"). Rider's debugger is its own
+and Fleet's .NET debugging was not run on this disk; the Debug, Breakpoints and Debugger Console
+tools are the common ones already measured. Every value below is an estimate or netcoredbg's
+own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A missing netcoredbg | "No debug adapter found": "Debugging C# and F# needs netcoredbg, Samsung's open .NET debugger: netcoredbg on PATH, or its release 3.1.3-1062 in WEEP's adapters folder (<url>)." with the link "Install into WEEP's folder"; on Apple silicon "... which has no build for Apple silicon (its macOS release is for Intel Macs), and no other open .NET debugger exists: WEEP cannot debug C# or F# on this Mac for now. Running and testing work." and no link | `weep_dap::dotnet::missing_for`, `workspace/debug.rs`' `offer_adapter` |
+| A Debug refused | "Cannot debug": "dotnet watch rows are not debugged: Hot Reload is dotnet watch's, not the debugger's. Debug the project's dotnet row instead"; "F# scripts run inside F# Interactive, which netcoredbg does not debug: run the script, or debug a project"; "this folder's tests run on Microsoft.Testing.Platform, whose tests WEEP does not debug yet" | `weep_run::dotnet::debug::debug_of` (replaces rung 2's "WEEP has no debugger for C# yet") |
+| A failed prelude | "dotnet build failed (exit code <n>)", "dotnet test ended before it named a process to debug", "<program> <first argument> was stopped"; a project not restored in rung 2's words | `debugger.rs`' `prelude_then_start`, `prelude_name` |
+| An evaluation netcoredbg cannot do | "netcoredbg evaluates C# expressions, not F#: write it as C# (x * 2, list.Length, s.ToUpper()). <its errors>" in an F# frame; "netcoredbg cannot evaluate interpolated strings ($\"...\"). <its error>" | `weep_dap::dotnet::evaluation_error` |
+| A hit condition | a bare `N`: the `N`th hit and every one after (lldb-dap's ignore count); `== N`, `= N`, `> N`, `>= N`, `< N`, `<= N`, `% N` (VS Code's JavaScript debugger's operators); one not read: "WEEP: the hit count '<text>' of the breakpoint at <file>:<line> is not a count it reads (a number, or one after ==, >, >=, <, <= or %); it stops every time", once | `weep_dap`'s `emulate.rs`, for an adapter without `supportsHitConditionalBreakpoints` |
+| A log point's line | the message with each `{expression}`'s value, a failed one's error in `<>`, as a console line in the Debugger Console | `emulate.rs`, for an adapter without `supportsLogPoints` |
+| The exception filters | netcoredbg's own ids and labels: "user-unhandled", "all", both off; an exception nothing handles stops whatever they say | netcoredbg 3.1.3's `exceptionBreakpointFilters` |
+
+## The C# and F# pack's rung 5: estimates (`lane/dotnet5`, 2026-12-22)
+
+Nothing here was measured in Fleet: its .NET plugin does not load in the probe (no ReSharper
+backend offline), so its solution view, its actions' titles and its build's lines were not
+seen. Every word and number below is WEEP's own, an estimate; the forms are the common build
+tool's tool's, measured where that was.
+
+| What | Value | Where |
+|---|---|---|
+| The build tool's tool | ".NET", the header "Solutions", the icon `weep/dotnet` (WEEP's drawing), the tui glyph `N`; "Open a folder with a solution or a project file to see its projects", "The solution was not read", "Reading the solution…" | `weep_dotnet::project::WORDS` |
+| The tree's notes and groups | a solution's "3 projects", "active · 1 project"; a project's "Program · net10.0", "Library · net8.0 · net10.0", "Tests · net10.0", "missing", "not read"; the groups "Packages" and "Projects" | `weep_dotnet::project` |
+| A row's clicks and their rows | "Build", "Rebuild", "Clean", "Restore", "Pack", "Test", "Run", "Debug", "Remove"; the rows named "Build Demo", "Restore App", "Remove xunit (Lib.Tests)" | `BUILD_ACTIONS`, `launch` |
+| The actions' titles | "Open Solution...", "Set as Active Solution", "Close Active Solution", "Build Solution", "Rebuild Solution", "Clean Solution", "Build Project", "Restore NuGet Packages" | `keymap.rs`' `action_title` |
+| The solution list | titled "Solutions", a row a solution's file name, its folder after it, "active" at the right | `workspace/dotnet.rs` |
+| What the actions say | "No solution in this workspace"; "This workspace has several solutions: choose one first (Open Solution…)"; "Select a solution file of this workspace first"; "This file is in no project" | `workspace/dotnet.rs` |
+| A not-restored notice's link | "Restore" | `notify_restorable` |
+| An SDK that is nowhere | "`<project>` names an SDK that is not on this machine, so it cannot be built: dotnet restore `<project>`. WEEP does not restore by itself" | `weep_run::dotnet::restore_words` |
+| The Problems tool's source of a .NET build's finding | "dotnet", then MSBuild's code (`dotnet CS0029`) | `weep_dotnet::messages::SOURCE` |
+| The package help's words | "latest: x", "resolved: x", "not looked up: …", "A newer version of `id` is available: x", "Update version to x", "x of `id` is deprecated: …", "x of `id` is unlisted on nuget.org", "nuget.org has no version x of `id`", "No package `id` on nuget.org"; a version's detail "latest", "restored here" | `weep_dotnet::help` |
+| The package help's answers kept | 30 minutes; a request's timeout 10 s; at most 50 ids or versions in completion, 20 asked of the autocomplete service after 2 typed letters; an answer of at most 16 MB | `weep_dotnet::registry`, `help`, as Go's, PyPI's and npm's |
+| The lookups row | "Look up packages on nuget.org", with its sentence | `settings_schema.rs` |
+| Coverage's words | "all the solution's tests", "dotnet test (coverlet)", "The tests ran without coverlet's collector, so nothing was measured. Add it to the test project: dotnet add `<project>` package coverlet.collector" | `weep_dotnet::cover` |
+
+## C# and F#: IL, traces, JSON, the test jump (WEEP's own, the `dotnet6a` lane, 2026-12-22)
+
+Four of the C# and F# pack's rung 6 (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test
+jump"). Fleet 1.48 has none of them, and Rider's were read for behaviour alone (the probe's
+static lane: `RiderShowIlViewerAction`, `RiderPasteJsonAsClasses` and `...AsRecords`, the Test
+Linker's affixes, the stack trace explorer); no word, size or colour of Rider's is taken. The
+surfaces are the common ones already measured (a read-only editor tab, the notifications, the
+popup list under the toolbar, a run tab's and the terminal's links); every value below is an
+estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The actions' titles | "Show IL Code", "Show Decompiled C#", "Paste JSON as Classes", "Paste JSON as Records", "Go to Test or Tested Code" | `keymap.rs`' `action_title` |
+| The view's start | the toast "Building <project>...", "Show IL Code: the project is built first" (or "Show Decompiled C#: ...") | `workspace/dotnet_views.rs` |
+| The view's failures | "<file> is no C# or F# file", "<file> is in no project (.csproj or .fsproj)", "No dotnet was found to build the project with", "dotnet build failed: <its first error line>", "dotnet build failed (exit code <n>)", rung 2's restore words; ilspycmd's own as "ilspycmd: <its message>" | `dotnet_views.rs`' `build_failure`, `weep_run::dotnet::ilspy::failure_words` |
+| A missing ilspycmd | "ilspycmd is missing": "ilspycmd (ILSpy's command line, MIT) was not found in WEEP's folder or on PATH.\nInstall it with: dotnet tool install --global ilspycmd", the link "Install into WEEP's folder" (the servers' words) where `dotnet` is on `PATH`; then "Installing ilspycmd...", "Installed ilspycmd" or "ilspycmd was not installed" with the command's last lines | `dotnet_views.rs`' `ilspycmd_missing`; the install is `dotnet_tools.rs`' `install_dotnet_tool` since the join |
+| The documents | `<type>.il` (plain text: WEEP has no IL grammar), `<type>.cs` (C#'s colours), the whole assembly's `<assembly>.il` or `.cs` without a type at the caret; read-only, the caret on the type's header or declaration | `ilspy::document_name`, `il_type_line`, `cs_type_line` |
+| A type's metadata name | the namespace's dots, `+` before a nested type, `` `N `` after a generic's name; an F# top-level module by its dotted name | `weep_syntax::dotnettypes` |
+| The paste's words | "It pastes into a C# file", "The clipboard holds no text", "The clipboard holds no JSON: <serde's error>", "The JSON is no object or array of objects", "The JSON array holds no object to make a type of" | `dotnet_views.rs`' `paste_json`, `json_classes::to_csharp` |
+| The paste's C# | the root `Root`; PascalCase names, `[JsonPropertyName("<key>")]` where the name is not the key; `int`, `long`, `double`, `bool`, `string`, `T[]`, `object?` for `null` alone, `?` for a value null somewhere or missing from some of an array's objects; a nested object's type named by its property (an array's singular: `Items` gives `Item`), `2` after a name taken; a class's never-null reference property initialised (`= "";`, `= new();`, `= [];`); records positional, one parameter a line; the file's indent unit, the caret line's indent on every line after the first | `json_classes` |
+| The test jump's rule for C# and F# | `{}Tests`, then `{}Test` | `packs/dotnet/languages.toml`' `test_names` (Rider's own affixes were not read) |
+| The test jump's words | "Go to Test" (the notification's title); "No test found: no file named FooTests or FooTest in the workspace", "No tested code found: no file named Foo in the workspace", "<file> is of no language that names its tests"; the list's titles "Tests" and "Tested Code", a row the file's name with its folder at the right | `workspace/test_jump.rs` |
+| The test jump's order | the names' order (`FooTests` before `FooTest`), then the file sharing the most leading folders with the one jumped from, then by path | `weep_search::counterpart::files` |
+| A stack frame's link | `<path>:line <n>` after ` in `, the runtime's English words; an absolute path in `link`'s colour opened by Ctrl+click (Fleet's form for a path), a relative one underlined; the caret at column 1 of the line | `packs/dotnet`' `output_links`, `weep_terminal::links` |
+
+## C# and F#: the join of rungs 5 and 6 (WEEP's own, `lane/dotnet-int`, 2026-12-22)
+
+What the join of the three lanes added (`docs/csharp.md`, "The join"). Nothing of it was
+measured in Fleet or taken from Rider; the surfaces are ones already there (the build tool's
+row menu, the empty tool, the notifications), every word an estimate.
+
+| What | Value | Where |
+|---|---|---|
+| The build tool's row action | "Check Packages", last in a solution's (`.sln`, `.slnx`) and a read project's menu | `weep_dotnet::project::check_packages` |
+| The packages' tool where another source is named | "Another package source", "WEEP asks nuget.org alone, and dotnet list package would ask every source this project's NuGet.Config names. Run it in a terminal to check against them", the button "Check Again"; the notification "Packages not checked" with the package help's reason ("NuGet.Config names another package source (<key>)", "nuget.org is not among NuGet.Config's package sources") | `packages_tool.rs`, `workspace/dotnet_tools.rs` |
+| The packages' tool with lookups off | "Package lookups are off", "Checking packages asks nuget.org. Turn on weep.nuget.registryLookups in your own settings to allow it" (the lane's sentence named the project's other sources, which are no longer asked) | `packages_tool.rs` |
+| A missing .NET tool, one form for both | "<tool> is missing" (`ilspycmd`, `dotnet-ef`) with the tool's own sentence, the link "Install into WEEP's folder"; then "Installing <tool>...", "Installed <tool>" or "<tool> was not installed" with the installer's last lines | `workspace/dotnet_tools.rs`' `dotnet_tool_missing`, `install_dotnet_tool` |
+| A test run of a project not restored | the notification "The tests did not run" with the runner's words and the link "Restore" | `workspace/tests.rs` |
+
+## The attach dialog's header by adapter (WEEP's own, the joined tree `all-int`, 2026-12-22)
+
+Batch 13 measured one group header, "LLDB", over every process (Fleet's attach lists for its
+native debugger). With debugpy, js-debug and netcoredbg attaching to their own processes, the
+header names the debugger the selected row would be attached with; its place, size and colour
+are batch 13's.
+
+| What | Value | Where, and why |
+|---|---|---|
+| The header's word | "LLDB" (lldb-dap, and any process no language present claims), "debugpy", "js-debug", "netcoredbg", "Delve": the adapter's own project's name; asked again when the selection moves to another pid | `weep_dap::adapters::title`, `pack::attach_title`, `attach_popup.rs`' `group`; estimates but "LLDB" |
+
+## Go: the tests (WEEP's own, the `go-test` lane, 2026-12-22)
+
+The Go pack's rung 3 (`docs/go.md`, "Rung 3: tests"). No GoLand on this disk and no probe of
+it; Fleet's `go-test` rows were not run (Fleet ran Go through its GoLand backend, not here).
+The Tests tool's and the Coverage tool's surfaces are the common ones already measured; every
+value below is an estimate or WEEP's reading of `go test`'s own output (Go 1.26.10).
+
+| What | Value | Where, and why |
+|---|---|---|
+| A test's rows in the tree | the module (left out when alone), the package by its path in the module (`geo`; the module's own package by the module's path), the test, each subtest under the test it ran in, named as `go test` reports it (`level_one`) | `weep_run::testing::go`, `TestPath::within` |
+| A cached package | its label with " (cached)" (`geo (cached)`) | the `ok … (cached)` line |
+| A build failure | a failed row "(build failed)" under the package, the compiler's lines its output, its first place its link | `GoReader::on_package_end` |
+| A package failing outside its tests | a failed row "(package failed)" with the package's output | the same |
+| The comparison's sides | "want" and "got" (Go's own words in its tests' messages and an example's failure), want on the left; testify's `expected:`/`actual  :` as want and got | `testing/go/failures.rs` |
+| A benchmark's unit | "ns/op", as `go test -bench` prints it | `DIALECT` |
+| A test's place | the line of its `func` in the package's `_test.go` files, column 6 (the name's first char) | `testing::go::declared` |
+| An offered row's name | "All tests in <module path>", "Tests in <import path>" | `go_test::offered_test_rows` |
+| A gutter row's name | the test's reported name, then its package's folder in brackets when it is not the module's own (`TestArea (geo)`) | `testing::go::from_source` |
+| Coverage's words | "go test -coverprofile" (the status line's "through"); "all the module's tests" (a run of everything) | `testing/go/cover.rs` |
+| Coverage's options | `-covermode=atomic -coverpkg=./...` unless the user's arguments set them; the profile in the system's temporary folder, removed after reading | `cover.rs`; atomic also works with `-race` |
+
 ## Python: the project and Coverage (WEEP's own, the `py-build` lane, 2026-12-20)
 
 No surface of Fleet and no probe of PyCharm stands behind these: Fleet has no Python project
@@ -7629,6 +8095,46 @@ by `pyproject.toml`'s data. Every constant below is an estimate.
 | A requirements file's count | its lines that are no comment, blank or option | `project.rs`, `count_requirements` |
 | Coverage's words | "pytest --cov", "coverage run -m unittest" (the status line's "through"); "<package> is not installed in the workspace's interpreter: python -m pip install <package> (or: uv add --dev <package>)" | `weep-pyproject/src/cover.rs` |
 | Coverage's options | `--cov=. --cov-branch --cov-report=lcov:<scratch>`, `coverage run --branch --source=.` (bare `--cov` and no `--source` where the project's coverage settings name a source); coverage.py's data file in a scratch folder (`COVERAGE_FILE`) | `cover.rs`; branches give the gutter's partial lines |
+
+### What the `py-proj` lane added (2026-12-22)
+
+Still no surface of Fleet or PyCharm behind any of these: every value is an estimate, WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Who installs, in order | `uv.lock`, `poetry.lock`, `pdm.lock`, then `[tool.uv]`, `[tool.poetry]`, `[tool.pdm]`'s `dev-dependencies` or `scripts`, `hatch.toml`, `[tool.hatch.envs]`, else pip; a backend's table alone (`[tool.hatch.build]`, `[tool.pdm.build]`) is pip's | `project.rs`, `Manager::of`: the lock file is what the tool last wrote |
+| The install's lines | `poetry install [--with=<optional groups chosen>] [--without=<other groups not chosen>] [-E <extra>]...`; `pdm install [-G <extra>]... [--without=<dev groups not chosen>]`; `hatch env create` (Hatch's default environment, no check boxes: its own table says what it installs) | `project.rs`, `install_line`; each tried against the real tool (`tests/installers.rs`) |
+| Groups on by default | Poetry's not marked `optional`; every PDM dev group; uv's `dev` (as before) | What each tool installs with no flag |
+| New rows | PDM's scripts and a Hatch environment's scripts ("<name>", noted with the command as written, a list's joined with ` && `; "Run '<name>'"); a Hatch environment ("<name>", noted "N packages", ", extras <features>"; "Run 'hatch env create <name>'"), its scripts under it | `project.rs` |
+| The package row's tooltip | "<folder>: N dependencies" (`[project] dependencies`, else Poetry's less `python`) | `project.rs`, `package_row` |
+| The note under the tree | "Installs run through <uv, poetry, pdm or hatch> (<why>)" | `project.rs` |
+| Run icons in `pyproject.toml` | on the name of each `[project.scripts]`, `[project.gui-scripts]`, `[tool.poetry.scripts]`, `[tool.pdm.scripts]` and `[tool.hatch.envs.<env>.scripts]` entry (a dotted key or an inline table too; a string still open gives none) | `project.rs`, `places` |
+| The tree read again | when a row's install ends (Install, a requirements file's, a Hatch environment's), started from the tool or rerun from its tab | `Project::reads_again_after`, `workspace/cargo.rs` |
+| A requirement's marker | "not for Python X.Y: its marker" after the hint, where the marker leaves the interpreter out (its version from `pyvenv.cfg` or `lib/pythonX.Y`, the platform from the build); nothing installed or locked is then held against it | `spec.rs`, `marker_holds`; `help.rs` |
+| debugpy into WEEP's folder | the notification "No debug adapter found" with the missing words, then "Or install it into WEEP's own folder (<folder>): <line>", the link "Install into WEEP's folder" (the web adapters'); "Installing debugpy...", "Installed debugpy", "debugpy was not installed" | `workspace/debug.rs` |
+| The Debug tool's session icon | the file icon of the row's language (its run.json type's row), else `expui/run/debug` (also for an attach) | `debug_tool.rs`, `session_icon` |
+| Two exception filters of one label | told apart by " (<adapter>)" after the label (the group is hidden while `SHOW_BREAKPOINT_EXTRAS` is off) | `breakpoints_tool.rs`, `shown_exceptions` |
+
+## Python: environments and paths (WEEP's own, the `py-env` lane, 2026-12-22)
+
+No surface of Fleet stands behind these but the default of `python.terminal.activateVirtualEnv`
+(checked on Fleet's Settings page, above). Every other constant below is an estimate.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A row's tag | after the version in brackets: `venv`, `uv`, `Poetry`, `pipenv`, `PDM`, `Hatch`, `conda`, `conda: <name>`, `pyenv <name>`, `uv managed`, `asdf <name>`, `mise <name>`, `system` | `weep-toolchain/src/python/`; `workspace/toolchains.rs`' `popup_items` |
+| How long a project tool may take to answer | 15 s, then it is killed | `python/managers.rs`, `ASK_TIMEOUT` |
+| `python.useCommonExtraPaths` | on unless set false; the common folders `src` and `tests` where the workspace has them | Fleet's text names "`src` or `tests`"; its default was not seen |
+| Ruff's `src` | `.` and `src` (Ruff's own default) before Fleet's paths; only where `python.extraPaths` names a folder | `packs/python/languages.toml` |
+| The gone toolchain's words | "The Python interpreter is gone"; "<program> is gone (deleted, or a link to one that was); found again: Python <version> (<tag>), <path> (<reason>)", or "..., and none is used in its place. Choose one: Select Python Interpreter..." | `workspace/toolchains.rs`, `gone_words`; a warning, said once a gone toolchain |
+
+### What the integration added (`py-int`, 2026-12-22)
+
+| What | Value | Where, and why |
+|---|---|---|
+| The gone toolchain's card | its message shown whole in the toast and the Notifications popup's card, not cut at Fleet's three lines (`Notification::whole`): the words end in the paths that say which interpreter went and which runs now | `notifications.rs`, `show_whole`; `workspace/toolchains.rs` |
+| The console's field in the tui skin | its `›` in the first of two cells before the text, drawn by the console (the field's own prompt off), on an entry's first line; the two cells blank under typed lines: the text in the column of the entries' code | `repl_tool.rs`, `render_tui` |
+| The console's start | held while a toolchain applied in its folder is gone from the disk, until the workspace has looked for the toolchains again (`ReplEvent::ToolchainGone`), then started whatever was found | `repl_tool.rs`, `start_now`; `workspace/repl.rs` |
 
 ## File-type icons in colour (Linux, `xprobe.py` displays 93 and 94, scale 2, 2026-12-20)
 
@@ -7719,7 +8225,7 @@ has no such form: every value is WEEP's estimate on the badge's grid.
 Reused: the badge's 20 px boxes, margin, cut-out and `FILE_STATUS_TAG_PAD_X`; the counters'
 and toggles' hover and the lit toggle's wash `problemsWidget.tag.weak` (`problems_weak_tag_bg`);
 the severities' outline icons as the problems widget's rows have them; WEEP's own
-`weep/typo`, `weep/grammar` (in `icon.red`), `weep/style` (in `icon.blue`) and
+the proofreading counters' icons (since 2026-12-21 the IDEs' own, below; WEEP's `weep/typo`, `weep/grammar`, `weep/style` no longer drawn) and
 `weep/text-only` icons; the tab row's ⋮ is expui's `moreVertical` in a `MD_LAYOUT_CELL`.
 
 Harper (`harper-ls` 2.3.0, the Markdown pack's optional server) sends each rule's name as a
@@ -7754,6 +8260,34 @@ left edge, as RustRover draws it (the owner's request, 2026-12-21).
 | colour | `editor.whitespaceIndicator` (`whitespace_indicator`), both skins | |
 | tui | `↩` after the row, `↪` before the continuation (JetBrains Mono has both; `↲` and `↳` it lacks); the gutter's `↪` gives way on a row that shows its own | |
 
+
+## Selected text dragged with the mouse (`weep.editor.dragAndDrop`, 2026-12-21)
+
+WEEP's own, the behaviour from the owner's recording of RustRover (a press on a selection, the
+pointer a hand, a caret at the drop, the text moved and left selected). Estimates: the pointer
+carries the text once it is more than 4 px from its press (`text_drag::SLOP`); the pointer's look
+while it does is gpui's `ClosedHand`, `DragCopy` (the system's copy pointer, a plus on it) while the copy's
+key is held, as RustRover shows a plus then.
+
+## The proofreader's lines (2026-12-21)
+
+The owner's request: grammar, spelling and style marked as the JetBrains IDEs mark them, with
+their colours and icons. Nothing here is from a probe or from memory: every value is read from
+intellij-community (Apache 2.0) at commit ae6940298913bf34889b21af4c90de83ce835473. They go
+with `weep.editor.corner` `ide`; `fleet` keeps Fleet's straight lines in `problem.*`.
+
+| What | Value | Source |
+|---|---|---|
+| a typo's line | a wave, dark `#7EC482`, light `#B0D1AB` | `TYPO` (`EFFECT_TYPE` 2, the wave) in platform/platform-resources/src/themes/expUI/expUI_darkScheme.xml and DefaultColorSchemesManager.xml |
+| a grammar error's line | a wave, dark `#DB5C5C`, light `#DB3B4B` | the form is `GRAMMAR_ERROR`'s `WAVE` (plugins/grazie/src/main/resources/colorSchemes); the colour is the squiggle's in `inspectionsGrammar_dark.svg` and `inspectionsGrammar.svg`, since the schemes' own (`#713D40` dark, `#E99BA0` light) cannot be read on a selection (WEEP's choice) |
+| a style suggestion's line | bold dots, dark `#3592C4`, light `#389FD6` | `TEXT_STYLE_SUGGESTION` (`BOLD_DOTTED_LINE`) in GrazieDarcula.xml and GrazieDefault.xml |
+| the counters' icons | `inspectionsTypos`, `inspectionsGrammar`, `StyleSuggestion`, each with its `_dark` variant, in their own colours | platform/icons/src/expui/general/inspections and plugins/grazie/src/main/resources/icons (`assets/icons/expui/LICENSE.txt`) |
+
+WEEP's estimates: the wave is gpui's wavy underline at half `PROBLEM_UNDERLINE`'s thickness, the
+dots `PROBLEM_UNDERLINE` square and one apart. Behaviour (the owner's observation of RustRover):
+a long sentence (Harper's `LongSentences`, whose range is the sentence) is underlined under its
+last word alone, `corner::last_word`. Every line under the text (problems, typos, colours) is
+painted after the selections, so it shows on selected text. The tui grid keeps its strokes.
 
 ## Markdown's source: colours and folds (Linux, `xprobe.py` displays 231 and 232, scale 2, 2026-12-20)
 
@@ -7791,6 +8325,13 @@ kept by `make-weep-themes.py`. Shots: `before-cases-1.png`, `after-cases-*.png` 
 `fleet-cases-*.png` in the lane's scratch folder (not kept).
 
 
+Since 2026-12-21 (the owner's requests, behaviour from RustRover, every value WEEP's estimate): a
+code span is washed in `weep.markup.code.span`'s background, the text's colour at alpha `0x1F`,
+in the occurrence box's inset and radius; a table's pipes and its delimiter row paint as the
+other marks do (`keyword`), and a cell's inlines are a layer as a paragraph's; the table's
+handles are 5 px thick (were 3) and, in the Fleet skin, run half their thickness past each end
+and meet on the pipe, so two that meet lie over each other in a circle.
+
 ## Markdown tables (WEEP's own, the `md-tables` lane, 2026-12-21)
 
 The behaviour is from a live probe of RustRover 2026.3 (`rust-rover-probe/reports/live-mdtable.md`;
@@ -7813,3 +8354,59 @@ Colours: the bars `scrollbar.thumb`, `scrollbar.thumb.hovered` under the pointer
 `weep/align-right`, with `weep/arrow-up`, `weep/arrow-down` and expui's `inSelection` and
 `delete`. The cells lined up as drawn are inlay text of spaces with no pixel gaps, so a wide
 char counts two cells; JetBrains Mono's fallback for CJK drew them two cells wide here.
+
+
+### The scroll bar's wide thumb (WEEP's own, 2026-12-21)
+
+`weep.scrollbar.thumb` `wide`, the default by the owner's request (a shot of VS Code's editor
+bar beside WEEP's): `SCROLLBAR_THUMB_WIDE` 12 at rest, the width of a mark
+(`SCROLLBAR_MARK_WIDTH`), and `SCROLLBAR_THUMB_WIDE_HOVERED` 14 under the pointer, VS Code's
+track; both WEEP's estimates, not Fleet's. `fleet` keeps the measured 6 and 8 of the tables above.
+Seen headless at scale 2 (`xprobe.py`): 24 device px at rest on a README, the warnings' marks
+across it. With it `weep.editor.proofreadingMarks` (off): typos and the proofreader's rows leave
+no mark on the bar.
+
+`weep.scrollbar.thumb` `vscode` (the owner's request of 2026-12-22), read from VS Code 1.149's
+bundled source, not measured and not Fleet's: the editor's `verticalScrollbarSize` 14, a fixed
+size in CSS px that follows the window's zoom and neither the font nor the line height, filled by
+its slider at rest and under the pointer (`SCROLLBAR_THUMB_VSCODE`); the slider's least length 20
+(`SCROLLBAR_THUMB_MIN_VSCODE`); square ends and no track (`Metrics::scrollbar_square`), the
+corners rounded by 3, WEEP's own estimate where VS Code's are sharp (`SCROLLBAR_CORNER_VSCODE`); the bar
+there while the pointer is over the editor (`BarState::keep`). Left as WEEP's: the colours (the
+theme's `scrollbar.thumb.*`), the fades' times (VS Code's are 100 ms in, 500 ms then 800 ms out),
+the bottom bar's 14 (VS Code's 12), a list's 14 (VS Code's 10), the marks' full width (VS Code's
+three lanes) and the text running under the bar (VS Code keeps the column clear). Not yet seen
+on a screen: tested as plain numbers only.
+
+### The selection toolbar (WEEP's own, 2026-12-21)
+
+The toolbar over a Markdown selection (`editor/md_select.rs`, `weep.markdown.selectionToolbar`)
+is after the JetBrains IDEs' floating toolbar as the owner's recording of RustRover shows it
+(a selection made with the mouse, the toolbar above its first row): behaviour only. Its height,
+padding, button size, corner radius, border and shadow are the table toolbar's above; its gap to
+the selection's row, `GAP` 6 px, and its menu's row height (`file_status_size` + 2) are WEEP's
+estimates. Colours are Fleet's tokens (`popup.background`, `popup.border`, `text.secondary`, the
+hover of the problems widget's weak tag). The icons `weep/md-code`, `weep/md-link`,
+`weep/list-bullet`, `weep/list-numbered` and `weep/list-task` are WEEP's own drawings; B, I and S
+are letters in the interface font. The same day `weep.editor.currentLineHighlight` `row` washes
+only the caret's display row of a soft-wrapped line (RustRover's, from the same recording), a box
+of the current line's own radius clear of the scroll bar; `line` keeps Fleet's measured box over
+all the line's rows.
+
+## Soft wrap's indent, the pointer on a chevron, tag pairs, the line status of unsaved edits (WEEP's own, 2026-12-21)
+
+The owner's requests, after RustRover (behaviour only); none measured against Fleet, none yet
+seen on a screen:
+
+| What | Value | From |
+|---|---|---|
+| A continuation row's indent | its line's leading blanks in columns (a tab to its stop), never more than half the wrap width, then `WRAP_INDENT` and the start mark's room as before; the row holds that many columns less; a line never breaks inside its own indent | the IDEs' "use original line's indent for wrapped parts"; the cap an estimate |
+| The pointer on a fold chevron | the pointing hand, the I-beam elsewhere as before | RustRover's gutter (a screencast of the owner's) |
+| The tag pair at the caret | with the caret in an element's opening or closing tag (HTML's nodes, Markdown's HTML layer included, and JSX's), the opening tag from `<` to its name's end and the whole closing tag in the bracket pair's box (`editor.braceMatch`) | RustRover's form; its two shades (the name darker) not taken |
+| Line status while typing | the buffer diffed against HEAD's text 120 ms after an edit, off the main thread (`AFTER_EDIT`, `document/line_status.rs`); git's own diff again once saved | the delay an estimate |
+| HTML inside Markdown, documentation | the file's HTML layers told to the HTML server as a document beside the file that no file is behind, everything else blanked (`workspace/smart/embedded.rs`); opened on the first hover there, never by opening the file; a starting server waited for 40 × 150 ms | RustRover's card on a tag in a README; WEEP's own means; the waits estimates |
+| An image's card | on a quoted path to an image inside the workspace, where the server says nothing: its path, pixels, size on disk, type | RustRover's card (behaviour only: no picture, no dates) |
+| The documentation card's form | headed by what it is of (the tag's name, the image's path) in semibold over a rule; a line that is one web link drawn in `link.text.default` with ` ↗`, opened on a click; a card with a link stays 300 ms after the pointer left its symbol (`HOVER_LINGER`) and while the pointer is on it | RustRover's card (behaviour only); the wait an estimate |
+| The documentation card, second pass | inline code as a chip (`background.primary` behind it) and web links in `link.text.default` with ` ↗` inside the prose, opened on a click; MDN's opening paragraphs for an HTML element where the server's answer links its page (`weep_lsp::mdn`, the text CC BY-SA 2.5, attributed under it); a row of two buttons at the bottom right (`expui/general/edit`: the declaration; `expui/general/moreVertical`: a menu of "Show on Mouse Move", "Copy Text", "Open in Browser"); a press on the card moves it, a 6 px band along its right and bottom edges and a 12 px corner resize it, never under 220 × 96; its text scrolls; every card from the pointer now stays 300 ms after the pointer left its symbol | RustRover's card (behaviour only; the owner's screencast of 2026-12-21); sizes estimates |
+| The documentation card, third pass | its text selected with the mouse (a press on a line of text; the title, the edges and the button row still move the card), copied by `copy` or the menu; the menu's rows: Show on Mouse Move, the three font size rows (a tenth a step, `weep.editor.documentationZoom`), Back and Forward through the last 20 cards shown, Copy, Open in Browser | RustRover's card and its menu (behaviour only); no Documentation tool window, so no row for it |
+| A tag's name underlined | the editor's own line under the name's letters alone, 1.5 px thick, 1.5 px above a problem underline's place (`TAG_UNDERLINE`, `TAG_UNDERLINE_RISE`), in `tagName.html`'s colour, `weep.editor.underlineTags`; not drawn on the tui grid | RustRover's HTML (the owner's screenshots of 2026-12-21) |

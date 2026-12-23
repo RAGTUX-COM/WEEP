@@ -329,6 +329,7 @@ pub fn binary_path(name: &str) -> TestPath {
             groups: vec![suite.to_string()],
             leaf: test.to_string(),
             location: None,
+            within: Vec::new(),
         },
         _ => TestPath::plain(name),
     }
@@ -648,6 +649,18 @@ impl CtestPlan {
     }
 }
 
+/// The configuration a listing of `call`'s tests names (`-C`): the row's,
+/// else in a multi-configuration folder (Visual Studio's, CMake's default
+/// on Windows) the one the launcher's run takes, since there CTest lists
+/// no test without one. A single-configuration folder is listed as it is.
+fn listing_config(call: &Call) -> Option<String> {
+    call.config.clone().or_else(|| {
+        Reply::read(&call.build)
+            .is_ok_and(|r| r.multi_config)
+            .then(|| weep_cmake::launcher::DEFAULT_CONFIG.to_string())
+    })
+}
+
 /// The `ctest` program of the build folder `build` (its reply's), else
 /// the bare name.
 fn ctest_program(build: &Path) -> String {
@@ -714,7 +727,7 @@ impl Plan for CtestPlan {
         let args = ctest::list_args(
             &self.call.args,
             &self.call.build,
-            self.call.config.as_deref(),
+            listing_config(&self.call).as_deref(),
         );
         Some(Box::new(ListPlan {
             command: Command {
@@ -820,8 +833,8 @@ fn ctest_debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
         "-R".into(),
         ctest::regex_of(&[test.name.as_str()]),
     ];
-    if let Some(config) = &call.config {
-        args.extend(["-C".into(), config.clone()]);
+    if let Some(config) = listing_config(&call) {
+        args.extend(["-C".into(), config]);
     }
     let mut process = weep_toolchain::command(ctest_program(&call.build), &args, &origin.cwd);
     process.current_dir(&origin.cwd);

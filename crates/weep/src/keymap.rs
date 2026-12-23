@@ -328,6 +328,17 @@ action_table! {
     "weep/markdown/delete-row" => MdTableDeleteRow, EDITOR;
     "weep/markdown/format-table" => MdTableFormat, EDITOR;
     "weep/markdown/insert-table" => MdTableInsert, EDITOR;
+    // WEEP's own: a line's heading level and the lists (`editor/md_select.rs`).
+    "weep/markdown/set-paragraph" => MdSetParagraph, EDITOR;
+    "weep/markdown/set-heading-1" => MdSetHeading1, EDITOR;
+    "weep/markdown/set-heading-2" => MdSetHeading2, EDITOR;
+    "weep/markdown/set-heading-3" => MdSetHeading3, EDITOR;
+    "weep/markdown/set-heading-4" => MdSetHeading4, EDITOR;
+    "weep/markdown/set-heading-5" => MdSetHeading5, EDITOR;
+    "weep/markdown/set-heading-6" => MdSetHeading6, EDITOR;
+    "weep/markdown/toggle-bullet-list" => MdToggleBulletList, EDITOR;
+    "weep/markdown/toggle-numbered-list" => MdToggleNumberedList, EDITOR;
+    "weep/markdown/toggle-task-list" => MdToggleTaskList, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
     "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
     "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
@@ -424,6 +435,7 @@ action_table! {
     "debug/edit-watch" => DebugEditWatch, DEBUG_TOOL;
     "debug/delete-watch" => DebugDeleteWatch, DEBUG_TOOL;
     "debug/drop-frame" => DebugDropFrame, DEBUG_TOOL;
+    "debug/reload-changed-classes" => DebugReloadChangedClasses, WORKSPACE;
     "debug/quick-evaluate-expression" => DebugQuickEvaluateExpression, EDITOR;
     "debug/jump-to-tool" => DebugJumpToTool, WORKSPACE;
     "debug/new-tool" => DebugNewTool, WORKSPACE;
@@ -432,6 +444,45 @@ action_table! {
     "debug/console/jump-to-tool" => DebugConsoleJumpToTool, WORKSPACE;
     "debug/console/new-tool" => DebugConsoleNewTool, WORKSPACE;
     "debugger/attach-to-process" => DebuggerAttachToProcess, WORKSPACE;
+    // The Python pack's console: Fleet's two ids, and WEEP's own send (the
+    // editor's selection or statement), interrupt and restart. No chord in
+    // the bundled keymap; in the console Ctrl+C interrupts
+    // (`repl_tool::bind_keys`).
+    "python/console/jump-to-tool" => PythonConsoleJumpToTool, WORKSPACE;
+    "python/console/new-tool" => PythonConsoleNewTool, WORKSPACE;
+    "weep/python/console/send" => PythonConsoleSend, EDITOR;
+    "weep/python/console/interrupt" => PythonConsoleInterrupt, WORKSPACE;
+    "weep/python/console/restart" => PythonConsoleRestart, WORKSPACE;
+    // The C# and F# pack's rung 6 (`docs/csharp.md`): IL and decompiled
+    // C# through ilspycmd, JSON pasted as C# types; WEEP's own (Fleet has
+    // none). The test-to-tested jump, any language whose row names its
+    // tests (`test_names`). None has a chord: IntelliJ's Go to Test
+    // (Ctrl+Shift+T) is Fleet's `tabs/reopen-closed-tab`, which Fleet's
+    // `intellij` preset keeps.
+    "weep/dotnet/show-il-code" => DotnetShowIlCode, EDITOR;
+    "weep/dotnet/show-decompiled-code" => DotnetShowDecompiledCode, EDITOR;
+    "weep/dotnet/paste-json-as-classes" => DotnetPasteJsonAsClasses, EDITOR;
+    "weep/dotnet/paste-json-as-records" => DotnetPasteJsonAsRecords, EDITOR;
+    "weep/goto-test" => GotoTest, EDITOR;
+    // The C# and F# pack's F# Interactive (rung 6): WEEP's own ids, the
+    // Python console's in F#'s words; no chord in the bundled keymap
+    // (Rider's Ctrl+\ is its own); in the console Ctrl+C interrupts.
+    "weep/fsharp/interactive/jump-to-tool" => FsharpInteractiveJumpToTool, WORKSPACE;
+    "weep/fsharp/interactive/new-tool" => FsharpInteractiveNewTool, WORKSPACE;
+    "weep/fsharp/interactive/send" => FsharpInteractiveSend, EDITOR;
+    "weep/fsharp/interactive/interrupt" => FsharpInteractiveInterrupt, WORKSPACE;
+    "weep/fsharp/interactive/restart" => FsharpInteractiveRestart, WORKSPACE;
+    // The C# and F# pack's rung 6: the packages' check, EF Core's commands.
+    "weep/dotnet/packages/jump-to-tool" => DotnetPackagesJumpToTool, WORKSPACE;
+    "weep/dotnet/packages/check" => DotnetPackagesCheck, WORKSPACE;
+    "weep/dotnet/ef/migrations-add" => DotnetEfMigrationsAdd, WORKSPACE;
+    "weep/dotnet/ef/migrations-list" => DotnetEfMigrationsList, WORKSPACE;
+    "weep/dotnet/ef/migrations-remove" => DotnetEfMigrationsRemove, WORKSPACE;
+    "weep/dotnet/ef/migrations-script" => DotnetEfMigrationsScript, WORKSPACE;
+    "weep/dotnet/ef/database-update" => DotnetEfDatabaseUpdate, WORKSPACE;
+    "weep/dotnet/ef/database-drop" => DotnetEfDatabaseDrop, WORKSPACE;
+    "weep/dotnet/ef/dbcontext-list" => DotnetEfDbContextList, WORKSPACE;
+    "weep/dotnet/ef/dbcontext-info" => DotnetEfDbContextInfo, WORKSPACE;
     // M9: the Rust tools (`docs/weep-ids.md`). Fleet's
     // id where it has one (`run/test/show-comparison-failure`), else WEEP's
     // own under `weep/`, which no Fleet id uses. None has a chord in the
@@ -463,9 +514,21 @@ action_table! {
     "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
     // The build tool's tool, any build tool's; `weep/cargo/*` until
     // 2026-12-09, kept as aliases so a user's keymap naming them binds.
-    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    // The C# and F# pack's rung 5: Fleet's ids for its solution tool are
+    // spellings of the build tool's tool's.
+    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" | "dotnet/solution/jump-to-tool" | "dotnet/solution/new-tool" => CargoJumpToTool, WORKSPACE;
     "weep/build/refresh" | "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
     "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
+    // The C# and F# pack's rung 5 (`workspace/dotnet.rs`): Fleet's ids,
+    // the solution tree's twins as spellings; WEEP's own restore.
+    "dotnet/open-solution" => DotnetOpenSolution, WORKSPACE;
+    "dotnet/set-solution" => DotnetSetSolution, WORKSPACE;
+    "dotnet/close-active-solution" => DotnetCloseSolution, WORKSPACE;
+    "dotnet/solution/build-solution" | "dotnet/solution-tree/build-solution" => DotnetBuildSolution, WORKSPACE;
+    "dotnet/solution/rebuild-solution" | "dotnet/solution-tree/rebuild-solution" => DotnetRebuildSolution, WORKSPACE;
+    "dotnet/solution/clean-up-solution" | "dotnet/solution-tree/clean-up-solution" => DotnetCleanSolution, WORKSPACE;
+    "dotnet/solution/build-project" | "dotnet/solution-tree/build-project" => DotnetBuildProject, WORKSPACE;
+    "weep/dotnet/restore" => DotnetRestore, WORKSPACE;
     "weep/coverage/run" => CoverageRun, WORKSPACE;
     "weep/coverage/clear" => CoverageClear, WORKSPACE;
     "weep/run/apply-fix" => RunApplyFix, WORKSPACE;
@@ -509,6 +572,9 @@ action_table! {
     "weep/database/history" => DatabaseHistory, WORKSPACE;
     // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
     "select-toolchain" => SelectToolchain, WORKSPACE;
+    // The Java and Kotlin pack: Fleet's own id, unbound in Fleet's keymaps;
+    // offered where a Java or Kotlin file is (`pack::LANGUAGE_ACTIONS`).
+    "choose-jdk" => ChooseJdk, WORKSPACE;
     // The databases pack, step 6: the data grid's own (`data_grid.rs`,
     // which binds their default chords in its context) and a CSV file's
     // table (`workspace/tables.rs`), WEEP's own: Fleet has no grid.
@@ -540,6 +606,8 @@ action_table! {
     "weep/grid/export-markdown" => GridExportMarkdown, DATA_GRID;
     "weep/grid/export-sql-inserts" => GridExportSqlInserts, DATA_GRID;
     "weep/csv/import" => CsvImport, WORKSPACE;
+    "weep/grid/copy-as-markdown" => GridCopyAsMarkdown, DATA_GRID;
+    "weep/grid/copy-as-sql-inserts" => GridCopyAsSqlInserts, DATA_GRID;
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
@@ -828,6 +896,10 @@ pub fn action_title(id: &str) -> String {
         "debug/delete-watch" => Some("Delete Watch"),
         // Estimate: IntelliJ's title (Fleet's unprobed).
         "debug/drop-frame" => Some("Drop Frame"),
+        // Estimate: IntelliJ's title (Fleet's unprobed).
+        "debug/reload-changed-classes" => Some("Reload Changed Classes"),
+        // Fleet's status item's words for it (observed, `docs/java.md`).
+        "choose-jdk" => Some("Select JDK"),
         "debug/quick-evaluate-expression" => Some("Quick Evaluate Expression"),
         "debug/jump-to-tool" => Some("Jump to Debug Tool"),
         "debug/new-tool" => Some("New Debug Tool"),
@@ -836,6 +908,46 @@ pub fn action_title(id: &str) -> String {
         "debug/console/jump-to-tool" => Some("Jump to Debugger Console Tool"),
         "debug/console/new-tool" => Some("New Debugger Console Tool"),
         "debugger/attach-to-process" => Some("Attach to Process..."),
+        // Fleet 1.48's Actions list (seen 2026-12-22, `docs/fleet-probe.md`).
+        "python/console/jump-to-tool" => Some("Jump to Python REPL Tool"),
+        "python/console/new-tool" => Some("New Python REPL Tool"),
+        // The C# and F# pack's rung 5: Fleet's ids, whose titles were not
+        // seen (Fleet's .NET plugin does not load in the probe): WEEP's
+        // words, estimates.
+        "dotnet/open-solution" => Some("Open Solution..."),
+        "dotnet/set-solution" => Some("Set as Active Solution"),
+        "dotnet/close-active-solution" => Some("Close Active Solution"),
+        "dotnet/solution/build-solution" => Some("Build Solution"),
+        "dotnet/solution/rebuild-solution" => Some("Rebuild Solution"),
+        "dotnet/solution/clean-up-solution" => Some("Clean Solution"),
+        "dotnet/solution/build-project" => Some("Build Project"),
+        "weep/dotnet/restore" => Some("Restore NuGet Packages"),
+        // WEEP's own words (estimates).
+        "weep/python/console/send" => Some("Send to Python REPL"),
+        "weep/python/console/interrupt" => Some("Interrupt Python REPL"),
+        "weep/python/console/restart" => Some("Restart Python REPL"),
+        // The C# and F# pack's rung 6: WEEP's own words (estimates).
+        "weep/dotnet/show-il-code" => Some("Show IL Code"),
+        "weep/dotnet/show-decompiled-code" => Some("Show Decompiled C#"),
+        "weep/dotnet/paste-json-as-classes" => Some("Paste JSON as Classes"),
+        "weep/dotnet/paste-json-as-records" => Some("Paste JSON as Records"),
+        "weep/goto-test" => Some("Go to Test or Tested Code"),
+        "weep/fsharp/interactive/jump-to-tool" => Some("Jump to F# Interactive Tool"),
+        "weep/fsharp/interactive/new-tool" => Some("New F# Interactive Tool"),
+        "weep/fsharp/interactive/send" => Some("Send to F# Interactive"),
+        "weep/fsharp/interactive/interrupt" => Some("Interrupt F# Interactive"),
+        "weep/fsharp/interactive/restart" => Some("Restart F# Interactive"),
+        "weep/dotnet/packages/jump-to-tool" => Some("Jump to NuGet Packages Tool"),
+        "weep/dotnet/packages/check" => Some("Check NuGet Packages"),
+        // `weep_run::dotnet::ef::Command::title`'s words.
+        "weep/dotnet/ef/migrations-add" => Some("EF Core: Add Migration..."),
+        "weep/dotnet/ef/migrations-list" => Some("EF Core: List Migrations"),
+        "weep/dotnet/ef/migrations-remove" => Some("EF Core: Remove Last Migration"),
+        "weep/dotnet/ef/migrations-script" => Some("EF Core: Generate SQL Script..."),
+        "weep/dotnet/ef/database-update" => Some("EF Core: Update Database..."),
+        "weep/dotnet/ef/database-drop" => Some("EF Core: Drop Database"),
+        "weep/dotnet/ef/dbcontext-list" => Some("EF Core: List DbContexts"),
+        "weep/dotnet/ef/dbcontext-info" => Some("EF Core: DbContext Information"),
         // M9: WEEP's own words (Fleet has none of these surfaces), the
         // tools' rows in the form batch 13 settled ("Jump to X Tool").
         "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
@@ -935,6 +1047,8 @@ pub fn action_title(id: &str) -> String {
         "weep/grid/export-markdown" => Some("Export to Markdown..."),
         "weep/grid/export-sql-inserts" => Some("Export to SQL INSERT Statements..."),
         "weep/csv/import" => Some("Import File into Database Table..."),
+        "weep/grid/copy-as-markdown" => Some("Copy as Markdown Table"),
+        "weep/grid/copy-as-sql-inserts" => Some("Copy as SQL INSERT Statements"),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -1563,7 +1677,15 @@ mod tests {
         // formats, a file's import from the tree and from the Database tool.
         // C and C++'s `weep/switch-source-header`.
         // A Markdown table's 17 (`weep/markdown/`, `editor/md_table.rs`).
-        assert_eq!(own.len(), 122);
+        // A Markdown line's heading levels' 7 and the lists' 3
+        // (`editor/md_select.rs`).
+        // The Python console's send, interrupt and restart.
+        // The databases' step 17: the grid's copy as Markdown and as INSERTs.
+        // The C# and F# pack's rung 5: `weep/dotnet/restore`.
+        // The C# and F# pack's rung 6: IL, decompiled C#, JSON's two and
+        // the test jump; F# Interactive's 5, the packages' check and
+        // tool, EF Core's 8 (`weep/dotnet/ef/`).
+        assert_eq!(own.len(), 158);
         assert!(is_editor_action("weep/switch-source-header"));
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
@@ -1864,6 +1986,65 @@ mod tests {
         assert!(bindings("ai/terminal-fix-command").is_empty());
     }
 
+    /// The C# and F# pack's rung 5 (rule 1): Fleet's ids for its solution
+    /// tool are spellings of the build tool's tool's, its builds actions
+    /// of their own with the solution tree's twins as spellings.
+    #[test]
+    fn fleets_solution_ids_bind() {
+        assert_eq!(
+            aliases_of("weep/build/jump-to-tool"),
+            [
+                "weep/cargo/jump-to-tool",
+                "dotnet/solution/jump-to-tool",
+                "dotnet/solution/new-tool"
+            ]
+        );
+        let jump = action_for("weep/build/jump-to-tool").unwrap();
+        assert!(action_for("dotnet/solution/jump-to-tool")
+            .unwrap()
+            .partial_eq(&*jump));
+        for (id, twin) in [
+            (
+                "dotnet/solution/build-solution",
+                "dotnet/solution-tree/build-solution",
+            ),
+            (
+                "dotnet/solution/rebuild-solution",
+                "dotnet/solution-tree/rebuild-solution",
+            ),
+            (
+                "dotnet/solution/clean-up-solution",
+                "dotnet/solution-tree/clean-up-solution",
+            ),
+            (
+                "dotnet/solution/build-project",
+                "dotnet/solution-tree/build-project",
+            ),
+        ] {
+            assert!(
+                ACTION_IDS.contains(&id) && !ACTION_IDS.contains(&twin),
+                "{id}"
+            );
+            assert_eq!(aliases_of(id), [twin]);
+            assert!(action_for(twin)
+                .unwrap()
+                .partial_eq(&*action_for(id).unwrap()));
+            assert_ne!(action_title(id), "Jump to Tool", "{id}");
+        }
+        for id in [
+            "dotnet/open-solution",
+            "dotnet/set-solution",
+            "dotnet/close-active-solution",
+            "weep/dotnet/restore",
+        ] {
+            assert!(ACTION_IDS.contains(&id) && !is_editor_action(id), "{id}");
+        }
+        // What WEEP does not do stays unbound, never renamed.
+        for id in ["dotnet/solution/new-project", "dotnet/reset-build-tools"] {
+            assert!(bindings(id).is_empty(), "{id}");
+        }
+    }
+
     /// 2026-12-09: the build tool's tool's ids are `weep/build/*`, Goto
     /// lists them alone; a user's keymap naming the old `weep/cargo/*`
     /// still binds the same action, its chord shown beside the new id.
@@ -1875,7 +2056,7 @@ mod tests {
         ] {
             assert!(ACTION_IDS.contains(&new), "{new}");
             assert!(!ACTION_IDS.contains(&old), "{old}");
-            assert_eq!(aliases_of(new), [old]);
+            assert_eq!(aliases_of(new).first(), Some(&old));
             let (a, b) = (action_for(new).unwrap(), action_for(old).unwrap());
             assert!(a.partial_eq(&*b), "{old}");
             let bound = bindings(old);

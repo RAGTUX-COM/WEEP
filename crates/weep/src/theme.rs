@@ -1300,6 +1300,24 @@ pub mod metrics {
     /// The thumb sits flush with the island's right edge (Windows probe).
     pub const SCROLLBAR_THUMB: f32 = 6.;
     pub const SCROLLBAR_THUMB_MIN: f32 = 24.;
+    /// WEEP's own `weep.scrollbar.thumb` `wide`, the default (the owner's
+    /// request of 2026-12-21, after VS Code's bar, whose editor thumb fills a
+    /// 14 px track): 12 at rest, as wide as a mark, and 14 under the pointer
+    /// or held. Estimates, not Fleet's; `fleet` keeps the measured 6 and 8.
+    pub const SCROLLBAR_THUMB_WIDE: f32 = 12.;
+    pub const SCROLLBAR_THUMB_WIDE_HOVERED: f32 = 14.;
+    /// WEEP's own `weep.scrollbar.thumb` `vscode` (the owner's request of
+    /// 2026-12-22), from VS Code 1.149's source, not Fleet's: the editor's
+    /// `verticalScrollbarSize` 14, which its slider fills at rest and under
+    /// the pointer alike, and the slider's least length 20.
+    pub const SCROLLBAR_THUMB_VSCODE: f32 = 14.;
+    pub const SCROLLBAR_THUMB_MIN_VSCODE: f32 = 20.;
+    /// Above nought only with `vscode` (`Metrics::for_settings`): the thumb's
+    /// ends are square, its corners rounded by this much, and it has no
+    /// track. 3 is WEEP's own (the owner's request of 2026-12-22; VS Code's
+    /// slider has sharp corners), an estimate.
+    pub const SCROLLBAR_SQUARE: f32 = 0.;
+    pub const SCROLLBAR_CORNER_VSCODE: f32 = 3.;
     /// With the pointer on the bar, or the thumb held, the thumb is 8 wide over a
     /// track of the same 8 (Linux, 2026-12-07, "The scrollbar under the pointer":
     /// 1264-1272 in the editor, 360-368 in Files).
@@ -2720,6 +2738,7 @@ scaled_metrics!(
     scrollbar_thumb_hovered = SCROLLBAR_THUMB_HOVERED,
     scrollbar_hit = SCROLLBAR_HIT,
     scrollbar_track_end = SCROLLBAR_TRACK_END,
+    scrollbar_square = SCROLLBAR_SQUARE,
     popup_scrollbar_thumb = POPUP_SCROLLBAR_THUMB,
     ui_font_size = UI_FONT_SIZE,
     tile_width = TILE_WIDTH,
@@ -3157,6 +3176,29 @@ scaled_metrics!(
 impl Global for Metrics {}
 
 impl Metrics {
+    /// The metrics at `zoom` with the scroll bars' thumb of
+    /// `weep.scrollbar.thumb`: `wide` (WEEP's own 12, 14 under the pointer,
+    /// which is then what takes the pointer too), `vscode` (VS Code's 14 at
+    /// rest and under the pointer, square, no track) or Fleet's.
+    pub fn for_settings(zoom: f32, settings: &weep_settings::Settings) -> Metrics {
+        let mut m = Metrics::at(zoom);
+        match settings.weep_scrollbar_thumb() {
+            "wide" => {
+                m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_WIDE * zoom;
+                m.scrollbar_thumb_hovered = metrics::SCROLLBAR_THUMB_WIDE_HOVERED * zoom;
+            }
+            "vscode" => {
+                m.scrollbar_thumb = metrics::SCROLLBAR_THUMB_VSCODE * zoom;
+                m.scrollbar_thumb_hovered = m.scrollbar_thumb;
+                m.scrollbar_thumb_min = metrics::SCROLLBAR_THUMB_MIN_VSCODE * zoom;
+                m.scrollbar_square = metrics::SCROLLBAR_CORNER_VSCODE * zoom;
+            }
+            _ => {}
+        }
+        m.scrollbar_hit = m.scrollbar_hit.max(m.scrollbar_thumb_hovered);
+        m
+    }
+
     /// The editor's text metrics for the settings: `editor.fontSize` times the
     /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
@@ -3448,6 +3490,13 @@ pub struct Theme {
     pub problem_weak_underline: Hsla,
     pub problem_weak_mark: Hsla,
     pub problem_info_underline: Hsla,
+    /// The proofreader's lines in the IDEs' form (`weep.editor.corner`
+    /// "ide"): WEEP's own keys `weep.proofreading.typo`, `.grammar`,
+    /// `.style`, else the IntelliJ Platform's open-source schemes' colours
+    /// (`docs/fleet-probe.md`, "The proofreader's lines").
+    pub proof_typo: Hsla,
+    pub proof_grammar: Hsla,
+    pub proof_style: Hsla,
     pub problem_unused_text: Hsla,
     pub problem_deprecated_line: Hsla,
     /// `problemsWidget.tag.warning.background.hovered`, the warning and
@@ -3912,12 +3961,20 @@ impl Theme {
             ("weep.markup.link.bracket", "metadata"),
             // `~~struck~~`: Fleet's strike line (its deprecated code's).
             ("weep.markup.strikethrough", "problem.deprecated"),
+            // A code span: a code block's colour (its wash is below).
+            ("weep.markup.code.span", "markup.code.block"),
         ] {
             if !syntax.contains_key(own) {
                 if let Some(a) = attr(fleet) {
                     syntax.insert(own.to_string(), a);
                 }
             }
+        }
+        // A code span's wash where the theme names none: the text's colour
+        // faint (an estimate, `docs/fleet-probe.md`).
+        if let Some(span) = syntax.get_mut("weep.markup.code.span") {
+            span.background
+                .get_or_insert(to_hsla(text_primary.with_alpha(0x1F)));
         }
         let selection_attr = |key: &str| t.attributes(key).and_then(|a| a.background).map(to_hsla);
         let border_attr = |key: &str| t.attributes(key).and_then(|a| a.border).map(to_hsla);
@@ -4101,6 +4158,30 @@ impl Theme {
             problem_weak_mark: attr("problem.warning.weak")
                 .and_then(|a| a.scrollbar_mark)
                 .unwrap_or_else(|| to_hsla(Color::rgb(0x7A, 0x7F, 0x86))),
+            proof_typo: c(
+                "weep.proofreading.typo",
+                if dark {
+                    Color::rgb(0x7E, 0xC4, 0x82)
+                } else {
+                    Color::rgb(0xB0, 0xD1, 0xAB)
+                },
+            ),
+            proof_grammar: c(
+                "weep.proofreading.grammar",
+                if dark {
+                    Color::rgb(0xDB, 0x5C, 0x5C)
+                } else {
+                    Color::rgb(0xDB, 0x3B, 0x4B)
+                },
+            ),
+            proof_style: c(
+                "weep.proofreading.style",
+                if dark {
+                    Color::rgb(0x35, 0x92, 0xC4)
+                } else {
+                    Color::rgb(0x38, 0x9F, 0xD6)
+                },
+            ),
             problem_info_underline: attr("problem.info")
                 .and_then(|a| a.underline)
                 .unwrap_or_else(|| to_hsla(Color::rgb(0xA3, 0x66, 0xC4))),

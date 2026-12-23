@@ -1109,6 +1109,14 @@ impl SyntaxTree {
                 crate::markup::walk_css(root, text, 0, None, &mut out)
             }
             Language::Jig => walk_jig(root, text, &mut out),
+            Language::Go => crate::go::walk(root, text, &mut out),
+            Language::Java => crate::jvm::walk_java(root, text, &mut out),
+            Language::Kotlin => crate::jvm::walk_kotlin(root, text, &mut out),
+            Language::Properties => crate::jvm::walk_properties(root, text, &mut out),
+            Language::Groovy => {}
+            // The module files list nothing (an estimate: Fleet's tool was
+            // not seen on them).
+            Language::GoMod | Language::GoSum | Language::GoWork => {}
             // Symbols are read by code written for each grammar; a pack's
             // has none yet (`docs/plugins.md`, step 2).
             Language::Pack(_) => {}

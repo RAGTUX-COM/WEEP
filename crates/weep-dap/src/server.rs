@@ -49,6 +49,20 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg_attr(windows, allow(dead_code))]
 const SOCKET_PATH_LIMIT: usize = 100;
 
+/// The temporary folder, when its path is too long for the sockets
+/// js-debug makes there (`node-cdp.<pid>-<8 hex>-<n>.sock`, its programs'
+/// way to it): a program would run undebugged. The server is then given a
+/// short one ([`Server::start`]), and the debuggees this one again
+/// (`js.rs`).
+pub(crate) fn long_temp() -> Option<PathBuf> {
+    long_temp_of(std::env::temp_dir())
+}
+
+fn long_temp_of(temp: PathBuf) -> Option<PathBuf> {
+    const NAME: usize = "/node-cdp.4194304-01234567-99.sock".len();
+    (cfg!(unix) && temp.as_os_str().len() + NAME > SOCKET_PATH_LIMIT).then_some(temp)
+}
+
 /// Where a server is told to listen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Listen {
@@ -122,7 +136,13 @@ pub enum Address {
 /// follows `listening at ` (js-debug's `Debug server listening at
 /// 127.0.0.1:8123`, or a socket's path).
 pub fn announced(line: &str) -> Option<Address> {
-    let at = line.split_once("listening at ")?.1.trim();
+    // Delve's `DAP server listening at: 127.0.0.1:40123` has a colon.
+    let at = line.split_once("listening at")?.1;
+    let at = at.strip_prefix(':').unwrap_or(at);
+    if !at.starts_with(' ') {
+        return None;
+    }
+    let at = at.trim();
     if at.is_empty() {
         return None;
     }
@@ -200,8 +220,35 @@ impl Server {
             pipe::name(std::process::id(), n, pipe::secret())
         });
         let folder = listen.folder();
+        let args = listen.args();
+        let env: Vec<(String, String)> = match long_temp() {
+            Some(_) => {
+                let short = folder.clone().unwrap_or_else(|| PathBuf::from("/tmp"));
+                vec![("TMPDIR".into(), short.display().to_string())]
+            }
+            None => Vec::new(),
+        };
+        Server::start_listening(adapter, cwd, stderr, wake, &listen, args, folder, &env)
+    }
+
+    /// [`Server::start`] with the place to listen already chosen: `args`
+    /// follow the adapter's own (how this adapter is told `listen`),
+    /// `folder` is removed with the server, `env` is set on its process.
+    /// Delve's `dlv dap` (`go.rs`) is started this way: one session, on a
+    /// socket in a folder of its own that also takes the program it builds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_listening(
+        adapter: &AdapterCommand,
+        cwd: Option<&std::path::Path>,
+        stderr: Sender<String>,
+        wake: Wake,
+        listen: &Listen,
+        listen_args: Vec<OsString>,
+        folder: Option<PathBuf>,
+        env: &[(String, String)],
+    ) -> Result<Server, String> {
         let mut args: Vec<OsString> = adapter.args.iter().map(|a| a.into()).collect();
-        args.extend(listen.args());
+        args.extend(listen_args);
         let cwd = cwd.filter(|c| c.is_dir());
         let mut cmd = match cwd {
             // Under the workspace's toolchain (its `bin` first on `PATH`),
@@ -222,6 +269,7 @@ impl Server {
                 cmd
             }
         };
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -253,7 +301,7 @@ impl Server {
         let (mut child, job) = spawned;
         #[cfg(not(windows))]
         let mut child = spawned;
-        let watchdog = watchdog(child.id());
+        let watchdog = watchdog(child.id(), folder.as_deref());
         let stdout = child.stdout.take();
         let err = child.stderr.take();
         let mut server = Server {
@@ -291,6 +339,11 @@ impl Server {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// The folder removed with the server, when it has one.
+    pub fn folder(&self) -> Option<&std::path::Path> {
+        self.folder.as_deref()
     }
 
     #[cfg(test)]
@@ -426,7 +479,7 @@ fn remove_folder(folder: &Option<PathBuf>) {
 /// `None` where there are no Unix sockets or no folder could be made:
 /// only then does the server listen on TCP.
 #[cfg(unix)]
-fn socket_folder() -> Option<PathBuf> {
+pub(crate) fn socket_folder() -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
@@ -465,22 +518,27 @@ fn socket_folder_in(base: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(unix))]
-fn socket_folder() -> Option<PathBuf> {
+pub(crate) fn socket_folder() -> Option<PathBuf> {
     None
 }
 
 /// Kills the process group `pgid` when this process is gone: a shell that
 /// reads a pipe only this process holds, in a group of its own (a
-/// terminal's Ctrl+C ends WEEP, not it), and kills on the pipe's end.
+/// terminal's Ctrl+C ends WEEP, not it), and on the pipe's end kills and
+/// removes `folder` (the socket's, which this process no longer can). No
+/// `--` before the group: dash, Debian's `/bin/sh`, takes it for a number
+/// and kills nothing. `rm` by `PATH`: NixOS has no `/bin/rm`.
 #[cfg(unix)]
-fn watchdog(pgid: u32) -> Option<Child> {
+pub(crate) fn watchdog(pgid: u32, folder: Option<&std::path::Path>) -> Option<Child> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("/bin/sh");
     cmd.args([
         "-c",
-        "while read -r _; do :; done; kill -KILL -- \"-$0\" 2>/dev/null",
+        "while read -r _; do :; done; kill -KILL \"-$0\" 2>/dev/null; \
+         [ -z \"$1\" ] || rm -rf -- \"$1\"",
         &pgid.to_string(),
     ])
+    .arg(folder.unwrap_or(std::path::Path::new("")))
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
     .stderr(Stdio::null())
@@ -489,12 +547,12 @@ fn watchdog(pgid: u32) -> Option<Child> {
 }
 
 #[cfg(not(unix))]
-fn watchdog(_pgid: u32) -> Option<Child> {
+pub(crate) fn watchdog(_pgid: u32, _folder: Option<&std::path::Path>) -> Option<Child> {
     None
 }
 
 #[cfg(unix)]
-fn kill_group(pgid: u32) {
+pub(crate) fn kill_group(pgid: u32) {
     if let Ok(group) = libc::pid_t::try_from(pgid) {
         if group > 1 {
             unsafe {
@@ -505,7 +563,7 @@ fn kill_group(pgid: u32) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pgid: u32) {}
+pub(crate) fn kill_group(_pgid: u32) {}
 
 #[cfg(test)]
 mod tests {
@@ -527,6 +585,18 @@ mod tests {
                 "/run/user/1000/weep-dap-1-0-0/dap"
             )))
         );
+        // Delve's, with a colon; on a Unix socket its path.
+        assert_eq!(
+            announced("DAP server listening at: 127.0.0.1:42323"),
+            Some(Address::Tcp("127.0.0.1".into(), 42323))
+        );
+        assert_eq!(
+            announced("DAP server listening at: /run/user/1000/weep-dap-1-0-0/dap"),
+            Some(Address::Path(PathBuf::from(
+                "/run/user/1000/weep-dap-1-0-0/dap"
+            )))
+        );
+        assert_eq!(announced("listening at:127.0.0.1:1"), None);
         assert_eq!(announced("Debug server listening at "), None);
         assert_eq!(announced("something else"), None);
         assert_eq!(announced("listening at host:port"), None);
@@ -642,5 +712,37 @@ mod tests {
         let short = socket_folder_in(std::path::Path::new("/tmp")).unwrap();
         assert!(short.starts_with("/tmp"));
         std::fs::remove_dir_all(short).unwrap();
+    }
+    /// WEEP killed (its pipe to the watchdog ends): the group dies and the
+    /// socket's folder goes with it.
+    #[cfg(unix)]
+    #[test]
+    fn the_watchdog_kills_the_group_and_removes_the_folder() {
+        use std::os::unix::process::CommandExt;
+        let folder = socket_folder().expect("a folder for the socket");
+        std::fs::write(folder.join("dap"), "").unwrap();
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut dog = watchdog(child.id(), Some(&folder)).expect("/bin/sh");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(folder.is_dir());
+        drop(dog.stdin.take());
+        dog.wait().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_long_temporary_folder_is_not_js_debugs() {
+        let long = PathBuf::from("/").join("x".repeat(90));
+        assert_eq!(long_temp_of(long.clone()), cfg!(unix).then_some(long));
+        assert_eq!(long_temp_of(PathBuf::from("/tmp")), None);
+        // macOS' own.
+        let mac = "/var/folders/mk/xslmjxx967v6717fv1xy14540000gn/T/";
+        assert_eq!(long_temp_of(PathBuf::from(mac)), None);
     }
 }

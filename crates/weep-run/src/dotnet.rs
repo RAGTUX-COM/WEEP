@@ -46,6 +46,14 @@
 //!   and `noHotReload` (WEEP's, default true: no Hot Reload armed unasked;
 //!   false adds `--non-interactive`, as a run's standard input is closed).
 //!
+//! - `weep.dotnet-build` (rung 5, the build tool's rows): `dotnet build`,
+//!   `clean`, `restore` or `pack` of a solution, a project or a folder;
+//!   fields `path` (against the workspace's root; none: the root),
+//!   `action` (`build`, the default, `rebuild`, `clean`, `restore`,
+//!   `pack`), `configuration` and `args` ([`build_line`]). `restore` is
+//!   the one line here that fetches: it is started by the user's click
+//!   alone.
+//!
 //! Every line carries `--no-restore` where the command takes it (`dotnet
 //! fsi` has no restore of its own; a script's `#r "nuget: ..."` is the
 //! user's): restore is the user's click (rung 5). A run that fails for
@@ -54,6 +62,14 @@
 //! The folder a row runs in when it names no `workingDir`: the project's
 //! (as `cd <project>; dotnet run` does), the script's or the program's
 //! file's (an estimate; Rider's own default was not seen).
+
+pub mod debug;
+pub mod ef;
+pub mod ilspy;
+pub mod json_classes;
+pub mod packages;
+pub mod sdks;
+pub mod solution;
 
 use crate::config::RunConfig;
 use serde_json::{json, Value};
@@ -72,6 +88,8 @@ pub const FILE: &str = "weep.dotnet-file";
 pub const WATCH: &str = "weep.dotnet-watch";
 /// Fleet's `dotnet-test-experimental` type (rung 3, [`test_line`]).
 pub const TEST: &str = "dotnet-test-experimental";
+/// WEEP's build type (rung 5, [`build_line`]).
+pub const BUILD: &str = "weep.dotnet-build";
 
 /// The host every row starts: the bare name the toolchain resolves (the
 /// .NET SDK's kind, its chosen install).
@@ -82,7 +100,10 @@ pub const PROJECT_EXTENSIONS: [&str; 2] = ["csproj", "fsproj"];
 
 /// Whether rows of this run.json type are made into commands here.
 pub fn is_row(kind: &str) -> bool {
-    matches!(kind, PROJECT | LAUNCH_SETTINGS | FSI | FILE | WATCH | TEST)
+    matches!(
+        kind,
+        PROJECT | LAUNCH_SETTINGS | FSI | FILE | WATCH | TEST | BUILD
+    )
 }
 
 /// What a row runs, and where when it names no `workingDir`.
@@ -91,6 +112,27 @@ pub struct Line {
     pub program: String,
     pub args: Vec<String>,
     pub dir: Option<PathBuf>,
+}
+
+impl Line {
+    /// The run tool's command of this line (rung 6's EF Core steps): in
+    /// its folder (else `root`), under WEEP's .NET environment there.
+    pub fn command(&self, root: &Path) -> crate::Command {
+        let cwd = self.dir.clone().unwrap_or_else(|| root.to_path_buf());
+        let display = std::iter::once(self.program.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::Command {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            // Rung 5's D.12: the resolver's switch on a line that never
+            // restores (EF Core's build step).
+            env: line_environment(&self.args, &cwd),
+            cwd,
+            display,
+        }
+    }
 }
 
 fn text(row: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Option<String> {
@@ -200,6 +242,11 @@ pub fn row_line(row: &RunConfig, root: &Path, x: &dyn Fn(&str) -> String) -> Res
             args = line.args;
             line.dir.unwrap_or_else(|| root.to_path_buf())
         }
+        BUILD => {
+            let line = build_line(row, root, x)?;
+            args = line.args;
+            line.dir.unwrap_or_else(|| root.to_path_buf())
+        }
         FSI | FILE => {
             let file = text(row, "file", x)
                 .ok_or_else(|| format!("'{}' names no file to run", row.name))?;
@@ -234,6 +281,134 @@ pub fn row_line(row: &RunConfig, root: &Path, x: &dyn Fn(&str) -> String) -> Res
     })
 }
 
+// ---- build (rung 5) --------------------------------------------------------------
+
+/// What a `weep.dotnet-build` row does.
+pub const BUILD_ACTIONS: [&str; 5] = ["build", "rebuild", "clean", "restore", "pack"];
+
+/// The arguments every build line ends with: no banner, and MSBuild's
+/// plain console logger, not its terminal one (whose lines are redrawn).
+/// Its summary says each error a second time (`-clp:NoSummary` is not
+/// taken: `dotnet build` asks for the summary itself, SDK 10.0.404), so
+/// whoever reads the lines counts each once.
+const BUILD_OUTPUT: [&str; 2] = ["--nologo", "-tl:off"];
+
+/// The command of a `weep.dotnet-build` row: `dotnet <verb> [<path>]
+/// [--no-restore] [-c <configuration>] --nologo -tl:off [<args>]`, in the target's folder. `build` and `pack` say
+/// `--no-restore`, `rebuild` is `build --no-restore --no-incremental`,
+/// `clean` restores nothing by itself, and `restore` is the restore: the
+/// one line that may fetch, which only a click starts. The user's own
+/// `dotnet.build.restoreBeforeBuild` takes the `--no-restore` off again
+/// ([`apply_build_settings`]).
+pub fn build_line(
+    row: &RunConfig,
+    root: &Path,
+    x: &dyn Fn(&str) -> String,
+) -> Result<Line, String> {
+    let action = text(row, "action", x).unwrap_or_else(|| "build".into());
+    if !BUILD_ACTIONS.contains(&action.as_str()) {
+        return Err(format!(
+            "'{}': the action '{action}' is none of {}",
+            row.name,
+            BUILD_ACTIONS.join(", ")
+        ));
+    }
+    let path = match text(row, "path", x) {
+        Some(p) => {
+            let path = under(root, &p);
+            if !path.exists() {
+                return Err(format!("'{}': {} is not there", row.name, path.display()));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let dir = path
+        .as_deref()
+        .map(project_dir)
+        .unwrap_or_else(|| root.to_path_buf());
+    let verb = if action == "rebuild" {
+        "build"
+    } else {
+        action.as_str()
+    };
+    let mut args: Vec<String> = vec![verb.into()];
+    args.extend(path.map(|p| p.display().to_string()));
+    match action.as_str() {
+        "build" | "pack" => args.push("--no-restore".into()),
+        "rebuild" => args.extend(["--no-restore".into(), "--no-incremental".into()]),
+        _ => {}
+    }
+    if action != "restore" {
+        if let Some(configuration) = text(row, "configuration", x) {
+            args.extend(["--configuration".into(), configuration]);
+        }
+    }
+    args.extend(BUILD_OUTPUT.iter().map(|a| a.to_string()));
+    args.extend(row.args.iter().map(|a| x(a)));
+    Ok(Line {
+        program: PROGRAM.into(),
+        args,
+        dir: Some(dir),
+    })
+}
+
+/// A `weep.dotnet-build` row doing `action` to the solution, project or
+/// folder at `target`.
+pub fn build_row(name: &str, target: &Path, root: &Path, action: &str) -> Value {
+    json!({
+        "type": BUILD,
+        "name": name,
+        "path": relative(target, root),
+        "action": action,
+    })
+}
+
+/// Fleet's two build keys laid on a `weep.dotnet-build` row's command
+/// (`args` and `env`, as [`row_line`] and the environment made them):
+/// with `restore` (`dotnet.build.restoreBeforeBuild`, the user's own) a
+/// build's `--no-restore` is taken off and with it the resolver's switch
+/// ([`sdks::guard`]), a restore being wanted; `parallel`
+/// (`dotnet.build.parallelProcessCount`) is MSBuild's `-m:<n>`, for
+/// every action.
+pub fn apply_build_settings(
+    args: &mut Vec<String>,
+    env: &mut Vec<(String, String)>,
+    restore: bool,
+    parallel: Option<u32>,
+) {
+    if restore && args.iter().any(|a| a == "--no-restore") {
+        args.retain(|a| a != "--no-restore");
+        env.retain(|(name, _)| name != sdks::SWITCH.0 && name != sdks::NO_SERVER.0);
+    }
+    if let Some(n) = parallel.filter(|n| *n > 0) {
+        if !args
+            .iter()
+            .any(|a| a.starts_with("-m:") || a.starts_with("-maxcpucount"))
+        {
+            let at = args
+                .iter()
+                .position(|a| a == BUILD_OUTPUT[0])
+                .unwrap_or(args.len());
+            args.insert(at, format!("-m:{n}"));
+        }
+    }
+}
+
+/// The variables a `dotnet` command line started in `cwd` gets: WEEP's
+/// .NET environment ([`environment`]) and, where a project it builds
+/// names an SDK this machine has nowhere, the switch that keeps MSBuild's
+/// NuGet SDK resolver from fetching it ([`sdks::guard`]), with the line
+/// kept off the MSBuild server, which reads no switch ([`sdks::NO_SERVER`]).
+pub fn line_environment(args: &[String], cwd: &Path) -> Vec<(String, String)> {
+    let mut all = environment(cwd);
+    if let Some(switch) = sdks::guard(args, cwd) {
+        all.push(switch);
+        all.push((sdks::NO_SERVER.0.to_string(), sdks::NO_SERVER.1.to_string()));
+    }
+    all
+}
+
 /// The variables a .NET row's process gets before the row's own: WEEP's
 /// .NET environment for a process started in `dir`, the install chosen
 /// for the workspace as `DOTNET_ROOT` (`weep_toolchain::environment_of_at`).
@@ -244,6 +419,31 @@ pub fn environment(dir: &Path) -> Vec<(String, String)> {
         .into_iter()
         .map(|(name, value)| (name, value.unwrap_or_default()))
         .collect()
+}
+
+// ---- `dotnet tool` installs of WEEP's own ----------------------------------------
+
+/// The folder of WEEP's config folder that holds the .NET tools WEEP
+/// installs on the user's click and that are no language server (those
+/// are in `servers/`): `tools/<tool>`, one folder a tool (ILSpy's
+/// `ilspycmd`, EF Core's `dotnet-ef`).
+pub const TOOLS_FOLDER: &str = "tools";
+
+/// The folder of the .NET tool `tool` under WEEP's config folder `config`.
+pub fn tool_folder(config: &Path, tool: &str) -> PathBuf {
+    config.join(TOOLS_FOLDER).join(tool)
+}
+
+/// `dotnet tool install`'s arguments that put `tool` into `folder` (run
+/// there, on the user's click; never updated by WEEP).
+pub fn tool_install_args(folder: &Path, tool: &str) -> Vec<String> {
+    vec![
+        "tool".into(),
+        "install".into(),
+        "--tool-path".into(),
+        folder.display().to_string(),
+        tool.into(),
+    ]
 }
 
 // ---- projects --------------------------------------------------------------------
@@ -638,6 +838,19 @@ fn check_profile(row: &str, project_dir: &Path, name: &str) -> Result<(), String
 /// (the project the error names, else the run's `--project` or `--file`),
 /// and that WEEP does not restore by itself. `None` for any other line.
 pub fn restore_words(line: &str, args: &[String]) -> Option<String> {
+    // An SDK of the project's that only a restore brings: the resolver's
+    // own line under WEEP's switch (`sdks`), `<project> : error :   The
+    // NuGetSdkResolver did not resolve this SDK because it was disabled
+    // by the MSBUILDDISABLENUGETSDKRESOLVER environment variable.`
+    if line.contains(sdks::SWITCH.0) {
+        let target = line
+            .split_once(" : ")
+            .map(|(project, _)| project.trim().to_string())
+            .filter(|p| !p.is_empty())?;
+        return Some(format!(
+            "{target} names an SDK that is not on this machine, so it cannot be built: dotnet restore {target}. WEEP does not restore by itself"
+        ));
+    }
     if !line.contains("NETSDK1004") {
         return None;
     }
@@ -659,6 +872,27 @@ pub fn restore_words(line: &str, args: &[String]) -> Option<String> {
     Some(format!(
         "{target} is not restored, so it cannot be built: dotnet restore {target}. WEEP does not restore by itself"
     ))
+}
+
+/// What a not-restored notice offers to restore (rung 5's Restore link):
+/// the solution or project file it names first, [`restore_words`]' or a
+/// server's ("`<project>` is not restored: ..."), where that file is
+/// there. `None` for any other text, and for a file-based program's
+/// notice (its restore is its own run's).
+pub fn restore_target(notice: &str) -> Option<PathBuf> {
+    let named = [
+        " is not restored",
+        " names an SDK that is not on this machine",
+    ]
+    .iter()
+    .find_map(|mark| notice.split_once(mark))
+    .map(|(before, _)| PathBuf::from(before.trim()))?;
+    let known = solution::is_solution(&named)
+        || named
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| PROJECT_EXTENSIONS.contains(&e));
+    (known && named.is_file()).then_some(named)
 }
 
 // ---- tests (rung 3) --------------------------------------------------------------
@@ -814,7 +1048,7 @@ pub fn filter_value(value: &str) -> String {
 /// trait (`TestCategory=` for NUnit and MSTest, `Category=` for xUnit's
 /// trait); `items`, more namespaces and categories of the same `path`,
 /// any of which. Each given part narrows: they are joined with `&`.
-fn test_filter(row: &RunConfig, x: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
+pub fn test_filter(row: &RunConfig, x: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(id) = text(row, "testId", x) {
         parts.push(format!("FullyQualifiedName={}", filter_value(&id)));
@@ -948,7 +1182,7 @@ pub fn test_row(name: &str, project: &Path, root: &Path) -> Value {
 /// The project files among a workspace's files (paths relative to `root`,
 /// as the file index has them; `bin` and `obj` left out) whose text
 /// `keep` takes, each with its name, path and text, by path.
-fn projects_among(
+pub(crate) fn projects_among(
     root: &Path,
     projects: &[&str],
     keep: &dyn Fn(&Path, &str) -> bool,
@@ -1018,5 +1252,7 @@ pub fn offered_test_rows(root: &Path, projects: &[&str], existing: &[RunConfig])
         .collect()
 }
 
+#[cfg(test)]
+mod rung6_tests;
 #[cfg(test)]
 mod tests;

@@ -35,6 +35,8 @@ pub struct Pasted {
     pub skipped: Vec<(String, String)>,
     /// The passwords found and left out.
     pub passwords: usize,
+    /// The connections taken with something left out: the name and what.
+    pub notes: Vec<(String, String)>,
 }
 
 /// Reads the clipboard's text: WEEP's row (an object), rows (an array) or
@@ -52,6 +54,7 @@ pub fn paste(text: &str, root: &Path) -> Result<Pasted, String> {
             rows: imported.rows,
             skipped: imported.skipped,
             passwords: imported.passwords,
+            notes: imported.notes,
         });
     }
     Err("the clipboard holds no connection: WEEP's JSON row or DataGrip's data source".to_string())

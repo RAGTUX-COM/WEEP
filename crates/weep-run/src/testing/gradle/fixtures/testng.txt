@@ -1,0 +1,44 @@
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.4/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :compileJava
+> Task :processResources NO-SOURCE
+> Task :classes
+> Task :compileTestJava
+> Task :processTestResources NO-SOURCE
+> Task :testClasses
+
+> Task :test FAILED
+##weep-test {"e":"task","task":":test","dir":"@DIR@"}
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+##weep-test {"e":"out","task":":test","name":"Gradle Test Executor 1","cls":null,"err":true,"text":"SLF4J: Failed to load class \"org.slf4j.impl.StaticLoggerBinder\".\n"}
+##weep-test {"e":"out","task":":test","name":"Gradle Test Executor 1","cls":null,"err":true,"text":"SLF4J: Defaulting to no-operation (NOP) logger implementation\n"}
+##weep-test {"e":"out","task":":test","name":"Gradle Test Executor 1","cls":null,"err":true,"text":"SLF4J: See http://www.slf4j.org/codes.html#StaticLoggerBinder for further details.\n"}
+##weep-test {"e":"suite","task":":test","name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest","in":[]}
+##weep-test {"e":"start","task":":test","name":"doubles","cls":"demo.CalcTest","display":"doubles","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"doubles","cls":"demo.CalcTest","display":"doubles","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}],"result":"SUCCESS","ms":3,"failures":[]}
+##weep-test {"e":"start","task":":test","name":"halves","cls":"demo.CalcTest","display":"halves","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"halves","cls":"demo.CalcTest","display":"halves","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}],"result":"FAILURE","ms":2,"failures":[{"message":"half of four expected [3] but found [2]","type":"java.lang.AssertionError","stack":"java.lang.AssertionError: half of four expected [3] but found [2]\n\tat org.testng.Assert.fail(Assert.java:111)\n\tat org.testng.Assert.failNotEquals(Assert.java:1578)\n\tat org.testng.Assert.assertEqualsImpl(Assert.java:150)\n\tat org.testng.Assert.assertEquals(Assert.java:132)\n\tat org.testng.Assert.assertEquals(Assert.java:1419)\n\tat org.testng.Assert.assertEquals(Assert.java:1383)\n\tat demo.CalcTest.halves(CalcTest.java:16)\n\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)\n\tat org.testng.internal.invokers.MethodInvocationHelper.invokeMethod(MethodInvocationHelper.java:141)\n\tat org.testng.internal.invokers.TestInvoker.invokeMethod(TestInvoker.java:686)\n\tat org.testng.internal.invokers.TestInvoker.invokeTestMethod(TestInvoker.java:230)\n\tat org.testng.internal.invokers.MethodRunner.runInSequence(MethodRunner.java:63)\n\tat org.testng.internal.invokers.TestInvoker$MethodInvocationAgent.invoke(TestInvoker.java:992)\n\tat org.testng.internal.invokers.TestInvoker.invokeTestMethods(TestInvoker.java:203)\n\tat org.testng.internal.invokers.TestMethodWorker.invokeTestMethods(TestMethodWorker.java:154)\n\tat org.testng.internal.invokers.TestMethodWorker.run(TestMethodWorker.java:134)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)\n\tat org.testng.TestRunner.privateRun(TestRunner.java:739)\n\tat org.testng.TestRunner.run(TestRunner.java:614)\n\tat org.testng.SuiteRunner.runTest(SuiteRunner.java:421)\n\tat org.testng.SuiteRunner.runSequentially(SuiteRunner.java:413)\n\tat org.testng.SuiteRunner.privateRun(SuiteRunner.java:373)\n\tat org.testng.SuiteRunner.run(SuiteRunner.java:312)\n\tat org.testng.SuiteRunnerWorker.runSuite(SuiteRunnerWorker.java:52)\n\tat org.testng.SuiteRunnerWorker.run(SuiteRunnerWorker.java:95)\n\tat org.testng.TestNG.runSuitesSequentially(TestNG.java:1274)\n\tat org.testng.TestNG.runSuitesLocally(TestNG.java:1208)\n\tat org.testng.TestNG.runSuites(TestNG.java:1112)\n\tat org.testng.TestNG.run(TestNG.java:1079)\n\tat org.gradle.api.internal.tasks.testing.testng.TestNGTestClassProcessor.runTests(TestNGTestClassProcessor.java:153)\n\tat org.gradle.api.internal.tasks.testing.testng.TestNGTestClassProcessor.stop(TestNGTestClassProcessor.java:95)\n\tat org.gradle.api.internal.tasks.testing.SuiteTestClassProcessor.stop(SuiteTestClassProcessor.java:63)\n\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)\n\tat org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:36)\n\tat org.gradle.internal.dispatch.ReflectionDispatch.dispatch(ReflectionDispatch.java:24)\n\tat org.gradle.internal.dispatch.ContextClassLoaderDispatch.dispatch(ContextClassLoaderDispatch.java:33)\n\tat org.gradle.internal.dispatch.ProxyDispatchAdapter$DispatchingInvocationHandler.invoke(ProxyDispatchAdapter.java:92)\n\tat jdk.proxy1/jdk.proxy1.$Proxy4.stop(Unknown Source)\n\tat org.gradle.api.internal.tasks.testing.worker.TestWorker$3.run(TestWorker.java:200)\n\tat org.gradle.api.internal.tasks.testing.worker.TestWorker.executeAndMaintainThreadName(TestWorker.java:132)\n\tat org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:103)\n\tat org.gradle.api.internal.tasks.testing.worker.TestWorker.execute(TestWorker.java:63)\n\tat org.gradle.process.internal.worker.child.ActionExecutionWorker.execute(ActionExecutionWorker.java:56)\n\tat org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:122)\n\tat org.gradle.process.internal.worker.child.SystemApplicationClassLoaderWorker.call(SystemApplicationClassLoaderWorker.java:72)\n\tat worker.org.gradle.process.internal.worker.GradleWorkerMain.run(GradleWorkerMain.java:69)\n\tat worker.org.gradle.process.internal.worker.GradleWorkerMain.main(GradleWorkerMain.java:74)\n","assertion":true}]}
+
+Gradle suite > Gradle test > demo.CalcTest > halves FAILED
+    java.lang.AssertionError at CalcTest.java:16
+##weep-test {"e":"start","task":":test","name":"roundTrip[0](1)","cls":"demo.CalcTest","display":"roundTrip[0](1)","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"roundTrip[0](1)","cls":"demo.CalcTest","display":"roundTrip[0](1)","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}],"result":"SUCCESS","ms":1,"failures":[]}
+##weep-test {"e":"start","task":":test","name":"roundTrip[1](2)","cls":"demo.CalcTest","display":"roundTrip[1](2)","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"roundTrip[1](2)","cls":"demo.CalcTest","display":"roundTrip[1](2)","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"demo.CalcTest"}],"result":"SUCCESS","ms":0,"failures":[]}
+##weep-test {"e":"suite-end","task":":test","name":"demo.CalcTest","cls":"demo.CalcTest","result":"FAILURE","failures":[]}
+##weep-test {"e":"task-end","task":":test","result":"FAILURE","ms":516}
+
+4 tests completed, 1 failed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':test'.
+> There were failing tests. See the report at: file://@DIR@/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 6s
+3 actionable tasks: 3 executed

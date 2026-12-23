@@ -383,6 +383,18 @@ impl Settings {
         self.bool("weep.pypi.registryLookups").unwrap_or(false)
     }
 
+    /// `weep.nuget.registryLookups` (the C# and F# pack's decision 8):
+    /// whether WEEP may ask nuget.org. Rung 5's package help in project
+    /// files (`weep_dotnet`'s manifest help, whose `lookups_key` this is,
+    /// with its Settings row) and rung 6's packages' check (`dotnet list
+    /// package --vulnerable`, `--deprecated`, `--outdated`) both go by it,
+    /// and both only for a project whose package sources are nuget.org
+    /// alone. Off by default. Read from the user's own settings alone, as
+    /// the other lookups keys.
+    pub fn weep_nuget_registry_lookups(&self) -> bool {
+        self.bool("weep.nuget.registryLookups").unwrap_or(false)
+    }
+
     // Packs (`docs/plugins.md`, step 1). Read from the user's own settings
     // alone: `weep_pack::Selection::from_user` is handed `Settings::load`'s,
     // never one with a workspace's keys over it.
@@ -520,6 +532,8 @@ impl Settings {
     /// the owner's choice 2026-12-20): a counter per kind of problem present
     /// with buttons to the previous and next one, and a file's layouts (text,
     /// text and preview, preview) as toggles at the end of its tab row.
+    /// With `ide` the proofreader's and spellchecker's lines are the IDEs'
+    /// too (waves and dots in their colours, `docs/fleet-probe.md`).
     /// `fleet` is Fleet's: one status badge, the layout button under it. An
     /// unknown value is `ide`.
     pub fn weep_editor_corner(&self) -> &str {
@@ -527,6 +541,21 @@ impl Settings {
             Some(s @ ("ide" | "fleet")) => s,
             _ => "ide",
         }
+    }
+
+    /// `weep.editor.underlineTags`: a markup tag's name (HTML's, JSX's)
+    /// underlined in its own colour, as the JetBrains IDEs draw it. True.
+    pub fn weep_editor_underline_tags(&self) -> bool {
+        self.bool("weep.editor.underlineTags").unwrap_or(true)
+    }
+
+    /// `weep.editor.documentationZoom`: the documentation card's text size
+    /// against the interface's (its menu's font size rows), 0.5 to 2. 1.
+    pub fn weep_editor_documentation_zoom(&self) -> f32 {
+        let zoom = self
+            .get("weep.editor.documentationZoom")
+            .and_then(|v| v.as_f64());
+        zoom.map_or(1., |z| (z as f32).clamp(0.5, 2.))
     }
 
     /// `weep.editor.softWrapMarks`: where a soft-wrapped line shows its wrap
@@ -544,6 +573,14 @@ impl Settings {
         }
     }
 
+    /// `weep.editor.dragAndDrop`: selected text is moved by dragging it
+    /// with the mouse, copied with Ctrl (VS Code's `editor.dragAndDrop`; the
+    /// JetBrains IDEs' "Move code fragments with drag-and-drop"). Fleet has
+    /// no such key. On by default, the owner's request of 2026-12-21.
+    pub fn weep_editor_drag_and_drop(&self) -> bool {
+        self.bool("weep.editor.dragAndDrop").unwrap_or(true)
+    }
+
     /// `weep.editor.whitespaceInSelection`: spaces and tabs shown inside
     /// selected text while `editor.renderWhitespace` is off (VS Code's
     /// `"editor.renderWhitespace": "selection"`, its default; Fleet has no
@@ -551,6 +588,63 @@ impl Settings {
     pub fn weep_editor_whitespace_in_selection(&self) -> bool {
         self.bool("weep.editor.whitespaceInSelection")
             .unwrap_or(true)
+    }
+
+    /// `weep.markdown.foldLinks`: a Markdown link's address is drawn folded
+    /// in the editor, `[text](…)`, until its mark is clicked
+    /// (the owner's request of 2026-12-21, after the JetBrains IDEs' folded
+    /// link destinations). On by default; the text is never changed.
+    pub fn weep_markdown_fold_links(&self) -> bool {
+        self.bool("weep.markdown.foldLinks").unwrap_or(true)
+    }
+
+    /// `weep.scrollbar.thumb`: how wide the scroll bars' thumb is, `wide`
+    /// (the default, the owner's request of 2026-12-21 after VS Code's bar:
+    /// 12 px, 14 under the pointer), `fleet` (Fleet's measured 6 and 8) or
+    /// `vscode` (VS Code's editor bar, the owner's request of 2026-12-22:
+    /// 14 px with square ends and no track, the editor's there while the
+    /// pointer is over the editor). The narrower bars of popups and menus
+    /// keep their own widths. An unknown value is `wide`.
+    pub fn weep_scrollbar_thumb(&self) -> &str {
+        match self.str("weep.scrollbar.thumb") {
+            Some(s @ ("wide" | "fleet" | "vscode")) => s,
+            _ => "wide",
+        }
+    }
+
+    /// `weep.editor.proofreadingMarks`: whether typos and the proofreader's
+    /// grammar and style suggestions mark their rows on the editor's scroll
+    /// bar, beside the problems' marks. Off by default (the owner's request
+    /// of 2026-12-21: the bar shows the errors and warnings); Fleet marks a
+    /// typo's row in `problem.info`.
+    pub fn weep_editor_proofreading_marks(&self) -> bool {
+        self.bool("weep.editor.proofreadingMarks").unwrap_or(false)
+    }
+
+    /// `weep.editor.currentLineHighlight`: what the current line's wash
+    /// (`editor.activeLineHighlightEnabled`) covers on a soft-wrapped line,
+    /// `row` (the default, the owner's choice of 2026-12-21: the display
+    /// row the caret is on, as the JetBrains IDEs wash it) or `line`
+    /// (Fleet's: every row of the line, as one box). An unknown value is
+    /// `row`.
+    pub fn weep_editor_current_line_highlight(&self) -> &str {
+        match self.str("weep.editor.currentLineHighlight") {
+            Some(s @ ("row" | "line")) => s,
+            _ => "row",
+        }
+    }
+
+    /// `weep.html.obsoleteAttributes`: how an obsolete HTML attribute
+    /// (`align` on a `<p>`) is reported in HTML files and in a Markdown
+    /// file's HTML, after the JetBrains IDEs' "Obsolete attribute"
+    /// inspection: `warning` (the default, as theirs), `weakWarning` or
+    /// `off`. An unknown value is `warning`. The owner's request of
+    /// 2026-12-21.
+    pub fn weep_html_obsolete_attributes(&self) -> &str {
+        match self.str("weep.html.obsoleteAttributes") {
+            Some(s @ ("warning" | "weakWarning" | "off")) => s,
+            _ => "warning",
+        }
     }
 
     /// `weep.editor.cornerCompact`: the "ide" corner shows only the worst
@@ -1002,10 +1096,11 @@ impl Settings {
 
     /// `editor.alwaysShowVerticalScrollbar`: "Always show vertical
     /// scrollbar"; off, the editor's bar shows for a while after a scroll and
-    /// under the pointer. True (Fleet's page, the 1.48.261 probe).
+    /// under the pointer. True (Fleet's page, the 1.48.261 probe); unset
+    /// with `weep.scrollbar.thumb` `vscode`, false, VS Code's `auto`.
     pub fn editor_always_show_vertical_scrollbar(&self) -> bool {
         self.bool("editor.alwaysShowVerticalScrollbar")
-            .unwrap_or(true)
+            .unwrap_or(self.weep_scrollbar_thumb() != "vscode")
     }
 
     /// `editor.alwaysShowHorizontalScrollbar`: as the vertical one. False
@@ -1765,6 +1860,68 @@ mod tests {
     }
 
     #[test]
+    fn the_scroll_bar_is_wide_and_carries_no_proofreading_by_default() {
+        let s = Settings::parse("{}").unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "wide");
+        assert!(s.weep_markdown_fold_links());
+        assert!(!s.weep_editor_proofreading_marks());
+        let s = Settings::parse(
+            r#"{"weep.scrollbar.thumb": "fleet", "weep.editor.proofreadingMarks": true}"#,
+        )
+        .unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "fleet");
+        assert!(s.weep_editor_proofreading_marks());
+        let s = Settings::parse(r#"{"weep.scrollbar.thumb": 14}"#).unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "wide");
+        assert!(s.editor_always_show_vertical_scrollbar());
+        // VS Code's bar comes and goes with the pointer unless the key says otherwise.
+        let s = Settings::parse(r#"{"weep.scrollbar.thumb": "vscode"}"#).unwrap();
+        assert_eq!(s.weep_scrollbar_thumb(), "vscode");
+        assert!(!s.editor_always_show_vertical_scrollbar());
+        let s = Settings::parse(
+            r#"{"weep.scrollbar.thumb": "vscode", "editor.alwaysShowVerticalScrollbar": true}"#,
+        )
+        .unwrap();
+        assert!(s.editor_always_show_vertical_scrollbar());
+    }
+
+    #[test]
+    fn the_current_line_wash_is_the_carets_row_by_default() {
+        let wash = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_editor_current_line_highlight()
+                .to_string()
+        };
+        assert_eq!(wash("{}"), "row");
+        assert_eq!(
+            wash(r#"{"weep.editor.currentLineHighlight": "line"}"#),
+            "line"
+        );
+        assert_eq!(wash(r#"{"weep.editor.currentLineHighlight": 1}"#), "row");
+    }
+
+    #[test]
+    fn obsolete_attributes_are_a_warning_by_default() {
+        let level = |json: &str| {
+            Settings::parse(json)
+                .unwrap()
+                .weep_html_obsolete_attributes()
+                .to_string()
+        };
+        assert_eq!(level("{}"), "warning");
+        assert_eq!(
+            level(r#"{"weep.html.obsoleteAttributes": "weakWarning"}"#),
+            "weakWarning"
+        );
+        assert_eq!(level(r#"{"weep.html.obsoleteAttributes": "off"}"#), "off");
+        assert_eq!(
+            level(r#"{"weep.html.obsoleteAttributes": false}"#),
+            "warning"
+        );
+    }
+
+    #[test]
     fn soft_wrap_marks_default_to_the_caret_line() {
         let marks = |json: &str| {
             Settings::parse(json)
@@ -1777,6 +1934,10 @@ mod tests {
         assert!(Settings::parse("{}")
             .unwrap()
             .weep_editor_whitespace_in_selection());
+        assert!(Settings::parse("{}").unwrap().weep_editor_drag_and_drop());
+        assert!(!Settings::parse(r#"{"weep.editor.dragAndDrop": false}"#)
+            .unwrap()
+            .weep_editor_drag_and_drop());
         assert!(
             !Settings::parse(r#"{"weep.editor.whitespaceInSelection": false}"#)
                 .unwrap()

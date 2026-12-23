@@ -7,11 +7,111 @@ use lsp_types::{Documentation, Hover, HoverContents, MarkedString, MarkupContent
 
 /// One line of a popup: in the mono face when it came from a code block;
 /// a separator for a horizontal rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub code: bool,
     pub separator: bool,
+    /// A card's title: what the documentation is of.
+    pub title: bool,
+    /// The address a line that is one link alone leads to (the HTML
+    /// server's "MDN Reference"): the app opens it on a click.
+    pub link: Option<String>,
+    /// The parts of `text` drawn in a form of their own, in order: inline
+    /// code and links inside the prose.
+    pub runs: Vec<Run>,
+}
+
+/// A part of a line's text (bytes): inline code (a chip), a link to a web
+/// page (its ` ↗` included), or both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    pub range: std::ops::Range<usize>,
+    pub code: bool,
+    pub link: Option<String>,
+}
+
+/// The mark after a link's text.
+const ARROW: &str = " ↗";
+
+/// A prose line's text with its inline code and web links as runs. Where
+/// the line's pieces do not add up to what [`strip_inline`] makes of it
+/// whole (emphasis across a link, an image), that plain text with no runs.
+fn inline(text: &str) -> (String, Vec<Run>) {
+    let whole = strip_inline(text);
+    let web = |url: &str| url.starts_with("https://") || url.starts_with("http://");
+    // (text, code, link)
+    let mut pieces: Vec<(String, bool, Option<String>)> = Vec::new();
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '`' {
+            if let Some(end) = rest[1..].find('`') {
+                pieces.push((std::mem::take(&mut plain), false, None));
+                pieces.push((rest[1..1 + end].to_string(), true, None));
+                rest = &rest[end + 2..];
+                continue;
+            }
+        } else if c == '[' && !plain.ends_with('!') {
+            let link = rest.find("](").and_then(|mid| {
+                let close = mid + 2 + rest[mid + 2..].find(')')?;
+                let (label, url) = (&rest[1..mid], &rest[mid + 2..close]);
+                (web(url) && !label.contains(['[', ']'])).then_some((label, url, close + 1))
+            });
+            if let Some((label, url, after)) = link {
+                pieces.push((std::mem::take(&mut plain), false, None));
+                let code = label.len() > 2
+                    && label.starts_with('`')
+                    && label.ends_with('`')
+                    && !label[1..label.len() - 1].contains('`');
+                let label = if code {
+                    label[1..label.len() - 1].to_string()
+                } else {
+                    strip_inline(label)
+                };
+                pieces.push((label, code, Some(url.to_string())));
+                rest = &rest[after..];
+                continue;
+            }
+        }
+        plain.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    pieces.push((plain, false, None));
+    for piece in pieces.iter_mut().filter(|p| !p.1 && p.2.is_none()) {
+        piece.0 = strip_inline(&piece.0);
+    }
+    let joined: String = pieces.iter().map(|p| p.0.as_str()).collect();
+    if joined != whole || pieces.iter().all(|p| !p.1 && p.2.is_none()) {
+        return (whole, Vec::new());
+    }
+    let mut out = String::new();
+    let mut runs = Vec::new();
+    for (piece, code, link) in pieces {
+        let start = out.len();
+        out.push_str(&piece);
+        if code || link.is_some() {
+            if link.is_some() {
+                out.push_str(ARROW);
+            }
+            runs.push(Run {
+                range: start..out.len(),
+                code,
+                link,
+            });
+        }
+    }
+    (out, runs)
+}
+
+/// The label and address of a line that is nothing but one Markdown link
+/// to a web page.
+fn whole_link(line: &str) -> Option<(String, String)> {
+    let inner = line.strip_prefix('[')?.strip_suffix(')')?;
+    let (label, url) = inner.split_once("](")?;
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    let plain = !label.contains(['[', ']']) && !url.contains(['(', ')', ' ']);
+    (web && plain && !label.is_empty()).then(|| (label.to_string(), url.to_string()))
 }
 
 /// The Markdown of a hover, as the server sent it.
@@ -55,6 +155,7 @@ pub fn lines(markdown: &str) -> Vec<Line> {
                 text: line.to_string(),
                 code: true,
                 separator: false,
+                ..Line::default()
             });
             continue;
         }
@@ -67,6 +168,7 @@ pub fn lines(markdown: &str) -> Vec<Line> {
                     text: String::new(),
                     code: false,
                     separator: false,
+                    ..Line::default()
                 });
             }
             continue;
@@ -80,14 +182,26 @@ pub fn lines(markdown: &str) -> Vec<Line> {
                 text: String::new(),
                 code: false,
                 separator: true,
+                ..Line::default()
+            });
+            continue;
+        }
+        if let Some((label, url)) = whole_link(trimmed) {
+            out.push(Line {
+                text: strip_inline(&label),
+                link: Some(url),
+                ..Line::default()
             });
             continue;
         }
         let text = trimmed.trim_start_matches('#').trim_start();
+        let (text, runs) = inline(text);
         out.push(Line {
-            text: strip_inline(text),
+            text,
+            runs,
             code: false,
             separator: false,
+            ..Line::default()
         });
     }
     while out
@@ -207,6 +321,49 @@ fn anchors(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn inline_code_and_links_are_runs() {
+        let found = lines("The **`<h1>`** to [HTML](https://m.example/html) and [`<p>`](https://m.example/p), `x`.");
+        let line = &found[0];
+        assert_eq!(line.text, "The <h1> to HTML ↗ and <p> ↗, x.");
+        let parts: Vec<(&str, bool, Option<&str>)> = line
+            .runs
+            .iter()
+            .map(|r| (&line.text[r.range.clone()], r.code, r.link.as_deref()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("<h1>", true, None),
+                ("HTML ↗", false, Some("https://m.example/html")),
+                ("<p> ↗", true, Some("https://m.example/p")),
+                ("x", true, None),
+            ]
+        );
+        // No web address, an image, or nothing special: plain as before.
+        for plain in [
+            "a [b](command:x) c",
+            "![i](data:x) _text_",
+            "just *words* here",
+        ] {
+            assert!(lines(plain)[0].runs.is_empty(), "{plain}");
+        }
+        assert_eq!(lines("![i](data:x) _text_")[0].text, "text");
+    }
+
+    #[test]
+    fn a_line_that_is_one_web_link_keeps_its_address() {
+        let found = lines("Text with [a link](https://a.example/x) inside.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/HTML)\n\n[Open](command:x.y)");
+        assert_eq!(found[0].text, "Text with a link ↗ inside.");
+        assert_eq!(found[0].link, None);
+        assert_eq!(found[2].text, "MDN Reference");
+        assert_eq!(
+            found[2].link.as_deref(),
+            Some("https://developer.mozilla.org/docs/Web/HTML")
+        );
+        assert_eq!(found.len(), 3);
+    }
+
     /// roslyn-ls' hover on `Console.WriteLine`, as it sends it.
     #[test]
     fn escapes_and_entities_are_their_characters() {
@@ -227,27 +384,42 @@ mod tests {
                 Line {
                     text: "fn main()".into(),
                     code: true,
-                    separator: false
+                    separator: false,
+                    ..Line::default()
                 },
                 Line {
                     text: String::new(),
                     code: false,
-                    separator: true
+                    separator: true,
+                    ..Line::default()
                 },
                 Line {
                     text: "Title".into(),
                     code: false,
-                    separator: false
+                    separator: false,
+                    ..Line::default()
                 },
                 Line {
                     text: String::new(),
                     code: false,
-                    separator: false
+                    separator: false,
+                    ..Line::default()
                 },
                 Line {
-                    text: "Some code and bold and it link.".into(),
-                    code: false,
-                    separator: false
+                    text: "Some code and bold and it link ↗.".into(),
+                    runs: vec![
+                        Run {
+                            range: 5..9,
+                            code: true,
+                            link: None,
+                        },
+                        Run {
+                            range: 26..34,
+                            code: false,
+                            link: Some("http://x".into()),
+                        },
+                    ],
+                    ..Line::default()
                 },
             ]
         );

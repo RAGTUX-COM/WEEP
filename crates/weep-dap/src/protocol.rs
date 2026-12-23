@@ -42,6 +42,17 @@ pub(crate) enum Pending {
     StackTrace(i64),
     Scopes(i64),
     Variables(i64),
+    /// A container's named children, asked first of a paging adapter
+    /// (`paging.rs`); its `count` elements follow.
+    PagedNamed {
+        reference: i64,
+        count: i64,
+    },
+    /// ... then its elements, the named children kept for the answer.
+    PagedIndexed {
+        reference: i64,
+        named: Vec<Variable>,
+    },
     Evaluate(EvalRequest),
     /// An evaluation through the variables tree, waiting on `scopes`.
     WalkScopes(Walk),
@@ -71,6 +82,19 @@ pub(crate) enum Pending {
     /// An LLDB command whose output is the answer: an `error:` line fails
     /// it, anything else is [`Response::Ack`].
     Command,
+    /// The frame of a stop the client holds back (`emulate.rs`) ...
+    HeldStop(u64),
+    /// ... and a value of its log point's message.
+    HeldValue {
+        key: u64,
+        index: usize,
+    },
+    /// An adapter's own request ([`crate::Client::custom`]): its body is
+    /// the answer.
+    Custom,
+    /// The client's own replace of the classes a build changed (java-debug,
+    /// `jvm::REDEFINE_CLASSES`): said in the console.
+    Reload,
 }
 
 /// The parts of a split `setFunctionBreakpoints`.
@@ -104,7 +128,9 @@ pub(crate) fn initialize_arguments(adapter: &str) -> Value {
         "columnsStartAt1": true,
         "pathFormat": "path",
         "supportsVariableType": true,
-        "supportsVariablePaging": false,
+        // Delve alone loads a container's elements by the range asked
+        // (`paging.rs`); the others give them all.
+        "supportsVariablePaging": adapter == crate::adapters::DLV,
         "supportsRunInTerminalRequest": true,
         "supportsMemoryReferences": true,
         "supportsProgressReporting": false,
@@ -435,6 +461,11 @@ pub fn scope(v: &Value) -> Option<Scope> {
     })
 }
 
+/// The variables of a `variables` answer.
+pub(crate) fn variables_of(body: &Value) -> Vec<Variable> {
+    list(body, "variables", variable)
+}
+
 pub fn variable(v: &Value) -> Option<Variable> {
     Some(Variable {
         name: str_field(v, "name")?,
@@ -650,6 +681,7 @@ pub(crate) fn response(pending: &Pending, body: &Value) -> Response {
             type_name: str_field(body, "type").filter(|t| !t.is_empty()),
             variables_reference: int_field(body, "variablesReference").unwrap_or(0),
         },
+        Pending::Custom => Response::Custom(body.clone()),
         _ => Response::Ack,
     }
 }

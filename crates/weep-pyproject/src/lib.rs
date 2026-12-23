@@ -56,7 +56,8 @@ use std::sync::{Arc, LazyLock};
 use weep_cargo::{BuildTool, Loader};
 
 /// Python's kind of project as a build tool of the common tool: no
-/// compiler messages to read, no places in the manifest's text (yet); its
+/// compiler messages to read; the entry points and task runners' scripts
+/// of `pyproject.toml`'s text as places ([`project::places`]); its
 /// coverage is pytest-cov's or coverage.py's ([`cover`]).
 pub const PYPROJECT: BuildTool = BuildTool {
     id: Cow::Borrowed("pyproject"),
@@ -64,7 +65,8 @@ pub const PYPROJECT: BuildTool = BuildTool {
     loader: Loader::Native(project::load),
     with_messages: |_| None,
     coverage: Some(cover::COVERER),
-    places: None,
+    places: Some(project::places),
+    text_lines: None,
 };
 
 /// The build tools this crate has.
@@ -86,7 +88,7 @@ mod tests {
     fn the_tables_name_finds_the_build_tool() {
         let tool = build_tool("pyproject").unwrap();
         assert_eq!(tool.words.name, "Python");
-        assert!(tool.coverage.is_some() && tool.places.is_none());
+        assert!(tool.coverage.is_some() && tool.places.is_some());
         assert!((tool.with_messages)(&["install".to_string()]).is_none());
         assert!(build_tool("npm").is_none());
         // Beside cargo's, not in its place.

@@ -53,7 +53,7 @@ pub fn code_problems(
                 }
             }
         }
-        if let Some(tool) = l.build_tool.filter(|t| own(t).is_some()) {
+        for (tool, _) in l.build_tools().filter(|(t, _)| own(t).is_some()) {
             if !has_build_tool {
                 let said =
                     format!("the build tool `{tool}` is named but the component exports none");
@@ -94,6 +94,7 @@ pub fn problems(
     // A test runner may stand on several of the pack's languages (the web
     // pack's four script rows share theirs): it is claimed once.
     let mut runners: Vec<&str> = Vec::new();
+    let mut tools: Vec<&str> = Vec::new();
     for l in &rows.languages {
         once("the language", l.id, &mut out);
         out.extend(taken("the language", l.id, &|r| {
@@ -138,15 +139,23 @@ pub fn problems(
                     .any(|x| x.test_runners.iter().any(|(_, n)| n == runner))
             }));
         }
-        if let Some(tool) = l.build_tool {
-            once("the build tool", tool, &mut out);
+        // A build tool may stand on several of the pack's languages too (the
+        // JVM pack's Gradle and Maven on Java's and Kotlin's rows): claimed
+        // once.
+        for (tool, _) in l.build_tools() {
+            if tools.contains(&tool) {
+                continue;
+            }
+            tools.push(tool);
             if !bundled && !own_part(id, tool) {
                 out.push(format!(
                     "the build tool `{tool}` is not named `{id}:<name>`"
                 ));
             }
             out.extend(taken("the build tool", tool, &|r| {
-                r.languages.iter().any(|x| x.build_tool == Some(tool))
+                r.languages
+                    .iter()
+                    .any(|x| x.build_tools().any(|(t, _)| t == tool))
             }));
         }
         for s in l.servers {
@@ -218,6 +227,7 @@ fn keys_outside(id: &str, rows: &Rows) -> Vec<String> {
         }
         keys.extend(s.program_key.map(|k| (s.id, k)));
         keys.extend(s.arguments_key.map(|k| (s.id, k)));
+        keys.extend(s.network_key.map(|k| (s.id, k)));
     }
     for f in &rows.formatters {
         keys.push((f.id, f.mode_key));
@@ -259,6 +269,7 @@ pub fn reserved_ids() -> Vec<String> {
         keys.extend(s.more_sections.iter().map(|m| m.settings));
         keys.extend(s.program_key);
         keys.extend(s.arguments_key);
+        keys.extend(s.network_key);
     }
     for f in &rows.formatters {
         keys.extend([f.mode_key, f.glob_key]);

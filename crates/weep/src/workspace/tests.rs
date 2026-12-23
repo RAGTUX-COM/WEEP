@@ -130,6 +130,19 @@ impl Workspace {
         self.present.offers(Tool::Tests)
     }
 
+    /// The C# and F# pack's rung 6: the Tests tool's output reads its
+    /// links with the languages present's own forms.
+    pub(super) fn test_tool_link_forms(
+        &mut self,
+        forms: std::rc::Rc<[weep_terminal::links::LineForm]>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.root.clone();
+        self.tests_tool()
+            .clone()
+            .update(cx, |t, _| t.set_links(forms, root));
+    }
+
     /// The Tests tool's actions Goto leaves out of this workspace.
     pub(super) fn hidden_test_actions(&self) -> Vec<&'static str> {
         hidden(self.offers_tests())
@@ -162,6 +175,15 @@ impl Workspace {
                 self.focus_active_editor(cx);
             }
             TestToolEvent::Compare => self.show_test_comparison(cx),
+            // The join of the C# and F# pack's rungs 3 and 5: a test run
+            // of a project not restored is said with the Restore link
+            // (the words stay in the tool's output; nothing else of a
+            // runner's words is said twice).
+            TestToolEvent::Said(words) => {
+                if weep_run::dotnet::restore_target(words).is_some() {
+                    self.notify_restorable(Level::Info, "The tests did not run", words.clone(), cx);
+                }
+            }
             TestToolEvent::Debug(config) => self.debug_config(config, cx),
             TestToolEvent::RerunChain(config) => {
                 // The row as run.json has it now, as a run tab's Rerun.
@@ -288,6 +310,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.jump_to_tool(Tool::Tests, window, cx);
+        self.toolchains_before_start(cx);
         self.tests_tool()
             .clone()
             .update(cx, |tool, cx| tool.rerun_failed(cx));

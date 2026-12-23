@@ -26,6 +26,11 @@ members = [
     "crates/weep-format",
     "crates/weep-npm",
     "crates/weep-pyproject",
+    "crates/weep-repl",
+    "crates/weep-gomod",
+    "crates/weep-dotnet",
+    "crates/weep-gradle",
+    "crates/weep-maven",
     "crates/weep-cmake",
     "crates/weep-vim",
     "crates/weep-spell",
@@ -39,6 +44,9 @@ exclude = [
     "crates/tree-sitter-c-sharp",
     "crates/tree-sitter-fsharp",
     "crates/tree-sitter-razor-modern",
+    "crates/tree-sitter-go-modules",
+    "crates/tree-sitter-kotlin-ng",
+    "crates/tree-sitter-groovy",
 ]
 
 [workspace.package]
@@ -73,6 +81,11 @@ weep-mcp = { path = "crates/weep-mcp" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
 weep-pyproject = { path = "crates/weep-pyproject" }
+weep-repl = { path = "crates/weep-repl" }
+weep-gomod = { path = "crates/weep-gomod" }
+weep-dotnet = { path = "crates/weep-dotnet" }
+weep-gradle = { path = "crates/weep-gradle" }
+weep-maven = { path = "crates/weep-maven" }
 weep-cmake = { path = "crates/weep-cmake" }
 weep-vim = { path = "crates/weep-vim" }
 weep-spell = { path = "crates/weep-spell" }
@@ -125,6 +138,19 @@ tree-sitter-c-sharp = "0.25"
 tree-sitter-fsharp = "0.3"
 # Razor's (MIT; alfpricot/tree-sitter-razor-modern, a fork of tris203/tree-sitter-razor).
 tree-sitter-razor-modern = "1.2"
+# The Java and Kotlin pack's grammars (all MIT; `docs/java.md`, "Rung 0: text"):
+# tree-sitter/tree-sitter-java, tree-sitter-grammars/tree-sitter-kotlin (published as
+# tree-sitter-kotlin-ng; written compact in crates/tree-sitter-kotlin-ng, patched in below),
+# murtaza64/tree-sitter-groovy for Gradle's Groovy scripts (not on crates.io: vendored compact
+# in crates/tree-sitter-groovy) and tree-sitter-grammars/tree-sitter-properties.
+tree-sitter-java = "0.23"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-groovy = { path = "crates/tree-sitter-groovy" }
+tree-sitter-properties = "0.3"
+# The Go pack's grammars (MIT): tree-sitter/tree-sitter-go, and the module files' three
+# (go.mod, go.sum, go.work) vendored in crates/tree-sitter-go-modules (its Cargo.toml).
+tree-sitter-go = "0.25"
+tree-sitter-go-modules = { path = "crates/tree-sitter-go-modules" }
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
@@ -195,6 +221,8 @@ tree-sitter-c-sharp = { path = "crates/tree-sitter-c-sharp" }
 tree-sitter-fsharp = { path = "crates/tree-sitter-fsharp" }
 # crates/tree-sitter-razor-modern is tree-sitter-razor-modern 1.2.1's grammar written compact.
 tree-sitter-razor-modern = { path = "crates/tree-sitter-razor-modern" }
+# crates/tree-sitter-kotlin-ng is tree-sitter-kotlin-ng 1.1.0's grammar written compact.
+tree-sitter-kotlin-ng = { path = "crates/tree-sitter-kotlin-ng" }
 
 [profile.dev]
 opt-level = 0

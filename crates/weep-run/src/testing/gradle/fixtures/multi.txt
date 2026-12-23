@@ -1,0 +1,54 @@
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.4/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :lib:compileJava UP-TO-DATE
+> Task :lib:processResources NO-SOURCE
+> Task :lib:classes UP-TO-DATE
+> Task :lib:jar UP-TO-DATE
+> Task :app:compileJava UP-TO-DATE
+> Task :app:processResources NO-SOURCE
+> Task :app:classes UP-TO-DATE
+> Task :app:compileTestJava UP-TO-DATE
+> Task :app:processTestResources NO-SOURCE
+> Task :app:testClasses UP-TO-DATE
+
+> Task :app:test FAILED
+##weep-test {"e":"task","task":":app:test","dir":"@DIR@/app"}
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+##weep-test {"e":"suite","task":":app:test","name":"demo.app.AppTest","cls":"demo.app.AppTest","display":"AppTest","in":[]}
+##weep-test {"e":"start","task":":app:test","name":"greets()","cls":"demo.app.AppTest","display":"greets()","in":[{"name":"demo.app.AppTest","cls":"demo.app.AppTest","display":"AppTest"}]}
+##weep-test {"e":"end","task":":app:test","name":"greets()","cls":"demo.app.AppTest","display":"greets()","in":[{"name":"demo.app.AppTest","cls":"demo.app.AppTest","display":"AppTest"}],"result":"SUCCESS","ms":10,"failures":[]}
+##weep-test {"e":"start","task":":app:test","name":"greetsWrong()","cls":"demo.app.AppTest","display":"greetsWrong()","in":[{"name":"demo.app.AppTest","cls":"demo.app.AppTest","display":"AppTest"}]}
+##weep-test {"e":"end","task":":app:test","name":"greetsWrong()","cls":"demo.app.AppTest","display":"greetsWrong()","in":[{"name":"demo.app.AppTest","cls":"demo.app.AppTest","display":"AppTest"}],"result":"FAILURE","ms":6,"failures":[{"message":"expected: <HELLO ME!> but was: <HELLO YOU!>","type":"org.opentest4j.AssertionFailedError","stack":"org.opentest4j.AssertionFailedError: expected: <HELLO ME!> but was: <HELLO YOU!>\n\tat org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)\n\tat org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)\n\tat org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)\n\tat org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)\n\tat org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)\n\tat org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)\n\tat demo.app.AppTest.greetsWrong(AppTest.java:15)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)\n","assertion":true,"expected":"HELLO ME!","actual":"HELLO YOU!"}]}
+
+AppTest > greetsWrong() FAILED
+    org.opentest4j.AssertionFailedError at AppTest.java:15
+##weep-test {"e":"suite-end","task":":app:test","name":"demo.app.AppTest","cls":"demo.app.AppTest","result":"FAILURE","failures":[]}
+##weep-test {"e":"task-end","task":":app:test","result":"FAILURE","ms":518}
+
+2 tests completed, 1 failed
+
+> Task :lib:compileTestJava
+> Task :lib:processTestResources NO-SOURCE
+> Task :lib:testClasses
+
+> Task :lib:test
+##weep-test {"e":"task","task":":lib:test","dir":"@DIR@/lib"}
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+##weep-test {"e":"suite","task":":lib:test","name":"demo.lib.WordsTest","cls":"demo.lib.WordsTest","display":"WordsTest","in":[]}
+##weep-test {"e":"start","task":":lib:test","name":"shouts()","cls":"demo.lib.WordsTest","display":"shouts()","in":[{"name":"demo.lib.WordsTest","cls":"demo.lib.WordsTest","display":"WordsTest"}]}
+##weep-test {"e":"end","task":":lib:test","name":"shouts()","cls":"demo.lib.WordsTest","display":"shouts()","in":[{"name":"demo.lib.WordsTest","cls":"demo.lib.WordsTest","display":"WordsTest"}],"result":"SUCCESS","ms":11,"failures":[]}
+##weep-test {"e":"suite-end","task":":lib:test","name":"demo.lib.WordsTest","cls":"demo.lib.WordsTest","result":"SUCCESS","failures":[]}
+##weep-test {"e":"task-end","task":":lib:test","result":"SUCCESS","ms":468}
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:test'.
+> There were failing tests. See the report at: file://@DIR@/app/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 5s
+7 actionable tasks: 3 executed, 4 up-to-date

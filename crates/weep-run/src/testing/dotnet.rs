@@ -29,8 +29,10 @@
 //!   (`weep-syntax`'s `dotnettests`) in a test project, as in-memory
 //!   `dotnet-test-experimental` rows.
 //!
-//! A test is debugged at rung 4 (netcoredbg): [`Runner::debug_one`] has
-//! nothing to launch yet.
+//! - **Debug a test** (rung 4, netcoredbg): [`Runner::debug_one`] is a
+//!   `dotnet-test-experimental` row of the run's project narrowed to the
+//!   test's method, which the debugger runs with `VSTEST_HOST_DEBUG` and
+//!   attaches to its host (`crate::dotnet::debug`).
 
 pub mod failures;
 pub mod trx;
@@ -328,6 +330,7 @@ pub fn path(name: &str) -> TestPath {
         groups,
         leaf,
         location: None,
+        within: Vec::new(),
     }
 }
 
@@ -783,6 +786,40 @@ impl Plan for DotnetPlan {
     }
 }
 
+/// [`Runner::debug_one`]: the run's `dotnet test` as a
+/// `dotnet-test-experimental` row (its project, solution or folder, its
+/// framework, folder and variables) whose `testId` is the test's method
+/// (a theory's row debugs its method's rows, as a rerun runs them).
+fn debug_one(origin: &Command, test: &TestId) -> Option<RunConfig> {
+    if !is_test(origin) {
+        return None;
+    }
+    let path = origin.args.get(1).filter(|a| !a.starts_with('-')).cloned();
+    let framework = origin
+        .args
+        .iter()
+        .position(|a| a == "--framework" || a == "-f")
+        .and_then(|i| origin.args.get(i + 1))
+        .cloned();
+    let id = qualified_name(&test.name);
+    let leaf = id.rsplit(['.', '+']).next().unwrap_or(id);
+    let mut row = serde_json::json!({
+        "type": rows::TEST,
+        "name": leaf,
+        "testId": id,
+        "workingDir": origin.cwd,
+    });
+    if let Some(path) = path {
+        row["path"] = path.into();
+    }
+    if let Some(tfm) = framework {
+        row["targetFramework"] = tfm.into();
+    }
+    let mut row: RunConfig = serde_json::from_value(row).ok()?;
+    row.environment = origin.env.iter().cloned().collect();
+    Some(row)
+}
+
 /// [`Runner::claims_source`]: a C# or F# file in a test project VSTest
 /// runs, with the project's folder.
 fn claims_source(file: &SourceFile) -> Option<PathBuf> {
@@ -866,8 +903,7 @@ pub const DOTNET_TEST: Runner = Runner {
         let setup = prepared.get::<Setup>().unwrap_or(&fallback);
         Some(Box::new(DotnetPlan::new(command, setup)) as Box<dyn Plan>)
     }),
-    // Rung 4's (netcoredbg): nothing to launch yet.
-    debug_one: |_, _| None,
+    debug_one,
     claims_source,
     from_source,
 };

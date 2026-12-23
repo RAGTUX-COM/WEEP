@@ -338,6 +338,8 @@ mod tests {
                 "web-frameworks",
                 "python",
                 "dotnet",
+                "go",
+                "jvm",
                 "zig",
                 "gone"
             ]

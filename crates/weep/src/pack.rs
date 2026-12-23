@@ -12,7 +12,7 @@
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
 //! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
-//! | `build_tool` | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
+//! | `build_tool` (and `more_build_tools`) | `weep_cargo::build_tool`, `weep_npm::build_tool`, `weep_cmake::build_tool`, `weep_pyproject::build_tool`, `weep_gomod::build_tool`, `weep_dotnet::build_tool`, `weep_gradle::build_tool`, `weep_maven::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session (cargo's, CMake's) |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
@@ -66,40 +66,143 @@ pub fn build_tool(row: &Language) -> Option<Arc<BuildTool>> {
     row.build_tool.and_then(build_tool_named)
 }
 
+/// Every build tool of a language, each with its manifests' file names:
+/// its `build_tool`, then its `more_build_tools` (the Java and Kotlin
+/// pack's Gradle, then Maven).
+pub fn build_tools(
+    row: &Language,
+) -> impl Iterator<Item = (Arc<BuildTool>, &'static [&'static str])> + '_ {
+    row.build_tools()
+        .filter_map(|(name, manifests)| Some((build_tool_named(name)?, manifests)))
+}
+
 /// The build tool with this name, in whichever crate implements it
 /// (cargo's in `weep-cargo`, where the neutral shape lives; the web
 /// pack's in `weep-npm`; C and C++'s CMake in `weep-cmake`; Python's
-/// `pyproject` in `weep-pyproject`).
+/// `pyproject` in `weep-pyproject`; Go's `gomod` in `weep-gomod`; .NET's
+/// `dotnet` in `weep-dotnet`).
 pub fn build_tool_named(name: &str) -> Option<Arc<BuildTool>> {
     weep_cargo::build_tool(name)
         .or_else(|| weep_npm::build_tool(name))
         .or_else(|| weep_cmake::build_tool(name))
         .or_else(|| weep_pyproject::build_tool(name))
+        .or_else(|| weep_gomod::build_tool(name))
+        .or_else(|| weep_dotnet::build_tool(name))
+        .or_else(|| weep_gradle::build_tool(name))
+        .or_else(|| weep_maven::build_tool(name))
 }
 
-/// C and C++: the reader of a run step's compiler messages where its
-/// build tool prints them as text, not in a form it can be asked for
-/// (`BuildTool::with_messages`): CMake's builds, through the launcher's
-/// call the step's command is (its source and build folders place the
-/// messages' files). `None` for any other step.
-pub fn text_messages(kind: &str, command: &Command) -> Option<weep_cmake::messages::Reader> {
-    if build_tool_of_run_type(kind)?.id != weep_cmake::CMAKE.id {
-        return None;
+/// What reads a run step's findings where its build tool prints them as
+/// text, not in a form it can be asked for (`BuildTool::with_messages`).
+pub enum TextMessages {
+    /// C and C++: CMake's builds, through the launcher's call the step's
+    /// command is (its source and build folders place the messages' files).
+    Cmake(weep_cmake::messages::Reader),
+    /// A build tool's text lines (`BuildTool::text_lines`), the files
+    /// against the step's folder.
+    Lines(weep_cargo::build::TextLines, PathBuf),
+    /// The C# and F# pack's rung 5: MSBuild's lines, in its own form
+    /// (`file(line,col): error CODE: message [project]`), each finding
+    /// once though the build's summary says it again.
+    Msbuild(weep_dotnet::messages::Reader),
+}
+
+impl TextMessages {
+    /// The findings a line of the step's output ends or makes.
+    pub fn feed(&mut self, line: &str) -> Vec<weep_cargo::messages::Diagnostic> {
+        match self {
+            TextMessages::Cmake(reader) => reader.feed(line),
+            TextMessages::Lines(lines, cwd) => lines.read(line, cwd).into_iter().collect(),
+            TextMessages::Msbuild(reader) => reader.feed(line).into_iter().collect(),
+        }
     }
-    let call = weep_run::cmake::call_of(command)?;
-    Some(weep_cmake::messages::Reader::new(&call.source, &call.build))
+
+    /// The findings still held at the step's end.
+    pub fn finish(&mut self) -> Vec<weep_cargo::messages::Diagnostic> {
+        match self {
+            TextMessages::Cmake(reader) => reader.finish(),
+            TextMessages::Lines(..) | TextMessages::Msbuild(_) => Vec::new(),
+        }
+    }
+}
+
+/// Whether `who` is what a build tool's text messages say reports them
+/// before the code itself (`<who>::<code>`): the Problems tool shows the
+/// two apart.
+pub fn is_message_source(who: &str) -> bool {
+    weep_cmake::messages::SOURCES.contains(&who) || who == weep_dotnet::messages::SOURCE
+}
+
+/// The reader of a run step's findings printed as text: a CMake row's
+/// build; else the text lines of the build tool of the row's type, or,
+/// for a row of no language's type (`command`), of the first build tool
+/// of the table whose `reads` takes the step's program and arguments (the
+/// Go pack's `go build` and `go vet` rows are `command` rows). A .NET
+/// row's step, or a `command` row's that runs `dotnet build` and its kin,
+/// is read as MSBuild prints, while the table has the .NET build tool; a
+/// `java <file>.java` step's as `javac` prints, while the table has
+/// Fleet's `java-source-run`. `None` for any other step.
+pub fn text_messages(kind: &str, command: &Command) -> Option<TextMessages> {
+    let own = build_tool_of_run_type(kind);
+    if own.as_ref().is_some_and(|t| t.id == weep_cmake::CMAKE.id) {
+        let call = weep_run::cmake::call_of(command)?;
+        return Some(TextMessages::Cmake(weep_cmake::messages::Reader::new(
+            &call.source,
+            &call.build,
+        )));
+    }
+    let untyped = weep_lang::of_run_type(kind).is_none();
+    if (weep_run::dotnet::is_row(kind) || untyped)
+        && weep_dotnet::messages::reads(&command.program, &command.args)
+        && LANGUAGES
+            .iter()
+            .any(|row| row.build_tool == Some(weep_dotnet::DOTNET.id.as_ref()))
+    {
+        return Some(TextMessages::Msbuild(weep_dotnet::messages::Reader::new(
+            &command.cwd,
+        )));
+    }
+    // Every build tool of the type's row (Java's: Gradle's and Maven's).
+    let candidates: Vec<Arc<BuildTool>> = match weep_lang::of_run_type(kind) {
+        Some(row) => build_tools(row).map(|(tool, _)| tool).collect(),
+        None => LANGUAGES
+            .iter()
+            .flat_map(|row| build_tools(row).map(|(tool, _)| tool))
+            .collect(),
+    };
+    let of_tool = candidates.iter().find_map(|tool| {
+        let lines = tool.text_lines?;
+        (lines.reads)(&command.program, &command.args)
+            .then(|| TextMessages::Lines(lines, command.cwd.clone()))
+    });
+    // `java <file>.java` (Fleet's `java-source-run`, or a `command` row's
+    // while the table has the type): `javac`'s lines, no build tool's.
+    let javac = weep_run::jvm::JAVAC_LINES;
+    of_tool.or_else(|| {
+        ((weep_run::jvm::is_row(kind) || untyped)
+            && weep_lang::of_run_type(weep_run::jvm::SOURCE_RUN).is_some()
+            && (javac.reads)(&command.program, &command.args))
+        .then(|| TextMessages::Lines(javac, command.cwd.clone()))
+    })
 }
 
 /// C and C++: the languages whose program a build tool builds from their
 /// sources, so that a source's `main` gets a run icon: each with that
 /// build tool. The C# and F# pack's rung 2: C#'s and F#'s entry points
 /// (`weep_syntax`'s `entry_points`) run their project, a script or a
-/// file-based program through the .NET SDK (`weep_run::dotnet`).
+/// file-based program through the .NET SDK (`weep_run::dotnet`). The Go
+/// pack's rung 2: Go's `func main` in `package main` runs its package as
+/// Fleet's `go` row (`weep_run::go`). The Java and Kotlin pack's rung 2:
+/// a `main` runs its class through the build the file is in, else `java`
+/// on the file (`weep_run::jvm`).
 const SOURCE_PROGRAMS: &[(&str, &str)] = &[
     ("c", "cmake"),
     ("cpp", "cmake"),
     ("csharp", "dotnet"),
     ("fsharp", "dotnet"),
+    ("go", "go"),
+    ("java", "jvm"),
+    ("kotlin", "jvm"),
 ];
 
 /// Whether a file's `main` may get a run icon ([`program_launch`]).
@@ -115,9 +218,35 @@ pub fn program_launch(path: &Path, root: &Path) -> Option<weep_cargo::build::Lau
     let (_, tool) = SOURCE_PROGRAMS.iter().find(|(id, _)| *id == row.id)?;
     match *tool {
         "cmake" => weep_cmake::places::program(path, root),
-        // No adapter yet (rung 4): the icon runs, it does not debug.
-        "dotnet" => weep_run::dotnet::launch_of(path, root)
-            .map(|row| weep_cargo::build::Launch { row, debug: false }),
+        // Rung 4: debugged under netcoredbg, but an F# script (F#
+        // Interactive is no program netcoredbg debugs).
+        "dotnet" => weep_run::dotnet::launch_of(path, root).map(|row| {
+            let debug = row.get("type").and_then(|t| t.as_str()) != Some(weep_run::dotnet::FSI);
+            weep_cargo::build::Launch { row, debug }
+        }),
+        // The Go pack: the package's `go` row, which Delve debugs (rung 4,
+        // `go_debug.rs`) where the row's adapter is there to name.
+        "go" => weep_run::go::launch_of(path, root).map(|row| weep_cargo::build::Launch {
+            debug: debuggable(weep_run::go::RUN),
+            row,
+        }),
+        // The Java and Kotlin pack: the class the file's `main` is in
+        // (read off its saved text's tree), run by the Gradle project or
+        // Maven module the file is in, else by `java` on the file.
+        "jvm" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let language = weep_syntax::Language::from_file(path)?;
+            let tree = weep_syntax::SyntaxTree::parse(language, &text)?;
+            let stem = path.file_stem()?.to_string_lossy();
+            let class = tree.main_class(&text, &stem)?;
+            weep_run::jvm::launch_of(path, root, &class).map(|row| {
+                let kind = row.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                weep_cargo::build::Launch {
+                    debug: debuggable(kind),
+                    row,
+                }
+            })
+        }
         _ => None,
     }
 }
@@ -151,7 +280,7 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
         .into_iter()
         .map(|(name, row)| weep_cargo::build::Place {
             name,
-            launch: weep_cargo::build::Launch { row, debug: false },
+            launch: weep_cargo::build::Launch { row, debug: true },
         })
         .collect()
 }
@@ -160,8 +289,12 @@ fn dotnet_launch_places(path: &Path, root: &Path, text: &str) -> Vec<weep_cargo:
 /// the languages present (rule 4): the C# and F# pack's rung 2 offers a
 /// `dotnet` row for each executable project among the workspace's files
 /// (`entries`, relative to `root`), as Rider makes one, and rung 3 a
-/// `dotnet-test-experimental` row for each test project VSTest runs,
-/// written into run.json only once the user edits it.
+/// `dotnet-test-experimental` row for each test project VSTest runs; the
+/// Go pack's rung 2 a `go` row for each main package and rung 3 a
+/// `go-test` row per module with test files and per test package of a
+/// module with several; the Java and Kotlin pack's rung 2 a `gradle` row
+/// per Gradle application and a `maven-run` row per pom naming its main
+/// class; each written into run.json only once the user edits it.
 pub fn offered_runs(
     root: &Path,
     entries: &[String],
@@ -177,6 +310,36 @@ pub fn offered_runs(
         let mut taken = existing.to_vec();
         taken.extend(out.iter().cloned());
         out.extend(weep_run::dotnet::offered_test_rows(root, &files, &taken));
+    }
+    if present.runs_type(weep_run::go::RUN) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::go::offered_rows(root, &files, &taken));
+    }
+    // The Go pack's rung 3: a `go-test` row per module with tests, and
+    // one per test package of a module that has several.
+    if present.runs_type(weep_run::go_test::TEST) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::go_test::offered_test_rows(root, &files, &taken));
+    }
+    // The Java and Kotlin pack's rung 2: a `gradle` row running `run` per
+    // Gradle application, a `maven-run` row per pom naming its main class.
+    if present.runs_type(weep_run::jvm::GRADLE) {
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        out.extend(weep_run::jvm::offered_rows(root, &files, &taken));
+    }
+    // The Java and Kotlin pack's rung 3: a test row per Gradle project's
+    // and Maven module's test sources (Fleet's `gradle` and `maven` rows).
+    if present.runs_type("gradle") || present.runs_type("maven") {
+        use weep_run::testing::{gradle, surefire};
+        let mut taken = existing.to_vec();
+        taken.extend(out.iter().cloned());
+        let rows = gradle::offered_test_rows(root, &files, &taken);
+        taken.extend(rows.iter().cloned());
+        out.extend(rows);
+        out.extend(surefire::offered_test_rows(root, &files, &taken));
     }
     out
 }
@@ -195,11 +358,85 @@ pub fn run_notice(kind: &str, line: &str, args: &[String]) -> Option<String> {
         .flatten()
 }
 
+/// What a step says before its output, in WEEP's words, by the step's type
+/// (`None`: any type, for a Tests tool's run, a debug session's build or
+/// coverage, whose lines the type's own rule composed): the Java and
+/// Kotlin pack's wrapper rule, where it started the machine's Gradle or
+/// Maven in place of the project's wrapper whose distribution is not
+/// downloaded (`weep_run::jvm::wrapper_notice`, decision 39). A row of
+/// another type (a `command` row the user typed `gradle` into) says
+/// nothing: the rule did not choose its program.
+pub fn start_notice(kind: Option<&str>, command: &weep_run::Command) -> Option<String> {
+    if kind.is_some_and(|k| !weep_run::jvm::is_row(k)) {
+        return None;
+    }
+    weep_run::jvm::wrapper_notice(&command.program, &command.args, &command.cwd)
+}
+
 /// C and C++: whether a run of this `"type"` can leave its build tool's
 /// projects reading otherwise, so that they are read again when it ends:
 /// a CMake row's configure writes the reply the targets are read from.
 pub fn reads_projects_after(kind: &str) -> bool {
     build_tool_of_run_type(kind).is_some_and(|t| t.id == weep_cmake::CMAKE.id)
+}
+
+/// The Java and Kotlin pack: what Fleet's own keys say into a server's
+/// settings, beside its row's (`config`, at its start and at each
+/// change). Fleet's `gradle.autoImportOnSave` ("Automatically import
+/// project model when build script is saved", on by default) switched
+/// off makes JDT LS' `java.configuration.updateBuildConfiguration`
+/// `disabled` (the row's default is `automatic`), unless the user's own
+/// `weep.jdtls.configuration.updateBuildConfiguration` says which.
+pub fn server_settings(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    config: &mut serde_json::Value,
+) {
+    const OWN: &str = "weep.jdtls.configuration.updateBuildConfiguration";
+    if server.id != "jdtls"
+        || settings.get("gradle.autoImportOnSave") != Some(&serde_json::Value::Bool(false))
+        || settings.contains_key(OWN)
+    {
+        return;
+    }
+    if let Some(java) = config.as_object_mut() {
+        let configuration = java
+            .entry("configuration")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(c) = configuration.as_object_mut() {
+            c.insert("updateBuildConfiguration".into(), "disabled".into());
+        }
+    }
+}
+
+/// The Java and Kotlin pack: what a server is told when a build tool's
+/// "Reload project" or "Download dependencies" ended, so that it imports
+/// the project again with what the run left (still offline: the guard
+/// stays in the server): JDT LS' `java/projectConfigurationUpdate` for
+/// the build file in its root. `None` for a server with no such word, or
+/// a root with no build file.
+pub fn reimport_notification(
+    server: &weep_lang::Server,
+    root: &Path,
+) -> Option<(&'static str, serde_json::Value)> {
+    if server.id != "jdtls" {
+        return None;
+    }
+    let file = [
+        "settings.gradle",
+        "settings.gradle.kts",
+        "build.gradle",
+        "build.gradle.kts",
+        "pom.xml",
+    ]
+    .iter()
+    .map(|name| root.join(name))
+    .find(|p| p.is_file())?;
+    let uri = weep_lsp::uri(&file)?;
+    Some((
+        "java/projectConfigurationUpdate",
+        serde_json::json!({ "uri": uri }),
+    ))
 }
 
 /// C and C++: the arguments a server is started with beside the user's
@@ -223,17 +460,26 @@ fn manifest_help_named(name: &str) -> Option<Arc<weep_crates::Help>> {
     weep_crates::help(name)
         .or_else(|| weep_npm::manifest_help(name))
         .or_else(|| weep_pyproject::manifest_help(name))
+        .or_else(|| weep_gomod::manifest_help(name))
+        .or_else(|| weep_dotnet::manifest_help(name))
+        .or_else(|| weep_gradle::manifest_help(name))
+        .or_else(|| weep_maven::manifest_help(name))
 }
 
 /// Whether `key` is a manifest help's switch for its registry lookups
 /// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`,
-/// `weep.pypi.registryLookups`): its
+/// `weep.pypi.registryLookups`, `weep.go.registryLookups`,
+/// `weep.nuget.registryLookups`, `weep.maven.registryLookups` for Gradle's
+/// and Maven's files): its
 /// settings row shows only where the build tool is present
 /// ([`Present::lookups_keys`], rule 4 of admission).
 pub fn is_lookups_key(key: &str) -> bool {
     weep_lang::LANGUAGES
         .iter()
-        .filter_map(|row| row.build_tool.and_then(manifest_help_named))
+        .flat_map(|row| {
+            row.build_tools()
+                .filter_map(|(name, _)| manifest_help_named(name))
+        })
         .chain(
             NATIVE_HELPS
                 .iter()
@@ -245,11 +491,35 @@ pub fn is_lookups_key(key: &str) -> bool {
 /// The build tools WEEP has a native manifest help for: their lookups
 /// rows are hidden until the tool is present even while no row of the
 /// table names it (a pack disabled, a row not yet merged).
-const NATIVE_HELPS: [&str; 3] = ["cargo", "npm", "pyproject"];
+const NATIVE_HELPS: [&str; 7] = [
+    "cargo",
+    "npm",
+    "pyproject",
+    "gomod",
+    "dotnet",
+    "gradle",
+    "maven",
+];
+
+/// The C# and F# pack's rung 5: the workspace setting that names the
+/// solution a server told its projects (`weep_lsp::projects`) opens: the
+/// .NET build tool's choice.
+/// The join of the C# and F# pack's rungs 5 and 6: the solution or
+/// project whose packages a build tool's launched row asks to have
+/// checked (the .NET tool's "Check Packages"), which starts no run.
+pub fn packages_check(row: &serde_json::Value) -> Option<PathBuf> {
+    weep_dotnet::project::packages_check(row)
+}
+
+pub fn solution_key() -> &'static str {
+    weep_dotnet::project::SOLUTION_KEY
+}
 
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<Arc<BuildTool>> {
-    weep_lang::of_manifest(path).and_then(build_tool)
+    weep_lang::of_manifest(path)
+        .and_then(|row| row.build_tool_of_manifest(path))
+        .and_then(build_tool_named)
 }
 
 /// The checker of a language: what the status bar's item shows.
@@ -348,7 +618,7 @@ pub fn manifests_among<'a, T: Clone + PartialEq>(
 pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     let waits = LANGUAGES
         .iter()
-        .any(|row| row.build_tool.is_some() && !row.manifest_alone);
+        .any(|row| row.build_tools().next().is_some() && !row.manifest_alone);
     // One more pass over the files, only where a row waits.
     let present = if waits {
         weep_lang::present(files.iter().copied())
@@ -358,14 +628,27 @@ pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<Arc<BuildTool>>> {
     let tools = LANGUAGES
         .iter()
         .filter(|row| row.manifest_alone || present.iter().any(|p| p.id == row.id))
-        .filter_map(|row| Some((ById(build_tool(row)?), row.manifests)));
+        .flat_map(|row| build_tools(row).map(|(tool, manifests)| (ById(tool), manifests)));
     manifests_among(files, tools)
         .into_iter()
         .map(|m| Manifests {
+            paths: own_manifests(&m.tool.0.id, m.paths),
             tool: m.tool.0,
-            paths: m.paths,
         })
+        .filter(|m| !m.paths.is_empty())
         .collect()
+}
+
+/// `paths` without what a build left: Gradle unpacks jars under `build/`
+/// and Maven copies POMs under `target/`, each with a `pom.xml` of some
+/// library that is no project of the workspace's
+/// (`weep_run::jvm::in_build_output`, the offered rows' rule). The other
+/// tools' manifests are taken wherever the index has them.
+fn own_manifests(tool: &str, mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    if matches!(tool, "gradle" | "maven") {
+        paths.retain(|p| !weep_run::jvm::in_build_output(p));
+    }
+    paths
 }
 
 /// What the build tool's tool is called and shown with where `tools` are
@@ -416,7 +699,7 @@ pub fn root_files(root: &Path) -> Vec<String> {
 /// manifest it is.
 pub fn manifest_help(path: &Path) -> Option<Arc<weep_crates::Help>> {
     weep_lang::of_manifest(path)?
-        .build_tool
+        .build_tool_of_manifest(path)
         .and_then(manifest_help_named)
 }
 
@@ -502,22 +785,69 @@ pub fn adapter_to_install(kind: &str) -> Option<&'static weep_dap::install::Rele
     weep_dap::install::release(name).filter(|r| r.installed(&own).is_none())
 }
 
+/// The adapter of a configuration of this `"type"` whose `start` needs
+/// no adapter process here (debugpy's attach by `connect`, which speaks
+/// to the debuggee's own adapter).
+pub fn link_only_adapter(kind: &str, start: &weep_dap::Start) -> Option<AdapterCommand> {
+    weep_dap::link_only_adapter(adapter_name(kind)?, start)
+}
+
+/// The package manager's line that installs the adapter of a
+/// configuration of this `"type"` into WEEP's own folder, on the user's
+/// click, where it is missing and comes so (debugpy). `None`: it is here,
+/// or comes otherwise ([`adapter_to_install`]), or nothing could install
+/// it.
+pub fn adapter_package_install(
+    kind: &str,
+    root: &Path,
+) -> Option<weep_dap::install::PackageInstall> {
+    let name = adapter_name(kind)?;
+    let own = adapters_dir()?;
+    if weep_dap::find_adapter_at(name, Some(&own), root).is_some() {
+        return None;
+    }
+    weep_dap::install::package_install(name, root, &own)
+}
+
+/// The Go pack: whether a configuration of this `"type"` is debugged by
+/// Delve, which is not on this machine and which `go install` (the Go SDK
+/// chosen for the workspace at `root`, else `go` on `PATH`) can put into
+/// WEEP's own folder on the user's click.
+pub fn delve_to_install(kind: &str, root: &Path) -> bool {
+    adapter_name(kind) == Some(weep_dap::DLV)
+        && adapters_dir().is_some_and(|own| {
+            weep_dap::find_adapter_in(weep_dap::DLV, Some(&own)).is_none()
+                && weep_dap::go::install_command(&own, root).is_some()
+        })
+}
+
 /// What makes a debug session's start out of a run.json row, for the
 /// types whose adapter takes a configuration of its own rather than a
 /// program to launch: the adapter's module, found by the adapter's name.
 /// `None`: the row's command is launched (or built first, [`debug_build`]).
 pub fn debug_start(kind: &str) -> Option<DebugStart> {
+    use crate::debugger::DebugPlan;
     match weep_lang::of_run_type(kind)?.adapter? {
-        weep_dap::JS_DEBUG => Some(crate::js_debug::start),
+        weep_dap::JS_DEBUG => Some(|c, cx| crate::js_debug::start(c, cx).map(DebugPlan::Start)),
         // The Python pack: Fleet's `python` and `python-tests` rows.
-        weep_dap::DEBUGPY => Some(crate::py_debug::start),
+        weep_dap::DEBUGPY => Some(|c, cx| crate::py_debug::start(c, cx).map(DebugPlan::Start)),
+        // The C# and F# pack: a project built first, a test's host
+        // attached to (`dotnet_debug.rs`).
+        weep_dap::NETCOREDBG => Some(crate::dotnet_debug::start),
+        // The Go pack: Fleet's `go` and `go-test` rows, WEEP's
+        // `weep.go-attach`.
+        weep_dap::DLV => Some(|c, cx| crate::go_debug::start(c, cx).map(DebugPlan::Start)),
+        // The Java and Kotlin pack: java-debug inside JDT LS.
+        weep_dap::JAVA_DEBUG => Some(crate::workspace::debug_jvm::start),
         _ => None,
     }
 }
 
 /// [`debug_start`]'s function.
-pub type DebugStart =
-    fn(&weep_run::RunConfig, &crate::js_debug::Context) -> Result<weep_dap::Start, String>;
+pub type DebugStart = fn(
+    &weep_run::RunConfig,
+    &crate::js_debug::Context,
+) -> Result<crate::debugger::DebugPlan, String>;
 
 /// The adapter that attaches to a running process, whose language nobody
 /// knows.
@@ -545,6 +875,20 @@ pub fn attach_start(
         let adapter = weep_dap::find_adapter_at(name, adapters_dir().as_deref(), root)?;
         Some((adapter, start))
     })
+}
+
+/// The attach dialog's header for the process `pid` (program `process`):
+/// the title of the adapter [`attach_start`] would choose by the
+/// languages present (`weep_dap::attach_to`, which only reads), else the
+/// native adapter's. No adapter is looked for on the disk here.
+pub fn attach_title(present: &Present, process: &str, pid: u32, root: &Path) -> &'static str {
+    let mut names: Vec<&'static str> = present.0.iter().filter_map(|row| row.adapter).collect();
+    names.dedup();
+    let name = names
+        .into_iter()
+        .find(|name| weep_dap::attach_to(name, process, pid, root).is_some())
+        .unwrap_or(weep_dap::NATIVE_ADAPTER);
+    weep_dap::adapter_title(name)
 }
 
 /// Why a configuration is not debugged.
@@ -593,6 +937,27 @@ pub fn file_of_run_type(kind: &str) -> Option<String> {
     Some(format!("a.{ext}"))
 }
 
+/// [`file_of_run_type`] for one started step, whose command may say more
+/// than its type: a JVM row that runs a Kotlin file's `main` (the init
+/// script's task of a file class, `<File>Kt.main`, or Maven's
+/// `-Dexec.mainClass=…Kt`, `weep_run::jvm`) shows Kotlin's icon, the
+/// type's row being Java's. By the class's name: a file class renamed
+/// with `@JvmName` keeps Java's.
+pub fn file_of_step(kind: &str, command: &Command) -> Option<String> {
+    let kotlin = weep_run::jvm::is_row(kind)
+        && command
+            .args
+            .iter()
+            .any(|a| match a.strip_prefix("-Dexec.mainClass=") {
+                Some(class) => class.ends_with("Kt"),
+                None => a.ends_with("Kt.main") && !a.starts_with('-'),
+            });
+    match kotlin.then(|| weep_lang::language("kotlin")).flatten() {
+        Some(row) => Some(format!("a.{}", row.extensions.first()?)),
+        None => file_of_run_type(kind),
+    }
+}
+
 /// Whether the file at `path` is of a language whose tools run under the
 /// toolchain kind `kind`.
 pub fn kind_owns(kind: &weep_toolchain::Kind, path: &str) -> bool {
@@ -639,7 +1004,70 @@ pub const SERVER_ACTIONS: &[(&str, &str)] = &[("weep/switch-source-header", "cla
 /// The starts of the action ids that are a language's own, each with the
 /// language: Goto leaves them out of a workspace with no file of it
 /// (rule 4 of admission). A Markdown table's actions (`editor/md_table.rs`).
-pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[("weep/markdown/", "markdown")];
+/// The Python pack: Fleet's console ids and WEEP's own beside them.
+/// A start named with several languages is offered where any of them is
+/// (the C# and F# pack's rung 6: IL and decompiled C# for C#'s and F#'s
+/// assemblies, the paste of JSON as C# types for C#'s files alone).
+pub const LANGUAGE_ACTIONS: &[(&str, &str)] = &[
+    ("weep/markdown/", "markdown"),
+    ("python/console/", "python"),
+    ("weep/python/console/", "python"),
+    // The C# and F# pack's rung 5: Fleet's solution ids and WEEP's
+    // restore, where a solution or a project file is.
+    ("dotnet/", "msbuild"),
+    ("weep/dotnet/restore", "msbuild"),
+    // Its rung 6: IL and decompiled C#, the JSON paste, F# Interactive,
+    // EF Core's commands; the packages' check also where a solution or
+    // a project file is (the build tool's "Check Packages").
+    ("weep/dotnet/show-", "csharp"),
+    ("weep/dotnet/show-", "fsharp"),
+    ("weep/dotnet/paste-json-as-", "csharp"),
+    ("weep/fsharp/interactive/", "fsharp"),
+    ("weep/dotnet/ef/", "csharp"),
+    ("weep/dotnet/ef/", "fsharp"),
+    ("weep/dotnet/packages/", "msbuild"),
+    ("weep/dotnet/packages/", "csharp"),
+    ("weep/dotnet/packages/", "fsharp"),
+    // The Java and Kotlin pack's rung 4: Fleet's hot code replace id.
+    ("debug/reload-changed-classes", "java"),
+    // Fleet's `choose-jdk`: the JDK's selector, where a file of a language
+    // of the JDK kind is.
+    ("choose-jdk", "java"),
+    ("choose-jdk", "kotlin"),
+];
+
+/// The test-to-tested jump (`workspace/test_jump.rs`): offered where a
+/// language present names its tests (its row's `test_names`).
+pub const GOTO_TEST: &str = "weep/goto-test";
+
+/// The test-to-tested jump's rule for the file at `path`: its row's
+/// `test_names`, and the extensions of the files a counterpart is looked
+/// for among (every row with the same rule: a C# test of F# code, an F#
+/// test of C#). `None` for a file whose language names no tests.
+pub fn test_naming(path: &Path) -> Option<(&'static [&'static str], Vec<&'static str>)> {
+    let row = weep_lang::of_path(path)?;
+    if row.test_names.is_empty() {
+        return None;
+    }
+    let extensions = LANGUAGES
+        .iter()
+        .filter(|other| other.test_names == row.test_names)
+        .flat_map(|other| other.extensions.iter().copied())
+        .collect();
+    Some((row.test_names, extensions))
+}
+
+/// The tools that are a language's own, each with the language: offered
+/// (the `+` chooser, Goto's Tools) only where a file of it is (rule 4).
+/// The Python pack's console; the C# and F# pack's F# Interactive and its
+/// packages' list (a tool listed twice: offered where either is).
+pub const LANGUAGE_TOOLS: &[(Tool, &str)] = &[
+    (Tool::PythonConsole, "python"),
+    (Tool::FsharpConsole, "fsharp"),
+    (Tool::DotnetPackages, "msbuild"),
+    (Tool::DotnetPackages, "csharp"),
+    (Tool::DotnetPackages, "fsharp"),
+];
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
@@ -727,7 +1155,6 @@ impl Present {
 
     /// Whether a file of the language `id` is here (a pack's parts behind
     /// the seams wait for one, `workspace/packs.rs`).
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
     pub fn has_language(&self, id: &str) -> bool {
         self.0.iter().any(|row| row.id == id)
     }
@@ -747,7 +1174,9 @@ impl Present {
     /// Goto's Tools): always, but for a tool on a rung no language present
     /// has (rule 4 of admission).
     pub fn offers(&self, tool: Tool) -> bool {
+        let mut languages = LANGUAGE_TOOLS.iter().filter(|(t, _)| *t == tool).peekable();
         rung(tool).is_none_or(|rung| self.has(rung))
+            && (languages.peek().is_none() || languages.any(|(_, id)| self.has_language(id)))
     }
 
     /// The starts of the action ids Goto leaves out here and the keymap
@@ -764,16 +1193,47 @@ impl Present {
                     .filter(|(_, server)| !has_server(server))
                     .map(|(id, _)| *id),
             )
+            .chain((!self.names_tests()).then_some(GOTO_TEST))
             .collect()
     }
 
-    /// The starts of the action ids of [`LANGUAGE_ACTIONS`] whose language
-    /// is not here.
+    /// The starts of the action ids of [`LANGUAGE_ACTIONS`] none of whose
+    /// languages is here.
     pub fn hidden_language_actions(&self) -> Vec<&'static str> {
-        LANGUAGE_ACTIONS
-            .iter()
-            .filter(|(_, id)| !self.0.iter().any(|row| row.id == *id))
-            .map(|(start, _)| *start)
+        let mut hidden: Vec<&'static str> = Vec::new();
+        for (start, _) in LANGUAGE_ACTIONS {
+            let here = LANGUAGE_ACTIONS
+                .iter()
+                .filter(|(s, _)| s == start)
+                .any(|(_, id)| self.has_language(id));
+            if !here && !hidden.contains(start) {
+                hidden.push(start);
+            }
+        }
+        hidden
+    }
+
+    /// Whether a language present names its tests (`test_names`): the
+    /// test-to-tested jump's rule.
+    pub fn names_tests(&self) -> bool {
+        self.0.iter().any(|row| !row.test_names.is_empty())
+    }
+
+    /// The places the languages present print their own way (their rows'
+    /// `output_links`), for the run, test and debug output's and the
+    /// terminal's links: none where no such language is here (rule 4).
+    pub fn link_forms(&self) -> std::rc::Rc<[weep_terminal::links::LineForm]> {
+        let mut patterns: Vec<&str> = Vec::new();
+        for row in &self.0 {
+            for pattern in row.output_links {
+                if !patterns.contains(pattern) {
+                    patterns.push(pattern);
+                }
+            }
+        }
+        patterns
+            .into_iter()
+            .filter_map(weep_terminal::links::LineForm::new)
             .collect()
     }
 
@@ -782,15 +1242,19 @@ impl Present {
     /// (rule 4 of admission: a `pyproject.toml` waits for a `.py` file).
     /// A file that is no build tool's manifest is not.
     pub fn reads_manifest(&self, path: &Path) -> bool {
-        weep_lang::of_manifest(path)
-            .is_some_and(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
+        // Every row that names it: Gradle's and Maven's files are Java's
+        // and Kotlin's both.
+        LANGUAGES
+            .iter()
+            .filter(|row| row.is_manifest(path))
+            .any(|row| row.manifest_alone || self.0.iter().any(|here| here.id == row.id))
     }
 
     /// The build tools of the languages present, each once, in the
     /// table's order.
     pub fn build_tools(&self) -> Vec<Arc<BuildTool>> {
         let mut tools: Vec<Arc<BuildTool>> = Vec::new();
-        for tool in self.0.iter().filter_map(|row| build_tool(row)) {
+        for (tool, _) in self.0.iter().flat_map(|row| build_tools(row)) {
             if !tools.iter().any(|t| t.id == tool.id) {
                 tools.push(tool);
             }
@@ -801,11 +1265,16 @@ impl Present {
     /// The registry lookups' settings keys of the build tools present
     /// ([`is_lookups_key`]).
     pub fn lookups_keys(&self) -> Vec<&'static str> {
-        self.0
-            .iter()
-            .filter_map(|row| row.build_tool.and_then(manifest_help_named))
-            .map(|help| help.lookups_key)
-            .collect()
+        let mut keys: Vec<&'static str> = Vec::new();
+        for help in self.0.iter().flat_map(|row| {
+            row.build_tools()
+                .filter_map(|(name, _)| manifest_help_named(name))
+        }) {
+            if !keys.contains(&help.lookups_key) {
+                keys.push(help.lookups_key);
+            }
+        }
+        keys
     }
 
     /// What the build tool's tool is called here ([`build_tool_title`]).
@@ -873,12 +1342,14 @@ mod tests {
         weep_lang::language("rust").unwrap()
     }
 
-    /// The C# and F# pack's rung 0 (rule 4): a .NET folder without a C#,
-    /// F# or Razor file makes nothing of the pack present, and with one the
-    /// pack brings no tool on any rung but rung 3's Tests, and no adapter
-    /// (F#'s server is rung 1's, started only for an F# file opened).
+    /// The C# and F# pack (rule 4, `docs/csharp.md`, "What makes the tools
+    /// show"): a .NET folder without a C#, F# or Razor file makes none of
+    /// the three languages present; since rung 5 its solution and project
+    /// files bring the build tool's tool and nothing else, and the files
+    /// beside them (`Directory.Build.props`, `global.json`, `NuGet.Config`)
+    /// alone bring nothing.
     #[test]
-    fn a_dotnet_folder_brings_nothing_and_its_files_only_text() {
+    fn a_dotnet_folder_brings_its_build_tool_and_nothing_else() {
         let project = [
             "App.sln",
             "src/App/App.csproj",
@@ -893,9 +1364,52 @@ mod tests {
         for id in ["csharp", "fsharp", "razor"] {
             assert!(!quiet.has_language(id), "{id}");
         }
-        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
-        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
-        assert!(quiet.build_tools().is_empty() && build_tools_among(&project).is_empty());
+        assert!(!quiet.has(Rung::TestRunner) && quiet.has(Rung::BuildTool));
+        assert!(!quiet.offers(Tool::Tests) && quiet.offers(Tool::Cargo));
+        assert!(!quiet.has(Rung::Checker));
+        let tools: Vec<String> = quiet
+            .build_tools()
+            .iter()
+            .map(|t| t.id.to_string())
+            .collect();
+        assert_eq!(tools, ["dotnet"]);
+        assert_eq!(
+            quiet.build_tool_title(),
+            Some((".NET".to_string(), "weep/dotnet"))
+        );
+        // The manifests read: the solution and the project files, by
+        // their extensions.
+        let read = build_tools_among(&project);
+        assert_eq!(read.len(), 1);
+        let paths: Vec<&str> = read[0].paths.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            ["App.sln", "src/App/App.csproj", "src/Lib/Lib.fsproj"]
+        );
+        // No run type of C#'s, no test runner, no manifest help's row
+        // hidden: the build row and the lookups alone.
+        assert!(quiet.runs_type(weep_run::dotnet::BUILD));
+        assert!(!quiet.runs_type(weep_run::dotnet::PROJECT));
+        assert!(!quiet.runs_type(weep_run::dotnet::TEST));
+        assert!(is_lookups_key("weep.nuget.registryLookups"));
+        assert!(manifest_help(Path::new("/w/src/App/App.csproj")).is_some());
+        assert!(manifest_help(Path::new("/w/App.sln")).is_some());
+        assert!(manifest_help(Path::new("/w/Directory.Build.props")).is_none());
+        assert!(!quiet.hidden_language_actions().contains(&"dotnet/"));
+        // The files beside them bring nothing.
+        let beside = present(&[
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "global.json",
+            "NuGet.Config",
+            "src/App/Properties/launchSettings.json",
+            "src/App/obj/project.assets.json",
+        ]);
+        assert!(!beside.has(Rung::BuildTool) && beside.build_tools().is_empty());
+        assert!(beside.hidden_language_actions().contains(&"dotnet/"));
+        assert!(beside
+            .hidden_language_actions()
+            .contains(&"weep/dotnet/restore"));
         for file in [
             "src/App/Program.cs",
             "src/Lib/Lib.fs",
@@ -910,26 +1424,530 @@ mod tests {
                 !file.ends_with(".razor"),
                 "{file}"
             );
-            assert!(!here.has(Rung::BuildTool), "{file}");
+            assert!(here.has(Rung::BuildTool), "{file}");
             assert!(
-                !here.has(Rung::Coverage) && !here.has(Rung::Checker),
+                here.has(Rung::Coverage) && !here.has(Rung::Checker),
                 "{file}"
             );
-            assert!(here.build_tools().is_empty() && here.build_tool_title().is_none());
+            assert_eq!(here.build_tools().len(), 1, "{file}");
+            // Without a project file a source file brings no build tool.
+            let alone = present(&[file]);
+            assert!(!alone.has(Rung::BuildTool) && alone.build_tools().is_empty());
         }
         let here = present(&["src/App/Program.cs", "src/Lib/Lib.fs", "Pages/A.razor"]);
         assert!(here.has_language("csharp") && here.has_language("fsharp"));
         assert!(here.has_language("razor"));
-        for id in ["csharp", "fsharp", "razor"] {
+        // Rung 4: C# and F# are netcoredbg's; Razor has no adapter.
+        for (id, adapter) in [
+            ("csharp", Some(weep_dap::NETCOREDBG)),
+            ("fsharp", Some(weep_dap::NETCOREDBG)),
+            ("razor", None),
+        ] {
             let row = weep_lang::language(id).unwrap();
-            assert!(row.adapter.is_none(), "{id}");
+            assert_eq!(row.adapter, adapter, "{id}");
         }
         // Rung 2: C# and F# run under the .NET SDK's kind; Razor is text.
         assert_eq!(weep_lang::language("razor").unwrap().toolchain, None);
-        // No adapter among them: the native debugger's tools (Memory,
-        // Disassembly) are a folder's whose languages have none, as plain
-        // text's are; rung 4 brings netcoredbg.
-        assert!(here.has(Rung::NativeDebug));
+        // netcoredbg is no native debugger: the native debugger's tools
+        // (Memory, Disassembly, data breakpoints) leave a .NET folder
+        // (decision 3); a folder of Razor pages alone, with no adapter,
+        // keeps them as plain text's does.
+        assert!(!here.has(Rung::NativeDebug));
+        assert!(present(&["Pages/A.razor"]).has(Rung::NativeDebug));
+    }
+
+    /// The Go pack's rungs 0 and 1 (rule 4): a Go module's files without a
+    /// `.go` file (`go.mod`, `go.sum`, `go.work`, a vendor list) make only
+    /// their own text rows present, which bring no tool, toolchain item,
+    /// adapter or run type; a Go file makes Go present with nothing of a
+    /// later rung (they are the next lanes'), so no Tests tool, no build
+    /// tool and no adapter of its own.
+    #[test]
+    fn a_go_module_brings_nothing_and_its_files_only_text() {
+        let module = [
+            "go.mod",
+            "go.sum",
+            "go.work",
+            "vendor/modules.txt",
+            "tools/go.mod",
+        ];
+        let quiet = present(&module);
+        assert!(!quiet.has_language("go"));
+        for id in ["go.mod", "go.sum", "go.work"] {
+            assert!(quiet.has_language(id), "{id}");
+        }
+        assert!(!quiet.has(Rung::TestRunner) && !quiet.has(Rung::BuildTool));
+        assert!(!quiet.has(Rung::Coverage) && !quiet.has(Rung::Checker));
+        assert!(!quiet.offers(Tool::Tests) && !quiet.offers(Tool::Cargo));
+        assert!(quiet.build_tools().is_empty() && build_tools_among(&module).is_empty());
+        assert_eq!(quiet.debug_types(), "'command'");
+        assert!(!quiet.runs_type("go") && !quiet.runs_type("go-test"));
+        // Rungs 2 and 5: the toolchain's kind owns no module file.
+        let kind = weep_toolchain::kind("go").unwrap();
+        assert!(module.iter().all(|f| !kind_owns(kind, f)));
+        let with: Vec<&str> = module.iter().copied().chain(["cmd/app/main.go"]).collect();
+        let here = present(&with);
+        assert!(here.has_language("go"));
+        // Rung 3: a Go file brings the Tests tool and the `go-test` rows.
+        assert!(here.has(Rung::TestRunner) && here.offers(Tool::Tests));
+        assert!(here.runs_type("go-test") && here.runs_type("go"));
+        // Rung 5: the build tool's tool, called Go, over the modules, and
+        // Coverage through the build tool's coverer (rung 3's `go test
+        // -coverprofile`).
+        assert!(here.has(Rung::BuildTool) && here.offers(Tool::Cargo));
+        assert!(here.has(Rung::Coverage) && here.offers(Tool::Coverage));
+        assert_eq!(
+            here.build_tool_title().map(|(name, _)| name).as_deref(),
+            Some("Go")
+        );
+        let read = build_tools_among(&with);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].tool.id, "gomod");
+        assert!(read[0].tool.coverage.is_some());
+        assert_eq!(
+            read[0].paths,
+            [
+                PathBuf::from("go.mod"),
+                "go.work".into(),
+                "tools/go.mod".into()
+            ]
+        );
+        // Rung 4: Delve debugs the `go` row's three types.
+        assert_eq!(
+            here.debug_types(),
+            "'go', 'go-test', 'weep.go-attach' and 'command'"
+        );
+        assert!(kind_owns(kind, "cmd/app/main.go"));
+        assert!(toolchain_kinds().iter().any(|k| k.id == "go"));
+        for id in ["go.mod", "go.sum", "go.work"] {
+            let row = weep_lang::language(id).unwrap();
+            assert!(row.toolchain.is_none() && row.adapter.is_none(), "{id}");
+        }
+        let go = weep_lang::language("go").unwrap();
+        assert_eq!(go.adapter, Some(weep_dap::DLV));
+        assert_eq!(go.toolchain, Some("go"));
+    }
+
+    /// The Go pack's rung 2 (rule 4): the rows offered for main packages
+    /// and the icons on `func main` come with a Go file; a module without
+    /// one offers none. A `go` row is debugged by Delve (rung 4).
+    #[test]
+    fn gos_runs_wait_for_a_go_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/weepgo\n\ngo 1.26\n");
+        let main = "package main\n\nfunc main() {}\n";
+        write("cmd/app/main.go", main);
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["go.mod"];
+        assert!(offered_runs(root, &entries(&alone), &[], &present(&alone)).is_empty());
+        let with = ["go.mod", "cmd/app/main.go"];
+        let offered = offered_runs(root, &entries(&with), &[], &present(&with));
+        assert_eq!(offered.len(), 1);
+        assert_eq!(
+            (offered[0].kind.as_str(), offered[0].name.as_str()),
+            ("go", "app")
+        );
+        assert_eq!(offered[0].rest["buildParams"], "./cmd/app");
+        let file = root.join("cmd/app/main.go");
+        assert!(runs_programs(&file));
+        let launch = program_launch(&file, root).unwrap();
+        assert_eq!(launch.row["type"], "go");
+        assert_eq!(launch.row["buildParams"], "./cmd/app");
+        assert!(launch.debug && debuggable("go"));
+        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::Go, main).unwrap();
+        let points = program_entries(&file, &tree, main);
+        assert_eq!(points.len(), 1);
+        assert_eq!(&main[points[0].clone()], "main");
+        // The Go tool's `go build` and `go vet` rows (`command` rows) and a
+        // `go` row's run read the `go` command's lines for Problems, through
+        // the build tool's text lines.
+        let vet = Command {
+            program: "go".into(),
+            args: vec!["vet".into(), "./...".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "go vet ./...".into(),
+        };
+        let mut reader = text_messages(COMMAND, &vet).unwrap();
+        let found = reader.feed("vet: ./cmd/app/main.go:3:14: declared and not used: x");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            PathBuf::from(&found[0].spans[0].file_name),
+            root.join("./cmd/app/main.go")
+        );
+        assert!(reader.feed("# example.com/weepgo").is_empty());
+        let run = Command {
+            args: vec!["run".into(), "./cmd/app".into()],
+            ..vet.clone()
+        };
+        assert!(text_messages("go", &run).is_some());
+        let make = Command {
+            program: "make".into(),
+            ..vet
+        };
+        assert!(text_messages(COMMAND, &make).is_none());
+    }
+
+    /// The C# and F# pack's rung 5: MSBuild's lines of a .NET row's step,
+    /// and of a `command` row that runs `dotnet build`, are the Problems
+    /// tool's, each finding once; who says them is shown apart from the
+    /// code.
+    #[test]
+    fn msbuilds_lines_are_read_from_dotnets_steps() {
+        let build = Command {
+            program: "dotnet".into(),
+            args: vec!["build".into(), "App.sln".into(), "--no-restore".into()],
+            cwd: PathBuf::from("/w"),
+            env: Vec::new(),
+            display: String::new(),
+        };
+        let line =
+            "/w/src/Lib/Class1.cs(25,31): error CS0029: Cannot convert [/w/src/Lib/Lib.csproj]";
+        for kind in [
+            weep_run::dotnet::BUILD,
+            "dotnet",
+            "dotnet-test-experimental",
+            COMMAND,
+        ] {
+            let mut reader = text_messages(kind, &build).unwrap_or_else(|| panic!("{kind}"));
+            let found = reader.feed(line);
+            assert_eq!(found.len(), 1, "{kind}");
+            assert_eq!(found[0].code.as_deref(), Some("dotnet::CS0029"));
+            // The summary's copy.
+            assert!(reader.feed(line).is_empty() && reader.finish().is_empty());
+        }
+        assert!(is_message_source("dotnet") && is_message_source("compiler"));
+        assert!(!is_message_source("go") && !is_message_source("clippy"));
+        // Another type's step, and a `dotnet` line that builds nothing.
+        assert!(text_messages("cargo", &build).is_none());
+        let fsi = Command {
+            args: vec!["fsi".into(), "s.fsx".into()],
+            ..build
+        };
+        assert!(text_messages("weep.dotnet-fsi", &fsi).is_none());
+    }
+
+    /// The Java and Kotlin pack's rung 2 (rule 4): the rows offered per
+    /// build file and the icons on a `main` come with a Java or a Kotlin
+    /// file; a Gradle or Maven project's build files alone offer none.
+    #[test]
+    fn jvm_runs_wait_for_a_java_or_kotlin_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("settings.gradle", "include 'app'\n");
+        write(
+            "app/build.gradle",
+            "plugins { id 'application' }\napplication { mainClass = 'demo.App' }\n",
+        );
+        let main = "package demo;\n\npublic class App {\n    public static void main(String[] args) {}\n}\n";
+        write("app/src/main/java/demo/App.java", main);
+        let kt = "package demo\n\nfun main() {}\n";
+        write("app/src/main/kotlin/demo/tool.kt", kt);
+        write("lone/Hello.java", "void main() {}\n");
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["settings.gradle", "app/build.gradle", "m/pom.xml"];
+        assert!(!present(&alone).runs_type("gradle"));
+        assert!(offered_runs(root, &entries(&alone), &[], &present(&alone)).is_empty());
+        for with in [
+            [
+                "settings.gradle",
+                "app/build.gradle",
+                "app/src/main/java/demo/App.java",
+            ],
+            [
+                "settings.gradle",
+                "app/build.gradle",
+                "app/src/main/kotlin/demo/tool.kt",
+            ],
+        ] {
+            let here = present(&with);
+            for kind in ["gradle", "maven", "maven-run", "java-source-run"] {
+                assert!(here.runs_type(kind), "{kind}");
+            }
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            assert_eq!(offered.len(), 1);
+            assert_eq!(
+                (offered[0].kind.as_str(), offered[0].name.as_str()),
+                ("gradle", "app")
+            );
+            assert_eq!(offered[0].rest["tasks"], serde_json::json!([":app:run"]));
+        }
+        // The icons: a Java class's `main` runs the application's `run`; a
+        // Kotlin file's facade a task of WEEP's init script; a Java file in
+        // no build `java` on the file.
+        let file = root.join("app/src/main/java/demo/App.java");
+        assert!(runs_programs(&file));
+        let launch = program_launch(&file, root).unwrap();
+        assert_eq!(launch.row["tasks"], serde_json::json!([":app:run"]));
+        let tree = weep_syntax::SyntaxTree::parse(weep_syntax::Language::Java, main).unwrap();
+        let points = program_entries(&file, &tree, main);
+        assert_eq!(points.len(), 1);
+        assert_eq!(&main[points[0].clone()], "main");
+        let launch = program_launch(&root.join("app/src/main/kotlin/demo/tool.kt"), root).unwrap();
+        assert_eq!(launch.row["tasks"], serde_json::json!([":app:ToolKt.main"]));
+        let launch = program_launch(&root.join("lone/Hello.java"), root).unwrap();
+        assert_eq!(launch.row["type"], "java-source-run");
+        assert_eq!(launch.row["sourceFile"], "Hello.java");
+        // Debugged where the type's adapter is named (rung 4's).
+        assert_eq!(launch.debug, debuggable("java-source-run"));
+        // A file with no `main` has no icon.
+        write(
+            "app/src/main/java/demo/Lib.java",
+            "package demo;\nclass Lib {}\n",
+        );
+        assert!(program_launch(&root.join("app/src/main/java/demo/Lib.java"), root).is_none());
+    }
+
+    /// The Java and Kotlin pack's rung 5 (`docs/java.md`): Gradle and Maven,
+    /// two build tools on one row (`more_build_tools`), whose files alone
+    /// bring nothing (rule 4); beside a Java or a Kotlin file, the build
+    /// tool's tool reads both, their manifests get their helps behind one
+    /// lookups key, and their rows' lines reach Problems.
+    #[test]
+    fn gradle_and_maven_come_with_a_java_or_kotlin_file() {
+        let builds = [
+            "settings.gradle.kts",
+            "app/build.gradle",
+            "gradle/libs.versions.toml",
+            "svc/pom.xml",
+            "svc/core/pom.xml",
+        ];
+        let quiet = present(&builds);
+        assert!(!quiet.has_language("java") && !quiet.has_language("kotlin"));
+        assert!(!quiet.has(Rung::BuildTool) && !quiet.offers(Tool::Cargo));
+        assert!(quiet.build_tools().is_empty() && build_tools_among(&builds).is_empty());
+        assert!(!quiet.reads_manifest(Path::new("/w/svc/pom.xml")));
+        for (file, language) in [
+            ("app/src/main/java/A.java", "java"),
+            ("src/main/kotlin/A.kt", "kotlin"),
+        ] {
+            let with: Vec<&str> = builds.iter().copied().chain([file]).collect();
+            let here = present(&with);
+            assert!(here.has_language(language));
+            assert!(here.has(Rung::BuildTool) && here.offers(Tool::Cargo));
+            let ids: Vec<String> = here
+                .build_tools()
+                .iter()
+                .map(|t| t.id.to_string())
+                .collect();
+            assert_eq!(ids, ["gradle", "maven"], "{language}");
+            assert_eq!(
+                here.build_tool_title().map(|(name, _)| name).as_deref(),
+                Some("Gradle and Maven")
+            );
+            let read = build_tools_among(&with);
+            assert_eq!(read.len(), 2);
+            assert_eq!(read[0].tool.id, "gradle");
+            assert_eq!(
+                read[0].paths,
+                [
+                    PathBuf::from("settings.gradle.kts"),
+                    PathBuf::from("app/build.gradle"),
+                    PathBuf::from("gradle/libs.versions.toml"),
+                ]
+            );
+            assert_eq!(read[1].tool.id, "maven");
+            assert_eq!(
+                read[1].paths,
+                [
+                    PathBuf::from("svc/pom.xml"),
+                    PathBuf::from("svc/core/pom.xml")
+                ]
+            );
+            assert!(here.reads_manifest(Path::new("/w/svc/pom.xml")));
+            assert_eq!(here.lookups_keys(), ["weep.maven.registryLookups"]);
+        }
+        // Each manifest is its own tool's, with its help; one key for both.
+        for (manifest, tool) in [
+            ("/w/pom.xml", "maven"),
+            ("/w/build.gradle.kts", "gradle"),
+            ("/w/settings.gradle", "gradle"),
+            ("/w/gradle/libs.versions.toml", "gradle"),
+        ] {
+            let path = Path::new(manifest);
+            assert_eq!(
+                build_tool_of_manifest(path)
+                    .map(|t| t.id.to_string())
+                    .as_deref(),
+                Some(tool),
+                "{manifest}"
+            );
+            let help = manifest_help(path).unwrap();
+            assert_eq!(
+                (&*help.build_tool, help.lookups_key),
+                (tool, "weep.maven.registryLookups")
+            );
+        }
+        assert!(is_lookups_key("weep.maven.registryLookups"));
+        assert!(manifest_help(Path::new("/w/gradle.properties")).is_none());
+        // A Gradle or Maven row (Fleet's `gradle` and `maven` types, or a
+        // `command` row of the tool) reads javac's and kotlinc's lines, and
+        // Maven's own, for Problems.
+        let root = Path::new("/w");
+        let gradle = Command {
+            program: "/w/gradlew".into(),
+            args: vec![":app:build".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "gradlew :app:build".into(),
+        };
+        for kind in [COMMAND, "gradle"] {
+            let mut reader = text_messages(kind, &gradle).unwrap();
+            let found = reader.feed("/w/app/src/main/java/A.java:5: error: cannot find symbol");
+            assert_eq!(
+                (found[0].spans[0].line_start, found[0].message.as_str()),
+                (5, "cannot find symbol")
+            );
+            let found =
+                reader.feed("e: file:///w/src/main/kotlin/A.kt:3:5 Unresolved reference 'x'.");
+            assert_eq!(found[0].spans[0].file_name, "/w/src/main/kotlin/A.kt");
+        }
+        // A wrapper that lost its mode, started through `sh`.
+        let through_sh = Command {
+            program: "sh".into(),
+            args: vec!["/w/gradlew".into(), "run".into()],
+            ..gradle.clone()
+        };
+        assert!(text_messages("gradle", &through_sh).is_some());
+        let maven = Command {
+            program: "mvn".into(),
+            args: vec!["-pl".into(), "core".into(), "compile".into()],
+            ..gradle.clone()
+        };
+        for kind in [COMMAND, "maven", "maven-run"] {
+            let mut reader = text_messages(kind, &maven).unwrap();
+            let found =
+                reader.feed("[ERROR] /w/core/src/main/java/A.java:[4,13] incompatible types");
+            assert_eq!(
+                (found[0].spans[0].line_start, found[0].spans[0].column_start),
+                (4, 13)
+            );
+        }
+        // Fleet's `java-source-run`: `java <file>` compiles first, and
+        // javac's lines name the file as the line did.
+        let source = Command {
+            program: "/jdk/bin/java".into(),
+            args: vec!["src/Hello.java".into()],
+            ..gradle.clone()
+        };
+        let mut reader = text_messages("java-source-run", &source).unwrap();
+        let found = reader
+            .feed("src/Hello.java:3: error: incompatible types: String cannot be converted to int");
+        assert_eq!(found[0].spans[0].line_start, 3);
+        assert!(found[0].spans[0].file_name.ends_with("src/Hello.java"));
+        // A run tab's icon: a Kotlin file's `main` shows Kotlin's.
+        let kotlin_main = Command {
+            program: "gradle".into(),
+            args: vec![
+                "--init-script".into(),
+                "x.gradle".into(),
+                ":ToolKt.main".into(),
+            ],
+            ..gradle.clone()
+        };
+        assert_eq!(
+            file_of_step("gradle", &kotlin_main).as_deref(),
+            Some("a.kt")
+        );
+        assert_eq!(file_of_step("gradle", &gradle).as_deref(), Some("a.java"));
+        assert_eq!(file_of_step(COMMAND, &kotlin_main), None);
+        // A program run with `java -jar` or a class is nobody's build.
+        let jar = Command {
+            args: vec!["-jar".into(), "app.jar".into()],
+            ..source
+        };
+        assert!(text_messages("java-source-run", &jar).is_none());
+        assert!(text_messages(COMMAND, &jar).is_none());
+    }
+
+    /// The join: Fleet's `gradle.autoImportOnSave` off reaches JDT LS'
+    /// own key, the user's own word for it kept; a build tool's reload
+    /// tells JDT LS the build file.
+    #[test]
+    fn fleets_import_key_and_a_reload_reach_jdtls() {
+        use serde_json::json;
+        use weep_lang::SERVERS;
+        let jdtls = SERVERS.iter().find(|s| s.id == "jdtls").unwrap();
+        let other = SERVERS.iter().find(|s| s.id == "kotlin-lsp").unwrap();
+        let config = || json!({"configuration": {"updateBuildConfiguration": "automatic"}});
+        let key = "/configuration/updateBuildConfiguration";
+        let mut settings = serde_json::Map::new();
+        let mut c = config();
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c.pointer(key), Some(&json!("automatic")));
+        settings.insert("gradle.autoImportOnSave".into(), json!(false));
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c.pointer(key), Some(&json!("disabled")));
+        let mut k = config();
+        server_settings(other, &settings, &mut k);
+        assert_eq!(k, config());
+        settings.insert(
+            "weep.jdtls.configuration.updateBuildConfiguration".into(),
+            json!("interactive"),
+        );
+        let mut c = config();
+        server_settings(jdtls, &settings, &mut c);
+        assert_eq!(c, config());
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(reimport_notification(jdtls, dir.path()).is_none());
+        std::fs::write(dir.path().join("pom.xml"), "<project/>").unwrap();
+        let (method, params) = reimport_notification(jdtls, dir.path()).unwrap();
+        assert_eq!(method, "java/projectConfigurationUpdate");
+        assert!(params["uri"].as_str().unwrap().ends_with("/pom.xml"));
+        assert!(reimport_notification(other, dir.path()).is_none());
+    }
+
+    /// The Go pack's rung 3 (rule 4): the `go-test` rows offered and the
+    /// runner that reads `go test` come with a Go file; a module without
+    /// one offers nothing.
+    #[test]
+    fn gos_test_rows_wait_for_a_go_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("geo")).unwrap();
+        std::fs::write(root.join("go.mod"), "module example.com/shapes\n").unwrap();
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let alone = ["go.mod", "go.sum"];
+        let quiet = present(&alone);
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        let with = ["go.mod", "go.sum", "geo/area.go", "geo/area_test.go"];
+        let here = present(&with);
+        let offered = offered_runs(root, &entries(&with), &[], &here);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].kind, "go-test");
+        assert_eq!(offered[0].name, "All tests in example.com/shapes");
+        // A `go-test` row is the Go runner's; so is a `command` row that
+        // runs `go test`, and not one that builds.
+        let command = offered[0].command(root, None).unwrap();
+        let runner = test_runner_for("go-test", &command).unwrap();
+        assert_eq!(runner.id, "go-test");
+        let typed = Command {
+            program: "go".into(),
+            args: vec!["test".into(), "./...".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: "go test ./...".into(),
+        };
+        assert_eq!(test_runner_for("command", &typed).unwrap().id, "go-test");
+        let build = Command {
+            args: vec!["build".into()],
+            ..typed
+        };
+        assert!(test_runner_for("command", &build).is_none());
+        // Rung 4: a `go-test` row is debugged by Delve in its test mode.
+        assert!(debuggable("go-test"));
     }
 
     /// The C# and F# pack's rung 2 (rule 4): the .NET SDK's kind, its
@@ -976,23 +1994,35 @@ mod tests {
             assert_eq!(offered[0].kind, "dotnet");
             assert_eq!(offered[0].rest["projectPath"], "src/App/App.csproj");
             let places = file_places(&settings_path, &here).expect("profiles' icons");
-            assert_eq!(places(&settings_path, root, settings).len(), 1);
+            let places = places(&settings_path, root, settings);
+            assert_eq!(places.len(), 1);
+            // Rung 4: a profile is debugged too.
+            assert!(places[0].launch.debug);
         }
         // A Razor page is no C# file of the kind's.
         assert!(!kind_owns(kind, "Pages/Index.razor"));
 
-        // The entry points' icons: what they start, and that they run
-        // without a debugger yet (rung 4), said in words on a Debug.
+        // The entry points' icons: what they start, debugged too under
+        // netcoredbg (rung 4) through the adapter's own start, nothing built
+        // by a build tool of the table's; an F# script's runs only.
         let program = root.join("src/App/Program.cs");
         assert!(runs_programs(&program));
         let launch = program_launch(&program, root).unwrap();
         assert_eq!(launch.row["type"], "dotnet");
-        assert!(!launch.debug && !debuggable("dotnet") && !debugs_its_language("dotnet"));
+        assert!(launch.debug && debuggable("dotnet") && debugs_its_language("dotnet"));
+        assert_eq!(adapter_name("dotnet"), Some(weep_dap::NETCOREDBG));
+        assert!(debug_start("dotnet").is_some() && debug_build("dotnet").is_none());
+        write("s.fsx", "printfn \"hi\"\n");
+        let script = program_launch(&root.join("s.fsx"), root).unwrap();
+        assert_eq!(script.row["type"], "weep.dotnet-fsi");
+        assert!(!script.debug);
+        // A .NET-only folder has no native debugger's tools (decision 3).
         let here = present(&["src/App/Program.cs"]);
-        let refusal = adapter("dotnet", "App", &here, root).unwrap_err();
-        assert_eq!(
-            refusal.words().1,
-            "WEEP has no debugger for C# yet: 'dotnet' configurations ('App') run, and are not debugged"
+        assert!(!here.has(Rung::NativeDebug));
+        assert!(
+            here.debug_types().contains("'dotnet'"),
+            "{}",
+            here.debug_types()
         );
         assert_eq!(file_of_run_type("weep.dotnet-fsi").as_deref(), Some("a.fs"));
         let text = "System.Console.WriteLine(1);\n";
@@ -1014,6 +2044,107 @@ mod tests {
             .unwrap()
             .contains("dotnet restore /w/App.csproj"));
         assert_eq!(run_notice("command", line, &[]), None);
+    }
+
+    /// The wrapper rule's line (decision 39) comes only from a row whose
+    /// program the rule chose, and only where a wrapper is passed over:
+    /// a `command` row, a `java` line or a build with no wrapper say
+    /// nothing. (When it is said, and its words: `weep_run::jvm`'s and
+    /// `program`'s tests, with the rule's choice given.)
+    #[test]
+    fn a_start_notice_comes_only_from_the_rules_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("settings.gradle"), "").unwrap();
+        let command = |program: &str| Command {
+            program: program.into(),
+            args: vec!["build".into()],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            display: format!("{program} build"),
+        };
+        // No wrapper: nothing, whatever the type.
+        assert_eq!(start_notice(Some("gradle"), &command("gradle")), None);
+        assert_eq!(start_notice(None, &command("gradle")), None);
+        // A wrapper not downloaded: a `command` row and `java` say nothing.
+        let gradlew = if cfg!(windows) {
+            "gradlew.bat"
+        } else {
+            "gradlew"
+        };
+        std::fs::write(root.join(gradlew), "").unwrap();
+        assert_eq!(start_notice(Some("command"), &command("gradle")), None);
+        assert_eq!(
+            start_notice(Some("java-source-run"), &command("java")),
+            None
+        );
+        assert_eq!(start_notice(Some("cargo"), &command("cargo")), None);
+    }
+
+    /// The Java and Kotlin pack's rung 3 (rule 4): the Tests tool, the
+    /// test rows offered for Gradle projects and Maven modules and their
+    /// runners come with a Java or Kotlin file; the build files alone
+    /// bring none of them, and nothing runs until asked.
+    #[test]
+    fn jvm_tests_wait_for_a_java_or_kotlin_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("settings.gradle", "include 'app'\n");
+        write("app/build.gradle", "plugins { id 'java' }\n");
+        write(
+            "svc/pom.xml",
+            "<project><artifactId>svc</artifactId></project>",
+        );
+        let alone = ["settings.gradle", "app/build.gradle", "svc/pom.xml"];
+        let entries = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let quiet = present(&alone);
+        assert!(!quiet.offers(Tool::Tests));
+        assert!(offered_runs(root, &entries(&alone), &[], &quiet).is_empty());
+        for file in [
+            "app/src/test/java/demo/ATest.java",
+            "app/src/test/kotlin/demo/ATest.kt",
+        ] {
+            let with: Vec<&str> = alone
+                .iter()
+                .copied()
+                .chain([file, "svc/src/test/java/demo/STest.java"])
+                .collect();
+            let here = present(&with);
+            assert!(here.offers(Tool::Tests), "{file}");
+            let offered = offered_runs(root, &entries(&with), &[], &here);
+            let shown: Vec<&str> = offered.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(shown, ["All tests in app", "All tests in svc"], "{file}");
+            let runners: Vec<String> = offered
+                .iter()
+                .map(|row| {
+                    let command = row.command(root, None).unwrap();
+                    test_runner_for(&row.kind, &command)
+                        .expect("the Tests tool runs it")
+                        .id
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(runners, ["gradle-test", "surefire"]);
+        }
+        let java = weep_lang::language("java").unwrap();
+        let kotlin = weep_lang::language("kotlin").unwrap();
+        let ids: Vec<String> = test_runners(java).map(|r| r.id.to_string()).collect();
+        assert_eq!(ids, ["gradle-test", "surefire"]);
+        assert_eq!(test_runners(kotlin).count(), 2);
+        // A Kotlin script or a build file of Groovy has no runner.
+        assert_eq!(
+            test_runners(weep_lang::language("kotlinscript").unwrap()).count(),
+            0
+        );
+        assert_eq!(
+            test_runners(weep_lang::language("groovy").unwrap()).count(),
+            0
+        );
     }
 
     /// The C# and F# pack's rung 3 (rule 4): the Tests tool, the test rows
@@ -1059,8 +2190,9 @@ mod tests {
             .chain(test_runners(fs))
             .all(|r| r.id == "dotnet-test"));
         assert_eq!(test_runners(fs).count(), 1);
-        // Its tests debug at rung 4: the icons run.
-        assert!(!debuggable("dotnet-test-experimental"));
+        // Rung 4: its tests are debugged (netcoredbg attached to the host).
+        assert!(debuggable("dotnet-test-experimental"));
+        assert!(debug_start("dotnet-test-experimental").is_some());
     }
 
     /// F#'s rung 1 (rule 4): a server starts only for a file of a language
@@ -1158,7 +2290,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<String> = toolchain_kinds().iter().map(|k| k.id.to_string()).collect();
-        assert_eq!(kinds, ["rust", "node", "python", "dotnet"]);
+        assert_eq!(kinds, ["rust", "node", "python", "dotnet", "go", "jdk"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {
@@ -1207,7 +2339,8 @@ mod tests {
     fn a_row_without_a_rung_yields_nothing_of_it() {
         let sql = weep_lang::language("sql").unwrap();
         assert!(test_runners(sql).next().is_none());
-        assert!(test_runner_of_run_type("gradle").is_none());
+        // Fleet's `jps-run` is IntelliJ's own build, no language's here.
+        assert!(test_runner_of_run_type("jps-run").is_none());
         assert!(test_runner_of_run_type(COMMAND).is_none());
         // The web rows have a runner for each of their test types.
         let runners: Vec<String> = test_runners(web()).map(|r| r.id.to_string()).collect();
@@ -1223,7 +2356,7 @@ mod tests {
         assert!(manifest_help(Path::new("/w/tsconfig.json")).is_none());
         assert!(manifest_help(Path::new("/w/Cargo.lock")).is_none());
         // A type no row has is no language's: not debugged, nothing built.
-        for kind in ["gulp", "gradle", ""] {
+        for kind in ["gulp", "jps-run", ""] {
             assert_eq!(adapter_name(kind), None, "{kind}");
             assert!(!debuggable(kind));
             assert!(debug_build(kind).is_none());
@@ -1254,7 +2387,7 @@ mod tests {
                 .as_deref(),
             Some("cargo")
         );
-        assert!(build_tool_named("gradle").is_none());
+        assert!(build_tool_named("ant").is_none());
         let file = Path::new("/w/web/package.json");
         assert_eq!(
             manifest_help(file)
@@ -1273,6 +2406,28 @@ mod tests {
             Some("weep.pypi.registryLookups")
         );
         assert!(is_lookups_key("weep.pypi.registryLookups"));
+        // Go's (`weep-gomod`, rung 5): `go.mod` and `go.work` are its
+        // manifests, read beside a Go file.
+        assert_eq!(
+            manifest_help_named("gomod").map(|h| h.lookups_key),
+            Some("weep.go.registryLookups")
+        );
+        assert!(is_lookups_key("weep.go.registryLookups"));
+        for manifest in ["/w/go.mod", "/w/svc/go.work"] {
+            assert_eq!(
+                build_tool_of_manifest(Path::new(manifest))
+                    .map(|t| t.id.to_string())
+                    .as_deref(),
+                Some("gomod"),
+                "{manifest}"
+            );
+            assert_eq!(
+                manifest_help(Path::new(manifest))
+                    .map(|h| h.build_tool.to_string())
+                    .as_deref(),
+                Some("gomod")
+            );
+        }
         assert!(!is_lookups_key("weep.other.registryLookups"));
         assert_eq!(
             build_tool_of_manifest(file)
@@ -1480,6 +2635,18 @@ mod tests {
         );
         let go: &[&str] = &["go.mod"];
         assert_eq!(manifests_among(&files, [("go", go)]).len(), 0);
+        // A library's POM inside a build's output is no project.
+        let found = own_manifests(
+            "maven",
+            vec![
+                PathBuf::from("m5/pom.xml"),
+                PathBuf::from(
+                    "g5/build/tmp/.cache/expanded/zip_1/META-INF/maven/org.jacoco/pom.xml",
+                ),
+                PathBuf::from("m5/target/classes/META-INF/maven/demo/m5/pom.xml"),
+            ],
+        );
+        assert_eq!(found, [PathBuf::from("m5/pom.xml")]);
     }
 
     #[test]
@@ -1504,9 +2671,9 @@ mod tests {
         ] {
             assert_eq!(present(files).debug_types(), types);
             assert_eq!(
-                adapter("gradle", "build all", &present(files), Path::new("/w")),
+                adapter("jps-run", "build all", &present(files), Path::new("/w")),
                 Err(Refusal::Type(format!(
-                    "WEEP debugs {types} configurations, not 'gradle' ('build all')"
+                    "WEEP debugs {types} configurations, not 'jps-run' ('build all')"
                 )))
             );
         }
@@ -1530,8 +2697,14 @@ mod tests {
             (present(&["README.md", "web/app.ts", "tsconfig.json"]), true),
         ] {
             for tool in Tool::ALL {
-                let offered = !(gated.contains(&tool) || web && native.contains(&tool))
-                    || (web && tool == Tool::Tests);
+                // No Python or F# file in any of these: no console either
+                // (`LANGUAGE_TOOLS`).
+                let offered = (!(gated.contains(&tool) || web && native.contains(&tool))
+                    || (web && tool == Tool::Tests))
+                    && !matches!(
+                        tool,
+                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                    );
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
             assert_eq!(here.has(Rung::TestRunner), web);
@@ -1542,17 +2715,33 @@ mod tests {
                 hidden[..3],
                 ["weep/build/", "weep/coverage/", "weep/linter/"]
             );
-            // And clangd's switch, no language present having clangd.
-            assert_eq!(hidden.last(), Some(&"weep/switch-source-header"));
-            assert_eq!(hidden.len(), if web { 8 } else { 4 });
+            // And clangd's switch, no language present having clangd, and
+            // the test jump, none naming its tests (the C# and F# pack's
+            // rung 6).
+            assert_eq!(
+                hidden[hidden.len() - 2..],
+                ["weep/switch-source-header", GOTO_TEST]
+            );
+            assert_eq!(hidden.len(), if web { 9 } else { 5 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
-        // A Rust file, or its manifest alone: all of today's.
+        // A Rust file, or its manifest alone: all of today's but another
+        // language's own (the Python console).
         for here in [present(&["src/main.rs"]), present(&["Cargo.toml"])] {
             for tool in Tool::ALL {
-                assert!(here.offers(tool), "{tool:?}");
+                assert_eq!(
+                    here.offers(tool),
+                    !matches!(
+                        tool,
+                        Tool::PythonConsole | Tool::FsharpConsole | Tool::DotnetPackages
+                    ),
+                    "{tool:?}"
+                );
             }
-            assert_eq!(here.hidden_actions(), ["weep/switch-source-header"]);
+            assert_eq!(
+                here.hidden_actions(),
+                ["weep/switch-source-header", GOTO_TEST]
+            );
             let tools: Vec<String> = here
                 .build_tools()
                 .iter()
@@ -1710,6 +2899,29 @@ mod tests {
         }
     }
 
+    /// The joined tree (2026-12-22): the attach dialog's header names the
+    /// adapter of a language present that claims the process, else LLDB,
+    /// whether or not that adapter is on this machine.
+    #[test]
+    fn the_attach_header_names_the_processs_adapter() {
+        let root = Path::new("/w");
+        let rust = present(&["src/lib.rs"]);
+        for process in ["node", "python3", "dotnet", "cargo"] {
+            assert_eq!(attach_title(&rust, process, 7, root), "LLDB", "{process}");
+        }
+        let mixed = present(&["src/lib.rs", "main.js", "app.py", "Program.cs"]);
+        assert_eq!(attach_title(&mixed, "node", 7, root), "js-debug");
+        assert_eq!(attach_title(&mixed, "python3", 7, root), "debugpy");
+        // pid 0 has no maps: a .NET process by its host's name alone.
+        assert_eq!(attach_title(&mixed, "dotnet", 0, root), "netcoredbg");
+        assert_eq!(attach_title(&mixed, "cargo", 0, root), "LLDB");
+        // Go's: a process is Delve's by its executable's build info, which
+        // this test's own process (Rust's) has not; the title is Delve's.
+        let go = present(&["src/lib.rs", "main.go", "go.mod"]);
+        assert_eq!(attach_title(&go, "weep", std::process::id(), root), "LLDB");
+        assert_eq!(weep_dap::adapter_title(weep_dap::DLV), "Delve");
+    }
+
     /// The Python pack, rule 4 measured as plain functions: a workspace
     /// without a Python file has nothing of Python (no toolchain item, no
     /// Tests tool from it, no Python type named, no debugpy attach), however
@@ -1789,7 +3001,10 @@ mod tests {
             here.build_tool_title(),
             Some(("Python".to_string(), "weep/file-python"))
         );
-        assert_eq!(here.debug_types(), "'python', 'python-tests' and 'command'");
+        assert_eq!(
+            here.debug_types(),
+            "'python', 'python-tests', 'weep.python-attach' and 'command'"
+        );
         for path in ["app/main.py", "stubs/x.pyi", "gui.pyw"] {
             assert!(kind_owns(kind, path), "{path}");
         }
@@ -1980,13 +3195,121 @@ mod tests {
         assert!(args(ra, &[]).is_empty());
     }
 
+    /// The C# and F# pack's rung 6 (rule 4): the IL and decompiled views
+    /// where a C# or F# file is, the JSON paste where a C# file is, the test
+    /// jump where a language naming its tests is, a stack frame's link form
+    /// only then; a project or solution alone brings none of them.
+    #[test]
+    fn rung_6_waits_for_a_csharp_or_fsharp_file() {
+        let quiet = present(&["App/App.csproj", "App.sln", "src/main.rs", "global.json"]);
+        let hidden = quiet.hidden_language_actions();
+        assert!(hidden.contains(&"weep/dotnet/show-"), "{hidden:?}");
+        assert!(hidden.contains(&"weep/dotnet/paste-json-as-"));
+        assert!(quiet.hidden_actions().contains(&GOTO_TEST));
+        assert!(quiet.link_forms().is_empty());
+        let fs = present(&["Lib/Lib.fsproj", "Lib/Main.fs"]);
+        let hidden = fs.hidden_language_actions();
+        assert!(!hidden.contains(&"weep/dotnet/show-"), "{hidden:?}");
+        assert!(hidden.contains(&"weep/dotnet/paste-json-as-"));
+        assert!(!fs.hidden_actions().contains(&GOTO_TEST));
+        assert_eq!(fs.link_forms().len(), 1);
+        let cs = present(&["App/Program.cs"]);
+        // (Rung 5's restore waits for a project file.)
+        assert!(cs
+            .hidden_language_actions()
+            .iter()
+            .all(|h| !h.starts_with("weep/dotnet/") || *h == "weep/dotnet/restore"));
+        // C# and F# share one form.
+        assert_eq!(present(&["a.cs", "b.fs"]).link_forms().len(), 1);
+        // The jump's rule: a C# file looks among C# and F# files.
+        let (names, extensions) = test_naming(Path::new("/w/Circle.cs")).unwrap();
+        assert_eq!(names, ["{}Tests", "{}Test"]);
+        assert!(extensions.contains(&"cs") && extensions.contains(&"fs"));
+        assert!(!extensions.contains(&"razor"));
+        assert!(test_naming(Path::new("/w/main.rs")).is_none());
+    }
+
     /// A Markdown table's actions only where a Markdown file is.
     #[test]
     fn markdown_actions_wait_for_a_markdown_file() {
-        assert_eq!(
-            present(&["src/main.rs"]).hidden_language_actions(),
-            ["weep/markdown/"]
-        );
-        assert!(present(&["README.md"]).hidden_language_actions().is_empty());
+        assert!(present(&["src/main.rs"])
+            .hidden_language_actions()
+            .contains(&"weep/markdown/"));
+        assert!(!present(&["README.md"])
+            .hidden_language_actions()
+            .contains(&"weep/markdown/"));
+    }
+
+    /// The Python pack's console (rule 4): its tool and its actions, Fleet's
+    /// ids and WEEP's own, only where a Python file is; a `pyproject.toml`
+    /// alone brings nothing.
+    #[test]
+    fn the_python_console_waits_for_a_python_file() {
+        for quiet in [
+            present(&["src/main.rs"]),
+            present(&["pyproject.toml", "requirements.txt", ".python-version"]),
+            present(&[]),
+        ] {
+            assert!(!quiet.offers(Tool::PythonConsole));
+            let hidden = quiet.hidden_language_actions();
+            assert!(hidden.contains(&"python/console/"), "{hidden:?}");
+            assert!(hidden.contains(&"weep/python/console/"), "{hidden:?}");
+        }
+        let here = present(&["app/main.py"]);
+        assert!(here.offers(Tool::PythonConsole));
+        assert!(here
+            .hidden_language_actions()
+            .iter()
+            .all(|a| !a.contains("python")));
+        // Every other tool is offered as before.
+        assert!(present(&["src/main.rs"]).offers(Tool::Terminal));
+    }
+
+    /// F# Interactive (the C# and F# pack's rung 6, rule 4): its tool and
+    /// its actions only where an F# file is (a script included); a C#
+    /// file, a solution or a project alone brings neither.
+    #[test]
+    fn fsharp_interactive_waits_for_an_fsharp_file() {
+        for quiet in [
+            present(&["App/Program.cs", "App/App.csproj"]),
+            present(&["Lib/Lib.fsproj", "All.sln", "global.json"]),
+            present(&["app/main.py"]),
+        ] {
+            assert!(!quiet.offers(Tool::FsharpConsole));
+            let hidden = quiet.hidden_language_actions();
+            assert!(hidden.contains(&"weep/fsharp/interactive/"), "{hidden:?}");
+        }
+        // The packages' list and EF Core's commands: a C# or an F# file.
+        for (files, fsharp) in [
+            (&["App/Program.cs"][..], false),
+            (&["Lib/Lib.fs"][..], true),
+        ] {
+            let here = present(files);
+            assert!(here.offers(Tool::DotnetPackages));
+            assert_eq!(here.offers(Tool::FsharpConsole), fsharp);
+            let hidden = here.hidden_language_actions();
+            assert!(!hidden.contains(&"weep/dotnet/ef/"));
+            assert!(!hidden.contains(&"weep/dotnet/packages/"));
+        }
+        // The join: a solution or a project file alone brings the
+        // packages' check with the build tool (its "Check Packages"),
+        // and none of EF Core's commands.
+        let quiet = present(&["Lib/Lib.fsproj", "All.sln"]);
+        assert!(quiet.offers(Tool::DotnetPackages));
+        let hidden = quiet.hidden_language_actions();
+        assert!(!hidden.contains(&"weep/dotnet/packages/"));
+        assert!(hidden.contains(&"weep/dotnet/ef/"));
+        let none = present(&["global.json", "src/main.rs"]);
+        assert!(!none.offers(Tool::DotnetPackages));
+        assert!(none
+            .hidden_language_actions()
+            .contains(&"weep/dotnet/packages/"));
+        for here in [present(&["Lib/Lib.fs"]), present(&["scripts/build.fsx"])] {
+            assert!(here.offers(Tool::FsharpConsole));
+            assert!(!here.offers(Tool::PythonConsole));
+            assert!(!here
+                .hidden_language_actions()
+                .contains(&"weep/fsharp/interactive/"));
+        }
     }
 }

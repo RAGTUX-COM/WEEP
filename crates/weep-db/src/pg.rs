@@ -18,10 +18,12 @@ use crate::catalog::{
 use crate::connections::{Auth, Isolation, Options, ServerInfo, ServerTarget, Target};
 use crate::script::ClientCopy;
 use crate::session::{Canceller, Credentials};
+use crate::tls::{Tls, Try};
 use crate::value::{
     only_reads, Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value,
 };
 use futures::TryStreamExt;
+use rustls::ClientConfig;
 use std::collections::HashMap;
 use std::error::Error as _;
 use std::pin::Pin;
@@ -31,8 +33,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::runtime::{Builder, Runtime};
+use tokio_postgres::config::{SslMode as PgSslMode, SslNegotiation};
 use tokio_postgres::error::ErrorPosition;
-use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, NoTls, SimpleQueryMessage};
+use tokio_postgres::tls::{ChannelBinding, TlsConnect, TlsStream};
+use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, SimpleQueryMessage};
 
 /// A socket to the server, TCP or Unix.
 trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -42,11 +46,110 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where the server listens, for the connect and for a cancel request
-/// (which goes over a socket of its own).
-#[derive(Clone, Debug)]
+/// (which goes over a socket of its own, encrypted where the session is).
+#[derive(Clone)]
 struct Place {
     host: String,
     port: u16,
+    tls: Option<(Tls, Arc<ClientConfig>)>,
+}
+
+/// What the server answered to an `SSLRequest`.
+enum Negotiated {
+    /// `N`: no encryption here; the socket goes on in the clear.
+    Refused(Box<dyn Io>),
+    /// The handshake's stream, its channel binding and its protocol.
+    Encrypted(Box<dyn Io>, Option<Vec<u8>>, String),
+}
+
+/// Asks the server for encryption over `socket` (PostgreSQL's
+/// `SSLRequest`) and shakes hands where it agrees.
+async fn negotiate(
+    mut socket: Box<dyn Io>,
+    tls: &Tls,
+    config: Arc<ClientConfig>,
+) -> Result<Negotiated, Error> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let io =
+        |e: std::io::Error| Error::new(format!("error asking for an encrypted connection: {e}"));
+    // Its length, then the code 1234 5679.
+    let mut request = 8u32.to_be_bytes().to_vec();
+    request.extend_from_slice(&80_877_103u32.to_be_bytes());
+    socket.write_all(&request).await.map_err(io)?;
+    let mut answer = [0u8];
+    socket.read_exact(&mut answer).await.map_err(io)?;
+    if answer[0] != b'S' {
+        return Ok(Negotiated::Refused(socket));
+    }
+    let stream = tls.connect(config, socket).await?;
+    let (_, connection) = stream.get_ref();
+    let binding = connection
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .and_then(|cert| crate::tls::end_point(cert));
+    let version = crate::tls::version_words(connection.protocol_version());
+    Ok(Negotiated::Encrypted(Box::new(stream), binding, version))
+}
+
+/// A stream WEEP has already encrypted, handed to `tokio-postgres` as its
+/// TLS stream (`sslnegotiation=direct` makes it take it as it is) so that
+/// SCRAM can bind to the channel. On a session in the clear the crate never
+/// calls it.
+struct Bound(Option<Vec<u8>>);
+
+struct BoundStream<S> {
+    inner: S,
+    binding: Option<Vec<u8>>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsConnect<S> for Bound {
+    type Stream = BoundStream<S>;
+    type Error = std::io::Error;
+    type Future = std::future::Ready<Result<BoundStream<S>, std::io::Error>>;
+
+    fn connect(self, inner: S) -> Self::Future {
+        std::future::ready(Ok(BoundStream {
+            inner,
+            binding: self.0,
+        }))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for BoundStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        match &self.binding {
+            Some(hash) => ChannelBinding::tls_server_end_point(hash.clone()),
+            None => ChannelBinding::none(),
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for BoundStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for BoundStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
 }
 
 impl Place {
@@ -77,11 +180,21 @@ impl Place {
         }
     }
 
-    /// Asks the server to stop what the connection of `token` runs.
+    /// Asks the server to stop what the connection of `token` runs, over
+    /// an encrypted socket where the session is encrypted.
     async fn cancel(&self, token: &CancelToken) {
-        if let Ok(socket) = self.dial_in_time().await {
-            let _ = token.cancel_query_raw(socket, NoTls).await;
-        }
+        let Ok(socket) = self.dial_in_time().await else {
+            return;
+        };
+        let socket = match &self.tls {
+            None => socket,
+            Some((tls, config)) => match negotiate(socket, tls, config.clone()).await {
+                Ok(Negotiated::Encrypted(stream, _, _)) => stream,
+                Ok(Negotiated::Refused(socket)) => socket,
+                Err(_) => return,
+            },
+        };
+        let _ = token.cancel_query_raw(socket, Bound(None)).await;
     }
 }
 
@@ -266,6 +379,9 @@ pub struct Postgres {
     /// Why the connection's task ended, once it has: the error that broke
     /// the connection, or the server closing it.
     ended: Arc<Mutex<Option<String>>>,
+    /// The encryption's protocol (`TLS 1.3`), where the session is
+    /// encrypted.
+    tls: Option<String>,
     /// Whether a read is cancelled once its page is full. Inside a
     /// transaction the cancel would abort it, so the session turns this off
     /// there unless a savepoint is round the statement.
@@ -285,8 +401,21 @@ fn notice(db: &tokio_postgres::error::DbError) -> Notice {
 fn error(e: tokio_postgres::Error) -> Error {
     if let Some(db) = e.as_db_error() {
         let code = db.code().code();
+        // pg_hba.conf's refusal (no entry for this host, user and
+        // encryption) and a missing client certificate are not the
+        // password's fault.
+        let not_the_password =
+            db.message().contains("pg_hba.conf") || db.message().contains("client certificate");
+        let message = if db.message().contains("requires a valid client certificate") {
+            format!(
+                "{}: name the client certificate and its key (`ssl.cert`, `ssl.key`)",
+                db.message()
+            )
+        } else {
+            db.message().to_string()
+        };
         return Error {
-            message: db.message().to_string(),
+            message,
             code: Some(code.to_string()),
             position: match db.position() {
                 // 1-based, in characters.
@@ -297,7 +426,7 @@ fn error(e: tokio_postgres::Error) -> Error {
             },
             kind: match code {
                 // invalid_password, invalid_authorization_specification.
-                "28P01" | "28000" => ErrorKind::Auth,
+                "28P01" | "28000" if !not_the_password => ErrorKind::Auth,
                 "57014" => ErrorKind::Cancelled,
                 _ => ErrorKind::Other,
             },
@@ -511,14 +640,6 @@ impl Postgres {
         let Target::Server(server) = target else {
             return Err(Error::new("PostgreSQL is a server, not a file"));
         };
-        if server.ssl.is_some() {
-            return Err(Error::new(
-                "an encrypted connection (`ssl`) is not built yet",
-            ));
-        }
-        if server.ssh.is_some() {
-            return Err(Error::new("an SSH tunnel (`ssh`) is not built yet"));
-        }
         let user = server.user.clone().or_else(os_user).ok_or_else(|| Error {
             message: "the connection names no user".to_string(),
             kind: ErrorKind::Auth,
@@ -533,24 +654,107 @@ impl Postgres {
         };
         let config = config(server, &user, password.as_deref())?;
         let runtime = runtime()?;
-        let place = Place {
-            host: server.host.clone(),
-            port: server.port,
+        let tls = Tls::of(server);
+        let tls_config = match tls.mode {
+            crate::connections::SslMode::Disable => None,
+            _ => Some(tls.config()?),
         };
-        let wire = Arc::new(Wire {
-            status: AtomicU8::new(b'I'),
-            ..Wire::default()
-        });
-        let (client, connection) = runtime.block_on(async {
-            let socket = place.dial_in_time().await?;
-            let socket = Sniff {
-                inner: socket,
-                read: Frames::backend(),
-                written: Frames::frontend(),
-                wire: wire.clone(),
-            };
-            config.connect_raw(socket, NoTls).await.map_err(error)
-        })?;
+        let (host, port) = server.dial();
+        let mut place = Place {
+            host: host.to_string(),
+            port,
+            tls: None,
+        };
+        let mut failed = None;
+        let mut opened = None;
+        for (at, way) in tls.tries().iter().enumerate() {
+            let last = at + 1 == tls.tries().len();
+            let wire = Arc::new(Wire {
+                status: AtomicU8::new(b'I'),
+                ..Wire::default()
+            });
+            let attempt = runtime.block_on(async {
+                let socket = place.dial_in_time().await.map_err(|e| (e, false))?;
+                let (stream, binding, version) = match (way, &tls_config) {
+                    (Try::Encrypted, Some(tls_config)) => {
+                        match negotiate(socket, &tls, tls_config.clone()).await {
+                            Ok(Negotiated::Encrypted(stream, binding, version)) => {
+                                (stream, binding, Some(version))
+                            }
+                            // `prefer` goes on in the clear on the same
+                            // socket, as libpq does.
+                            Ok(Negotiated::Refused(socket)) if !tls.required() => {
+                                (socket, None, None)
+                            }
+                            Ok(Negotiated::Refused(_)) => {
+                                return Err((
+                                    Error::new(format!(
+                                        "the server at {}:{} does not take encrypted \
+                                         connections (`ssl` is off in its configuration): \
+                                         turn it on there, or choose `prefer` or `disable`",
+                                        server.host, server.port
+                                    )),
+                                    false,
+                                ))
+                            }
+                            // A failed handshake may be tried in the clear
+                            // where the mode allows.
+                            Err(e) => return Err((e, true)),
+                        }
+                    }
+                    _ => (socket, None, None),
+                };
+                let socket = Sniff {
+                    inner: stream,
+                    read: Frames::backend(),
+                    written: Frames::frontend(),
+                    wire: wire.clone(),
+                };
+                let mut config = config.clone();
+                if version.is_some() {
+                    config
+                        .ssl_mode(PgSslMode::Require)
+                        .ssl_negotiation(SslNegotiation::Direct);
+                } else {
+                    config.ssl_mode(PgSslMode::Disable);
+                }
+                match config.connect_raw(socket, Bound(binding)).await {
+                    Ok((client, connection)) => Ok((client, connection, version)),
+                    Err(e) => {
+                        // pg_hba.conf's refusal of this encryption: the
+                        // other way may be let in.
+                        let refused = e
+                            .as_db_error()
+                            .is_some_and(|db| db.message().contains("pg_hba.conf"));
+                        let words = tls.explain(&e);
+                        let mut e = error(e);
+                        if let Some(words) = words {
+                            e.message = words;
+                        }
+                        Err((e, refused))
+                    }
+                }
+            });
+            match attempt {
+                Ok((client, connection, version)) => {
+                    if version.is_some() {
+                        place.tls = tls_config.clone().map(|config| (tls.clone(), config));
+                    }
+                    opened = Some((client, connection, version, wire));
+                    break;
+                }
+                Err((e, may_retry)) => {
+                    let stop = last || !may_retry;
+                    failed = Some(e);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((client, connection, version, wire)) = opened else {
+            return Err(failed.unwrap_or_else(|| Error::new("no connection was made")));
+        };
         // The connection's own task: it moves whenever a call below blocks
         // on this runtime. A notice comes in order with the statement's
         // messages, so it is kept before the statement's result is handed
@@ -590,6 +794,7 @@ impl Postgres {
             origins: HashMap::new(),
             notices,
             ended,
+            tls: version,
             cut_reads: true,
         };
         let mut setup = Vec::new();
@@ -645,6 +850,7 @@ impl Postgres {
             _ => None,
         });
         Ok(ServerInfo {
+            tls: self.tls.clone(),
             product: "PostgreSQL".to_string(),
             // `17.2 (Debian 17.2-1)`: the number is enough.
             version: version
@@ -653,6 +859,7 @@ impl Postgres {
                 .next()
                 .unwrap_or_default()
                 .to_string(),
+            tunnel: None,
         })
     }
 

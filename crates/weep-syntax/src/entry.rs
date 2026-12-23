@@ -7,6 +7,9 @@
 //!   class, a struct or a record; else the file's first top-level
 //!   statement, where a program of top-level statements starts.
 //! - F#: the function a `[<EntryPoint>]` attribute marks.
+//! - Go (the Go pack's rung 2, `docs/go.md`): a top-level `func main()`
+//!   with no parameters and no results, in a file of `package main`.
+//! - Java and Kotlin (the Java and Kotlin pack's rung 2): `jvm_entry.rs`.
 //!
 //! Another grammar has none.
 
@@ -14,6 +17,10 @@ use crate::structure::SyntaxTree;
 use crate::Language;
 use std::ops::Range;
 use tree_sitter::Node;
+
+// The Java and Kotlin pack's rung 2 (`docs/java.md`, "Rung 2: run").
+#[path = "jvm_entry.rs"]
+mod jvm_entry;
 
 impl SyntaxTree {
     /// The entry points of `text`, each the bytes its icon stands on: a
@@ -34,6 +41,9 @@ impl SyntaxTree {
                 .collect(),
             Language::CSharp => csharp(root, text),
             Language::FSharp => fsharp(root, text),
+            Language::Go => go(root, text),
+            Language::Java => jvm_entry::java(root, text),
+            Language::Kotlin => jvm_entry::kotlin(root, text),
             _ => Vec::new(),
         }
     }
@@ -128,6 +138,36 @@ fn fsharp_in(node: Node<'_>, text: &str, out: &mut Vec<Range<usize>>) {
     }
 }
 
+/// Go's `func main()` in a file of `package main`: the function's name.
+/// A `main` with parameters, results or type parameters is no program's
+/// start (the compiler refuses it), nor is one in another package.
+fn go(root: Node<'_>, text: &str) -> Vec<Range<usize>> {
+    let children = named(root);
+    let main_package = children
+        .iter()
+        .find(|n| n.kind() == "package_clause")
+        .and_then(|clause| clause.named_child(0))
+        .is_some_and(|name| &text[name.byte_range()] == "main");
+    if !main_package {
+        return Vec::new();
+    }
+    children
+        .into_iter()
+        .filter(|n| n.kind() == "function_declaration")
+        .filter(|f| {
+            let empty = f
+                .child_by_field_name("parameters")
+                .is_some_and(|p| p.named_child_count() == 0);
+            empty
+                && f.child_by_field_name("result").is_none()
+                && f.child_by_field_name("type_parameters").is_none()
+        })
+        .filter_map(|f| f.child_by_field_name("name"))
+        .filter(|name| &text[name.byte_range()] == "main")
+        .map(|name| name.byte_range())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +211,16 @@ mod tests {
         let two = "[<EntryPoint; System.STAThread>]\nlet run _ = 0\n";
         assert_eq!(points(Language::FSharp, two), ["run"]);
         assert!(points(Language::FSharp, "[<Literal>]\nlet x = 1\n").is_empty());
+    }
+
+    #[test]
+    fn gos_main_is_a_plain_main_in_package_main() {
+        let text = "package main\n\nimport \"fmt\"\n\ntype T struct{}\n\nfunc (T) main() {}\n\nfunc helper() {}\n\nfunc main() {\n\tfmt.Println(1)\n}\n";
+        assert_eq!(points(Language::Go, text), ["main"]);
+        let library = "package shapes\n\nfunc main() {}\n";
+        assert!(points(Language::Go, library).is_empty());
+        let odd = "package main\n\nfunc main(a int) {}\nfunc main() int { return 0 }\n";
+        assert!(points(Language::Go, odd).is_empty());
     }
 
     #[test]

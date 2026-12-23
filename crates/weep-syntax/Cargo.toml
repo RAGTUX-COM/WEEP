@@ -41,6 +41,14 @@ tree-sitter-python.workspace = true
 tree-sitter-c-sharp.workspace = true
 tree-sitter-fsharp.workspace = true
 tree-sitter-razor-modern.workspace = true
+# The Go pack's grammars.
+tree-sitter-go.workspace = true
+tree-sitter-go-modules.workspace = true
+# The Java and Kotlin pack's grammars.
+tree-sitter-java.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+tree-sitter-groovy.workspace = true
+tree-sitter-properties.workspace = true
 ropey.workspace = true
 
 [dev-dependencies]

@@ -152,6 +152,16 @@ impl ConfirmDialog {
         }
     }
 
+    /// Puts the keys on button `ix` at first, where the action is not what
+    /// Enter should press (a database dropped: Cancel).
+    pub fn focus_button(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.buttons.len() {
+            self.focused = ix;
+            self.at = Stop::Button(ix);
+            cx.notify();
+        }
+    }
+
     /// Adds the labelled field holding `text`; Enter in it presses the
     /// focused button, Escape cancels. The caller focuses
     /// [`ConfirmDialog::field_focus`].

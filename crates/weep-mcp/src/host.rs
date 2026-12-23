@@ -9,6 +9,8 @@
 use crate::permission::Category;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use weep_db::history::{Query, Record};
+use weep_db::import::{Imported, Job};
 use weep_db::{Catalog, Connection, Driver, Error, Outcome, ResultSet};
 
 /// One connection as an agent sees it.
@@ -131,6 +133,16 @@ pub trait Host: Send + Sync {
     /// The workspace's connection files were written by a tool: read them
     /// again, and tell the user `note`.
     fn connections_written(&self, note: &str);
+
+    /// The connection's recent runs as WEEP's query history keeps them
+    /// (`weep_db::history::recent`), newest first. Reads a file of WEEP's
+    /// own; never connects.
+    fn history(&self, id: &str, query: &Query) -> Result<Vec<Record>, String>;
+
+    /// Imports a file into a table on the connection's session (opened by
+    /// a [`Host::catalog`] first), in one transaction of its own: all of it
+    /// or nothing. Its progress shows where the user looks.
+    fn import(&self, id: &str, job: Job) -> Result<Imported, String>;
 }
 
 /// Whether `path` is inside `root` once `..` and `.` are taken out (no

@@ -182,6 +182,10 @@ pub struct Client {
     /// The section of `workspace/configuration` that is the server's own.
     section: String,
     child: Child,
+    /// Windows: the job the server runs in (`None` where one could not be
+    /// made); its processes die with it when the client goes.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
     stderr: Receiver<String>,
@@ -256,11 +260,15 @@ impl Client {
                 None => cmd.env_remove(name),
             };
         }
+        // Windows: in a Job Object of its own, so a kill reaches what the
+        // server started too: a server from a `node_modules/.bin` is
+        // npm's `.cmd` shim, cmd.exe running `node.exe`, and killing
+        // cmd.exe alone would leave node running.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(crate::servers::CREATE_NO_WINDOW);
-        }
+        let (mut child, job) =
+            weep_toolchain::job::Job::spawn(&mut cmd, crate::servers::CREATE_NO_WINDOW)
+                .map_err(|e| format!("cannot start {}: {e}", command.program.display()))?;
+        #[cfg(not(windows))]
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", command.program.display()))?;
@@ -277,6 +285,8 @@ impl Client {
             name: command.name.clone(),
             section: command.section().to_string(),
             child,
+            #[cfg(windows)]
+            job,
             out: out_tx,
             incoming: in_rx,
             stderr: err_rx,
@@ -583,9 +593,19 @@ impl Client {
     }
 
     pub fn kill(&mut self) {
+        self.kill_job();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.state = State::Exited;
+    }
+
+    /// Windows: kills every process of the server's job (what a `.cmd`
+    /// shim's cmd.exe started). Nothing elsewhere.
+    fn kill_job(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
     }
 
     /// The exit code of a server whose output ended. One that is exiting
@@ -604,6 +624,7 @@ impl Client {
                 _ => break,
             }
         }
+        self.kill_job();
         self.child.kill().ok()?;
         self.child.wait().ok()?.code()
     }
@@ -985,6 +1006,7 @@ fn configuration(
 impl Drop for Client {
     fn drop(&mut self) {
         if self.state != State::Exited {
+            self.kill_job();
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -1377,6 +1399,57 @@ mod tests {
         }
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(events.iter().any(|e| matches!(e, Event::Failed(_))));
+    }
+
+    /// Windows: a server started through a `.bat` (JDT LS' `jdtls.bat`,
+    /// which starts `python`, which starts `java`) ends whole on a kill, its
+    /// grandchild with it, and on a drop.
+    #[cfg(windows)]
+    #[test]
+    fn a_servers_whole_tree_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for drop_only in [false, true] {
+            let pid_file = dir.path().join(format!("pid-{drop_only}.txt"));
+            let script = dir.path().join(format!("server-{drop_only}.bat"));
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\npowershell -NoProfile -NonInteractive -Command \
+                     \"Set-Content -LiteralPath '{}' $PID; Start-Sleep 60\"\r\n",
+                    pid_file.display()
+                ),
+            )
+            .unwrap();
+            let command = crate::ServerCommand {
+                name: "tree".into(),
+                program: script,
+                args: Vec::new(),
+                row: None,
+                init_patch: None,
+                env: Vec::new(),
+            };
+            let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+            let start = Instant::now();
+            let pid = loop {
+                let read = std::fs::read_to_string(&pid_file).unwrap_or_default();
+                if let Ok(pid) = read.trim().parse::<u32>() {
+                    break pid;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30), "no grandchild");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert!(weep_toolchain::job::alive(pid));
+            if drop_only {
+                drop(client);
+            } else {
+                client.kill();
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while weep_toolchain::job::alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!weep_toolchain::job::alive(pid), "the grandchild lives");
+        }
     }
 
     #[test]
@@ -2212,7 +2285,9 @@ exec sleep 30
                 },
             });
         let found = h.wait(120, |e| match e {
-            Event::Diagnostics(p) if p.uri == uri => p
+            // By path: gopls on Windows writes the drive's letter in upper
+            // case (`file:///C:/…`), WEEP in lower case.
+            Event::Diagnostics(p) if crate::path(&p.uri) == crate::path(&uri) => p
                 .diagnostics
                 .iter()
                 .find(|d| d.message.contains("cannot use"))
@@ -2304,7 +2379,7 @@ exec sleep 30
         assert_eq!(names, ["Named", "Shape"]);
         let shape = supers.iter().find(|i| i.name == "Shape").unwrap();
         assert_eq!(shape.selection.start.line, line_of("type Shape"));
-        assert_eq!(shape.uri, uri);
+        assert_eq!(crate::path(&shape.uri), crate::path(&uri));
         // Downwards from the interface, with the item a supertypes answer gave.
         let id = harness
             .client

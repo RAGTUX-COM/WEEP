@@ -1,0 +1,41 @@
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.4/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :processResources NO-SOURCE
+> Task :processTestResources NO-SOURCE
+> Task :compileKotlin
+> Task :compileJava NO-SOURCE
+> Task :classes UP-TO-DATE
+> Task :jar
+> Task :compileTestKotlin
+> Task :compileTestJava NO-SOURCE
+> Task :testClasses UP-TO-DATE
+
+> Task :test FAILED
+##weep-test {"e":"task","task":":test","dir":"@DIR@"}
+Picked up JAVA_TOOL_OPTIONS: -Duser.home=/h
+##weep-test {"e":"suite","task":":test","name":"demo.CalcTest","cls":"demo.CalcTest","display":"CalcTest","in":[]}
+##weep-test {"e":"start","task":":test","name":"doubles two()","cls":"demo.CalcTest","display":"doubles two()","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"doubles two()","cls":"demo.CalcTest","display":"doubles two()","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"CalcTest"}],"result":"SUCCESS","ms":17,"failures":[]}
+##weep-test {"e":"start","task":":test","name":"halves()","cls":"demo.CalcTest","display":"halves()","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"CalcTest"}]}
+##weep-test {"e":"end","task":":test","name":"halves()","cls":"demo.CalcTest","display":"halves()","in":[{"name":"demo.CalcTest","cls":"demo.CalcTest","display":"CalcTest"}],"result":"FAILURE","ms":5,"failures":[{"message":"expected: <3> but was: <2>","type":"org.opentest4j.AssertionFailedError","stack":"org.opentest4j.AssertionFailedError: expected: <3> but was: <2>\n\tat org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)\n\tat org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)\n\tat org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)\n\tat org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)\n\tat org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)\n\tat kotlin.test.junit5.JUnit5Asserter.assertEquals(JUnitSupport.kt:32)\n\tat kotlin.test.AssertionsKt__AssertionsKt.assertEquals(Assertions.kt:63)\n\tat kotlin.test.AssertionsKt.assertEquals(Unknown Source)\n\tat kotlin.test.AssertionsKt__AssertionsKt.assertEquals$default(Assertions.kt:62)\n\tat kotlin.test.AssertionsKt.assertEquals$default(Unknown Source)\n\tat demo.CalcTest.halves(CalcTests.kt:14)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)\n\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)\n","assertion":true,"expected":"3","actual":"2"}]}
+
+CalcTest > halves() FAILED
+    org.opentest4j.AssertionFailedError at CalcTests.kt:14
+##weep-test {"e":"suite-end","task":":test","name":"demo.CalcTest","cls":"demo.CalcTest","result":"FAILURE","failures":[]}
+##weep-test {"e":"task-end","task":":test","result":"FAILURE","ms":540}
+
+2 tests completed, 1 failed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':test'.
+> There were failing tests. See the report at: file://@DIR@/build/reports/tests/test/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 33s
+4 actionable tasks: 4 executed

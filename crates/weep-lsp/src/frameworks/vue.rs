@@ -96,16 +96,8 @@ impl Pair {
             eprintln!("skipped: no vue in the test's node_modules");
             return None;
         };
-        // The project's `node_modules` is a link, made on Unix only.
-        if cfg!(not(unix)) {
-            eprintln!("skipped: the test's node_modules is linked, on Unix only");
-            return None;
-        }
         let (dir, root) = project(files);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
-        #[cfg(not(unix))]
-        let _ = &modules;
+        link_folder(&modules, &root.join("node_modules"));
         let plugins = plugins(&root, &vue_program);
         let at = plugins_at();
         let types = start_with("typescript", vtsls, &root, |config| {
@@ -124,13 +116,17 @@ impl Pair {
         })
     }
 
-    /// The plugin given by a settings change (sent whole), as the app does
-    /// when a component comes into a workspace whose vtsls runs.
+    /// vtsls started again with the plugin, as the app does when a
+    /// component comes into a workspace whose vtsls runs: given in a
+    /// settings change alone, vtsls (0.3.0) answers `null` in the component.
     fn give_plugin(&mut self) {
         let program = program("vue-language-server").unwrap();
-        let mut config = self.types.client.config().clone();
-        servers::set_plugins(&mut config, plugins_at(), plugins(&self.root, &program));
-        self.types.client.set_config(config);
+        let vtsls = servers::find_on_path("vtsls").unwrap();
+        let plugins = plugins(&self.root, &program);
+        self.types.client.shutdown();
+        self.types = start_with("typescript", vtsls, &self.root, |config| {
+            servers::set_plugins(config, plugins_at(), plugins)
+        });
     }
 
     /// `name` opened in both servers (a `.ts` file in vtsls only, as the
@@ -191,7 +187,10 @@ impl Pair {
                     return got;
                 }
             } else {
-                self.types.settle(0);
+                // Read here too, not only as the relay asks it: it asks for
+                // its configuration and publishes with no request under way.
+                let events = self.types.client.poll();
+                self.types.events.extend(events);
             }
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -341,7 +340,15 @@ fn the_vue_server_asks_the_type_server_through_the_client() {
         return;
     };
     let app = pair.open("App.vue");
-    pair.pump(20, None);
+    // The app pulls an opened file's problems (`crate::pull`). The client
+    // says it can (`workspace.diagnostics`), so Volar sends none by itself
+    // and asks the type server nothing until a request comes.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while pair.bodies == 0 && Instant::now() < deadline {
+        let of = json!({"textDocument": {"uri": app}});
+        pair.ask(To::Vue, "textDocument/diagnostic", of, 1, |_| true);
+        pair.pump(1, None);
+    }
     assert!(
         pair.relayed.iter().any(|c| c.starts_with("_vue:")),
         "no request relayed: {:?}",
@@ -465,7 +472,24 @@ const count: number = 1
     let types = pair.published(To::Types, &app, 60, |d| {
         d.iter().any(|m| m.contains("nope"))
     });
-    assert!(types.iter().any(|m| m.contains("nope")), "{types:?}");
+    let published: Vec<String> = pair
+        .types
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Diagnostics(p) => Some(format!(
+                "{} {:?}",
+                p.uri.as_str(),
+                p.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+            )),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        types.iter().any(|m| m.contains("nope")),
+        "{types:?}; published for {published:?}, asked of {}",
+        app.as_str()
+    );
     // The template's own rules: the Vue server's, asked for (pull,
     // registered after the handshake, not advertised).
     assert!(crate::pull::pulls(&pair.vue.client));
@@ -558,7 +582,7 @@ fn references_and_rename_cross_vue_and_ts_files() {
 }
 
 #[test]
-fn the_plugin_given_after_vtsls_started_is_loaded() {
+fn the_plugin_is_loaded_by_vtsls_started_again() {
     let Some(mut pair) = Pair::start(&the_project(), false) else {
         return;
     };
@@ -567,6 +591,7 @@ fn the_plugin_given_after_vtsls_started_is_loaded() {
     pair.open("main.ts");
     pair.pump(5, None);
     pair.give_plugin();
+    pair.open("main.ts");
     let app = pair.open("App.vue");
     pair.pump(10, None);
     let hover = pair.ask(

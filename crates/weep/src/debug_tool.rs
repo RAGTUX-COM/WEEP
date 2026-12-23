@@ -370,14 +370,22 @@ fn state_dot(session: &DebugSession, theme: &Theme) -> Option<Hsla> {
 }
 
 /// A session's icon: Fleet's shows the configuration's (a Rust gear for the
-/// `cargo` row). The session does not keep its configuration's type, so a
-/// launched one shows the Rust file's gear (estimate) and an attached one the
-/// debug icon (estimate).
-fn session_icon(session: &DebugSession) -> &'static str {
-    if session.attached {
-        "expui/run/debug"
-    } else {
-        "expui/language/rust"
+/// `cargo` row). A session of a run.json row shows the file icon of its
+/// row's language (the run.json type's row in the language table, as the
+/// run popup's `kind_icon`), whether it launched or attached (a .NET
+/// test's host, `weep.python-attach`); one of a type no language owns
+/// (`command`) or from the attach dialog (no row), the debug icon
+/// (estimates).
+pub fn session_icon(session: &DebugSession) -> &'static str {
+    kind_session_icon(&session.kind)
+}
+
+/// [`session_icon`] by the row's type.
+pub fn kind_session_icon(kind: &str) -> &'static str {
+    const NEUTRAL: &str = "expui/run/debug";
+    match crate::pack::file_of_run_type(kind) {
+        Some(file) => crate::assets::file_icon(&file),
+        None => NEUTRAL,
     }
 }
 
@@ -757,6 +765,11 @@ pub fn row_text(row: &TreeRow) -> (String, Vec<(Range<usize>, Tint)>) {
             push(&mut text, &row.name, Tint::Name);
             let separator = row_separator(&row.kind);
             match &row.value {
+                // A row with no value and no type (a range of an array's
+                // elements, `[0…99]`, as Delve and lldb-dap name one): its
+                // name alone, no separator left trailing.
+                Some(value)
+                    if value.is_empty() && row.type_name.as_deref().is_none_or(str::is_empty) => {}
                 Some(value) => {
                     push(&mut text, separator, Tint::Punctuation);
                     if let Some(t) = row.type_name.as_deref().filter(|t| !t.is_empty()) {
@@ -2600,6 +2613,49 @@ pub(crate) fn fake_session() -> DebugSession {
 mod tests {
     use super::*;
 
+    /// 2026-12-22: a session's icon is its row's language's, not Rust's for
+    /// every launched one; neutral where no language owns the row. The
+    /// joined tree: an attach from a row (a .NET test's host, Python's
+    /// `weep.python-attach`) is its language's too.
+    #[test]
+    fn a_sessions_icon_is_its_rows_language() {
+        assert_eq!(kind_session_icon("cargo"), "expui/language/rust");
+        assert_eq!(
+            kind_session_icon("python"),
+            crate::assets::file_icon("a.py")
+        );
+        assert_eq!(
+            kind_session_icon("weep.python-attach"),
+            crate::assets::file_icon("a.py")
+        );
+        assert_eq!(kind_session_icon("node"), crate::assets::file_icon("a.js"));
+        for kind in [
+            "dotnet",
+            "dotnet-launch-settings",
+            "dotnet-test-experimental",
+        ] {
+            assert_eq!(
+                kind_session_icon(kind),
+                crate::assets::file_icon("a.cs"),
+                "{kind}"
+            );
+        }
+        for kind in ["go", "go-test", "weep.go-attach"] {
+            assert_eq!(
+                kind_session_icon(kind),
+                crate::assets::file_icon("a.go"),
+                "{kind}"
+            );
+        }
+        for kind in ["command", "", "attach"] {
+            assert_eq!(kind_session_icon(kind), "expui/run/debug", "{kind}");
+        }
+        assert_eq!(
+            session_icon(&DebugSession::new("x".into())),
+            "expui/run/debug"
+        );
+    }
+
     fn names(rows: &[TreeRow]) -> Vec<(usize, String)> {
         rows.iter().map(|r| (r.depth, r.name.clone())).collect()
     }
@@ -2729,6 +2785,21 @@ mod tests {
         let (clipped, runs) = clip_runs("count: {i32} 3", &row_text(&rows[3]).1, 9);
         assert_eq!(clipped, "count: {…");
         assert_eq!(runs.last().unwrap(), &(7..clipped.len(), Tint::Type));
+        // A range of an array's elements has no value and no type: its
+        // name alone, no colon after it.
+        let range = TreeRow {
+            name: "[0…99]".into(),
+            value: Some(String::new()),
+            type_name: Some(String::new()),
+            ..rows[3].clone()
+        };
+        assert_eq!(row_text(&range).0, "[0…99]");
+        let empty_string = TreeRow {
+            value: Some(String::new()),
+            type_name: Some("string".into()),
+            ..rows[3].clone()
+        };
+        assert_eq!(row_text(&empty_string).0, "count: {string} ");
     }
 
     #[test]

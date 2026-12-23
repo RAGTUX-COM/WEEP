@@ -273,6 +273,209 @@ pub fn bumped(old: &str, to: &Version) -> Option<String> {
         .map(|_| text)
 }
 
+/// What a PEP 508 marker is evaluated against: the interpreter's version
+/// (`python_version`, `python_full_version`) where its files say it, and
+/// this machine's platform. What is not known leaves a comparison unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkerEnv {
+    /// `X.Y`.
+    pub python_version: Option<String>,
+    /// `X.Y.Z`.
+    pub python_full_version: Option<String>,
+}
+
+impl MarkerEnv {
+    fn value(&self, var: &str) -> Option<String> {
+        let os = std::env::consts::OS;
+        match var {
+            "python_version" => self.python_version.clone(),
+            "python_full_version" => self.python_full_version.clone(),
+            "sys_platform" => Some(
+                match os {
+                    "linux" => "linux",
+                    "macos" => "darwin",
+                    "windows" => "win32",
+                    other => other,
+                }
+                .to_string(),
+            ),
+            "platform_system" => Some(
+                match os {
+                    "linux" => "Linux",
+                    "macos" => "Darwin",
+                    "windows" => "Windows",
+                    other => other,
+                }
+                .to_string(),
+            ),
+            "os_name" => Some(if cfg!(windows) { "nt" } else { "posix" }.to_string()),
+            // The interpreter's implementation, machine and the extras
+            // asked for are not known from files: unknown.
+            _ => None,
+        }
+    }
+}
+
+/// Whether a PEP 508 marker holds in `env`: `Some(true)` or
+/// `Some(false)` where it can be told, `None` where it names what is not
+/// known (`extra`, `implementation_name`, `platform_machine`) in a way
+/// that decides it, or does not parse. `and` and `or` are three-valued: a
+/// false `and` side makes it false, a true `or` side true.
+pub fn marker_holds(marker: &str, env: &MarkerEnv) -> Option<bool> {
+    let tokens = marker_tokens(marker)?;
+    let mut at = 0;
+    let value = marker_or(&tokens, &mut at, env)?;
+    (at == tokens.len()).then_some(value).flatten()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Str(String),
+    Op(String),
+    Open,
+    Close,
+}
+
+fn marker_tokens(text: &str) -> Option<Vec<Tok>> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            ' ' | '\t' => i += 1,
+            '(' => {
+                out.push(Tok::Open);
+                i += 1;
+            }
+            ')' => {
+                out.push(Tok::Close);
+                i += 1;
+            }
+            '"' | '\'' => {
+                let end = chars[i + 1..].iter().position(|&d| d == c)? + i + 1;
+                out.push(Tok::Str(chars[i + 1..end].iter().collect()));
+                i = end + 1;
+            }
+            '<' | '>' | '=' | '!' | '~' => {
+                let mut j = i;
+                while j < chars.len() && matches!(chars[j], '<' | '>' | '=' | '!' | '~') {
+                    j += 1;
+                }
+                out.push(Tok::Op(chars[i..j].iter().collect()));
+                i = j;
+            }
+            c if c.is_ascii_alphanumeric() || c == '_' || c == '.' => {
+                let mut j = i;
+                while j < chars.len()
+                    && (chars[j].is_ascii_alphanumeric() || matches!(chars[j], '_' | '.'))
+                {
+                    j += 1;
+                }
+                let word: String = chars[i..j].iter().collect();
+                out.push(match word.as_str() {
+                    "in" => Tok::Op("in".into()),
+                    _ => Tok::Word(word),
+                });
+                i = j;
+            }
+            _ => return None,
+        }
+    }
+    // `not in` as one operator.
+    let mut joined: Vec<Tok> = Vec::new();
+    for t in out {
+        if t == Tok::Op("in".into()) && joined.last() == Some(&Tok::Word("not".into())) {
+            joined.pop();
+            joined.push(Tok::Op("not in".into()));
+        } else {
+            joined.push(t);
+        }
+    }
+    Some(joined)
+}
+
+/// `Some(None)`: parsed, value unknown; `None`: does not parse.
+fn marker_or(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
+    let mut value = marker_and(t, at, env)?;
+    while t.get(*at) == Some(&Tok::Word("or".into())) {
+        *at += 1;
+        let next = marker_and(t, at, env)?;
+        value = match (value, next) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
+    }
+    Some(value)
+}
+
+fn marker_and(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
+    let mut value = marker_atom(t, at, env)?;
+    while t.get(*at) == Some(&Tok::Word("and".into())) {
+        *at += 1;
+        let next = marker_atom(t, at, env)?;
+        value = match (value, next) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        };
+    }
+    Some(value)
+}
+
+fn marker_atom(t: &[Tok], at: &mut usize, env: &MarkerEnv) -> Option<Option<bool>> {
+    if t.get(*at) == Some(&Tok::Open) {
+        *at += 1;
+        let value = marker_or(t, at, env)?;
+        if t.get(*at) != Some(&Tok::Close) {
+            return None;
+        }
+        *at += 1;
+        return Some(value);
+    }
+    let side = |tok: Option<&Tok>| -> Option<(Option<String>, bool)> {
+        match tok? {
+            Tok::Str(s) => Some((Some(s.clone()), false)),
+            Tok::Word(w) => Some((env.value(w), w.contains("version"))),
+            _ => None,
+        }
+    };
+    let (left, lv) = side(t.get(*at))?;
+    let Some(Tok::Op(op)) = t.get(*at + 1) else {
+        return None;
+    };
+    let (right, rv) = side(t.get(*at + 2))?;
+    *at += 3;
+    let (Some(left), Some(right)) = (left, right) else {
+        return Some(None);
+    };
+    Some(compare(&left, op, &right, lv || rv))
+}
+
+/// A marker's comparison: as versions where a side is a version variable
+/// and both parse, else as strings (`in`, `==`, `!=` only).
+fn compare(left: &str, op: &str, right: &str, versions: bool) -> Option<bool> {
+    match op {
+        "in" => return Some(right.contains(left)),
+        "not in" => return Some(!right.contains(left)),
+        _ => {}
+    }
+    if versions {
+        if let Some(l) = Version::parse(left) {
+            if let Some(spec) = Specifiers::parse(&format!("{op}{right}")) {
+                return Some(spec.contains(&l));
+            }
+        }
+    }
+    match op {
+        "==" | "===" => Some(left == right),
+        "!=" => Some(left != right),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +603,50 @@ mod tests {
             assert_eq!(bumped(old, &to).as_deref(), new, "{old}");
         }
         assert_eq!(bumped("==1.0", &v("2.0b1")), None);
+    }
+
+    #[test]
+    fn markers_are_told_against_the_interpreter_and_the_platform() {
+        let env = MarkerEnv {
+            python_version: Some("3.13".into()),
+            python_full_version: Some("3.13.1".into()),
+        };
+        let holds = |m: &str| marker_holds(m, &env);
+        assert_eq!(holds("python_version < \"3.8\""), Some(false));
+        assert_eq!(holds("python_version >= '3.10'"), Some(true));
+        assert_eq!(holds("python_full_version == \"3.13.1\""), Some(true));
+        assert_eq!(holds("python_version ~= \"3.11\""), Some(true));
+        assert_eq!(
+            holds("python_version < \"3.8\" or python_version >= \"3.12\""),
+            Some(true)
+        );
+        assert_eq!(
+            holds("(python_version < \"3.8\") and extra == \"x\""),
+            Some(false)
+        );
+        // What files cannot tell.
+        assert_eq!(holds("extra == \"test\""), None);
+        assert_eq!(holds("platform_machine == \"x86_64\""), None);
+        assert_eq!(holds("python_version > \"3.8\" and extra == \"x\""), None);
+        assert_eq!(holds("python_version <"), None);
+        let ours = if cfg!(windows) {
+            "win32"
+        } else if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        assert_eq!(holds(&format!("sys_platform == \"{ours}\"")), Some(true));
+        assert_eq!(holds("sys_platform == \"cygwin\""), Some(false));
+        assert_eq!(
+            holds("'linux' in sys_platform or 'win' in sys_platform or 'darwin' in sys_platform"),
+            Some(true)
+        );
+        assert_eq!(holds("os_name not in \"nt posix\""), Some(false));
+        // Unknown version: unknown.
+        assert_eq!(
+            marker_holds("python_version < \"3.8\"", &MarkerEnv::default()),
+            None
+        );
     }
 }

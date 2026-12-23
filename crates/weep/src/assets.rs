@@ -78,6 +78,13 @@ bundle!(
     "icons/weep/align-center.svg",
     "icons/weep/align-right.svg",
     "icons/expui/actions/inSelection.svg",
+    // A Markdown selection's toolbar (`editor/md_select.rs`, WEEP's own
+    // drawings).
+    "icons/weep/md-code.svg",
+    "icons/weep/md-link.svg",
+    "icons/weep/list-bullet.svg",
+    "icons/weep/list-numbered.svg",
+    "icons/weep/list-task.svg",
     "icons/weep/match-case.svg",
     "icons/weep/whole-word.svg",
     "icons/weep/regex.svg",
@@ -112,6 +119,8 @@ bundle!(
     "icons/weep/npm.svg",
     // C and C++: CMake's projects in the build tool's tool.
     "icons/weep/cmake.svg",
+    // The C# and F# pack's rung 5: .NET's solutions in the build tool's tool.
+    "icons/weep/dotnet.svg",
     "icons/weep/coverage.svg",
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",
@@ -150,6 +159,14 @@ bundle!(
     "icons/weep/file-fsharp.svg",
     // Razor and Blazor: an @, WEEP's own outline.
     "icons/weep/file-razor.svg",
+    // The Go pack: a G and an o, WEEP's own outline (no Fleet or GoLand
+    // drawing; the expui set has none).
+    "icons/weep/file-go.svg",
+    // The Java and Kotlin pack: a J, a K, and a G with a small y for
+    // Groovy, WEEP's own outlines (no Fleet or IntelliJ drawing).
+    "icons/weep/file-java.svg",
+    "icons/weep/file-kotlin.svg",
+    "icons/weep/file-groovy.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -169,6 +186,13 @@ bundle!(
     "icons/weep/preview-only.svg",
     // `weep.editor.corner` "ide": the text-only layout toggle and the typo counter.
     "icons/weep/text-only.svg",
+    // The IDEs' proofreading icons, in their own colours (`COLOUR_ICONS`).
+    "icons/expui/general/inspections/inspectionsTypos.svg",
+    "icons/expui/general/inspections/inspectionsTypos_dark.svg",
+    "icons/expui/general/inspections/inspectionsGrammar.svg",
+    "icons/expui/general/inspections/inspectionsGrammar_dark.svg",
+    "icons/expui/grazie/styleSuggestion.svg",
+    "icons/expui/grazie/styleSuggestion_dark.svg",
     "icons/weep/typo.svg",
     "icons/weep/grammar.svg",       // a proofreader's grammar errors
     "icons/weep/style.svg",         // and its style suggestions
@@ -457,6 +481,9 @@ pub static COLOUR_ICONS: &[ColourIcon] = &[
     colour("expui/fileTypes/editorConfig", true),
     colour("expui/fileTypes/vue", false),
     colour("expui/python/python", true),
+    colour("expui/general/inspections/inspectionsTypos", true),
+    colour("expui/general/inspections/inspectionsGrammar", true),
+    colour("expui/grazie/styleSuggestion", true),
 ];
 
 impl ColourIcon {
@@ -557,6 +584,16 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("csharp") => "weep/file-csharp",
         Some("fsharp") => "weep/file-fsharp",
         Some("razor") => "weep/file-razor",
+        // The Go pack: WEEP's own outline for a Go file; the module files
+        // the text icon, as Fleet shows them.
+        Some("go") => "weep/file-go",
+        Some("go.mod" | "go.work" | "go.sum") => TEXT_FILE_ICON,
+        // The Java and Kotlin pack: WEEP's own outlines; a Kotlin script
+        // Kotlin's, a properties file the expui set's.
+        Some("java") => "weep/file-java",
+        Some("kotlin" | "kotlinscript") => "weep/file-kotlin",
+        Some("groovy") => "weep/file-groovy",
+        Some("java-properties") => "expui/fileTypes/properties",
         Some("sql") => "expui/fileTypes/sql",
         Some("csv" | "tsv") => "expui/fileTypes/csv",
         _ => match ext.as_str() {
@@ -658,6 +695,17 @@ mod tests {
             ("App.csproj", "weep/file-text"),
             ("Index.razor", "weep/file-razor"),
             ("Home.cshtml", "weep/file-razor"),
+            ("main.go", "weep/file-go"),
+            ("go.mod", "expui/fileTypes/text"),
+            ("go.work", "expui/fileTypes/text"),
+            ("go.sum", "expui/fileTypes/text"),
+            ("Shapes.java", "weep/file-java"),
+            ("Shapes.kt", "weep/file-kotlin"),
+            ("build.gradle.kts", "weep/file-kotlin"),
+            ("build.gradle", "weep/file-groovy"),
+            ("Jenkinsfile", "weep/file-groovy"),
+            ("gradle.properties", "expui/fileTypes/properties"),
+            ("pom.xml", "expui/fileTypes/xml"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),

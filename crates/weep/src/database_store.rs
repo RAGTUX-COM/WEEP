@@ -84,6 +84,20 @@
 //! `savePassword` is no longer `forever`: the user's way to have a password
 //! forgotten. The store writes the per-user file alone, never the shared
 //! one, and no `password` key the user wrote into it.
+//!
+//! # SSH tunnels
+//!
+//! A connection with `ssh` connects through the system's `ssh`
+//! (`weep_db::ssh`). Where it asks for a passphrase or a password the
+//! session had none of, the connect ends with `ErrorKind::SshSecret`; the
+//! store asks with the same prompt ([`StoreEvent::Password`] with `ssh`)
+//! and connects again. The secret is kept as the connection's password is
+//! (its `savePassword`, after the tunnel took it), in the keyring under
+//! `weep://connection/<key>/ssh` for the tunnel's account
+//! (`secrets::ssh_account`). An SSH host not in the user's known hosts ends
+//! the connect with `ErrorKind::HostUnknown`: the store asks
+//! ([`StoreEvent::HostKey`]), and on yes adds the key the user was shown
+//! (`weep_db::ssh::trust`) and connects again.
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
@@ -188,8 +202,19 @@ pub enum StoreEvent {
         /// Where a typed password can be kept, if anywhere (the prompt
         /// offers nothing it cannot do).
         keep: Keep,
-        /// The server's words when it refused the last password.
+        /// The server's words when it refused the last password; for the
+        /// SSH tunnel's secret, what `ssh` asked.
         refused: Option<String>,
+        /// The SSH tunnel's passphrase or password, not the database's.
+        ssh: bool,
+    },
+    /// The SSH host is not in the user's known hosts: answer with
+    /// [`DatabaseStore::host_answered`]. `message` names the host and its
+    /// key's fingerprint.
+    HostKey {
+        connection: ConnectionId,
+        name: String,
+        message: String,
     },
     /// A connect found the engine's library missing (DuckDB's,
     /// `weep_db::library`), after which it is refused as any other.
@@ -318,6 +343,10 @@ struct Live {
     ddls: HashMap<u64, (RequestId, weep_db::ddl::Object)>,
     /// A ping asked by Test Connection on an open connection.
     pinging: bool,
+    /// The SSH tunnel's secret this was opened with, and where it came
+    /// from; its account ([`secrets::ssh_account`]).
+    ssh_secret: Option<(String, Source)>,
+    ssh_account: Option<String>,
     _pump: Task<()>,
 }
 
@@ -337,6 +366,15 @@ struct Entry {
     asking: Option<Purpose>,
     /// The keyring answered at the last connect (so a password can go in).
     keyring_works: bool,
+    /// The SSH tunnel's secret for the next connect, and where it came
+    /// from.
+    ssh_secret: Option<(String, Source)>,
+    /// The keyring was read for the SSH secret in this connect's round.
+    ssh_read: bool,
+    /// The prompt up is for the SSH tunnel's secret.
+    asking_ssh: bool,
+    /// The SSH host key the user is asked about (`ssh-ed25519 SHA256:...`).
+    asking_host: Option<String>,
     /// Statements asked before the connection opened.
     queued: Vec<(RequestId, String, usize, Option<u64>)>,
     /// Definitions asked before the connection opened (Open DDL).
@@ -361,6 +399,10 @@ impl Entry {
             test: None,
             asking: None,
             keyring_works: false,
+            ssh_secret: None,
+            ssh_read: false,
+            asking_ssh: false,
+            asking_host: None,
             queued: Vec::new(),
             queued_ddls: Vec::new(),
             mode: connection_mode,
@@ -419,6 +461,21 @@ pub fn effective_auth(driver: &Driver, local: &Local) -> Auth {
     } else {
         local.auth
     }
+}
+
+/// Why nothing connected after a question was closed without an answer:
+/// the SSH host's (`host`), the tunnel's secret's (`ssh`) or the password's.
+pub fn cancelled_words(ssh: bool, host: bool) -> &'static str {
+    match (ssh, host) {
+        (_, true) => "the SSH host was not trusted",
+        (true, _) => "no SSH passphrase or password was given",
+        _ => "no password was given",
+    }
+}
+
+/// What the SSH tunnel's secret is kept under in this run's memory.
+fn ssh_memory_key(key: &str) -> String {
+    format!("{key}/ssh")
 }
 
 /// Whether the keyring is to be asked before this connect: only for a
@@ -871,6 +928,33 @@ impl DatabaseStore {
         self.memory.remember(key, password);
     }
 
+    /// The SSH tunnel's secret typed for `key` earlier in this run and kept
+    /// until WEEP quits (the form's Test Connection).
+    pub fn remembered_ssh(&self, key: &str) -> Option<String> {
+        self.memory.get(&ssh_memory_key(key)).map(str::to_string)
+    }
+
+    /// Keeps an SSH tunnel's secret the tunnel took, where `keep` says: the
+    /// keyring under the connection's `/ssh` entry for the tunnel's
+    /// `account`, this run's memory, or nowhere. A connect's and the form's
+    /// Test Connection's.
+    pub fn keep_ssh_secret(
+        &mut self,
+        key: &str,
+        account: &str,
+        keep: Keep,
+        secret: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match keep {
+            Keep::Keyring => cx
+                .write_credentials(&secrets::ssh_keyring_url(key), account, secret.as_bytes())
+                .detach(),
+            Keep::Memory => self.memory.remember(&ssh_memory_key(key), secret),
+            Keep::Nowhere => {}
+        }
+    }
+
     // ---- connecting -----------------------------------------------------
 
     /// Opens a connection (nothing where it is open or opening), then
@@ -933,6 +1017,9 @@ impl DatabaseStore {
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.read_ssh_secret(id, purpose, &refused, cx) {
+            return;
+        }
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -969,6 +1056,57 @@ impl DatabaseStore {
             });
         })
         .detach();
+    }
+
+    /// The SSH tunnel's secret from the keyring, once a connect's round,
+    /// where the connection has a tunnel, keeps its secrets `forever` and
+    /// this run holds none; then [`Self::begin`] again. False where nothing
+    /// is read.
+    fn read_ssh_secret(
+        &mut self,
+        id: &ConnectionId,
+        purpose: Purpose,
+        refused: &Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ssh = self.server(id).and_then(|server| server.ssh);
+        let remembered = self.memory.get(&ssh_memory_key(&id.key)).is_some();
+        let Some(entry) = self.entry_mut(id) else {
+            return false;
+        };
+        let Some(ssh) = ssh else {
+            return false;
+        };
+        if entry.ssh_read
+            || entry.ssh_secret.is_some()
+            || remembered
+            || entry.local.save_password != SavePassword::Forever
+        {
+            return false;
+        }
+        entry.ssh_read = true;
+        let account = secrets::ssh_account(&ssh);
+        let read = cx.read_credentials(&secrets::ssh_keyring_url(&id.key));
+        let (id, refused) = (id.clone(), refused.clone());
+        cx.spawn(async move |this, cx| {
+            let found = match read.await {
+                Ok(entry) => {
+                    let entry = entry.map(|(kept_for, secret)| {
+                        (kept_for, String::from_utf8_lossy(&secret).into_owned())
+                    });
+                    secrets::found_in_keyring(entry, &account)
+                }
+                Err(_) => Keyring::Unavailable,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let (Keyring::Found(secret), Some(entry)) = (found, this.entry_mut(&id)) {
+                    entry.ssh_secret = Some((secret, Source::Keyring));
+                }
+                this.begin(&id, purpose, refused, cx)
+            });
+        })
+        .detach();
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1017,6 +1155,7 @@ impl DatabaseStore {
                     user,
                     keep,
                     refused,
+                    ssh: false,
                 });
             }
         }
@@ -1031,10 +1170,46 @@ impl DatabaseStore {
         keep: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(purpose) = self.entry_mut(id).and_then(|e| e.asking.take()) else {
+        let Some(entry) = self.entry_mut(id) else {
             return;
         };
+        let Some(purpose) = entry.asking.take() else {
+            return;
+        };
+        if std::mem::take(&mut entry.asking_ssh) {
+            // The tunnel's: the database's password is found as before.
+            entry.ssh_secret = Some((password, Source::Typed { keep }));
+            self.begin(id, purpose, None, cx);
+            return;
+        }
         self.open(id, purpose, Some(password), Source::Typed { keep }, cx);
+    }
+
+    /// The answer to [`StoreEvent::HostKey`]: on yes the key the user was
+    /// shown goes into their known hosts and the connect goes on; on no
+    /// nothing connects.
+    pub fn host_answered(&mut self, id: &ConnectionId, trust: bool, cx: &mut Context<Self>) {
+        let ssh = self.server(id).and_then(|server| server.ssh);
+        let Some(entry) = self.entry_mut(id) else {
+            return;
+        };
+        let seen = entry.asking_host.take();
+        let (Some(purpose), Some(seen), Some(ssh), true) = (entry.asking, seen, ssh, trust) else {
+            self.password_cancelled(id, cx);
+            return;
+        };
+        entry.asking = None;
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let trusted = cx
+                .background_spawn(async move { weep_db::ssh::trust(&ssh, &seen) })
+                .await;
+            let _ = this.update(cx, |this, cx| match trusted {
+                Ok(_) => this.begin(&id, purpose, None, cx),
+                Err(e) => this.refused(&id, purpose, e.to_string(), cx),
+            });
+        })
+        .detach();
     }
 
     /// The prompt was closed without a password: nothing connects.
@@ -1042,9 +1217,14 @@ impl DatabaseStore {
         let Some(entry) = self.entry_mut(id) else {
             return;
         };
+        let words = cancelled_words(entry.asking_ssh, entry.asking_host.is_some());
+        entry.asking_ssh = false;
+        entry.asking_host = None;
+        entry.ssh_secret = None;
+        entry.ssh_read = false;
         if entry.asking.take() == Some(Purpose::Connect) {
             entry.state = ConnectionState::Disconnected;
-            self.fail_queued(id, "no password was given", cx);
+            self.fail_queued(id, words, cx);
             cx.emit(StoreEvent::Connection(id.clone()));
             cx.notify();
         }
@@ -1064,6 +1244,10 @@ impl DatabaseStore {
         };
         self.next_serial += 1;
         let serial = self.next_serial;
+        let remembered_ssh = self
+            .memory
+            .get(&ssh_memory_key(&id.key))
+            .map(str::to_string);
         let Some(entry) = self.entry_mut(id) else {
             return;
         };
@@ -1078,6 +1262,18 @@ impl DatabaseStore {
             Target::Server(server) => Some(secrets::keyring_account(server)),
             _ => None,
         };
+        let ssh = match &target {
+            Target::Server(server) => server.ssh.clone(),
+            _ => None,
+        };
+        // The tunnel's secret: given at this connect's round, else the one
+        // this run keeps.
+        let ssh_secret = entry
+            .ssh_secret
+            .take()
+            .or_else(|| remembered_ssh.map(|secret| (secret, Source::Memory)));
+        entry.ssh_read = false;
+        let ssh_secret = ssh_secret.filter(|_| ssh.is_some());
         let mut options = entry.connection.options.clone();
         options.transactions = entry.mode;
         let open = Open {
@@ -1086,6 +1282,7 @@ impl DatabaseStore {
             options,
             auth: effective_auth(&entry.connection.driver, &entry.local),
             password: password.clone(),
+            ssh_secret: ssh_secret.as_ref().map(|(secret, _)| secret.clone()),
             home: Some(files.root.clone()),
         };
         let (tx, rx) = unbounded::<()>();
@@ -1107,6 +1304,8 @@ impl DatabaseStore {
             ends: HashMap::new(),
             ddls: HashMap::new(),
             pinging: false,
+            ssh_secret,
+            ssh_account: ssh.as_ref().map(secrets::ssh_account),
             _pump: Self::pump(rx, id.clone(), serial, cx),
         };
         match purpose {
@@ -1470,6 +1669,8 @@ impl DatabaseStore {
         };
         let (password, source) = (live.password.clone(), live.source.clone());
         let account = live.account.clone().unwrap_or_default();
+        let ssh_secret = live.ssh_secret.take();
+        let ssh_account = live.ssh_account.clone().unwrap_or_default();
         let auth = effective_auth(&entry.connection.driver, &entry.local);
         let save = entry.local.save_password;
         let keyring_works = entry.keyring_works;
@@ -1488,6 +1689,11 @@ impl DatabaseStore {
                         Keep::Memory => self.memory.remember(&id.key, password),
                         Keep::Nowhere => {}
                     }
+                }
+                // The tunnel took its secret: keep a typed one the same way.
+                if let Some((secret, Source::Typed { keep: true })) = &ssh_secret {
+                    let keep = secrets::after_connect(save, keyring_works);
+                    self.keep_ssh_secret(&id.key, &ssh_account, keep, secret, cx);
                 }
                 let Some(entry) = self.entry_mut(id) else {
                     return;
@@ -1536,7 +1742,13 @@ impl DatabaseStore {
                             }
                         }
                         // What the server said it is, for the tree before
-                        // the next connect.
+                        // the next connect (not how this connection reached
+                        // it, which is this run's).
+                        let info = ServerInfo {
+                            tls: None,
+                            tunnel: None,
+                            ..info
+                        };
                         self.write_local(id, |local| {
                             let changed = local.server.as_ref() != Some(&info);
                             local.server = Some(info);
@@ -1548,6 +1760,46 @@ impl DatabaseStore {
             }
             Err(e) => {
                 *slot = None;
+                if e.kind == ErrorKind::SshSecret {
+                    // Forget what the tunnel refused, then ask with its
+                    // words.
+                    match ssh_secret.map(|(_, source)| source) {
+                        Some(Source::Memory) => self.memory.forget(&ssh_memory_key(&id.key)),
+                        Some(Source::Keyring) => cx
+                            .delete_credentials(&secrets::ssh_keyring_url(&id.key))
+                            .detach(),
+                        _ => {}
+                    }
+                    let Some(entry) = self.entry_mut(id) else {
+                        return;
+                    };
+                    entry.asking = Some(purpose);
+                    entry.asking_ssh = true;
+                    entry.ssh_read = true;
+                    let keep = secrets::after_connect(save, keyring_works);
+                    cx.emit(StoreEvent::Password {
+                        connection: id.clone(),
+                        name: shown_name(&entry.connection),
+                        user: None,
+                        keep,
+                        refused: Some(e.message),
+                        ssh: true,
+                    });
+                    return;
+                }
+                if e.kind == ErrorKind::HostUnknown {
+                    let Some(entry) = self.entry_mut(id) else {
+                        return;
+                    };
+                    entry.asking = Some(purpose);
+                    entry.asking_host = e.code.clone();
+                    cx.emit(StoreEvent::HostKey {
+                        connection: id.clone(),
+                        name: shown_name(&entry.connection),
+                        message: e.message,
+                    });
+                    return;
+                }
                 if e.kind == ErrorKind::Auth && auth == Auth::Password {
                     // Forget what the server refused, then ask.
                     let refused = Some(e.to_string());

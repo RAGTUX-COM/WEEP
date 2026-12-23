@@ -8,6 +8,8 @@
 //! - [`url`]: the URL forms a connection may be written as.
 //! - [`secrets`]: where a password is kept and when it is asked for. It is
 //!   never in a connection file.
+//! - [`ssh`]: a server reached through an SSH tunnel, run by the system's
+//!   OpenSSH client; `tls`, an encrypted connection (rustls).
 //! - [`session`]: an open connection, the same for every driver (SQLite
 //!   compiled in, DuckDB through its library loaded at run time, PostgreSQL,
 //!   MySQL and MariaDB over their wire protocols), and the thread it lives on.
@@ -64,6 +66,8 @@ pub mod script;
 pub mod secrets;
 pub mod session;
 mod sqlite;
+pub mod ssh;
+mod tls;
 pub mod transfer;
 pub mod url;
 pub mod value;
@@ -72,7 +76,8 @@ pub use cache::Cached;
 pub use catalog::Catalog;
 pub use connections::{
     Auth, Connection, Connections, Driver, Files, Isolation, Leak, Local, LocalFile, Options,
-    ServerInfo, ServerTarget, SharedFile, Ssh, Ssl, SslMode, SwitchSchema, Target, Transactions,
+    ServerInfo, ServerTarget, SharedFile, Ssh, SshAuth, Ssl, SslMode, SwitchSchema, Target,
+    Transactions,
 };
 pub use secrets::{Keep, Keyring, Memory, SavePassword, Step};
 pub use session::{

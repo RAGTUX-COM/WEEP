@@ -1,0 +1,80 @@
+{"ImportPath":"example.com/shapes/broken [example.com/shapes/broken.test]","Action":"build-output","Output":"# example.com/shapes/broken [example.com/shapes/broken.test]\n"}
+{"ImportPath":"example.com/shapes/broken [example.com/shapes/broken.test]","Action":"build-output","Output":"broken/b.go:3:23: cannot use \"x\" (untyped string constant) as int value in return statement\n"}
+{"ImportPath":"example.com/shapes/broken [example.com/shapes/broken.test]","Action":"build-fail"}
+{"Time":"2026-12-22T02:12:53.663898072-06:00","Action":"start","Package":"example.com/shapes/broken"}
+{"Time":"2026-12-22T02:12:53.664050511-06:00","Action":"output","Package":"example.com/shapes/broken","Output":"FAIL\texample.com/shapes/broken [build failed]\n"}
+{"Time":"2026-12-22T02:12:53.664061081-06:00","Action":"fail","Package":"example.com/shapes/broken","Elapsed":0,"FailedBuild":"example.com/shapes/broken [example.com/shapes/broken.test]"}
+{"Time":"2026-12-22T02:12:53.935005097-06:00","Action":"start","Package":"example.com/shapes/geo"}
+{"Time":"2026-12-22T02:12:53.935177203-06:00","Action":"start","Package":"example.com/shapes/panics"}
+{"Time":"2026-12-22T02:12:53.940099772-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestArea"}
+{"Time":"2026-12-22T02:12:53.940157021-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea","Output":"=== RUN   TestArea\n"}
+{"Time":"2026-12-22T02:12:53.940199862-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestArea/square"}
+{"Time":"2026-12-22T02:12:53.940204842-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/square","Output":"=== RUN   TestArea/square\n"}
+{"Time":"2026-12-22T02:12:53.940221093-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/square","Output":"--- PASS: TestArea/square (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940226763-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"TestArea/square","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940235199-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestArea/zero/edge"}
+{"Time":"2026-12-22T02:12:53.940239458-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/zero/edge","Output":"=== RUN   TestArea/zero/edge\n"}
+{"Time":"2026-12-22T02:12:53.940245429-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/zero/edge","Output":"--- PASS: TestArea/zero/edge (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940251891-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"TestArea/zero/edge","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940256811-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestArea/wrong"}
+{"Time":"2026-12-22T02:12:53.940260948-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/wrong","Output":"=== RUN   TestArea/wrong\n"}
+{"Time":"2026-12-22T02:12:53.940266299-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/wrong","Output":"    area_test.go:21: Area(2, 3) = 6, want 7\n"}
+{"Time":"2026-12-22T02:12:53.94027211-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea/wrong","Output":"--- FAIL: TestArea/wrong (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940277019-06:00","Action":"fail","Package":"example.com/shapes/geo","Test":"TestArea/wrong","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940282309-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestArea","Output":"--- FAIL: TestArea (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940287318-06:00","Action":"fail","Package":"example.com/shapes/geo","Test":"TestArea","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940292298-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestNested"}
+{"Time":"2026-12-22T02:12:53.940296656-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested","Output":"=== RUN   TestNested\n"}
+{"Time":"2026-12-22T02:12:53.940301415-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested","Output":"    area_test.go:28: outer says hello\n"}
+{"Time":"2026-12-22T02:12:53.940324259-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestNested/level_one"}
+{"Time":"2026-12-22T02:12:53.940329128-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested/level_one","Output":"=== RUN   TestNested/level_one\n"}
+{"Time":"2026-12-22T02:12:53.940333827-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestNested/level_one/level_two"}
+{"Time":"2026-12-22T02:12:53.940338105-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested/level_one/level_two","Output":"=== RUN   TestNested/level_one/level_two\n"}
+{"Time":"2026-12-22T02:12:53.940344758-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested/level_one/level_two","Output":"    area_test.go:31: deep\n"}
+{"Time":"2026-12-22T02:12:53.9403512-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested/level_one/level_two","Output":"--- PASS: TestNested/level_one/level_two (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.94035674-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"TestNested/level_one/level_two","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940362822-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested/level_one","Output":"--- PASS: TestNested/level_one (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940368022-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"TestNested/level_one","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940373572-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestNested","Output":"--- PASS: TestNested (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940378822-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"TestNested","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940383882-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"TestSkipped"}
+{"Time":"2026-12-22T02:12:53.94038832-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestSkipped","Output":"=== RUN   TestSkipped\n"}
+{"Time":"2026-12-22T02:12:53.94039344-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestSkipped","Output":"    area_test.go:37: not today\n"}
+{"Time":"2026-12-22T02:12:53.940399111-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"TestSkipped","Output":"--- SKIP: TestSkipped (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.94040417-06:00","Action":"skip","Package":"example.com/shapes/geo","Test":"TestSkipped","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940413779-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"FuzzArea"}
+{"Time":"2026-12-22T02:12:53.940418818-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"FuzzArea","Output":"=== RUN   FuzzArea\n"}
+{"Time":"2026-12-22T02:12:53.940423567-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"FuzzArea/seed#0"}
+{"Time":"2026-12-22T02:12:53.940428056-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"FuzzArea/seed#0","Output":"=== RUN   FuzzArea/seed#0\n"}
+{"Time":"2026-12-22T02:12:53.940433737-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"FuzzArea/seed#0","Output":"--- PASS: FuzzArea/seed#0 (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940438596-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"FuzzArea/seed#0","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940443926-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"FuzzArea","Output":"--- PASS: FuzzArea (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940458283-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"FuzzArea","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940463784-06:00","Action":"run","Package":"example.com/shapes/geo","Test":"ExampleArea"}
+{"Time":"2026-12-22T02:12:53.940467962-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"ExampleArea","Output":"=== RUN   ExampleArea\n"}
+{"Time":"2026-12-22T02:12:53.940473282-06:00","Action":"output","Package":"example.com/shapes/geo","Test":"ExampleArea","Output":"--- PASS: ExampleArea (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.940478171-06:00","Action":"pass","Package":"example.com/shapes/geo","Test":"ExampleArea","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.940489102-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"FAIL\n"}
+{"Time":"2026-12-22T02:12:53.940515352-06:00","Action":"run","Package":"example.com/shapes/panics","Test":"TestPanics"}
+{"Time":"2026-12-22T02:12:53.940521183-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"=== RUN   TestPanics\n"}
+{"Time":"2026-12-22T02:12:53.940545819-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"--- FAIL: TestPanics (0.00s)\n"}
+{"Time":"2026-12-22T02:12:53.941485213-06:00","Action":"output","Package":"example.com/shapes/geo","Output":"FAIL\texample.com/shapes/geo\t0.006s\n"}
+{"Time":"2026-12-22T02:12:53.941535449-06:00","Action":"fail","Package":"example.com/shapes/geo","Elapsed":0.007}
+{"Time":"2026-12-22T02:12:53.942250036-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"panic: assignment to entry in nil map [recovered, repanicked]\n"}
+{"Time":"2026-12-22T02:12:53.942275865-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\n"}
+{"Time":"2026-12-22T02:12:53.942281165-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"goroutine 6 [running]:\n"}
+{"Time":"2026-12-22T02:12:53.942287928-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"testing.tRunner.func1.2({0x55a7a0, 0x6cfe50})\n"}
+{"Time":"2026-12-22T02:12:53.942293228-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/goroot/src/testing/testing.go:1974 +0x232\n"}
+{"Time":"2026-12-22T02:12:53.942298167-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"testing.tRunner.func1()\n"}
+{"Time":"2026-12-22T02:12:53.942302546-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/goroot/src/testing/testing.go:1977 +0x349\n"}
+{"Time":"2026-12-22T02:12:53.942306814-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"panic({0x55a7a0?, 0x6cfe50?})\n"}
+{"Time":"2026-12-22T02:12:53.942315771-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/goroot/src/runtime/panic.go:860 +0x13a\n"}
+{"Time":"2026-12-22T02:12:53.9423204-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"example.com/shapes/panics.TestPanics(0x39e8d74e8248?)\n"}
+{"Time":"2026-12-22T02:12:53.942324868-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/w/shapes/panics/p_test.go:7 +0x28\n"}
+{"Time":"2026-12-22T02:12:53.942332372-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"testing.tRunner(0x39e8d74e8248, 0x592ea8)\n"}
+{"Time":"2026-12-22T02:12:53.942336781-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/goroot/src/testing/testing.go:2036 +0xea\n"}
+{"Time":"2026-12-22T02:12:53.942341419-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-22T02:12:53.94234697-06:00","Action":"output","Package":"example.com/shapes/panics","Test":"TestPanics","Output":"\t/goroot/src/testing/testing.go:2101 +0x4c5\n"}
+{"Time":"2026-12-22T02:12:53.94352641-06:00","Action":"fail","Package":"example.com/shapes/panics","Test":"TestPanics","Elapsed":0}
+{"Time":"2026-12-22T02:12:53.943582767-06:00","Action":"output","Package":"example.com/shapes/panics","Output":"FAIL\texample.com/shapes/panics\t0.008s\n"}
+{"Time":"2026-12-22T02:12:53.94361047-06:00","Action":"fail","Package":"example.com/shapes/panics","Elapsed":0.008}

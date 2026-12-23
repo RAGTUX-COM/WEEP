@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::formatters::{Cli, Formatter, Mode, Runs, Source};
 use crate::{
-    AtRule, Documents, Install, Language, Marker, OpenProjects, Package, Program, Reworded, Roots,
-    Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin, Tsdk,
+    AtRule, Bundles, Documents, ImportPaths, Install, Language, Marker, OpenProjects, Package,
+    Program, Reworded, Roots, Rows, Section, SemanticKey, Server, Text, Then, ToldOf, TsPlugin,
+    Tsdk,
 };
 
 /// The rows of a `languages.toml`, or what is wrong with it (the TOML
@@ -79,8 +80,23 @@ struct LanguageDoc {
     manifests: Vec<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     manifest_alone: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more_build_tools: Vec<BuildToolDoc>,
     #[serde(default)]
     run_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    test_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output_links: Vec<String>,
+}
+
+/// One of [`Language::more_build_tools`]: a build tool and its manifests.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BuildToolDoc {
+    name: String,
+    #[serde(default)]
+    manifests: Vec<String>,
 }
 
 /// One of [`Language::test_runners`]: the run.json type and its runner.
@@ -275,6 +291,7 @@ struct ServerDoc {
     settings_in_change: bool,
     program_key: Option<String>,
     arguments_key: Option<String>,
+    network_key: Option<String>,
     #[serde(default)]
     colours_again: Vec<String>,
     #[serde(default)]
@@ -286,6 +303,31 @@ struct ServerDoc {
     state_folder_arg: Option<String>,
     #[serde(default)]
     semantic_keys: Vec<SemanticKeyDoc>,
+    import_paths: Option<ImportPathsDoc>,
+    #[serde(default)]
+    restart_on_settings: bool,
+    #[serde(default)]
+    program_folders: Vec<String>,
+    bundles: Option<BundlesDoc>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BundlesDoc {
+    at: String,
+    names: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ImportPathsDoc {
+    key: String,
+    common_key: Option<String>,
+    #[serde(default)]
+    common: Vec<String>,
+    #[serde(default)]
+    keep: Vec<String>,
+    into: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -396,7 +438,12 @@ impl LanguageDoc {
             build_tool: opt(self.build_tool),
             manifests: texts(self.manifests),
             manifest_alone: self.manifest_alone,
+            more_build_tools: all(self.more_build_tools, |b| {
+                (text(b.name), texts(b.manifests))
+            }),
             run_types: texts(self.run_types),
+            test_names: texts(self.test_names),
+            output_links: texts(self.output_links),
         }
     }
 }
@@ -501,6 +548,7 @@ impl ServerDoc {
             settings_in_change: self.settings_in_change,
             program_key: opt(self.program_key),
             arguments_key: opt(self.arguments_key),
+            network_key: opt(self.network_key),
             colours_again: texts(self.colours_again),
             messages: all(self.messages, RewordedDoc::leak),
             logged: all(self.logged, RewordedDoc::leak),
@@ -515,6 +563,19 @@ impl ServerDoc {
                 kind: text(k.kind),
                 modifier: opt(k.modifier),
                 key: opt(k.key),
+            }),
+            import_paths: self.import_paths.map(|i| ImportPaths {
+                key: text(i.key),
+                common_key: opt(i.common_key),
+                common: texts(i.common),
+                keep: texts(i.keep),
+                into: texts(i.into),
+            }),
+            restart_on_settings: self.restart_on_settings,
+            program_folders: texts(self.program_folders),
+            bundles: self.bundles.map(|b| Bundles {
+                at: text(b.at),
+                names: texts(b.names),
             }),
         }
     }
@@ -651,7 +712,17 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 build_tool: o(l.build_tool),
                 manifests: v(l.manifests),
                 manifest_alone: l.manifest_alone,
+                more_build_tools: l
+                    .more_build_tools
+                    .iter()
+                    .map(|(name, manifests)| BuildToolDoc {
+                        name: s(name),
+                        manifests: v(manifests),
+                    })
+                    .collect(),
                 run_types: v(l.run_types),
+                test_names: v(l.test_names),
+                output_links: v(l.output_links),
             })
             .collect(),
         servers: rows
@@ -721,6 +792,7 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                 settings_in_change: r.settings_in_change,
                 program_key: o(r.program_key),
                 arguments_key: o(r.arguments_key),
+                network_key: o(r.network_key),
                 colours_again: v(r.colours_again),
                 messages: r.messages.iter().map(reworded).collect(),
                 logged: r.logged.iter().map(reworded).collect(),
@@ -744,6 +816,19 @@ pub(crate) fn to_toml(rows: &Rows) -> String {
                         key: o(k.key),
                     })
                     .collect(),
+                import_paths: r.import_paths.as_ref().map(|i| ImportPathsDoc {
+                    key: s(i.key),
+                    common_key: o(i.common_key),
+                    common: v(i.common),
+                    keep: v(i.keep),
+                    into: v(i.into),
+                }),
+                restart_on_settings: r.restart_on_settings,
+                program_folders: v(r.program_folders),
+                bundles: r.bundles.as_ref().map(|b| BundlesDoc {
+                    at: s(b.at),
+                    names: v(b.names),
+                }),
             })
             .collect(),
         formatters: rows
@@ -814,7 +899,9 @@ mod tests {
                 "sql",
                 "web-frameworks",
                 "python",
-                "dotnet"
+                "dotnet",
+                "go",
+                "jvm"
             ]
         );
         for pack in crate::bundled_packs() {
@@ -1003,6 +1090,16 @@ mod tests {
                 "csharp",
                 "fsharp",
                 "razor",
+                "msbuild",
+                "go",
+                "go.mod",
+                "go.work",
+                "go.sum",
+                "java",
+                "kotlin",
+                "kotlinscript",
+                "groovy",
+                "java-properties",
             ]
         );
         let order: Vec<&str> = crate::SERVERS.iter().map(|s| s.id).collect();
@@ -1023,6 +1120,9 @@ mod tests {
                 "ruff",
                 "fsautocomplete",
                 "roslyn",
+                "gopls",
+                "jdtls",
+                "kotlin-lsp",
             ]
         );
     }

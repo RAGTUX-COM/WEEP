@@ -1,0 +1,30 @@
+# tree-sitter-kotlin-ng 1.1.0 as published (MIT; tree-sitter-grammars/tree-sitter-kotlin, whose
+# LICENSE is beside this file: the published crate carries none), but for where its parse tables
+# are written. Its `src/parser.c` is here gzipped (`src/parser.c.gz`, the published file's bytes:
+# SHA-256 9ff65161845b9e9c9d62c12e9a4e4b8d8628bdc31c681ec7e6b4bd3bd6444cb3 unzipped, 22 MB), and
+# the build script writes the parser out with its 4,175 "large" states in the compact form
+# tree-sitter's runtime reads for every other state (`bindings/rust/compact.rs`,
+# tree-sitter-sequel's): the same grammar, the same trees, in less of the binary. Only what WEEP
+# uses is kept (no grammar.json, node-types.json or queries: WEEP writes its own). Put in
+# through `[patch.crates-io]`, outside the workspace.
+[package]
+edition = "2021"
+name = "tree-sitter-kotlin-ng"
+version = "1.1.0"
+authors = ["Amaan Qureshi <amaanq12@gmail.com>"]
+build = "bindings/rust/build.rs"
+description = "Kotlin grammar for tree-sitter"
+license = "MIT"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-kotlin"
+publish = false
+
+[lib]
+name = "tree_sitter_kotlin_ng"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2.1"
+flate2 = "1"

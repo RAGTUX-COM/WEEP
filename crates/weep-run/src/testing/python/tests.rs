@@ -147,8 +147,13 @@ fn make_fixture() -> Result<Fixture, String> {
         return Err("the python on PATH has no pytest".into());
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    // macOS's temporary folder is a link; Python prints real paths.
+    // macOS's temporary folder is a link; Python prints real paths, on
+    // Windows without the `\\?\` the canonical form has.
     let base = dir.path().canonicalize().map_err(|e| e.to_string())?;
+    let base = match base.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => base,
+    };
     let root = base.join("ws");
     let home = base.join("home");
     let env: BTreeMap<String, String> = [

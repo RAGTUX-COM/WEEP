@@ -75,6 +75,9 @@ impl Canceller {
 pub struct Credentials<'a> {
     pub auth: Auth,
     pub password: Option<&'a str>,
+    /// The SSH tunnel's key passphrase or password, where `ssh` asks for
+    /// one (`crate::ssh`).
+    pub ssh_secret: Option<&'a str>,
 }
 
 enum Inner {
@@ -210,6 +213,9 @@ pub struct Session {
     /// mode is open.
     hidden: bool,
     next_cursor: u64,
+    /// The SSH tunnel the connection goes through: dropped after `inner`,
+    /// so the connection closes before its tunnel.
+    tunnel: Option<crate::ssh::Tunnel>,
 }
 
 /// Runs `read` inside a savepoint where a transaction is open, so a failing
@@ -300,6 +306,25 @@ impl Session {
         credentials: &Credentials,
         home: Option<&Path>,
     ) -> Result<Session, Error> {
+        // A server behind a tunnel is dialled at the tunnel's own end.
+        let mut tunnel = None;
+        let tunnelled;
+        let target = match target {
+            Target::Server(server) if !driver.is_file() && server.ssh.is_some() => {
+                let ssh = server.ssh.as_ref().expect("checked");
+                let opened = crate::ssh::Tunnel::open(
+                    ssh,
+                    (&server.host, server.port),
+                    credentials.ssh_secret,
+                )?;
+                let mut through = server.clone();
+                through.via = Some(("127.0.0.1".to_string(), opened.port));
+                tunnel = Some(opened);
+                tunnelled = Target::Server(through);
+                &tunnelled
+            }
+            _ => target,
+        };
         let inner = match driver {
             Driver::Sqlite => Inner::Sqlite(Sqlite::open(target, options)?),
             Driver::Duckdb => Inner::DuckDb(DuckDb::open(target, options, home)?),
@@ -316,6 +341,7 @@ impl Session {
             state: TransactionState::Idle,
             hidden: false,
             next_cursor: 0,
+            tunnel,
         };
         session.refresh();
         Ok(session)
@@ -538,17 +564,23 @@ impl Session {
 
     /// The database's name and version.
     pub fn info(&mut self) -> Result<ServerInfo, Error> {
-        match &mut self.inner {
+        let mut info = match &mut self.inner {
             Inner::Sqlite(session) => session.info(),
             Inner::DuckDb(session) => session.info(),
             Inner::Postgres(session) => session.info(),
             Inner::Mysql(session) => session.info(),
-        }
+        }?;
+        info.tunnel = self.tunnel.as_ref().map(|tunnel| tunnel.host.clone());
+        Ok(info)
     }
 
     /// Whether the connection to a server is gone, with the words why: a
-    /// database in the process is never lost.
-    pub fn lost(&self) -> Option<Error> {
+    /// database in the process is never lost. A tunnel that ended takes its
+    /// connection with it, and says so first.
+    pub fn lost(&mut self) -> Option<Error> {
+        if let Some(e) = self.tunnel.as_mut().and_then(|tunnel| tunnel.lost()) {
+            return Some(e);
+        }
         match &self.inner {
             Inner::Postgres(session) => session.lost(),
             Inner::Mysql(session) => session.lost(),
@@ -929,6 +961,8 @@ pub struct Open {
     pub options: Options,
     pub auth: Auth,
     pub password: Option<String>,
+    /// The SSH tunnel's passphrase or password, where it needs one.
+    pub ssh_secret: Option<String>,
     /// The folder the connection's own relative `file` was resolved in (the
     /// workspace): where DuckDB also looks for a relative path a statement
     /// reads (`read_csv('data/a.csv')`), which is otherwise looked for in
@@ -1334,6 +1368,7 @@ fn serve(
     let credentials = Credentials {
         auth: open.auth,
         password: open.password.as_deref(),
+        ssh_secret: open.ssh_secret.as_deref(),
     };
     let opened = Session::open_in(
         &open.driver,
@@ -1598,8 +1633,10 @@ mod tests {
             options: Options::default(),
             auth: Auth::Password,
             password: Some("hunter2".to_string()),
+            ssh_secret: Some("swordfish".to_string()),
             home: None,
         };
-        assert!(!format!("{open:?}").contains("hunter2"));
+        let printed = format!("{open:?}");
+        assert!(!printed.contains("hunter2") && !printed.contains("swordfish"));
     }
 }

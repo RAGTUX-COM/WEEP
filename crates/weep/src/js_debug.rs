@@ -47,6 +47,9 @@ pub struct Context<'a> {
     /// The Python pack: Fleet's `python.extraPaths` as folders, put on a
     /// Python row's `PYTHONPATH` as for its run (`py_debug.rs`).
     pub python_paths: &'a [std::path::PathBuf],
+    /// The C# and F# pack: WEEP's cache folder, where a .NET debug build
+    /// writes what it built (`dotnet_debug.rs`).
+    pub cache_dir: Option<&'a Path>,
 }
 
 /// js-debug's `skipFiles`: Node's own code always (the adapter's default,
@@ -265,6 +268,7 @@ mod tests {
             env_file: None,
             config_dir: Some(Path::new("/c/weep")),
             skip_dependencies: false,
+            cache_dir: None,
         }
     }
 

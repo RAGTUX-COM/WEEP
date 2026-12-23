@@ -22,7 +22,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Thread32First, Thread32Next,
+    MODULEENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
@@ -55,7 +56,7 @@ impl Job {
         command.creation_flags(flags | CREATE_SUSPENDED);
         let mut child = command.spawn()?;
         let job = Job::new().and_then(|job| job.assign(&child).map(|()| job));
-        if let Err(e) = resume(child.id()) {
+        if let Err(e) = resume_main(&child).or_else(|_| resume(child.id())) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
@@ -154,8 +155,48 @@ pub fn alive(pid: u32) -> bool {
     ok != 0 && code == STILL_ACTIVE as u32
 }
 
-/// Lets a process started suspended run: its one thread resumed (the
-/// standard library keeps no handle of it, so it is found by a snapshot).
+/// Whether the process `pid` has a module named `name` loaded (its file
+/// name, case ignored: `coreclr.dll` in a .NET program). False when the
+/// process cannot be looked into.
+pub fn has_module(pid: u32, name: &str) -> bool {
+    let snapshot =
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+    let mut found = false;
+    let mut more = unsafe { Module32FirstW(snapshot, &mut entry) } != 0;
+    while more && !found {
+        let len = entry
+            .szModule
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szModule.len());
+        found = String::from_utf16_lossy(&entry.szModule[..len]).eq_ignore_ascii_case(name);
+        more = unsafe { Module32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    found
+}
+
+/// Lets a process started suspended run: its one thread resumed, by the
+/// handle the standard library keeps. A snapshot of every thread of the
+/// system ([`resume`]) took 0.5 to 0.8 s with five started at once on a
+/// busy machine, past a pack call's budget.
+fn resume_main(child: &Child) -> io::Result<()> {
+    use std::os::windows::process::ChildExt;
+    let thread = child.main_thread_handle().as_raw_handle() as HANDLE;
+    match unsafe { ResumeThread(thread) } {
+        u32::MAX => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// [`resume_main`]'s fallback: every thread of `pid`, found in a snapshot.
 fn resume(pid: u32) -> io::Result<()> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
@@ -333,5 +374,14 @@ mod tests {
         owner.kill().unwrap();
         owner.wait().unwrap();
         assert!(ends_soon(orphan));
+    }
+
+    #[test]
+    fn a_processs_modules_are_known_by_name() {
+        let me = std::process::id();
+        assert!(has_module(me, "KERNEL32.DLL"));
+        assert!(has_module(me, "kernel32.dll"));
+        assert!(!has_module(me, "coreclr.dll"));
+        assert!(!has_module(u32::MAX - 1, "kernel32.dll"));
     }
 }

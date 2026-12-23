@@ -11,8 +11,11 @@
 //!   click or `weep/database/attach`. The choice is kept per file in
 //!   `layout.json` (`sqlConnections`), not in the workspace's shared
 //!   files. Where the workspace has one connection, that one is offered
-//!   without a choice ([`attached`], tested). Nothing connects until a
-//!   statement is run.
+//!   without a choice ([`attached`], tested), and an open file that ran on
+//!   it keeps it when another connection is added (an agent's, a paste):
+//!   the resolution is remembered for the file while it is open
+//!   ([`remembered`], tested), never guessed for a file opened afterwards.
+//!   Nothing connects until a statement is run.
 //! - **Run** (`weep/database/run`, Ctrl+Enter in a SQL file): the
 //!   statement at the caret, or the selection's statements;
 //!   `weep/database/run-file` the whole file ([`pieces`], tested, over
@@ -55,7 +58,9 @@
 
 use super::*;
 use crate::data_grid::{DataGrid, GridEvent, PageRequest};
-use crate::database_store::{ConnectionId, ConnectionInfo, RequestId, Scope, StoreEvent};
+use crate::database_store::{
+    ConnectionId, ConnectionInfo, ConnectionState, RequestId, Scope, StoreEvent,
+};
 use crate::document::{Problem, Severity};
 use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
 use crate::query_output::{result_title, LogEntry, OutputEvent, QueryOutput};
@@ -191,15 +196,36 @@ pub fn table_select(driver: &Driver, schema: &Schema, table: &str) -> String {
 }
 
 /// The connection a file runs on: the one chosen for it while the store
-/// still has it, else the only connection there is.
-pub fn attached(chosen: Option<&ConnectionId>, connections: &[ConnectionInfo]) -> Option<usize> {
-    if let Some(at) = chosen.and_then(|id| connections.iter().position(|c| &c.id == id)) {
-        return Some(at);
+/// still has it, else the one it resolved to while it was open (`kept`,
+/// [`remembered`]), else the only connection there is.
+pub fn attached(
+    chosen: Option<&ConnectionId>,
+    kept: Option<&ConnectionId>,
+    connections: &[ConnectionInfo],
+) -> Option<usize> {
+    for id in [chosen, kept].into_iter().flatten() {
+        if let Some(at) = connections.iter().position(|c| &c.id == id) {
+            return Some(at);
+        }
     }
     match connections {
         [_] => Some(0),
         _ => None,
     }
+}
+
+/// What an open file with no choice of its own keeps as its connection:
+/// the one it resolves to now without a choice (the only one, or the one
+/// it kept before while that is still there). None where it was chosen.
+pub fn remembered(
+    chosen: Option<&ConnectionId>,
+    kept: Option<&ConnectionId>,
+    connections: &[ConnectionInfo],
+) -> Option<ConnectionId> {
+    if chosen.is_some_and(|id| connections.iter().any(|c| &c.id == id)) {
+        return None;
+    }
+    attached(None, kept, connections).map(|at| connections[at].id.clone())
 }
 
 /// The words for an open or failed transaction; `bad` for a failed one.
@@ -228,7 +254,18 @@ pub fn status_words(connection: Option<&ConnectionInfo>) -> (String, String) {
     if let Some((words, _)) = transaction_words(info.transaction) {
         text.push_str(&format!(": {words}"));
     }
-    (text, format!("Runs on {}. Click to choose", info.name))
+    // How the open connection reaches its server, where it is not plainly.
+    let link = info
+        .server
+        .as_ref()
+        .filter(|_| info.state == ConnectionState::Connected)
+        .and_then(|server| server.link())
+        .map(|link| format!(" ({link})"))
+        .unwrap_or_default();
+    (
+        text,
+        format!("Runs on {}{link}. Click to choose", info.name),
+    )
 }
 
 /// The attachments as `layout.json` keeps them: a file's path relative to
@@ -358,6 +395,9 @@ pub(super) struct ConsoleState {
     /// A statement was run in this window: the output tool is offered.
     pub(super) ran: bool,
     attached: HashMap<PathBuf, ConnectionId>,
+    /// The open files that ran on the only connection without a choice,
+    /// and that one ([`remembered`]): kept while the file is open.
+    kept: HashMap<PathBuf, ConnectionId>,
     log: Log,
     pending: HashMap<RequestId, Pending>,
     batches: Vec<Batch>,
@@ -391,6 +431,7 @@ impl ConsoleState {
             output: cx.new(QueryOutput::new),
             ran: false,
             attached: attachments_from_json(root, Layout::load_sql_connections(root).as_ref()),
+            kept: HashMap::new(),
             log: Log::default(),
             pending: HashMap::new(),
             batches: Vec::new(),
@@ -467,7 +508,11 @@ impl Workspace {
     /// The connection `path` runs on.
     pub(super) fn console_connection(&self, path: &Path, cx: &App) -> Option<ConnectionInfo> {
         let connections = self.databases.store.read(cx).connections();
-        let at = attached(self.console.attached.get(path), &connections)?;
+        let at = attached(
+            self.console.attached.get(path),
+            self.console.kept.get(path),
+            &connections,
+        )?;
         connections.into_iter().nth(at)
     }
 
@@ -523,7 +568,11 @@ impl Workspace {
     /// waits for the choice (`whole`).
     fn show_connections(&mut self, path: PathBuf, then: Option<bool>, cx: &mut Context<Self>) {
         let connections = self.databases.store.read(cx).connections();
-        let current = attached(self.console.attached.get(&path), &connections);
+        let current = attached(
+            self.console.attached.get(&path),
+            self.console.kept.get(&path),
+            &connections,
+        );
         let mut rows: Vec<ListRow> = connections
             .iter()
             .enumerate()
@@ -621,6 +670,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if editor.read(cx).path(cx).is_some_and(|path| is_sql(&path)) {
+            // A file opened again resolves anew: what it kept while it was
+            // open before went with its last editor.
+            self.sync_sql_editors(cx);
             self.console.editors.push(editor.downgrade());
             self.sync_sql_editors(cx);
         }
@@ -630,6 +682,20 @@ impl Workspace {
     /// on (a run icon per statement), or that it has none.
     fn sync_sql_editors(&mut self, cx: &mut Context<Self>) {
         self.console.editors.retain(|e| e.upgrade().is_some());
+        // What each open file resolves to without a choice, kept for it
+        // while it is open; a closed file's goes.
+        let connections = self.databases.store.read(cx).connections();
+        let mut kept = HashMap::new();
+        for editor in &self.console.editors {
+            let Some(path) = editor.upgrade().and_then(|e| e.read(cx).path(cx)) else {
+                continue;
+            };
+            let was = self.console.kept.get(&path);
+            if let Some(id) = remembered(self.console.attached.get(&path), was, &connections) {
+                kept.insert(path, id);
+            }
+        }
+        self.console.kept = kept;
         for editor in self.console.editors.clone() {
             let Some(editor) = editor.upgrade() else {
                 continue;
@@ -1111,7 +1177,10 @@ impl Workspace {
                 Some("It keeps the settings it was opened with: disconnect and connect again to use the new ones".into()),
                 cx,
             ),
-            StoreEvent::Password { .. } | StoreEvent::Tested { .. } | StoreEvent::Missing(_) => {}
+            StoreEvent::Password { .. }
+            | StoreEvent::HostKey { .. }
+            | StoreEvent::Tested { .. }
+            | StoreEvent::Missing(_) => {}
         }
     }
 
@@ -1693,7 +1762,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database_store::{Busy, ConnectionState};
+    use crate::database_store::Busy;
 
     fn id(key: &str) -> ConnectionId {
         ConnectionId {
@@ -1877,14 +1946,46 @@ mod tests {
     fn a_file_runs_on_its_choice_or_on_the_only_connection() {
         let one = [info("shop")];
         let two = [info("shop"), info("lake")];
-        assert_eq!(attached(None, &[]), None);
+        assert_eq!(attached(None, None, &[]), None);
         // One connection: offered without a choice.
-        assert_eq!(attached(None, &one), Some(0));
-        assert_eq!(attached(None, &two), None);
-        assert_eq!(attached(Some(&id("lake")), &two), Some(1));
+        assert_eq!(attached(None, None, &one), Some(0));
+        assert_eq!(attached(None, None, &two), None);
+        assert_eq!(attached(Some(&id("lake")), None, &two), Some(1));
         // A choice that is gone from the file.
-        assert_eq!(attached(Some(&id("old")), &two), None);
-        assert_eq!(attached(Some(&id("old")), &one), Some(0));
+        assert_eq!(attached(Some(&id("old")), None, &two), None);
+        assert_eq!(attached(Some(&id("old")), None, &one), Some(0));
+        // What an open file kept, under its choice.
+        assert_eq!(attached(None, Some(&id("lake")), &two), Some(1));
+        assert_eq!(
+            attached(Some(&id("shop")), Some(&id("lake")), &two),
+            Some(0)
+        );
+        assert_eq!(attached(None, Some(&id("old")), &two), None);
+    }
+
+    #[test]
+    fn an_open_file_keeps_the_only_connection_when_another_comes() {
+        let one = vec![info("shop")];
+        let two = vec![info("shop"), info("lake")];
+        // Opened with one connection: it resolves to it and keeps it.
+        let kept = remembered(None, None, &one);
+        assert_eq!(kept, Some(id("shop")));
+        // An agent adds a second: the open file stays on the first.
+        assert_eq!(attached(None, kept.as_ref(), &two), Some(0));
+        assert_eq!(remembered(None, kept.as_ref(), &two), Some(id("shop")));
+        // A file opened afterwards is not guessed for.
+        assert_eq!(remembered(None, None, &two), None);
+        assert_eq!(attached(None, None, &two), None);
+        // The kept one gone: the only one left, else none.
+        assert_eq!(
+            remembered(None, Some(&id("shop")), &[info("lake")]),
+            Some(id("lake"))
+        );
+        assert_eq!(remembered(None, Some(&id("old")), &two), None);
+        // A file with a choice keeps nothing of its own.
+        assert_eq!(remembered(Some(&id("lake")), None, &two), None);
+        // A choice gone from the files: as if none was made.
+        assert_eq!(remembered(Some(&id("old")), None, &one), Some(id("shop")));
     }
 
     #[test]
@@ -1903,6 +2004,18 @@ mod tests {
         assert_eq!(
             status_words(Some(&shop)).0,
             "shop (manual): transaction failed"
+        );
+        // Its tooltip says how an open connection reaches the server.
+        assert_eq!(status_words(Some(&shop)).1, "Runs on shop. Click to choose");
+        shop.state = ConnectionState::Connected;
+        shop.server = Some(weep_db::ServerInfo {
+            tls: Some("TLS 1.3".into()),
+            tunnel: Some("bastion".into()),
+            ..weep_db::ServerInfo::default()
+        });
+        assert_eq!(
+            status_words(Some(&shop)).1,
+            "Runs on shop (TLS 1.3, SSH bastion). Click to choose"
         );
         assert_eq!(transaction_words(TransactionState::Idle), None);
         assert_eq!(

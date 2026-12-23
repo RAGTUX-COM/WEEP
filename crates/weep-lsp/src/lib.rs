@@ -66,9 +66,11 @@ pub mod flycheck;
 pub mod hierarchy;
 pub mod impls;
 pub mod inlay;
+pub mod jdt;
 pub mod lens;
 pub mod links;
 pub mod markup;
+pub mod mdn;
 pub mod position;
 pub mod preview;
 pub mod projects;
@@ -136,6 +138,14 @@ mod csharp;
 // The C# and F# pack's rung 1: FsAutoComplete against the real server.
 #[cfg(test)]
 mod fsharp;
+
+// The Go pack's rung 1: gopls against the real server.
+#[cfg(test)]
+mod go;
+
+// The Java and Kotlin pack's rung 1: JDT LS and the Kotlin server.
+#[cfg(test)]
+mod jvm;
 
 // The web pack's step 7: the frameworks' servers, a module each.
 #[cfg(test)]

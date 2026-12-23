@@ -59,7 +59,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 | `paint_scrollbar` | a one-cell column: rail and a thumb half a cell wide, in whole rows |
 | `button` | `[ Label ]`, a filled block when primary |
 | `checkbox`, `radio` | `[x]` `[ ]`, `(•)` `( )` |
-| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow; the Python pack's `P` in blue; the C# and F# pack's `C` green for C#, `F` blue for F#, `@` green for Razor), else by extension (`■` a lock file, `·` the rest) |
+| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow; the Python pack's `P` in blue; the C# and F# pack's `C` green for C#, `F` blue for F#, `@` green for Razor; the Go pack's `G` in blue), else by extension (`■` a lock file, `·` the rest) |
 | `redraw` | another frame, for grids read back while painting |
 | `RowScroll` | a list's first row in whole rows: wheel, reveal, reset (rule 6) |
 | `FrameBars` | the scroll bars a view's lists set on its island's right frame line, dragged and paged by rows |
@@ -174,6 +174,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   as its title (`✗ message`), a row per fix (the selected filled, a disabled one dim), "Preview fix
   Ctrl+P" set into the bottom edge; the preview a second box under it, a row per changed line: its
   number in `line_number`, then the text with the changed words filled in the diff word colours.
+  A fix that edits other files (the C# and F# pack's rung 6): each file under a row `── <path>`
+  in `text_secondary`, the editor's file first and bare when alone; a file operation the same
+  (`── Creates X.cs`), then `── WEEP applies text edits only: this fix is not applied`.
 - **Scrollbar:** the frame's right edge is the rail: the thumb (half a cell wide, whole rows) sits
   on the right frame line, from the body's first row to its last. Scrollbar marks (search,
   problems, changes) are one-cell ticks on the same line in their mark colours.
@@ -364,6 +367,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `Toolchains`, the `›` input row, a rule, then the add row with `Edit in settings.json` in
   the link colour at its end and a row per toolchain, a `✓` cell on the current one, the
   path dim after the name.
+  The JDK (the Java and Kotlin pack's rung 2) in the same forms: the segment ` Java 21.0.13.1 `,
+  the box titled `Toolchains` with `Add Java JDK...` and a row per JDK, its vendor in
+  parentheses after the version (`Java 21.0.5 (Eclipse Adoptium)`), a pin nothing meets as a
+  last row with `not installed (<file>)` dim after it.
 
 ### Vim mode (`vimEmulationEnabled`, `workspace/vim.rs`)
 - **The pill**: the last segment of the status bar, a cell after the item before it, ` NORMAL `
@@ -715,6 +722,11 @@ Each lane adds its tool's own form here as it builds it.
   `list_text_secondary`); one project alone has no such row. A manifest the limit left unread
   is said under the list in `text_tertiary`, with the caveats. The `⋯` menu ends in Expand
   All, Collapse All and Refresh (both IDEs' build tool windows have the three).
+  The Java and Kotlin pack's two (rung 5, `docs/java.md`, seen 2026-12-22): Gradle's unit glyph
+  `▲` and Maven's `▼` (beside CMake's `△` and pyproject's `▽`; a project or module has
+  children, so its row shows the chevron), a task or a phase `$ compile` with its `▶`, a
+  Maven profile `[ ] it` (`[x]` chosen); with both present the title is `Gradle and Maven` and
+  each build gets its row (`▾ . Gradle`, `▾ svc Maven`).
 - **Coverage** (`coverage.rs`). Row 1: ` Coverage` and the totals `12/17  70.6%` before
   `[ Run ] [ Clear ]`; row 2 the state (what ran and the route in `text_secondary`; `Tests
   failed; …` or a failed run in `text_dangerous`; `Running … under coverage…`). Then a row per
@@ -906,6 +918,17 @@ tools, the notifications, the Settings rows), filled by other data.
 - **A colour in the text** (`BoxKind::Colour`): a straight stroke along the bottom of its cells
   in the colour itself, drawn before a problem's stroke on the same cells, so a problem's lies
   over it. Seen on `red`, `#3366cc` and `rgb(…)`.
+- **A .NET solution** in the build tool's tool (the C# and F# pack's rung 5): its glyph is `N`
+  (`weep_dotnet::project::WORDS`; the app's glyph test reads every build tool's glyph, the
+  rows being in the table), drawn as every unit's is: on a row with nothing under it, a row
+  with children showing its chevron in that cell. So a solution reads `▾ Demo.sln 4 projects`,
+  its solution folders and the "Packages" and "Projects" groups a chevron and a name, a
+  project the common kinds' glyphs (`□` a library, `■` a program, `✓` tests). The active
+  solution's note begins "active ·". With solutions in more than one folder each folder is a
+  row above its own (`.` for the root's, then ".NET"), as for any build tool. The Solutions
+  list (`dotnet/open-solution`) is the declarations' list's form, a solution's folder after
+  its name and "active" at the right of the chosen one. A not-restored notice's link reads
+  `Restore`. Seen on a solution of four projects beside one of one (`xprobe.py`, display 302).
 - **npm's kind of project** in the build tool's tool: `◇` where cargo's package is `◆`
   (`Words::glyph`, in the bundled JetBrains Mono, checked by hand against its `cmap`: the
   app's glyph test does not read `weep-npm`); a script row is the build tool's `$`. In the
@@ -931,6 +954,67 @@ the run tab and the Tests tool, the `main`, `add_executable` and `add_test` icon
 icon. The one form of its own is CMake's glyph in the build tool's tool, `△` where cargo's
 package is `◆` and npm's `◇` (`Words::glyph`, checked against the bundled font by
 `skin.rs`' `every_build_tools_glyph_is_in_the_bundled_mono_font`). Not seen in this skin.
+
+### C# and F# (`docs/csharp.md`)
+
+Rung 6 draws nothing of its own: the IL and decompiled C# are read-only editor tabs (the IL
+plain, the C# in its colours), the test jump's choice is the popup list under the toolbar (the
+usages' form), its words and the views' are notifications. A .NET stack frame's place is a link
+in the run tab, the debug session's tab and the terminal as any path is (a path in `link`'s
+colour, Ctrl+click), and now in the Tests tool's output too: the link's part of a row in
+`link`'s colour (an absolute path) or underlined (a relative one), the rest of the row in its
+kind's colour, a wrapped line's link split over its rows as the run tool splits it.
+
+### C# and F#: rung 6 (`docs/csharp.md`)
+
+- **F# Interactive** (`repl_tool.rs`, the `FSHARP` language): the Python console's form whole:
+  `›` and the code on the band's colour, output rows, `3ms  rerun` at the right, the rule holding
+  Restart, the lines typed, the field; its version line "F# Interactive … (.NET …)" first.
+- **NuGet Packages** (`packages_tool.rs`): a header row, the target then `[ Check Packages ]`;
+  the command's problems as rows (`text_dangerous` for an error); two rows a package:
+  ` ● Id 1.2.3 … Project` (the dot in the problem colours: error for high or critical, warning
+  for the rest and deprecation, `text_secondary` for outdated) and, under it three cells in,
+  what was found in `list_text_secondary`; the selected package's two rows filled. Empty: the
+  empty tool's rows with `□`.
+- **The join's** (`docs/csharp.md`, "The join"): "Check Packages" is a row of the build tool's
+  row menu as any other; the refused state is the empty tool's rows under "Another package
+  source" (a title must fit the empty tool's column: the first wording was cut); a missing
+  tool's and a not-restored notice's cards are whole in both skins. Seen on displays 440 to 448.
+- **EF Core's commands**: the prompt (a list of projects, then a field) and the run tab; nothing
+  of their own.
+
+
+### Java and Kotlin (`docs/java.md`)
+
+Rungs 0 and 1 draw nothing new. The files' glyphs are letters in the icons' colours: `J` (blue)
+for Java, `K` (red) for Kotlin and a Kotlin script, `G` (green) for Groovy and a `build.gradle`
+(`skin::file_glyph`; a `.properties` file and `pom.xml` keep the plain dot). A missing server's
+card is the Smart Mode card as for any server. Seen 2026-12-22 (`xprobe.py`, display 411): the
+tree, the tab and a Kotlin file's colours, the card for a missing Kotlin server. Rung 3 draws
+nothing new either: a Java or Kotlin test's run icon is the gutter's `▶`, its run the Tests tool's
+tree and its `± Diff`. Seen 2026-12-22 (display 511): a Maven project's icons, its run through
+Surefire in the tree, a failed test's trace and its expected and actual in the diff.
+
+Rung 2's runs draw nothing new either: a `main`'s icon is the gutter's `▶` cell, the offered
+`gradle` and `maven-run` rows are the Run popup's rows in its box, a run's output the run tab's
+(`docs/java.md`, "Rung 2: run"). Seen 2026-12-22 (`xprobe.py`, display 491): the `▶` cell on a
+Java `main`, its box "Run 'Other'", the run tab's Gradle lines with "exit 0", the popup's
+offered rows.
+
+Rung 4 (the debugger) draws nothing new: a session is the Debug tool, the run tab and the
+Debugger Console in their forms, the language server's steps as the run tab's command lines, a
+missing jar the adapters' notification. Seen 2026-12-22 (`xprobe.py`, display 531): an attach
+by `weep.jvm-attach` stopped at a breakpoint, the run tab's `Eclipse JDT LS:
+vscode.java.startDebugSession` and `java-debug at 127.0.0.1:<port>` lines, Threads & Frames.
+The notification of a missing jar was seen in the Fleet skin only.
+
+The join (`docs/java.md`, "The join") draws nothing new either. Seen 2026-12-22 (`xprobe.py`,
+displays 611, 616, 618 and 621): Gradle's tests in the tree with a nested class and a
+parameterized test's invocations, Coverage's table and the gutter's stripes for Gradle and for
+Maven (the line under the title, "all the projects' tests, through …", is cut at the tool's
+width), the two build tools' trees with a task and a phase run and Reload, a build's error in
+Problems, a Java file's debug session stopped (`● Hello` in Processes, Threads & Frames, `▾
+Local`), the missing jar's card with its install link, the Kotlin server's hover card.
 
 ## Checking it
 

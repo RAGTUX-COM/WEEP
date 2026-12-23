@@ -20,7 +20,19 @@ impl Workspace {
         };
         let index = &self.file_index;
         let files = index.entries().iter().map(|rel| index.absolute(rel));
-        let Some((method, params)) = weep_lsp::projects::opening(open, &server.root, files) else {
+        // Rung 5: the solution the user chose (a workspace setting, read
+        // from its file: this runs where no settings are at hand).
+        let chosen = weep_settings::workspace::read(&self.root)
+            .ok()
+            .and_then(|layer| {
+                layer
+                    .get(crate::pack::solution_key())
+                    .and_then(|v| v.as_str())
+                    .map(|rel| self.root.join(rel))
+            });
+        let Some((method, params)) =
+            weep_lsp::projects::opening_chosen(open, &server.root, files, chosen.as_deref())
+        else {
             return;
         };
         let told = (method, params);
@@ -40,6 +52,22 @@ impl Workspace {
         }
     }
 
+    /// A list hosted in the place of the declarations' list
+    /// ([`Workspace::show_list`]'s overlay), its events its maker's.
+    pub(in crate::workspace) fn host_list(&mut self, popup: Entity<ListPopup>) {
+        self.smart.list = Some(popup);
+        self.smart.list_targets.clear();
+    }
+
+    /// Whether `popup` is the list hosted now.
+    pub(in crate::workspace) fn list_hosted(&self, popup: &Entity<ListPopup>) -> bool {
+        self.smart.list.as_ref() == Some(popup)
+    }
+
+    pub(in crate::workspace) fn unhost_list(&mut self) {
+        self.smart.list = None;
+    }
+
     /// A line of the server's log, said to the user when its row says so,
     /// once a session for each of the row's entries.
     pub(super) fn server_logged(&mut self, ix: usize, line: &str, cx: &mut Context<Self>) {
@@ -55,6 +83,7 @@ impl Workspace {
             return;
         }
         let name = server.client.name().to_string();
-        self.notify(Level::Warning, name, Some(says), cx);
+        // Rung 5: a project not restored is said with the Restore offer.
+        self.notify_restorable(Level::Warning, name, says, cx);
     }
 }

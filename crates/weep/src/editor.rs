@@ -21,7 +21,9 @@ pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
+mod link_fold; // a Markdown link's address drawn as a mark (`weep.markdown.foldLinks`)
 mod markers; // M10: a conflicted file's marker blocks and their chips
+mod md_select; // the toolbar over a selection in a Markdown file
 mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/...`)
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
@@ -31,6 +33,7 @@ pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
 pub mod spell; // the spellchecker's autocorrect, rows and fixes
+mod text_drag; // selected text dragged with the mouse (`weep.editor.dragAndDrop`)
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel;
 mod wrap_marks; // `weep.editor.softWrapMarks`: the marks at a soft wrap // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
@@ -43,8 +46,8 @@ use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
-        CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
-        EDITOR_SCROLL_MARGIN_COLUMNS, EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        CARET_BLINK_MS, EDITOR_SCROLL_MARGIN_BOTTOM_LINES, EDITOR_SCROLL_MARGIN_COLUMNS,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -353,12 +356,21 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq)]
 struct ViewOptions {
     active_line: bool,
+    /// WEEP's own `weep.editor.currentLineHighlight` `row`: the wash on the
+    /// caret's display row alone, not on every row of a soft-wrapped line.
+    active_row: bool,
     /// `weep.editor.highlightStyle` is `vscode`: the word at the caret in any
     /// file, the selection's other matches, no line wash under a selection.
     vscode_highlight: bool,
     indent_guides: bool,
     foldings: bool,
     scrollbar_marks: bool,
+    /// WEEP's own `weep.editor.proofreadingMarks`: typos and the
+    /// proofreader's suggestions among the scroll bar's marks.
+    proof_marks: bool,
+    /// WEEP's own `weep.markdown.foldLinks`: a Markdown link's address
+    /// drawn as a mark (`link_fold`).
+    fold_links: bool,
     line_numbers: LineNumbers,
     /// Vim's `relativenumber` without `number`: the caret's row shows `0`.
     caret_number_zero: bool,
@@ -391,6 +403,8 @@ struct ViewOptions {
     markup: bool,
     file_status: bool,
     problem_tooltip: bool,
+    /// `weep.editor.underlineTags`: a markup tag's name underlined.
+    underline_tags: bool,
     /// M7: `editor.showCodeVision`.
     code_vision: bool,
     /// M7: `editor.showInlayHints`.
@@ -444,10 +458,13 @@ impl ViewOptions {
     fn from(settings: &Settings) -> ViewOptions {
         ViewOptions {
             active_line: settings.editor_active_line_highlight_enabled(),
+            active_row: settings.weep_editor_current_line_highlight() == "row",
             vscode_highlight: settings.weep_editor_highlight_style() == "vscode",
             indent_guides: settings.editor_show_indent_guides(),
             foldings: settings.editor_show_foldings(),
             scrollbar_marks: settings.editor_show_scrollbar_marks(),
+            proof_marks: settings.weep_editor_proofreading_marks(),
+            fold_links: settings.weep_markdown_fold_links(),
             line_numbers: settings.editor_line_numbers(),
             caret_number_zero: false,
             caret_shape: settings.editor_caret_shape(),
@@ -474,6 +491,7 @@ impl ViewOptions {
             markup: settings.editor_markup_without_smart_mode(),
             file_status: settings.editor_show_file_status(),
             problem_tooltip: settings.editor_show_tooltip_on_hover(),
+            underline_tags: settings.weep_editor_underline_tags(),
             code_vision: settings.editor_show_code_vision(),
             inlay_hints: settings.editor_show_inlay_hints(),
             show_breakpoints: settings.editor_show_breakpoints(),
@@ -701,6 +719,42 @@ struct RowInfo {
     /// Display rows after the segments that show no text: an interline
     /// block (Fleet's inline usages) lies over them.
     block: usize,
+    /// The row's own indent in columns, which its continuation rows keep
+    /// under soft wrap (0 where it does not wrap).
+    indent: usize,
+}
+
+/// A tag name's underline: its thickness, and how far above a problem
+/// underline's place it lies, nearer the letters (estimates after
+/// RustRover, the owner's eye of 2026-12-21; at zoom 1).
+const TAG_UNDERLINE: f32 = 1.5;
+const TAG_UNDERLINE_RISE: f32 = 1.5;
+
+/// Whether a highlight key is a markup tag's name (HTML's, a custom
+/// element's, JSX's): what `weep.editor.underlineTags` underlines, with a
+/// line of the editor's own under the name's letters alone
+/// (`BoxKind::Tag`; a text run's underline is a hair and runs wide).
+fn is_tag_key(key: &str) -> bool {
+    // Fleet's keys, as the spans carry them: `tagName.html` and
+    // `tagName.custom.html` (the brackets are `tag.html`).
+    key.split('+')
+        .any(|k| k == "tagName" || k.starts_with("tagName."))
+}
+
+/// The columns a wrapped row's continuations are indented by: the line's
+/// leading blanks (a tab to its stop), so the pieces stay under their line
+/// (the IDEs' "use original line's indent for wrapped parts"), and never
+/// more than half the wrap width, which keeps room for the text.
+fn wrap_indent_cols(line: &str, tab_width: usize, cols: usize) -> usize {
+    let mut column = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += tab_width.max(1) - column % tab_width.max(1),
+            _ => break,
+        }
+    }
+    column.min(cols / 2)
 }
 
 /// Buffer rows to display rows: folded blocks collapse to their head, a
@@ -724,6 +778,10 @@ struct DisplayMap {
     /// (`inlay::Pads`, as bits) (none: off).
     hints: inlay::Hints,
     hints_for: Option<(u64, u64, Option<usize>, [u32; 4])>,
+    /// The link addresses drawn folded (`link_fold`), and those the last
+    /// wraps were made with.
+    hidden: link_fold::Hidden,
+    wrapped_hidden: link_fold::Hidden,
     rows: Vec<RowInfo>,
     /// Counts the rebuilds: what is kept per layout of the rows (the find
     /// matches' scrollbar marks) is kept per generation.
@@ -741,6 +799,15 @@ struct DisplayMap {
     /// Vim mode is on: the empty row after a final line break is no row
     /// (`weep_vim::last_row`), so it is hidden, as Vim shows the text.
     vim_rows: bool,
+    /// Buffer rows that never soft-wrap (sorted): a Markdown table's,
+    /// drawn with its cells lined up (`md_table::with_pads`).
+    no_wrap: Vec<usize>,
+    /// The rows the last wraps left whole.
+    wrapped_no_wrap: Vec<usize>,
+    /// With soft wrap: the widest row left whole, in columns, when it is
+    /// wider than the wrap width (the view then scrolls sideways to it);
+    /// else 0.
+    wide_cols: usize,
 }
 
 /// Where a line breaks when soft-wrapped at `cols` display columns: a blank
@@ -751,17 +818,36 @@ struct DisplayMap {
 /// first row exactly and the second began with the space before `col016`.
 /// `hints` is what each char has beside it on its row, in columns
 /// (`inlay::cells_by_char`; empty: nothing).
-fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Vec<usize> {
+/// A continuation row starts `indent` columns in, so it holds that many less.
+/// `hidden` is the row's folded link addresses: each a mark's one column.
+fn wrap_points(
+    line: &str,
+    tab_width: usize,
+    cols: usize,
+    hints: &[usize],
+    indent: usize,
+    hidden: &[link_fold::Fold],
+) -> Vec<usize> {
     let cols = cols.max(1);
+    let indent = indent.min(cols - 1);
     let mut starts = vec![0];
     let mut seg_start_char = 0;
     let mut column = 0;
     let mut hinted = 0;
     let mut last_blank: Option<usize> = None;
+    let mut past_indent = false;
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        let c = chars[i];
+        // A folded address is its mark and nothing more.
+        let c = match link_fold::fold_at(hidden, i) {
+            Some(fold) if fold.start == i => link_fold::MARK,
+            Some(_) => {
+                i += 1;
+                continue;
+            }
+            None => chars[i],
+        };
         let width = if c == '\t' {
             tab_width - column % tab_width
         } else {
@@ -776,13 +862,17 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Ve
             };
             starts.push(at);
             seg_start_char = at;
-            column = 0;
+            column = indent;
             hinted = 0;
             last_blank = None;
             i = at;
             continue;
         }
-        if c == ' ' || c == '\t' {
+        // The line's own indent is no place to break: a row of blanks
+        // alone would head a long word.
+        if c != ' ' && c != '\t' {
+            past_indent = true;
+        } else if past_indent {
             last_blank = Some(i);
         }
         column += width;
@@ -868,9 +958,17 @@ impl DisplayMap {
 
     fn rebuild(&mut self, buffer: &Buffer, wrap_cols: Option<usize>) {
         let line_count = buffer.line_count();
-        let unchanged = self.unchanged_rows(buffer, wrap_cols);
+        // The rows left whole changed (a table came, went or moved): every
+        // row is wrapped afresh.
+        let unchanged = if self.no_wrap == self.wrapped_no_wrap {
+            self.unchanged_rows(buffer, wrap_cols)
+        } else {
+            None
+        };
+        let mut wide_cols = 0;
         let mut old_rows = std::mem::take(&mut self.rows);
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
+        let old_hidden = std::mem::take(&mut self.wrapped_hidden);
         let mut rows = Vec::with_capacity(line_count);
         let mut next = 0;
         let mut fold_ix = 0;
@@ -891,6 +989,7 @@ impl DisplayMap {
                     display_start: next,
                     segments: Vec::new(),
                     block: 0,
+                    indent: 0,
                 });
                 continue;
             }
@@ -901,7 +1000,19 @@ impl DisplayMap {
             if fold_ix < folds.len() && folds[fold_ix].start_row == row {
                 hidden_until = Some(folds[fold_ix].end_row);
             }
+            let mut indent = 0;
             let segments = match wrap_cols {
+                Some(cols) if self.no_wrap.binary_search(&row).is_ok() => {
+                    let len = buffer.line_len(row);
+                    let beside: usize = match self.hints.row(row) {
+                        [] => 0,
+                        hints => inlay::cells_by_char(hints, len).iter().sum(),
+                    };
+                    if len + beside > cols {
+                        wide_cols = wide_cols.max(len + beside);
+                    }
+                    vec![0]
+                }
                 Some(cols) if hidden_until.is_none() => {
                     // The old row's wrap when its text and hints are the same.
                     let kept = unchanged
@@ -918,16 +1029,34 @@ impl DisplayMap {
                                 let len = buffer.line_len(row);
                                 inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
                             };
-                            same.then(|| std::mem::take(&mut info.segments))
+                            let same = same
+                                && link_fold::same_columns(
+                                    old_hidden.row(old),
+                                    self.hidden.row(row),
+                                );
+                            same.then(|| (std::mem::take(&mut info.segments), info.indent))
                         });
-                    kept.unwrap_or_else(|| {
+                    let (segments, kept_indent) = kept.unwrap_or_else(|| {
                         let line = buffer.line(row);
                         let hints = match self.hints.row(row) {
                             [] => Vec::new(),
                             hints => inlay::cells_by_char(hints, line.chars().count()),
                         };
-                        wrap_points(&line, buffer.indent.width, cols, &hints)
-                    })
+                        let indent = wrap_indent_cols(&line, buffer.indent.width, cols);
+                        (
+                            wrap_points(
+                                &line,
+                                buffer.indent.width,
+                                cols,
+                                &hints,
+                                indent,
+                                self.hidden.row(row),
+                            ),
+                            indent,
+                        )
+                    });
+                    indent = kept_indent;
+                    segments
                 }
                 _ => vec![0],
             };
@@ -946,6 +1075,7 @@ impl DisplayMap {
                 display_start: next,
                 block,
                 segments,
+                indent,
             });
             let info = rows.last().expect("pushed");
             next += info.segments.len() + info.block;
@@ -956,6 +1086,9 @@ impl DisplayMap {
         self.generation += 1;
         self.version = Some(buffer.version());
         self.wrap_cols = wrap_cols;
+        self.wide_cols = wide_cols;
+        self.wrapped_no_wrap = self.no_wrap.clone();
+        self.wrapped_hidden = self.hidden.clone();
         self.wrapped = Some((
             buffer.version(),
             wrap_cols,
@@ -974,6 +1107,11 @@ impl DisplayMap {
         }
         let edits = buffer.edits_since(*version)?;
         UnchangedRows::new(&edits, buffer, self.rows.len())
+    }
+
+    /// The columns `row`'s continuation rows are indented by.
+    fn wrap_indent(&self, row: usize) -> usize {
+        self.rows.get(row).map_or(0, |r| r.indent)
     }
 
     fn is_identity(&self) -> bool {
@@ -1111,6 +1249,48 @@ impl DisplayMap {
         (row, seg)
     }
 
+    /// What the view's top edge at scroll `y` shows, in the text's terms, so
+    /// a rebuild with another wrap width can put the same text there.
+    fn top_anchor(&self, y: Pixels) -> TopAnchor {
+        let d = self.row_at(y);
+        let into = y - self.top(d);
+        if let Some(row) = self.lens_at(d) {
+            return TopAnchor {
+                row,
+                column: 0,
+                lens: true,
+                below: 0,
+                into,
+            };
+        }
+        let (row, seg) = self.at(d);
+        let column = self
+            .rows
+            .get(row)
+            .and_then(|r| r.segments.get(seg))
+            .copied()
+            .unwrap_or(0);
+        // Past the row's own segments: in the block after it.
+        let below = d.saturating_sub(self.display_row(row, column));
+        TopAnchor {
+            row,
+            column,
+            lens: false,
+            below,
+            into,
+        }
+    }
+
+    /// The scroll that shows `anchor` at the view's top in this map.
+    fn scroll_to_anchor(&self, anchor: &TopAnchor) -> Pixels {
+        let text = self.display_row(anchor.row, anchor.column);
+        let d = match self.lens_row(anchor.row) {
+            Some(lens) if anchor.lens => lens,
+            _ => (text + anchor.below).min(self.total.saturating_sub(1)),
+        };
+        self.top(d) + anchor.into.min(self.height(d))
+    }
+
     /// The char columns a segment spans.
     fn segment_range(&self, buffer: &Buffer, row: usize, seg: usize) -> Range<usize> {
         let info = &self.rows[row];
@@ -1126,6 +1306,20 @@ impl DisplayMap {
     fn fold_at_head(&self, row: usize) -> Option<&Folded> {
         self.folds.iter().find(|f| f.start_row == row)
     }
+}
+
+/// The text at the view's top edge (`DisplayMap::top_anchor`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TopAnchor {
+    row: usize,
+    /// The first column of the row's segment at the top.
+    column: usize,
+    /// The row's code vision row is at the top, not its text.
+    lens: bool,
+    /// Display rows below the segment: into the block after the row.
+    below: usize,
+    /// How far the top edge is into that display row.
+    into: Pixels,
 }
 
 // ---- the view ------------------------------------------------------------------
@@ -1147,6 +1341,8 @@ pub struct EditorView {
     options: ViewOptions,
     focus_handle: FocusHandle,
     dragging: bool,
+    /// A press on selected text and the drag it became (`editor/text_drag.rs`).
+    text_drag: Option<text_drag::TextDrag>,
     marked: Option<Range<usize>>,
     /// The find bar's matches, when one is open on this view.
     pub search: Option<Search>,
@@ -1262,6 +1458,12 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// The pointer is over the view: a bar that follows it
+    /// (`weep.scrollbar.thumb` `vscode`) is drawn again when this changes.
+    pointer_over: bool,
+    /// The pointer is on a fold chevron: it is the hand there, as the
+    /// IDEs' is on what the gutter lets one click.
+    chevron_hovered: bool,
     /// Where the bar's track starts below the view's top: under the "ide"
     /// corner's row, which ends over the bar's column (`corner::track_top`),
     /// else 0. Set as the corner renders, read by the bar's paint and pointer.
@@ -1314,6 +1516,10 @@ pub struct EditorView {
     vim: Option<vim::VimState>,
     /// A Markdown table's handles, toolbar and typing (`editor/md_table.rs`).
     md_table: md_table::TableState,
+    /// The toolbar over a Markdown selection (`editor/md_select.rs`).
+    md_select: md_select::SelectToolbar,
+    /// The folded link addresses' state (`link_fold`).
+    link_fold: link_fold::State,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1396,6 +1602,7 @@ impl EditorView {
             options,
             focus_handle: cx.focus_handle(),
             dragging: false,
+            text_drag: None,
             marked: None,
             search: None,
             search_generation: 0,
@@ -1448,6 +1655,8 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            pointer_over: false,
+            chevron_hovered: false,
             bar_top: px(0.),
             hbar: crate::scrollbar::BarState::default(),
             hbar_hovered: false,
@@ -1469,6 +1678,8 @@ impl EditorView {
             markers: None,
             vim: None,
             md_table: Default::default(),
+            md_select: Default::default(),
+            link_fold: Default::default(),
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -1857,23 +2068,7 @@ impl EditorView {
             let summary = corner::summary(&counters);
             let compact = corner::is_compact(cx);
             let popup = (self.corner_open || self.corner_menu.is_some()) && !counters.is_empty();
-            let glyph = |kind: corner::Kind| match kind {
-                corner::Kind::Problem(s) => {
-                    crate::editor::problems::severity_icon(s, false, &theme, &m)
-                }
-                corner::Kind::Typo => {
-                    crate::assets::icon("weep/typo", m.icon_size, theme.icon_secondary)
-                        .into_any_element()
-                }
-                corner::Kind::Grammar => {
-                    crate::assets::icon("weep/grammar", m.icon_size, theme.icon_red)
-                        .into_any_element()
-                }
-                corner::Kind::Style => {
-                    crate::assets::icon("weep/style", m.icon_size, theme.icon_blue)
-                        .into_any_element()
-                }
-            };
+            let glyph = |kind: corner::Kind| corner::kind_icon(kind, &theme, &m);
             let hover = theme.problems_weak_tag_bg;
             // The row runs to the view's edge, its last button over the
             // scroll bar's column (RustRover's form); the bar's track starts
@@ -2617,21 +2812,67 @@ impl EditorView {
         if self.map.hints_for != hints_for {
             let hints = if shown { doc.inlay_hints() } else { &[] };
             let with_tables;
-            let hints = if tables {
-                with_tables = md_table::with_pads(hints, buffer, wrap_cols);
-                &with_tables[..]
+            let (hints, no_wrap) = if tables {
+                let (all, rows) = md_table::with_pads(hints, buffer);
+                with_tables = all;
+                (&with_tables[..], rows)
             } else {
-                hints
+                (hints, Vec::new())
             };
             let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
-            rewrap = wrap_cols.is_some() && self.map.hints != hints;
+            rewrap =
+                wrap_cols.is_some() && (self.map.hints != hints || self.map.no_wrap != no_wrap);
+            self.map.no_wrap = no_wrap;
             self.map.hints = hints;
             self.map.hints_for = hints_for;
         }
         self.map.hints.set_color(color);
-        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
-            self.map.rebuild(buffer, wrap_cols);
+        // A Markdown link's address drawn as a mark (`editor/link_fold.rs`).
+        let hidden = self.options.fold_links
+            && !self.bare
+            && self.embed.is_none()
+            && doc.language == Some(Language::Markdown);
+        let hidden = if hidden {
+            self.settle_link_folds(cx)
+        } else {
+            Vec::new()
+        };
+        let doc = self.document.read(cx);
+        let buffer = &doc.buffer;
+        let hidden = link_fold::Hidden::new(hidden);
+        if self.map.hidden != hidden {
+            self.map.hidden = hidden;
+            rewrap |= wrap_cols.is_some();
         }
+        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
+            // The same text wrapped at another width (the window resized, a
+            // panel dragged, soft wrap toggled): the text at the view's top
+            // stays there, as the rows above it wrap into more or fewer.
+            let anchor = (self.map.version == Some(version)
+                && self.map.wrap_cols != wrap_cols
+                && self.scroll_y > px(0.))
+            .then(|| self.map.top_anchor(self.scroll_y));
+            self.map.rebuild(buffer, wrap_cols);
+            if let Some(anchor) = anchor {
+                self.scroll_y = self.map.scroll_to_anchor(&anchor);
+            }
+        }
+    }
+
+    /// How far right of the text's left the display row holding `at`
+    /// starts its text: a continuation row's wrap indent and its line's own.
+    pub(super) fn wrap_x_at(&self, at: TextPoint) -> Pixels {
+        let d = self.map.display_row(at.row, at.column);
+        match self.map.at(d).1 {
+            0 => px(0.),
+            _ => px(self.tm.wrap_indent) + self.space_width() * self.map.wrap_indent(at.row) as f32,
+        }
+    }
+
+    /// Whether the view scrolls sideways: without soft wrap, or with it
+    /// while a row left whole (a Markdown table's) is wider than the view.
+    pub(super) fn scrolls_sideways(&self) -> bool {
+        !self.options.soft_wrap || self.map.wide_cols > 0
     }
 
     /// `editor.softWrapEnabled`: the columns a row wraps at, from the view's
@@ -2862,7 +3103,7 @@ impl EditorView {
         let (line, column) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column));
+        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
         let view = self.last_bounds.size.width
             - self.text_offset()
             - px(self.tm.gutter_width)
@@ -2915,13 +3156,14 @@ impl EditorView {
         }
     }
 
-    /// The scrollable extent: the display rows plus Fleet's overscroll past the end.
-    fn content_height(&self) -> Pixels {
+    /// The scrollable extent: the display rows plus the overscroll past the end
+    /// (Fleet's, or Vim's with vim mode on: `editor/vim.rs`).
+    fn content_height(&self, cx: &App) -> Pixels {
         if self.embed.is_some() {
             // A hosted view is as tall as its rows (`editor/embed.rs`).
             return self.map.top(self.map.total);
         }
-        self.map.top(self.map.total) + self.line_height() * EDITOR_OVERSCROLL_LINES
+        self.map.top(self.map.total) + self.overscroll(cx)
     }
 
     fn max_scroll_y(&mut self, cx: &App) -> Pixels {
@@ -2929,7 +3171,7 @@ impl EditorView {
         if self.embed.is_some() {
             return px(0.);
         }
-        (self.content_height() - self.last_bounds.size.height).max(px(0.))
+        (self.content_height(cx) - self.last_bounds.size.height).max(px(0.))
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -3243,6 +3485,11 @@ impl EditorView {
         self.after_edit(cx);
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        // A selection in the documentation card is what is copied.
+        if let Some(text) = self.hover_selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
         let text = self.selected_or_line(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         cx.emit(EditorEvent::Copied(text));
@@ -3446,6 +3693,10 @@ impl EditorView {
         if self.close_problems(cx) {
             return;
         }
+        if self.cancel_text_drag() {
+            cx.notify();
+            return;
+        }
         self.go(cx, |c, b| {
             let head = c.selection.head;
             c.clear_extra();
@@ -3628,6 +3879,11 @@ impl EditorView {
 
     /// `editor/collapse-folding`: the innermost block around the caret.
     fn collapse_folding(&mut self, _: &CollapseFolding, _: &mut Window, cx: &mut Context<Self>) {
+        // An opened link address the caret is in folds first (`link_fold`).
+        if self.fold_link_at_caret(cx) {
+            cx.notify();
+            return;
+        }
         let row = self.cursor_position(cx).row;
         let head = self.document.update(cx, |doc, _| {
             doc.exact_folds()
@@ -3644,6 +3900,10 @@ impl EditorView {
 
     /// `editor/expand-folding`: the folded block the caret is on or in.
     fn expand_folding(&mut self, _: &ExpandFolding, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open_link_at_caret(cx) {
+            cx.notify();
+            return;
+        }
         let row = self.cursor_position(cx).row;
         let head = self
             .map
@@ -3969,6 +4229,7 @@ impl EditorView {
     /// mark, or a sticky line.
     fn hit(&mut self, position: Point<Pixels>, window: &mut Window, cx: &App) -> Hit {
         self.sync_map(cx);
+        self.link_fold.on_mark = None;
         let bounds = self.last_bounds;
         let lh = self.line_height();
         let y_in = position.y - bounds.origin.y;
@@ -4045,7 +4306,7 @@ impl EditorView {
         let range = self.map.segment_range(buffer, row, seg);
         let mut x = x_in - px(self.tm.gutter_width) + self.scroll_x;
         if seg > 0 {
-            x -= px(self.tm.wrap_indent);
+            x -= px(self.tm.wrap_indent) + self.space_width() * self.map.wrap_indent(row) as f32;
         }
         let theme = cx.global::<Theme>();
         let fold = self.map.fold_at_head(row).cloned();
@@ -4085,10 +4346,19 @@ impl EditorView {
         let line = self.map.display_line(buffer, row, &line_text, &range);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
+        // On a folded link address's mark (`link_fold`): a click opens it.
+        let on_mark = line
+            .marks
+            .iter()
+            .find(|m| x >= shaped.x_for_index(m.start) && x < shaped.x_for_index(m.end))
+            .map(|m| range.start + line.char_for_display_byte(m.start));
         let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
         let continues = self.map.continues(row, seg);
         let column = line.clicked_column(disp_byte, &range, continues);
-        Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)))
+        let on_mark = on_mark.map(|c| buffer.point_to_offset(TextPoint::new(row, c)));
+        let hit = Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)));
+        self.link_fold.on_mark = on_mark;
+        hit
     }
 
     /// The Fleet skin's scroll bar: its thumb along the view's height, None
@@ -4102,7 +4372,7 @@ impl EditorView {
         let view = f32::from(self.last_bounds.size.height);
         crate::scrollbar::thumb(
             f32::from(self.scroll_y + self.top_inset),
-            f32::from(self.content_height() + self.top_inset),
+            f32::from(self.content_height(cx) + self.top_inset),
             view,
             view - f32::from(self.bar_top),
             self.tm.scrollbar_thumb_min,
@@ -4125,6 +4395,8 @@ impl EditorView {
         let buffer = &self.document.read(cx).buffer;
         let version = buffer.version();
         let chars = match self.longest {
+            // Soft-wrapped: only a row left whole is wider than the view.
+            _ if self.options.soft_wrap => self.map.wide_cols,
             Some((v, chars)) if v == version => chars,
             _ => {
                 let chars = buffer.longest_line();
@@ -4143,7 +4415,7 @@ impl EditorView {
         if self.tm.cell.is_some()
             || self.tm.scrollbar_thumb <= 0.
             || self.embed.is_some()
-            || self.options.soft_wrap
+            || !self.scrolls_sideways()
         {
             return None;
         }
@@ -4329,12 +4601,32 @@ impl EditorView {
                 self.scroll_y = self.map.top(self.map.lens_row(row).unwrap_or(d));
                 cx.notify();
             }
+            Hit::Text(_)
+                if self.link_fold.on_mark.is_some()
+                    && clicks < 2
+                    && !shift
+                    && !alt
+                    && !event.modifiers.secondary(cx) =>
+            {
+                // A folded link address's mark: it opens (`link_fold`).
+                if let Some(start) = self.link_fold.on_mark.take() {
+                    self.open_link(start, cx);
+                    self.restart_blink(cx);
+                    cx.notify();
+                }
+            }
             Hit::Text(offset) => {
                 // Ctrl+click (Cmd on macOS) goes to the declaration (M7).
                 if event.modifiers.secondary(cx) && clicks < 2 && self.smart.on {
                     self.go(cx, |c, b| c.set_cursor(b, offset));
                     self.restart_blink(cx);
                     cx.emit(EditorEvent::GoToDefinition { offset });
+                    cx.notify();
+                    return;
+                }
+                // A plain press on selected text holds it for a drag.
+                if clicks < 2 && !shift && !alt && self.press_selection(offset, event.position, cx)
+                {
                     cx.notify();
                     return;
                 }
@@ -4374,6 +4666,10 @@ impl EditorView {
     }
 
     fn mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The documentation card moved or resized (`editor/smart.rs`).
+        if self.drag_hover(event.position, cx) {
+            return;
+        }
         if let Some(grab) = self.bar.drag {
             // Where the release finds the pointer is where the bar's look goes back to.
             self.bar_hovered = self.on_bar(event.position, cx);
@@ -4393,6 +4689,14 @@ impl EditorView {
             }
             return;
         }
+        if self.text_drag.is_some() {
+            let over = match self.hit(event.position, window, cx) {
+                Hit::Text(offset) => Some(offset),
+                _ => None,
+            };
+            self.drag_selection(event.position, over, cx);
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -4405,10 +4709,16 @@ impl EditorView {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.smart.hover_drag = None;
+        self.smart.hover_selecting = false;
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
+        // A Markdown selection's toolbar waits for the button's release.
+        self.md_select_mouse_up();
+        // Selected text let go: moved, or copied with Ctrl (Option on macOS).
+        self.drop_selection(text_drag::copies(&event.modifiers), cx);
         // Vim mode: a drag's selection is visual mode, a click normal mode.
         self.vim_observe(cx);
         cx.notify();
@@ -4430,6 +4740,10 @@ impl EditorView {
             cx.notify();
         }
         let bounds = self.last_bounds;
+        if bounds.contains(&position) != self.pointer_over {
+            self.pointer_over = !self.pointer_over;
+            cx.notify();
+        }
         let x_in = position.x - bounds.origin.x - self.text_offset();
         let in_gutter = bounds.contains(&position) && x_in < px(self.tm.gutter_width);
         let mut lens = None;
@@ -4450,6 +4764,20 @@ impl EditorView {
         };
         if lens != self.lens_hovered {
             self.lens_hovered = lens;
+            cx.notify();
+        }
+        // On a fold chevron (the hit test's rule): the pointer is the hand.
+        let chevron_left = px(self.tm.fold_chevron_x);
+        let on_chevron = in_gutter
+            && x_in >= chevron_left
+            && x_in < chevron_left + px(self.tm.icon_size)
+            && row.is_some_and(|row| {
+                let y = position.y - bounds.origin.y + self.scroll_y;
+                self.map.at(self.map.row_at(y)).1 == 0
+                    && (self.map.fold_at_head(row).is_some() || self.document.update_folds(cx, row))
+            });
+        if on_chevron != self.chevron_hovered {
+            self.chevron_hovered = on_chevron;
             cx.notify();
         }
         let status = match row {
@@ -4651,7 +4979,7 @@ impl EditorView {
             let max_rows = (max / px(cell.h)).ceil();
             let row = (self.scroll_y / px(cell.h)).round();
             self.scroll_y = px(cell.h) * (row - rows).clamp(0., max_rows.max(0.));
-            if self.options.soft_wrap {
+            if !self.scrolls_sideways() {
                 self.scroll_x = px(0.);
             } else {
                 let col = (self.scroll_x / px(cell.w)).round();
@@ -5457,7 +5785,7 @@ impl EntityInputHandler for EditorView {
         let (line, column) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(column));
+        let x = shaped.x_for_index(line.display_byte_for_char(column)) + self.wrap_x_at(at);
         let lh = self.line_height();
         let d = self.map.display_row(at.row, at.column);
         Some(Bounds::new(
@@ -5874,6 +6202,7 @@ impl EditorView {
         let read_only_card = self.render_read_only_hint(window, cx);
         let marker_chips = self.render_marker_chips(window, cx);
         let md_table = self.render_md_table(window, cx);
+        let md_select = self.render_md_select(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
@@ -5975,6 +6304,7 @@ impl EditorView {
             .children(read_only_card)
             .children(marker_chips)
             .children(md_table)
+            .children(md_select)
     }
 }
 
@@ -5996,6 +6326,9 @@ struct DisplayLine {
     tabs: Vec<Range<usize>>,
     hints: Vec<inlay::HintSpan>,
     hint_color: Hsla,
+    /// Display byte ranges of the marks of folded link addresses
+    /// (`link_fold`).
+    marks: Vec<Range<usize>>,
 }
 
 impl DisplayLine {
@@ -6015,8 +6348,22 @@ impl DisplayLine {
         source: &str,
         start_column: usize,
         tab_width: usize,
+        hints: &[inlay::LineHint],
+        first: usize,
+    ) -> Self {
+        DisplayLine::with_hidden(source, start_column, tab_width, hints, first, &[])
+    }
+
+    /// `with_hints`, the row's folded link addresses `hidden` drawn as
+    /// their marks (`link_fold`): an address's first char is the mark, the
+    /// others no text at all, their places the mark's far side.
+    fn with_hidden(
+        source: &str,
+        start_column: usize,
+        tab_width: usize,
         mut hints: &[inlay::LineHint],
         first: usize,
+        hidden: &[link_fold::Fold],
     ) -> Self {
         let tab_width = tab_width.max(1);
         let mut text = String::with_capacity(source.len());
@@ -6024,14 +6371,25 @@ impl DisplayLine {
         let mut char_to_source = Vec::with_capacity(source.len() + 1);
         let mut tabs = Vec::new();
         let mut spans = Vec::new();
+        let mut marks = Vec::new();
         let mut column = start_column;
         for (byte, c) in source.char_indices() {
             if !hints.is_empty() {
                 let at = first + char_to_display.len();
                 inlay::put_hints(&mut text, &mut spans, &mut hints, at, first);
             }
+            let at = first + char_to_display.len();
             char_to_display.push(text.len());
             char_to_source.push(byte);
+            if let Some(fold) = link_fold::fold_at(hidden, at) {
+                if fold.start == at {
+                    let start = text.len();
+                    text.push(link_fold::MARK);
+                    marks.push(start..text.len());
+                    column += 1;
+                }
+                continue;
+            }
             if c == '\t' {
                 let width = tab_width - column % tab_width;
                 let start = text.len();
@@ -6054,6 +6412,7 @@ impl DisplayLine {
             tabs,
             hints: spans,
             hint_color: Hsla::default(),
+            marks,
         }
     }
 
@@ -6070,7 +6429,13 @@ impl DisplayLine {
             return column;
         }
         match self.char_to_display.binary_search(&byte) {
-            Ok(i) => i,
+            // Past a folded address's mark: the char after the address.
+            Ok(i) => {
+                i + self.char_to_display[i + 1..]
+                    .iter()
+                    .take_while(|b| **b == byte)
+                    .count()
+            }
             Err(i) => i.saturating_sub(1),
         }
     }
@@ -6216,13 +6581,22 @@ fn line_runs(
     if runs.is_empty() {
         runs.push(TextRun {
             len: 0,
-            font: plain,
+            font: plain.clone(),
             color: theme.editor_text,
             background_color: None,
             underline: None,
             strikethrough: None,
         });
     }
+    // A folded link address's mark, in the colours of a folded block's.
+    let runs = link_fold::style_marks(runs, &line.marks, |len| TextRun {
+        len,
+        font: plain.clone(),
+        color: theme.folded_mark_text,
+        background_color: Some(theme.folded_mark_bg),
+        underline: None,
+        strikethrough: None,
+    });
     if line.hints.is_empty() {
         return runs;
     }
@@ -6263,7 +6637,30 @@ fn shape_glyph(
     )
 }
 
-// ---- the element -------------------------------------------------------------
+/// Vim's `~` at `x` on each row in view past the text's last (vim mode's
+/// overscroll, `EditorView::overscroll`); nothing with vim mode off.
+fn paint_end_marks(
+    prepaint: &Prepaint,
+    bounds: Bounds<Pixels>,
+    x: Pixels,
+    lh: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(mark) = &prepaint.end_mark else {
+        return;
+    };
+    let bottom = bounds.origin.y + bounds.size.height;
+    for display in prepaint.total_rows.. {
+        let y = bounds.origin.y + prepaint.map.top(display) - prepaint.scroll_y;
+        if y >= bottom {
+            break;
+        }
+        if y + lh > bounds.origin.y {
+            let _ = mark.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
+        }
+    }
+}
 
 pub struct EditorElement {
     editor: Entity<EditorView>,
@@ -6311,6 +6708,9 @@ fn shown_byte_runs(
 /// A highlighted stretch of a row, in display bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKind {
+    /// A Markdown code span, washed in its key's background
+    /// (`weep.markup.code.span`).
+    CodeSpan,
     Occurrence,
     /// Another match of the selected text (VS Code's selection highlight,
     /// `weep.editor.highlightStyle`).
@@ -6329,6 +6729,9 @@ enum BoxKind {
     /// M10: the name being renamed, framed over the rows
     /// (`rename::paint_rename`).
     Rename,
+    /// A markup tag's name, underlined in its own colour
+    /// (`weep.editor.underlineTags`).
+    Tag,
     /// The web pack: a colour written in the text
     /// (`annotations::ColourSwatch`), underlined in itself: red, green,
     /// blue and alpha.
@@ -6336,6 +6739,85 @@ enum BoxKind {
     /// A misspelled word (Fleet's spellchecker): `problem.info`'s 1 px
     /// line, lower than a problem's.
     Typo,
+    /// The proofreader's and the spellchecker's lines in the IDEs' form
+    /// (`weep.editor.corner` "ide"): a wave or bold dots in its own colour.
+    Proof(Proof),
+}
+
+/// What the IDEs' form underlines of prose, each in its own line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// A green wave.
+    Typo,
+    /// A red wave.
+    Grammar,
+    /// Bold blue dots.
+    Style,
+}
+
+impl BoxKind {
+    /// A line under the text, drawn over the selections so it shows on
+    /// selected text.
+    fn is_underline(&self) -> bool {
+        matches!(
+            self,
+            BoxKind::Problem(_)
+                | BoxKind::Related(_)
+                | BoxKind::Colour(_)
+                | BoxKind::Tag
+                | BoxKind::Typo
+                | BoxKind::Proof(_)
+        )
+    }
+}
+
+/// A Markdown code span's wash, from its key.
+fn code_span_bg(theme: &Theme) -> Hsla {
+    theme
+        .syntax(weep_syntax::MARKDOWN_CODE_SPAN)
+        .and_then(|s| s.background)
+        .unwrap_or(theme.occurrence_bg)
+}
+
+/// A proofreader's line in the IDEs' form from `x0` to `x1`, its bottom at
+/// `bottom`: a wave `t` thick for a typo or a grammar error, bold dots for
+/// a style suggestion (the IntelliJ Platform's `WAVE` and
+/// `BOLD_DOTTED_LINE`).
+fn paint_proof_line(
+    proof: Proof,
+    x0: Pixels,
+    x1: Pixels,
+    bottom: Pixels,
+    t: Pixels,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let color = match proof {
+        Proof::Typo => theme.proof_typo,
+        Proof::Grammar => theme.proof_grammar,
+        Proof::Style => theme.proof_style,
+    };
+    if proof == Proof::Style {
+        // Dots as wide as they are thick, a dot apart.
+        let mut x = x0;
+        while x < x1 {
+            window.paint_quad(fill(
+                Bounds::new(point(x, bottom - t), size(t.min(x1 - x), t)),
+                color,
+            ));
+            x += t * 2.;
+        }
+        return;
+    }
+    window.paint_underline(
+        point(x0, bottom - t * 2.),
+        x1 - x0,
+        &gpui::UnderlineStyle {
+            thickness: t / 2.,
+            color: Some(color),
+            wavy: true,
+        },
+    );
 }
 
 /// A swatch's bytes as the colour it is painted in.
@@ -6394,6 +6876,9 @@ struct LaidOutRow {
     /// Display byte offsets of the tabs that show their arrow.
     tab_marks: Vec<usize>,
     continuation: bool,
+    /// How far right of the text's left a continuation row's text starts:
+    /// its line's indent and the wrap indent (0 on a line's first row).
+    wrap_x: f32,
     /// The row goes on on the next display row.
     continues: bool,
     /// The soft wrap's marks the row shows: before its text, after it.
@@ -6430,6 +6915,10 @@ pub struct Prepaint {
     focused: bool,
     caret_visible: bool,
     total_rows: usize,
+    /// The room scrolled past the last row, and with vim mode on the `~`
+    /// each row of it starts with.
+    overscroll: Pixels,
+    end_mark: Option<ShapedLine>,
     tm: TextMetrics,
     options: ViewOptions,
     /// One space's advance, for guide columns past a line's end.
@@ -6650,6 +7139,10 @@ impl Element for EditorElement {
             options.caret_shape = shape;
             options.caret_blink = blink;
         }
+        // Carried text: the caret where it would land stays lit.
+        if self.editor.read(cx).carries_text() {
+            options.caret_blink = false;
+        }
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -6716,7 +7209,7 @@ impl Element for EditorElement {
                 editor.scroll_y = max;
             }
             let reveal_x = std::mem::take(&mut editor.reveal_x);
-            if options.soft_wrap {
+            if !editor.scrolls_sideways() {
                 editor.scroll_x = px(0.);
             } else if reveal_x && bounds.size.width > px(0.) {
                 editor.reveal_caret_x(window, cx);
@@ -6749,6 +7242,16 @@ impl Element for EditorElement {
                         .collect()
                 }
                 _ => selections,
+            };
+            // Carried text: a caret where it would land.
+            let selections = match editor.text_drop() {
+                Some(drop) => {
+                    let b = &editor.document.read(cx).buffer;
+                    let mut selections = selections;
+                    selections.push((weep_text::Selection::caret(drop), b.offset_to_point(drop)));
+                    selections
+                }
+                None => selections,
             };
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
@@ -6892,6 +7395,8 @@ impl Element for EditorElement {
         });
         // The "ide" corner's highlighting level of the file (`editor/corner.rs`).
         let level = corner::level(cx, document.entity_id());
+        // The IDEs' form of the proofreader's lines goes with their corner.
+        let ide_proof = corner::is_ide(cx);
         document.update(cx, |doc, cx| {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
@@ -6918,11 +7423,38 @@ impl Element for EditorElement {
                 _ => 0..0,
             };
             let (occurrences, occurrence_kind) = &occurrences;
-            let mut boxes: Vec<(Range<usize>, BoxKind)> = occurrences
-                .iter()
-                .filter(|r| r.end >= shown_chars.start && r.start <= shown_chars.end)
-                .map(|r| (r.clone(), *occurrence_kind))
-                .collect();
+            // A Markdown code span's wash, under every other box: its
+            // pieces (the backticks, the code) as one box.
+            let mut boxes: Vec<(Range<usize>, BoxKind)> = Vec::new();
+            for span in &spans {
+                if !span
+                    .attribute
+                    .split('+')
+                    .any(|key| key == weep_syntax::MARKDOWN_CODE_SPAN)
+                {
+                    continue;
+                }
+                let range = doc.buffer.byte_to_char(span.range.start)
+                    ..doc.buffer.byte_to_char(span.range.end);
+                match boxes.last_mut() {
+                    Some((last, _)) if last.end == range.start => last.end = range.end,
+                    _ => boxes.push((range, BoxKind::CodeSpan)),
+                }
+            }
+            // A tag's name, underlined (`weep.editor.underlineTags`).
+            if options.underline_tags {
+                for span in spans.iter().filter(|s| is_tag_key(s.attribute)) {
+                    let range = doc.buffer.byte_to_char(span.range.start)
+                        ..doc.buffer.byte_to_char(span.range.end);
+                    boxes.push((range, BoxKind::Tag));
+                }
+            }
+            boxes.extend(
+                occurrences
+                    .iter()
+                    .filter(|r| r.end >= shown_chars.start && r.start <= shown_chars.end)
+                    .map(|r| (r.clone(), *occurrence_kind)),
+            );
             boxes.extend(
                 snippet_boxes
                     .iter()
@@ -6939,6 +7471,32 @@ impl Element for EditorElement {
                 if let Some((open, close)) = pair {
                     boxes.push((open..open + 1, BoxKind::Bracket));
                     boxes.push((close..close + 1, BoxKind::Bracket));
+                } else if let Some((open, close)) = {
+                    // A rope's clone shares its text.
+                    let rope = doc.buffer.rope().clone();
+                    // Quotes are ASCII: a byte that is not is no quote.
+                    let char_at = |b: usize| rope.get_byte(b).filter(u8::is_ascii).map(char::from);
+                    doc.edited_tree()
+                        .and_then(|t| t.matching_quotes(byte, &char_at))
+                } {
+                    // The caret beside a string's quote: its two quotes,
+                    // as the IDEs box them.
+                    let (open, close) = (
+                        doc.buffer.byte_to_char(open),
+                        doc.buffer.byte_to_char(close),
+                    );
+                    boxes.push((open..open + 1, BoxKind::Bracket));
+                    boxes.push((close..close + 1, BoxKind::Bracket));
+                } else if let Some((open, close)) =
+                    doc.edited_tree().and_then(|t| t.matching_tags(byte))
+                {
+                    // The caret in a tag: its element's two tags, the
+                    // opening one up to its name (as the IDEs box them).
+                    let chars = |r: Range<usize>| {
+                        doc.buffer.byte_to_char(r.start)..doc.buffer.byte_to_char(r.end)
+                    };
+                    boxes.push((chars(open), BoxKind::Bracket));
+                    boxes.push((chars(close), BoxKind::Bracket));
                 }
             }
             // Only the matches in view are boxed; the marks are kept.
@@ -6989,8 +7547,13 @@ impl Element for EditorElement {
                 };
                 annotate::row_notes(
                     &rows(
+                        // A proofreader's remarks stay off the line ends
+                        // (prose has one on most lines; the IDEs say theirs
+                        // on hover alone): the underline, the hover card
+                        // and the Problems tool say them.
                         problems
                             .iter()
+                            .filter(|p| matches!(corner::kind_of(p), corner::Kind::Problem(_)))
                             .map(|p| (p.range.start, p.severity, p.message.as_str()))
                             .collect(),
                     ),
@@ -7033,9 +7596,35 @@ impl Element for EditorElement {
                 } else {
                     p.range.clone()
                 };
-                boxes.push((range, BoxKind::Problem(p.severity)));
-                let pt = doc.buffer.offset_to_point(p.range.start);
-                problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
+                // The IDEs' form: the proofreader's kinds in their own
+                // lines, a long sentence under its last word alone.
+                let proof = match corner::kind_of(&p) {
+                    _ if !ide_proof => None,
+                    corner::Kind::Grammar => Some(Proof::Grammar),
+                    corner::Kind::Typo => Some(Proof::Typo),
+                    corner::Kind::Style => Some(Proof::Style),
+                    corner::Kind::Problem(_) => None,
+                };
+                match proof {
+                    Some(proof) => {
+                        let range = if corner::is_long_sentence(&p)
+                            && range.end <= doc.buffer.len_chars()
+                        {
+                            let word = corner::last_word(&doc.buffer.slice(range.clone()));
+                            range.start + word.start..range.start + word.end
+                        } else {
+                            range
+                        };
+                        boxes.push((range, BoxKind::Proof(proof)));
+                    }
+                    None => boxes.push((range, BoxKind::Problem(p.severity))),
+                }
+                // The bar carries the problems; the proofreader's grammar,
+                // typos and style only with `weep.editor.proofreadingMarks`.
+                if options.proof_marks || matches!(corner::kind_of(&p), corner::Kind::Problem(_)) {
+                    let pt = doc.buffer.offset_to_point(p.range.start);
+                    problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
+                }
             }
             // Fleet's spellchecker: each typo's underline and its row's mark in
             // `problem.info`. A word that ends at the caret is being typed:
@@ -7049,10 +7638,19 @@ impl Element for EditorElement {
                 if typing == Some(typo.end) {
                     continue;
                 }
-                let pt = doc.buffer.offset_to_point(typo.start);
-                problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
+                if options.proof_marks {
+                    let pt = doc.buffer.offset_to_point(typo.start);
+                    problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
+                }
                 if typo.start <= shown_chars.end && shown_chars.start <= typo.end {
-                    boxes.push((typo, BoxKind::Typo));
+                    boxes.push((
+                        typo,
+                        if ide_proof {
+                            BoxKind::Proof(Proof::Typo)
+                        } else {
+                            BoxKind::Typo
+                        },
+                    ));
                 }
             }
             // The worst severity of a row marks it.
@@ -7183,7 +7781,11 @@ impl Element for EditorElement {
                             + folded_layout.as_ref().map_or(px(0.), |f| {
                                 space_width * tm.folded_mark_cells + f.tail.width
                             });
-                        let indent = if seg > 0 { tm.wrap_indent } else { 0. };
+                        let indent = if seg > 0 {
+                            tm.wrap_indent + f32::from(space_width) * map.wrap_indent(row) as f32
+                        } else {
+                            0.
+                        };
                         let left = text_offset + px(tm.gutter_width + indent) + end_x - scroll_x;
                         let room = bounds.size.width - px(tm.scrollbar_thumb) - left;
                         let cols = (room / space_width).floor().max(0.) as usize;
@@ -7411,6 +8013,11 @@ impl Element for EditorElement {
                     spaces,
                     tab_marks,
                     continuation: seg > 0,
+                    wrap_x: if seg > 0 {
+                        tm.wrap_indent + f32::from(space_width) * map.wrap_indent(row) as f32
+                    } else {
+                        0.
+                    },
                     continues: map.continues(row, seg),
                     wrap_marks: wrap_marks::row_marks(
                         options.wrap_marks,
@@ -7524,6 +8131,15 @@ impl Element for EditorElement {
             .iter()
             .map(|(_, p)| map.display_row(p.row, p.column))
             .collect();
+        // Vim's rows past the end, each starting with `~` (`editor/vim.rs`).
+        let (overscroll, end_marks) = {
+            let e = self.editor.read(cx);
+            (e.overscroll(cx), e.vim_active(cx))
+        };
+        let end_mark = end_marks.then(|| {
+            let mark = crate::vim::effects::END_OF_BUFFER.to_string();
+            shape_number(mark, theme.line_number, window)
+        });
         self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
@@ -7553,7 +8169,7 @@ impl Element for EditorElement {
                 editor.tui_bar = TuiBar {
                     offset: scroll_y / lh,
                     visible: bounds.size.height / lh,
-                    total: total_rows as f32 + EDITOR_OVERSCROLL_LINES,
+                    total: total_rows as f32 + overscroll / lh,
                     rows: total_rows,
                     marks,
                 };
@@ -7571,6 +8187,8 @@ impl Element for EditorElement {
             line_wash,
             caret_visible,
             total_rows,
+            overscroll,
+            end_mark,
             tm,
             options,
             space_width,
@@ -7611,7 +8229,22 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        let pointer = if self.editor.read(cx).carries_text() {
+            // Carried text: a hand, with the copy's plus while Ctrl (Option
+            // on macOS) is held; the look follows the key without a move.
+            let editor = self.editor.entity_id();
+            window.on_modifiers_changed(move |_, _, cx| cx.notify(editor));
+            if text_drag::copies(&window.modifiers()) {
+                CursorStyle::DragCopy
+            } else {
+                CursorStyle::ClosedHand
+            }
+        } else if self.editor.read(cx).chevron_hovered {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
+        window.set_cursor_style(pointer, &prepaint.hitbox);
 
         let origin_x = bounds.origin.x + prepaint.text_offset;
         let text_x = origin_x + px(tm.gutter_width) - prepaint.scroll_x;
@@ -7665,11 +8298,7 @@ impl Element for EditorElement {
                             let x = laid.shaped.x_for_index(
                                 laid.line.display_byte_for_char(p.column - laid.cols.start),
                             );
-                            let indent = if laid.continuation {
-                                tm.wrap_indent
-                            } else {
-                                0.
-                            };
+                            let indent = laid.wrap_x;
                             (
                                 f32::from(x) + indent,
                                 f32::from(prepaint.map.top(laid.display)),
@@ -7753,13 +8382,11 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
+            let end_x = origin_x + px(tm.gutter_number_left);
+            paint_end_marks(prepaint, bounds, end_x, lh, window, cx);
             for (ix, laid) in prepaint.rows.iter().enumerate() {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
-                let row_text_x = if laid.continuation {
-                    text_x + px(tm.wrap_indent)
-                } else {
-                    text_x
-                };
+                let row_text_x = text_x + px(laid.wrap_x);
                 // M10: a marker block's rows, washed `diff.conflict` past
                 // the bar in `editor.gitDiff.background.conflict` that
                 // stands where the line status does (merge-20).
@@ -7777,8 +8404,13 @@ impl Element for EditorElement {
                 }
                 // The current line's wash, across gutter and text alike, under
                 // everything else on the row (it stays under a selection).
+                // With `weep.editor.currentLineHighlight` `row` (the JetBrains
+                // IDEs'), only the display row a caret is on; another view's
+                // wash (`line_wash`) stays the whole line's.
+                let row_only = options.active_row && prepaint.line_wash.is_none();
                 if (options.active_line || prepaint.line_wash.is_some())
                     && caret_rows.contains(&laid.row)
+                    && (!row_only || caret_on_display_row(prepaint, laid))
                 {
                     let color = if let Some(wash) = prepaint.line_wash {
                         wash
@@ -7794,7 +8426,10 @@ impl Element for EditorElement {
                     // Soft-wrapped, Fleet washes the line as one box over its display
                     // rows, clear of the scrollbar and rounded at both ends (M10 pass,
                     // `wrap`: 382-1266 x 98-164 for a line of three rows).
-                    if options.soft_wrap {
+                    if options.soft_wrap && row_only {
+                        // One row: a box of its own, clear of the scrollbar.
+                        wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
+                    } else if options.soft_wrap {
                         let continued = prepaint
                             .rows
                             .get(ix + 1)
@@ -7882,6 +8517,125 @@ impl Element for EditorElement {
                     for (range, kind) in &laid.boxes {
                         let x0 = laid.shaped.x_for_index(range.start);
                         let x1 = laid.shaped.x_for_index(range.end);
+                        // The lines under the text are drawn over the
+                        // selections, below.
+                        if kind.is_underline() {
+                            continue;
+                        }
+                        // M10: a tabstop's frame as Fleet draws it (the
+                        // forms probe, `snippets-rust-test-expanded.png`): a
+                        // 1 px line with square corners, the line's full
+                        // height, from 1 px left of the first glyph to the
+                        // end of the last; an empty tabstop or `$0` one cell
+                        // wide. `snippet.selected` for the active one,
+                        // `snippet` for the others.
+                        if *kind == BoxKind::Rename {
+                            continue;
+                        }
+                        if let BoxKind::Snippet(current) = kind {
+                            let zoom = cx.global::<Metrics>().zoom;
+                            let line = crate::theme::device_line(
+                                window,
+                                crate::theme::metrics::SNIPPET_BORDER * zoom,
+                            );
+                            let left = px(crate::theme::metrics::SNIPPET_LEFT_OUTSET * zoom);
+                            let color = if *current {
+                                theme.snippet_selected_border
+                            } else {
+                                theme.snippet_border
+                            };
+                            let (a, b) = if x1 <= x0 {
+                                (x0, x0 + prepaint.space_width)
+                            } else {
+                                (x0 - left, x1)
+                            };
+                            window.paint_quad(gpui::quad(
+                                Bounds::from_corners(
+                                    point(row_text_x + a, y),
+                                    point(row_text_x + b, y + lh),
+                                ),
+                                Corners::all(px(0.)),
+                                gpui::transparent_black(),
+                                line,
+                                color,
+                                gpui::BorderStyle::Solid,
+                            ));
+                            continue;
+                        }
+                        let (color, inset, radius) = match kind {
+                            BoxKind::CodeSpan => (
+                                code_span_bg(&theme),
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
+                            BoxKind::Occurrence => (
+                                theme.occurrence_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
+                            BoxKind::SelectionMatch => (
+                                theme.selection_match_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
+                            // Fleet washes the other entries as it does the
+                            // word under the caret (`#363739`, M10 pass), not
+                            // in `editor.rename.entries`.
+                            BoxKind::RenameEntry => (
+                                theme.occurrence_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
+                            BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
+                            BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
+                            BoxKind::Problem(_)
+                            | BoxKind::Related(_)
+                            | BoxKind::Snippet(_)
+                            | BoxKind::Rename
+                            | BoxKind::Colour(_)
+                            | BoxKind::Tag
+                            | BoxKind::Typo
+                            | BoxKind::Proof(_) => unreachable!(),
+                        };
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(row_text_x + x0, y + inset),
+                                    size((x1 - x0).max(px(0.)), lh - inset * 2.),
+                                ),
+                                color,
+                            )
+                            .corner_radii(Corners::all(radius)),
+                        );
+                    }
+                    // The selections' pieces on this row: one shape per selection
+                    // over its rows, ending at each row's last character; an empty
+                    // row shows a short stub.
+                    let color = if prepaint.focused {
+                        theme.selection_focused
+                    } else {
+                        theme.selection
+                    };
+                    for piece in selection_pieces.get(ix).into_iter().flatten() {
+                        paint_selection_piece(piece, y, lh, color, window);
+                    }
+                    // The lines under the text, over the selections so they
+                    // show on selected text.
+                    for (range, kind) in laid.boxes.iter().filter(|(_, k)| k.is_underline()) {
+                        let x0 = laid.shaped.x_for_index(range.start);
+                        let x1 = laid.shaped.x_for_index(range.end);
+                        if let BoxKind::Proof(proof) = kind {
+                            paint_proof_line(
+                                *proof,
+                                row_text_x + x0,
+                                row_text_x + x1,
+                                y + lh - px(tm.problem_underline_bottom),
+                                px(tm.problem_underline),
+                                &theme,
+                                window,
+                            );
+                            continue;
+                        }
                         // The web pack: a colour's underline, a problem's
                         // thickness and place.
                         if *kind == BoxKind::Typo {
@@ -7890,6 +8644,24 @@ impl Element for EditorElement {
                             window.paint_quad(fill(
                                 Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
                                 theme.problem_info_underline,
+                            ));
+                            continue;
+                        }
+                        // A tag's name: a problem's thickness, in the
+                        // name's own colour, under its letters alone.
+                        if *kind == BoxKind::Tag {
+                            let zoom = tm.problem_underline / 2.;
+                            let thickness = px(TAG_UNDERLINE * zoom);
+                            let top = y + lh
+                                - thickness
+                                - px(tm.problem_underline_bottom + TAG_UNDERLINE_RISE * zoom);
+                            let color = theme
+                                .syntax("tagName.html")
+                                .and_then(|s| s.color)
+                                .unwrap_or(theme.editor_text);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                color,
                             ));
                             continue;
                         }
@@ -7941,95 +8713,6 @@ impl Element for EditorElement {
                             ));
                             continue;
                         }
-                        // M10: a tabstop's frame as Fleet draws it (the
-                        // forms probe, `snippets-rust-test-expanded.png`): a
-                        // 1 px line with square corners, the line's full
-                        // height, from 1 px left of the first glyph to the
-                        // end of the last; an empty tabstop or `$0` one cell
-                        // wide. `snippet.selected` for the active one,
-                        // `snippet` for the others.
-                        if *kind == BoxKind::Rename {
-                            continue;
-                        }
-                        if let BoxKind::Snippet(current) = kind {
-                            let zoom = cx.global::<Metrics>().zoom;
-                            let line = crate::theme::device_line(
-                                window,
-                                crate::theme::metrics::SNIPPET_BORDER * zoom,
-                            );
-                            let left = px(crate::theme::metrics::SNIPPET_LEFT_OUTSET * zoom);
-                            let color = if *current {
-                                theme.snippet_selected_border
-                            } else {
-                                theme.snippet_border
-                            };
-                            let (a, b) = if x1 <= x0 {
-                                (x0, x0 + prepaint.space_width)
-                            } else {
-                                (x0 - left, x1)
-                            };
-                            window.paint_quad(gpui::quad(
-                                Bounds::from_corners(
-                                    point(row_text_x + a, y),
-                                    point(row_text_x + b, y + lh),
-                                ),
-                                Corners::all(px(0.)),
-                                gpui::transparent_black(),
-                                line,
-                                color,
-                                gpui::BorderStyle::Solid,
-                            ));
-                            continue;
-                        }
-                        let (color, inset, radius) = match kind {
-                            BoxKind::Occurrence => (
-                                theme.occurrence_bg,
-                                px(tm.occurrence_inset),
-                                px(tm.occurrence_radius),
-                            ),
-                            BoxKind::SelectionMatch => (
-                                theme.selection_match_bg,
-                                px(tm.occurrence_inset),
-                                px(tm.occurrence_radius),
-                            ),
-                            // Fleet washes the other entries as it does the
-                            // word under the caret (`#363739`, M10 pass), not
-                            // in `editor.rename.entries`.
-                            BoxKind::RenameEntry => (
-                                theme.occurrence_bg,
-                                px(tm.occurrence_inset),
-                                px(tm.occurrence_radius),
-                            ),
-                            BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
-                            BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
-                            BoxKind::Problem(_)
-                            | BoxKind::Related(_)
-                            | BoxKind::Snippet(_)
-                            | BoxKind::Rename
-                            | BoxKind::Colour(_)
-                            | BoxKind::Typo => unreachable!(),
-                        };
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    point(row_text_x + x0, y + inset),
-                                    size((x1 - x0).max(px(0.)), lh - inset * 2.),
-                                ),
-                                color,
-                            )
-                            .corner_radii(Corners::all(radius)),
-                        );
-                    }
-                    // The selections' pieces on this row: one shape per selection
-                    // over its rows, ending at each row's last character; an empty
-                    // row shows a short stub.
-                    let color = if prepaint.focused {
-                        theme.selection_focused
-                    } else {
-                        theme.selection
-                    };
-                    for piece in selection_pieces.get(ix).into_iter().flatten() {
-                        paint_selection_piece(piece, y, lh, color, window);
                     }
                     // Indent guides: one device pixel at each tab stop before the
                     // indent; the caret block's in `.current` alone (Fleet's
@@ -8499,8 +9182,7 @@ impl Element for EditorElement {
                 let e = self.editor.read(cx);
                 (e.top_inset, e.bar_top.min(bounds.size.height))
             };
-            let total =
-                prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
+            let total = prepaint.map.top(prepaint.total_rows) + prepaint.overscroll + inset;
             // The track starts under the "ide" corner's row (`bar_top`).
             let bar_bounds = Bounds::new(
                 point(bounds.origin.x, bounds.origin.y + bar_top),
@@ -8521,8 +9203,11 @@ impl Element for EditorElement {
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
                 let shown = options.vertical_bar;
+                // VS Code's bar is there while the pointer is over the editor.
+                let follows = cx.global::<Metrics>().scrollbar_square > 0.;
                 let (look, animating, wake) = self.editor.update(cx, |e, _| {
                     let hovered = e.bar_hovered && over;
+                    e.bar.keep(follows && over, now);
                     let look = e.bar.frame(hovered, thumb.start, shown, now);
                     (look, e.bar.animating(shown, now), e.bar.wake_at(shown, now))
                 });
@@ -8531,17 +9216,16 @@ impl Element for EditorElement {
                 }
                 wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
-                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
-                let short = m.scrollbar_track_end;
+                let shape = crate::scrollbar::Shape::of(tm.scrollbar_thumb, m);
                 crate::scrollbar::paint_track(
                     window,
                     bar_bounds,
                     gpui::Axis::Vertical,
                     &look,
-                    (wide, short),
+                    &shape,
                     &theme,
                 );
-                (thumb, look, wide)
+                (thumb, look, shape)
             });
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
@@ -8575,14 +9259,14 @@ impl Element for EditorElement {
             }
             // The thumb goes over the marks: Fleet's translucent thumb lightens a mark
             // under it (`#D49550` shows as `#DAA367`, M10 pass, `find`).
-            if let Some((thumb, look, wide)) = bar {
+            if let Some((thumb, look, shape)) = bar {
                 crate::scrollbar::paint_thumb(
                     window,
                     bar_bounds,
                     gpui::Axis::Vertical,
                     &thumb,
                     &look,
-                    (tm.scrollbar_thumb, wide),
+                    &shape,
                     &theme,
                 );
             }
@@ -8591,7 +9275,10 @@ impl Element for EditorElement {
             let level = self.editor.update(cx, |e, cx| {
                 let thumb = e.hbar_thumb(cx)?;
                 let now = std::time::Instant::now();
-                let hovered = e.hbar_hovered && prepaint.hitbox.is_hovered(window);
+                let over = prepaint.hitbox.is_hovered(window);
+                let hovered = e.hbar_hovered && over;
+                e.hbar
+                    .keep(cx.global::<Metrics>().scrollbar_square > 0. && over, now);
                 let shown = options.horizontal_bar;
                 let look = e.hbar.frame(hovered, thumb.start, shown, now);
                 let wake = e.hbar.wake_at(shown, now);
@@ -8609,7 +9296,10 @@ impl Element for EditorElement {
                 }
                 wake_later(&self.editor, wake, cx);
                 let m = cx.global::<Metrics>();
-                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
+                let shape = crate::scrollbar::Shape {
+                    short: 0.,
+                    ..crate::scrollbar::Shape::of(tm.scrollbar_thumb, m)
+                };
                 let area = Bounds::new(
                     point(bounds.origin.x + left, bounds.origin.y),
                     size(width, bounds.size.height),
@@ -8619,7 +9309,7 @@ impl Element for EditorElement {
                     area,
                     gpui::Axis::Horizontal,
                     &look,
-                    (wide, 0.),
+                    &shape,
                     &theme,
                 );
                 crate::scrollbar::paint_thumb(
@@ -8628,7 +9318,7 @@ impl Element for EditorElement {
                     gpui::Axis::Horizontal,
                     &thumb,
                     &look,
-                    (tm.scrollbar_thumb, wide),
+                    &shape,
                     &theme,
                 );
             }
@@ -8832,6 +9522,8 @@ fn paint_tui(
             }
         });
     }
+    // Vim's `~` in the gutter's first cell.
+    paint_end_marks(prepaint, bounds, origin_x, lh, window, cx);
     for (i, (laid, (line_start, line_end))) in prepaint
         .rows
         .iter()
@@ -8839,11 +9531,7 @@ fn paint_tui(
         .enumerate()
     {
         let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
-        let row_text_x = if laid.continuation {
-            text_x + px(tm.wrap_indent)
-        } else {
-            text_x
-        };
+        let row_text_x = text_x + px(laid.wrap_x);
         // M10: a marker block's rows fill their cells `diff.conflict`.
         if marker_rows.binary_search(&laid.row).is_ok() {
             fill_cells(
@@ -8856,7 +9544,10 @@ fn paint_tui(
             );
         }
         // The current line: the row's whole cells, gutter included.
-        if options.active_line && caret_rows.contains(&laid.row) {
+        if options.active_line
+            && caret_rows.contains(&laid.row)
+            && (!options.active_row || caret_on_display_row(prepaint, laid))
+        {
             let color = if prepaint.focused {
                 theme.current_line_focused
             } else {
@@ -8885,6 +9576,7 @@ fn paint_tui(
             // Occurrences, the bracket pair and the find matches.
             for (range, kind) in &laid.boxes {
                 let color = match kind {
+                    BoxKind::CodeSpan => code_span_bg(&theme),
                     BoxKind::Occurrence => theme.occurrence_bg,
                     BoxKind::SelectionMatch => theme.selection_match_bg,
                     BoxKind::RenameEntry => theme.rename_entries_bg,
@@ -8895,7 +9587,9 @@ fn paint_tui(
                     | BoxKind::Snippet(_)
                     | BoxKind::Rename
                     | BoxKind::Colour(_)
-                    | BoxKind::Typo => continue,
+                    | BoxKind::Tag
+                    | BoxKind::Typo
+                    | BoxKind::Proof(_) => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -9219,6 +9913,8 @@ fn paint_tui(
                     BoxKind::Related(severity) => (severity, true),
                     // Fleet's spellchecker: `problem.info`'s line.
                     BoxKind::Typo => (&Severity::Info, false),
+                    // No wave on the grid: the same stroke.
+                    BoxKind::Proof(_) => (&Severity::Info, false),
                     _ => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
@@ -9392,17 +10088,13 @@ fn selection_pieces(
                         prepaint.space_width
                     };
                 }
-                let row_x = if laid.continuation {
-                    text_x + px(tm.wrap_indent)
-                } else {
-                    text_x
-                };
+                let row_x = text_x + px(laid.wrap_x);
                 // A selection that comes over the wrap fills the row from
                 // the text's left: its wrap indent and start mark too.
                 let lead = wrap_marks::selection_lead(
                     laid.continuation,
                     range.start < line_start,
-                    tm.wrap_indent,
+                    laid.wrap_x,
                 );
                 (x1 > x0).then(|| selection_shape::Span {
                     left: f32::from(row_x + x0) - lead,
@@ -9509,6 +10201,16 @@ fn laid_text_width(laid: &LaidOutRow, space_width: Pixels, tm: &TextMetrics) -> 
     }
 }
 
+/// Whether a caret is on this display row of its line (the row's own
+/// segment of a soft-wrapped line; a line's only row when it has a caret).
+fn caret_on_display_row(prepaint: &Prepaint, laid: &LaidOutRow) -> bool {
+    prepaint.selections.iter().any(|(_, p)| {
+        p.row == laid.row
+            && (laid.cols.contains(&p.column)
+                || (p.column == laid.cols.end && !next_segment_owns(prepaint, laid, p.column)))
+    })
+}
+
 /// A caret at the boundary between two wrapped segments belongs to the
 /// later one (the start of the next display row), as Fleet shows it.
 fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> bool {
@@ -9603,11 +10305,45 @@ mod tests {
         // Fleet at 104 columns: the first row ends with col015 exactly, the
         // second starts at the space before col016 and keeps its trailing
         // space, the third starts at col030.
-        assert_eq!(wrap_points(&line, 4, 104, &[]), vec![0, 104, 203]);
+        assert_eq!(wrap_points(&line, 4, 104, &[], 0, &[]), vec![0, 104, 203]);
         // A word longer than the row breaks hard; blanks after a full row of
         // text start the next one.
-        assert_eq!(wrap_points("abcdefghij", 4, 4, &[]), vec![0, 4, 8]);
-        assert_eq!(wrap_points("abcd  ef", 4, 4, &[]), vec![0, 4]);
+        assert_eq!(wrap_points("abcdefghij", 4, 4, &[], 0, &[]), vec![0, 4, 8]);
+        assert_eq!(wrap_points("abcd  ef", 4, 4, &[], 0, &[]), vec![0, 4]);
+    }
+
+    #[test]
+    fn the_text_at_the_top_stays_there_when_the_wrap_width_changes() {
+        let line = "aaaa bbbb cccc dddd eeee ffff";
+        let buffer = Buffer::new(&[line; 6].join("\n"));
+        let mut map = DisplayMap {
+            lh: 20.,
+            lens_h: 20.,
+            ..Default::default()
+        };
+        map.rebuild(&buffer, Some(40));
+        // Row 3 at the top, 5 px scrolled into it.
+        let y = map.top(map.display_row(3, 0)) + px(5.);
+        let anchor = map.top_anchor(y);
+        assert_eq!((anchor.row, anchor.column), (3, 0));
+        // Narrower: the rows above wrap into more, row 3 is still on top.
+        map.rebuild(&buffer, Some(10));
+        let narrow = map.scroll_to_anchor(&anchor);
+        assert!(narrow > y);
+        assert_eq!(map.at(map.row_at(narrow)), (3, 0));
+        assert_eq!(narrow - map.top(map.row_at(narrow)), px(5.));
+        // And back: where it was.
+        let anchor = map.top_anchor(narrow);
+        map.rebuild(&buffer, Some(40));
+        assert_eq!(map.scroll_to_anchor(&anchor), y);
+        // A continuation row at the top keeps its text there too.
+        map.rebuild(&buffer, Some(10));
+        let second = map.top(map.display_row(3, 0) + 1);
+        let anchor = map.top_anchor(second);
+        assert_eq!((anchor.row, anchor.column), (3, 10));
+        map.rebuild(&buffer, Some(15));
+        let at = map.scroll_to_anchor(&anchor);
+        assert_eq!(map.row_at(at), map.display_row(3, 10));
     }
 
     #[test]
@@ -9662,6 +10398,64 @@ mod tests {
         map.rebuild(&buffer, None);
         assert_eq!(map.total, 3);
         assert_eq!(map.move_rows(&buffer, 2, None, 1).0, 4);
+    }
+
+    #[test]
+    fn a_tags_name_is_underlined_its_brackets_not() {
+        // The keys HTML's spans carry, from the highlighter itself.
+        let html = "<p align=\"x\"><my-el></my-el></p>";
+        let spans =
+            weep_syntax::Highlighter::new().highlight(weep_syntax::Language::Html, html.as_bytes());
+        let named: Vec<&str> = spans
+            .iter()
+            .filter(|s| is_tag_key(s.attribute))
+            .map(|s| &html[s.range.clone()])
+            .collect();
+        assert_eq!(named, ["p", "my-el", "my-el", "p"]);
+    }
+
+    #[test]
+    fn a_wrapped_rows_pieces_keep_its_indent() {
+        assert_eq!(wrap_indent_cols("    <img alt>", 4, 40), 4);
+        assert_eq!(wrap_indent_cols("\t\tx", 4, 40), 8);
+        assert_eq!(wrap_indent_cols("no indent", 4, 40), 0);
+        // Never more than half the width.
+        assert_eq!(wrap_indent_cols("                x", 4, 20), 10);
+        // A continuation holds its indent less: 10 columns, 4 of them
+        // indent, so six chars a piece after the first.
+        assert_eq!(
+            wrap_points("    abcdefghijklmnopqr", 4, 10, &[], 4, &[]),
+            vec![0, 10, 16]
+        );
+        let buffer = Buffer::new("    aaaa bbbb cccc dddd\nxx");
+        let mut map = DisplayMap::default();
+        map.rebuild(&buffer, Some(12));
+        assert_eq!((map.wrap_indent(0), map.wrap_indent(1)), (4, 0));
+        assert!(map.rows[0].segments.len() > 1);
+        // The same rows again keep it with their wraps.
+        map.rebuild(&buffer, Some(12));
+        assert_eq!(map.wrap_indent(0), 4);
+    }
+
+    #[test]
+    fn a_tables_rows_stay_whole_under_soft_wrap() {
+        // Rows 1 and 2 are a table's: left whole at 10 columns while the
+        // prose round them wraps, and the widest says how far to scroll.
+        let buffer = Buffer::new("aaaa bbbb cccc\n| one | two three |\n| - | - |\ndddd eeee ffff");
+        let mut map = DisplayMap {
+            no_wrap: vec![1, 2],
+            ..Default::default()
+        };
+        map.rebuild(&buffer, Some(10));
+        let pieces: Vec<usize> = map.rows.iter().map(|r| r.segments.len()).collect();
+        assert_eq!(pieces, [2, 1, 1, 2]);
+        assert_eq!(map.wide_cols, 19);
+        // The table gone: its rows wrap again, nothing is wide.
+        map.no_wrap.clear();
+        map.rebuild(&buffer, Some(10));
+        let pieces: Vec<usize> = map.rows.iter().map(|r| r.segments.len()).collect();
+        assert_eq!(pieces, [2, 3, 1, 2]);
+        assert_eq!(map.wide_cols, 0);
     }
 
     #[test]

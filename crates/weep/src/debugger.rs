@@ -122,6 +122,102 @@ pub enum RunLineKind {
 enum Origin {
     Build(weep_run::cargo::DebugBuild, AdapterCommand),
     Start(AdapterCommand, Start),
+    Prelude(Prelude, AdapterCommand),
+}
+
+/// What a run.json row's debug session starts with, as an adapter's
+/// module makes it (`pack::debug_start`): the adapter's own start, or a
+/// process run first ([`Prelude`]).
+pub enum DebugPlan {
+    Start(Start),
+    Prelude(Prelude),
+    /// The adapter lives inside a language server (the Java and Kotlin
+    /// pack's java-debug in JDT LS): the server's commands are asked first,
+    /// in turn, and their answers make the start, which names where the
+    /// adapter listens (`weep_dap::Configuration::address`).
+    Server(ServerPlan),
+}
+
+/// [`DebugPlan::Server`]: the language server whose commands are asked
+/// (by its row's id), and what comes next from the answers so far. The
+/// workspace runs it (`workspace/debug.rs`): each command's line goes to
+/// the session's run tab, a failure ends the session with its words.
+#[derive(Clone)]
+pub struct ServerPlan {
+    pub server: &'static str,
+    pub next: ServerNext,
+}
+
+/// What makes a [`ServerPlan`]'s next step of the answers so far.
+pub type ServerNext =
+    std::sync::Arc<dyn Fn(&[serde_json::Value]) -> Result<ServerStep, String> + Send + Sync>;
+
+/// What a [`ServerPlan`] does next.
+pub enum ServerStep {
+    /// The server's command (`workspace/executeCommand`) with its arguments.
+    Ask {
+        command: &'static str,
+        arguments: Vec<serde_json::Value>,
+    },
+    /// The answers are all in: the session's plan.
+    Done(DebugPlan),
+}
+
+/// A process the session runs before its adapter (the C# and F# pack's
+/// rung 4, `dotnet_debug.rs`): a build whose output names what is
+/// launched, or a test run whose host waits for the debugger. Its lines go
+/// to the session's run tab as they come, as a cargo build's do.
+#[derive(Clone)]
+pub struct Prelude {
+    pub command: weep_run::Command,
+    pub then: Then,
+    /// What a line of its output says when the process fails (a project
+    /// not restored), said in place of the bare exit code.
+    pub words: Option<LineFn<String>>,
+}
+
+/// What a line of a [`Prelude`]'s output gives, when it gives anything.
+pub type LineFn<T> = std::sync::Arc<dyn Fn(&str) -> Option<T> + Send + Sync>;
+
+/// What the session starts once its [`Prelude`] has done its part.
+#[derive(Clone)]
+pub enum Then {
+    /// Once the process exits with 0: the start this makes (from what the
+    /// process left), or why there is none.
+    Exited(std::sync::Arc<dyn Fn() -> Result<Start, String> + Send + Sync>),
+    /// While it runs: the start one of its lines names (a process to
+    /// attach to). The process runs on beside the session, its lines
+    /// still in the run tab; the session's stop ends what it attached to,
+    /// and the process then ends by itself.
+    Line(LineFn<Start>),
+    /// While it runs, for a process that says nothing when its debuggee
+    /// waits (Maven's Surefire keeps the forked JVM's "Listening" line to
+    /// itself): after the line `after` knows, once `taken` says the port
+    /// is listened on, the start `start` makes. As [`Then::Line`] from
+    /// there on.
+    Port(PortWait),
+}
+
+/// [`Then::Port`]'s three parts.
+#[derive(Clone)]
+pub struct PortWait {
+    /// The line after which the debuggee is started (false before it).
+    pub after: LineFn<()>,
+    /// Whether something listens on the port now, asked without a
+    /// connection (a JVM waiting for a debugger takes the first one).
+    pub taken: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    pub start: std::sync::Arc<dyn Fn() -> Start + Send + Sync>,
+}
+
+/// How often a [`Then::Port`] prelude looks at its port.
+const PORT_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+impl std::fmt::Debug for Prelude {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prelude")
+            .field("command", &self.command.display)
+            .finish()
+    }
 }
 
 /// What the store's enabled exception filters send: the function
@@ -150,6 +246,18 @@ fn exception_requests(
 }
 
 /// The adapter's command line as the run tab prints it.
+/// A [`Prelude`]'s process as its failure names it: "dotnet build".
+fn prelude_name(prelude: &Prelude) -> String {
+    let program = Path::new(&prelude.command.program)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| prelude.command.program.clone());
+    match prelude.command.args.first() {
+        Some(first) => format!("{program} {first}"),
+        None => program,
+    }
+}
+
 fn adapter_line(adapter: &AdapterCommand) -> String {
     std::iter::once(adapter.program.display().to_string())
         .chain(adapter.args.iter().cloned())
@@ -546,6 +654,26 @@ enum Pending {
     WatchpointPlace,
     /// M9: the step filter's command.
     StepFilter,
+    /// An adapter's own request ([`DebugSession::custom_request`]), its
+    /// answer said in the console in its module's words.
+    Custom(CustomWords),
+}
+
+/// The console's words for a [`DebugSession::custom_request`]'s answer, or
+/// its failure. (Two are never told apart: the answer is the request's.)
+#[derive(Clone, Copy)]
+pub struct CustomWords(pub fn(Result<&serde_json::Value, &str>) -> String);
+
+impl PartialEq for CustomWords {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for CustomWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustomWords")
+    }
 }
 
 /// A request the handling of an event or an answer asks to send.
@@ -615,11 +743,23 @@ fn verdicts(lines: &[usize], known: &HashMap<usize, bool>) -> Vec<bool> {
 }
 
 /// A canonical path the adapter gave, under one of `roots`' canonical
-/// spellings, in the root's own spelling.
+/// spellings, in the root's own spelling. A path in another spelling of
+/// the same file is made canonical first: Windows' adapters give the
+/// disk's case and no `\\?\` (debugpy's `C:\Users\…` for a workspace
+/// opened as `c:\users\…`), which would read as outside the workspace.
 fn respell(path: PathBuf, roots: &[(PathBuf, PathBuf)]) -> PathBuf {
     for (canonical, spelled) in roots {
         if let Ok(rest) = path.strip_prefix(canonical) {
             return spelled.join(rest);
+        }
+    }
+    if cfg!(windows) && !roots.is_empty() {
+        if let Ok(real) = path.canonicalize() {
+            for (canonical, spelled) in roots {
+                if let Ok(rest) = real.strip_prefix(canonical) {
+                    return spelled.join(rest);
+                }
+            }
         }
     }
     path
@@ -719,6 +859,13 @@ pub struct DebugSession {
     pub output: Vec<RunLine>,
     /// Attached to a running process rather than launched (`debugger/attach-to-process`).
     pub attached: bool,
+    /// The adapter's name (`weep_dap::AdapterCommand::name`), set as it
+    /// starts: whose exception filters the session sends and offers.
+    pub adapter: String,
+    /// The `"type"` of the run.json row the session debugs (empty for an
+    /// attach from the dialog): what the Debug tool's row shows the icon
+    /// of (`run_popup::kind_icon`'s language).
+    pub kind: String,
     /// The adapter's thread ids are the system's and worth showing
     /// (lldb-dap's `tid=`); js-debug numbers its threads 0 and 1 per
     /// process, its thread names carry the process id instead.
@@ -777,6 +924,8 @@ pub struct DebugSession {
     ended: bool,
     /// A `cargo` row's build, before the adapter starts.
     build: Option<weep_run::Run>,
+    /// A [`Then::Line`] prelude's process, running on beside the session.
+    host: Option<weep_run::Run>,
     /// What [`DebugSession::restart`] starts again.
     origin: Option<Origin>,
     /// A restart waits for the stop to end the session.
@@ -789,6 +938,8 @@ pub struct DebugSession {
     exit_code_due: bool,
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
+    /// A [`Then::Port`] prelude's wait for its port.
+    _port_wait: Option<Task<()>>,
     /// The adapter being started off the main thread ([`DebugSession::start`]).
     _starting: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
@@ -820,6 +971,9 @@ impl Drop for DebugSession {
         if let Some(build) = &self.build {
             build.kill();
         }
+        if let Some(host) = &self.host {
+            host.kill();
+        }
     }
 }
 
@@ -827,6 +981,8 @@ impl DebugSession {
     pub fn new(name: String) -> DebugSession {
         DebugSession {
             name,
+            adapter: String::new(),
+            kind: String::new(),
             state: SessionState::Starting,
             threads: Vec::new(),
             current_thread: None,
@@ -871,6 +1027,8 @@ impl DebugSession {
             exit_code_due: true,
             _pump: None,
             _build_pump: None,
+            _port_wait: None,
+            host: None,
             _starting: None,
             _breakpoints: None,
             data_breakpoints: Vec::new(),
@@ -978,12 +1136,21 @@ impl DebugSession {
         if self.origin.is_none() {
             self.origin = Some(Origin::Start(adapter.clone(), start.clone()));
         }
-        self.push_output(RunLineKind::Command, adapter_line(adapter));
+        // An adapter inside a language server: where it listens.
+        let line = match &start {
+            Start::Configured(weep_dap::Configuration {
+                address: Some((host, port)),
+                ..
+            }) => format!("{} at {host}:{port}", adapter.name),
+            _ => adapter_line(adapter),
+        };
+        self.push_output(RunLineKind::Command, line);
         // M8 console: the Debugger Console's first lines.
         self.console_intro(&start);
         // A stop detaches from what the session attached to (an adapter's
         // own configuration says which it is).
         self.attached = start.is_attach();
+        self.adapter = adapter.name.to_string();
         self.follow_breakpoints(cx);
         let store = BreakpointStore::global(cx);
         let breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)> = store
@@ -1043,18 +1210,24 @@ impl DebugSession {
         match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
                 self.exit_code_due = client.gives_exit_code();
-                // Only js-debug's are its own numbering; any other
-                // adapter's are shown.
-                self.thread_ids = adapter.name != weep_dap::JS_DEBUG;
+                // Only js-debug's are its own numbering, and Delve's
+                // goroutine names carry their ids (`[Go 7] main.work`);
+                // any other adapter's are shown.
+                self.thread_ids =
+                    adapter.name != weep_dap::JS_DEBUG && adapter.name != weep_dap::DLV;
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.
                 self.send_exception_breakpoints(true, cx);
                 // M9: the step filter goes with them, and follows the setting.
                 self.send_step_filter(cx);
+                self.send_reload_after_build(cx);
                 if self._settings.is_none() {
                     self._settings = Some(cx.observe_global::<crate::settings::AppSettings>(
-                        |this, cx| this.send_step_filter(cx),
+                        |this, cx| {
+                            this.send_step_filter(cx);
+                            this.send_reload_after_build(cx);
+                        },
                     ));
                 }
                 self._pump = Some(cx.spawn(async move |this, cx| {
@@ -1140,6 +1313,163 @@ impl DebugSession {
         cx.notify();
     }
 
+    /// Runs a [`Prelude`]'s process, its lines in the run tab, then starts
+    /// `adapter` on what it gives: at its end ([`Then::Exited`]), or at the
+    /// line that names it while the process runs on ([`Then::Line`]).
+    pub fn prelude_then_start(
+        &mut self,
+        prelude: Prelude,
+        adapter: AdapterCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.origin = Some(Origin::Prelude(prelude.clone(), adapter.clone()));
+        self.follow_breakpoints(cx);
+        self.push_output(RunLineKind::Command, prelude.command.display.clone());
+        // The Java and Kotlin pack: a debugged Gradle or Maven line on the
+        // machine's program in place of a wrapper not downloaded, said
+        // (`pack::start_notice`, decision 39).
+        if let Some(said) = crate::pack::start_notice(None, &prelude.command) {
+            self.push_output(RunLineKind::Stdout, said);
+        }
+        let (tx, mut rx) = unbounded::<()>();
+        let run = match weep_run::Run::spawn(&prelude.command, move || {
+            let _ = tx.unbounded_send(());
+        }) {
+            Ok(run) => run,
+            Err(e) => {
+                self.fail(
+                    format!("{} could not start: {e}", prelude.command.program),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.build = Some(run);
+        let mut said: Option<String> = None;
+        let mut started = false;
+        self._build_pump = Some(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                let done = this.update(cx, |this, cx| {
+                    let run = match (this.build.as_mut(), this.host.as_mut()) {
+                        (Some(run), _) | (None, Some(run)) => run,
+                        (None, None) => return true,
+                    };
+                    let events = run.poll();
+                    let mut done = false;
+                    for event in events {
+                        match event {
+                            weep_run::Event::Line(line) | weep_run::Event::Stderr(line) => {
+                                if said.is_none() {
+                                    said = prelude.words.as_ref().and_then(|w| w(&line));
+                                }
+                                let named = match &prelude.then {
+                                    Then::Line(of) if !started => of(&line),
+                                    _ => None,
+                                };
+                                let wait = match &prelude.then {
+                                    Then::Port(wait)
+                                        if this._port_wait.is_none()
+                                            && this.host.is_none()
+                                            && (wait.after)(&line).is_some() =>
+                                    {
+                                        Some(wait.clone())
+                                    }
+                                    _ => None,
+                                };
+                                this.push_output(RunLineKind::Stdout, line);
+                                if let Some(wait) = wait {
+                                    this.wait_for_port(wait, adapter.clone(), cx);
+                                }
+                                if let Some(start) = named {
+                                    started = true;
+                                    // The process runs on as the host.
+                                    this.host = this.build.take();
+                                    this.start(&adapter, start, cx);
+                                }
+                            }
+                            weep_run::Event::Exited(code) => {
+                                done = true;
+                                // A `Then::Port` start made the process the
+                                // host without this loop's knowing.
+                                let started = started || this.host.is_some();
+                                this.build = None;
+                                this.host = None;
+                                this._port_wait = None;
+                                if started {
+                                    continue;
+                                }
+                                if code != Some(0) {
+                                    let message = said.clone().unwrap_or_else(|| match code {
+                                        Some(code) => {
+                                            format!(
+                                                "{} failed (exit code {code})",
+                                                prelude_name(&prelude)
+                                            )
+                                        }
+                                        None => format!("{} was stopped", prelude_name(&prelude)),
+                                    });
+                                    this.fail(message, cx);
+                                    continue;
+                                }
+                                match &prelude.then {
+                                    Then::Exited(make) => match make() {
+                                        Ok(start) => this.start(&adapter, start, cx),
+                                        Err(e) => this.fail(e, cx),
+                                    },
+                                    // estimate: the words.
+                                    Then::Line(_) | Then::Port(_) => this.fail(
+                                        format!(
+                                            "{} ended before it named a process to debug",
+                                            prelude_name(&prelude)
+                                        ),
+                                        cx,
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                    cx.emit(DebugSessionEvent::Changed);
+                    cx.notify();
+                    done
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        }));
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
+    /// A [`Then::Port`] prelude after its line: looks at the port until
+    /// something listens there, then starts the session beside the
+    /// process. A port already taken at the line is another program's:
+    /// nothing is attached to, and the process's own end says the rest.
+    fn wait_for_port(&mut self, wait: PortWait, adapter: AdapterCommand, cx: &mut Context<Self>) {
+        if (wait.taken)() {
+            self._port_wait = Some(Task::ready(()));
+            return;
+        }
+        self._port_wait = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(PORT_LOOK).await;
+            let go = this.update(cx, |this, cx| {
+                if this.build.is_none() || this.state.is_over() {
+                    return false;
+                }
+                if !(wait.taken)() {
+                    return true;
+                }
+                // The process runs on as the host.
+                this.host = this.build.take();
+                this.start(&adapter, (wait.start)(), cx);
+                false
+            });
+            if !matches!(go, Ok(true)) {
+                break;
+            }
+        }));
+    }
+
     fn build_finished(
         &mut self,
         code: Option<i32>,
@@ -1192,6 +1522,14 @@ impl DebugSession {
     /// The session could not start: the message in the console and the run
     /// tab (estimate: Fleet's run tab for a failed start unprobed), the
     /// state `Failed`, and the session over.
+    /// A step taken before the adapter starts (a language server's command
+    /// asked, [`DebugPlan::Server`]), as a command line in the run tab.
+    pub fn say_step(&mut self, line: String, cx: &mut Context<Self>) {
+        self.push_output(RunLineKind::Command, line);
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
     pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         if self.state.is_over() {
             return;
@@ -1262,7 +1600,7 @@ impl DebugSession {
     fn send_exception_breakpoints(&mut self, starting: bool, cx: &mut Context<Self>) {
         let filters = BreakpointStore::global(cx)
             .read(cx)
-            .enabled_exception_filters();
+            .enabled_exception_filters(&self.adapter);
         let Some(client) = self.client.as_mut() else {
             return;
         };
@@ -1339,7 +1677,10 @@ impl DebugSession {
         }
         if !effects.offer.is_empty() {
             let store = BreakpointStore::global(cx);
-            store.update(cx, |s, cx| s.offer_exception_filters(effects.offer, cx));
+            let adapter = self.adapter.clone();
+            store.update(cx, |s, cx| {
+                s.offer_exception_filters(&adapter, effects.offer, cx)
+            });
         }
         if let Some((title, message)) = effects.failed {
             cx.emit(DebugSessionEvent::Failed { title, message });
@@ -1719,6 +2060,9 @@ impl DebugSession {
                         ConsoleKind::Error,
                         format!("The step filter was not set: {message}"),
                     ),
+                    Pending::Custom(words) => {
+                        self.push_line(ConsoleKind::Error, (words.0)(Err(&message)))
+                    }
                     Pending::SetBreakpoints(path, lines) => {
                         let map = self.verified.entry(path.clone()).or_default();
                         map.clear();
@@ -2008,6 +2352,10 @@ impl DebugSession {
                 self.answer(ix, answer);
                 Effects::default()
             }
+            (Pending::Custom(words), Response::Custom(body)) => {
+                self.push_line(ConsoleKind::Console, (words.0)(Ok(&body)));
+                Effects::default()
+            }
             _ => Effects::default(),
         }
     }
@@ -2096,6 +2444,13 @@ impl DebugSession {
     /// The session is over: what is left of the output, the verdicts cleared.
     fn finish(&mut self) -> Effects {
         self.ended = true;
+        // A prelude's process that waits for a debugger which never came
+        // (the attach failed) would wait on: it goes with the session.
+        if matches!(self.state, SessionState::Failed(_)) {
+            if let Some(host) = self.host.take() {
+                host.kill();
+            }
+        }
         // M9: a data breakpoint's address means nothing past its process.
         self.data_breakpoints.clear();
         self.hit_data_breakpoint = None;
@@ -2255,6 +2610,7 @@ impl DebugSession {
         match origin {
             Origin::Build(build, adapter) => self.build_then_start(build, adapter, cx),
             Origin::Start(adapter, start) => self.start(&adapter, start, cx),
+            Origin::Prelude(prelude, adapter) => self.prelude_then_start(prelude, adapter, cx),
         }
         cx.emit(DebugSessionEvent::Changed);
         cx.notify();
@@ -2269,6 +2625,9 @@ impl DebugSession {
         }
         if let Some(build) = self.build.take() {
             build.kill();
+        }
+        if let Some(host) = self.host.take() {
+            host.kill();
         }
         self.state = SessionState::Starting;
         self.threads.clear();
@@ -2668,6 +3027,38 @@ impl DebugSession {
     }
 
     /// The step filter the settings ask for, sent when it changed.
+    /// The Java and Kotlin pack: Fleet's
+    /// `java.debugger.reloadClassesAfterCompilation` (off unless set: no
+    /// dialog asks, as IDEA's default does) to the client, which replaces
+    /// the classes of each build an adapter reports (only java-debug
+    /// reports builds).
+    fn send_reload_after_build(&mut self, cx: &mut Context<Self>) {
+        let settings = &cx.global::<crate::settings::AppSettings>().settings;
+        let on = settings
+            .bool(crate::workspace::debug_jvm::RELOAD_AFTER_COMPILATION)
+            .unwrap_or(false);
+        if let Some(client) = self.client.as_mut() {
+            client.set_reload_after_build(on);
+        }
+    }
+
+    /// An adapter's own request (java-debug's `redefineClasses`), its
+    /// answer or failure said in the console with `words`.
+    pub fn custom_request(
+        &mut self,
+        command: &'static str,
+        arguments: serde_json::Value,
+        words: CustomWords,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let id = client.custom(command, arguments);
+        self.pending.insert(id, Pending::Custom(words));
+        cx.notify();
+    }
+
     fn send_step_filter(&mut self, cx: &mut Context<Self>) {
         let settings = &cx.global::<crate::settings::AppSettings>().settings;
         // WEEP's own keys (`weep.debugger.skipStdlibInStepping`,

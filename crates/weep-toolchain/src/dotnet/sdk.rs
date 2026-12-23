@@ -58,6 +58,9 @@ pub const KIND: Kind = Kind {
     list_key: Some("dotnet.dotnetCli"),
     // The host reads `global.json` itself.
     follows_pin: false,
+    program_keys: &[],
+    terminal_key: None,
+    run_paths_key: None,
 };
 
 /// How long a probe may take: a first `dotnet` run on a cold disk is slow
@@ -115,8 +118,8 @@ impl Env {
 /// Where the platform's installers put the SDK: Microsoft's packages and
 /// the distributions' (`/usr/share/dotnet`, `/usr/lib/dotnet`,
 /// `/usr/lib64/dotnet`), a tarball's usual place (`/opt/dotnet`), macOS's
-/// installer (`/usr/local/share/dotnet`), Windows' (`Program Files\dotnet`)
-/// and `dotnet-install.ps1`'s (`%LOCALAPPDATA%\Microsoft\dotnet`).
+/// installer (`/usr/local/share/dotnet`) and Homebrew's formulas
+/// ([`homebrew_installs`]), Windows' (`Program Files\dotnet`) and `dotnet-install.ps1`'s (`%LOCALAPPDATA%\Microsoft\dotnet`).
 fn usual_folders(var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     if cfg!(windows) {
         ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
@@ -125,7 +128,11 @@ fn usual_folders(var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
             .chain(var("LOCALAPPDATA").map(|p| p.join("Microsoft").join("dotnet")))
             .collect()
     } else if cfg!(target_os = "macos") {
-        vec![PathBuf::from("/usr/local/share/dotnet")]
+        let mut out = vec![PathBuf::from("/usr/local/share/dotnet")];
+        for opt in ["/opt/homebrew/opt", "/usr/local/opt"] {
+            out.extend(homebrew_installs(Path::new(opt)));
+        }
+        out
     } else {
         [
             "/usr/share/dotnet",
@@ -137,6 +144,28 @@ fn usual_folders(var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .collect()
     }
+}
+
+/// The installs of Homebrew's formulas under its `opt`: `dotnet`, then the
+/// versioned ones, newest first (`dotnet@9`, linked nowhere on `PATH`), each
+/// with its host in the formula's `libexec`.
+fn homebrew_installs(opt: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(opt) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::cmp::Reverse<u32>, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let version = match name.strip_prefix("dotnet")? {
+                "" => u32::MAX,
+                rest => rest.strip_prefix('@')?.parse().ok()?,
+            };
+            Some((std::cmp::Reverse(version), e.path().join("libexec")))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, folder)| folder).collect()
 }
 
 /// The SDK versions an install holds by its files: the folders of its
@@ -165,7 +194,7 @@ fn installation(root: &Path) -> Option<Toolchain> {
     if !dotnet.is_file() || !root.join("host").join("fxr").is_dir() {
         return None;
     }
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = super::canonical(root).unwrap_or_else(|_| root.to_path_buf());
     let dotnet = root.join(exe());
     let sdks = sdks_in(&root);
     let name = match sdks.is_empty() {
@@ -185,6 +214,8 @@ fn installation(root: &Path) -> Option<Toolchain> {
         tools: vec![("dotnet".into(), dotnet)],
         path: vec![root.clone()],
         env: vec![("DOTNET_ROOT".into(), root.display().to_string())],
+        tag: None,
+        project: None,
     })
 }
 
@@ -390,7 +421,7 @@ mod tests {
     }
 
     fn canonical(p: &Path) -> String {
-        std::fs::canonicalize(p).unwrap().display().to_string()
+        crate::dotnet::canonical(p).unwrap().display().to_string()
     }
 
     #[test]
@@ -466,6 +497,47 @@ mod tests {
         assert_eq!(found.toolchains[0].source, "DOTNET_ROOT");
         assert_eq!(found.reason.as_deref(), Some("found"));
         assert!(discover_in(d, &Env::default()).toolchains.is_empty());
+    }
+
+    /// Homebrew's formulas: the SDK in `libexec`, and the `dotnet` it links
+    /// onto `PATH` a script in the formula's `bin`, which stands for that SDK.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn homebrews_installs_are_found_in_opt_and_behind_its_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let (opt, bin) = (dir.path().join("opt"), dir.path().join("bin"));
+        std::fs::create_dir_all(&opt).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for (formula, version) in [
+            ("dotnet", "11.0.1"),
+            ("dotnet@8", "8.0.1"),
+            ("dotnet@10", "10.0.1"),
+        ] {
+            let keg = dir.path().join("Cellar").join(formula).join(version);
+            install_at(&keg.join("libexec"), &["1.0.100"]);
+            std::fs::create_dir_all(keg.join("bin")).unwrap();
+            std::fs::write(keg.join("bin/dotnet"), "#!/bin/bash\n").unwrap();
+            std::os::unix::fs::symlink(&keg, opt.join(formula)).unwrap();
+        }
+        // Another formula whose name begins the same is none.
+        std::fs::create_dir_all(opt.join("dotnet-other/libexec")).unwrap();
+        let folders = homebrew_installs(&opt);
+        let of = |formula: &str| opt.join(formula).join("libexec");
+        assert_eq!(folders, [of("dotnet"), of("dotnet@10"), of("dotnet@8")]);
+        assert!(homebrew_installs(&dir.path().join("absent")).is_empty());
+
+        std::os::unix::fs::symlink(opt.join("dotnet/bin/dotnet"), bin.join("dotnet")).unwrap();
+        let env = Env {
+            path: Some(bin.clone().into_os_string()),
+            folders,
+            ..Env::default()
+        };
+        let found = discover_in(dir.path(), &env);
+        assert_eq!(found.toolchains.len(), 3, "{:?}", found.toolchains);
+        assert_eq!(found.toolchains[0].key, canonical(&of("dotnet")));
+        assert_eq!(found.toolchains[0].source, "PATH");
+        let named = from_folder(&bin.join("dotnet")).unwrap();
+        assert_eq!(named.key, found.toolchains[0].key);
     }
 
     #[test]

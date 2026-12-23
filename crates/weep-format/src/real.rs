@@ -27,8 +27,46 @@ fn package_of(name: &str) -> Option<PathBuf> {
         .ancestors()
         .find(|a| a.parent().is_some_and(|p| p.ends_with("node_modules")) && a.ends_with(name))
         .map(Path::to_path_buf);
-    let beside = real.parent()?.parent()?.join("lib/node_modules").join(name);
-    above.or_else(|| beside.join("package.json").is_file().then_some(beside))
+    let bin = real.parent()?;
+    let beside = bin.parent()?.join("lib/node_modules").join(name);
+    // Windows: npm's `.bin` holds shims, no links (`node_modules/.bin/x`
+    // beside `node_modules/x`), and its global prefix is the folder of
+    // the shims itself (`%APPDATA%\npm\x.cmd`, `%APPDATA%\npm\node_modules\x`).
+    let shims = [
+        (bin.file_name() == Some(std::ffi::OsStr::new(".bin")))
+            .then(|| bin.parent().map(|m| m.join(name))),
+        Some(Some(bin.join("node_modules").join(name))),
+    ];
+    above
+        .or_else(|| beside.join("package.json").is_file().then_some(beside))
+        .or_else(|| {
+            shims
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|p| p.join("package.json").is_file())
+        })
+}
+
+/// A link to the folder `target` at `link`. Windows makes a symbolic link
+/// only with Developer Mode on (or as an administrator), so a directory
+/// junction, which needs neither, stands in.
+#[cfg(windows)]
+fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return Ok(());
+    }
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    match made.success() {
+        true => Ok(()),
+        false => Err(std::io::Error::other("mklink /J failed")),
+    }
 }
 
 struct Fixture {
@@ -44,7 +82,9 @@ fn fixture() -> Option<Fixture> {
         return None;
     };
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // Real (macOS' temporary folder is a link), and on Windows without
+    // `canonicalize`'s `\\?\`, as a workspace's files are named.
+    let root = weep_toolchain::drive_path(std::fs::canonicalize(dir.path()).unwrap());
     let modules = root.join("node_modules");
     std::fs::create_dir_all(&modules).unwrap();
     for name in ["prettier", "stylelint"] {
@@ -54,10 +94,8 @@ fn fixture() -> Option<Fixture> {
         };
         #[cfg(unix)]
         std::os::unix::fs::symlink(&package, modules.join(name)).unwrap();
-        // Windows makes a symbolic link only with Developer Mode on (or as
-        // an administrator).
         #[cfg(windows)]
-        if let Err(e) = std::os::windows::fs::symlink_dir(&package, modules.join(name)) {
+        if let Err(e) = link_folder(&package, &modules.join(name)) {
             eprintln!("skipped: the fixture cannot link {name}: {e}");
             return None;
         }
@@ -230,8 +268,13 @@ fn stylelint_fixes_through_standard_input() {
 #[test]
 fn the_pipelines_order_shows_on_a_stylesheet() {
     let Some(f) = fixture() else { return };
-    // Prettier's glob set to take stylesheets too, as a user would.
-    let steps = plan(|row| row.cli().is_some(), false, false);
+    // Prettier's glob set to take stylesheets too, as a user would. The C#
+    // and F# pack's CSharpier formats no stylesheet.
+    let steps = plan(
+        |row| row.cli().is_some() && row.id != "csharpier",
+        false,
+        false,
+    );
     let names: Vec<&str> = steps
         .iter()
         .map(|s| match s {
@@ -297,6 +340,121 @@ fn a_run_is_cancelled_on_its_worker() {
         "{outcome:?}"
     );
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A project that tells Prettier to write CRLF (`endOfLine`): the answer
+/// has CRLF endings, read as the buffer holds text (LF) with the ending
+/// chosen said apart.
+#[test]
+fn a_crlf_answer_is_read_as_the_buffer_holds_it() {
+    let Some(f) = fixture() else { return };
+    std::fs::write(
+        f.root.join(".prettierrc"),
+        r#"{"semi": false, "endOfLine": "crlf"}"#,
+    )
+    .unwrap();
+    let prettier = formatter("prettier").unwrap();
+    let answer = text(format(&f, prettier, "a.ts", "const   a =  1;\nconst b=2\n"));
+    assert_eq!(answer, "const a = 1\r\nconst b = 2\r\n");
+    let (new, crlf) = crate::edit::tool_text(&answer);
+    assert_eq!((new.as_ref(), crlf), ("const a = 1\nconst b = 2\n", true));
+}
+
+/// Windows: the `node.exe` processes whose command line names `root`
+/// (a tool started for a file of the fixture names it), as WMI lists
+/// them. Only this test's own processes can name the fixture's folder.
+#[cfg(windows)]
+fn nodes_naming(root: &Path) -> Vec<String> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | \
+         Where-Object {{ $_.CommandLine -like '*{}*' }} | \
+         ForEach-Object {{ $_.ProcessId }}",
+        root.display()
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Windows: Prettier through npm's `prettier.cmd` (as one on `PATH` is
+/// run: cmd.exe, then `node.exe`). A format leaves no `node.exe`; a
+/// timeout's kill reaches the `node.exe` behind cmd.exe (the Job Object),
+/// so none is left either. Skipped without a `prettier.cmd` on `PATH`.
+#[cfg(windows)]
+#[test]
+fn a_cmd_shims_node_is_gone_after_a_format_and_a_timeout() {
+    let Some(f) = fixture() else { return };
+    let Some(shim) = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|d| d.join("prettier.cmd"))
+            .find(|p| p.is_file())
+    }) else {
+        eprintln!("skipped: no prettier.cmd on PATH");
+        return;
+    };
+    let prettier = formatter("prettier").unwrap();
+    let file = f.root.join("a.ts");
+    let found = Found {
+        program: shim,
+        script: false,
+        cwd: f.root.clone(),
+        project: Some(f.root.clone()),
+        ..Found::default()
+    };
+    let request = |text: String, timeout| {
+        Request::new(
+            prettier.cli().unwrap(),
+            &found,
+            None,
+            &file,
+            text,
+            None,
+            timeout,
+        )
+        .unwrap()
+    };
+    let gone = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !nodes_naming(&f.root).is_empty() {
+            assert!(Instant::now() < deadline, "node.exe left after {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let small = request("const   a =  1\n".into(), Duration::from_secs(60));
+    assert_eq!(
+        run(&small, &Cancel::default()),
+        Outcome::Text("const a = 1\n".into())
+    );
+    gone("a format");
+    // Long enough for node to have started, too short for the text.
+    let big = request(
+        "const   a =  1\n".repeat(40_000),
+        Duration::from_millis(1500),
+    );
+    let mut running = start(big, || {});
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut seen = false;
+    while Instant::now() < deadline && !seen {
+        seen = !nodes_naming(&f.root).is_empty();
+    }
+    let outcome = loop {
+        if let Some(o) = running.poll() {
+            break o;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        matches!(&outcome, Outcome::Failed(f) if f.kind == FailureKind::TimedOut),
+        "{outcome:?}"
+    );
+    assert!(seen, "node.exe was never seen running");
+    gone("a timeout");
 }
 
 /// The CLI's start on this machine, printed for `docs/web/format.md`

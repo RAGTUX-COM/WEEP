@@ -103,8 +103,23 @@ pub struct Language {
     /// admission: such a manifest is read only beside a file of the
     /// language).
     pub manifest_alone: bool,
+    /// More build tools beside [`Language::build_tool`], each with the file
+    /// names of its manifests: a language built by either of two (the Java
+    /// and Kotlin pack's Gradle, then Maven, `docs/java.md`, rung 5). Each
+    /// is shown, read and helped as the first is, under the same
+    /// [`Language::manifest_alone`].
+    pub more_build_tools: &'static [(&'static str, &'static [&'static str])],
     /// The `"type"`s of `run.json` rows that are this language's.
     pub run_types: &'static [&'static str],
+    /// How a test of a type or file is named from what it tests, each with
+    /// `{}` for the tested name (`{}Tests`, `test_{}`): the test-to-tested
+    /// jump's rule (`weep_search::counterpart`). Empty: no jump.
+    pub test_names: &'static [&'static str],
+    /// The places this language's tools print in their output beyond what
+    /// every terminal reads (`path:line`), each a regular expression with
+    /// the groups `path` and `line` and an optional `column`: a .NET stack
+    /// frame's `in /w/File.cs:line 12` (`weep_terminal::links`).
+    pub output_links: &'static [&'static str],
 }
 
 /// Where a server's project root is.
@@ -484,6 +499,14 @@ pub struct Server {
     /// A user settings key for extra process arguments, as an array of
     /// strings. It belongs to the command line alone.
     pub arguments_key: Option<&'static str>,
+    /// The Java and Kotlin pack's rung 1: a key of the user's own settings
+    /// (never a workspace's) that lets the server's process reach the
+    /// network. The row's [`Server::environment`] is the one that keeps it
+    /// off (`jvm`: no host name resolves); with the key set to `true` the
+    /// process gets the environment `<name>.online` in its place
+    /// (`weep_lsp::servers::find_for_user`; rule 4 of admission: nothing
+    /// to the network but on a `weep.` key of the user's own).
+    pub network_key: Option<&'static str>,
     /// The web pack's step 7: the server's own notifications after which
     /// the colours of its open files are asked again (Tailwind's
     /// `@/tailwindCSS/projectInitialized`: its project is built after the
@@ -512,6 +535,62 @@ pub struct Server {
     /// function's declaration sent as its call, a module as a plain name)
     /// names the few it adds and leaves the rest (`*`) to the grammar.
     pub semantic_keys: &'static [SemanticKey],
+    /// The Python pack: Fleet's keys for the folders a language's imports
+    /// are also looked for in, put into the server's settings
+    /// ([`ImportPaths`]; `weep_lsp::servers::import_paths`).
+    pub import_paths: Option<ImportPaths>,
+    /// The Python pack: the server reads its settings at the start alone
+    /// (Ruff takes them as `initializationOptions` and passes over
+    /// `workspace/didChangeConfiguration`), so a change of them restarts
+    /// it.
+    pub restart_on_settings: bool,
+    /// The Go pack: folders the language's own installer puts programs in,
+    /// looked in after `PATH` (`weep_lsp::servers::program_folders`): `$NAME`
+    /// is an environment variable's value (each entry of a list of paths,
+    /// none when it is unset or empty), a leading `~` the home folder
+    /// (gopls' `$GOBIN`, `$GOPATH/bin`, `~/go/bin`).
+    pub program_folders: &'static [&'static str],
+    /// The Java and Kotlin pack's rung 4: plugins the server loads from
+    /// files handed to it at its start ([`Bundles`]; JDT LS' OSGi bundles,
+    /// java-debug among them), each found by its name where it is on this
+    /// machine (`weep_lsp::servers::ServerCommand::set_bundles`).
+    pub bundles: Option<Bundles>,
+}
+
+/// Plugins a server loads from files named at its start: each name's file
+/// (found by the app, `weep_dap::bundle_file`) goes into the list at `at` in
+/// `initializationOptions`. A name with no file on this machine is left
+/// out, and the server starts without it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundles {
+    /// The key of `initializationOptions` the files' paths go under, dotted
+    /// (JDT LS' `bundles`).
+    pub at: &'static str,
+    /// The plugins, by the names their finder knows (`java-debug`).
+    pub names: &'static [&'static str],
+}
+
+/// Fleet's keys naming more folders a language's imports are looked for in
+/// (`python.extraPaths`, `python.useCommonExtraPaths`), and where in a
+/// server's settings they go. The folders are absolute: a relative one is
+/// the workspace root's, `~` the home folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPaths {
+    /// The key listing folders (a list of strings, or one string).
+    pub key: &'static str,
+    /// The key that adds [`ImportPaths::common`] (on unless set false).
+    pub common_key: Option<&'static str>,
+    /// The common folders, each where the workspace has it (`src`,
+    /// `tests`).
+    pub common: &'static [&'static str],
+    /// Folders put first whenever any is told: the server's own defaults,
+    /// which a value of its setting replaces (Ruff's `src`: `.` and `src`).
+    pub keep: &'static [&'static str],
+    /// Where the folders go: dotted paths, each into the further section
+    /// its first part names, else into the server's own
+    /// (`python.analysis.extraPaths`, `analysis.extraPaths`). A list
+    /// already there keeps its entries first.
+    pub into: &'static [&'static str],
 }
 
 /// A rule of [`Server::semantic_keys`]: a token of the legend's type
@@ -640,7 +719,7 @@ pub fn test_runner_of_run_type(kind: &str) -> Option<&'static str> {
 pub fn of_manifest(path: &Path) -> Option<&'static Language> {
     LANGUAGES
         .iter()
-        .find(|l| l.build_tool.is_some() && l.is_manifest(path))
+        .find(|l| l.build_tool_of_manifest(path).is_some())
 }
 
 /// The languages present in a workspace that holds the files at `paths`
@@ -662,7 +741,11 @@ pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Lan
         for (ix, l) in table.iter().enumerate() {
             if !seen[ix]
                 && (of == Some(l.id)
-                    || (l.manifest_alone && name.is_some_and(|n| l.manifests.contains(&n))))
+                    || (l.manifest_alone
+                        && name.is_some_and(|n| {
+                            l.build_tools()
+                                .any(|(_, ms)| ms.iter().any(|m| manifest_named(m, n)))
+                        })))
             {
                 seen[ix] = true;
             }
@@ -687,11 +770,45 @@ impl Language {
         self.servers.iter().filter_map(|id| server(id))
     }
 
-    /// Whether a file named `name` is one of its build tool's manifests.
+    /// Whether a file named `name` is one of its build tools' manifests.
     pub fn is_manifest(&self, path: &Path) -> bool {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| self.manifests.contains(&n))
+        self.build_tool_of_manifest(path).is_some()
+    }
+
+    /// Its build tools, each with the file names of its manifests:
+    /// [`Language::build_tool`]'s, then [`Language::more_build_tools`].
+    pub fn build_tools(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static [&'static str])> + '_ {
+        self.build_tool
+            .map(|tool| (tool, self.manifests))
+            .into_iter()
+            .chain(self.more_build_tools.iter().copied())
+    }
+
+    /// The build tool whose manifest the file at `path` is, by its name
+    /// ([`manifest_named`]: a name, or `*.<extension>`).
+    pub fn build_tool_of_manifest(&self, path: &Path) -> Option<&'static str> {
+        let name = path.file_name().and_then(|n| n.to_str())?;
+        self.build_tools()
+            .find(|(_, manifests)| manifests.iter().any(|m| manifest_named(m, name)))
+            .map(|(tool, _)| tool)
+    }
+}
+
+/// Whether the file name `name` is the manifest a row writes as
+/// `manifest` ([`Language::manifests`]): the same name, or, for one
+/// written `*.<extension>`, any name ending so, whatever the case (the
+/// C# and F# pack's rung 5: a project file is `<name>.csproj`, a solution
+/// `<name>.sln`). `weep_cargo::build::discover` reads the same two forms.
+pub fn manifest_named(manifest: &str, name: &str) -> bool {
+    match manifest.strip_prefix('*') {
+        Some(end) if end.starts_with('.') && end.len() > 1 => {
+            name.len() > end.len()
+                && name.is_char_boundary(name.len() - end.len())
+                && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
+        }
+        _ => manifest == name,
     }
 }
 
@@ -805,12 +922,17 @@ impl Server {
         settings_in_change: false,
         program_key: None,
         arguments_key: None,
+        network_key: None,
         colours_again: &[],
         messages: &[],
         logged: &[],
         documents: &[],
         state_folder_arg: None,
         semantic_keys: &[],
+        import_paths: None,
+        restart_on_settings: false,
+        program_folders: &[],
+        bundles: None,
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -1387,7 +1509,11 @@ mod tests {
         assert_eq!(of_run_type("cargo").map(|l| l.id), Some("rust"));
         // Fleet's `command` rows are no language's, nor is an unknown type.
         assert_eq!(of_run_type("command"), None);
-        assert_eq!(of_run_type("gradle"), None);
+        assert_eq!(of_run_type("jps-run"), None);
+        // The Java and Kotlin pack's rung 2: Fleet's four JVM types.
+        for kind in ["gradle", "maven", "maven-run", "java-source-run"] {
+            assert_eq!(of_run_type(kind).map(|l| l.id), Some("java"));
+        }
         let manifest = |p: &str| of_manifest(Path::new(p)).map(|l| l.id);
         assert_eq!(manifest("/w/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));
@@ -1406,7 +1532,10 @@ mod tests {
         assert_eq!(test_runner_of_run_type("jest"), Some("jest"));
         assert_eq!(test_runner_of_run_type("vitest"), Some("vitest"));
         assert_eq!(test_runner_of_run_type("node"), Some("node-test"));
-        assert_eq!(test_runner_of_run_type("gradle"), None);
+        // The Java and Kotlin pack's rung 3: Fleet's `gradle` rows are read
+        // by Gradle's runner.
+        assert_eq!(test_runner_of_run_type("gradle"), Some("gradle-test"));
+        assert_eq!(test_runner_of_run_type("maven-run"), None);
         for l in LANGUAGES {
             for (i, (kind, _)) in l.test_runners.iter().enumerate() {
                 assert!(of_run_type(kind).is_some(), "{}: {kind}", l.id);
@@ -1611,15 +1740,23 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server, Svelte's and FsAutoComplete never ask
-            // for their settings; Svelte's takes them at the start too.
+            // Only the JSON server, Svelte's, FsAutoComplete and JDT LS take
+            // their settings pushed; Svelte's and JDT LS take them at the
+            // start too, and Ruff there alone (the Python pack), restarted
+            // on a change.
             assert_eq!(
                 s.push_settings,
-                ["json", "svelte", "fsautocomplete"].contains(&s.id),
+                ["json", "svelte", "fsautocomplete", "jdtls"].contains(&s.id),
                 "{}",
                 s.id
             );
-            assert_eq!(s.init_settings_at.is_some(), s.id == "svelte", "{}", s.id);
+            assert_eq!(
+                s.init_settings_at.is_some(),
+                ["svelte", "ruff", "jdtls"].contains(&s.id),
+                "{}",
+                s.id
+            );
+            assert_eq!(s.restart_on_settings, s.id == "ruff", "{}", s.id);
         }
         // Nothing of a schema is fetched unless the user's key says so.
         let json = server("json").unwrap();
@@ -1656,10 +1793,15 @@ mod tests {
         for path in ["requirements-dev.txt", "requirements/base.txt", "uv.lock"] {
             assert_eq!(of_manifest(Path::new(path)), None, "{path}");
         }
-        // Every other row's manifest brings its language.
+        // Every other row's manifest brings its language, but Go's (its
+        // rung 5: a `go.mod` alone brings nothing, decision 2) and Java's
+        // and Kotlin's (`docs/java.md`, rung 5: a build file alone brings
+        // nothing).
         assert!(LANGUAGES
             .iter()
-            .filter(|l| l.id != "python" && !l.manifests.is_empty())
+            .filter(
+                |l| !["python", "go", "java", "kotlin"].contains(&l.id) && !l.manifests.is_empty()
+            )
             .all(|l| l.manifest_alone));
         assert_eq!(of_run_type("python"), Some(py));
         assert_eq!(of_run_type("python-tests"), Some(py));
@@ -1712,8 +1854,77 @@ mod tests {
     /// grammars and comment marks (and rung 1's server), and nothing of either
     /// present without one of their files: the solution and project files,
     /// `global.json` and the rest of a .NET folder bring no row (rule 4).
+    /// The Go pack: Go and its three module files, each a row of its own,
+    /// gopls on Go, `go.mod` and `go.work`; rungs 2 to 5's names on the `go`
+    /// row alone, so a module file alone makes only its own row present
+    /// (no Go file, so nothing of Go's tools).
     #[test]
-    fn csharp_and_fsharp_are_text_and_a_project_alone_is_nothing() {
+    fn go_and_its_module_files_are_rows_and_gopls_serves_them() {
+        let go = language("go").unwrap();
+        assert_eq!((go.name, go.grammar), ("Go", Some("go")));
+        assert_eq!(
+            (go.line_comment, go.block_comment),
+            (Some("// "), Some(("/*", "*/")))
+        );
+        for (path, id, grammar) in [
+            ("main.go", "go", "go"),
+            ("cmd/tool/MAIN.GO", "go", "go"),
+            ("go.mod", "go.mod", "gomod"),
+            ("sub/go.mod", "go.mod", "gomod"),
+            ("go.work", "go.work", "gowork"),
+            ("go.sum", "go.sum", "gosum"),
+        ] {
+            let row = of_path(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!((row.id, row.grammar), (id, Some(grammar)), "{path}");
+            assert_eq!(present([path]), [row], "{path}");
+        }
+        for id in ["go", "go.mod", "go.work"] {
+            assert_eq!(language(id).unwrap().servers, ["gopls"], "{id}");
+        }
+        assert!(language("go.sum").unwrap().servers.is_empty());
+        // Rungs 2 to 5: the toolchain, Fleet's `go` and `go-test` types and
+        // WEEP's attach, the runner, Delve, the build tool with its
+        // manifests, which bring nothing alone.
+        assert_eq!(go.toolchain, Some("go"));
+        assert_eq!(go.run_types, ["go", "go-test", "weep.go-attach"]);
+        assert_eq!(go.test_runners, [("go-test", "go-test")]);
+        assert_eq!(go.adapter, Some("dlv"));
+        assert_eq!(go.build_tool, Some("gomod"));
+        assert_eq!(go.manifests, ["go.mod", "go.work"]);
+        assert!(!go.manifest_alone);
+        for kind in ["go", "go-test", "weep.go-attach"] {
+            assert_eq!(of_run_type(kind).map(|r| r.id), Some("go"), "{kind}");
+        }
+        assert_eq!(test_runner_of_run_type("go-test"), Some("go-test"));
+        // The module files' rows run nothing and debug nothing.
+        for row in ["go.mod", "go.work", "go.sum"].map(|id| language(id).unwrap()) {
+            assert!(
+                row.toolchain.is_none() && row.build_tool.is_none() && row.adapter.is_none(),
+                "{}",
+                row.id
+            );
+            assert!(row.run_types.is_empty() && row.manifests.is_empty());
+            assert!(row.test_runners.is_empty());
+        }
+        let gopls = server("gopls").unwrap();
+        assert_eq!(gopls.programs, [Program::new("gopls", &[])]);
+        assert_eq!(gopls.root_markers, ["go.work", "go.mod"]);
+        assert_eq!(gopls.roots, Roots::Workspace);
+        assert_eq!((gopls.settings, gopls.section), ("weep.gopls", "gopls"));
+        assert!(gopls.init_from_settings);
+        assert_eq!(gopls.environment, Some("go"));
+        assert_eq!(gopls.toolchain, Some("go"));
+        assert_eq!(gopls.program_folders, ["$GOBIN", "$GOPATH/bin", "~/go/bin"]);
+        let install = gopls.install.as_ref().unwrap();
+        assert_eq!(install.line, "go install golang.org/x/tools/gopls@latest");
+        let package = install.into_folder.as_ref().unwrap();
+        assert_eq!(package.manager, "go");
+        assert_eq!(package.packages, ["golang.org/x/tools/gopls@latest"]);
+        assert!(!gopls.optional);
+    }
+
+    #[test]
+    fn csharp_and_fsharp_are_text_and_a_project_alone_is_its_build_tools() {
         let cs = language("csharp").unwrap();
         let fs = language("fsharp").unwrap();
         assert_eq!((cs.name, fs.name), ("C#", "F#"));
@@ -1801,11 +2012,10 @@ mod tests {
         for row in [cs, fs] {
             // Rung 2: both run under the .NET SDK's kind.
             assert_eq!(row.toolchain, Some("dotnet"), "{}", row.id);
-            assert!(
-                row.adapter.is_none() && row.build_tool.is_none(),
-                "{}",
-                row.id
-            );
+            // Rung 4: both debugged by netcoredbg; no build tool before
+            // rung 5.
+            assert_eq!(row.adapter, Some("netcoredbg"), "{}", row.id);
+            assert!(row.build_tool.is_none(), "{}", row.id);
             // Rung 3: both name the runner of Fleet's test type.
             assert_eq!(
                 row.test_runners,
@@ -1843,13 +2053,47 @@ mod tests {
             ".config/dotnet-tools.json",
             "src/App/obj/project.assets.json",
         ];
+        // Rung 5: the solution and project files are the row `msbuild`'s
+        // manifests, by their extensions whatever the case; it has the
+        // build tool and its one run type, and no toolchain, server,
+        // runner or adapter, so a project alone brings nothing of C#'s.
         let ids: Vec<&str> = present(folder).iter().map(|l| l.id).collect();
-        assert_eq!(ids, ["json"]);
+        assert_eq!(ids, ["json", "msbuild"]);
         let ids: Vec<&str> = present(folder.into_iter().chain(["src/App/Program.cs"]))
             .iter()
             .map(|l| l.id)
             .collect();
-        assert_eq!(ids, ["json", "csharp"]);
+        assert_eq!(ids, ["json", "csharp", "msbuild"]);
+        let msbuild = language("msbuild").unwrap();
+        assert_eq!(msbuild.build_tool, Some("dotnet"));
+        assert_eq!(msbuild.run_types, ["weep.dotnet-build"]);
+        assert!(
+            msbuild.servers.is_empty()
+                && msbuild.toolchain.is_none()
+                && msbuild.test_runners.is_empty()
+                && msbuild.adapter.is_none()
+                && msbuild.grammar.is_none()
+        );
+        for (path, is) in [
+            ("App.sln", true),
+            ("a/B.SLNX", true),
+            ("a/b/C.FsProj", true),
+            ("Directory.Build.props", false),
+            ("sln", false),
+            ("notes.csproj.txt", false),
+        ] {
+            assert_eq!(msbuild.is_manifest(Path::new(path)), is, "{path}");
+            assert_eq!(
+                present([path]).iter().any(|l| l.id == "msbuild"),
+                is,
+                "{path}"
+            );
+        }
+        for path in ["global.json", "NuGet.Config", "obj/project.assets.json"] {
+            assert!(!present([path]).iter().any(|l| l.id == "msbuild"), "{path}");
+        }
+        assert!(manifest_named("*.sln", "x.sln") && !manifest_named("*.sln", ".sln"));
+        assert!(manifest_named("go.mod", "go.mod") && !manifest_named("go.mod", "a.go.mod"));
         // Razor and Blazor: a row of their own, text alike.
         let razor = language("razor").unwrap();
         assert_eq!(razor.grammar, Some("razor"));
@@ -2003,6 +2247,50 @@ mod tests {
             w.join("svc")
         );
         assert_eq!(MARKED.root_on_disk(w, &w.join("other/main.go")), w);
+    }
+
+    /// The Java and Kotlin pack's rung 5: one row names two build tools
+    /// (`more_build_tools`), each with its manifests, read only beside a
+    /// file of the row (`manifest_alone` false); `pom.xml`, which has no
+    /// row of its own, is found as Maven's manifest of Java's row.
+    #[test]
+    fn a_row_may_name_two_build_tools() {
+        for id in ["java", "kotlin"] {
+            let row = language(id).unwrap();
+            let tools: Vec<&str> = row.build_tools().map(|(t, _)| t).collect();
+            assert_eq!(tools, ["gradle", "maven"], "{id}");
+            assert!(!row.manifest_alone);
+        }
+        let java = language("java").unwrap();
+        for (file, tool) in [
+            ("/w/pom.xml", "maven"),
+            ("/w/app/build.gradle.kts", "gradle"),
+            ("/w/settings.gradle", "gradle"),
+            ("/w/gradle/libs.versions.toml", "gradle"),
+        ] {
+            assert_eq!(of_manifest(Path::new(file)), Some(java), "{file}");
+            assert_eq!(
+                java.build_tool_of_manifest(Path::new(file)),
+                Some(tool),
+                "{file}"
+            );
+            assert!(java.is_manifest(Path::new(file)));
+        }
+        assert!(of_path(Path::new("/w/pom.xml")).is_none());
+        assert!(present(["pom.xml", "build.gradle"])
+            .iter()
+            .all(|l| l.id != "java" && l.id != "kotlin"));
+        // The field reads back from a pack's TOML as written.
+        let rows = parse_rows(
+            "[[language]]\nid = \"x\"\nname = \"X\"\nextensions = [\"x\"]\nbuild_tool = \"a\"\nmanifests = [\"a.txt\"]\nmore_build_tools = [{ name = \"b\", manifests = [\"b.txt\"] }]\n",
+        )
+        .unwrap();
+        let x = &rows.languages[0];
+        assert_eq!(
+            x.build_tools().collect::<Vec<_>>(),
+            [("a", &["a.txt"][..]), ("b", &["b.txt"][..])]
+        );
+        assert_eq!(x.build_tool_of_manifest(Path::new("b.txt")), Some("b"));
     }
 }
 
@@ -2347,6 +2635,7 @@ mod frameworks {
     /// The two parts of a marker's answer: what the file's folder says
     /// (asked per folder) and what the index says (asked once an index),
     /// the answer either; and which files' text feeds which part.
+
     #[test]
     fn a_markers_answer_is_its_folders_part_or_its_index_part() {
         let tailwind = server("tailwind").unwrap();

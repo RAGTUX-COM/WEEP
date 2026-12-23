@@ -59,6 +59,7 @@ mod format; // the web pack's step 2: a reformat's steps, before a save too
 mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
 pub(in crate::workspace) use frameworks::index_languages;
 mod documents; // the C# and F# pack's rung 1: a server's documents that are no files of the user's
+mod embedded; // HTML inside a Markdown file, told to the HTML server
 mod inlay;
 pub(super) mod install; // M11: a missing server, and its install on a click (a pack's missing programs too)
 mod markup; // the web pack: schemas, colours, links
@@ -67,6 +68,11 @@ mod rename;
 pub(super) mod source_header; // C and C++: clangd's switch between source and header
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
+
+/// What [`Workspace::ask_server_command`] hands a command's answer to, or
+/// why there is none.
+pub(super) type CommandReply =
+    Box<dyn FnOnce(&mut Workspace, Result<Value, String>, &mut Context<Workspace>)>;
 
 /// The web pack's step 7: what [`Workspace::ask_in_turn`] hands the
 /// answer to, with where it was asked.
@@ -424,7 +430,7 @@ impl SmartMode {
 /// WEEP's own folder for language servers (rule 4 of admission: where an
 /// install the user clicked for goes, a folder per server): `servers` in
 /// WEEP's config folder.
-fn servers_dir() -> Option<PathBuf> {
+pub(super) fn servers_dir() -> Option<PathBuf> {
     Some(weep_settings::weep_config_dir()?.join("servers"))
 }
 
@@ -972,6 +978,83 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Java and Kotlin pack's rung 4, with no language named: runs the
+    /// command `command` of the server of the row `id`
+    /// (`workspace/executeCommand`; java-debug's inside JDT LS), its answer
+    /// or its error handed to `reply` (also when the server goes first).
+    /// With Smart Mode on and none running, the row's server is started for
+    /// the workspace's root, and the command waits for it. `Err`: why it
+    /// cannot be asked, `reply` dropped.
+    pub(super) fn ask_server_command(
+        &mut self,
+        id: &str,
+        command: &str,
+        arguments: Vec<Value>,
+        reply: CommandReply,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let row = weep_lang::server(id).ok_or_else(|| format!("no server row '{id}'"))?;
+        let running = self
+            .smart
+            .servers
+            .iter()
+            .position(|s| !s.exited && s.row.id == id);
+        let ix = match running {
+            Some(ix) => ix,
+            // estimate: the words.
+            None if !self.smart.enabled => {
+                return Err(format!(
+                    "{} runs it, and Smart Mode is off: turn it on and debug again",
+                    row.name
+                ))
+            }
+            None => {
+                let root = row.root_on_disk(&self.root, &self.root);
+                if let Some(why) = self.smart.failed.get(&(row.id, root.clone())) {
+                    return Err(format!("{}: {why}", row.name));
+                }
+                self.start_server(row, root, cx)
+                    .ok_or_else(|| format!("{} could not be started", row.name))?
+            }
+        };
+        let params = weep_lsp::jdt::execute_params(command, arguments);
+        let reply: Reply =
+            Box::new(move |this, result, cx| reply(this, result.map_err(|e| e.message), cx));
+        let method = weep_lsp::jdt::EXECUTE_COMMAND;
+        let pending = Pending::relayed(method, &params, reply);
+        let server = &mut self.smart.servers[ix];
+        let request = server.client.request_raw(method, params);
+        server.pending.insert(request, pending);
+        Ok(())
+    }
+
+    /// The Java and Kotlin pack's rung 4: a server plugin was installed
+    /// (java-debug's jar, on the user's click): the running servers whose
+    /// row loads it (`weep_lang::Bundles`) are started again with it.
+    pub(super) fn restart_servers_loading(&mut self, plugin: &str, cx: &mut Context<Self>) {
+        let loads = |s: &Server| {
+            !s.exited
+                && s.row
+                    .bundles
+                    .as_ref()
+                    .is_some_and(|b| b.names.contains(&plugin))
+        };
+        let stale: Vec<usize> = (0..self.smart.servers.len())
+            .filter(|&ix| loads(&self.smart.servers[ix]))
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for ix in stale {
+            self.stop_server_because(ix, "a plugin of its was installed", cx);
+        }
+        let docs = self.documents.clone();
+        for doc in docs {
+            self.smart_document_opened(&doc, cx);
+        }
+        cx.notify();
+    }
+
     /// M10: every server stopped and started again for the open documents
     /// (a toolchain was chosen: the new one's server, cargo and rustc).
     pub(super) fn restart_servers(&mut self, cx: &mut Context<Self>) {
@@ -1118,6 +1201,11 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
+        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
+        // The Java and Kotlin pack: the Gradle daemons a guarded server
+        // starts are listed in WEEP's cache, never among the user's
+        // (`weep_toolchain::jvm`).
+        weep_toolchain::jvm::set_daemon_registry(&cache.join("gradle-daemons"));
         let found = weep_lsp::servers::find_for_user(
             row,
             &root,
@@ -1136,14 +1224,27 @@ impl Workspace {
         // The C# and F# pack's rung 1: a server's state in WEEP's cache,
         // never in the project (FsAutoComplete's `--state-directory`), the
         // temporary folder's where the machine names no cache.
-        let cache = super::tests::cache_dir().unwrap_or_else(|| std::env::temp_dir().join("weep"));
         command.set_state_folder(&cache, &root);
+        // The Java and Kotlin pack's rung 4: the plugins a row loads from
+        // files (JDT LS' bundles: java-debug's jar), where they are.
+        let adapters = crate::pack::adapters_dir();
+        command.set_bundles(|name| weep_dap::bundle_file(name, adapters.as_deref()));
         // The workspace's own settings file over the user's (M10:
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
-        let (mut config, sections) =
+        let (mut config, mut sections) =
             weep_lsp::servers::trusted(row, settings.values(), Self::settings(cx).values());
+        // The Python pack: Fleet's import paths where the row takes them.
+        weep_lsp::servers::import_paths(
+            row,
+            settings.values(),
+            &self.root,
+            &mut config,
+            &mut sections,
+        );
+        // The Java and Kotlin pack: Fleet's own keys into a server's.
+        crate::pack::server_settings(row, settings.values(), &mut config);
         // The web pack's step 7: the tsdk, the plugins, the relay's host.
         let plugins = match self.prepare_start(row, &root, &mut command, &mut config, cx) {
             Ok(plugins) => plugins,
@@ -1494,6 +1595,13 @@ impl Workspace {
         if self.smart.handed_out.contains(&path) {
             doc.update(cx, |d, cx| d.hold_read_only(cx));
         }
+        // The C# and F# pack's rung 6: IL and decompiled C# WEEP wrote for
+        // the user to read go to no server (roslyn-ls would read a
+        // decompiled type as a loose file of its own, its references
+        // unresolved, and mark it with errors).
+        if super::dotnet_views::is_generated(&path) {
+            return;
+        }
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
@@ -1574,6 +1682,8 @@ impl Workspace {
         // Step 7: a script file's unsaved text to the servers told of it
         // (Svelte's), whether or not a server runs on the file itself.
         self.frameworks_changed(&path, buffer_version, cx);
+        // Its HTML, where a server was asked about it.
+        self.embedded_changed(doc, cx);
         let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
@@ -1642,6 +1752,18 @@ impl Workspace {
 
     /// The last tab on a file closed: `didClose`.
     pub(super) fn smart_document_closed(&mut self, path: &Path) {
+        // Its embedded document goes with it.
+        if !embedded::is_embedded(path) {
+            let inside = embedded::path_of(path);
+            if self
+                .smart
+                .servers
+                .iter()
+                .any(|s| s.open.contains_key(&inside))
+            {
+                self.smart_document_closed(&inside);
+            }
+        }
         for server in &mut self.smart.servers {
             if server.open.remove(path).is_some() {
                 self.smart.versions.close(path);
@@ -1718,7 +1840,13 @@ impl Workspace {
             None => Vec::new(),
         };
         let ready = |ix: &&usize| self.smart.servers[**ix].ready;
-        let on = self.smart.enabled && servers.iter().any(|ix| ready(&ix));
+        // A Markdown file's HTML has documentation of its own
+        // (`smart/embedded.rs`), whether or not a server reads the file.
+        let hosts = editor
+            .read(cx)
+            .path(cx)
+            .is_some_and(|p| weep_lang::of_path(&p).is_some_and(|l| l.id == "markdown"));
+        let on = self.smart.enabled && (hosts || servers.iter().any(|ix| ready(&ix)));
         let triggers = |method: &str| {
             let provides = |ix: &&usize| self.smart.servers[**ix].client.provides(method);
             let ready = servers.iter().filter(ready);
@@ -1770,6 +1898,11 @@ impl Workspace {
         let Some(path) = weep_lsp::path(&params.uri) else {
             return;
         };
+        // An embedded document is no file: its problems are of a text no
+        // one wrote (`smart/embedded.rs`).
+        if embedded::is_embedded(&path) {
+            return;
+        }
         // M12: the Problems tool keeps what a server says of any file, open
         // or not (`workspace/problems.rs`).
         let server = &mut self.smart.servers[ix];
@@ -2768,6 +2901,10 @@ impl Workspace {
         mouse: bool,
         cx: &mut Context<Self>,
     ) {
+        // HTML inside a Markdown file: the HTML server's answer.
+        if self.embedded_hover(editor, offset, mouse, cx) {
+            return;
+        }
         let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
@@ -2800,12 +2937,16 @@ impl Workspace {
                 let enc = this.encoding_of(server);
                 let (lines, range) = match hover {
                     Some(h) => {
-                        let lines = weep_lsp::markup::lines(&weep_lsp::markup::hover_markdown(&h));
-                        let range = h.range.map(|r| {
-                            let e = editor.read(cx);
-                            received(&e.document.read(cx).buffer, r, enc)
-                        });
-                        (lines, range)
+                        let buffer = &editor.read(cx).document.read(cx).buffer;
+                        let range = h.range.map(|r| received(buffer, r, enc));
+                        // MDN's text where the answer links a page WEEP
+                        // has it of (`weep_lsp::mdn`), else the server's.
+                        let name = range.as_ref().and_then(|r| embedded::range_text(buffer, r));
+                        let markdown = weep_lsp::markup::hover_markdown(&h);
+                        (
+                            embedded::documented(&markdown, name.as_deref(), false),
+                            range,
+                        )
                     }
                     None => (Vec::new(), None),
                 };
@@ -2836,7 +2977,12 @@ impl Workspace {
         }
     }
 
-    fn goto_position(&mut self, path: PathBuf, range: Range<usize>, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn goto_position(
+        &mut self,
+        path: PathBuf,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.open_path(path, false, cx);
         if let Some(editor) = self.active_editor().cloned() {
             editor.update(cx, |e, cx| e.select_range(range, cx));
@@ -3145,7 +3291,9 @@ impl Workspace {
         }
     }
 
-    fn show_list(
+    /// A list of places in a popup under the toolbar; Enter opens one (the
+    /// usages' list, the test-to-tested jump's, `test_jump.rs`).
+    pub(in crate::workspace) fn show_list(
         &mut self,
         title: String,
         rows: Vec<(ListRow, (PathBuf, Range<usize>))>,
@@ -3854,21 +4002,40 @@ impl Workspace {
             context_lines: settings.quick_fixes_preview_context_lines(),
             merge_deletes_inserts: settings.quick_fixes_preview_merge_deletes_inserts(),
         };
-        let lines = editor.update(cx, |e, cx| {
-            let doc = e.document.read(cx);
-            let (Some(path), Some(edit)) = (doc.path.clone(), action.edit.as_ref()) else {
-                return Vec::new();
-            };
-            let text = doc.buffer.text();
-            weep_lsp::workspace_edit_files(edit)
-                .into_iter()
-                .find(|f| weep_lsp::path(&f.uri).as_deref() == Some(path.as_path()))
-                .map(|f| {
-                    let changes = weep_lsp::changes(&text, &f.edits, enc);
-                    weep_lsp::preview::preview(&text, &changes, options)
-                })
-                .unwrap_or_default()
-        });
+        // Every file the edit reaches (the C# and F# pack's rung 6): the
+        // editor's first, the others under their names, an open document's
+        // unsaved text where there is one, else the disk's.
+        let lines = match action.edit.as_ref() {
+            None => Vec::new(),
+            Some(edit) => {
+                let current = editor.read(cx).document.read(cx).path.clone();
+                let open: Vec<(PathBuf, String)> = weep_lsp::workspace_edit_files(edit)
+                    .iter()
+                    .filter_map(|f| weep_lsp::path(&f.uri))
+                    .filter_map(|p| {
+                        let doc = self.document_at(&p, cx)?;
+                        let text = doc.read(cx).buffer.text();
+                        Some((p, text))
+                    })
+                    .collect();
+                let read = |p: &Path| {
+                    open.iter()
+                        .find(|(o, _)| o == p)
+                        .map(|(_, t)| t.clone())
+                        .or_else(|| std::fs::read_to_string(p).ok())
+                };
+                let root = self.root.clone();
+                let name = |p: &Path| relative_display(&root, p);
+                weep_lsp::preview::preview_workspace_edit(
+                    edit,
+                    enc,
+                    options,
+                    current.as_deref(),
+                    &read,
+                    &name,
+                )
+            }
+        };
         editor.update(cx, |e, cx| e.set_quick_fix_preview(source, item, lines, cx));
     }
 

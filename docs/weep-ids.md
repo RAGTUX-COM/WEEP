@@ -63,11 +63,18 @@ WEEP's config folder is WEEP's.
 |---|---|---|
 | `weep.skin` | setting, `"fleet"` or `"tui"`, default `"fleet"` | How WEEP draws itself: Fleet's look, or a terminal's on a grid of character cells (`docs/tui-skin.md`). Fleet has one look |
 | `weep.editor.highlightStyle` | setting, `"vscode"` or `"fleet"`, default `"vscode"` | How the editor highlights what the caret is on, the user's choice of VS Code's over Fleet's (2026-12-19). `vscode`: the word at the caret boxed (`identifier.underCaret`) with its other whole-word, case-sensitive occurrences in any file, keywords and plain text included, and so is the word a one-word selection lies inside (all of it or a part, under the selection's match boxes; 2026-12-20, the owner's VS Code recording); a one-line selection's other matches (case-insensitive, anywhere, not past 200 chars, not only spaces and tabs, every caret's selection the same text; a vim visual selection too) boxed in `editor.selection.focused` made fainter (`SELECTION_MATCH_ALPHA`); no current-line wash while a selection is not empty. `fleet`: identifiers in code only, not on a keyword, nothing for a selection, the wash under a selection. Behaviour read from VS Code 1.149's source and bundle (`wordHighlighter`, `SelectionHighlighter`, `currentLineHighlight`); no colour or size of VS Code's taken |
+| `weep.editor.currentLineHighlight` | setting, `"row"` or `"line"`, default `"row"` | What the current line's wash (Fleet's `editor.activeLineHighlightEnabled`) covers on a soft-wrapped line, the owner's choice of the JetBrains IDEs' form over Fleet's (2026-12-21, the owner's recording of RustRover). `row`: the display row a caret is on, alone, a box of its own; `line`: Fleet's, every display row of the line as one box. Both skins. Another view's wash of a line (Goto's preview) stays the whole line's. With it, the same day, a string's two quotes are boxed as a bracket pair is while the caret is beside one of them (`"`, `'` or a backtick, by the syntax tree: `weep_syntax::SyntaxTree::matching_quotes`; not a prefixed or a triple-quoted string), as the IDEs box them; no key of its own |
+| `weep.scrollbar.thumb` | setting, `"wide"`, `"fleet"` or `"vscode"`, default `"wide"` | How wide the scroll bars' thumb is, the owner's request after VS Code's bar (2026-12-21; VS Code's editor thumb fills a 14 px track). `wide`: 12 at rest, as wide as a mark, and 14 under the pointer or held, which is then what takes the pointer too (`SCROLLBAR_THUMB_WIDE`, `SCROLLBAR_THUMB_WIDE_HOVERED`, WEEP's estimates); `fleet`: Fleet's measured 6 and 8; `vscode` (the owner's request of 2026-12-22, from VS Code 1.149's source): 14 at rest and under the pointer alike, square ends with corners rounded by 3 (WEEP's own, `SCROLLBAR_CORNER_VSCODE`; VS Code's are sharp), no track, a least length of 20 (`SCROLLBAR_THUMB_VSCODE`, `SCROLLBAR_THUMB_MIN_VSCODE`), and the editor's bars there while the pointer is over the editor, lingering after it leaves as after a scroll (`editor.alwaysShowVerticalScrollbar` unset is then false; `true` keeps the bar). The editor's bar and every list's that uses the same thumb; a popup's and a menu's narrower bars keep their widths and grow by the same 2 under the pointer. The editor's text wraps clear of the thumb, so a wrapped line breaks 6 px sooner than with `fleet` |
+| `weep.editor.proofreadingMarks` | setting, boolean, default `false` | Typos and the proofreader's grammar and style suggestions (Harper's, `weep.harper`) mark their rows on the editor's scroll bar beside the problems' marks. Off by default, the owner's request of 2026-12-21: the bar shows the errors and warnings (and Fleet's search, caret and bookmark marks) and no more; their underlines in the text and the corner's counters stay. Fleet marks a typo's row in `problem.info`: `true` brings that back. Both skins |
 | `weep.keymap.style` | setting, `"table"` or `"fleet"`, default `"table"` | How the Keymap tab (`open-keymap`) lists the keymap, the user's choice of VS Code's Keyboard Shortcuts table over Fleet's list (2026-12-19). `table`: a row per binding (a chord with its `weep.when`), per removal entry and per action with no chord, in four columns, Command, Keybinding, When (the binding's `weep.when`, else the contexts the app's table hears the action in, a list joined by commas, not a condition: an id may do something different in each) and Source (Default, the preset's name, WEEP, User); a Sort by Precedence toggle (the latest bound first: the order that decides among bindings heard in the same context, gpui preferring the deepest context under the focus before it), the search's `@source:`, `@command:` and a quoted chord, and Edit When..., Show Same Shortcuts and Copy Action ID in the row's menu (Fleet's words). `fleet`: Fleet's tab, a row per action with its chords joined by "or". Behaviour read from VS Code's Keyboard Shortcuts editor; no colour, size or picture of VS Code's taken |
 | `weep.editor.corner` | setting, `"ide"` or `"fleet"`, default `"ide"` | What an editor shows at its top right, the owner's choice of the JetBrains IDEs' form over Fleet's (2026-12-20, from a live probe of RustRover: `rust-rover-probe/reports/live-corner.md`). `ide`: a counter per kind of problem the file has (errors, warnings, weak warnings, infos, the spellchecker's typos), worst first, those at nought left out, a proofreader's grammar errors, typos and style suggestions (Harper's, `weep.harper`), then Previous Problem and Next Problem buttons (`editor/go-to-previous-problem`, `editor/go-to-next-problem`, through the problems and typos together, moving the caret alone); the pointer on the counters opens a popup that says them in words, with a ⋮ (Compact View, `weep.editor.cornerCompact`) and the file's highlighting level (None, Syntax, All Problems; while WEEP runs, every view of the file alike), a click shows the Problems tool (`weep/problems/jump-to-tool`); Reload Projects (`weep/build/refresh`, with a ✕) under them while a project's manifest has changed on disk by another program's hand; nothing to count, the badge's check. They stay over the text half when a Markdown preview is to its right. A Markdown file's three layouts are toggles at the end of its split's tab row: Show Text Only, Show Text and Preview (in the split last used), Show Preview Only; Fleet's layout button under the badge is not drawn. Every split's tab row ends in a ⋮: Recent Files, Recent Locations, Go to File, Close All Tabs, Close Other Tabs, Reopen Closed Tab, Split Right, Split Down. `fleet`: Fleet's status badge and its layout button. The tui skin keeps its own forms either way. Behaviour only: the sizes are estimates (`docs/fleet-probe.md`, "The editor's corner, ide form"), the colours Fleet's tokens, the words and icons WEEP's |
 | `weep.editor.cornerCompact` | setting, boolean, default `false` | The "ide" corner (`weep.editor.corner`) shows only its worst kind's icon, no numbers and no previous and next; the IDEs' "Compact View", toggled in the popup over the counters, which writes this key |
+| `weep.editor.underlineTags` | setting, bool, default `true` | A markup tag's name (HTML's, also inside Markdown, a custom element's, JSX's) underlined in its own colour, the owner's request of 2026-12-21 after RustRover. Fleet underlines none: `false` is Fleet's look |
+| `weep.editor.documentationZoom` | setting, number 0.5 to 2, default `1` | The documentation card's text size against the interface's, written by the card's menu ("Increase Font Size", "Decrease Font Size", "Reset Font Size"; the JetBrains IDEs' "Adjust Font Size") |
 | `weep.editor.softWrapMarks` | setting, `"all"`, `"caretLine"` or `"off"`, default `"caretLine"` (the owner's choice of 2026-12-21; `"all"` before) | The marks at a soft wrap, the owner's request after the JetBrains IDEs' soft wrap indicators (2026-12-20, from a RustRover screenshot; their option "Show soft wrap indicators for current line only" is `caretLine`): a wrapped row ends in a dim arrow after its last glyph and its continuation row starts with one before its text, in `editor.whitespaceIndicator`; WEEP's own drawings (`icons/weep/wrap-end.svg`, `wrap-start.svg`), `↩` and `↪` in cells on the tui grid (where the gutter's `↪` then gives way). Decorations: the caret never stops on one, a selection neither covers nor copies one. Unless `off`, a continuation row's text starts a column further in and the wrap width loses that column (and, at the right, what the wrap's free width cannot hold of the end mark; with `editor.guideToSoftWrapBy` the rows wrap a column before the guide), in `caretLine` too, so the rows do not wrap again as the caret moves. `caretLine`: the rows of the carets' lines only. Fleet draws no marks (`editor/wrap_marks.rs`); `caretLine` is the carets' own lines, a selection's other lines showing none, as RustRover (the owner's recording, 2026-12-21) |
 | `weep.editor.whitespaceInSelection` | setting, boolean, default `true` | Spaces and tabs shown inside selected text while Fleet's `editor.renderWhitespace` is off: VS Code's `"editor.renderWhitespace": "selection"`, its default, which Fleet's key has no value for (the owner's request, 2026-12-21). Fleet's dot and arrow in `editor.whitespaceIndicator`; with `editor.renderWhitespace` on, all whitespace shows as before |
+| `weep.editor.dragAndDrop` | setting, boolean, default `true` | Selected text moved by dragging it with the mouse: a press on a selection holds it, a drag carries it with a caret where it would land, the release moves it (copies it with Ctrl, Option on macOS) as one undo step and leaves it selected; a press let go without a drag puts the caret there, Escape lets go. The owner's request (2026-12-21, a recording of RustRover); VS Code's `editor.dragAndDrop`, Fleet has no key. `editor/text_drag.rs` |
+| `weep.html.obsoleteAttributes` | setting, `"warning"`, `"weakWarning"` or `"off"`, default `"warning"` | An obsolete HTML attribute (`align` on a `<p>`, `bgcolor` on a `<table>`) reported as a problem on the attribute's name, in HTML files and in a Markdown file's HTML blocks, after the JetBrains IDEs' "Obsolete attribute" inspection, which is a warning there too (the owner's request, 2026-12-21, from RustRover's Problems tool on WEEP's own README). WEEP's own inspection, since the HTML server reports none: what is obsolete is the HTML Standard's list ("Non-conforming features", bundled as `crates/weep-syntax/data/html/obsolete-attributes.txt` by `tools/html/make_obsolete_attributes.py`, CC BY 4.0), without the entries the standard gives with an exception (`border` on `img`, `name` on `a`). The Problems tool names its source "HTML". Not read: HTML inline in a Markdown paragraph, and the templates of Vue, Svelte, Astro and Razor. Behaviour only: the words are WEEP's (`workspace/markup_inspect.rs`) |
 | `weep.harper` | settings prefix, default `{"harper-ls": {"linters": {"SpellCheck": false}}}` | Harper's server (`harper-ls`, the Markdown pack's optional row): it asks for its settings with no section and reads them under `harper-ls`, so a rule is `weep.harper.harper-ls.linters.<Rule>` (e.g. `LongSentences: false`). Its spell check is off: WEEP's spellchecker owns misspelt words |
 | `weep.when` in a keymap entry | key, a gpui key context predicate | The condition a binding is heard under, in place of the contexts WEEP's action table gives its action (`keymap::contexts_of`): `{"key": "ctrl-k", "action": "copy", "weep.when": "Editor && !Popup"}`. gpui's predicates: an identifier names a context of the focused element or one of its ancestors' (`Editor`, `Workspace`, `FileTree`, `Terminal`, `Popup`, `SearchTool`, `DataGrid`, `MarkdownPreview`, ...; the When column shows each action's), with `!`, `&&`, `\|\|`, parentheses and `>` (a context inside another: `Workspace > FileTree`); `&&` asks both of one element's context. Under it the action's first gpui action binds once in that condition alone (its components' other keys too, `confirm`'s Space in a list, are not bound then). A removal entry (`"-copy"`) takes the chord only from the bindings with the same `weep.when`: one with none (all of Fleet's) from those with none, so a conditioned binding of the user's survives a removal of the preset's on the same chord. Fleet's keymap entries have no condition (its keymap classes read `key`, the platform keys, `action` and `trigger`), hence WEEP's own key; VS Code's `when` and its context names (`editorTextFocus`) are not read. An expression gpui does not parse binds nothing and is said on standard error; the Keymap tab refuses to write one |
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
@@ -159,7 +166,7 @@ conflicts. The rows follow vim mode, `weep.vim.ctrlKeys`, the two settings and t
 | `weep/coverage/clear` | action | Forgets the last coverage run, the gutter's stripes with it |
 | `weep/run/apply-fix` | action | Applies the compiler's suggested fix for the message selected in a run tool's output |
 | `weep.cargo.registryLookups` | setting, bool, default `false` | Lets WEEP ask crates.io for crate names and versions (decision 4). Read from the user's own settings. Its Settings row shows only where cargo's build tool is present (the web pack's review, A13) |
-| `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans |
+| `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans; a proofreader's remarks (Harper's grammar, typos and style) are never put there |
 | `weep.editor.showGutterMarks` | setting, bool, default `true` | The gutter's marks on implemented, implementing and recursive items |
 | `weep.coverage.showInGutter` | setting, bool, default `true` | The last coverage run's stripes in the gutter |
 | `weep.tests.runner` | setting, a string, default `"cargo"` | What runs a test configuration for the Tests tool. M12: each test runner names the values it takes and passes over the others'; libtest's are `"cargo"` and `"nextest"` |
@@ -306,24 +313,35 @@ Fleet has the run.json types `python` (`file`, `module`, `arguments`) and `pytho
 (`targets`, `targetType`, `testFramework`, `arguments`), `python.interpreters`,
 `python.extraPaths` and `toolchains` (its `documentation.yaml`, `settings.txt`), so those are
 Fleet's and WEEP reads them verbatim (`python.extraPaths` goes on `PYTHONPATH` for the two
-types' runs and debugging). Fleet has no key for the type checker's or Ruff's settings, the test
-reporters or the debug adapter: those below are WEEP's own. No action id was added: the Tests
-tool's, the debugger's and `reformat-code` carry the pack.
+types' runs, debugging and Coverage, and into the type checker's and Ruff's settings;
+`python.useCommonExtraPaths`, `python.terminal.activateVirtualEnv`, `poetry.executable`,
+`pipenv.executable` and `conda.executable` are read too, the last three from the user's own
+settings alone, 2026-12-22). Fleet has no key for the type checker's or Ruff's settings, the test
+reporters or the debug adapter: those below are WEEP's own. Until the console (2026-12-22) no
+action id was added: the Tests tool's, the debugger's and `reformat-code` carried the pack. The
+console has Fleet's `python/console/new-tool` and `python/console/jump-to-tool` and adds the
+three `weep/python/console/` actions below.
 
 | Id | Kind | Does |
 |---|---|---|
 | `weep.basedpyright.*` | settings prefix | basedpyright's own section (`basedpyright`, and `basedpyright.analysis` asked as a path into it): `weep.basedpyright.analysis.typeCheckingMode` and the rest |
 | `weep.python.*` | settings prefix | The `python` section the type checker asks for (`python.analysis.*` is Pyright's own section for its settings). Not Fleet's `python.*`, which are the interpreter's and the runs' |
 | `weep.pyright.*` | settings prefix | The `pyright` section (`disableLanguageServices` and the like) |
-| `weep.ruff.*` | settings prefix | Ruff's section; Ruff reads the project's `pyproject.toml` or `ruff.toml` first |
+| `weep.ruff.*` | settings prefix | Ruff's settings by Ruff's own names (`lint.select`, `configuration`, ...), sent as `initializationOptions.settings` at its start (Ruff asks for none and passes over a change, so a change restarts it; 2026-12-22); Ruff's editor settings come before the project's `ruff.toml` |
 | `servers/pyright`, `servers/ruff` | folders in WEEP's config folder | Where a click installs basedpyright (npm) and Ruff (uv, its programs in `bin`) |
-| `adapters/debugpy` | folder in WEEP's config folder | A debugpy put there by hand (`pip install --target`) is found when the interpreter has none; WEEP installs none |
+| `adapters/debugpy` | folder in WEEP's config folder | Where debugpy is installed on the user's click when the workspace's interpreter has none (since 2026-12-22: `uv pip install --no-python-downloads --python <interpreter> --target <folder> debugpy`, else `<interpreter> -m pip install --target <folder> debugpy`; once, never updated); a debugpy put there by hand is found the same way |
+| `weep.python-attach` | run.json type | Attaches debugpy to a debuggee that listens (`python -m debugpy --listen [host:]port ...`, `debugpy.listen()`); Fleet 1.48 has no Python attach type. Fields as VS Code's for the same request: `host` (default `127.0.0.1`), `port`, `pathMappings` (`[{"localRoot", "remoteRoot"}]`, a relative `localRoot` from the workspace's root, Fleet's variables expanded). Debug only (Run says WEEP cannot run it, as `nodeAttach`); needs no debugpy in the workspace's interpreter (the debuggee's adapter is spoken to) |
 | `test-reporters/weep_pytest.py`, `weep_unittest.py`, `weep_protocol.py` | files in WEEP's cache folder | WEEP's pytest plugin (`-p weep_pytest`) and unittest runner (`python -m weep_unittest`), the folder first on the run's `PYTHONPATH`; the records' `runner` is `"pytest"` or `"unittest"` |
 | `uv:<name>`, `pyenv:<name>`, `asdf:<version>`, `mise:<version>`, `conda:<name>` | `toolchains` keys | An interpreter a manager installed, by the manager's name for it; any other by its folder or file |
 | `weep.pypi.registryLookups` | setting, bool, default `false` | Lets WEEP ask PyPI (`https://pypi.org/simple/<name>/`, the simple API's JSON form) for the releases of the projects a `pyproject.toml` or requirements file lists (rung 5, as `weep.npm.registryLookups`). Read from the user's own settings. Never for a project that names another index, a name `[tool.uv.sources]` gives a source, the project's own name, a URL or a path. Its Settings row ("Look up packages on PyPI", beside npm's) shows only where the `pyproject` build tool is present |
 | `pypi/` in WEEP's cache folder | file location | Earlier PyPI answers, `pypi/simple/<name>.json` (PEP 503's name), keeping only the versions and which are yanked |
 | `pyproject` | build tool name | The Python row's `build_tool` (`weep-pyproject`): the build tool's tool ("Python") and Coverage. A manifest help registered under the same name is found by it |
-| `buildChoices.pyproject` | key in `layout.json`'s `buildChoices` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Under its own key because `buildChoices` is one value a workspace: a value without it (cargo's features) is not taken |
+| `weep/python/console/send` | action, no chord; editor | The console (`docs/python.md`, "The console"): the editor's selection (its common indent taken off), else the statement at the caret, run in the focused or last used Python console, else a new one. "Send to Python REPL" in Actions and in a Python file's editor menu. Fleet 1.48 has the console's `python/console/new-tool` and `jump-to-tool` and no id for sending code to it |
+| `weep/python/console/interrupt` | action; in a console Ctrl+C with nothing selected | SIGINT to the console's process group: the running entry ends in `KeyboardInterrupt`; between entries the lines being typed are dropped |
+| `weep/python/console/restart` | action, no chord | The console's process (and what it started) killed and a new interpreter started in the same tab; the band's "Restart" link |
+| `ReplConsole` | key context | The console's view (`repl_tool.rs`), where Ctrl+C is bound to `weep/python/console/interrupt` |
+| `\x00\x1bWEEP:<kind>:<length>\n` | the console's protocol (`weep-repl/src/frame.rs`) | What WEEP's driver writes on the interpreter's standard output: `r` ready (its version line), `o` and `e` what the code wrote to `sys.stdout` and `sys.stderr`, `i` a line asked (`input()`'s prompt), `d` an entry's end (`ok`, `error`, `interrupted`). To the driver, on standard input: `x <length>\n<code>` runs code, `l <length>\n<line>` answers `input()`. The driver is `-c` code, never a file |
+| `buildChoicesByTool.pyproject` (and the older `buildChoices.pyproject`) | key in `layout.json` | The extras and dependency groups chosen per package (`{"<folder>": {"extras": [...], "groups": [...]}}`, `.` the project's own). Kept under its own key inside the value, as when `buildChoices` was one value a workspace: a value without it (cargo's features) is not taken |
 
 ## The C# and F# pack (`docs/csharp.md`)
 
@@ -400,6 +418,234 @@ WEEP's own:
 | `test-reports/weep-dotnet-<pid>-<n>/` in WEEP's cache folder | file location | A Tests tool run's `--results-directory`: its TRX files (`LogFilePrefix=weep`), each read when its `Results File:` line comes, the folder removed at the run's end. Never the project's `TestResults` |
 | `WEEP_TEST_NUGET_PACKAGES` | environment variable, for tests | A NuGet global packages folder holding Microsoft.NET.Test.Sdk, xunit 2, xunit.runner.visualstudio, xunit.v3, NUnit, NUnit3TestAdapter, MSTest.TestAdapter and MSTest.TestFramework, primed once from nuget.org; `weep-run`'s `testing::dotnet` tests against the real frameworks restore from it offline and skip with a message (saying how to prime it) without it |
 
+Rung 4, the debugger (`docs/csharp.md`, "Rung 4: debug"). Fleet's own taken: the run.json
+types `dotnet`, `dotnet-launch-settings` and `dotnet-test-experimental`, now debugged. No action
+id or setting is added; WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `netcoredbg` | adapter name (the `adapter` of `packs/dotnet`'s C# and F# rows) | netcoredbg on its pipes (`weep_dap::dotnet`): `netcoredbg` on `PATH`, else the pinned release in WEEP's adapters folder |
+| `adapters/netcoredbg/3.1.3-1062/` in WEEP's config folder | file location | netcoredbg's release for this system (Linux x64 and arm64, macOS x64, Windows x64), unpacked whole on the user's click after its size and SHA-256 were checked (`netcoredbg/netcoredbg[.exe]` in it). Never updated |
+| `dotnet-debug/build-<pid>-<n>.json` in WEEP's cache folder | file location | The answer of a debug build (`-getResultOutputFile`): the target's path, read once and removed |
+| `VSTEST_HOST_DEBUG` | environment variable, VSTest's own | Set to `1` on the `dotnet test` of a debugged test: its host prints its process id and waits for netcoredbg |
+
+Rung 5, the build tool (`docs/csharp.md`, "Rung 5: build"). Fleet's own taken:
+`dotnet/open-solution`, `dotnet/set-solution`, `dotnet/close-active-solution`,
+`dotnet/solution/build-solution`, `rebuild-solution`, `clean-up-solution` and `build-project`
+(each `dotnet/solution-tree/*` twin a spelling of it), `dotnet/solution/jump-to-tool` and
+`new-tool` as spellings of `weep/build/jump-to-tool`, and the keys
+`dotnet.build.restoreBeforeBuild` (read from the user's own settings alone) and
+`dotnet.build.parallelProcessCount`. WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dotnet` | build tool name | The `build_tool` of the row `msbuild` (`weep-dotnet`): the build tool's tool (".NET", "Solutions") over a folder's solutions and project files, read as text. A manifest help registered under the same name |
+| `msbuild` | language id | The solution and project files' row ("MSBuild", `packs/dotnet/languages.toml`): `.csproj`, `.fsproj` and `.slnx` as plain text with XML's comment marks; its manifests `*.sln`, `*.slnx`, `*.slnf`, `*.csproj`, `*.fsproj`; no toolchain kind, server, runner or adapter |
+| `*.<extension>` | a `manifests` entry of the pack format (`docs/plugins.md`) | A manifest named after its project: any file name ending so, whatever the case (`weep_lang::manifest_named`). Not a setting |
+| `weep.dotnet-build` | run.json type | `dotnet build`, `clean`, `restore` or `pack` of a solution, a project or a folder: `dotnet <verb> [<path>] [--no-restore] [--no-incremental] [-c <configuration>] --nologo -tl:off [<args>]`; fields `path` (none: the workspace's root), `action` (`build`, the default, `rebuild`, `clean`, `restore`, `pack`), `configuration`, and Fleet's common ones. `restore` is the one line that fetches |
+| `action`, `configuration` | fields of `weep.dotnet-build` rows | Above. Not settings |
+| `weep.dotnet.solution` | setting, a path against the workspace's root; a workspace's `.weep/settings.json` | The active solution: what Fleet's `dotnet/open-solution` and `dotnet/set-solution` write and `dotnet/close-active-solution` takes out. The build tool's tool notes it "active", Fleet's solution builds act on it, and a server told its projects opens it. Unset: the workspace's only solution, where it has one |
+| `weep/dotnet/restore` | action | "Restore NuGet Packages": `dotnet restore` of the active solution in a run tab. The user's act; also the "Restore" link of a not-restored notice (a run's, a server's and, since the join, a test run's and the IL view's build's), on the project the notice names |
+| `weep.nuget.registryLookups` | setting, bool, default `false`; the user's own settings alone | Lets WEEP ask nuget.org (its V3 API: the package base address, the registration, the autocomplete service) for the versions, deprecation and ids of the packages a project file names or the user types, and lets rung 6's packages' check run (`dotnet list package`, which asks the project's sources). One key, one accessor (`weep_settings`' `weep_nuget_registry_lookups`, the manifest help's `lookups_key`) and one sources rule for both: never for a project whose `NuGet.Config` chain names another source (the help also: whose file sets `RestoreSources`). Off: nothing is sent; kept answers and the global packages folder still complete versions, and the packages' tool says lookups are off |
+| `nuget/` in WEEP's cache folder | file location | nuget.org's answers, a file a package (`<id>.json`), taken as fresh for 30 minutes |
+| `MSBUILDDISABLENUGETSDKRESOLVER` | environment variable, MSBuild's own | Set to `1` on a `dotnet` line WEEP composes with `--no-restore` (or `clean`) while a project it stands for names an SDK that is neither the install's nor in the global packages folder: MSBuild's NuGet SDK resolver then fetches nothing (`weep_run::dotnet::sdks`) |
+| `weep-dotnet-cover-<pid>-<n>/` in the temporary folder | file location | A coverage run's `--results-directory`: coverlet's Cobertura reports, read and removed |
+| `weep/dotnet` | icon | WEEP's own drawing for a .NET solution in the build tool's tool; `N` in the tui skin |
+
+Rung 6, four of Rider's own (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test jump",
+branch `lane/dotnet6a`). Fleet 1.48 has no id for any of them (its 26 `dotnet/*` actions are the
+solution's, the build's and the engine's); WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep/dotnet/show-il-code` | action, no chord | "Show IL Code": the active C# or F# file's project built (`dotnet build --no-restore`, rung 4's line), then `ilspycmd --disable-updatecheck -il` on its assembly, opened read-only at the `.class` header of the type under the caret (`weep_run::dotnet::ilspy`, `workspace/dotnet_tools.rs`). Offered where a C# or F# file is in the workspace (`pack::LANGUAGE_ACTIONS`, a start named with both languages offered where either is) |
+| `weep/dotnet/show-decompiled-code` | action, no chord | "Show Decompiled C#": the same, ilspycmd's C# of the type under the caret (`-t <metadata name>`), else of the whole assembly, opened read-only in C#'s colours at the type's declaration |
+| `weep/dotnet/paste-json-as-classes` | action, no chord | "Paste JSON as Classes": the clipboard's JSON as C# classes at the caret of a C# file (`weep_run::dotnet::json_classes`), `using System.Text.Json.Serialization;` put with the file's usings where a property keeps its key by `[JsonPropertyName]`; one undo step. Offered where a C# file is |
+| `weep/dotnet/paste-json-as-records` | action, no chord | "Paste JSON as Records": the same as positional records (`[property: JsonPropertyName(...)]`) |
+| `weep/goto-test` | action, no chord (IntelliJ's Go to Test, Ctrl+Shift+T, is Fleet's `tabs/reopen-closed-tab`, kept by Fleet's `intellij` preset, so `intellij-weep.json` cannot take it) | "Go to Test or Tested Code": from the type under the caret (else the file's name) to the files of its tests by the row's naming rule, or from a test to what it tests (`workspace/test_jump.rs`, `weep_search::counterpart`); one found opens at the type, several are a list, none is said. A common tool: offered where a language present names its tests (`pack::GOTO_TEST`) |
+| `test_names` | language row field (pack format) | How a test is named from what it tests, each with `{}` for the tested name: `packs/dotnet`'s C# and F# rows `["{}Tests", "{}Test"]` |
+| `output_links` | language row field (pack format) | The places a language's tools print their own way, regular expressions with the groups `path` and `line` (and an optional `column`), made links in the run, debug and Tests tool output and the terminal while the language is present (`weep_terminal::links::LineForm`): `packs/dotnet`'s `\bin (?P<path>\S.*?):line (?P<line>\d+)`, a .NET stack frame |
+| `tools/ilspycmd/` in WEEP's config folder | file location | ilspycmd installed on the user's click by `dotnet tool install --tool-path` (the .NET tool `ilspycmd`, whatever nuget.org's newest is; 11.3.0 on 2026-12-22), looked in before `PATH`; never updated. One rule with `dotnet-ef`'s: `tools/<tool>/`, below |
+| `decompiled/<assembly>-<hash>/<type>.il`, `<type>.cs`, `<assembly>.il`, `<assembly>.cs` in WEEP's cache folder | file location | The IL and decompiled C# documents, written again at each show and opened read-only; `decompiled/build-<pid>-<n>.txt` the build's answer (the assembly's path), read once and removed |
+
+Rung 6, Rider's own (`docs/csharp.md`, "Rung 6: F# Interactive, EF, packages, the fix's
+preview"; the `dotnet6b` lane). Fleet has no id for any of these (`actions.txt` has none for F#
+Interactive, EF Core or NuGet's checks); the fix's preview is Fleet's `show-quick-fixes-preview`
+with its two `quickFixes.preview.*` keys, already taken. WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep/fsharp/interactive/new-tool` | action, no chord | A new F# Interactive console (`dotnet fsi`) in the bottom panel, its process started now; only where an F# file is |
+| `weep/fsharp/interactive/jump-to-tool` | action, no chord | The focused or last used F# Interactive console, else a new one |
+| `weep/fsharp/interactive/send` | action, no chord; editor | The selection (its common indent taken off), else the caret's line with the lines indented under it and its attributes, led by F#'s line directive (`# <line> @"<file>"`) so errors name the file; to the focused or last used console, else a new one. "Send to F# Interactive" in Actions and an F# file's editor menu (Rider's "Send Line" and "Send Selection" in one) |
+| `weep/fsharp/interactive/interrupt` | action; in a console Ctrl+C with nothing selected | SIGINT to the console's process group: F# Interactive stops the running entry ("- Interrupt") |
+| `weep/fsharp/interactive/restart` | action, no chord | The process killed and a new `dotnet fsi` started in the same tab |
+| `F# Interactive` | tool (`Tool::FsharpConsole`) | The console's tab, as the Python console's; offered only where an F# file is |
+| `weep/dotnet/packages/check` | action, no chord | Shows the NuGet Packages tool and checks its target (the active solution, `weep.dotnet.solution` or the only one, else the active file's project, else the one project, else the prompt's choice) with `dotnet list package --vulnerable --include-transitive`, `--deprecated`, `--outdated`, each `--format json --no-restore` under the resolver's guard; only while `weep.nuget.registryLookups` is on, and only for a target whose `NuGet.Config` chain names nuget.org alone (the package help's rule; else "Another package source"). Offered where a solution or project file, or a C# or F# file, is |
+| `weep.dotnet-packages-check` | the `type` of what the .NET build tool's "Check Packages" launches (`weep_dotnet::project::CHECK_PACKAGES_TYPE`) | Not a run.json type and never written: the mark by which the app checks the clicked solution's or project's packages in the NuGet Packages tool in place of a run (`pack::packages_check`). The row action's id in the tree is `packages` |
+| `weep/dotnet/packages/jump-to-tool` | action, no chord | Shows the NuGet Packages tool |
+| `NuGet Packages` | tool (`Tool::DotnetPackages`) | The list of a project's or solution's vulnerable, deprecated and outdated packages (`packages_tool.rs`); offered where a C# or F# file is |
+| `weep.nuget.registryLookups` | setting, boolean, default `false`, the user's own settings only | Decision 8's key, read here by the packages' check (rung 5's NuGet help reads the same; same name, so the join unifies them). Off: nothing is asked of any package source |
+| `NuGet` | problems source (`problem_store`'s server key) | The packages' check's vulnerable and deprecated packages in the Problems tool on their reference's line; a vulnerability with NuGet's own audit code by severity (`NU1901` to `NU1904`) |
+| `weep/dotnet/ef/migrations-add`, `migrations-list`, `migrations-remove`, `migrations-script`, `database-update`, `database-drop`, `dbcontext-list`, `dbcontext-info` | actions, no chord | EF Core's commands through `dotnet-ef` on a project that references EF Core (chosen in the prompt among several): `dotnet build <startup> --no-restore`, then `dotnet-ef <command> [<prompt's words>] --project <p> --startup-project <s> --no-build --no-color` in a run tab; `migrations-add`, `database-update` and `migrations-script` ask their argument (and any further options) in the prompt; `database-drop` asks in the confirm dialog and passes `--force` |
+| `tools/<tool>/` in WEEP's config folder | file location | The one folder rule for a .NET tool WEEP installs on the user's click that is no language server (the join of the pack's lanes, 2026-12-22; `weep_run::dotnet::tool_folder`): `tools/dotnet-ef/` (the lane had `servers/dotnet-ef`) and `tools/ilspycmd/`, each by `dotnet tool install --tool-path tools/<tool> <tool>`, never updated. `dotnet-ef` is looked for there after a project's local tool and before `PATH`, `ilspycmd` there before `PATH`. A language server's install stays in `servers/<row>` |
+| `WEEP_TEST_EF_PACKAGES` | environment variable, for tests | A NuGet packages folder primed once from nuget.org with Microsoft.EntityFrameworkCore.Sqlite and .Design 10.0.2; `weep-run`'s `dotnet::ef` test against the real `dotnet-ef` restores its SQLite fixture from it offline |
+| `WEEP_NUGET_ONLINE` | environment variable, for tests | `1` lets `weep-run`'s `dotnet::packages` test restore a fixture from nuget.org and run the three checks there; without it the test skips |
+
+## The Go pack (`docs/go.md`)
+
+Rungs 0, 1, 2 and 5 add no action. Fleet's `go.imports`, `go.imports.params`, `go.roots` and the
+run.json types `go` and `go-test` are Fleet's and come with the rungs that do what they name.
+The rows' ids `go`, `go.mod`, `go.work`, `go.sum` are VS Code's and gopls'. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `go` | bundled pack id | The pack, "Go" in the Plugins tab, `packs/go`; `weep.packs.disabled` takes it out whole |
+| `gomod`, `gowork`, `gosum` | grammar names | The module files' grammars (`crates/tree-sitter-go-modules`), named by the rows `go.mod`, `go.work`, `go.sum` |
+| `go.tag` | highlight capture name | `weep-syntax`'s capture table: a struct field's tag, painted Fleet's `metadata.structTag.key.go` |
+| `Go Checksums` | row name | `go.sum`'s name in the status bar (Fleet showed "Plain Text") |
+| `weep.gopls.*` | settings prefix | gopls' own settings by their names (`weep.gopls.hints.parameterNames`, `weep.gopls.semanticTokens`, `weep.gopls.gofumpt`), its `workspace/configuration` section `gopls` and its `initializationOptions`; the row's defaults turn the two vulnerability lenses off; `weep.gopls.env`, `weep.gopls.buildFlags`, `weep.gopls.vulncheck` and `weep.gopls.codelenses` read from the user's own settings alone (`servers::USER_ONLY`) |
+| `servers/gopls` | folder in WEEP's data folder | Where the click's `go install` puts gopls (`GOBIN`) |
+| `go` | install manager (`into_folder.manager`) | `go install <path>@<version>` with `GOBIN` the row's folder, `GOTOOLCHAIN=local`, no `GOFLAGS`, `GOWORK=off` (`weep_lsp::servers::install_args`, `weep_toolchain::go::install_environment`) |
+| `go` | environment family (`environment = "go"`) | `GOTOOLCHAIN=local`, `GOPROXY=off` on every Go process WEEP starts (`weep_toolchain::go::environment`) |
+| `program_folders` | server row field (pack format) | Folders a language's installer puts programs in, looked in after `PATH`: `$NAME`, `~` expanded (gopls' `$GOBIN`, `$GOPATH/bin`, `~/go/bin`) |
+| `weep/file-go` | icon name | WEEP's own outline, a G and an o (`crates/weep/assets/icons/weep/`) |
+| `go` | toolchain kind (`toolchains` entry's `kind`) | The Go toolchain (rung 2, `weep_toolchain::go::toolchain`): its key a GOROOT, whose `bin` runs first on `PATH`, with `GOROOT` and `GOTOOLCHAIN=local`, for every process under the workspace; its list key Fleet's `go.roots`. The item reads as `go version` ("Go go1.26.10 linux/amd64"); "Select Go SDK...", "Add Go SDK..." (estimates) |
+| `gomod` | build tool name | The Go row's `build_tool` (rung 5, `weep-gomod`): the build tool's tool ("Go", "Modules") over `go.mod` and `go.work`. A manifest help registered under the same name is found by it |
+| `weep.go.registryLookups` | setting, bool, default `false` | Lets WEEP ask the module proxy `GOPROXY` names (proxy.golang.org by default) for the versions, retractions and deprecation of the modules a `go.mod` requires (rung 5, as `weep.pypi.registryLookups`). Read from the user's own settings. Never for a path `GOPRIVATE` or `GONOPROXY` names, a replaced requirement or a path with no dot in its first element, nor with `GOPROXY` `off` or `direct` first. Its Settings row ("Look up modules on the Go module proxy", beside PyPI's) shows only where the `gomod` build tool is present |
+| `goproxy/` in WEEP's cache folder | file location | Earlier module proxy answers, `goproxy/modules/<escaped path>.json` (each `/` written `!!`), the versions, `@latest`, retractions and deprecation, used for 30 minutes |
+
+Rung 3, the tests (`docs/go.md`, "Rung 3: tests", `lane/go-test`). Fleet's own taken: the
+run.json type `go-test` with `buildParams`, `goExecPath`, `testRunParams` and `testRunPattern`
+as Fleet 1.48's `documentation.yaml` says them. No action id or settings key. WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `go-test` | test runner name (a `test_runners` entry of `packs/go`) | `go test -json` read live (`weep_run::testing::go`), on Go's row for Fleet's `go-test` type and any `command` row running `go test` |
+| `(build failed)` | test row name | A package that did not build, as a failed row under its package with the compiler's lines; its rerun runs the package whole |
+| `(package failed)` | test row name | A package that failed outside any test (its `TestMain`, a crash before the first test), with the package's output |
+| ` (cached)` | suite label mark | After a package's label (`geo (cached)`) when `go test` answered it from its cache |
+| `All tests in <module path>`, `Tests in <import path>` | offered row names | The `go-test` rows offered per module and per test package of a module with several (`weep_run::go_test::offered_test_rows`), written into run.json only on Edit |
+| `WEEP_TEST_GOMODCACHE` | environment variable, for tests | A Go module cache holding `github.com/stretchr/testify@v1.10.0` and its requirements; `weep-run`'s `testing::go` runs testify for real with it (`GOPROXY=off`, `-mod=mod`) and skips with a message without it |
+
+Rung 4 (the debugger, lane `go-debug`): no action and no setting. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `dlv` | adapter name (the row's `adapter`, pack format) | Delve's `dlv dap`, `weep_dap::DLV` (`weep_dap::go`) |
+| `weep.go-attach` | run.json type | An attach to a headless Delve (`host`, default `127.0.0.1`; `port`; `substitutePath`, Delve's `[{"from", "to"}]`, `from` relative to the root) or to a local Go process (`processId`); Fleet's `go` type has no attach form. One of the `go` row's `run_types` with Fleet's `go` and `go-test` |
+| `adapters/dlv` | folder in WEEP's config folder | Where the install link's `go install github.com/go-delve/delve/cmd/dlv@latest` puts `dlv` (`GOBIN`) |
+| `__debug_bin` | file name | The program Delve builds for a `debug` or `test` launch, named by WEEP in the session's own folder (beside the socket), removed with it |
+
+## The Java and Kotlin pack (`docs/java.md`)
+
+Rungs 0 and 1 add no action. Fleet's `java.runtimes`, `gradle.*`, `maven.*`, the action
+`choose-jdk` and the run.json types `gradle`, `maven`, `maven-run`, `java-source-run` are Fleet's
+and come with the rungs that do what they name (the four types with rung 2's run half). The rows' ids `java`, `kotlin`, `groovy` and
+`java-properties` are VS Code's. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `jvm` | bundled pack id | The pack, "Java and Kotlin" in the Plugins tab, `packs/jvm`; `weep.packs.disabled` takes it out whole |
+| `kotlinscript` | row id | A `.kts` file ("Kotlin Script", Fleet's name): Kotlin's grammar, no server |
+| `java`, `kotlin`, `groovy`, `properties` | grammar names | tree-sitter-java, `crates/tree-sitter-kotlin-ng`, `crates/tree-sitter-groovy`, tree-sitter-properties |
+| `constant.enum` | highlight capture name | `weep-syntax`'s capture table: an enum's constant, painted Fleet's `identifier.field.static` (italic, as Fleet paints it in Java and Kotlin) |
+| `weep.jdtls.*` | settings prefix | Eclipse JDT LS' own settings by VS Code's names without `java.` (`weep.jdtls.import.gradle.home`, `weep.jdtls.format.enabled`), its section `java`, sent at the start under `initializationOptions.settings` and pushed. The row's defaults keep its imports offline and download no sources; what downloads, the Gradle and the JVMs it runs are read from the user's own settings only (`servers::USER_ONLY`) |
+| `weep.jvm.network` | setting, bool, default `false` | Lets the JVM servers (JDT LS, the Kotlin server) and the Gradle daemons they start resolve host names. Read from the user's own settings only (`Server::network_key`). Off: the servers run with `-Djdk.net.hosts.file` naming the null device in `JAVA_TOOL_OPTIONS` |
+| `jvm`, `jvm.online` | environment families (`environment = "jvm"`) | `JAVA_TOOL_OPTIONS` with the option above added to the user's own, or with it taken out (`weep_toolchain::jvm`) |
+| `network_key` | server row field (pack format) | A key of the user's own settings that, set to true, starts the server under `<environment>.online` in place of its environment |
+| `server-state/jdtls`, `server-state/kotlin-lsp` | folders in WEEP's cache | JDT LS' workspace (`-data`) and the Kotlin server's state (`--system-path`), one folder per root |
+| `weep/file-java`, `weep/file-kotlin`, `weep/file-groovy` | icon names | WEEP's own outlines: a J, a K, a G with a small y (`crates/weep/assets/icons/weep/`) |
+
+Rung 2's toolchain half (lane `java-jdk`, `docs/java.md` "Rung 2: the JDK") adds no action and
+no setting of WEEP's own: it reads Fleet's `java.runtimes` (the kind's list key) and
+`java.terminal.addJavaToolchain` (its terminal key), and lays values at JDT LS' own keys
+(`java.configuration.runtimes`, `java.import.gradle.java.home`, `java.import.gradle.home`)
+where the user's `weep.jdtls.*` set none. Fleet's `choose-jdk` is bound since the join
+(below). Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `jdk` | toolchain kind id (the rows' `toolchain`, a `toolchains` entry's `kind`) | A Java home (`weep_toolchain::jdk`): on `java`, `kotlin` and `jdtls`; "Java" in the status item, "JDK" its noun |
+| `toolchain` | server row field (pack format; not new) | Since rung 2 a server row's kind also gives the server values in its settings where the kind has any (`weep_toolchain::settings_of`, `weep_lsp::servers::toolchain_settings`; the JDK's alone so far) |
+| `WEEP_TEST_JDK` | environment variable, for tests | A JDK's home for `weep-toolchain`'s live test (else the `java` on `PATH`'s; skipped without either); since rung 4 also the debuggee's JDK in `weep-lsp`'s `jdt::live` test |
+
+Rung 4 (lane `java-debug`, `docs/java.md` "Rung 4: debug") reads Fleet's
+`java.debugger.reloadClassesAfterCompilation` (off unless set) and binds Fleet's
+`debug/reload-changed-classes` ("Reload Changed Classes", estimate: IntelliJ's title; no chord),
+offered only where a Java file is. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `weep.jvm-attach` | run.json type | An attach by java-debug to a JVM's debug port (`host`, default `localhost`; `port`; `projectName`, JDT LS' project for its sources); Fleet has no JVM attach form. One of the `java` row's `run_types` |
+| `java-debug` | adapter name (the `java` row's `adapter`; a server row's `bundles` name) | Microsoft's Java Debug Server inside JDT LS (`weep_dap::JAVA_DEBUG`); its jar the user's VS Code extension's or WEEP's `adapters/java-debug/<version>/` |
+| `bundles` | server row field (pack format) | `{ at, names }`: plugins the server loads from files handed in `initializationOptions` at `at` (`weep_lang::Bundles`; JDT LS' `bundles`) |
+| `WEEP_TEST_JAVA_DEBUG_JAR` | environment variable, for tests | The java-debug jar for `weep-lsp`'s live test `jdt::live` (with `jdtls` on `PATH`; skipped without) |
+
+Rung 2's run half (lane `java-run`, `docs/java.md` "Rung 2: run") runs Fleet's run.json types
+`gradle`, `maven`, `maven-run` and `java-source-run` by Fleet's field names (`tasks`, `args`,
+`initScripts`; `mainClass`, `module`; `sourceFile`, `options`) and adds no action and no
+setting. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-init` | folder in WEEP's cache | A `gradle` row's `initScripts`, each written as `<prefix>-<hash>.gradle` and passed as `--init-script` (`weep_run::jvm::init_scripts`) |
+| `run-main` | `initScripts` prefix | The init script of a run icon's `gradle` row, which registers the task below |
+| `<Class>.main` | Gradle task name | The `JavaExec` task that init script registers in the file's project to run its class on the source set's run time class path (`App.main`, `AppKt.main`), for a `main` the project's `application` does not name |
+| `WEEP_TEST_JVM_DEPS` | environment variable, for tests | A folder `weep-run`'s JVM tests may fetch into: Maven's plugins into its `m2` (`-Dmaven.repo.local`), Kotlin's Gradle plugin and standard library into its `gradle` (`GRADLE_USER_HOME`). Without it the Maven and Kotlin tests skip with a message, and nothing is fetched |
+| `WEEP_TEST_KOTLIN_PLUGIN` | environment variable, for tests | The Kotlin Gradle plugin's version the Kotlin test asks for (default `2.1.21`) |
+
+Rung 5, the build tools (lane `java-build`, `docs/java.md` "Rung 5: build"), adds no action:
+the build tool's tool keeps its `weep/build/*` ids, and a tree row's "Reload project" and
+"Download dependencies" are its actions, not keymap actions; so, since the owner's decision 39
+(2026-12-22), is "Download the wrapper's Gradle" / "Download the wrapper's Maven" (the row's
+action `download-wrapper`, a `command` row running `gradlew --version` or `mvnw --version`
+once, offered only while a wrapper's distribution is not downloaded; no setting). Fleet's own read: `maven.home`
+(the first of its "Additional maven homes", else one text) and `maven.user.settings` (the first
+file, given to `mvn -s`); `gradle.autoImportOnSave` is read since the join (below). Names of
+WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle`, `maven` | build tool names | Java's and Kotlin's build tools (`weep-gradle`, `weep-maven`), Gradle the rows' `build_tool` and Maven their `more_build_tools`: the build tool's tool ("Gradle", "Projects"; "Maven", "Modules") over the settings and build scripts and `libs.versions.toml`, and over `pom.xml`, read only beside a Java or Kotlin file. A manifest help registered under each name is found by it |
+| `more_build_tools` | language row field (pack format) | More build tools beside `build_tool`, each `{ name, manifests }`: a row built by either of two (`weep_lang::Language::build_tools`; a pack claims each once, whichever of its rows name it) |
+| `weep.maven.registryLookups` | setting, bool, default `false` | Lets WEEP ask Maven Central (`repo.maven.apache.org/maven2/<group path>/<artifact>/maven-metadata.xml`) for the versions of the coordinates a `pom.xml`, a Gradle build script or `libs.versions.toml` names (decision 8: one key for both build tools). Read from the user's own settings. Never for a file whose build names any repository but Maven Central and Google's (the file, its parents in the workspace and Maven's `settings.xml` mirrors and profile repositories; the build's settings and root scripts but `pluginManagement`), a `SNAPSHOT`, or a coordinate not written out. Its Settings row ("Look up artifacts on Maven Central", beside Go's) shows only where Gradle or Maven is present |
+| `maven-central/` in WEEP's cache folder | file location | Earlier Maven Central answers, `maven-central/artifacts/<group>!!<artifact>.json`, used for 30 minutes, by both helps |
+| `gradle/weep-init.gradle`, `gradle/tasks-<hash>.tsv` in WEEP's cache folder | file locations | WEEP's Gradle init script (the tasks `weepTasks`, which lists a build's projects and tasks, and `weepResolve`, which resolves its configurations), written on the first click that needs it; a build's listing, read in place of the scripts' plugins while no script is newer |
+| `weepTasks`, `weepResolve`, `weepOut` | Gradle task names, a project property | The init script's two tasks (run only when named, by "Reload project" and "Download dependencies") and the file the first writes |
+| `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A local Maven repository holding Maven's default lifecycle plugins, for `weep-maven`'s live test offline (skipped without it, or without `mvn` on `PATH`) |
+| `WEEP_MAVEN_ONLINE` | environment variable, for tests | Lets `weep-maven`'s test ask the real Maven Central for `junit:junit` (skipped without) |
+
+Rung 3, the tests (lane `java-test`, `docs/java.md` "Rung 3: tests") adds no action and no
+setting: the Tests tool, its rerun and the gutter's icons are the common ones; Fleet's `gradle`
+and `maven` types are the run half's and the runners hang on them; since the join the rows the
+Tests tool and the gutter make are of those two types. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-test` | test runner name (a `test_runners` entry of `packs/jvm`) | Gradle's test tasks read live through WEEP's init script (`weep_run::testing::gradle`), on Java's and Kotlin's rows for Fleet's `gradle` type and any `command` row running Gradle with a test task |
+| `surefire` | test runner name | Maven's Surefire and Failsafe: the console's class lines and each class's JUnit XML report (`weep_run::testing::surefire`), for Fleet's `maven` type and any `command` row running Maven's tests |
+| `weep-gradle-tests.gradle` | file in WEEP's cache (`test-reports/`) | WEEP's Gradle init script, passed with `--init-script`; never written into a project. A coverage run writes it into the system's temporary folder |
+| `##weep-test` | line prefix | The init script's lines on Gradle's standard output, each a JSON object (`e`: `task`, `suite`, `start`, `out`, `end`, `suite-end`, `task-end`, `coverage`) |
+| `weep.jacoco.xml` | JVM system property (`-D`), WEEP's own | Given to a Gradle coverage run: the init script applies Gradle's `jacoco` plugin and writes each project's XML report to the file it names (`<file>.<n>` after the first) |
+| `(class failed)` | test row name | A class that failed outside its tests (a `@BeforeAll`, a class not made): its row, rerun as the whole class |
+| `All tests in <project>` | offered row name | The test row offered per Gradle project's test set (`All tests in app (integrationTest)` for another set) and per Maven module (by its `artifactId`); `command` rows until the `gradle` and `maven` types are built, written into run.json only on Edit |
+| `WEEP_TEST_GRADLE_USER_HOME` | environment variable, for tests | A Gradle user home holding JUnit 5.11.4 and Gradle's JaCoCo; `weep-run`'s Gradle and JaCoCo tests run the real Gradle `--offline` with it and skip with a message without it |
+| `WEEP_TEST_MAVEN_REPO` | environment variable, for tests | A Maven local repository holding Surefire 3.2.5's providers, JUnit 5.11.4 and JaCoCo's plugin 0.8.14; `weep-run`'s Maven and JaCoCo tests run the real Maven `-o` with it and skip without it |
+
+The join (`lane/java-int`, `docs/java.md` "The join") binds Fleet's `choose-jdk` (the JDK's
+selector whatever file is in front; its title "Select JDK", the words of Fleet's status item;
+no chord; offered where a Java or Kotlin file is) and reads Fleet's `gradle.autoImportOnSave`
+(switched off, JDT LS' `java.configuration.updateBuildConfiguration` is `disabled`, unless the
+user's own `weep.jdtls.configuration.updateBuildConfiguration` says which); Fleet's
+`maven.home` and `maven.user.settings` also reach a `maven` and a `maven-run` row's line. No
+action and no setting of WEEP's own. Names of WEEP's own:
+
+| Id | Kind | What |
+|---|---|---|
+| `gradle-daemons/` in WEEP's cache folder | file location | Where the Gradle daemons a guarded JVM server starts are listed (`-Dorg.gradle.daemon.registry.base=<it>` beside the hosts-file option in the `jvm` environment's `JAVA_TOOL_OPTIONS`), so that a user's Gradle run never reuses one; Gradle writes it, with the daemons' logs |
+| `javac` | Problems source | The findings of a `java <file>.java` step (`java-source-run`): `weep_run::jvm::JAVAC_LINES`, beside the build tools' `gradle` and `maven` |
+
 ## Markdown's source in the editor (lane md, `docs/fleet-probe.md`, "Markdown's source: colours and folds")
 
 Fleet's themes have `markup.heading`, `markup.bold`, `markup.italic`, `markup.code.block`,
@@ -411,6 +657,8 @@ in its language when WEEP has the grammar). Names of WEEP's own:
 |---|---|---|
 | `weep.markup.link.bracket` | theme attribute key (`textAttributes`) | A Markdown link's and image's `(` `)` and an autolink's `<` `>`. A theme may set it; else it paints as the theme's `metadata` (an estimate) |
 | `weep.markup.strikethrough` | theme attribute key | `~~struck~~` text in a Markdown file. A theme may set it; else as the theme's `problem.deprecated` (Fleet's `LINE_THROUGH` in the text's colour) |
+| `weep.markup.code.span` | theme key (`textAttributes`) | A Markdown code span between its backticks in the editor: where a theme does not name it, `markup.code.block`'s colour on a faint wash of the text's colour, drawn as a rounded box (the owner's request of 2026-12-21, as the JetBrains IDEs wash a code span; Fleet paints none) |
+| `weep.proofreading.typo`, `weep.proofreading.grammar`, `weep.proofreading.style` | theme colour keys | The proofreader's and the spellchecker's lines under `weep.editor.corner` `ide` (the owner's request of 2026-12-21): a wave under a typo and a grammar error, bold dots under a style suggestion, a long sentence's under its last word alone, all drawn over a selection. Where a theme names none: the IntelliJ Platform's open-source values (`docs/fleet-probe.md`, "The proofreader's lines"). With `fleet`, Fleet's straight lines as before |
 | `markdown_inline` | grammar name | Markdown's inline grammar, a layer of every paragraph and heading of a `.md` file (`weep_syntax::Language::MarkdownInline`); no row names it, its row is `markdown`'s |
 | `markdown.heading`, `markdown.mark`, `markdown.info`, `markdown.code`, `markdown.quote`, `markdown.plain`, `markdown.link`, `markdown.title`, `markdown.escape`, `markdown.entity`, `markdown.italic`, `markdown.bold`, `markdown.strike` | highlight capture names | `weep-syntax`'s capture table (`CAPTURES`), written by its Markdown queries (`markdown.rs`) |
 | `a+b` (a span's keys joined by `+`) | a highlight span's attribute | Several Fleet keys at once (`markup.bold+markup.italic`, `markup.heading+link`), laid over each other by the theme (`Theme::syntax_mixed`); a key never holds `+` |
@@ -429,6 +677,10 @@ DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`, `mysql.8`, `mariadb`; Da
 | `.weep/connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control. Read from `.fleet/weep.connections.local.json` while `.weep/` has none |
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
+| `weep://connection/<id>/ssh` | the keyring's name for an SSH secret | Where the passphrase of an SSH tunnel's key, or its user's password, is kept (2026-12-22, `docs/databases.md`, step 16), by the connection's `savePassword` as its password is; the entry's user name is the tunnel's account, `user@host:port`, with ` key <file>` after it for a key's passphrase, and it counts for that account alone |
+| `ssl.mode`, `ssl.ca`, `ssl.cert`, `ssl.key` | keys of a connection's row | Its encryption (step 16): libpq's `sslmode` words, `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full` (MySQL's `DISABLED`, `PREFERRED`, `REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY` read as their twins); no `ssl` is `prefer`. The CA, client certificate and key files, relative to the workspace or absolute; no secret. A URL's or the properties' `sslmode`, `sslrootcert`, `sslcert`, `sslkey` (and MySQL's `ssl-mode`, `ssl-ca`, `ssl-cert`, `ssl-key`, Connector/J's `sslMode` and `useSSL`) are read into it, the row's own `ssl` over them |
+| `ssh.host`, `ssh.port`, `ssh.user`, `ssh.auth`, `ssh.key`, `ssh.localPort` | keys of a connection's row | Its SSH tunnel (step 16), run by the system's `ssh`: the host (an alias of `~/.ssh/config` too), its port and user, `auth` `agent` (the default: OpenSSH's own configuration and agent), `key` (the file `ssh.key` alone) or `password`, the local port (unset, a free one) |
+| `WEEP_ASKPASS`, `WEEP_SSH_SECRET` | environment variables of the `ssh` WEEP runs | `WEEP_ASKPASS=1` makes WEEP's executable, run by `ssh` as its `SSH_ASKPASS`, answer the prompt in its first argument (`weep_db::ssh::askpass_main`) and exit; `WEEP_SSH_SECRET` is the secret it hands over, in that child's environment alone. Not settings |
 | `db-history/` in WEEP's config folder | file location | The statements each connection ran from a SQL file (revisit step 11), as JSON lines: `db-history/<the workspace's path, flattened>/<the connection's id or name>.jsonl`, a header line then a run a line (the text, when it was sent, how long it took, rows fetched or changed, done, or the error's code, the SQL file, the connection's name). The newest 1,000 runs of the last 90 days; never a statement a password, a key or a token could be in; never in the workspace, and deleting it loses only the history |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
 | `libraries/` in WEEP's config folder | file location | DuckDB's library installed on the user's click: `libraries/duckdb/2.0.1/` (the pinned release archive for the system, unpacked whole, `libduckdb.so`, `libduckdb.dylib` or `duckdb.dll` among its headers). Looked in after the system's library path and WEEP's own folder; never updated |
@@ -476,6 +728,8 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first); a spreadsheet's sheet's too |
 | `weep/csv/import` | action | Imports the file the Files tree has selected, or the active tab's (CSV, TSV, Parquet, a spreadsheet), into a table: the import form opens beside the file's table (revisit step 13; the tree's menu row "Import into Database Table...") |
 | `weep/database/import-data` | action | On the Database tool's selected table or schema: asks for a file in the prompt, then opens the import form aimed at that table, or at a new table of that schema (revisit step 13) |
+| `weep/grid/copy-as-markdown` | action | The selection (more than one cell), else the loaded page, to the clipboard as a GFM table; a row under the export menu's formats (step 17, 2026-12-22) |
+| `weep/grid/copy-as-sql-inserts` | action | The same as SQL `INSERT` statements, one a row, in the connection's dialect, into the result's own table where it has one (step 17) |
 
 ### A SQL file's run and its column-name hints (revisit step 10)
 
@@ -492,6 +746,10 @@ it (nothing connects for them).
 | `weep.database.hints.insertSelect` | setting, bool, default `true` | In `INSERT ... SELECT`, the target column's name before each select item that is not already called so |
 | `weep.database.hints.star` | setting, bool, default `true` | After `*` and `t.*` in a select list, the columns it stands for |
 | `weep.database.hints.setOperations` | setting, bool, default `true` | In a `UNION`, `INTERSECT` or `EXCEPT`, the first query's column names before the later queries' items |
+| `weep.database.hints.innerJoin` | setting, bool, default `true` | Before the joined table of an inner `JOIN` (`JOIN`, `INNER JOIN`) whose condition equates the joined table's columns with one earlier table's: how many rows of that table a joined row meets and the other way round (`1 ↔ 0..n`: `1`, `0..1`, `0..n`), from their keys, foreign keys and `NOT NULL`s (2026-12-22) |
+| `weep.database.hints.leftJoin` | setting, bool, default `true` | Before the joined table of a `LEFT [OUTER] JOIN` whose condition equates the joined table's columns with one earlier table's: how many rows of that table a joined row meets and the other way round (`1 ↔ 0..n`: `1`, `0..1`, `0..n`), from their keys, foreign keys and `NOT NULL`s (2026-12-22) |
+| `weep.database.hints.rightJoin` | setting, bool, default `true` | Before the joined table of a `RIGHT [OUTER] JOIN` whose condition equates the joined table's columns with one earlier table's: how many rows of that table a joined row meets and the other way round (`1 ↔ 0..n`: `1`, `0..1`, `0..n`), from their keys, foreign keys and `NOT NULL`s (2026-12-22) |
+| `weep.database.hints.fullJoin` | setting, bool, default `true` | Before the joined table of a `FULL [OUTER] JOIN` whose condition equates the joined table's columns with one earlier table's: how many rows of that table a joined row meets and the other way round (`1 ↔ 0..n`: `1`, `0..1`, `0..n`), from their keys, foreign keys and `NOT NULL`s (2026-12-22) |
 
 ### Open DDL and Reveal (the revisit's step 9)
 
@@ -563,6 +821,11 @@ is not read yet; WEEP tells clangd of a CMake folder through its own argument in
 Built once, with no language's name in them (`docs/roadmap.md`, M12). `weep/goto/git`,
 `weep/type-hierarchy` and Fleet's `go-to-sub` and `go-to-super` are in the tables above, beside
 the ids they stand next to.
+
+| Id | Kind | Does |
+|---|---|---|
+| `buildChoicesByTool` | key in a `layout.json` entry | The build tools' choices, one value per build tool by its id (`{"cargo": ..., "npm": ..., "pyproject": ...}`), each written by its tool's first project (2026-12-22). The single `buildChoices` an older WEEP wrote is kept as it was and read by a build tool with no value of its own, so nobody's saved choices are lost; each build tool takes from it only what it can read |
+| `exceptionBreakpoints[].adapter` | key in a `layout.json` entry | The adapter that offered an exception filter (`debugpy`, `js-debug`, `lldb-dap`, `netcoredbg`): each adapter's filter is its own, so one id two adapters offer (`uncaught`, on by default in debugpy and off in js-debug; `all`, js-debug's and netcoredbg's) keeps a state each (2026-12-22). An entry without it (an older WEEP's, and the Rust panic's) stands for every adapter's filter of its id until that adapter first offers it, which then takes its state |
 
 ### Symbols (Fleet's tool: `jump-to-symbols-tree-tool`, `new-symbols-tree-tool`)
 
@@ -697,9 +960,14 @@ they are in the editor menu's Table submenu while the caret is in a cell. No cho
 | `weep/markdown/select-row` | action | The row's cells selected |
 | `weep/markdown/format-table` | action | RustRover's "Aligned" table style: each cell padded to its column's widest text in display columns (CJK two), one space from its pipes, by the column's alignment; the delimiter cells all dashes; cells past the header's count and a row's missing closing pipe left as they are; the caret kept in its cell |
 | `weep/markdown/insert-table` | action | A table of a header and two rows, three columns, at the caret (`|   |` cells, the caret after the first pipe); RustRover asks the size on a grid, WEEP's action has none |
+| `weep/markdown/set-paragraph` | action | The line the selection starts on loses its `#` heading marker (`weep_markdown::set_heading`); for each caret. The selection toolbar's heading menu, Goto and the keymap |
+| `weep/markdown/set-heading-1` … `weep/markdown/set-heading-6` | actions | That line made an ATX heading of the level: its `#` marker put or changed, the selection kept on its text |
+| `weep/markdown/toggle-bullet-list`, `weep/markdown/toggle-numbered-list`, `weep/markdown/toggle-task-list` | actions | The lines the selection touches made items of a `- `, `1. ` (counted from 1) or `- [ ] ` list, their indent kept, another list's marker changed (a task keeps its box's mark), empty lines among them left; when every one is such an item already, the markers taken off (`weep_markdown::toggle_list`). The lines stay selected |
 | `weep.markdown.tableCellNavigation` | setting, bool, default `true` | In a cell, with one caret and no completion popup, snippet session or snippet prefix claiming the key (vim mode: in insert mode only): Tab to the start of the next cell's text (past the delimiter row to the next row; from the last cell to the line's end), Shift+Tab to the end of the previous cell's (in the first cell, nowhere); in the delimiter row the keys are plain |
 | `weep.markdown.tableNewRow` | setting, bool, default `true` | Shift+Enter in a cell: a blank row after the caret's (after the delimiter from the header), its cells as wide as the header's, the caret at its end |
 | `weep.markdown.tableLineBreak` | setting, bool, default `true` | Enter in a cell (not the delimiter row) puts `<br/>` at the caret |
 | `weep.markdown.tableFormatOnType` | setting, bool, default `false` (RustRover's default) | A typed char in a table whose rows all have both pipes formats it (as `format-table`), the spaces typed before the caret kept; one undo step takes back a run of typing with its formatting |
 | `weep.markdown.tableAlignVisually` | setting, bool, default `true` | Such a table is drawn with its cells padded so the pipes line up, the text untouched (room drawn as inlay text, `editor/inlay.rs`); not where soft wrap would wrap its rows |
 | `weep.markdown.tableHandles` | setting, bool, default `true` | Such a table has a bar over each column on the line above and one left of each row; the pointer lights one, a click opens a floating toolbar of the column's (move left and right, insert left and right, select, align left, centre, right, delete) or row's (move up and down, insert above and below, select, delete) actions, which an action, Escape, an edit or a caret's move closes |
+| `weep.markdown.selectionToolbar` | setting, bool, default `true` | A toolbar over a selection in a Markdown file, after the JetBrains IDEs' floating toolbar (the owner's recording of RustRover, 2026-12-21; Fleet 1.48 has none): the line's heading level as a menu (Paragraph, Heading 1 to 6), bold, italic, strikethrough, code and link (Fleet's `markdown/*` actions), then the bullet, numbered and task lists. Over one selection made with the mouse once the button is up, while it is not empty; Escape shuts it for that selection. Above the selection's first row, below its last without room. RustRover's "Add Note for Agent" is left out. Behaviour only: sizes are the table toolbar's, the words and icons WEEP's (`editor/md_select.rs`) |
+| `weep.markdown.foldLinks` | setting, bool, default `true` | A Markdown link's or image's address is drawn folded in the editor, `[text](…)`, after the JetBrains IDEs' folded link destinations (the owner's request of 2026-12-21, a shot of RustRover); the behaviour only, the mark is WEEP's own `…` in Fleet's `editor.foldedMark.*` colours. The text is never changed: the address is left out of the drawn line and the rows wrap by what is drawn. A folded address is one place to the carets: a caret moved into it comes out at its far side, in vim's modes too, and a stretched selection takes it whole. It opens on a click on its mark, on `editor/expand-folding` with the caret beside it, when the text is edited with a caret beside it (nothing is typed or deleted unseen) and when a selection is put inside it (a find's match); once open it stays open wherever the caret goes, until `editor/collapse-folding` with the caret in it. Which are open is the view's own and not kept between runs. Never folded: an address over several rows, one of a single char, a reference link, and the links of a table drawn lined up (`weep.markdown.tableAlignVisually`). `editor/link_fold.rs`; both skins |

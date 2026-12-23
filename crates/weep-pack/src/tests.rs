@@ -776,6 +776,14 @@ fn the_bundled_grammars_are_unchanged() {
             "fsharp",
             "fsharp_signature",
             "razor",
+            "go",
+            "gomod",
+            "gosum",
+            "gowork",
+            "java",
+            "kotlin",
+            "groovy",
+            "properties",
             "markdown_inline"
         ]
     );

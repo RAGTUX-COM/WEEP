@@ -110,6 +110,10 @@ pub(super) struct CargoState {
     stale: bool,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
+    /// The names of the rows a build tool's action started whose end reads
+    /// the projects again (`Project::reads_again_after`: an install), kept
+    /// for a rerun from their tab too.
+    read_again_after: HashSet<String>,
     /// The open manifests whose own text names what to run (the web
     /// pack), each followed through its edits.
     places: Vec<(gpui::WeakEntity<Document>, Subscription, Subscription)>,
@@ -249,12 +253,7 @@ pub(super) fn coverage_args(
 /// `root`. `None` when none is chosen or the row names no place; the
 /// project is then the active file's.
 pub(super) fn coverage_anchor(candidates: &[RunConfig], root: &Path) -> Option<PathBuf> {
-    let chosen = candidates.iter().find(|c| {
-        let row = serde_json::to_value(c).unwrap_or_default();
-        crate::pack::build_tool_of_run_type(&c.kind)
-            .and_then(|t| t.coverage)
-            .is_some_and(|coverer| (coverer.args)(&row).is_some())
-    })?;
+    let chosen = covered_row(candidates)?;
     let text = |key: &str| {
         chosen
             .rest
@@ -268,6 +267,29 @@ pub(super) fn coverage_anchor(candidates: &[RunConfig], root: &Path) -> Option<P
         .filter(|p| !p.is_empty())?;
     let place = weep_run::config::expand_variables(&place, root, None);
     Some(root.join(place))
+}
+
+/// The first of `candidates` whose build tool's coverer takes it.
+fn covered_row(candidates: &[RunConfig]) -> Option<&RunConfig> {
+    candidates.iter().find(|c| {
+        let row = serde_json::to_value(c).unwrap_or_default();
+        crate::pack::build_tool_of_run_type(&c.kind)
+            .and_then(|t| t.coverage)
+            .is_some_and(|coverer| (coverer.args)(&row).is_some())
+    })
+}
+
+/// Where a coverage run starts: the covered row's `workingDir` when it
+/// names a folder inside the project (its arguments are that folder's, as
+/// its own run's are: a Go row's `./...` in a module below a `go.work`),
+/// else the project's root.
+pub(super) fn coverage_folder(candidates: &[RunConfig], root: &Path, project: &Path) -> PathBuf {
+    covered_row(candidates)
+        .and_then(|row| row.working_dir.as_deref())
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| root.join(weep_run::config::expand_variables(dir, root, None)))
+        .filter(|dir| dir.starts_with(project) && dir.is_dir())
+        .unwrap_or_else(|| project.to_path_buf())
 }
 
 /// A project's label where several are shown: its folder in the workspace,
@@ -460,6 +482,12 @@ impl Workspace {
         self.load_build_projects(cx);
     }
 
+    /// Whether the run named `name` was started by a build tool's action
+    /// whose end reads the projects again (an install).
+    pub(super) fn reads_projects_after_run(&self, name: &str) -> bool {
+        self.cargo.read_again_after.contains(name)
+    }
+
     /// Reads the workspace's projects again (a workspace without a build
     /// tool's manifest has none).
     fn load_build_projects(&mut self, cx: &mut Context<Self>) {
@@ -553,7 +581,7 @@ impl Workspace {
                         tool.id == one.tool.id && old.project.root() == project.root()
                     })
                     .map(|(old, _)| old.choices.clone());
-                let choices = match known {
+                let choices = match known.filter(|_| !project.choices_follow_settings()) {
                     Some(mut choices) => {
                         project.retain(&mut choices);
                         choices
@@ -565,7 +593,7 @@ impl Workspace {
                         // build tool's first project.
                         let s = settings::for_root(cx, &self.root);
                         let saved = first
-                            .then(|| Layout::load_cargo_features(&self.root))
+                            .then(|| Layout::load_build_choices(&self.root, &one.tool.id))
                             .flatten();
                         project.choices(&|key| s.get(key).cloned(), saved.as_ref())
                     }
@@ -651,7 +679,9 @@ impl Workspace {
         };
         shown.choices = choices.clone();
         if self.speaks_for_settings(ix) {
-            Layout::save_cargo_features(&self.root, choices);
+            if let Some(tool) = self.cargo.tools.get(ix) {
+                Layout::save_build_choices(&self.root, &tool.id, choices);
+            }
             self.write_choice_settings(ix, cx);
         }
         self.push_build_model(cx);
@@ -696,9 +726,24 @@ impl Workspace {
                     .get(project)
                     .and_then(|shown| shown.project.launch(&shown.choices, &node, &action));
                 let Some(launch) = launch else { return };
+                // The .NET build tool's "Check Packages": no run, the
+                // NuGet Packages tool's check of that node.
+                if let Some(target) = crate::pack::packages_check(&launch.row) {
+                    self.packages_check_node(target, cx);
+                    return;
+                }
                 let Some(config) = run_config(&launch.row) else {
                     return;
                 };
+                let again = self
+                    .cargo
+                    .model
+                    .projects
+                    .get(project)
+                    .is_some_and(|shown| shown.project.reads_again_after(&node, &action));
+                if again {
+                    self.cargo.read_again_after.insert(config.name.clone());
+                }
                 if debug {
                     let debug = launch.debug;
                     self.debug_generated(Generated { config, debug }, cx);
@@ -836,6 +881,7 @@ impl Workspace {
         if self.cargo.coverage_running {
             return;
         }
+        self.toolchains_before_start(cx);
         let candidates: Vec<RunConfig> = self
             .run_icon_at_caret(cx)
             .map(|g| g.config)
@@ -843,10 +889,11 @@ impl Workspace {
             .chain(self.run_icons.last_run.clone())
             .collect();
         let anchor = coverage_anchor(&candidates, &self.root);
-        let Some((tool, coverer, root, output)) = self.coverage_target(anchor, cx) else {
+        let Some((tool, coverer, project, output)) = self.coverage_target(anchor, cx) else {
             self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
             return;
         };
+        let root = coverage_folder(&candidates, &self.root, &project);
         let (what, args) = coverage_args(&tool.id, &coverer, &candidates);
         self.cargo.coverage_running = true;
         self.set_coverage_status(CoverageStatus::Running(what.clone()), cx);
@@ -1197,6 +1244,25 @@ mod tests {
         // No place named: the active file decides.
         assert_eq!(anchor(&[bare]), None);
         assert_eq!(anchor(&[]), None);
+    }
+
+    #[test]
+    fn coverage_starts_in_its_rows_folder_inside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("geo")).unwrap();
+        let row = |value: Value| serde_json::from_value::<RunConfig>(value).unwrap();
+        let go_test = row(json!({"name": "t", "type": "go-test", "workingDir": "geo"}));
+        assert_eq!(
+            coverage_folder(std::slice::from_ref(&go_test), root, root),
+            root.join("geo")
+        );
+        // Outside the project, or a folder that is not there: the project.
+        let elsewhere = root.join("other");
+        assert_eq!(coverage_folder(&[go_test], root, &elsewhere), elsewhere);
+        let gone = row(json!({"name": "t", "type": "go-test", "workingDir": "nope"}));
+        assert_eq!(coverage_folder(&[gone], root, root), root);
+        assert_eq!(coverage_folder(&[], root, root), root);
     }
 
     #[test]

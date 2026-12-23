@@ -1,6 +1,6 @@
 # Roadmap: a Fleet base, then the JetBrains IDEs' tools
 
-Revised 2026-12-02 (M10 recorded). WEEP has one goal in two phases.
+Revised 2026-12-22 (the packs' state; M10 recorded 2026-12-02). WEEP has one goal in two phases.
 
 **The goal.** One native program a developer can stay in for many languages:
 Fleet's editor and frame, with the tools the other JetBrains IDEs give each
@@ -991,11 +991,11 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Status bar, per language: the toolchain, the checker | The linter's item, the toolchain's item | Have, as slots a language's row fills (M12); Rust fills them |
 | Code vision: the author from VCS | An entry in the code vision row, from blame | Have (M12; `weep.editor.showCodeAuthor`, off by default) |
 | The test runner's tree | The Tests tool | Have, common (M12); libtest, and since the web pack Vitest, Jest, Mocha and node:test through reporters of WEEP's own (`docs/web.md`) |
-| Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's, and the web test runners' own as lcov through npm's build tool (the web pack) |
-| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
-| Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, each behind its own `weep.` key |
+| Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's, and the web test runners' own as lcov through npm's build tool (the web pack); since then pytest-cov and `coverage`, Go's `-coverprofile`, coverlet, and JaCoCo through Gradle and Maven (the Java and Kotlin pack) |
+| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), then CMake, `pyproject.toml`, Go's modules, .NET's solutions and projects (the C# and F# pack's rung 5) and Gradle and Maven (the Java and Kotlin pack's rung 5, two build tools on one language's row), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
+| Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, then PyPI, Go's proxy, nuget.org (`weep.nuget.registryLookups`) and Maven Central for `pom.xml`, Gradle's scripts and version catalogs (`weep.maven.registryLookups`), each behind its own `weep.` key |
 | Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
-| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector), Node.js (the web pack, with `nodejs.interpreters`) and Python (the Python pack, with `python.interpreters`) |
+| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector), Node.js (the web pack, with `nodejs.interpreters`) Python (the Python pack, with `python.interpreters`), the .NET SDK (the C# and F# pack), the Go SDK (the Go pack, with `go.roots`) and the JDK (the Java and Kotlin pack, with `java.runtimes` and Fleet's `choose-jdk`) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
 | Structure | Fleet's Symbols tool (`show-file-symbols` is the popup) | Have (M12) |
 | Bookmarks | A Bookmarks tool, gutter marks | Have (M12); mnemonics and lists left |
@@ -1033,8 +1033,13 @@ forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
 the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
 SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
 on rung 1 through their servers, with Tailwind's beside the host languages
-(step 7); TOML and Markdown on rung 0. Python on rung 4 (the Python pack,
-`docs/python.md`, 2026-12-13). C and C++ on rung 5: clangd, then
+(step 7); TOML and Markdown on rung 0. Python on rung 5 (the Python pack,
+`docs/python.md`, closed on Linux 2026-12-22). Go on rung 5 (the Go pack,
+`docs/go.md`, 2026-12-22; rung 6, GoLand's own, is candidates only). C# and
+F# on rung 6 (`docs/csharp.md`; the debugger, the build tool and Rider's own
+2026-12-22, seen on Linux only). Java and Kotlin on rung 5 (the Java and
+Kotlin pack, `docs/java.md`, 2026-12-22, on Linux; Kotlin without a debugger;
+rung 6, IDEA's own, is candidates only). C and C++ on rung 5: clangd, then
 CMake as the build tool, its targets run and debugged, GoogleTest, Catch2
 and CTest in the Tests tool (rungs 0, 1 and 4 a contribution, 2026-12-10;
 2, 3 and 5 the `cc` lane, 2026-12-14; not a pack: see "The packs" below
@@ -1054,7 +1059,7 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 | GoLand | Go | gopls, `dlv dap`, `go test -json`, `go.mod` | Terraform until asked for |
 | PyCharm, DataSpell | Python | A type-checking server and Ruff (PyCharm itself offers Pyright, Pyrefly, ty and Zuban; the pack picks), debugpy, pytest, `pyproject.toml` with uv, Poetry and pipenv environments | Django and the other frameworks; R; Jupyter notebooks are their own decision |
 | WebStorm | JavaScript, TypeScript, HTML, CSS, then Vue and the rest | The TypeScript server, the HTML, CSS and ESLint servers, Prettier, the JavaScript debugger's DAP, Vitest and Jest, `package.json` scripts | Framework-specific tooling beyond what the servers give; Figma, live edit |
-| IntelliJ IDEA | Java, Kotlin | Eclipse's Java server with its debug adapter, JetBrains' Kotlin server, JUnit, Gradle and Maven | Spring, Jakarta EE, Hibernate, the decompiler, Android |
+| IntelliJ IDEA | Java, Kotlin | Eclipse JDT LS with Microsoft's java-debug inside it, JetBrains' `kotlin-lsp`, Gradle's test tasks and Maven's Surefire, Gradle and Maven (checked and built: `docs/java.md`) | Spring, Jakarta EE, Hibernate, the decompiler, Android |
 | Rider | C#, F# | A Roslyn server, netcoredbg, `dotnet test`, the solution and project files | Unity, Unreal, Godot, XAML preview, dotTrace, dotMemory, dotCover |
 | PhpStorm, RubyMine | PHP, Ruby | Not installed or probed yet | To decide after a probe |
 | DataGrip | SQL and the databases themselves | No server gives this: drivers, an explorer, a console and a data grid of WEEP's own | Cloud explorers, big-data tools |
@@ -1070,7 +1075,15 @@ macOS found the same day). The
 database tools needed neither and ran beside them (closed 2026-12-06,
 `docs/databases.md`); the other packs follow M12, in the order below. The
 web pack's steps 2 to 6 were built after M12 (2026-12-08 and 09,
-`docs/web.md`).
+`docs/web.md`). On 2026-12-22 the Python pack was closed, the Go pack built
+to rung 5, the C# and F# pack built from its debugger to rung 6 and the
+database tools given TLS, SSH tunnels and their step 17, and the Java and
+Kotlin pack probed, planned and built to rung 5 ("The packs", below). The
+order's seven packs are so each built to rung 5 or beyond on Linux. Next:
+the owner's open choices of the day's packs (`docs/java.md`,
+`docs/csharp.md` and `docs/go.md`, each "For the owner"), their checks on
+macOS and Windows (`docs/platform-checks.md`), then Services and the
+packs' rung 6 items.
 
 #### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
@@ -1799,7 +1812,26 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      column-name hints, query history, the connection form, Parquet and
      spreadsheets as tables with import and more export formats, an MCP
      server for agents with four permissions (`crates/weep-mcp`), and MySQL
-     and MariaDB. SQL Server is left.
+     and MariaDB. SQL Server was dropped by the owner on 2026-12-22.
+   - Steps 16 and 17 (2026-12-22, two lanes joined the same day,
+     `docs/databases.md`). Step 16: TLS for PostgreSQL, MySQL and MariaDB
+     in each client's modes (rustls, the system's roots or a CA, client
+     certificates; a connection without `ssl` now means `prefer`), and SSH
+     tunnels through the system's `ssh` with WEEP as its askpass, known
+     hosts checked and an unknown host asked about; the form's fields and
+     DataGrip's `ssl-config` and `ssh-properties`. Step 17: a join's
+     cardinality as an inlay hint, the MCP tools `query_history` and
+     `import_file`, a database file git ignores below the root counted,
+     an unsaved CSV's import waiting, the grid's copy as Markdown and as
+     INSERTs. Joined: `ssl` and `ssh` in the MCP connection tools (no
+     secret through a tool; an agent cannot loosen a connection's
+     encryption or trust a host key), Test Connection asking what Connect
+     asks, an open SQL file keeping its only connection when another
+     appears. Tested against PostgreSQL 17, MariaDB 11.4, MySQL 8.4 and
+     DuckDB 2.0.1, over TLS and SSH; seen in both skins; the quiet test
+     equal to `bfc6518` but for timing, paths and the Settings page's new
+     rows. The MCP server was driven by a scripted client in the app's
+     terminal, not yet by a real agent. macOS and Windows not run.
    - Out, as that document says: exact errors in every dialect, the 13
      inspections that need a type system, database debuggers, any
      database reached only through JDBC. All eight IDEs bundle these
@@ -1930,6 +1962,46 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      bundled pack `dotnet` with C#, F# and Razor rows, their grammars (vendored, written
      compact) on Fleet's keys as measured against Fleet, symbols, folds, C#'s
      `complete-statement`, WEEP's own icons; a project file alone brings nothing.
+   - **Rungs 1 to 3 built** 2026-12-20 (`docs/csharp.md`, the rung table): the servers,
+     run, and `dotnet test` in the Tests tool.
+   - **Rung 4 built** 2026-12-22 on `lane/dotnet4` ("Rung 4: debug"): netcoredbg on its
+     pipes, found on `PATH` or as a pinned release fetched on a click (none for Apple
+     silicon or Windows on Arm); a project, a launch profile and an entry point debugged
+     after a build through MSBuild; a test through `VSTEST_HOST_DEBUG`; attach by pid; hit
+     counts and log points kept by the client for any adapter that has neither
+     (`weep-dap`'s `emulate.rs`). Tested against netcoredbg 3.1.3, seen in both skins.
+     The Breakpoints tool's exception filters and its Condition, Log message and Hit
+     count fields are hidden (`SHOW_BREAKPOINT_EXTRAS`, the owner's choice of the
+     twenty-fourth pass), so none of these can be set from the tool for any adapter; the
+     owner kept it so on 2026-12-22.
+   - **Rung 5 built** 2026-12-22 on `lane/dotnet5` ("Rung 5: build"): the solution and
+     project files as the sixth build tool (the new crate `weep-dotnet`, the row `msbuild`),
+     read as text with no MSBuild evaluation: `.sln`, `.slnx` and `.slnf`, projects with
+     their frameworks, packages and references; Build, Rebuild, Clean, Restore and Pack as
+     WEEP's `weep.dotnet-build` rows, Fleet's `dotnet/solution/*` and the three
+     active-solution ids (`weep.dotnet.solution`); MSBuild's lines in Problems; every
+     composed line with `--no-restore` and MSBuild's NuGet SDK resolver switched off where
+     a project names an SDK that is nowhere on the machine (D.12, found by experiment); a
+     Restore link on a not-restored notice; NuGet help in project files behind
+     `weep.nuget.registryLookups`, nuget.org alone; coverage through coverlet's collector.
+     Tested against SDK 10.0.404 offline.
+   - **Rung 6 built** 2026-12-22 on `lane/dotnet6a` and `lane/dotnet6b` (the two "Rung 6"
+     sections), Rider's own, eight items: IL and decompiled C# of the file's types through
+     `ilspycmd` after a build; a stack frame's place in a run's or a test's output as a
+     link; Paste JSON as Classes; the jump between a test and the tested code
+     (`weep/goto-test`, any language's); F# Interactive on `dotnet fsi` in the console's
+     form; EF Core's eight commands as actions (a build, then `dotnet-ef --no-build`); the
+     tool "NuGet Packages" on `dotnet list package` (vulnerable, deprecated, outdated),
+     behind the same lookups key; a quick fix's preview over every file its edit reaches.
+   - **Joined and closed** 2026-12-22 on `lane/dotnet-int` ("The join"): the three lanes one
+     tree; one lookups key, accessor and sources rule for the package help and the
+     packages' check; "Check Packages" on the build tool's solution and project rows; the
+     check and EF Core's projects by the active solution; the resolver's guard on every
+     composed `--no-restore` line; one folder, `tools/<tool>`, and one routine for a .NET
+     tool installed on a click (`ilspycmd`, `dotnet-ef`); the Restore link on a test run's
+     and the IL view's not-restored words. Windows type-checked from Linux; the quiet test,
+     what was seen in both skins, what is left and the choices for the owner are in "The
+     join". macOS and Windows: `docs/platform-checks.md`.
 5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
    per workspace. The servers and the adapter are ones PyCharm runs too.
    - **Built to rung 4** on 2026-12-13 on `lane/python` (`docs/python.md`),
@@ -1962,14 +2034,113 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      `a66dd73`, and asks no registry. `quiet.py` no longer counts a missed
      `PATH` lookup that strace split in two as a program (the earlier
      passes' random `rustup`).
-   - Left: what `docs/python.md` lists under "Left" (the REPL; Poetry's
-     and pipenv's environments; the leftovers of rung 5's project, Coverage
-     and help); macOS and Windows (for Windows compiled, its gpui-free tests
-     passing under Wine, 2026-12-20).
-6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
-   the plainest full climb.
-7. **Java and Kotlin** (IntelliJ IDEA; XL). As C#: a list of what will be
-   missing first.
+   - **Closed on Linux** 2026-12-22, by three lanes (`py-env`, `py-proj`,
+     `py-repl`) and one to join them: Poetry's, pipenv's, PDM's and Hatch's
+     environments with Fleet's `poetry.executable`, `pipenv.executable` and
+     `conda.executable`; `python.terminal.activateVirtualEnv` (the
+     environment's variables and `PATH`, no `activate` sourced);
+     `python.extraPaths` and `python.useCommonExtraPaths` to the type
+     checker, Ruff and Coverage; discovery run again when an interpreter
+     is gone; Poetry, PDM and Hatch in the project's tree with their own
+     installers on a click and run icons in `pyproject.toml`; WEEP's own
+     `weep.python-attach` with `pathMappings`, debugpy into WEEP's folder
+     on a click; PEP 508 markers in the manifest help; Fleet's Python REPL
+     (`python/console/*`) as a console of WEEP's own on the new crate
+     `weep-repl` (Fleet's own could not be seen: it needs the IntelliJ
+     backend). In the common code: build choices kept per build tool,
+     exception filters each their adapter's, the Debug tool's session
+     icon by the row's language. The quiet test over 52 scenes against
+     `bfc6518` starts the same programs and no Python process.
+   - Left: macOS and Windows (it compiles for Windows;
+     `docs/platform-checks.md`, "Python"), and the small items in
+     `docs/python.md`, "Left".
+6. **Go** (GoLand; M). Built to rung 5 on 2026-12-22 (`docs/go.md`), with
+   no probe of GoLand: the forms are Fleet's. One lane for the plan and
+   rungs 0 and 1, three in parallel for the rest, one to join them.
+   - The pack `go` with rows for Go, `go.mod`, `go.work` and `go.sum`
+     (tree-sitter-go and three vendored module-file grammars, colours
+     measured against Fleet); gopls once a workspace; the Go SDK as the
+     fifth toolchain kind, found from files, with the `go.mod` and
+     `go.work` pins; Fleet's `go` and `go-test` rows, run icons on
+     `func main`; `go test -json` in the Tests tool with subtests under
+     their test (`TestPath::within`, the common seam's "a test that is
+     also a container"), coverage from `-coverprofile`; Delve over DAP
+     (a package, its tests, a built program, attach by pid and to a
+     headless Delve with WEEP's own `weep.go-attach`, big containers
+     paged); the build tool `gomod` (the new crate `weep-gomod`) with
+     `go build` and `go vet` findings in Problems, and `go.mod` help
+     over the module proxy behind `weep.go.registryLookups`.
+   - The network (decision 12, confirmed by the owner on 2026-12-22,
+     with a database connection's missing `ssl` meaning `prefer` and a
+     debug session's icon going by its row's language): what WEEP starts by itself runs under `GOPROXY=off` and can
+     fetch nothing; a run, a test or a debug session the user clicks
+     keeps the user's own `GOPROXY`; all under `GOTOOLCHAIN=local`.
+     `docs/go.md`, "For the owner", lists the other choices confirmed with it
+     (gopls and Delve installed `@latest`, their lookup orders, `go env`
+     never run, the noun "SDK").
+   - In the common code: a closed window detaches an attached session
+     and terminates a launched one, for every adapter; a build tool's
+     text lines into Problems; Run with Coverage in the row's own folder.
+   - Tested against Go 1.26.10, gopls 0.22 and Delve 1.26.3; seen in
+     both skins; the quiet test over 58 scenes against `bfc6518` starts
+     the same programs and nothing of Go; a module without a `.go` file
+     shows and starts nothing until `go.mod` is opened, when gopls
+     starts (decided in `docs/go.md`).
+   - Left: `docs/go.md`, "Left" (the `go.mod` help not seen on a screen,
+     Fleet's `go.imports`, rung 6); macOS and Windows not run.
+7. **Java and Kotlin** (IntelliJ IDEA; XL). Probed, planned and built to
+   rung 5 on 2026-12-22 (`docs/java.md`): one lane for the probe of IDEA
+   2026.3, the plan, the list of what will be missing and rungs 0 and 1,
+   one for the JDK, four in parallel for the rest, one to join them.
+   - The pack `jvm` with rows for Java, Kotlin, Kotlin scripts, Groovy
+     and `.properties` (tree-sitter-java and -properties from crates.io,
+     Kotlin's and Groovy's grammars vendored compact; colours measured
+     against Fleet); Eclipse JDT LS for Java and JetBrains' `kotlin-lsp`
+     for Kotlin (the user's own install, partly closed, never fetched by
+     WEEP), each once a workspace; the JDK as the sixth toolchain kind
+     (the version managers' folders, Gradle's and IDEA's downloads,
+     `JAVA_HOME`, Fleet's `java.runtimes` and `choose-jdk`, the pins from
+     `.sdkmanrc` to Gradle's toolchain), the chosen one given to JDT LS,
+     which itself runs on a JDK of 21 or later; Fleet's `gradle`, `maven`,
+     `maven-run` and `java-source-run` rows, run icons on a `main` (in a
+     Gradle project through an init script of WEEP's own in Fleet's
+     `initScripts`); Gradle's test tasks read live through an init script
+     and Maven's Surefire from its console and reports in the Tests tool
+     (JUnit 4 and 5, TestNG, `kotlin.test`), one test by filter, coverage
+     from JaCoCo through either; Microsoft's java-debug inside JDT LS
+     (the first adapter reached through a language server,
+     `DebugPlan::Server`: a main class or source file launched, a Gradle
+     or Maven row run with `--debug-jvm` or `-Dmaven.surefire.debug` and
+     attached to, WEEP's own `weep.jvm-attach`, hot code replace); Gradle
+     and Maven as the seventh and eighth build tools (the new crates
+     `weep-gradle` and `weep-maven`, both on one language's row through
+     the pack format's `more_build_tools`), their compilers' lines in
+     Problems, and help in `pom.xml`, Gradle's scripts and version
+     catalogs over Maven Central behind `weep.maven.registryLookups`.
+   - The network, one rule (`docs/java.md`, "The network"): what WEEP
+     starts by itself, the two servers and the Gradle daemons under them,
+     resolves no host name (`-Djdk.net.hosts.file` in `JAVA_TOOL_OPTIONS`,
+     lifted by the user's own `weep.jvm.network`), and its daemons are
+     listed in WEEP's cache so that a user's build never meets one; a
+     run, a test, a debug session or a tree's row the user clicks keeps
+     the user's network. One rule too for which Gradle or Maven starts:
+     the project's wrapper only once its distribution is downloaded.
+   - In the common code: a debug session started by a language server's
+     command (`DebugPlan::Server`) and one attached to once a port is
+     listened on (`Then::Port`); a server row's `bundles` and
+     `network_key`; a row's several build tools.
+   - Tested against OpenJDK 21, Gradle 8.14.4, Maven 3.9.12, JDT LS 1.58,
+     `kotlin-lsp` 271 and java-debug 0.53.1 and 0.53.2, every real-tool
+     test without a network; seen in both skins; the quiet test over 59
+     scenes against `bfc6518` starts the same programs and no JVM; a
+     `pom.xml` or a `build.gradle` without a `.java` or `.kt` file shows
+     and starts nothing.
+   - Left: `docs/java.md`, "The join", "Left" and "For the owner" (49
+     choices made with the owner away: the Kotlin server, imports that
+     run build scripts by default, the wrapper rule, the pinned
+     java-debug jar); Kotlin has no debugger; the Kotlin server needs a
+     downloaded wrapper to read a Gradle project offline; rung 6 is
+     candidates only; macOS and Windows not run.
 
 **Services** (L: Docker under Fleet's `docker/*` ids, an HTTP client) goes
 beside the web pack, where it is used most. C and C++ (CLion), PHP and Ruby

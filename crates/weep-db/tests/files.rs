@@ -475,6 +475,7 @@ fn a_parquet_file_is_imported_through_a_worker() {
         options: Options::default(),
         auth: weep_db::Auth::default(),
         password: None,
+        ssh_secret: None,
         home: None,
     };
     let mut worker = weep_db::Worker::spawn(open, || {});

@@ -3988,13 +3988,16 @@ dependencies = [
  "mysql_common",
  "percent-encoding",
  "rand 0.10.4",
+ "rustls",
  "serde",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "twox-hash",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4610,6 +4613,12 @@ dependencies = [
  "is-wsl",
  "libc",
 ]
+
+[[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "option-ext"
@@ -5586,6 +5595,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5633,6 +5654,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ece8e78b2f38ec51c51f5d475df0a7187ba5111b2a28bdc761ee05b075d40a71"
 
 [[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
 name = "schemars"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5675,6 +5702,29 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
 
 [[package]]
 name = "self_cell"
@@ -6450,6 +6500,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6678,6 +6738,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-go"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-go-modules"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-groovy"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "flate2",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-highlight"
 version = "0.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6694,6 +6781,16 @@ name = "tree-sitter-html"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-java"
+version = "0.23.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aa6cbcdc8c679b214e616fd3300da67da0e492e066df01bcf5a5921a71e90d6"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -6728,6 +6825,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-kotlin-ng"
+version = "1.1.0"
+dependencies = [
+ "cc",
+ "flate2",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6748,6 +6854,16 @@ name = "tree-sitter-md"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-properties"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a6c2f38dea68abd782573bb6ec3dbd14175cce2953f693055743925d785ceeb"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -7646,20 +7762,25 @@ dependencies = [
  "weep-crates",
  "weep-dap",
  "weep-db",
+ "weep-dotnet",
  "weep-folder",
  "weep-format",
  "weep-git",
+ "weep-gomod",
+ "weep-gradle",
  "weep-history",
  "weep-keymap",
  "weep-lang",
  "weep-lsp",
  "weep-markdown",
+ "weep-maven",
  "weep-mcp",
  "weep-npm",
  "weep-pack",
  "weep-pack-index",
  "weep-plugin",
  "weep-pyproject",
+ "weep-repl",
  "weep-run",
  "weep-search",
  "weep-settings",
@@ -7715,6 +7836,7 @@ dependencies = [
  "ureq",
  "weep-toolchain",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -7730,6 +7852,8 @@ dependencies = [
  "parquet",
  "roxmltree 0.21.2",
  "rusqlite",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -7737,9 +7861,25 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "ureq",
  "weep-folder",
+ "weep-toolchain",
  "zip",
+]
+
+[[package]]
+name = "weep-dotnet"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-cargo",
+ "weep-crates",
+ "weep-run",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -7770,6 +7910,32 @@ dependencies = [
  "anyhow",
  "tempfile",
  "trash",
+]
+
+[[package]]
+name = "weep-gomod"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-cargo",
+ "weep-crates",
+ "weep-run",
+ "weep-toolchain",
+]
+
+[[package]]
+name = "weep-gradle"
+version = "0.7.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "weep-cargo",
+ "weep-crates",
+ "weep-maven",
+ "weep-run",
 ]
 
 [[package]]
@@ -7814,6 +7980,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ureq",
+ "weep-dap",
  "weep-lang",
  "weep-syntax",
  "weep-text",
@@ -7826,6 +7993,19 @@ version = "0.7.0"
 dependencies = [
  "pulldown-cmark",
  "unicode-width",
+]
+
+[[package]]
+name = "weep-maven"
+version = "0.7.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "weep-cargo",
+ "weep-crates",
+ "weep-run",
 ]
 
 [[package]]
@@ -7899,6 +8079,7 @@ dependencies = [
  "weep-crates",
  "weep-pack",
  "weep-run",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -7917,6 +8098,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-repl"
+version = "0.7.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "weep-toolchain",
+]
+
+[[package]]
 name = "weep-run"
 version = "0.7.0"
 dependencies = [
@@ -7924,6 +8114,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-cargo",
  "weep-cmake",
  "weep-toolchain",
 ]
@@ -7968,13 +8159,19 @@ dependencies = [
  "tree-sitter-cpp",
  "tree-sitter-css",
  "tree-sitter-fsharp",
+ "tree-sitter-go",
+ "tree-sitter-go-modules",
+ "tree-sitter-groovy",
  "tree-sitter-highlight",
  "tree-sitter-html",
+ "tree-sitter-java",
  "tree-sitter-javascript",
  "tree-sitter-jig",
  "tree-sitter-json",
+ "tree-sitter-kotlin-ng",
  "tree-sitter-less",
  "tree-sitter-md",
+ "tree-sitter-properties",
  "tree-sitter-python",
  "tree-sitter-razor-modern",
  "tree-sitter-rust",
@@ -7994,6 +8191,7 @@ version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "libc",
  "regex",
  "serde",
  "serde_json",
@@ -8023,8 +8221,10 @@ dependencies = [
 name = "weep-toolchain"
 version = "0.7.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "windows-sys 0.61.2",
 ]

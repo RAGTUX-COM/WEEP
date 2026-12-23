@@ -10,6 +10,8 @@
 //! nix-shell -p mysql84 --run 'target/debug/deps/mysql-<hash>'
 //! ```
 
+mod common;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -40,8 +42,9 @@ impl Drop for Server {
 }
 
 fn on_path(program: &str) -> bool {
+    let exe = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&exe).is_file()))
 }
 
 fn start() -> Option<Server> {
@@ -52,10 +55,22 @@ fn start() -> Option<Server> {
     let holder = tempfile::tempdir().unwrap();
     let dir = holder.path().to_path_buf();
     let data = dir.join("data");
-    let made = if mariadb {
+    // A temporary folder of its own: a server starting clears the `#sql`
+    // files out of the one it is given, another running server's too.
+    let tmp = data.with_extension("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let made = if mariadb && cfg!(windows) {
+        // Windows' `mariadb-install-db.exe` is another program, with its own
+        // options; its `root` has no password from 127.0.0.1.
+        Command::new("mariadb-install-db")
+            .arg(format!("--datadir={}", data.display()))
+            .output()
+            .unwrap()
+    } else if mariadb {
         Command::new("mariadb-install-db")
             .arg("--no-defaults")
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
             .args([
                 "--auth-root-authentication-method=normal",
                 "--skip-test-db",
@@ -68,6 +83,7 @@ fn start() -> Option<Server> {
             .arg("--no-defaults")
             .arg("--initialize-insecure")
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
             .output()
             .unwrap()
     };
@@ -86,6 +102,7 @@ fn start() -> Option<Server> {
     server
         .arg("--no-defaults")
         .arg(format!("--datadir={}", data.display()))
+        .arg(format!("--tmpdir={}", tmp.display()))
         .arg(format!("--socket={}", socket.display()))
         .arg(format!("--pid-file={}", dir.join("pid").display()))
         .arg(format!("--port={port}"))
@@ -133,6 +150,7 @@ fn password() -> Credentials<'static> {
     Credentials {
         auth: Auth::Password,
         password: Some(PASSWORD),
+        ..Credentials::default()
     }
 }
 
@@ -140,17 +158,28 @@ fn open(server: &Server, options: &Options) -> Session {
     Session::open(&driver(server), &target(server), options, &password()).unwrap()
 }
 
-/// The server's own `root`, over its socket with no password.
+/// The server's own `root`, over its socket with no password (Windows,
+/// where WEEP's client takes no named pipe: over TCP from 127.0.0.1).
 fn root(server: &Server) -> Result<Session, weep_db::Error> {
-    let target = Target::Server(Box::new(ServerTarget {
-        host: server.socket.display().to_string(),
-        port: 3306,
-        user: Some("root".to_string()),
-        ..ServerTarget::default()
+    let target = Target::Server(Box::new(if cfg!(windows) {
+        ServerTarget {
+            host: "127.0.0.1".to_string(),
+            port: server.port,
+            user: Some("root".to_string()),
+            ..ServerTarget::default()
+        }
+    } else {
+        ServerTarget {
+            host: server.socket.display().to_string(),
+            port: 3306,
+            user: Some("root".to_string()),
+            ..ServerTarget::default()
+        }
     }));
     let none = Credentials {
         auth: Auth::None,
         password: None,
+        ..Credentials::default()
     };
     Session::open(&driver(server), &target, &Options::default(), &none)
 }
@@ -224,6 +253,12 @@ fn mysql_sessions() {
     edits(&server);
     ddl(&server);
     imports(&server);
+    join_hints(&server);
+}
+
+fn join_hints(server: &Server) {
+    let mut session = open(server, &Options::default());
+    common::join_cardinalities(&mut session, &driver(server));
 }
 
 fn connecting(server: &Server) {
@@ -248,6 +283,7 @@ fn connecting(server: &Server) {
         let credentials = Credentials {
             auth: Auth::Password,
             password,
+            ..Credentials::default()
         };
         let error = Session::open(
             &driver(server),
@@ -282,9 +318,14 @@ fn connecting(server: &Server) {
         error.message.contains(&format!("127.0.0.1:{closed}")),
         "{error}"
     );
-    // The Unix socket, a path in `host`.
+    // The Unix socket, a path in `host` (Windows: `root` over TCP).
     let mut root = root(server).unwrap();
-    assert_eq!(one(&mut root, "select current_user()"), "root@localhost");
+    let user = one(&mut root, "select current_user()");
+    if cfg!(windows) {
+        assert!(user.starts_with("root@"), "{user}");
+    } else {
+        assert_eq!(user, "root@localhost");
+    }
     // A file is no MySQL.
     assert!(Session::open(
         &driver(server),
@@ -543,26 +584,30 @@ fn from_a_connection_file(server: &Server) {
     )
     .unwrap();
     assert_eq!(one(&mut session, "select database()"), "shop");
-    // A property of the driver's, through the URL.
-    let connection: Connection = serde_json::from_str(&format!(
-        r#"{{"name": "socket", "driver": "mariadb",
-            "url": "mariadb://root@localhost/audit?socket={}"}}"#,
-        server.socket.display()
-    ))
-    .unwrap();
-    let mut local = Local {
-        auth: Auth::None,
-        ..Local::default()
-    };
-    local.user = None;
-    let target = connection.target(Path::new("/"), Some(&local)).unwrap();
-    let none = Credentials {
-        auth: Auth::None,
-        password: None,
-    };
-    let mut session = Session::open(&connection.driver, &target, &connection.options, &none)
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(one(&mut session, "select database()"), "audit");
+    // A property of the driver's, through the URL (the socket: Unix's).
+    #[cfg(unix)]
+    {
+        let connection: Connection = serde_json::from_str(&format!(
+            r#"{{"name": "socket", "driver": "mariadb",
+                "url": "mariadb://root@localhost/audit?socket={}"}}"#,
+            server.socket.display()
+        ))
+        .unwrap();
+        let mut local = Local {
+            auth: Auth::None,
+            ..Local::default()
+        };
+        local.user = None;
+        let target = connection.target(Path::new("/"), Some(&local)).unwrap();
+        let none = Credentials {
+            auth: Auth::None,
+            password: None,
+            ..Credentials::default()
+        };
+        let mut session = Session::open(&connection.driver, &target, &connection.options, &none)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(one(&mut session, "select database()"), "audit");
+    }
 }
 
 fn wait(worker: &mut Worker) -> Event {
@@ -579,6 +624,7 @@ fn worker(server: &Server) {
         },
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open.clone(), || {});
@@ -669,6 +715,7 @@ fn worker(server: &Server) {
     let mut worker = Worker::spawn(
         Open {
             password: Some("wrong".to_string()),
+            ssh_secret: None,
             ..open
         },
         || {},
@@ -1297,6 +1344,7 @@ fn imports(server: &Server) {
         options: Options::default(),
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open, || {});

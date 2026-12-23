@@ -4,7 +4,7 @@
 //! their child processes through the sessions debugpy announces. Each test
 //! skips itself (saying why) without an interpreter that has debugpy
 //! (`nix-shell -p 'python3.withPackages(ps: [ps.debugpy ps.pytest])'`);
-//! the attach by process id also needs gdb on `PATH`.
+//! the attach by process id also needs gdb (lldb on macOS) on `PATH`.
 //!
 //! Nothing here touches the network or the home folder: the debuggees get
 //! a scratch `HOME`. Every test ends what it started, a failure's
@@ -197,6 +197,12 @@ while True:
 fn fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    // Without the `\\?\` Windows' canonical form has: a workspace is
+    // opened by its plain path, and Python spells its files so.
+    let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => root,
+    };
     for (name, text) in files {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -294,7 +300,7 @@ impl Session {
                 }
             }
             if Instant::now() > deadline {
-                let tail: Vec<&Event> = self.seen.iter().rev().take(16).collect();
+                let tail: Vec<&Event> = self.seen.iter().rev().take(400).collect();
                 panic!("timed out waiting for {what}; the last events, newest first: {tail:#?}");
             }
             self.pump(Duration::from_millis(50));
@@ -435,7 +441,11 @@ fn alive(pid: u32) -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        weep_toolchain::job::alive(pid)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -698,6 +708,50 @@ fn a_condition_is_the_adapters() {
     assert!(s.output(OutputCategory::Stdout).contains("total 10"));
 }
 
+/// The joined tree (2026-12-22): debugpy declares hit conditions and log
+/// points, so the client's emulation (`emulate.rs`, netcoredbg's) leaves
+/// them to it: the rows go as written and debugpy keeps them.
+#[test]
+fn hit_counts_and_log_points_are_the_adapters() {
+    let (_dir, root) = fixture(&[("loop.py", LOOP)]);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    let source = root.join("loop.py");
+    let rows = vec![
+        SourceBreakpoint {
+            line: LOOP_LINE,
+            hit_condition: Some("== 4".into()),
+            ..SourceBreakpoint::default()
+        },
+        SourceBreakpoint {
+            line: LOOP_LINE + 1,
+            log_message: Some("logged total {total}".into()),
+            ..SourceBreakpoint::default()
+        },
+    ];
+    let start = python::launch(&file(&root, "loop.py"));
+    let mut s = Session::start(&adapter, start, vec![(source, rows)]);
+    let (reason, thread, _) = s.stopped();
+    assert!(s.client.supports("supportsHitConditionalBreakpoints"));
+    assert!(s.client.supports("supportsLogPoints"));
+    assert_eq!(reason, "breakpoint");
+    let (frame, ..) = s.top_frame(thread);
+    assert_eq!(s.evaluate("i", frame, EvalContext::Watch), "3");
+    s.resume(thread);
+    s.terminated();
+    let all: String = s
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::Output { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(all.contains("logged total 10"), "{all}");
+    assert!(all.contains("total 10"), "{all}");
+}
+
 #[test]
 fn a_child_process_stops_in_a_session_of_its_own() {
     let (_dir, root) = fixture(&[("parent.py", PARENT), ("child.py", CHILD)]);
@@ -749,7 +803,9 @@ fn a_child_process_stops_in_a_session_of_its_own() {
     assert_eq!(s.exited(), 0);
     s.terminated();
     let out = s.output(OutputCategory::Stdout);
+    // Once: the parent's pipe, not the child's session beside it.
     assert!(out.contains("in child 36"), "{out}");
+    assert_eq!(out.matches("in child").count(), 1, "{out}");
     assert!(out.contains("child exit 0"), "{out}");
 }
 
@@ -781,6 +837,7 @@ fn a_multiprocessing_worker_stops_in_a_session_of_its_own() {
     s.terminated();
     let out = s.output(OutputCategory::Stdout);
     assert!(out.contains("in worker 25"), "{out}");
+    assert_eq!(out.matches("in worker").count(), 1, "{out}");
     assert!(out.contains("worker exit 0"), "{out}");
 }
 
@@ -965,6 +1022,182 @@ fn a_debuggee_listening_for_its_client_is_attached_to_by_connect() {
     assert_eq!(status, Some(0));
 }
 
+/// 2026-12-22: the attach of WEEP's own `weep.python-attach` row: a
+/// debuggee started from another folder (as on another machine) listening,
+/// attached to with no adapter process here (`link_only`), its files
+/// mapped back to the workspace's (`pathMappings`): the breakpoint set in
+/// the local copy stops the remote one and shows the local file.
+#[test]
+fn a_listening_debuggee_elsewhere_is_mapped_to_the_workspace() {
+    let (_dir, root) = fixture(&[("local/greet.py", GREET), ("remote/greet.py", GREET)]);
+    // The debuggee needs debugpy; the client needs none.
+    if adapter(&root).is_none() {
+        return;
+    }
+    let local = root.join("local");
+    let remote = root.join("remote");
+    let port = free_port();
+    let python = python::interpreter(&root).expect("an interpreter");
+    let listening = std::process::Command::new(&python)
+        .args(["-m", "debugpy", "--listen"])
+        .arg(format!("127.0.0.1:{port}"))
+        .args(["--wait-for-client", "greet.py"])
+        .current_dir(&remote)
+        .envs(scratch_env(&root))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("python starts");
+    let mut listening = Reaped(listening);
+    let start = python::with_path_mappings(
+        python::attach_connect("mapped", "127.0.0.1", port, &root, true),
+        &[python::PathMapping {
+            local_root: local.clone(),
+            remote_root: remote.display().to_string(),
+        }],
+    );
+    let link = weep_dap::link_only_adapter(weep_dap::DEBUGPY, &start).expect("a link alone");
+    assert!(link.program.as_os_str().is_empty());
+    let source = local.join("greet.py");
+    let deadline = Instant::now() + TIMEOUT;
+    let mut s = loop {
+        let (tx, rx) = channel();
+        match Client::start(
+            &link,
+            start.clone(),
+            vec![(source.clone(), vec![at(GREET_LINE)])],
+            move || {
+                let _ = tx.send(());
+            },
+        ) {
+            Ok(client) => {
+                break Session {
+                    client,
+                    rx,
+                    seen: Vec::new(),
+                    queue: Default::default(),
+                }
+            }
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    assert_eq!(s.client.adapter_pid(), 0);
+    let (reason, thread, _) = s.stopped();
+    assert_eq!(reason, "breakpoint");
+    let (frame, name, path, line) = s.top_frame(thread);
+    assert_eq!(name, "greet");
+    // The remote file shown as the local one.
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), GREET_LINE)
+    );
+    // The debuggee runs the remote copy.
+    let cwd = s.evaluate("__import__('os').getcwd()", frame, EvalContext::Watch);
+    assert!(cwd.ends_with("remote'"), "{cwd}");
+    s.resume(thread);
+    s.terminated();
+    assert_eq!(wait_exit(&mut listening.0), Some(0));
+}
+
+/// debugpy installed into WEEP's own folder on the click, then debugging
+/// a file under an interpreter that has none. It fetches debugpy from the
+/// package index (PyPI), so it runs only with `WEEP_TEST_DEBUGPY_INSTALL=1`
+/// and an interpreter without debugpy (`nix-shell -p python3 uv`);
+/// otherwise it skips. uv's and pip's caches go to the scratch home.
+#[test]
+fn debugpy_installed_into_weeps_folder_debugs() {
+    if std::env::var_os("WEEP_TEST_DEBUGPY_INSTALL").is_none() {
+        eprintln!("skipped: set WEEP_TEST_DEBUGPY_INSTALL=1 to fetch debugpy from PyPI");
+        return;
+    }
+    let (_dir, root) = fixture(&[("greet.py", GREET)]);
+    let python = python::interpreter(&root).expect("an interpreter");
+    if python::has_debugpy(&python) {
+        eprintln!(
+            "skipped: {} has debugpy (nix-shell -p python3 uv)",
+            python.display()
+        );
+        return;
+    }
+    let own = root.join(".own");
+    assert!(python::adapter(&root, Some(&own)).is_err());
+    let install = weep_dap::install::package_install(weep_dap::DEBUGPY, &root, &own)
+        .expect("uv or pip to install with");
+    assert!(
+        install.display().ends_with(" debugpy"),
+        "{}",
+        install.display()
+    );
+    assert_eq!(install.folder, own.join(python::OWN_FOLDER));
+    // The scratch home's caches for the manager.
+    let home = root.join(".home");
+    std::env::set_var("UV_CACHE_DIR", home.join("uv-cache"));
+    std::env::set_var("PIP_CACHE_DIR", home.join("pip-cache"));
+    install.run().expect("debugpy installs");
+    // Installed: never offered again (nothing is updated).
+    assert!(weep_dap::install::package_install(weep_dap::DEBUGPY, &root, &own).is_none());
+    let adapter = python::adapter(&root, Some(&own)).expect("debugpy in WEEP's folder");
+    assert_eq!(adapter.program, python);
+    let source = root.join("greet.py");
+    let start = python::launch(&file(&root, "greet.py"));
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(GREET_LINE)])],
+    );
+    let (reason, thread, _) = s.stopped();
+    assert_eq!(reason, "breakpoint");
+    let (_, name, path, _) = s.top_frame(thread);
+    assert_eq!(
+        (name.as_str(), path.as_deref()),
+        ("greet", Some(source.as_path()))
+    );
+    s.resume(thread);
+    s.terminated();
+}
+
+/// Whether `python`'s debugpy can attach by process id here: it goes
+/// through gdb, on macOS through lldb (Xcode's `/usr/bin/lldb`), on Windows by
+/// itself.
+///
+/// On macOS debugpy 1.8.23 cannot, whatever the client: its
+/// `lldb_prepare.py` runs `DoAttach` with the program's other threads held
+/// (`run_others=False`), where pydevd waits for a thread it starts, and LLDB
+/// gives up after 10 s (seen 2026-12-22 with CPython 3.12, 3.13 and 3.14).
+/// With `run_others=True` in that file the program is attached to and
+/// stops. A debugpy without that word is tried.
+fn can_inject(python: &Path) -> bool {
+    let debugger = match std::env::consts::OS {
+        "windows" => return true,
+        "macos" => "lldb",
+        _ => "gdb",
+    };
+    if weep_dap::find_on_path(debugger).is_none() {
+        eprintln!("skipped: debugpy attaches to a process through {debugger}, and none is on PATH");
+        return false;
+    }
+    let script = "debugpy/_vendored/pydevd/pydevd_attach_to_process/linux_and_mac/lldb_prepare.py";
+    let holds_threads = |folder: PathBuf| {
+        std::fs::read_to_string(folder.join(script)).is_ok_and(|s| s.contains("run_others=False"))
+    };
+    if cfg!(target_os = "macos") && python::site_packages(python).into_iter().any(holds_threads) {
+        eprintln!(
+            "skipped: this debugpy cannot attach by process id on macOS (its lldb script holds the \
+             thread it waits for)"
+        );
+        return false;
+    }
+    true
+}
+
+/// What debugpy prints where the system refuses it the process.
+fn refused(said: &str) -> Option<String> {
+    (said.contains("ptrace") || said.contains("Operation not permitted")).then(|| said.to_string())
+}
+
 /// The child's exit code, once it ended (within the timeout).
 fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
     let deadline = Instant::now() + TIMEOUT;
@@ -977,18 +1210,63 @@ fn wait_exit(child: &mut std::process::Child) -> Option<i32> {
     }
 }
 
+/// The joined tree (2026-12-22): the window closes on a session attached
+/// by process id: the common close path's `disconnect` (no
+/// `terminateDebuggee`) detaches debugpy, and the process runs on.
+#[test]
+fn closing_an_attached_session_leaves_the_process_running() {
+    let (_dir, root) = fixture(&[("tick.py", TICK)]);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    let source = root.join("tick.py");
+    let python = python::interpreter(&root).expect("an interpreter");
+    if !can_inject(&python) {
+        return;
+    }
+    let ticking = std::process::Command::new(&python)
+        .args(["tick.py", "tick.pid"])
+        .current_dir(&root)
+        .envs(scratch_env(&root))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("python starts");
+    let mut ticking = Reaped(ticking);
+    let pid = pid_in(&root.join("tick.pid"), None);
+    let start = weep_dap::attach_to(weep_dap::DEBUGPY, "python3", pid, &root).expect("its own");
+    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TICK_LINE)])]);
+    let found = s.next("a stop or a refusal", |e| match e {
+        Event::Stopped { .. } => Some(Ok(())),
+        Event::Error(text) | Event::Output { text, .. } => refused(text).map(Err),
+        _ => None,
+    });
+    if let Err(why) = found {
+        eprintln!("skipped: this machine does not let the debugger trace the process: {why}");
+        return;
+    }
+    let (reason, _, _) = s.stopped_again();
+    assert_eq!(reason, "breakpoint");
+    s.client.kill();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        ticking.0.try_wait().unwrap().is_none(),
+        "the attached process died after the close"
+    );
+    assert!(alive(pid));
+}
+
 #[test]
 fn a_running_process_is_attached_to_by_its_id() {
     let (_dir, root) = fixture(&[("tick.py", TICK)]);
     let Some(adapter) = adapter(&root) else {
         return;
     };
-    if weep_dap::find_on_path("gdb").is_none() {
-        eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
-        return;
-    }
     let source = root.join("tick.py");
     let python = python::interpreter(&root).expect("an interpreter");
+    if !can_inject(&python) {
+        return;
+    }
     let ticking = std::process::Command::new(&python)
         .args(["tick.py", "tick.pid"])
         .current_dir(&root)
@@ -1003,15 +1281,11 @@ fn a_running_process_is_attached_to_by_its_id() {
     let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TICK_LINE)])]);
     let found = s.next("a stop or a refusal", |e| match e {
         Event::Stopped { .. } => Some(Ok(())),
-        Event::Error(text) | Event::Output { text, .. }
-            if text.contains("ptrace") || text.contains("Operation not permitted") =>
-        {
-            Some(Err(text.clone()))
-        }
+        Event::Error(text) | Event::Output { text, .. } => refused(text).map(Err),
         _ => None,
     });
     if let Err(why) = found {
-        eprintln!("skipped: this machine does not let gdb trace the process: {why}");
+        eprintln!("skipped: this machine does not let the debugger trace the process: {why}");
         return;
     }
     let (reason, thread, _) = s.stopped_again();
@@ -1029,6 +1303,43 @@ fn a_running_process_is_attached_to_by_its_id() {
     s.terminated();
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "the process goes on after the detach");
+}
+
+/// Windows names a file in any case: a workspace opened in another case
+/// than the disk's (`c:\users\...`) still stops at its breakpoints, in the
+/// launched file and in a child's; the frames give the file in the disk's
+/// own case (the app's debugger takes it back to the workspace's spelling
+/// through the canonical path, `debugger.rs`' `respell`).
+#[cfg(windows)]
+#[test]
+fn a_workspace_in_another_case_stops_and_its_frames_are_in_the_disks_case() {
+    let (_dir, real) = fixture(&[
+        ("parent.py", PARENT),
+        ("child.py", CHILD),
+        ("main.py", MAIN),
+    ]);
+    let root = PathBuf::from(real.display().to_string().to_lowercase());
+    assert_ne!(root, real);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    for (program, name, line) in [
+        ("main.py", "main.py", CALL_LINE),
+        ("parent.py", "child.py", CHILD_LINE),
+    ] {
+        let source = root.join(name);
+        let start = python::launch(&file(&root, program));
+        let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(line)])]);
+        let (reason, thread, _) = s.stopped();
+        assert_eq!(reason, "breakpoint", "{program}");
+        let (_, _, path, at_line) = s.top_frame(thread);
+        assert_eq!(
+            (path.as_deref(), at_line),
+            (Some(real.join(name).as_path()), line),
+            "{program}"
+        );
+        s.client.kill();
+    }
 }
 
 #[test]

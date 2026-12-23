@@ -48,7 +48,8 @@ fn start(id: &str, root: &Path, user: &[(&str, Value)]) -> Option<Harness> {
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // A path as a server's URI gives it back: on Windows without `\\?\`.
+    let root = crate::servers::drive_path(std::fs::canonicalize(dir.path()).unwrap());
     (dir, root)
 }
 
@@ -263,6 +264,28 @@ n.toFixed(;
 </html>
 ";
 
+/// Whether the HTML server found is npm's `vscode-langservers-extracted`
+/// (4.10.0, its last) with a fault of its own: `javascriptLibs.js` reads
+/// TypeScript's `lib.*.d.ts` from `node_modules/node_modules/typescript/lib`
+/// beside the package (a path of VS Code's source tree), which no npm install
+/// has on any system. The distributions' builds have the library.
+fn npm_package_without_the_library(root: &Path) -> bool {
+    let row = weep_lang::server("html").unwrap();
+    let Ok(program) = servers::find(row, root, None).map(|c| c.program) else {
+        return false;
+    };
+    // `.bin/<name>`: a link into the package, on Windows a `.cmd` beside it.
+    let real = std::fs::canonicalize(&program).unwrap_or(program);
+    let Some(modules) = real.ancestors().find(|p| p.ends_with("node_modules")) else {
+        return false;
+    };
+    let package = modules.join("vscode-langservers-extracted");
+    package
+        .join("lib/html-language-server/modes/javascriptLibs.js")
+        .is_file()
+        && !modules.join("node_modules/typescript/lib").is_dir()
+}
+
 #[test]
 fn the_html_server_reads_a_style_and_a_script_inside_a_page() {
     let (_dir, root) = folder();
@@ -317,7 +340,15 @@ fn the_html_server_reads_a_style_and_a_script_inside_a_page() {
         &in_style[..in_style.len().min(8)]
     );
     let in_script = labels(&mut html, 9, 2);
-    assert!(in_script.contains(&"toFixed".to_string()), "{in_script:?}");
+    if npm_package_without_the_library(&root) {
+        eprintln!(
+            "note: npm's vscode-langservers-extracted looks for TypeScript's library where npm \
+             never puts it: a page's script completes its own names only"
+        );
+        assert!(in_script.contains(&"n".to_string()), "{in_script:?}");
+    } else {
+        assert!(in_script.contains(&"toFixed".to_string()), "{in_script:?}");
+    }
     let hover = html.ask::<HoverRequest>(
         60,
         || HoverParams {
@@ -430,4 +461,162 @@ fn the_json_server_formats_validates_and_asks_weep_for_a_schema() {
     let edits = format(&mut json, &named);
     assert!(edits.iter().any(|e| e.new_text.contains('\n')), "{edits:?}");
     json.client.shutdown();
+}
+
+/// A Markdown file's HTML as the app tells it (`workspace/smart/embedded.rs`
+/// in the app): a document no file is behind, everything but the HTML
+/// blanked, each line where it was. The server documents a tag there.
+#[test]
+fn the_html_server_documents_a_tag_of_a_document_no_file_is_behind() {
+    let (_dir, root) = folder();
+    let Some(mut html) = start("html", &root, &[]) else {
+        return;
+    };
+    let text = "       \n\n<h1 align=\"center\">\n  <img src=\"logo.png\" width=\"16\">\n  WEEP\n</h1>\n\n          \n";
+    let path = root.join("README.md.weep-embedded.html");
+    assert_eq!(servers::language_id(&path), "html");
+    let uri = crate::uri(&path).unwrap();
+    html.client
+        .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: servers::language_id(&path).to_string(),
+                version: 1,
+                text: text.to_string(),
+            },
+        });
+    let mut hover = |line: u32, column: u32| {
+        let answer = html.ask::<HoverRequest>(
+            60,
+            || HoverParams {
+                text_document_position_params: text_position(uri.clone(), line, column),
+                work_done_progress_params: no_progress(),
+            },
+            |v| !v.is_null(),
+        );
+        crate::markup::hover_markdown(&serde_json::from_value(answer).unwrap())
+    };
+    let h1 = hover(2, 2);
+    assert!(h1.contains("h1") && h1.contains("heading"), "{h1}");
+    let img = hover(3, 4);
+    assert!(img.contains("img"), "{img}");
+    assert!(!path.exists());
+}
+
+/// Item 8 of `docs/platform-checks.md` below the GUI: the HTML server
+/// installed into WEEP's folder by the install line the app runs on the
+/// click (`servers::install_command`, run as the app runs it: in the
+/// folder, standard input closed, `CREATE_NO_WINDOW` on Windows, where
+/// the program is npm's `npm.cmd`), then found there and answering a
+/// completion after `<`. npm is told to work offline (`npm_config_offline`),
+/// so it installs from the npm cache the test is given
+/// (`npm_config_cache`) and reaches no registry; skipped without npm, without
+/// that cache, or when the cache lacks the package.
+#[test]
+fn the_html_server_installed_into_weeps_folder_answers() {
+    let Some(cache) = std::env::var_os("npm_config_cache").filter(|c| !c.is_empty()) else {
+        eprintln!("skipped: no npm_config_cache to install from offline");
+        return;
+    };
+    let row = weep_lang::server("html").unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let own = crate::servers::drive_path(std::fs::canonicalize(own.path()).unwrap());
+    let Some(install) = servers::install_command(row, &own) else {
+        eprintln!("skipped: no npm on PATH");
+        return;
+    };
+    if cfg!(windows) {
+        let ext = install.program.extension().and_then(|e| e.to_str());
+        assert_eq!(ext.map(str::to_ascii_lowercase).as_deref(), Some("cmd"));
+    }
+    std::fs::create_dir_all(&install.cwd).unwrap();
+    let mut command = std::process::Command::new(&install.program);
+    command
+        .args(&install.args)
+        .current_dir(&install.cwd)
+        .env("npm_config_cache", &cache)
+        .env("npm_config_offline", "true")
+        .env("npm_config_update_notifier", "false")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let out = command.output().unwrap();
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        eprintln!(
+            "skipped: the offline install failed (not in the cache?): {}",
+            said.lines().last().unwrap_or_default()
+        );
+        return;
+    }
+    let (_dir, root) = folder();
+    let found = servers::find(row, &root, Some(&own)).unwrap();
+    assert!(
+        found.program.starts_with(&own),
+        "{}",
+        found.program.display()
+    );
+    if cfg!(windows) {
+        assert!(found.program.to_string_lossy().ends_with(".cmd"));
+    }
+    let settings = serde_json::Map::new();
+    let mut html = Harness::start_command(
+        &found,
+        &root,
+        servers::config(row, &settings),
+        servers::sections(row, &settings),
+    );
+    let text = "<!doctype html>\n<html><body>\n<\n</body></html>\n";
+    let uri = open(&mut html, &root, "index.html", text);
+    let answer = html.ask::<Completion>(
+        60,
+        || CompletionParams {
+            text_document_position: text_position(uri.clone(), 2, 1),
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+            context: None,
+        },
+        |v| !v.is_null(),
+    );
+    let items = answer.get("items").unwrap_or(&answer).as_array().cloned();
+    let labels: Vec<String> = items
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|i| i["label"].as_str().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l == "div"), "{labels:?}");
+    html.client.shutdown();
+    drop(html);
+    // The server's `node.exe` is gone with its client: on Windows the
+    // job's kill reaches the one behind the `.cmd` shim's cmd.exe. Only
+    // this test's processes name its own scratch folder.
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | \
+             Where-Object {{ $_.CommandLine -like '*{}*' }} | \
+             ForEach-Object {{ $_.ProcessId }}",
+            own.display()
+        );
+        let left = || {
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let ids = left();
+            if ids.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "node.exe left: {ids}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }

@@ -7,7 +7,7 @@
 //! need it: the name a password is kept under, and the two decisions around a
 //! connect as plain functions.
 
-use crate::connections::{Auth, ServerTarget};
+use crate::connections::{Auth, ServerTarget, Ssh, SshAuth};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -30,6 +30,24 @@ pub fn keyring_account(server: &ServerTarget) -> String {
     if let Some(ssh) = &server.ssh {
         account.push_str(" via ");
         account.push_str(&ssh.host);
+    }
+    account
+}
+
+/// The name an SSH tunnel's key passphrase or password is kept under: the
+/// connection's beside its own password's.
+pub fn ssh_keyring_url(key: &str) -> String {
+    format!("weep://connection/{key}/ssh")
+}
+
+/// Whose the SSH secret is: the tunnel's user at its host and port, and the
+/// key file where one is named (its passphrase is the key's).
+pub fn ssh_account(ssh: &Ssh) -> String {
+    let user = ssh.user.as_deref().unwrap_or_default();
+    let mut account = format!("{user}@{}:{}", ssh.host, ssh.port.unwrap_or(22));
+    if let (SshAuth::Key, Some(key)) = (ssh.auth, &ssh.key) {
+        account.push_str(" key ");
+        account.push_str(key);
     }
     account
 }

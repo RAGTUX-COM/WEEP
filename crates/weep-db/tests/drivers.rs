@@ -741,6 +741,7 @@ fn memory(driver: Driver, options: Options) -> Open {
         auth: Auth::default(),
         home: None,
         password: None,
+        ssh_secret: None,
     }
 }
 
@@ -810,6 +811,7 @@ fn a_worker_that_cannot_connect_says_so_and_ends() {
         options: Options::default(),
         auth: Auth::default(),
         password: None,
+        ssh_secret: None,
         home: None,
     };
     let mut worker = Worker::spawn(open, || {});
@@ -1255,6 +1257,7 @@ fn a_worker_reads_the_catalog_between_statements() {
             options: Options::default(),
             auth: Auth::None,
             password: None,
+            ssh_secret: None,
             home: None,
         },
         || {},

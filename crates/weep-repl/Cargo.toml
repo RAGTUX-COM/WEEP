@@ -1,0 +1,19 @@
+[package]
+name = "weep-repl"
+description = "A language's console (REPL) for WEEP, free of gpui: the interpreter's session over its pipes, the framing of a multi-line entry, the typed history; Python's driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Every process of a language's tools starts under the workspace's chosen toolchain.
+weep-toolchain.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# SIGINT to the session's process group (Ctrl+C), SIGKILL on a restart, setsid at the start.
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

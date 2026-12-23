@@ -1,0 +1,32 @@
+// The Groovy build script. TODO: more
+plugins {
+    id 'java'
+    id "application"
+}
+
+group = 'demo'
+version = "1.0.${1 + 1}"
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.google.guava:guava:33.0.0-jre'
+    testImplementation platform("org.junit:junit-bom:5.10.0")
+}
+
+def limit = 10
+ext.flag = true
+
+task hello(type: Exec) {
+    doLast {
+        println "hello $limit ${project.name}"
+        if (limit > 3 && flag != null) { return }
+    }
+}
+
+application {
+    mainClass = 'demo.Square'
+}
+/* block */

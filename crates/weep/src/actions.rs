@@ -44,6 +44,24 @@ actions!(
     ]
 );
 
+// WEEP's own: a Markdown line's heading level and the three lists, for the
+// selection toolbar (`editor/md_select.rs`), run the same way.
+actions!(
+    markdown,
+    [
+        MdSetParagraph,
+        MdSetHeading1,
+        MdSetHeading2,
+        MdSetHeading3,
+        MdSetHeading4,
+        MdSetHeading5,
+        MdSetHeading6,
+        MdToggleBulletList,
+        MdToggleNumberedList,
+        MdToggleTaskList
+    ]
+);
+
 actions!(
     workspace,
     [
@@ -381,6 +399,8 @@ actions!(
         DebugEditWatch,
         DebugDeleteWatch,
         DebugDropFrame,
+        // The Java and Kotlin pack: Fleet's hot code replace.
+        DebugReloadChangedClasses,
         DebugQuickEvaluateExpression,
         DebugJumpToTool,
         DebugNewTool,
@@ -449,6 +469,15 @@ actions!(
         CoverageRun,
         CoverageClear,
         RunApplyFix,
+        // The C# and F# pack's rung 5 (`workspace/dotnet.rs`).
+        DotnetOpenSolution,
+        DotnetSetSolution,
+        DotnetCloseSolution,
+        DotnetBuildSolution,
+        DotnetRebuildSolution,
+        DotnetCleanSolution,
+        DotnetBuildProject,
+        DotnetRestore,
     ]
 );
 
@@ -464,7 +493,9 @@ actions!(todo, [TodoJumpToTool, TodoRefresh]);
 
 // M10: Fleet's `select-toolchain`("Show a selector for the toolchain in the
 // current context"), answered in `workspace/toolchains.rs`.
-actions!(toolchain, [SelectToolchain]);
+// The Java and Kotlin pack: Fleet's `choose-jdk`, the same selector for
+// the JDK kind whatever file is active.
+actions!(toolchain, [SelectToolchain, ChooseJdk]);
 
 // M10, the history lane (`workspace/snapshots.rs`): Fleet's ids for its
 // Snapshots tool (`fleet.plugins.localHistory.frontend`'s
@@ -539,6 +570,10 @@ actions!(
         GridExportMarkdown,
         GridExportSqlInserts,
         CsvImport,
+        // Step 17: the selection (else the loaded page) to the clipboard
+        // as a Markdown table or SQL `INSERT` statements.
+        GridCopyAsMarkdown,
+        GridCopyAsSqlInserts,
     ]
 );
 
@@ -604,5 +639,63 @@ actions!(
         NextBookmark,
         PreviousBookmark,
         BookmarksJumpToTool,
+    ]
+);
+
+// The C# and F# pack's rung 6 (`workspace/dotnet_tools.rs`): IL and
+// decompiled C# of a built assembly, JSON pasted as C# types; and the
+// test-to-tested jump, a common tool (`workspace/test_jump.rs`).
+actions!(
+    dotnet,
+    [
+        DotnetShowIlCode,
+        DotnetShowDecompiledCode,
+        DotnetPasteJsonAsClasses,
+        DotnetPasteJsonAsRecords,
+        GotoTest
+    ]
+);
+
+// The Python pack's console (`repl_tool.rs`, `workspace/repl.rs`): Fleet's
+// two ids, and WEEP's own send, interrupt and restart (`docs/weep-ids.md`).
+actions!(
+    python,
+    [
+        PythonConsoleJumpToTool,
+        PythonConsoleNewTool,
+        PythonConsoleSend,
+        PythonConsoleInterrupt,
+        PythonConsoleRestart
+    ]
+);
+
+// The C# and F# pack's rung 6 (`workspace/dotnet_tools.rs`): the packages'
+// check and its tool, EF Core's eight commands; WEEP's own ids.
+actions!(
+    dotnet,
+    [
+        DotnetPackagesJumpToTool,
+        DotnetPackagesCheck,
+        DotnetEfMigrationsAdd,
+        DotnetEfMigrationsList,
+        DotnetEfMigrationsRemove,
+        DotnetEfMigrationsScript,
+        DotnetEfDatabaseUpdate,
+        DotnetEfDatabaseDrop,
+        DotnetEfDbContextList,
+        DotnetEfDbContextInfo
+    ]
+);
+
+// The C# and F# pack's F# Interactive (rung 6, `repl_tool.rs`,
+// `workspace/repl.rs`): WEEP's own ids (Fleet has none; `docs/weep-ids.md`).
+actions!(
+    fsharp,
+    [
+        FsharpInteractiveJumpToTool,
+        FsharpInteractiveNewTool,
+        FsharpInteractiveSend,
+        FsharpInteractiveInterrupt,
+        FsharpInteractiveRestart
     ]
 );

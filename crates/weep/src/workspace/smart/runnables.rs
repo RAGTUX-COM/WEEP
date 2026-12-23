@@ -146,6 +146,8 @@ impl Workspace {
         if !debug {
             let why = format!("WEEP cannot debug '{}', only run it", config.name);
             self.notify_error("Cannot debug", why, cx);
+        } else if self.offer_missing_adapter(&config, cx) {
+            // Said with its install link, as a run.json row's debug says it.
         } else if self.launch_debug(&config, cx) {
             self.run_icons.last_run = Some(config.clone());
             self.run_icons.last_debug = Some(config);

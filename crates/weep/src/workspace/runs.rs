@@ -293,6 +293,8 @@ impl Workspace {
     /// tab ([`start_tab`]). Whether it started or waits on the "Stop and
     /// Rerun" question; a notification says why not.
     pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
+        // A toolchain gone from the disk is found again first.
+        self.toolchains_before_start(cx);
         // M9: a test configuration the Tests tool runs itself (the tests
         // lane), after its dependencies (in a run tab, through the chain's
         // gate) when it has any.
@@ -318,6 +320,11 @@ impl Workspace {
         if weep_run::python::is_row(&config.kind) {
             let extra = extra_python_paths(&self.root, &Self::settings(cx).python_extra_paths());
             weep_run::python::add_python_path(&mut command, &extra);
+        }
+        // The C# and F# pack's rung 5: Fleet's `dotnet.build.*` keys on a
+        // build row.
+        if config.kind == weep_run::dotnet::BUILD {
+            Self::dotnet_build_settings(&mut command, cx);
         }
         Ok(command)
     }
@@ -368,10 +375,11 @@ impl Workspace {
         then: Option<Then>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.toolchains_before_start(cx);
         let debug = then == Some(Then::Debug);
         let title = if debug { "Cannot debug" } else { "Cannot run" };
         let refusal = if debug {
-            self.debug_refusal(config)
+            self.debug_refusal(config, cx)
         } else {
             None
         };
@@ -514,6 +522,12 @@ impl Workspace {
         }
     }
 
+    /// Steps of their own (EF Core's build and command, the C# and F#
+    /// pack's rung 6): a new run tab, named by the last step.
+    pub(super) fn start_run_steps(&mut self, steps: Vec<RunStep>, cx: &mut Context<Self>) {
+        self.start_steps(StartTab::New, steps, None, None, cx);
+    }
+
     /// A typed command line from the popup: a tab of its own.
     fn start_run(&mut self, command: Command, name: String, kind: String, cx: &mut Context<Self>) {
         let step = RunStep {
@@ -564,8 +578,15 @@ impl Workspace {
                     // C and C++: a CMake row's configure leaves the reply
                     // its targets are read from.
                     let kind = view.read(cx).step_kind().map(str::to_string);
-                    if kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
+                    // A build tool's install: what it leaves is read again.
+                    let installed = this.reads_projects_after_run(view.read(cx).name());
+                    if installed || kind.is_some_and(|k| crate::pack::reads_projects_after(&k)) {
                         this.build_projects_read_again(cx);
+                    }
+                    // The Java and Kotlin pack: a reload's or a download's
+                    // end is told to the server that imports the project.
+                    if installed {
+                        this.servers_import_again();
                     }
                     cx.notify()
                 }
@@ -594,14 +615,22 @@ impl Workspace {
                 }
                 RunViewEvent::OpenLink(target) => this.open_link(target.clone(), cx),
                 // The C# and F# pack: a .NET run that wanted a restore.
+                // Rung 5: with the Restore offer where it names what to
+                // restore.
                 RunViewEvent::Said(text) => {
-                    this.notify(Level::Info, "The run failed", Some(text.clone()), cx)
+                    this.notify_restorable(Level::Info, "The run failed", text.clone(), cx)
                 }
             },
         )
         .detach();
         let root = self.root.clone();
-        view.update(cx, |v, _| v.set_link_root(root));
+        // The C# and F# pack's rung 6: a stack frame's place a link where
+        // its language is present.
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| {
+            v.set_link_root(root);
+            v.set_link_forms(forms);
+        });
         self.runs.push((id, view));
         let panel = self.panel_mut(Side::Bottom);
         panel.tools.push(ToolTab {

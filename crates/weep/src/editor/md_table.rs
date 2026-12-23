@@ -16,10 +16,15 @@
 //! a typed char in a table whose rows all have both pipes formats it, in
 //! one undo step with the typing, the caret kept after the char.
 //!
+//! A table so drawn never soft-wraps (RustRover's do not either): its rows
+//! are left whole (`DisplayMap::no_wrap`) and a view that wraps scrolls
+//! sideways while one is wider than it (`EditorView::scrolls_sideways`).
+//!
 //! The handles (`weep.markdown.tableHandles`) are drawn on tables whose rows
 //! all have both pipes (RustRover's, which flags the others): a bar over
 //! each column's cells on the line above the header, one left of each row
-//! but the delimiter; the pointer on one lights it, a click opens the
+//! (the delimiter's drawn too, opening nothing), a circle where two meet
+//! and on each free end; the pointer on one lights it, a click opens the
 //! toolbar above it, which an action, a key, an edit or a caret's move
 //! closes. Sizes are WEEP's estimates (`docs/fleet-probe.md`, "Markdown
 //! tables"); colours Fleet's tokens; icons WEEP's own drawings and the expui
@@ -32,11 +37,18 @@ use gpui::AnyElement;
 use weep_markdown::table::{self, Op, Table, DELIMITER};
 
 /// The bars' thickness (WEEP's estimate).
-const HANDLE: f32 = 3.;
+const HANDLE: f32 = 5.;
 /// The bars' gap to the text (WEEP's estimate).
 const HANDLE_GAP: f32 = 2.;
 /// What the pointer hits round a bar (WEEP's estimate).
 const HANDLE_HIT: f32 = 9.;
+/// A bar from `from` to `to` run `reach` past both ends: with round caps
+/// of that radius, two bars that share an end lie over each other in a
+/// circle on it.
+fn meet(from: f32, to: f32, reach: f32) -> (f32, f32) {
+    (from - reach, to.max(from) + reach)
+}
+
 /// The toolbar's gap above its bar (WEEP's estimate).
 const TOOLBAR_GAP: f32 = 3.;
 
@@ -73,17 +85,24 @@ pub(super) fn aligns_visually(view: &EditorView, cx: &App) -> bool {
         && on(cx, "weep.markdown.tableAlignVisually", true)
 }
 
-/// `hints` with the tables' room among them, in order.
+/// `hints` with the tables' room among them, in order, and the rows of
+/// the tables so drawn (sorted): those never soft-wrap, as RustRover's
+/// aligned tables never do (a wrapped row would scatter the room over its
+/// pieces), so a table wider than the view is scrolled to.
 pub(super) fn with_pads(
     hints: &[weep_lsp::inlay::Hint],
     buffer: &Buffer,
-    wrap_cols: Option<usize>,
-) -> Vec<weep_lsp::inlay::Hint> {
+) -> (Vec<weep_lsp::inlay::Hint>, Vec<usize>) {
     use weep_lsp::inlay::{Hint, Side};
     let text = buffer.text();
     let mut all = hints.to_vec();
+    let mut rows = Vec::new();
     for t in Table::all(&text) {
-        all.extend(table::pads(&text, &t, wrap_cols).into_iter().map(|p| Hint {
+        if !t.bordered() {
+            continue;
+        }
+        rows.extend(t.rows.iter().map(|r| r.line));
+        all.extend(table::pads(&text, &t, None).into_iter().map(|p| Hint {
             offset: p.offset,
             label: " ".repeat(p.cols),
             side: if p.after { Side::Previous } else { Side::Next },
@@ -92,7 +111,8 @@ pub(super) fn with_pads(
         }));
     }
     all.sort_by_key(|h| (h.offset, h.side));
-    all
+    rows.sort_unstable();
+    (all, rows)
 }
 
 /// A WEEP setting of the table's, `default` when unset.
@@ -562,7 +582,26 @@ impl EditorView {
                 px(HANDLE_HIT * zoom),
             ),
         };
+        // How far a bar runs past its end, so that two that meet lie over
+        // each other's round caps: a circle where they meet (none on the
+        // tui grid).
+        let reach = if tui.is_some() { px(0.) } else { bar / 2. };
+        // A bar's free end: a circle over its round cap, as light as where
+        // two bars meet (none on the tui grid).
+        let dot_bg = theme.scrollbar_thumb;
+        let dot = move |x: Pixels, y: Pixels| {
+            div()
+                .absolute()
+                .left(x)
+                .top(y)
+                .size(bar)
+                .rounded(bar / 2.)
+                .bg(dot_bg)
+                .into_any_element()
+        };
         let mut out = Vec::new();
+        // The bars, kept inside the text (`clip` below); the toolbar floats.
+        let mut bars: Vec<AnyElement> = Vec::new();
         for (ti, t) in tables.iter().enumerate() {
             if !t.bordered() {
                 continue;
@@ -581,20 +620,26 @@ impl EditorView {
                 .filter(|o| o.header == header.line);
             // The columns' bars, over each column's cells on the line above.
             let col_y = first.origin.y - gap - bar;
+            let mut col_ends: Option<(Pixels, Pixels)> = None;
             for (c, cell) in header.cells.iter().enumerate() {
                 // From after the pipe before it to the pipe after it, the
                 // room drawn in the cell included.
                 let x0 = if cell.range.start > header.range.start {
                     let pipe = self.char_bounds(cell.range.start - 1, false, window, cx);
-                    pipe.origin.x + pipe.size.width
+                    // The Fleet skin's bars meet on the pipe.
+                    pipe.origin.x + pipe.size.width * if tui.is_some() { 1. } else { 0.5 }
                 } else {
                     self.char_bounds(cell.range.start, false, window, cx)
                         .origin
                         .x
                 };
-                let x1 = self.char_bounds(cell.range.end, false, window, cx).origin.x;
+                let end = self.char_bounds(cell.range.end, false, window, cx);
+                let x1 = end.origin.x + end.size.width * if tui.is_some() { 0. } else { 0.5 };
+                let (x0, x1) = meet(f32::from(x0), f32::from(x1), f32::from(reach));
+                let (x0, x1) = (px(x0), px(x1));
+                col_ends = Some((col_ends.map_or(x0, |(start, _)| start), x1));
                 let lit = open.as_ref().is_some_and(|o| o.column && o.index == c);
-                out.push(self.md_handle(
+                bars.push(self.md_handle(
                     cx,
                     ElementId::NamedInteger(format!("md-col-{ti}").into(), c as u64),
                     Bounds::new(point(x0, col_y), size((x1 - x0).max(px(1.)), bar)),
@@ -605,24 +650,45 @@ impl EditorView {
                     &theme,
                 ));
             }
-            // The rows' bars, left of each row but the delimiter.
+            if let (Some((start, end)), None) = (col_ends, tui) {
+                bars.push(dot(start, col_y));
+                bars.push(dot(end - bar, col_y));
+            }
+            // The rows' bars, left of each row; the delimiter's is drawn
+            // and opens nothing (as RustRover's).
             for (r, row) in t.rows.iter().enumerate() {
-                if r == DELIMITER {
-                    continue;
-                }
                 let b = self.char_bounds(row.range.start, true, window, cx);
                 let x = b.origin.x - gap - bar;
+                if r == DELIMITER {
+                    bars.push(
+                        div()
+                            .absolute()
+                            .left(x)
+                            .top(b.origin.y - reach)
+                            .w(bar)
+                            .h(lh + reach * 2.)
+                            .when(tui.is_none(), |d| d.rounded(bar / 2.))
+                            .bg(theme.scrollbar_thumb)
+                            .into_any_element(),
+                    );
+                    continue;
+                }
                 let lit = open.as_ref().is_some_and(|o| !o.column && o.index == r);
-                out.push(self.md_handle(
+                bars.push(self.md_handle(
                     cx,
                     ElementId::NamedInteger(format!("md-row-{ti}").into(), r as u64),
-                    Bounds::new(point(x, b.origin.y), size(bar, lh)),
+                    Bounds::new(point(x, b.origin.y - reach), size(bar, lh + reach * 2.)),
                     false,
                     hit,
                     lit,
                     (header.line, false, r),
                     &theme,
                 ));
+            }
+            if tui.is_none() {
+                let x = first.origin.x - gap - bar;
+                bars.push(dot(x, first.origin.y - reach));
+                bars.push(dot(x, last.origin.y + lh - reach));
             }
             if let Some(o) = open {
                 let (x, y) = if o.column {
@@ -652,6 +718,35 @@ impl EditorView {
                     cx,
                 ));
             }
+        }
+        if !bars.is_empty() {
+            // Clipped to the text: right of the line numbers, under the sticky
+            // lines and the find bar's band, inside the view, so a bar of a
+            // table scrolled part out never lies over the tab row, the
+            // line numbers or the neighbouring pane.
+            // The rows' bars lie just left of the text, in the gutter's
+            // last pixels: the clip starts a bar and its hit room before it.
+            let left =
+                (px(self.tm.gutter_width) + self.text_offset() - gap - bar - hit).max(px(0.));
+            let top = self.top_inset + lh * self.sticky_rows.len() as f32;
+            let view = self.last_bounds.size;
+            let clip = div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w((view.width - left).max(px(0.)))
+                .h((view.height - top).max(px(0.)))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .left(-left)
+                        .top(-top)
+                        .w(view.width)
+                        .h(view.height)
+                        .children(bars),
+                );
+            out.insert(0, clip.into_any_element());
         }
         out
     }
@@ -843,5 +938,19 @@ impl EditorView {
                 .child(row)
                 .into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod meet_tests {
+    use super::meet;
+
+    #[test]
+    fn bars_that_share_an_end_lie_over_each_other_by_their_caps() {
+        let (a, b) = (meet(10., 50., 2.5), meet(50., 90., 2.5));
+        assert_eq!(a, (7.5, 52.5));
+        // The overlap is one cap's circle on the shared end.
+        assert_eq!((b.0, a.1), (47.5, 52.5));
+        assert_eq!(meet(10., 5., 0.), (10., 10.), "never inside out");
     }
 }

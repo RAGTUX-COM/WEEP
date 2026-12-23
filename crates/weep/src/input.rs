@@ -233,6 +233,12 @@ impl TextInput {
         self.content.is_empty()
     }
 
+    /// Whether some text is selected (a console's Ctrl+C copies it, else
+    /// interrupts).
+    pub fn has_selection(&self) -> bool {
+        !self.selected_range.is_empty()
+    }
+
     /// Nothing selected and nothing after the caret: Delete would do
     /// nothing here (M12: the Recent Locations list takes it then).
     pub fn caret_at_end(&self) -> bool {

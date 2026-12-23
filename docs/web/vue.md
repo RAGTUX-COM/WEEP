@@ -119,7 +119,7 @@ did not notice.
 | References and rename across `.vue` and `.ts` (`useCount` from `store.ts`: `App.vue`, `main.ts`, `store.ts`) | vtsls | `references_and_rename_cross_vue_and_ts_files` |
 | References of a scoped style's class, of a component's tag | vtsls (the class's `.card` and the template's `class="card"`; the import and the tag) | the same |
 | References anywhere | the Vue server: `[]` every time | the same |
-| The plugin given by a settings change after vtsls started (a `.ts` file first, the component later, `didChangeConfiguration` sent whole) | loaded: hover in the component's script and the relay's answers work | `the_plugin_given_after_vtsls_started_is_loaded` |
+| The plugin once vtsls runs (a `.ts` file first, the component later) | given by `didChangeConfiguration` alone it is not enough: vtsls fixes its languages at its start and hover in the component is `null` (seen 2026-12-22; an earlier pass said it loaded). WEEP starts vtsls again with it: hover and the relay's answers work | `the_plugin_is_loaded_by_vtsls_started_again` |
 | A Vue 2.7 component (Options API, `defineComponent`) | below | `a_vue_2_component` |
 
 **Merging.** The base lane asked hover and declaration in turn and gathered completion. The plan

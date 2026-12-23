@@ -93,11 +93,18 @@ struct Fixture {
 /// The fixture under `/tmp` (short paths), or `None` without `dotnet`.
 fn fixture() -> Option<Fixture> {
     servers::find_on_path("dotnet")?;
+    // Windows has no `/tmp` and no socket limit to keep under: its own
+    // temporary folder.
+    let short = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
     let dir = tempfile::Builder::new()
         .prefix("wcs")
-        .tempdir_in("/tmp")
+        .tempdir_in(short)
         .unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = resolved(dir.path());
     let root = base.join("Probe");
     let temp = base.join("t");
     let home = base.join("h");
@@ -121,12 +128,21 @@ impl Fixture {
     /// `command` with the scratch folders in its environment.
     fn scratch(&self, command: &mut crate::ServerCommand) {
         let home = self.home.display().to_string();
-        let vars = [
+        // .NET's temporary folder is `TMPDIR` on Unix, `TMP` (else
+        // `TEMP`) on Windows.
+        let temp_vars: &[&str] = if cfg!(windows) {
+            &["TMP", "TEMP"]
+        } else {
+            &["TMPDIR"]
+        };
+        let mut vars = vec![
             ("HOME", home.clone()),
             ("DOTNET_CLI_HOME", home.clone()),
             ("NUGET_PACKAGES", format!("{home}/nuget")),
-            ("TMPDIR", self.temp.display().to_string()),
         ];
+        for var in temp_vars {
+            vars.push((*var, self.temp.display().to_string()));
+        }
         command
             .env
             .retain(|(k, _)| !vars.iter().any(|(v, _)| v == k));
@@ -229,7 +245,9 @@ fn pulled(
             if let Ok(answer) = h.response(id, 60) {
                 last = crate::pull::items(&answer).unwrap_or_default();
                 let published = h.events.iter().rev().find_map(|e| match e {
-                    Event::Diagnostics(p) if p.uri == fx.program => Some(p.diagnostics.clone()),
+                    Event::Diagnostics(p) if crate::live::same_document(&p.uri, &fx.program) => {
+                        Some(p.diagnostics.clone())
+                    }
                     _ => None,
                 });
                 last.extend(published.unwrap_or_default());
@@ -553,4 +571,155 @@ fn csharp_ls_gives_csharp_smart_mode_without_the_analyzers() {
         "{}",
         &text[..200.min(text.len())]
     );
+}
+
+/// The C# and F# pack's rung 6: a quick fix whose edit is in another file
+/// (Roslyn's "Generate method" for a call into another file's class),
+/// resolved lazily (`codeAction/resolve`) and previewed whole
+/// (`preview::preview_workspace_edit`): the other file under its name, the
+/// generated method's lines marked as added.
+#[test]
+fn roslyn_ls_previews_a_fix_in_another_file() {
+    use lsp_types::request::CodeActionResolveRequest;
+    let Some(fx) = fixture() else {
+        eprintln!("skipped: no dotnet on PATH");
+        return;
+    };
+    // The project gets a second file and the program a call into it.
+    let shapes = "namespace Probe;\n\npublic static class Shapes\n{\n}\n";
+    std::fs::write(fx.root.join("Shapes.cs"), shapes).unwrap();
+    let program = "namespace Probe;\n\npublic static class Program\n{\n    public static int Main()\n    {\n        return Shapes.Scale(2);\n    }\n}\n";
+    std::fs::write(fx.root.join("Program.cs"), program).unwrap();
+    let row = weep_lang::server("roslyn").unwrap();
+    let mut command = match servers::find(row, &fx.root, None) {
+        Ok(c) => c,
+        Err(m) => {
+            eprintln!("skipped: {}", m.summary());
+            return;
+        }
+    };
+    if command
+        .program
+        .file_name()
+        .is_some_and(|n| n == "csharp-ls")
+    {
+        eprintln!("skipped: roslyn-ls is not on PATH");
+        return;
+    }
+    fx.scratch(&mut command);
+    let settings = serde_json::Map::new();
+    let mut h = Harness::start_command(
+        &command,
+        &fx.root,
+        servers::config(row, &settings),
+        servers::sections(row, &settings),
+    );
+    if let Some(open) = command.program_row().and_then(|p| p.open_projects.as_ref()) {
+        let files = [fx.root.join("Probe.csproj"), fx.root.join("Program.cs")];
+        let (method, params) = crate::projects::opening(open, &fx.root, files).unwrap();
+        h.client.notify_raw(method, params);
+    }
+    h.client
+        .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: fx.program.clone(),
+                language_id: "csharp".into(),
+                version: 1,
+                text: program.into(),
+            },
+        });
+    let diagnostics = pulled(&mut h, &fx, 180, |codes| {
+        codes.iter().any(|c| c == "CS0117")
+    });
+    let missing: Vec<Diagnostic> = diagnostics
+        .into_iter()
+        .filter(|d| code(d) == "CS0117")
+        .collect();
+    let actions = h.ask::<CodeActionRequest>(
+        60,
+        || CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: fx.program.clone(),
+            },
+            range: missing[0].range,
+            context: CodeActionContext {
+                diagnostics: missing.clone(),
+                only: None,
+                trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        },
+        |v| {
+            v.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|x| x["title"].as_str().is_some_and(|t| t.contains("Scale")))
+            })
+        },
+    );
+    let generate = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Generate method"))
+        })
+        .unwrap_or_else(|| panic!("{actions:#}"))
+        .clone();
+    // Sent without its edit: resolved only when the preview asks.
+    assert!(generate.get("edit").is_none(), "{generate:#}");
+    let action: lsp_types::CodeAction = serde_json::from_value(generate).unwrap();
+    let resolved =
+        h.ask::<CodeActionResolveRequest>(60, || action.clone(), |v| v.get("edit").is_some());
+    let resolved: lsp_types::CodeAction = serde_json::from_value(resolved).unwrap();
+    let edit = resolved.edit.unwrap();
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
+    let root = fx.root.clone();
+    let name = |p: &std::path::Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
+    let lines = crate::preview::preview_workspace_edit(
+        &edit,
+        h.client.encoding(),
+        crate::preview::Options::default(),
+        crate::path(&fx.program).as_deref(),
+        &read,
+        &name,
+    );
+    let shown: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            if l.heading {
+                format!("# {}", l.text)
+            } else {
+                l.text.clone()
+            }
+        })
+        .collect();
+    assert_eq!(
+        shown.first().map(String::as_str),
+        Some("# Shapes.cs"),
+        "{shown:#?}"
+    );
+    assert!(shown.iter().any(|l| l.contains("Scale(int")), "{shown:#?}");
+    assert!(!shown.iter().any(|l| l == "# Program.cs"), "{shown:#?}");
+    let added = lines.iter().find(|l| l.text.contains("Scale(int")).unwrap();
+    assert!(
+        added
+            .spans
+            .iter()
+            .all(|(_, m)| *m == crate::preview::Mark::Added),
+        "{added:?}"
+    );
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

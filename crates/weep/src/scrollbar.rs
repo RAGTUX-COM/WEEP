@@ -395,6 +395,40 @@ pub fn zone(thin: f32, m: &Metrics) -> f32 {
     m.scrollbar_hit.max(wide(thin, m))
 }
 
+/// How a bar is drawn: the thumb `thin` across at rest and `wide` under the
+/// pointer or held, the track ending `short` of the bar's end; `square`
+/// (`weep.scrollbar.thumb` `vscode`), square ends with corners rounded by
+/// `corner`, and no track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub thin: f32,
+    pub wide: f32,
+    pub short: f32,
+    pub square: bool,
+    pub corner: f32,
+}
+
+impl Shape {
+    /// The shape of a bar whose idle thumb is `thin` wide.
+    pub fn of(thin: f32, m: &Metrics) -> Shape {
+        Shape {
+            thin,
+            wide: wide(thin, m),
+            short: m.scrollbar_track_end,
+            square: m.scrollbar_square > 0.,
+            corner: m.scrollbar_square,
+        }
+    }
+
+    fn radius(&self, across: f32) -> f32 {
+        if self.square {
+            self.corner.min(across / 2.)
+        } else {
+            across / 2.
+        }
+    }
+}
+
 /// A fade's level `elapsed` ms after it turned from `from` towards `to`:
 /// there after `SCROLLBAR_FADE_MS`, the steps getting smaller.
 pub fn fade(from: f32, to: f32, elapsed: f32) -> f32 {
@@ -504,6 +538,9 @@ pub struct BarState {
     seen: Option<(f32, Option<Instant>)>,
     /// The moment a timer was last set for: when the lingering thumb starts to go.
     wake: Option<Instant>,
+    /// `keep`'s: the thumb is held there, and when it last stopped being.
+    kept: bool,
+    left: Option<Instant>,
 }
 
 impl Default for BarState {
@@ -515,6 +552,8 @@ impl Default for BarState {
             idle: Fade::OFF,
             seen: None,
             wake: None,
+            kept: false,
+            left: None,
         }
     }
 }
@@ -535,7 +574,7 @@ impl BarState {
             Some(_) => {}
             None => self.seen = Some((scroll, None)),
         }
-        let lingering = self.since_scroll(now).is_some_and(lingers);
+        let lingering = self.kept || self.since_shown(now).is_some_and(lingers);
         self.idle.turn(if lingering { 1. } else { 0. }, now);
         let idle = if idle_shown { 1. } else { self.idle.level(now) };
         Look {
@@ -545,8 +584,23 @@ impl BarState {
         }
     }
 
-    fn since_scroll(&self, now: Instant) -> Option<f32> {
-        let at = self.seen?.1?;
+    /// VS Code's rule for a bar not always shown: its thumb is there while
+    /// `present` (the pointer over what it scrolls) and lingers from the
+    /// moment that ends, as after a scroll. Before `frame`.
+    pub fn keep(&mut self, present: bool, now: Instant) {
+        if self.kept && !present {
+            self.left = Some(now);
+        }
+        self.kept = present;
+    }
+
+    /// When the thumb last had a reason to show: a scroll, or `keep`'s end.
+    fn shown_at(&self) -> Option<Instant> {
+        self.seen.and_then(|seen| seen.1).max(self.left)
+    }
+
+    fn since_shown(&self, now: Instant) -> Option<f32> {
+        let at = self.shown_at()?;
         Some(now.saturating_duration_since(at).as_secs_f32() * 1000.)
     }
 
@@ -560,10 +614,10 @@ impl BarState {
     /// When the lingering thumb starts to go, if that is still ahead and no
     /// timer was set for it yet (the caller sets one).
     pub fn wake_at(&mut self, idle_shown: bool, now: Instant) -> Option<Duration> {
-        if idle_shown {
+        if idle_shown || self.kept {
             return None;
         }
-        let at = self.seen?.1?;
+        let at = self.shown_at()?;
         let due = at + Duration::from_secs_f32(metrics::SCROLLBAR_LINGER_MS / 1000.);
         if due <= now || self.wake == Some(due) {
             return None;
@@ -608,18 +662,19 @@ fn strip(bounds: Bounds<Pixels>, axis: Axis, across: f32, start: f32, len: f32) 
 
 /// The track: `wide` across along the far edge of `bounds`, over its length
 /// less `short` at the end, with round ends; there only as far as the
-/// hovered look is.
+/// hovered look is, and never for a square bar.
 pub fn paint_track(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     axis: Axis,
     look: &Look,
-    (wide, short): (f32, f32),
+    shape: &Shape,
     theme: &Theme,
 ) {
-    if look.hover <= 0. {
+    if look.hover <= 0. || shape.square {
         return;
     }
+    let (wide, short) = (shape.wide, shape.short);
     let length = (f32::from(bounds.size.along(axis)) - short).max(0.);
     window.paint_quad(
         fill(
@@ -637,10 +692,14 @@ pub fn paint_thumb(
     axis: Axis,
     thumb: &Thumb,
     look: &Look,
-    (thin, wide): (f32, f32),
+    shape: &Shape,
     theme: &Theme,
 ) {
-    let across = if look.is_wide() { wide } else { thin };
+    let across = if look.is_wide() {
+        shape.wide
+    } else {
+        shape.thin
+    };
     let color = thumb_stop(
         look,
         stop(theme.scrollbar_thumb),
@@ -655,7 +714,7 @@ pub fn paint_thumb(
             strip(bounds, axis, across, thumb.start, thumb.len),
             hsla(color),
         )
-        .corner_radii(Corners::all(px(across / 2.))),
+        .corner_radii(Corners::all(px(shape.radius(across)))),
     );
 }
 
@@ -732,7 +791,7 @@ pub fn bar(
     let key = ElementId::NamedChild(Arc::new(id.into()), "bar".into());
     let state: Entity<BarState> = window.use_keyed_state(key, cx, |_, _| BarState::default());
     let theme = theme.clone();
-    let (wide, min, short) = (wide(thin, m), m.scrollbar_thumb_min, m.scrollbar_track_end);
+    let (shape, min) = (Shape::of(thin, m), m.scrollbar_thumb_min);
     let prepaint_source = source.clone();
     canvas(
         move |bounds, window, _| {
@@ -767,8 +826,8 @@ pub fn bar(
                     s.wake_at(idle_shown, now),
                 )
             });
-            paint_track(window, bounds, axis, &look, (wide, short), &theme);
-            paint_thumb(window, bounds, axis, &thumb, &look, (thin, wide), &theme);
+            paint_track(window, bounds, axis, &look, &shape, &theme);
+            paint_thumb(window, bounds, axis, &thumb, &look, &shape, &theme);
             if animating {
                 window.request_animation_frame();
             }
@@ -938,6 +997,18 @@ mod tests {
         assert_eq!(wide(m.scrollbar_thumb, &m), 8.);
         assert_eq!(zone(m.scrollbar_thumb, &m), 12.);
         assert!(near(wide(m.popup_scrollbar_thumb, &m), 6.67));
+        // VS Code's: 14 at rest and under the pointer, square with corners
+        // rounded by 3, a 20 px least length.
+        let code = weep_settings::Settings::parse(r#"{"weep.scrollbar.thumb": "vscode"}"#).unwrap();
+        let v = Metrics::for_settings(1., &code);
+        let shape = Shape::of(v.scrollbar_thumb, &v);
+        assert_eq!((shape.thin, shape.wide, shape.square), (14., 14., true));
+        assert_eq!((shape.radius(14.), zone(v.scrollbar_thumb, &v)), (3., 14.));
+        assert_eq!(shape.radius(4.), 2.);
+        assert_eq!(v.scrollbar_thumb_min, 20.);
+        assert_eq!(Metrics::for_settings(2., &code).scrollbar_thumb, 28.);
+        let s = Shape::of(m.scrollbar_thumb, &m);
+        assert_eq!((s.square, s.radius(8.)), (false, 4.));
         // A zoomed bar scales, zone and all.
         let m = Metrics::at(2.);
         assert_eq!(wide(m.scrollbar_thumb, &m), 16.);
@@ -1005,6 +1076,23 @@ mod tests {
         s.frame(false, 80., false, ms(3300));
         let look = s.frame(false, 80., false, ms(3500));
         assert_eq!((look.hover, look.press, look.idle), (0., 0., 1.));
+        // Kept (VS Code's bar, the pointer over the editor): there with no
+        // scroll and no timer, then lingering from the moment it is let go.
+        let mut k = BarState::default();
+        k.keep(true, ms(0));
+        k.frame(false, 0., false, ms(0));
+        assert_eq!(k.frame(false, 0., false, ms(200)).idle, 1.);
+        assert_eq!(k.wake_at(false, ms(200)), None);
+        assert_eq!(k.frame(false, 0., false, ms(5000)).idle, 1.);
+        k.keep(false, ms(5000));
+        assert_eq!(k.frame(false, 0., false, ms(5000)).idle, 1.);
+        assert_eq!(
+            k.wake_at(false, ms(5000)),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(k.frame(false, 0., false, ms(6400)).idle, 1.);
+        k.frame(false, 0., false, ms(6500));
+        assert_eq!(k.frame(false, 0., false, ms(6700)).idle, 0.);
         // The editor's thumb is always there and needs no timer.
         let mut e = BarState::default();
         assert_eq!(e.frame(false, 0., true, ms(0)).idle, 1.);

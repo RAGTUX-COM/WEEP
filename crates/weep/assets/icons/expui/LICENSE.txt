@@ -24,3 +24,13 @@ without a header of their own are under it as the rest):
 - `python/python.svg` and `python_dark.svg`:
   python/python-parser/resources/icons/com/jetbrains/python/parser/expui, the Python file's
   icon (`PythonParserIcons.PythonFile`).
+
+The proofreading icons (2026-12-21, the corner's counters of grammar errors, typos and style
+suggestions, drawn in their own colours, `assets::COLOUR_ICONS`), fetched from
+intellij-community at commit ae6940298913bf34889b21af4c90de83ce835473, Apache 2.0:
+
+- `general/inspections/inspectionsTypos.svg`, `inspectionsGrammar.svg` and their `_dark`
+  variants: platform/icons/src/expui/general/inspections.
+- `grazie/styleSuggestion.svg` and `styleSuggestion_dark.svg`:
+  plugins/grazie/src/main/resources/icons/StyleSuggestion.svg and its `_dark` variant (the
+  proofreading plugin's own icon; no header of its own, under the repository's licence).

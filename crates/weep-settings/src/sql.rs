@@ -40,6 +40,27 @@ impl Settings {
         self.bool("weep.database.hints.setOperations")
             .unwrap_or(true)
     }
+
+    /// `weep.database.hints.innerJoin`: after an inner `JOIN`, how many
+    /// rows of each side a row of the other meets. Default true.
+    pub fn weep_database_hints_inner_join(&self) -> bool {
+        self.bool("weep.database.hints.innerJoin").unwrap_or(true)
+    }
+
+    /// `weep.database.hints.leftJoin`: the same after a `LEFT JOIN`.
+    pub fn weep_database_hints_left_join(&self) -> bool {
+        self.bool("weep.database.hints.leftJoin").unwrap_or(true)
+    }
+
+    /// `weep.database.hints.rightJoin`: the same after a `RIGHT JOIN`.
+    pub fn weep_database_hints_right_join(&self) -> bool {
+        self.bool("weep.database.hints.rightJoin").unwrap_or(true)
+    }
+
+    /// `weep.database.hints.fullJoin`: the same after a `FULL JOIN`.
+    pub fn weep_database_hints_full_join(&self) -> bool {
+        self.bool("weep.database.hints.fullJoin").unwrap_or(true)
+    }
 }
 
 #[cfg(test)]
@@ -54,14 +75,20 @@ mod tests {
         assert!(s.weep_database_hints_insert_select());
         assert!(s.weep_database_hints_star());
         assert!(s.weep_database_hints_set_operations());
+        assert!(s.weep_database_hints_inner_join());
+        assert!(s.weep_database_hints_left_join());
+        assert!(s.weep_database_hints_right_join());
+        assert!(s.weep_database_hints_full_join());
         let s = Settings::parse(
             r#"{"weep.database.runFileOutsideStatement": true, "weep.database.hints.star": false,
-                "weep.database.hints.setOperations": false}"#,
+                "weep.database.hints.setOperations": false, "weep.database.hints.leftJoin": false}"#,
         )
         .unwrap();
         assert!(s.weep_database_run_file_outside_statement());
         assert!(!s.weep_database_hints_star());
         assert!(!s.weep_database_hints_set_operations());
         assert!(s.weep_database_hints_insert_values());
+        assert!(!s.weep_database_hints_left_join());
+        assert!(s.weep_database_hints_full_join());
     }
 }

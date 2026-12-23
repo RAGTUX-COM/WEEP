@@ -167,7 +167,7 @@ struct Fixture {
 fn fixture() -> Result<Fixture, String> {
     let dotnet = servers::find_on_path("dotnet").ok_or("no dotnet on PATH")?;
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = resolved(dir.path());
     let root = base.join("ws");
     let app = root.join("App");
     std::fs::create_dir_all(&app).unwrap();
@@ -242,7 +242,9 @@ fn diagnostics(
     good: impl Fn(&[Diagnostic]) -> bool,
 ) -> Vec<Diagnostic> {
     h.wait(secs, |e| match e {
-        Event::Diagnostics(p) if &p.uri == uri && good(&p.diagnostics) => {
+        Event::Diagnostics(p)
+            if crate::live::same_document(&p.uri, uri) && good(&p.diagnostics) =>
+        {
             Some(p.diagnostics.clone())
         }
         _ => None,
@@ -399,9 +401,10 @@ fn fsautocomplete_serves_a_project() {
         |v| !v.is_null(),
     );
     let target = definition.get(0).unwrap_or(&definition);
-    assert_eq!(
-        target["uri"].as_str(),
-        Some(fx.lib.as_str()),
+    // By the file named (`file:///c%3A/…` on Windows to WEEP's `c:`).
+    let named: Option<Uri> = target["uri"].as_str().and_then(|u| u.parse().ok());
+    assert!(
+        named.is_some_and(|u| crate::live::same_document(&u, &fx.lib)),
         "{definition}"
     );
     assert_eq!(target["range"]["start"]["line"], 3, "{definition}");
@@ -490,7 +493,9 @@ fn a_script_needs_no_project() {
     assert!(hover.to_string().contains("twice"), "{hover}");
     assert!(hover.to_string().contains("int"), "{hover}");
     let found = h.wait(60, |e| match e {
-        Event::Diagnostics(p) if p.uri == fx.script => Some(p.diagnostics.clone()),
+        Event::Diagnostics(p) if crate::live::same_document(&p.uri, &fx.script) => {
+            Some(p.diagnostics.clone())
+        }
         _ => None,
     });
     let errors: Vec<Diagnostic> = found
@@ -603,10 +608,15 @@ fn a_missing_fantomas_is_said_and_never_installed() {
         }
     };
     command.set_state_folder(&fx.cache, &fx.root);
-    // `PATH` without the folders that hold a `fantomas`.
+    // `PATH` without the folders that hold a `fantomas` (on Windows
+    // `fantomas.exe`, or a `.cmd` shim).
     let path = std::env::var_os("PATH").unwrap_or_default();
     let kept: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|dir| !dir.join("fantomas").exists())
+        .filter(|dir| {
+            ["fantomas", "fantomas.exe", "fantomas.cmd"]
+                .iter()
+                .all(|name| !dir.join(name).exists())
+        })
         .collect();
     let path = std::env::join_paths(kept).unwrap();
     command
@@ -645,9 +655,11 @@ fn a_missing_fantomas_is_said_and_never_installed() {
         !fx.root.join(".config").exists(),
         "a tool manifest was made"
     );
-    let home_tools = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".dotnet/tools"));
+    let home_tools = weep_toolchain::home().map(|home| home.join(".dotnet").join("tools"));
     assert!(
-        home_tools.is_none_or(|tools| !tools.join("fantomas").exists()),
+        home_tools.is_none_or(|tools| ["fantomas", "fantomas.exe"]
+            .iter()
+            .all(|n| !tools.join(n).exists())),
         "fantomas was installed globally"
     );
 }
@@ -670,7 +682,9 @@ fn a_scripts_package_reference_meets_the_dead_proxy() {
     let uri = crate::uri(&file).unwrap();
     open(&mut h, &uri, text);
     let found = h.wait(120, |e| match e {
-        Event::Diagnostics(p) if p.uri == uri && !p.diagnostics.is_empty() => {
+        Event::Diagnostics(p)
+            if crate::live::same_document(&p.uri, &uri) && !p.diagnostics.is_empty() =>
+        {
             Some(p.diagnostics.clone())
         }
         _ => None,
@@ -717,4 +731,15 @@ fn its_settings_reach_it() {
     let hints = crate::inlay::hints(hints, &index, h.client.encoding());
     let total = PROGRAM.find("total").unwrap() + "total".len();
     assert!(!hints.iter().any(|hint| hint.offset == total), "{hints:#?}");
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

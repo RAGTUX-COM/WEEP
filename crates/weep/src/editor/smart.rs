@@ -75,6 +75,10 @@ pub struct SignaturePopup {
     help: SignatureHelp,
 }
 
+/// How long a documentation card with a link stays after the pointer left
+/// its symbol, for the pointer to reach the card (an estimate).
+const HOVER_LINGER: Duration = Duration::from_millis(300);
+
 pub struct HoverPopup {
     pub(super) lines: Vec<Line>,
     /// The char the popup sits over.
@@ -83,7 +87,156 @@ pub struct HoverPopup {
     /// anywhere in it without closing the popup.
     range: Option<Range<usize>>,
     pub(super) from_mouse: bool,
+    /// How far the card was dragged from where it opened, and the size it
+    /// was given by its edges (none: as wide and high as its text asks).
+    moved: Point<Pixels>,
+    size: Option<gpui::Size<Pixels>>,
+    /// Its "⋮" menu is open: the card then stays.
+    menu: bool,
 }
+
+/// What of the documentation card a press took hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HoverGrip {
+    Move,
+    Right,
+    Bottom,
+    Corner,
+}
+
+/// A drag of the documentation card: the grip, where the press was, and
+/// the card's offset and size then.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HoverDrag {
+    grip: HoverGrip,
+    from: Point<Pixels>,
+    moved: Point<Pixels>,
+    size: gpui::Size<Pixels>,
+}
+
+/// The card's offset and size after a drag by `(dx, dy)`: moved whole, or
+/// an edge taken along, never under [`HOVER_MIN`].
+pub(super) fn hover_dragged(
+    grip: HoverGrip,
+    moved: (f32, f32),
+    size: (f32, f32),
+    (dx, dy): (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let wide = (size.0 + dx).max(HOVER_MIN.0);
+    let high = (size.1 + dy).max(HOVER_MIN.1);
+    match grip {
+        HoverGrip::Move => ((moved.0 + dx, moved.1 + dy), size),
+        HoverGrip::Right => (moved, (wide, size.1)),
+        HoverGrip::Bottom => (moved, (size.0, high)),
+        HoverGrip::Corner => (moved, (wide, high)),
+    }
+}
+
+/// The rows a card's text takes at `chars` to a row (an estimate, for
+/// where the card is put before it is laid out): prose wrapped, code and
+/// rules one each.
+pub(super) fn hover_rows(lines: &[Line], chars: usize) -> usize {
+    let chars = chars.max(1);
+    lines
+        .iter()
+        .map(|l| match l.code || l.separator {
+            true => 1,
+            false => l.text.chars().count().div_ceil(chars).max(1),
+        })
+        .sum()
+}
+
+/// A place in a card's text: its line and the byte in it.
+pub(super) type CardPlace = (usize, usize);
+
+/// What of a line of `len` bytes, the card's line `line`, a selection
+/// from `sel.0` to `sel.1` (either way round) covers.
+pub(super) fn card_selected(
+    line: usize,
+    len: usize,
+    sel: (CardPlace, CardPlace),
+) -> Option<Range<usize>> {
+    let (from, to) = if sel.0 <= sel.1 { sel } else { (sel.1, sel.0) };
+    if from == to || line < from.0 || line > to.0 {
+        return None;
+    }
+    let start = if line == from.0 { from.1.min(len) } else { 0 };
+    let end = if line == to.0 { to.1.min(len) } else { len };
+    (start < end || (line != to.0 && len == 0)).then_some(start..end.max(start))
+}
+
+/// The text a selection covers, a line break between the lines.
+pub(super) fn card_selection_text(lines: &[Line], sel: (CardPlace, CardPlace)) -> String {
+    let (from, to) = if sel.0 <= sel.1 { sel } else { (sel.1, sel.0) };
+    let mut out: Vec<&str> = Vec::new();
+    for (ix, line) in lines.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let text = line.text.as_str();
+        let cut = |at: usize| {
+            (0..=at.min(text.len()))
+                .rev()
+                .find(|i| text.is_char_boundary(*i))
+        };
+        let start = if ix == from.0 {
+            cut(from.1).unwrap_or(0)
+        } else {
+            0
+        };
+        let end = if ix == to.0 {
+            cut(to.1).unwrap_or(0)
+        } else {
+            text.len()
+        };
+        out.push(&text[start.min(end)..end]);
+    }
+    out.join("\n")
+}
+
+/// A line's text as pieces drawn alike, in order, none overlapping: each
+/// with whether it is inline code, the link it is, and whether it is
+/// selected. Text that is none of these is left out.
+pub(super) fn card_pieces(
+    len: usize,
+    runs: &[weep_lsp::markup::Run],
+    selected: Option<Range<usize>>,
+) -> Vec<(Range<usize>, bool, Option<usize>, bool)> {
+    let mut cuts: Vec<usize> = vec![0, len];
+    for r in runs {
+        cuts.extend([r.range.start.min(len), r.range.end.min(len)]);
+    }
+    if let Some(s) = &selected {
+        cuts.extend([s.start.min(len), s.end.min(len)]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|w| {
+            let run = runs
+                .iter()
+                .position(|r| r.range.start <= w[0] && w[1] <= r.range.end);
+            let code = run.is_some_and(|r| runs[r].code);
+            let link = run.filter(|r| runs[*r].link.is_some());
+            let sel = selected
+                .as_ref()
+                .is_some_and(|s| s.start <= w[0] && w[1] <= s.end);
+            (code || link.is_some() || sel).then_some((w[0]..w[1], code, link, sel))
+        })
+        .collect()
+}
+
+/// The card's text size after a step up or down: a tenth at a time,
+/// between half and twice the interface's.
+pub(super) fn card_zoom_step(zoom: f32, up: bool) -> f32 {
+    let step = if up { 0.1 } else { -0.1 };
+    (((zoom + step) * 10.).round() / 10.).clamp(0.5, 2.)
+}
+
+/// How many cards Back reaches.
+const HOVER_HISTORY: usize = 20;
+
+/// The smallest a card is dragged to, and the width of the bands along
+/// its right and bottom edges that resize it (estimates).
+const HOVER_MIN: (f32, f32) = (220., 96.);
+const HOVER_BAND: f32 = 6.;
 
 /// What the view keeps for Smart Mode.
 #[derive(Default)]
@@ -117,6 +270,25 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+    /// The pointer is on the documentation card itself, which then stays
+    /// (a link in it can be clicked), and the wait a card with a link is
+    /// given for the pointer to reach it ([`HOVER_LINGER`]).
+    over_hover: bool,
+    hover_close: Option<Task<()>>,
+    /// The card being moved or resized, and where it was last laid out
+    /// (window coordinates), for the size a resize starts from.
+    pub(super) hover_drag: Option<HoverDrag>,
+    hover_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The card's lines as laid out in this frame, by line, for the place
+    /// under the pointer; its selection (anchor, head) and whether the
+    /// button is still down on it.
+    hover_texts: Rc<std::cell::RefCell<Vec<(usize, gpui::TextLayout)>>>,
+    pub(super) hover_select: Option<(CardPlace, CardPlace)>,
+    pub(super) hover_selecting: bool,
+    /// The cards shown, the oldest first, and the one showing: the
+    /// menu's Back and Forward.
+    hover_history: Vec<Vec<Line>>,
+    hover_at: usize,
     /// Closes the completion and parameter info when the focus leaves the
     /// view (the sweep, live 19-24: the completion stayed drawn over the
     /// editor after the focus went to the terminal and the file reloaded).
@@ -567,12 +739,28 @@ impl EditorView {
                 return;
             }
         }
+        self.smart.over_hover = false;
+        self.smart.hover_close = None;
+        self.smart.hover_select = None;
+        self.smart.hover_selecting = false;
+        if !lines.is_empty() && self.smart.hover_history.last() != Some(&lines) {
+            let history = &mut self.smart.hover_history;
+            history.push(lines.clone());
+            if history.len() > HOVER_HISTORY {
+                history.remove(0);
+            }
+        }
+        self.smart.hover_at = self.smart.hover_history.len().saturating_sub(1);
         self.smart.hover = (!lines.is_empty()).then_some(HoverPopup {
             lines,
             anchor,
             range,
             from_mouse,
+            moved: Point::default(),
+            size: None,
+            menu: false,
         });
+        self.smart.hover_drag = None;
         cx.notify();
     }
 
@@ -740,6 +928,10 @@ impl EditorView {
         }
         // A Markdown table's toolbar (`editor/md_table.rs`).
         if self.md_table_close(cx) {
+            return;
+        }
+        // A Markdown selection's toolbar (`editor/md_select.rs`).
+        if self.md_select_close(cx) {
             return;
         }
         if self.smart.completion.take().is_some() {
@@ -1094,6 +1286,17 @@ impl EditorView {
         if !self.smart.on || !self.options.problem_tooltip {
             return;
         }
+        // On the card: it stays, and nothing under it is asked about.
+        let held = self.smart.hover.as_ref().is_some_and(|h| h.menu);
+        if (self.smart.over_hover
+            || held
+            || self.smart.hover_drag.is_some()
+            || self.smart.hover_selecting)
+            && self.smart.hover.is_some()
+        {
+            self.smart.hover_close = None;
+            return;
+        }
         let offset = self.offset_at_point(position, cx);
         if offset == self.smart.pointer_offset {
             return;
@@ -1107,9 +1310,20 @@ impl EditorView {
                 && offset.is_some_and(|o| {
                     h.range.as_ref().is_some_and(|r| r.contains(&o)) || o == h.anchor
                 });
-            if h.from_mouse && !inside {
-                self.smart.hover = None;
-                cx.notify();
+            if inside {
+                self.smart.hover_close = None;
+            } else if h.from_mouse && self.smart.hover_close.is_none() {
+                // The card waits for the pointer to reach it.
+                self.smart.hover_close = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(HOVER_LINGER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.smart.hover_close = None;
+                        if !this.smart.over_hover {
+                            this.smart.hover = None;
+                            cx.notify();
+                        }
+                    });
+                }));
             }
         }
         let Some(offset) = offset else { return };
@@ -1206,7 +1420,7 @@ impl EditorView {
         } else {
             line.display_range(col, col).start
         };
-        let x = shaped.x_for_index(byte);
+        let x = shaped.x_for_index(byte) + self.wrap_x_at(at);
         let lh = self.line_height();
         let d = self.map.display_row(at.row, at.column);
         Bounds::new(
@@ -1595,8 +1809,7 @@ impl EditorView {
             let lines = if docs.is_empty() {
                 vec![Line {
                     text: "No documentation".into(),
-                    code: false,
-                    separator: false,
+                    ..Line::default()
                 }]
             } else {
                 docs
@@ -1623,8 +1836,61 @@ impl EditorView {
     pub(super) fn markup_lines(lines: &[Line], theme: &Theme, m: &Metrics) -> Vec<AnyElement> {
         lines
             .iter()
-            .map(|line| {
-                if line.separator {
+            .enumerate()
+            .map(|(ix, line)| {
+                if let Some(url) = line.link.clone() {
+                    // A line that is a link: opened on a click alone.
+                    div()
+                        .id(("hover-link", ix))
+                        .line_height(px(m.smart_popup_line))
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .child(SharedString::from(format!("{} ↗", line.text)))
+                        .on_click(move |_, _, cx| {
+                            if crate::markdown_preview::openable_url(&url) {
+                                cx.open_url(&url);
+                            }
+                        })
+                        .into_any_element()
+                } else if !line.runs.is_empty() {
+                    // Prose with inline code (a chip) and links.
+                    let highlights = line.runs.iter().map(|r| {
+                        let style = gpui::HighlightStyle {
+                            color: r.link.is_some().then_some(theme.link),
+                            background_color: r.code.then_some(theme.background_primary),
+                            ..Default::default()
+                        };
+                        (r.range.clone(), style)
+                    });
+                    let styled = gpui::StyledText::new(SharedString::from(line.text.clone()))
+                        .with_highlights(highlights);
+                    let (ranges, urls): (Vec<_>, Vec<_>) = line
+                        .runs
+                        .iter()
+                        .filter_map(|r| Some((r.range.clone(), r.link.clone()?)))
+                        .unzip();
+                    let text = if ranges.is_empty() {
+                        styled.into_any_element()
+                    } else {
+                        gpui::InteractiveText::new(("hover-runs", ix), styled)
+                            .on_click(ranges, move |link, _, cx| {
+                                if crate::markdown_preview::openable_url(&urls[link]) {
+                                    cx.open_url(&urls[link]);
+                                }
+                            })
+                            .into_any_element()
+                    };
+                    div()
+                        .line_height(px(m.smart_popup_line))
+                        .child(text)
+                        .into_any_element()
+                } else if line.title {
+                    div()
+                        .line_height(px(m.smart_popup_line))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(line.text.clone()))
+                        .into_any_element()
+                } else if line.separator {
                     div()
                         .h(px(1.))
                         .my(px(m.smart_popup_pad_y / 2.))
@@ -1777,27 +2043,516 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (anchor_offset, at_caret, lines) = {
+        let (anchor_offset, at_caret, lines, moved, sized, menu) = {
             let h = self.smart.hover.as_ref().expect("open");
-            (h.anchor, !h.from_mouse, h.lines.clone())
+            (
+                h.anchor,
+                !h.from_mouse,
+                h.lines.clone(),
+                h.moved,
+                h.size,
+                h.menu,
+            )
         };
         let anchor = self.char_bounds(anchor_offset, at_caret, window, cx);
-        let shown = lines.len().min(
-            ((m.smart_popup_max_height - 2. * m.smart_popup_pad_y) / m.smart_popup_line) as usize,
-        );
-        let height = px(shown as f32 * m.smart_popup_line + 2. * m.smart_popup_pad_y + 2.);
-        let y = Self::place_above(anchor, height, bounds, lh, px(m.completion_gap_y));
         let x = anchor.origin.x.max(px(0.));
-        vec![Self::frame(theme, m, point(x, y))
-            .max_w(px(m.smart_popup_max_width).min(bounds.size.width - x))
-            .max_h(px(m.smart_popup_max_height))
-            .overflow_hidden()
-            .px(px(m.smart_popup_pad_x))
-            .py(px(m.smart_popup_pad_y))
+        let max_w = px(m.smart_popup_max_width).min(bounds.size.width - x);
+        let foot = m.icon_size + m.smart_popup_pad_y;
+        // The card's own text size (its menu's rows), as a Metrics.
+        let zoom = cx
+            .global::<AppSettings>()
+            .settings
+            .weep_editor_documentation_zoom();
+        let zoomed = Metrics {
+            ui_font_size: m.ui_font_size * zoom,
+            smart_popup_line: m.smart_popup_line * zoom,
+            ..*m
+        };
+        let texts = self.card_lines(&lines, theme, &zoomed);
+        // Where it opens: by the rows its text will take, more or less.
+        let inner = f32::from(max_w) - 2. * m.smart_popup_pad_x;
+        let rows = hover_rows(&lines, (inner / (m.ui_font_size * 0.55)) as usize);
+        let height = px(
+            (rows as f32 * m.smart_popup_line + 2. * m.smart_popup_pad_y + foot + 2.)
+                .min(m.smart_popup_max_height),
+        );
+        let y = Self::place_above(anchor, height, bounds, lh, px(m.completion_gap_y));
+        let grip = |grip: HoverGrip| {
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let Some(h) = &this.smart.hover else { return };
+                let laid = this.smart.hover_bounds.get().map(|b| b.size);
+                this.smart.hover_drag = Some(HoverDrag {
+                    grip,
+                    from: event.position,
+                    moved: h.moved,
+                    size: h.size.or(laid).unwrap_or_default(),
+                });
+                cx.stop_propagation();
+            })
+        };
+        let band = |id: &'static str, cursor: CursorStyle, by: HoverGrip| {
+            div()
+                .id(id)
+                .absolute()
+                .cursor(cursor)
+                .on_mouse_down(MouseButton::Left, grip(by))
+        };
+        let hover_bg = theme.problems_weak_tag_bg;
+        let button = |id: &'static str, icon: &'static str| {
+            div()
+                .id(id)
+                .p(px(2.))
+                .rounded(px(m.popup_radius / 2.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(crate::assets::icon(icon, m.icon_size, theme.text_secondary))
+        };
+        let laid = self.smart.hover_bounds.clone();
+        let card = Self::frame(theme, m, point(x + moved.x, y + moved.y))
+            .id("hover-card")
+            .on_hover(cx.listener(|this, over: &bool, _, _| {
+                this.smart.over_hover = *over;
+            }))
+            // A press anywhere on it that nothing else takes moves it.
+            .on_mouse_down(MouseButton::Left, grip(HoverGrip::Move))
+            .map(|d| match sized {
+                Some(size) => d.w(size.width).h(size.height),
+                None => d.max_w(max_w).max_h(px(m.smart_popup_max_height)),
+            })
             .flex()
             .flex_col()
-            .children(Self::markup_lines(&lines, theme, m))
-            .into_any_element()]
+            .child(
+                div()
+                    .id("hover-text")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(m.smart_popup_pad_x))
+                    .pt(px(m.smart_popup_pad_y))
+                    .flex()
+                    .flex_col()
+                    .text_size(px(zoomed.ui_font_size))
+                    // A press on its text selects, anywhere else moves.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            let at = this.hover_place(event.position, true);
+                            this.smart.hover_select = at.map(|at| (at, at));
+                            this.smart.hover_selecting = at.is_some();
+                            if at.is_some() {
+                                cx.stop_propagation();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .children(texts),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .gap(px(m.smart_popup_pad_y / 2.))
+                    .px(px(m.smart_popup_pad_x))
+                    .pb(px(m.smart_popup_pad_y / 2.))
+                    .child(
+                        button("hover-edit", "expui/general/edit").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                // The IDEs' Edit Source: where it is declared.
+                                this.smart.hover = None;
+                                cx.emit(EditorEvent::GoToDefinition {
+                                    offset: anchor_offset,
+                                });
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(button("hover-more", "expui/general/moreVertical").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(h) = &mut this.smart.hover {
+                                h.menu = !h.menu;
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                gpui::canvas(move |bounds, _, _| laid.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                band(
+                    "hover-right",
+                    CursorStyle::ResizeLeftRight,
+                    HoverGrip::Right,
+                )
+                .top_0()
+                .right_0()
+                .bottom(px(2. * HOVER_BAND))
+                .w(px(HOVER_BAND)),
+            )
+            .child(
+                band("hover-bottom", CursorStyle::ResizeUpDown, HoverGrip::Bottom)
+                    .left_0()
+                    .bottom_0()
+                    .right(px(2. * HOVER_BAND))
+                    .h(px(HOVER_BAND)),
+            )
+            .child(
+                band(
+                    "hover-corner",
+                    CursorStyle::ResizeUpLeftDownRight,
+                    HoverGrip::Corner,
+                )
+                .right_0()
+                .bottom_0()
+                .size(px(2. * HOVER_BAND)),
+            )
+            .when(menu, |d| {
+                d.child(self.render_hover_menu(&lines, theme, m, cx))
+            });
+        vec![card.into_any_element()]
+    }
+
+    /// The card's lines as elements, as [`Self::markup_lines`] draws them
+    /// but each text laid out where the pointer can find its place
+    /// (`hover_texts`), with the selection behind it. The title is no
+    /// text of it: a press there moves the card.
+    fn card_lines(&mut self, lines: &[Line], theme: &Theme, m: &Metrics) -> Vec<AnyElement> {
+        let sel = self.smart.hover_select;
+        let texts = self.smart.hover_texts.clone();
+        texts.borrow_mut().clear();
+        lines
+            .iter()
+            .enumerate()
+            .map(|(ix, line)| {
+                if line.separator || line.title {
+                    return Self::markup_lines(std::slice::from_ref(line), theme, m)
+                        .pop()
+                        .expect("a line");
+                }
+                // A line that is one link: its whole text a run.
+                let (text, runs) = match &line.link {
+                    Some(url) => {
+                        let text = format!("{} ↗", line.text);
+                        let run = weep_lsp::markup::Run {
+                            range: 0..text.len(),
+                            code: false,
+                            link: Some(url.clone()),
+                        };
+                        (text, vec![run])
+                    }
+                    None if line.text.is_empty() => (" ".to_string(), Vec::new()),
+                    None => (line.text.clone(), line.runs.clone()),
+                };
+                let selected = sel.and_then(|s| card_selected(ix, line.text.len(), s));
+                let pieces = card_pieces(text.len(), &runs, selected);
+                let highlights = pieces.iter().map(|(range, code, link, selected)| {
+                    let background = match (selected, code) {
+                        (true, _) => Some(theme.selection_focused),
+                        (false, true) => Some(theme.background_primary),
+                        (false, false) => None,
+                    };
+                    let style = gpui::HighlightStyle {
+                        color: link.is_some().then_some(theme.link),
+                        background_color: background,
+                        ..Default::default()
+                    };
+                    (range.clone(), style)
+                });
+                let styled =
+                    gpui::StyledText::new(SharedString::from(text)).with_highlights(highlights);
+                let layout = styled.layout().clone();
+                let (ranges, urls): (Vec<_>, Vec<_>) = pieces
+                    .iter()
+                    .filter_map(|(range, _, link, _)| {
+                        Some((range.clone(), runs[(*link)?].link.clone()?))
+                    })
+                    .unzip();
+                let text = if ranges.is_empty() {
+                    styled.into_any_element()
+                } else {
+                    gpui::InteractiveText::new(("hover-runs", ix), styled)
+                        .on_click(ranges, move |link, _, cx| {
+                            if crate::markdown_preview::openable_url(&urls[link]) {
+                                cx.open_url(&urls[link]);
+                            }
+                        })
+                        .into_any_element()
+                };
+                let texts = texts.clone();
+                div()
+                    .line_height(px(m.smart_popup_line))
+                    .when(line.code, |d| {
+                        d.font_family(theme.mono_font.clone()).whitespace_nowrap()
+                    })
+                    .child(text)
+                    // Laid out by now: its place is known to the pointer.
+                    .child(
+                        gpui::canvas(
+                            move |_, _, _| texts.borrow_mut().push((ix, layout.clone())),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The place in the card's text at a window position: with `on` only
+    /// on a line of it (a press), else the nearest line's (a drag past an
+    /// end).
+    fn hover_place(&self, position: Point<Pixels>, on: bool) -> Option<CardPlace> {
+        let texts = self.smart.hover_texts.borrow();
+        let on_line = |b: &Bounds<Pixels>| b.top() <= position.y && position.y < b.bottom();
+        let found = texts
+            .iter()
+            .find(|(_, l)| on_line(&l.bounds()))
+            .or_else(|| {
+                if on {
+                    return None;
+                }
+                let far = |l: &gpui::TextLayout| {
+                    let b = l.bounds();
+                    f32::from((b.top() - position.y).max(position.y - b.bottom()))
+                };
+                texts.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))
+            })?;
+        let at = found.1.index_for_position(position).unwrap_or_else(|i| i);
+        Some((found.0, at))
+    }
+
+    /// The text selected in the card, if any.
+    pub(super) fn hover_selected_text(&self) -> Option<String> {
+        let h = self.smart.hover.as_ref()?;
+        let sel = self.smart.hover_select.filter(|s| s.0 != s.1)?;
+        Some(card_selection_text(&h.lines, sel)).filter(|t| !t.is_empty())
+    }
+
+    /// The card's "⋮" menu, hanging under its right corner: whether the
+    /// documentation shows by the pointer alone (`editor.showTooltipOnHover`),
+    /// its text's size (`weep.editor.documentationZoom`), the cards shown
+    /// before and after, its text or selection copied, its page opened.
+    fn render_hover_menu(
+        &mut self,
+        lines: &[Line],
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on_move = self.options.problem_tooltip;
+        let zoom = cx
+            .global::<AppSettings>()
+            .settings
+            .weep_editor_documentation_zoom();
+        let (at, shown) = (self.smart.hover_at, self.smart.hover_history.len());
+        let page = lines.iter().rev().find_map(|l| {
+            l.link
+                .clone()
+                .or(l.runs.iter().rev().find_map(|r| r.link.clone()))
+        });
+        let selected = self.hover_selected_text();
+        let copy = if selected.is_some() {
+            "Copy Selection"
+        } else {
+            "Copy Text"
+        };
+        let text = selected.unwrap_or_else(|| {
+            let all: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+            all.join("\n")
+        });
+        let hover_bg = theme.problems_weak_tag_bg;
+        let dim = theme.text_tertiary;
+        let row =
+            |id: &'static str, checked: bool, enabled: bool, label: String| {
+                div()
+                    .id(id)
+                    .h(px(m.smart_popup_line + 4.))
+                    .px(px(m.smart_popup_pad_x))
+                    .flex()
+                    .items_center()
+                    .gap(px(m.smart_popup_pad_y))
+                    .whitespace_nowrap()
+                    .map(|d| match enabled {
+                        true => d.cursor_pointer().hover(move |s| s.bg(hover_bg)),
+                        false => d.text_color(dim),
+                    })
+                    .child(div().w(px(m.icon_size)).flex_shrink_0().children(
+                        checked.then(|| {
+                            crate::assets::icon("weep/check", m.icon_size, theme.popup_text)
+                        }),
+                    ))
+                    .child(SharedString::from(label))
+            };
+        let rule = || {
+            div()
+                .h(px(1.))
+                .my(px(m.smart_popup_pad_y / 2.))
+                .bg(theme.popup_separator)
+        };
+        let close = |this: &mut Self| {
+            if let Some(h) = &mut this.smart.hover {
+                h.menu = false;
+            }
+        };
+        let set_zoom = |zoom: f32, cx: &mut Context<Self>| {
+            crate::settings::set_value(
+                "weep.editor.documentationZoom",
+                serde_json::json!((f64::from(zoom) * 10.).round() / 10.),
+                cx,
+            );
+            cx.notify();
+        };
+        // Back and Forward: the card at `to` of those shown.
+        let go = |to: usize| {
+            move |this: &mut Self, cx: &mut Context<Self>| {
+                let Some(lines) = this.smart.hover_history.get(to).cloned() else {
+                    return;
+                };
+                this.smart.hover_at = to;
+                this.smart.hover_select = None;
+                if let Some(h) = &mut this.smart.hover {
+                    h.lines = lines;
+                }
+                cx.notify();
+            }
+        };
+        let (back, forward) = (at > 0, at + 1 < shown);
+        Self::frame(theme, m, point(px(0.), px(0.)))
+            .id("hover-menu")
+            .left_auto()
+            .right_0()
+            .top(relative(1.))
+            .mt(px(2.))
+            .py(px(m.smart_popup_pad_y / 2.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .child(
+                row("hover-on-move", on_move, true, "Show on Mouse Move".into()).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        crate::settings::set_value(
+                            "editor.showTooltipOnHover",
+                            serde_json::json!(!on_move),
+                            cx,
+                        );
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(rule())
+            // The size rows leave the menu open: a step at a time.
+            .child(
+                row(
+                    "hover-larger",
+                    false,
+                    zoom < 2.,
+                    "Increase Font Size".into(),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| set_zoom(card_zoom_step(zoom, true), cx))),
+            )
+            .child(
+                row(
+                    "hover-smaller",
+                    false,
+                    zoom > 0.5,
+                    "Decrease Font Size".into(),
+                )
+                .on_click(
+                    cx.listener(move |_, _, _, cx| set_zoom(card_zoom_step(zoom, false), cx)),
+                ),
+            )
+            .child(
+                row(
+                    "hover-reset-size",
+                    false,
+                    zoom != 1.,
+                    format!("Reset Font Size ({:.0}%)", zoom * 100.),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| set_zoom(1., cx))),
+            )
+            .child(rule())
+            .child(
+                row("hover-back", false, back, "Back".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if back {
+                            go(at - 1)(this, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                row("hover-forward", false, forward, "Forward".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if forward {
+                            go(at + 1)(this, cx);
+                        }
+                    },
+                )),
+            )
+            .child(rule())
+            .child(
+                row("hover-copy", false, true, copy.into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close(this);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        cx.notify();
+                    },
+                )),
+            )
+            .children(page.map(|url| {
+                row("hover-open", false, true, "Open in Browser".into()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        close(this);
+                        if crate::markdown_preview::openable_url(&url) {
+                            cx.open_url(&url);
+                        }
+                        cx.notify();
+                    },
+                ))
+            }))
+            .into_any_element()
+    }
+
+    /// A drag of the documentation card goes on to `position`. Whether
+    /// one is under way (the press is then not the text's).
+    pub(super) fn drag_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        // A selection in its text goes on to the place nearest the pointer.
+        if self.smart.hover_selecting && self.smart.hover.is_some() {
+            if let (Some(at), Some(sel)) = (
+                self.hover_place(position, false),
+                &mut self.smart.hover_select,
+            ) {
+                sel.1 = at;
+                cx.notify();
+            }
+            return true;
+        }
+        let Some(drag) = self.smart.hover_drag else {
+            return false;
+        };
+        let Some(h) = &mut self.smart.hover else {
+            self.smart.hover_drag = None;
+            return false;
+        };
+        let by = position - drag.from;
+        let (moved, sized) = hover_dragged(
+            drag.grip,
+            (drag.moved.x.into(), drag.moved.y.into()),
+            (drag.size.width.into(), drag.size.height.into()),
+            (by.x.into(), by.y.into()),
+        );
+        h.moved = point(px(moved.0), px(moved.1));
+        if drag.grip != HoverGrip::Move {
+            h.size = Some(size(px(sized.0), px(sized.1)));
+        }
+        cx.notify();
+        true
     }
 }
 
@@ -2119,8 +2874,7 @@ impl EditorView {
             let lines = if docs.is_empty() {
                 vec![Line {
                     text: "No documentation".into(),
-                    code: false,
-                    separator: false,
+                    ..Line::default()
                 }]
             } else {
                 docs
@@ -2360,6 +3114,104 @@ impl EditorView {
 
 fn p_label(c: &Candidate) -> String {
     c.item.label.clone()
+}
+
+#[cfg(test)]
+mod hover_card_tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_moved_whole_or_by_an_edge_down_to_its_least() {
+        let (moved, size) = ((10., 20.), (400., 300.));
+        let drag = |grip, by| hover_dragged(grip, moved, size, by);
+        assert_eq!(drag(HoverGrip::Move, (-30., 5.)), ((-20., 25.), size));
+        assert_eq!(drag(HoverGrip::Right, (50., 80.)), (moved, (450., 300.)));
+        assert_eq!(drag(HoverGrip::Bottom, (50., -80.)), (moved, (400., 220.)));
+        assert_eq!(drag(HoverGrip::Corner, (-100., 40.)), (moved, (300., 340.)));
+        // Never under the least.
+        assert_eq!(drag(HoverGrip::Corner, (-900., -900.)), (moved, HOVER_MIN));
+    }
+
+    #[test]
+    fn a_selection_in_a_card_is_its_lines_parts() {
+        let line = |text: &str| Line {
+            text: text.into(),
+            ..Line::default()
+        };
+        let lines = [line("first line"), line(""), line("third ↗ one")];
+        let sel = ((0, 6), (2, 5));
+        assert_eq!(card_selected(0, 10, sel), Some(6..10));
+        assert_eq!(card_selected(1, 0, sel), Some(0..0));
+        assert_eq!(card_selected(2, 13, sel), Some(0..5));
+        assert_eq!(card_selected(3, 4, sel), None);
+        // Backwards is the same; nothing selected is nothing.
+        assert_eq!(card_selected(0, 10, (sel.1, sel.0)), Some(6..10));
+        assert_eq!(card_selected(0, 10, ((0, 3), (0, 3))), None);
+        assert_eq!(card_selection_text(&lines, sel), "line\n\nthird");
+        assert_eq!(card_selection_text(&lines, (sel.1, sel.0)), "line\n\nthird");
+        // A byte inside a char is taken back to its start.
+        assert_eq!(card_selection_text(&lines, ((2, 0), (2, 8))), "third ");
+        assert_eq!(card_selection_text(&lines, ((0, 0), (0, 5))), "first");
+    }
+
+    #[test]
+    fn a_lines_pieces_lay_the_selection_over_its_runs() {
+        use weep_lsp::markup::Run;
+        let runs = [
+            Run {
+                range: 4..8,
+                code: true,
+                link: None,
+            },
+            Run {
+                range: 12..18,
+                code: false,
+                link: Some("https://x".into()),
+            },
+        ];
+        assert_eq!(
+            card_pieces(20, &runs, Some(6..14)),
+            vec![
+                (4..6, true, None, false),
+                (6..8, true, None, true),
+                (8..12, false, None, true),
+                (12..14, false, Some(1), true),
+                (14..18, false, Some(1), false),
+            ]
+        );
+        assert_eq!(card_pieces(20, &[], None), vec![]);
+        assert_eq!(
+            card_pieces(5, &[], Some(0..5)),
+            vec![(0..5, false, None, true)]
+        );
+    }
+
+    #[test]
+    fn the_cards_text_size_steps_by_tenths_between_half_and_twice() {
+        assert_eq!(card_zoom_step(1., true), 1.1);
+        assert_eq!(card_zoom_step(1.1, false), 1.);
+        assert_eq!(card_zoom_step(2., true), 2.);
+        assert_eq!(card_zoom_step(0.5, false), 0.5);
+    }
+
+    #[test]
+    fn a_cards_rows_are_its_wrapped_prose() {
+        let line = |text: &str, code: bool, separator: bool| Line {
+            text: text.into(),
+            code,
+            separator,
+            ..Line::default()
+        };
+        let lines = [
+            line("h1", false, false),
+            line("", false, true),
+            line(&"x".repeat(95), false, false),
+            line(&"y".repeat(95), true, false),
+            line("", false, false),
+        ];
+        assert_eq!(hover_rows(&lines, 40), 1 + 1 + 3 + 1 + 1);
+        assert_eq!(hover_rows(&lines, 0), 2 + 1 + 95 + 1 + 1);
+    }
 }
 
 #[cfg(test)]

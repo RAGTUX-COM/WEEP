@@ -179,12 +179,32 @@ const DATA: &str = "Data Breakpoints";
 /// breakpoint.
 /// The exception breakpoints a workspace lists: every adapter's filters
 /// as sessions reported them, and WEEP's own for a Rust panic only where
-/// native programs are debugged (`native`).
+/// native programs are debugged (`native`). Each adapter's filter is a
+/// row of its own (two adapters may offer one id, `uncaught`); an older
+/// WEEP's entry without an adapter is no row once an adapter has its id;
+/// two rows of one label are told apart by their adapters' names.
 pub fn shown_exceptions(all: &[ExceptionBreakpoint], native: bool) -> Vec<ExceptionBreakpoint> {
-    all.iter()
-        .filter(|e| native || e.filter != crate::breakpoints::RUST_PANIC)
+    let panic = crate::breakpoints::RUST_PANIC;
+    let mut shown: Vec<ExceptionBreakpoint> = all
+        .iter()
+        .filter(|e| native || e.filter != panic)
+        .filter(|e| {
+            !(e.adapter.is_empty()
+                && e.filter != panic
+                && all
+                    .iter()
+                    .any(|o| !o.adapter.is_empty() && o.filter == e.filter))
+        })
         .cloned()
-        .collect()
+        .collect();
+    let labels: Vec<String> = shown.iter().map(|e| e.label.clone()).collect();
+    for e in &mut shown {
+        let twice = labels.iter().filter(|l| **l == e.label).count() > 1;
+        if twice && !e.adapter.is_empty() {
+            e.label = format!("{} ({})", e.label, e.adapter);
+        }
+    }
+    shown
 }
 
 pub fn items(lines: Vec<BpRow>, exceptions: &[ExceptionBreakpoint]) -> Vec<Item> {
@@ -667,7 +687,9 @@ fn set_item_enabled(item: &Item, enabled: bool, cx: &mut App) {
         Item::Line(r) => set_enabled(&r.path, r.line, enabled, cx),
         Item::Exception(e) => {
             let store = BreakpointStore::global(cx);
-            store.update(cx, |s, cx| s.set_exception_enabled(&e.filter, enabled, cx));
+            store.update(cx, |s, cx| {
+                s.set_exception_enabled(&e.adapter, &e.filter, enabled, cx)
+            });
         }
         Item::Data(d) => {
             if let Some(session) = crate::debugger::Debugger::global(cx).read(cx).active() {
@@ -1545,11 +1567,13 @@ mod tests {
         let rows = bp_rows(vec![(a.as_path(), la.as_slice())], Path::new("/w"));
         let exceptions = vec![
             ExceptionBreakpoint {
+                adapter: String::new(),
                 filter: "rust_panic".into(),
                 label: "Rust: on panic".into(),
                 enabled: false,
             },
             ExceptionBreakpoint {
+                adapter: "lldb-dap".into(),
                 filter: "cpp_throw".into(),
                 label: "C++: on throw".into(),
                 enabled: true,

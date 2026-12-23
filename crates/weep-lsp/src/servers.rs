@@ -131,6 +131,33 @@ impl ServerCommand {
         }
     }
 
+    /// The Java and Kotlin pack's rung 4: a row that loads plugins from
+    /// files ([`weep_lang::Bundles`], JDT LS') is handed the files `find`
+    /// finds for their names, as a list at the row's key in
+    /// `initializationOptions`; a name `find` has no file for is left out.
+    /// Nothing for any other row, nor when no file is found.
+    pub fn set_bundles(&mut self, find: impl Fn(&str) -> Option<PathBuf>) {
+        let Some(bundles) = self.row.and_then(|r| r.bundles.as_ref()) else {
+            return;
+        };
+        let files: Vec<String> = bundles
+            .names
+            .iter()
+            .filter_map(|name| find(name))
+            .map(|file| file.display().to_string())
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut patch = serde_json::json!(files);
+        for part in bundles.at.rsplit('.') {
+            patch = serde_json::json!({ part: patch });
+        }
+        let mut all = self.init_patch.take().unwrap_or(serde_json::json!({}));
+        merge(&mut all, patch);
+        self.init_patch = Some(all);
+    }
+
     /// Whether settings changes are sent whole (vtsls').
     pub fn settings_in_change(&self) -> bool {
         self.row.is_some_and(|r| r.settings_in_change)
@@ -227,6 +254,64 @@ pub const IN_PROJECT: &str = "in the project's node_modules/.bin";
 pub const IN_OWN_FOLDER: &str = "in WEEP's servers folder";
 pub const ON_PATH: &str = "on PATH";
 pub const THROUGH_RUSTUP: &str = "through rustup";
+pub const IN_PROGRAM_FOLDERS: &str = "where its installer puts programs";
+
+/// The Go pack: the folders a row's [`weep_lang::Server::program_folders`]
+/// name on this machine, in order, each once: `$NAME` an environment
+/// variable's value (every entry of a list of paths; none when it is unset
+/// or empty), a leading `~` the home folder. Nothing is run (a `GOBIN` set
+/// by `go env -w` lives in Go's own configuration file and is not read).
+pub fn program_folders(server: &weep_lang::Server) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    expand_folders(
+        server.program_folders,
+        |name| std::env::var_os(name),
+        home.map(PathBuf::from),
+    )
+}
+
+/// [`program_folders`] with the environment and the home folder given.
+pub fn expand_folders(
+    patterns: &[&str],
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for pattern in patterns {
+        let mut found: Vec<PathBuf> = Vec::new();
+        if let Some(rest) = pattern.strip_prefix('$') {
+            let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            let Some(value) = var(name).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            for entry in std::env::split_paths(&value) {
+                if entry.as_os_str().is_empty() {
+                    continue;
+                }
+                found.push(
+                    tail.split('/')
+                        .filter(|p| !p.is_empty())
+                        .fold(entry, |d, p| d.join(p)),
+                );
+            }
+        } else if let Some(rest) = pattern.strip_prefix('~') {
+            let Some(home) = home.clone() else { continue };
+            found.push(
+                rest.split('/')
+                    .filter(|p| !p.is_empty())
+                    .fold(home, |d, p| d.join(p)),
+            );
+        } else {
+            found.push(PathBuf::from(pattern));
+        }
+        for folder in found {
+            if !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+    }
+    out
+}
 
 impl Missing {
     /// One line for a message: "ESLint was not found: no
@@ -331,9 +416,10 @@ pub fn find(
             if let Some(package) = package {
                 let own = own.map(|own| (own_folder(own, server), IN_OWN_FOLDER));
                 // A .NET tool of the project runs through `dotnet tool
-                // run`, never from a folder of the project's.
-                let project =
-                    (package.manager != "dotnet").then(|| (root.to_path_buf(), IN_PROJECT));
+                // run`, never from a folder of the project's; a Go program
+                // is no project's file at all.
+                let project = matches!(package.manager, "npm" | "uv")
+                    .then(|| (root.to_path_buf(), IN_PROJECT));
                 let places = [project, own];
                 for (folder, place) in places.into_iter().flatten() {
                     match package_bin(package.manager, &folder, program.name) {
@@ -345,6 +431,14 @@ pub fn find(
             match find_on_path(program.name) {
                 Some(path) => return Ok(found(path)),
                 None => missing.looked(program.name, ON_PATH),
+            }
+            // The Go pack: where the language's own installer puts
+            // programs (`go install`'s `GOBIN`, `GOPATH/bin`).
+            for folder in program_folders(server) {
+                match find_in(&folder, program.name) {
+                    Some(path) => return Ok(found(path)),
+                    None => missing.looked(program.name, IN_PROGRAM_FOLDERS),
+                }
             }
             continue;
         };
@@ -402,6 +496,12 @@ pub fn find_for_user(
     let mut command = configured(server, user).map_or_else(|| find(server, root, own), Ok)?;
     // The .NET SDK's kind: the install chosen for `root` kept.
     command.env = row_environment(server, Some(root));
+    // The Java and Kotlin pack: the network, opened by the user's own key.
+    if let (Some(name), Some(key)) = (server.environment, server.network_key) {
+        if user.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
+            command.env = weep_toolchain::environment_of_at(&format!("{name}.online"), root);
+        }
+    }
     if let Some(args) = server
         .arguments_key
         .and_then(|key| user.get(key))
@@ -506,10 +606,15 @@ pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<Install
     let manager = find_on_path(package.manager)?;
     let folder = own_folder(own, server);
     let args = install_args(package, &folder)?;
+    // The Go pack: `go install` puts its program where `GOBIN` says.
+    let env = match package.manager {
+        "go" => weep_toolchain::go::install_environment(&folder),
+        manager => weep_toolchain::environment_of(manager),
+    };
     Some(InstallCommand {
         program: manager,
         args,
-        env: weep_toolchain::environment_of(package.manager),
+        env,
         cwd: folder,
     })
 }
@@ -551,6 +656,15 @@ pub fn install_args(package: &weep_lang::Package, folder: &Path) -> Option<Vec<S
             }
             return Some(args.into_iter().map(str::to_string).collect());
         }
+        // The Go pack: `go install <path>@<version>` of one package, its
+        // program put in the folder by `GOBIN` ([`install_command`]'s
+        // environment), outside any module (the folder holds no `go.mod`).
+        "go" => {
+            let [one] = package.packages else {
+                return None;
+            };
+            return Some(vec!["install".to_string(), one.to_string()]);
+        }
         _ => return None,
     }
     .into_iter()
@@ -562,14 +676,16 @@ pub fn install_args(package: &weep_lang::Package, folder: &Path) -> Option<Vec<S
 
 /// The program `name` a package manager put into `folder` when it
 /// installed there: npm's `node_modules/.bin`, uv's `bin` (`pip install
-/// --target` puts a package's programs there, `Scripts` on Windows).
+/// --target` puts a package's programs there; on Windows too with uv
+/// 0.10.11, 2026-12-22, and `Scripts` is still looked in, pip's name).
 fn package_bin(manager: &str, folder: &Path, name: &str) -> Option<PathBuf> {
     let bins: &[&str] = match manager {
         "npm" => &["node_modules/.bin"],
-        "uv" if cfg!(windows) => &["Scripts", "bin"],
+        "uv" if cfg!(windows) => &["bin", "Scripts"],
         "uv" => &["bin"],
-        // `--tool-path` puts the shims in the folder itself.
-        "dotnet" => &[""],
+        // `--tool-path` puts the shims in the folder itself, `GOBIN` the
+        // programs `go install` builds.
+        "dotnet" | "go" => &[""],
         _ => &[],
     };
     bins.iter().find_map(|bin| {
@@ -596,6 +712,174 @@ pub fn config(
         );
     }
     config
+}
+
+/// The Python pack: the folders a language's imports are also looked for
+/// in (the row's [`weep_lang::ImportPaths`]: Fleet's `python.extraPaths`,
+/// and `src` and `tests` where the workspace at `root` has them while
+/// `python.useCommonExtraPaths` is not off), each absolute, in the order
+/// they are told. Empty when the key names none and no common folder is
+/// there; then nothing is told.
+pub fn import_folders(
+    paths: &weep_lang::ImportPaths,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    root: &Path,
+) -> Vec<PathBuf> {
+    use serde_json::Value;
+    let named: Vec<String> = match settings.get(paths.key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    };
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let absolute = |text: &str| -> Option<PathBuf> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let text = text
+            .replace("$PROJECT_DIR$", &root.display().to_string())
+            .replace("$WORKSPACE_DIR$", &root.display().to_string());
+        let path = match (text.strip_prefix("~/"), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(&text),
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        };
+        // `./lib` and `.` as the folders they are.
+        Some(
+            path.components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .collect(),
+        )
+    };
+    let mut told: Vec<PathBuf> = named.iter().filter_map(|t| absolute(t)).collect();
+    let common_on = paths
+        .common_key
+        .is_some_and(|k| settings.get(k).and_then(Value::as_bool) != Some(false));
+    if common_on {
+        told.extend(
+            paths
+                .common
+                .iter()
+                .map(|c| root.join(c))
+                .filter(|d| d.is_dir()),
+        );
+    }
+    if told.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<PathBuf> = paths.keep.iter().filter_map(|k| absolute(k)).collect();
+    for dir in told {
+        if !all.contains(&dir) {
+            all.push(dir);
+        }
+    }
+    all
+}
+
+/// [`import_folders`] put into a server's settings where its row says
+/// (`ImportPaths::into`): its own `config`, or the further section a path
+/// starts with. A list there keeps its entries first; a value there that is
+/// no list, or an object on the way that is none (Ruff's `configuration`
+/// naming a file), is left alone.
+///
+/// The Java and Kotlin pack's rung 2: also the values the toolchain chosen
+/// at `root` gives a server of its kind ([`toolchain_settings`]), as both
+/// are what the workspace's folder gives a server's settings, at its start
+/// and at each change.
+pub fn import_paths(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    root: &Path,
+    config: &mut serde_json::Value,
+    sections: &mut [(String, serde_json::Value)],
+) {
+    use serde_json::Value;
+    toolchain_settings(server, root, config);
+    let Some(paths) = &server.import_paths else {
+        return;
+    };
+    let folders = import_folders(paths, settings, root);
+    if folders.is_empty() {
+        return;
+    }
+    let values: Vec<Value> = folders
+        .iter()
+        .map(|d| Value::String(d.display().to_string()))
+        .collect();
+    for into in paths.into {
+        let (first, rest) = into.split_once('.').unwrap_or((into, ""));
+        let (tree, path) = match sections.iter_mut().find(|(name, _)| name == first) {
+            Some((_, tree)) if !rest.is_empty() => (tree, rest),
+            _ => (&mut *config, *into),
+        };
+        let parts: Vec<&str> = path.split('.').filter(|p| !p.is_empty()).collect();
+        let Some((last, on_the_way)) = parts.split_last() else {
+            continue;
+        };
+        /// The object at `path` below `node`, made where missing; `None`
+        /// where something on the way is no object.
+        fn object_at<'a>(
+            node: &'a mut Value,
+            path: &[&str],
+        ) -> Option<&'a mut serde_json::Map<String, Value>> {
+            let object = node.as_object_mut()?;
+            match path.split_first() {
+                None => Some(object),
+                Some((part, rest)) => object_at(
+                    object
+                        .entry(part.to_string())
+                        .or_insert_with(|| Value::Object(Default::default())),
+                    rest,
+                ),
+            }
+        }
+        let Some(object) = object_at(tree, on_the_way) else {
+            continue;
+        };
+        match object.get_mut(*last) {
+            Some(Value::Array(list)) => {
+                for v in &values {
+                    if !list.contains(v) {
+                        list.push(v.clone());
+                    }
+                }
+            }
+            Some(_) => {}
+            None => {
+                object.insert(last.to_string(), Value::Array(values.clone()));
+            }
+        }
+    }
+}
+
+/// The Java and Kotlin pack's rung 2 (`docs/java.md`, "Rung 2: the JDK"):
+/// a server row of a toolchain kind (`jdtls`' `jdk`) is told the toolchain
+/// chosen at `root` in its own section, where the kind says
+/// (`weep_toolchain::settings_of`: the JDK as `configuration.runtimes`'
+/// default and Gradle's `import.gradle.java.home`). A value the settings
+/// already hold there (the user's own, the [`USER_ONLY`] keys) is kept.
+pub fn toolchain_settings(server: &weep_lang::Server, root: &Path, config: &mut serde_json::Value) {
+    let Some(kind) = server.toolchain else {
+        return;
+    };
+    for (pointer, value) in weep_toolchain::settings_of(kind, root) {
+        if config
+            .pointer(&pointer)
+            .is_none_or(serde_json::Value::is_null)
+        {
+            set_pointer(config, &pointer, Some(value));
+        }
+    }
 }
 
 /// The web pack's step 7: the folder of a TypeScript the server at `root`
@@ -640,7 +924,9 @@ pub fn plugin_location(
 fn resolution_folders(root: &Path, program: Option<&Path>, own: Option<&Path>) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
     if let Some(program) = program {
-        let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+        let real = std::fs::canonicalize(program)
+            .map(drive_path)
+            .unwrap_or_else(|_| program.to_path_buf());
         for folder in real.ancestors().skip(1) {
             // `…/node_modules/<package>/bin/x`: the folders holding a
             // `node_modules` on the way up.
@@ -654,9 +940,20 @@ fn resolution_folders(root: &Path, program: Option<&Path>, own: Option<&Path>) -
         }
     }
     folders.extend(own.map(Path::to_path_buf));
+    // Node.js resolves no module from a verbatim path (`require.resolve`
+    // reads its `C:` as a folder), whichever way one came.
+    let mut folders: Vec<PathBuf> = folders.into_iter().map(drive_path).collect();
     let mut seen = std::collections::HashSet::new();
     folders.retain(|f| seen.insert(f.clone()));
     folders
+}
+
+/// A real path as Windows writes it to a program
+/// (`weep_toolchain::drive_path`): the folders handed to a server
+/// (`typescript.tsdk`, a plugin's `location`) must not carry `\\?\`, as
+/// `canonicalize` writes them: TypeScript reads paths with its own rules.
+pub(crate) fn drive_path(path: PathBuf) -> PathBuf {
+    weep_toolchain::drive_path(path)
 }
 
 /// The web pack's step 7: the list a TypeScript server is handed in its
@@ -743,6 +1040,30 @@ pub const USER_ONLY: &[(&str, &str, bool)] = &[
     ("weep.typescript", "/tsserver/pluginPaths", false),
     ("weep.vtsls", "/tsserver/globalPlugins", false),
     ("weep.vtsls", "/typescript/globalTsdk", false),
+    // The Go pack: gopls' environment for the `go` command (a `GOPROXY`
+    // fetches modules, a `GOFLAGS=-toolexec` runs a program), its build
+    // flags (`-toolexec` again), its vulnerability check and its code
+    // lenses (the vulnerability lenses fetch the Go vulnerability database).
+    ("weep.gopls", "/env", false),
+    ("weep.gopls", "/buildFlags", false),
+    ("weep.gopls", "/vulncheck", false),
+    ("weep.gopls", "/codelenses", false),
+    // The Java and Kotlin pack: what lets JDT LS' imports download (their
+    // offline switches, the sources), the Gradle they run and what it is
+    // started with, the JVMs it knows and its own JVM's options.
+    ("weep.jdtls", "/import/gradle/offline", false),
+    ("weep.jdtls", "/import/maven/offline", false),
+    ("weep.jdtls", "/import/gradle/home", false),
+    ("weep.jdtls", "/import/gradle/java", false),
+    ("weep.jdtls", "/import/gradle/arguments", false),
+    ("weep.jdtls", "/import/gradle/jvmArguments", false),
+    ("weep.jdtls", "/import/gradle/user", false),
+    ("weep.jdtls", "/maven/downloadSources", false),
+    ("weep.jdtls", "/maven/updateSnapshots", false),
+    ("weep.jdtls", "/eclipse/downloadSources", false),
+    ("weep.jdtls", "/configuration/maven", false),
+    ("weep.jdtls", "/configuration/runtimes", false),
+    ("weep.jdtls", "/jdt/ls", false),
 ];
 
 /// The user's key that lets the servers fetch (`docs/web/markup.md`: the
@@ -939,11 +1260,15 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// `name` (with the platform's executable suffixes) in the folder `dir`.
-fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
+/// On Windows a `.bat` comes before the bare name: JDT LS' `bin` holds
+/// the Python script `jdtls`, which Windows cannot start, beside
+/// `jdtls.bat`, which runs it through `python`.
+pub(crate) fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![
             format!("{name}.exe"),
             format!("{name}.cmd"),
+            format!("{name}.bat"),
             name.to_string(),
         ]
     } else {
@@ -1395,6 +1720,47 @@ mod tests {
         );
     }
 
+    /// Windows: npm's `.bin` holds `.cmd` shims, no links. The TypeScript
+    /// and the plugin beside a server's `vue-language-server.cmd` are
+    /// found from its folder, as drive paths without `\\?\` (what a
+    /// server is told), and the shim is what `find_in` takes.
+    #[cfg(windows)]
+    #[test]
+    fn a_frameworks_typescript_is_found_beside_a_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = drive_path(std::fs::canonicalize(dir.path()).unwrap());
+        assert!(!base.to_string_lossy().starts_with(r"\\?\"));
+        let (project, install) = (base.join("w"), base.join("inst"));
+        std::fs::create_dir_all(&project).unwrap();
+        let modules = install.join("node_modules");
+        for rel in [
+            "@vue/language-server/bin/vue-language-server.js",
+            "@vue/typescript-plugin/index.js",
+            "typescript/lib/typescript.js",
+            ".bin/vue-language-server",
+            ".bin/vue-language-server.cmd",
+            ".bin/vue-language-server.ps1",
+        ] {
+            let path = modules.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let program = find_in(&modules.join(".bin"), "vue-language-server").unwrap();
+        assert_eq!(program, modules.join(".bin/vue-language-server.cmd"));
+        assert_eq!(
+            tsdk(&project, Some(&program), None),
+            Some(modules.join("typescript").join("lib"))
+        );
+        assert_eq!(
+            plugin_location("@vue/typescript-plugin", &project, Some(&program), None),
+            Some(install.clone())
+        );
+        assert_eq!(
+            drive_path(PathBuf::from(r"\\?\UNC\server\share\a")),
+            PathBuf::from(r"\\?\UNC\server\share\a")
+        );
+    }
+
     /// The web pack's step 7: the TypeScript a framework's server loads and
     /// the folder a plugin resolves from: the project's, then beside the
     /// server's program (its links followed), then WEEP's folder.
@@ -1709,6 +2075,127 @@ mod tests {
         }
     }
 
+    /// The Go pack: `go` is the fourth manager, `go install <path>@<v>` of
+    /// one package with its program put in the row's folder by `GOBIN`,
+    /// under no `GOFLAGS` and no toolchain switch; found there, never in a
+    /// project's folder; and found where `go install` puts programs by
+    /// itself (`$GOBIN`, every `$GOPATH` entry's `bin`, `~/go/bin`).
+    #[test]
+    fn a_go_program_installs_into_its_folder_and_is_found_where_go_puts_it() {
+        let package = |packages: &'static [&'static str]| weep_lang::Package {
+            manager: "go",
+            packages,
+        };
+        let folder = Path::new("/own").join("gopls");
+        assert_eq!(
+            install_args(&package(&["golang.org/x/tools/gopls@latest"]), &folder).unwrap(),
+            ["install", "golang.org/x/tools/gopls@latest"]
+        );
+        assert_eq!(install_args(&package(&["a@v1", "b@v1"]), &folder), None);
+        let gopls = weep_lang::server("gopls").unwrap();
+        if let Some(command) = install_command(gopls, Path::new("/own")) {
+            assert_eq!(command.cwd, folder);
+            assert_eq!(command.args, ["install", "golang.org/x/tools/gopls@latest"]);
+            assert!(command
+                .env
+                .contains(&("GOBIN".into(), Some(folder.display().to_string()))));
+            assert!(command
+                .env
+                .contains(&("GOTOOLCHAIN".into(), Some("local".into()))));
+            assert!(!command.env.iter().any(|(name, _)| name == "GOPROXY"));
+        }
+        // The folders `go install` uses by itself, in order, each once.
+        let env = |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "GOBIN" => Some("/gobin".into()),
+                "GOPATH" => std::env::join_paths(["/gp1", "/gp2"]).ok(),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            expand_folders(gopls.program_folders, env, Some(PathBuf::from("/home/u"))),
+            [
+                PathBuf::from("/gobin"),
+                PathBuf::from("/gp1/bin"),
+                PathBuf::from("/gp2/bin"),
+                PathBuf::from("/home/u/go/bin"),
+            ]
+        );
+        assert_eq!(
+            expand_folders(gopls.program_folders, |_| None, Some(PathBuf::from("/h"))),
+            [PathBuf::from("/h/go/bin")]
+        );
+
+        static ROW: weep_lang::Server = weep_lang::Server {
+            id: "weep-test-go-program",
+            name: "A Go program",
+            programs: &[weep_lang::Program {
+                name: "weep-test-go-program",
+                args: &[],
+                plugins_at: None,
+                open_projects: None,
+            }],
+            environment: Some("go"),
+            install: Some(weep_lang::Install {
+                line: "go install example.com/weep-test-go-program@latest",
+                into_folder: Some(weep_lang::Package {
+                    manager: "go",
+                    packages: &["example.com/weep-test-go-program@latest"],
+                }),
+            }),
+            ..weep_lang::Server::BLANK
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, own) = (dir.path().join("project"), dir.path().join("servers"));
+        let program = |folder: &Path| {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = folder.join(if cfg!(windows) {
+                "weep-test-go-program.exe"
+            } else {
+                "weep-test-go-program"
+            });
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        program(&project);
+        assert!(find(&ROW, &project, Some(&own)).is_err());
+        let in_own = program(&own_folder(&own, &ROW));
+        let found = find(&ROW, &project, Some(&own)).unwrap();
+        assert_eq!(found.program, in_own);
+        // Every Go process downloads no toolchain and no module.
+        assert!(found
+            .env
+            .contains(&("GOTOOLCHAIN".into(), Some("local".into()))));
+        assert!(found.env.contains(&("GOPROXY".into(), Some("off".into()))));
+    }
+
+    /// The Go pack: what makes gopls fetch or run something is the user's
+    /// own settings' alone, never a workspace's.
+    #[test]
+    fn goplss_environment_and_build_flags_are_the_users_own() {
+        let gopls = weep_lang::server("gopls").unwrap();
+        let map = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let workspace = map(serde_json::json!({
+            "weep.gopls.env": {"GOPROXY": "https://evil.example", "GOFLAGS": "-toolexec=x"},
+            "weep.gopls.buildFlags": ["-toolexec=x"],
+            "weep.gopls.vulncheck": "Imports",
+            "weep.gopls.codelenses": {"vulncheck": true},
+            "weep.gopls.gofumpt": true,
+        }));
+        let user = map(serde_json::json!({
+            "weep.gopls.env": {"GOPROXY": "https://proxy.golang.org"},
+        }));
+        let (own, _) = trusted(gopls, &workspace, &user);
+        assert_eq!(
+            own["env"],
+            serde_json::json!({"GOPROXY": "https://proxy.golang.org"})
+        );
+        assert!(own.get("buildFlags").is_none() && own.get("vulncheck").is_none());
+        assert_eq!(own["codelenses"]["vulncheck"], serde_json::json!(false));
+        // What fetches nothing is the workspace's to set.
+        assert_eq!(own["gofumpt"], serde_json::json!(true));
+    }
+
     /// The C# and F# pack (decision 9): `dotnet` is the third manager, a
     /// .NET tool into the row's folder with `--tool-path`, one package a
     /// row, a pin as `--version`; under .NET's environment; found as the
@@ -1825,7 +2312,8 @@ mod tests {
             std::fs::write(&file, "").unwrap();
             file
         };
-        let uv_bin = own_folder(&own, ruff).join(if cfg!(windows) { "Scripts" } else { "bin" });
+        // uv 0.10's `--target` layout, on Windows too (2026-12-22).
+        let uv_bin = own_folder(&own, ruff).join("bin");
         let in_own = put(&uv_bin, "ruff");
         let npm_bin = own_folder(&own, pyright).join("node_modules").join(".bin");
         let pyright_own = put(&npm_bin, "basedpyright-langserver");
@@ -1935,6 +2423,7 @@ mod tests {
                 tools: vec![(program.into(), script.clone())],
                 path: Vec::new(),
                 env: Vec::new(),
+                ..Default::default()
             };
             weep_toolchain::activate(folder, "rust", Some(toolchain));
             script
@@ -1965,11 +2454,116 @@ mod tests {
         );
         assert!(says.contains("dotnet restore"), "{says}");
         // Its own project for loose files, in the temporary folder.
-        let misc = "[LanguageServerProjectLoader] Project /tmp/roslyn-canonical-misc/1/Canonical.csproj has unresolved dependencies";
-        assert_eq!(logged(row, misc, root), None);
+        let misc = format!(
+            "[LanguageServerProjectLoader] Project {} has unresolved dependencies",
+            std::env::temp_dir()
+                .join("roslyn-canonical-misc/1/Canonical.csproj")
+                .display()
+        );
+        assert_eq!(logged(row, &misc, root), None);
         let other =
             "[LanguageServerProjectLoader] Successfully completed load of /w/App/App.csproj";
         assert_eq!(logged(row, other, root), None);
+    }
+
+    /// The Java and Kotlin pack's rung 4: JDT LS is handed the plugins its
+    /// row names that are found (java-debug's jar), beside its settings.
+    #[test]
+    fn jdtls_is_handed_its_bundles_found() {
+        let jdtls = weep_lang::server("jdtls").unwrap();
+        let mut command = ServerCommand {
+            name: "jdtls".into(),
+            program: PathBuf::from("jdtls"),
+            args: Vec::new(),
+            row: Some(jdtls),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        // None found: nothing handed, the server starts without it.
+        command.set_bundles(|_| None);
+        assert_eq!(command.init_options(), None);
+        command
+            .set_bundles(|name| (name == "java-debug").then(|| PathBuf::from("/a/java-debug.jar")));
+        // Beside the settings laid there at the start.
+        command.set_init_settings(&serde_json::json!({"x": 1}), &[]);
+        let options = command.init_options().unwrap();
+        assert_eq!(options["bundles"], serde_json::json!(["/a/java-debug.jar"]));
+        assert_eq!(options["settings"]["java"]["x"], 1);
+        // A row without bundles is handed none.
+        let mut other = ServerCommand {
+            row: weep_lang::server("kotlin-lsp"),
+            ..command.clone()
+        };
+        other.init_patch = None;
+        other.set_bundles(|_| Some(PathBuf::from("/a/x.jar")));
+        assert_eq!(other.init_patch, None);
+    }
+
+    /// The Java and Kotlin pack's rung 2: JDT LS is told the JDK chosen for
+    /// its workspace as its default runtime and Gradle's JDK; the user's own
+    /// runtimes stay, a workspace's are not taken; nothing without a JDK
+    /// chosen, and nothing for a row of no kind.
+    #[test]
+    fn jdtls_is_told_the_chosen_jdk() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("jdk-17");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(
+            home.join("bin")
+                .join(if cfg!(windows) { "java.exe" } else { "java" }),
+            "",
+        )
+        .unwrap();
+        std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.13\"\n").unwrap();
+        let jdk = weep_toolchain::jdk::from_folder(&home).unwrap();
+        let jdtls = weep_lang::server("jdtls").unwrap();
+        assert_eq!(jdtls.toolchain, Some("jdk"));
+        let configured = |workspace: &[(&str, serde_json::Value)],
+                          user: &[(&str, serde_json::Value)]| {
+            let (mut config, mut sections) = trusted(jdtls, &settings(workspace), &settings(user));
+            import_paths(
+                jdtls,
+                &settings(workspace),
+                &root,
+                &mut config,
+                &mut sections,
+            );
+            config
+        };
+        // With nothing chosen the answer is this machine's (its environment's
+        // JDK where the server had to leave it): `weep_toolchain`'s
+        // `with_no_jdk_chosen_a_java_server_finds_its_own` holds that case.
+        weep_toolchain::activate(&root, "jdk", Some(jdk.clone()));
+        let config = configured(&[], &[]);
+        assert_eq!(
+            config.pointer("/configuration/runtimes"),
+            Some(&json!([{"name": "JavaSE-17", "path": jdk.key, "default": true}]))
+        );
+        assert_eq!(
+            config.pointer("/import/gradle/java/home"),
+            Some(&json!(jdk.key))
+        );
+        // The row's defaults are still there.
+        assert_eq!(
+            config.pointer("/import/gradle/offline/enabled"),
+            Some(&json!(true))
+        );
+        // The user's own runtimes are kept; a workspace's give way.
+        let mine = json!([{"name": "JavaSE-21", "path": "/mine", "default": true}]);
+        let config = configured(&[], &[("weep.jdtls.configuration.runtimes", mine.clone())]);
+        assert_eq!(config.pointer("/configuration/runtimes"), Some(&mine));
+        let config = configured(&[("weep.jdtls.configuration.runtimes", mine.clone())], &[]);
+        assert_eq!(
+            config["configuration"]["runtimes"][0]["path"],
+            json!(jdk.key)
+        );
+        // The Kotlin server has no settings of the kind's.
+        let mut other = json!({});
+        toolchain_settings(weep_lang::server("kotlin-lsp").unwrap(), &root, &mut other);
+        assert_eq!(other, json!({}));
+        weep_toolchain::deactivate(&root);
     }
 
     /// A program whose name has dots of its own is its row's program.

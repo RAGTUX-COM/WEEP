@@ -197,6 +197,23 @@ const SOFT_WRAP_MARKS: &[(&str, &str)] = &[
     ("\"all\"", "On every wrapped line"),
     ("\"off\"", "Off"),
 ];
+// WEEP's own (`weep.scrollbar.thumb`).
+const SCROLLBAR_THUMBS: &[(&str, &str)] = &[
+    ("\"wide\"", "Wide"),
+    ("\"fleet\"", "Fleet"),
+    ("\"vscode\"", "VS Code"),
+];
+// WEEP's own (`weep.editor.currentLineHighlight`).
+const CURRENT_LINE_HIGHLIGHTS: &[(&str, &str)] = &[
+    ("\"row\"", "The caret's row"),
+    ("\"line\"", "The whole wrapped line"),
+];
+// WEEP's own (`weep.html.obsoleteAttributes`).
+const OBSOLETE_ATTRIBUTES: &[(&str, &str)] = &[
+    ("\"warning\"", "Warning"),
+    ("\"weakWarning\"", "Weak warning"),
+    ("\"off\"", "Off"),
+];
 // WEEP's own (`weep.keymap.style`).
 const KEYMAP_STYLES: &[(&str, &str)] = &[("\"table\"", "Table"), ("\"fleet\"", "Fleet")];
 // The databases pack's step 14, WEEP's own (`weep.database.mcp.permissions.*`):
@@ -614,6 +631,15 @@ pub const SECTIONS: &[Section] = &[
                         "\"vscode\"",
                     )
                     .centred(),
+                    // WEEP's own: the JetBrains IDEs' wash of the caret's row
+                    // alone on a soft-wrapped line, or Fleet's of the line.
+                    item(
+                        "On a wrapped line, highlight",
+                        "weep.editor.currentLineHighlight",
+                        Kind::Dropdown(CURRENT_LINE_HIGHLIGHTS),
+                        "\"row\"",
+                    )
+                    .centred(),
                     // WEEP's own, after Fleet's rows (so not beside "Enable soft
                     // wraps"): the marks at a soft wrap (the IDEs' soft
                     // wrap indicators, `editor/wrap_marks.rs`).
@@ -630,6 +656,28 @@ pub const SECTIONS: &[Section] = &[
                         "weep.editor.whitespaceInSelection",
                         "true",
                         "Show spaces and tabs inside a selection while Show whitespace is None",
+                    ),
+                    // WEEP's own: selected text dragged with the mouse.
+                    described(
+                        "Move selected text by dragging",
+                        "weep.editor.dragAndDrop",
+                        "true",
+                        "Drag selected text to move it; hold Ctrl (Option on macOS) at the drop to copy it",
+                    ),
+                    // WEEP's own: the scroll bars' thumb, wider than Fleet's.
+                    item(
+                        "Scroll bar thumb",
+                        "weep.scrollbar.thumb",
+                        Kind::Dropdown(SCROLLBAR_THUMBS),
+                        "\"wide\"",
+                    )
+                    .centred(),
+                    // WEEP's own: the bar's marks are the problems' alone.
+                    described(
+                        "Mark typos and proofreading on the scroll bar",
+                        "weep.editor.proofreadingMarks",
+                        "false",
+                        "Typos and grammar and style suggestions beside the errors and warnings",
                     ),
                 ],
             },
@@ -655,6 +703,15 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "Treat word parts as separate words in camel- and snake-case identifiers and literals",
                     ),
+                    // WEEP's own: the JetBrains IDEs' "Obsolete attribute"
+                    // inspection (`workspace/markup_inspect.rs`).
+                    item(
+                        "Report obsolete HTML attributes",
+                        "weep.html.obsoleteAttributes",
+                        Kind::Dropdown(OBSOLETE_ATTRIBUTES),
+                        "\"warning\"",
+                    )
+                    .centred(),
                 ],
             },
             Group {
@@ -755,6 +812,25 @@ pub const SECTIONS: &[Section] = &[
                     ),
                 ],
             },
+            // WEEP's own: the toolbar over a Markdown selection
+            // (`editor/md_select.rs`). The label is WEEP's words.
+            Group {
+                title: Some("Markdown"),
+                items: &[
+                    described(
+                        "Show a toolbar over selected text",
+                        "weep.markdown.selectionToolbar",
+                        "true",
+                        "Heading level, bold, italic, strikethrough, code, link and lists, over a selection made with the mouse",
+                    ),
+                    described(
+                        "Fold link addresses",
+                        "weep.markdown.foldLinks",
+                        "true",
+                        "A link's address is drawn as \u{2026}; a click on it opens the address",
+                    ),
+                ],
+            },
             // M7: the Smart Mode rows. Fleet 1.48 shows no such group (the
             // 1.48.261 probe); the labels are estimates, the keys and
             // defaults from `documentation.yaml`.
@@ -846,6 +922,27 @@ pub const SECTIONS: &[Section] = &[
                         "weep.pypi.registryLookups",
                         "false",
                         "On: the project names you list in pyproject.toml or a requirements file are sent to pypi.org to show their versions, unless the project names another index. Off: WEEP sends nothing",
+                    ),
+                    // The Go pack, WEEP's own row (`docs/go.md`, rung 5).
+                    described(
+                        "Look up modules on the Go module proxy",
+                        "weep.go.registryLookups",
+                        "false",
+                        "On: the module paths you list in go.mod are sent to the module proxy GOPROXY names (proxy.golang.org by default) to show their versions, unless GOPRIVATE or GONOPROXY names them or go.mod replaces them with a folder. Off: WEEP sends nothing",
+                    ),
+                    // The C# and F# pack, WEEP's own row (`docs/csharp.md`, rung 5).
+                    described(
+                        "Look up packages on nuget.org",
+                        "weep.nuget.registryLookups",
+                        "false",
+                        "On: the package ids you type or list in a project file are sent to nuget.org to complete them and to show their versions, unless a NuGet.Config or the project names another package source. Off: WEEP sends nothing",
+                    ),
+                    // The Java and Kotlin pack, WEEP's own row (`docs/java.md`, rung 5).
+                    described(
+                        "Look up artifacts on Maven Central",
+                        "weep.maven.registryLookups",
+                        "false",
+                        "On: the coordinates you list in pom.xml, a Gradle build script or libs.versions.toml are sent to Maven Central (repo.maven.apache.org) to show their versions, unless the build names another repository or the version is a SNAPSHOT. Off: WEEP sends nothing",
                     ),
                 ],
             },
@@ -973,6 +1070,30 @@ pub const SECTIONS: &[Section] = &[
                     check(
                         "Show the first query's column names in UNION, INTERSECT and EXCEPT",
                         "weep.database.hints.setOperations",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a INNER JOIN meets",
+                        "weep.database.hints.innerJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a LEFT JOIN meets",
+                        "weep.database.hints.leftJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a RIGHT JOIN meets",
+                        "weep.database.hints.rightJoin",
+                        "true",
+                    )
+                    .enabled_if("editor.showInlayHints", "true"),
+                    check(
+                        "Show how many rows each side of a FULL JOIN meets",
+                        "weep.database.hints.fullJoin",
                         "true",
                     )
                     .enabled_if("editor.showInlayHints", "true"),
@@ -1448,6 +1569,7 @@ mod tests {
                 "New File",
                 "Spelling",
                 "Markdown Tables",
+                "Markdown",
                 "Smart Mode"
             ]
         );

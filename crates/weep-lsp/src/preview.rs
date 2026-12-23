@@ -11,9 +11,21 @@
 //! `diff.deleted.word` before the inserted (the M10 problems-forms pass,
 //! `f-nomerge-*.png`). A whole line inserted is washed from its first char to
 //! its last.
+//!
+//! A fix whose edit reaches other files than the editor's (the C# and F#
+//! pack's rung 6, after Rider's diff preview beside Alt+Enter; WEEP's own
+//! form, as Fleet's previews showed one file): [`preview_workspace_edit`]
+//! gives every file's changed lines, each file under a heading line with
+//! its name, the editor's file first and without one when it is the only
+//! file; a file the edit creates, renames or deletes is a heading saying
+//! so, and since WEEP applies text only, a last heading says the fix will
+//! not be applied.
 
-use crate::edits::{apply, TextChange};
+use crate::edits::{apply, changes, workspace_edit_files, TextChange};
+use crate::position::Encoding;
+use lsp_types::{DocumentChangeOperation, DocumentChanges, ResourceOp, WorkspaceEdit};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 /// How a span of a preview line differs from the text before the fix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,12 +36,25 @@ pub enum Mark {
 }
 
 /// One line of the preview: its number (1-based, in the new text; a deleted
-/// line's in the old), the text, and the marked char ranges in it.
+/// line's in the old), the text, and the marked char ranges in it. A
+/// heading (a file's name, a file operation) has no number and no marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewLine {
     pub number: usize,
     pub text: String,
     pub spans: Vec<(Range<usize>, Mark)>,
+    pub heading: bool,
+}
+
+impl PreviewLine {
+    fn heading(text: String) -> PreviewLine {
+        PreviewLine {
+            number: 0,
+            text,
+            spans: Vec::new(),
+            heading: true,
+        }
+    }
 }
 
 /// What the preview's settings ask.
@@ -107,6 +132,7 @@ pub fn preview(text: &str, changes: &[TextChange], options: Options) -> Vec<Prev
                         number: first + n + 1,
                         text: line_text(new_block[n], old_block[o], options),
                         spans: word_spans(old_block[o], new_block[n], options),
+                        heading: false,
                     };
                     entries.push((line, true));
                 }
@@ -117,6 +143,7 @@ pub fn preview(text: &str, changes: &[TextChange], options: Options) -> Vec<Prev
                         number: first + o + 1,
                         spans: whole(&t, len, Mark::Deleted),
                         text: t,
+                        heading: false,
                     };
                     entries.push((line, true));
                 }
@@ -127,6 +154,7 @@ pub fn preview(text: &str, changes: &[TextChange], options: Options) -> Vec<Prev
                         number: first + n + 1,
                         spans: whole(&t, len, Mark::Added),
                         text: t,
+                        heading: false,
                     };
                     entries.push((line, true));
                 }
@@ -145,11 +173,103 @@ pub fn preview(text: &str, changes: &[TextChange], options: Options) -> Vec<Prev
     out
 }
 
+/// The words of a preview's headings (estimates, WEEP's own).
+pub const NOT_APPLIED: &str = "WEEP applies text edits only: this fix is not applied";
+
+/// A `create` that keeps a file on the disk does nothing (a TypeScript
+/// server's before each refactoring's edits; `edits::has_file_operations`).
+fn keeps_a_file(op: &ResourceOp) -> bool {
+    match op {
+        ResourceOp::Create(c) => {
+            let o = c.options.as_ref();
+            o.is_some_and(|o| o.ignore_if_exists == Some(true) && o.overwrite != Some(true))
+                && crate::path(&c.uri).is_some_and(|p| p.exists())
+        }
+        _ => false,
+    }
+}
+
+/// What a workspace edit does to one file, for its heading.
+fn operation_words(op: &ResourceOp, name: &dyn Fn(&Path) -> String) -> String {
+    let named = |uri: &lsp_types::Uri| match crate::path(uri) {
+        Some(path) => name(&path),
+        None => uri.as_str().to_string(),
+    };
+    match op {
+        ResourceOp::Create(c) => format!("Creates {}", named(&c.uri)),
+        ResourceOp::Rename(r) => format!("Renames {} to {}", named(&r.old_uri), named(&r.new_uri)),
+        ResourceOp::Delete(d) => format!("Deletes {}", named(&d.uri)),
+    }
+}
+
+/// The preview of a whole workspace edit made with a server's `encoding`:
+/// each file's changed lines ([`preview`]), `current` (the editor's file)
+/// first and without a heading when it is the only file shown, every
+/// other file under a heading of its `name`; the edit's file operations
+/// as headings, then [`NOT_APPLIED`]. `read` gives a file's text (an open
+/// document's, else the disk's); a file it cannot read (one the edit
+/// creates) is empty.
+pub fn preview_workspace_edit(
+    edit: &WorkspaceEdit,
+    encoding: Encoding,
+    options: Options,
+    current: Option<&Path>,
+    read: &dyn Fn(&Path) -> Option<String>,
+    name: &dyn Fn(&Path) -> String,
+) -> Vec<PreviewLine> {
+    let mut files: Vec<(Option<PathBuf>, String, Vec<PreviewLine>)> = workspace_edit_files(edit)
+        .into_iter()
+        .map(|file| {
+            let path = crate::path(&file.uri);
+            let text = path.as_deref().and_then(read).unwrap_or_default();
+            let lines = preview(&text, &changes(&text, &file.edits, encoding), options);
+            let label = match &path {
+                Some(p) => name(p),
+                None => file.uri.as_str().to_string(),
+            };
+            (path, label, lines)
+        })
+        .filter(|(_, _, lines)| !lines.is_empty())
+        .collect();
+    // The editor's own file first (a stable sort keeps the server's order
+    // of the others).
+    files.sort_by_key(|(path, _, _)| path.as_deref() != current || current.is_none());
+    let operations: Vec<String> = match &edit.document_changes {
+        Some(DocumentChanges::Operations(ops)) => ops
+            .iter()
+            .filter_map(|op| match op {
+                DocumentChangeOperation::Op(op) if !keeps_a_file(op) => {
+                    Some(operation_words(op, name))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let alone = operations.is_empty()
+        && files.len() == 1
+        && current.is_some()
+        && files[0].0.as_deref() == current;
+    let mut out = Vec::new();
+    for (_, label, lines) in files {
+        if !alone {
+            out.push(PreviewLine::heading(label));
+        }
+        out.extend(lines);
+    }
+    out.extend(operations.into_iter().map(PreviewLine::heading));
+    if crate::edits::has_file_operations(edit) {
+        out.push(PreviewLine::heading(NOT_APPLIED.to_string()));
+    }
+    out
+}
+
 fn plain(row: usize, line: &str) -> PreviewLine {
     PreviewLine {
         number: row + 1,
         text: line.to_string(),
         spans: Vec::new(),
+        heading: false,
     }
 }
 
@@ -549,6 +669,178 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].number, 2);
         assert_eq!(marked(&lines[0]), vec![("b".into(), Mark::Deleted)]);
+    }
+
+    mod workspace_edits {
+        use super::super::*;
+        use lsp_types::{
+            CreateFile, OptionalVersionedTextDocumentIdentifier, Position, Range as LspRange,
+            TextDocumentEdit, TextEdit, Uri,
+        };
+        use std::collections::HashMap;
+
+        fn uri(path: &str) -> Uri {
+            crate::uri(Path::new(path)).unwrap()
+        }
+
+        fn insert(line: u32, col: u32, text: &str) -> TextEdit {
+            TextEdit {
+                range: LspRange::new(Position::new(line, col), Position::new(line, col)),
+                new_text: text.into(),
+            }
+        }
+
+        /// The path below `/w` (on Windows a `/w/…` URI comes back as
+        /// `C:\w\…`: the folder is found by its name there).
+        fn below(path: &Path) -> Option<&Path> {
+            path.strip_prefix("/w").ok().or_else(|| {
+                let parent = path.parent()?;
+                (cfg!(windows) && parent.file_name()? == "w")
+                    .then(|| Path::new(path.file_name().unwrap()))
+            })
+        }
+
+        fn texts(path: &Path) -> Option<String> {
+            match below(path)?.to_str()? {
+                "Program.cs" => Some("class P {\n    void M() { Lib.Go(); }\n}\n".into()),
+                "Lib.cs" => Some("static class Lib {\n}\n".into()),
+                _ => None,
+            }
+        }
+
+        fn name(path: &Path) -> String {
+            below(path).unwrap_or(path).display().to_string()
+        }
+
+        fn shown(lines: &[PreviewLine]) -> Vec<String> {
+            lines
+                .iter()
+                .map(|l| {
+                    if l.heading {
+                        format!("# {}", l.text)
+                    } else {
+                        format!("{} {}", l.number, l.text)
+                    }
+                })
+                .collect()
+        }
+
+        fn changes_edit(files: &[(&str, Vec<TextEdit>)]) -> WorkspaceEdit {
+            WorkspaceEdit {
+                changes: Some(
+                    files
+                        .iter()
+                        .map(|(p, e)| (uri(p), e.clone()))
+                        .collect::<HashMap<_, _>>(),
+                ),
+                ..Default::default()
+            }
+        }
+
+        /// Roslyn's "Generate method 'Go'" from Program.cs writes into
+        /// Lib.cs alone: the preview shows that file, named.
+        #[test]
+        fn a_fix_in_another_file_shows_that_file_under_its_name() {
+            let edit = changes_edit(&[(
+                "/w/Lib.cs",
+                vec![insert(1, 0, "    internal static void Go() { }\n")],
+            )]);
+            let lines = preview_workspace_edit(
+                &edit,
+                Encoding::Utf16,
+                Options::default(),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
+                &texts,
+                &name,
+            );
+            assert_eq!(
+                shown(&lines),
+                ["# Lib.cs", "2 internal static void Go() { }"]
+            );
+        }
+
+        #[test]
+        fn several_files_each_under_its_name_the_editors_first() {
+            let edit = changes_edit(&[
+                (
+                    "/w/Lib.cs",
+                    vec![insert(1, 0, "    static void Go() { }\n")],
+                ),
+                ("/w/Program.cs", vec![insert(1, 15, "Lib.Go(); ")]),
+            ]);
+            let lines = preview_workspace_edit(
+                &edit,
+                Encoding::Utf16,
+                Options::default(),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
+                &texts,
+                &name,
+            );
+            assert_eq!(
+                shown(&lines),
+                [
+                    "# Program.cs",
+                    "2 void M() { Lib.Go(); Lib.Go(); }",
+                    "# Lib.cs",
+                    "2 static void Go() { }",
+                ]
+            );
+            // The editor's file alone: no heading, as before.
+            let edit = changes_edit(&[("/w/Program.cs", vec![insert(1, 15, "Lib.Go(); ")])]);
+            let lines = preview_workspace_edit(
+                &edit,
+                Encoding::Utf16,
+                Options::default(),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
+                &texts,
+                &name,
+            );
+            assert_eq!(shown(&lines), ["2 void M() { Lib.Go(); Lib.Go(); }"]);
+        }
+
+        /// Roslyn's "Move type to Lib2.cs": a new file and its text, then
+        /// the type taken out of the old one. WEEP applies no file
+        /// operation, which the preview says.
+        #[test]
+        fn a_file_operation_is_said_and_the_fix_marked_not_applied() {
+            let new = uri("/w/Lib2.cs");
+            let edit = WorkspaceEdit {
+                document_changes: Some(DocumentChanges::Operations(vec![
+                    DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+                        uri: new.clone(),
+                        options: None,
+                        annotation_id: None,
+                    })),
+                    DocumentChangeOperation::Edit(TextDocumentEdit {
+                        text_document: OptionalVersionedTextDocumentIdentifier {
+                            uri: new,
+                            version: None,
+                        },
+                        edits: vec![lsp_types::OneOf::Left(insert(0, 0, "class Lib2 {\n}\n"))],
+                    }),
+                ])),
+                ..Default::default()
+            };
+            let lines = preview_workspace_edit(
+                &edit,
+                Encoding::Utf16,
+                Options::default(),
+                crate::path(&uri("/w/Program.cs")).as_deref(),
+                &texts,
+                &name,
+            );
+            assert_eq!(
+                shown(&lines),
+                [
+                    "# Lib2.cs",
+                    "1 class Lib2 {",
+                    "2 }",
+                    "# Creates Lib2.cs",
+                    &format!("# {NOT_APPLIED}"),
+                ]
+            );
+            assert!(lines[1].spans.iter().all(|(_, m)| *m == Mark::Added));
+        }
     }
 
     #[test]

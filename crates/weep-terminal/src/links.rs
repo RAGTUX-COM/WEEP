@@ -17,6 +17,12 @@
 //! [`find_links`] reads one line of text; [`grid_links`] reads the visible
 //! grid of a [`Snapshot`], a line wrapped over several rows read as one
 //! line, a wide character as one character over its two cells.
+//!
+//! A language present may add its own spellings of a place
+//! ([`Resolver::forms`], its row's `output_links`, no language named
+//! here): the C# and F# pack's .NET stack frame, `at Ns.Type.M() in
+//! /w/File.cs:line 12`, its path and line one link, shown as a path is
+//! (an absolute one in `link`'s colour, opened by Ctrl+click).
 
 use crate::terminal::{Cell, Snapshot};
 use regex::Regex;
@@ -56,11 +62,37 @@ pub struct Link {
 
 /// Where relative paths are looked for and what exists: `bases` in order
 /// (the first that has the file wins), `home` for `~`, `is_file` the test
-/// (the disk's in the app, a list in the tests).
+/// (the disk's in the app, a list in the tests); `forms` the places the
+/// languages present spell their own way ([`LineForm`]).
 pub struct Resolver<'a> {
     pub bases: &'a [PathBuf],
     pub home: Option<&'a Path>,
     pub is_file: &'a dyn Fn(&Path) -> bool,
+    pub forms: &'a [LineForm],
+}
+
+/// A place a language's tools print their own way: a regular expression
+/// with the groups `path` and `line` and an optional `column` (a language
+/// row's `output_links`). The link runs from the path's start to the
+/// match's end.
+#[derive(Clone, Debug)]
+pub struct LineForm(Regex);
+
+impl LineForm {
+    /// The form of `pattern`; `None` for one that does not compile or has
+    /// no `path` or `line` group.
+    pub fn new(pattern: &str) -> Option<LineForm> {
+        let regex = Regex::new(pattern).ok()?;
+        let names: Vec<&str> = regex.capture_names().flatten().collect();
+        (names.contains(&"path") && names.contains(&"line")).then_some(LineForm(regex))
+    }
+}
+
+/// Two forms are the same pattern.
+impl PartialEq for LineForm {
+    fn eq(&self, other: &LineForm) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
 }
 
 impl Resolver<'_> {
@@ -213,6 +245,47 @@ pub fn find_links(text: &str, resolver: &Resolver) -> Vec<Link> {
             target,
             kind,
         });
+    }
+    // The languages' own forms, where no URL is.
+    for form in resolver.forms {
+        for caps in form.0.captures_iter(text) {
+            let (Some(path), Some(line), Some(whole)) =
+                (caps.name("path"), caps.name("line"), caps.get(0))
+            else {
+                continue;
+            };
+            let range = char_of(path.start())..char_of(whole.end());
+            if links
+                .iter()
+                .any(|l| l.range.start < range.end && range.start < l.range.end)
+            {
+                continue;
+            }
+            let Ok(line) = line.as_str().parse::<usize>() else {
+                continue;
+            };
+            let column = caps
+                .name("column")
+                .and_then(|c| c.as_str().parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            let raw = path.as_str().trim();
+            let (found, kind) = if is_absolute(raw) || raw.starts_with("~/") {
+                (resolver.absolute(raw), Kind::Path)
+            } else {
+                (resolver.relative(raw), Kind::Underlined)
+            };
+            if let Some(path) = found {
+                links.push(Link {
+                    range,
+                    target: Target::File {
+                        path,
+                        position: Some((line.max(1), column)),
+                    },
+                    kind,
+                });
+            }
+        }
     }
     let urls: Vec<Range<usize>> = links.iter().map(|l| l.range.clone()).collect();
     let text_of =
@@ -387,6 +460,7 @@ mod tests {
             bases: &bases,
             home: Some(Path::new("/home/u")),
             is_file: &is_file,
+            forms: &[],
         };
         f(&resolver)
     }
@@ -443,6 +517,96 @@ mod tests {
             // Under the home folder.
             assert_eq!(one("~/x.txt")[0].target, file("/home/u/x.txt", None));
         });
+    }
+
+    /// The C# and F# pack's form (its rows' `output_links`, as written in
+    /// `packs/dotnet/languages.toml`): a .NET stack frame's place.
+    const DOTNET: &str = r"\bin (?P<path>\S.*?):line (?P<line>\d+)";
+
+    #[test]
+    fn a_languages_own_form_is_a_link_where_it_is_present() {
+        let list: &'static [&'static str] = &[
+            "/w/App/Program.cs",
+            "/w/a b/Lib.fs",
+            "/ws/src/Rel.cs",
+            "/w/App/Program.cs:line",
+        ];
+        let forms = [LineForm::new(DOTNET).unwrap()];
+        let bases = vec![PathBuf::from("/ws/src")];
+        let is_file = files(list);
+        let with_forms = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &is_file,
+            forms: &forms,
+        };
+        let frame = "   at Demo.Program.Boom(Int32 n) in /w/App/Program.cs:line 26";
+        let l = find_links(frame, &with_forms);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(&frame[l[0].range.clone()], "/w/App/Program.cs:line 26");
+        assert_eq!(l[0].target, file("/w/App/Program.cs", Some((26, 1))));
+        assert_eq!(l[0].kind, Kind::Path);
+        // A folder with a space in it; an F# frame.
+        let fs = "   at Lib.go() in /w/a b/Lib.fs:line 3";
+        let l = find_links(fs, &with_forms);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(l[0].target, file("/w/a b/Lib.fs", Some((3, 1))));
+        // A relative path under a base: underlined, as Fleet's relative ones.
+        let l = find_links("at X() in Rel.cs:line 4", &with_forms);
+        assert_eq!(l[0].target, file("/ws/src/Rel.cs", Some((4, 1))));
+        assert_eq!(l[0].kind, Kind::Underlined);
+        // A file that is not there: nothing (a deterministic build's `/_/`).
+        assert!(find_links("at X() in /_/src/Gone.cs:line 9", &with_forms).is_empty());
+        // Without the form (no C# or F# file in the workspace) the frame's
+        // words are read as before: `Program.cs:line` is no path with a line.
+        let without = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &is_file,
+            forms: &[],
+        };
+        let l = find_links("in /w/App/Program.cs:line 26", &without);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].target, file("/w/App/Program.cs:line", None));
+        // Every frame of a trace, a column group if a form has one.
+        let col = [LineForm::new(r"(?P<path>/\S+)\((?P<line>\d+),(?P<column>\d+)\)").unwrap()];
+        let r = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &is_file,
+            forms: &col,
+        };
+        let l = find_links("/w/App/Program.cs(7,12): error", &r);
+        assert_eq!(l[0].target, file("/w/App/Program.cs", Some((7, 12))));
+        // A pattern without its groups, or one that does not compile.
+        assert!(LineForm::new(r"(?P<path>\S+)").is_none());
+        assert!(LineForm::new(r"(?P<path>").is_none());
+    }
+
+    /// Windows: a frame's path has a drive, its colon inside the path, and
+    /// a folder with a space (`dotnet run`'s trace on Windows 11, SDK
+    /// 11.0.101: `in C:\…\Program.cs:line 12`).
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_frames_drive_is_part_of_its_path() {
+        let list: &'static [&'static str] = &[r"C:\w\App\Program.cs", r"C:\My Demo\Lib.fs"];
+        let forms = [LineForm::new(DOTNET).unwrap()];
+        let is_file = files(list);
+        let r = Resolver {
+            bases: &[],
+            home: None,
+            is_file: &is_file,
+            forms: &forms,
+        };
+        let frame = r"   at Demo.Program.Main(String[] args) in C:\w\App\Program.cs:line 12";
+        let l = find_links(frame, &r);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(&frame[l[0].range.clone()], r"C:\w\App\Program.cs:line 12");
+        assert_eq!(l[0].target, file(r"C:\w\App\Program.cs", Some((12, 1))));
+        let fs = r"   at Lib.go() in C:\My Demo\Lib.fs:line 3";
+        let l = find_links(fs, &r);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(l[0].target, file(r"C:\My Demo\Lib.fs", Some((3, 1))));
     }
 
     #[test]

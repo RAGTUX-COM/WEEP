@@ -321,6 +321,9 @@ pub struct Row {
     pub name: Option<String>,
     /// The button at a connection row's end.
     pub quick: Option<Verb>,
+    /// The row's tooltip where its note says less than the whole (a
+    /// connection's encryption and tunnel in full).
+    pub tip: Option<String>,
 }
 
 impl Row {
@@ -335,6 +338,7 @@ impl Row {
             note: String::new(),
             tone: Tone::Normal,
             quick: None,
+            tip: None,
         }
     }
 
@@ -372,6 +376,35 @@ fn said(parent: &Node, text: &str) -> Row {
         .dim(true)
 }
 
+/// How an open connection reaches its server, as its row says it in
+/// short: `TLS`, `SSH` or `TLS, SSH` (the tooltip has the version and the
+/// host, [`connection_tip`]).
+fn short_link(info: &ConnectionInfo) -> Option<String> {
+    let server = info.server.as_ref()?;
+    let parts: Vec<&str> = [
+        server.tls.as_ref().map(|_| "TLS"),
+        server.tunnel.as_ref().map(|_| "SSH"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// A connected row's tooltip where its note shortens how it is reached:
+/// the name, the server and the whole link (`TLS 1.3, SSH bastion`).
+pub fn connection_tip(info: &ConnectionInfo) -> Option<String> {
+    if info.state != ConnectionState::Connected {
+        return None;
+    }
+    let server = info.server.as_ref()?;
+    let link = server.link()?;
+    let what = format!("{} {}", server.product, server.version)
+        .trim()
+        .to_string();
+    Some(format!("{}: {what}, {link}", info.name))
+}
+
 /// A connection row's note: what the connection is, or what went wrong.
 pub fn connection_note(info: &ConnectionInfo) -> (String, Tone) {
     let server = || match &info.server {
@@ -382,14 +415,21 @@ pub fn connection_note(info: &ConnectionInfo) -> (String, Tone) {
         }
         _ => info.driver.name().to_string(),
     };
+    // How the open connection reaches its server, in short: `TLS`, `SSH`
+    // (the panel is narrow; the tooltip says it whole).
+    let link = || {
+        short_link(info)
+            .map(|link| format!(", {link}"))
+            .unwrap_or_default()
+    };
     match &info.state {
         ConnectionState::Failed(message) => (first_line(message), Tone::Error),
         ConnectionState::Connecting => ("connecting…".to_string(), Tone::Normal),
         ConnectionState::Connected => match (info.busy, &info.read_error) {
-            (Busy::Reading, _) => (format!("{}, reading…", server()), Tone::Normal),
-            (Busy::Running, _) => (format!("{}, running…", server()), Tone::Normal),
+            (Busy::Reading, _) => (format!("{}{}, reading…", server(), link()), Tone::Normal),
+            (Busy::Running, _) => (format!("{}{}, running…", server(), link()), Tone::Normal),
             (Busy::Idle, Some(error)) => (first_line(error), Tone::Error),
-            (Busy::Idle, None) => (server(), Tone::Normal),
+            (Busy::Idle, None) => (format!("{}{}", server(), link()), Tone::Normal),
         },
         ConnectionState::Disconnected => (server(), Tone::Normal),
     }
@@ -696,6 +736,7 @@ pub fn tree_rows(connections: &[ConnectionInfo], open: &BTreeSet<Node>) -> Vec<R
             .folds(open);
         row.tone = tone;
         row.quick = Some(quick_verb(info));
+        row.tip = connection_tip(info);
         let is_open = row.is_open();
         rows.push(row);
         if !is_open {
@@ -1975,8 +2016,10 @@ fn fleet_row(
     let (click, menu) = (entity.clone(), entity.clone());
     let (click_row, menu_row) = (row.clone(), row.clone());
     // The whole of a note the row may cut: an error, a long definition.
-    let tip = (row.tone == Tone::Error || row.note.chars().count() > LONG_NOTE)
-        .then(|| format!("{} {}", row.label, row.note));
+    let tip = row.tip.clone().or_else(|| {
+        (row.tone == Tone::Error || row.note.chars().count() > LONG_NOTE)
+            .then(|| format!("{} {}", row.label, row.note))
+    });
     div()
         .id(ElementId::NamedInteger("database-row".into(), ix as u64))
         .when(selected, |d| d.child(anchor.child()))
@@ -2085,6 +2128,10 @@ fn tui_row(
     let note = skin::fit_text(&row.note, room.saturating_sub(Cell::text_cols(&label) + 1));
     let (click, menu) = (entity.clone(), entity.clone());
     let (click_row, menu_row) = (row.clone(), row.clone());
+    // The whole of a note the cells cut, or that says less than the whole.
+    let tip = row.tip.clone().or_else(|| {
+        (note != row.note || label != row.label).then(|| format!("{} {}", row.label, row.note))
+    });
     div()
         // Named by its place on screen, so the hover stays with the pointer
         // when the rows scroll under it (as the file tree's rows are).
@@ -2100,6 +2147,7 @@ fn tui_row(
         .when(selected && focused, |d| d.bg(theme.list_bg_focused))
         .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
         .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+        .when_some(tip, |d, tip| d.tooltip(Tooltip::text(tip)))
         .on_click(move |e, window, cx| {
             let count = e.click_count();
             click.update(cx, |this, cx| this.click(&click_row, count, window, cx));
@@ -2301,11 +2349,50 @@ mod tests {
     }
 
     #[test]
+    fn an_open_connection_says_its_encryption_and_its_tunnel() {
+        let mut open = info("vault", ConnectionState::Connected, None);
+        open.server = Some(ServerInfo {
+            product: "PostgreSQL".into(),
+            version: "17.2".into(),
+            tls: Some("TLS 1.3".into()),
+            tunnel: Some("bastion".into()),
+        });
+        // The row says it short, the tooltip whole (the panel is narrow).
+        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, SSH");
+        assert_eq!(
+            connection_tip(&open).as_deref(),
+            Some("vault: PostgreSQL 17.2, TLS 1.3, SSH bastion")
+        );
+        open.busy = Busy::Reading;
+        assert_eq!(
+            connection_note(&open).0,
+            "PostgreSQL 17.2, TLS, SSH, reading…"
+        );
+        open.server.as_mut().unwrap().tunnel = None;
+        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2, TLS, reading…");
+        let rows = tree_rows(std::slice::from_ref(&open), &BTreeSet::new());
+        assert_eq!(
+            rows[0].tip.as_deref(),
+            Some("vault: PostgreSQL 17.2, TLS 1.3")
+        );
+        // Closed, the server is what it was; how it was reached is not said.
+        open.state = ConnectionState::Disconnected;
+        assert_eq!(connection_note(&open).0, "PostgreSQL 17.2");
+        assert_eq!(connection_tip(&open), None);
+        // In the clear: nothing more to say.
+        open.state = ConnectionState::Connected;
+        open.busy = Busy::Idle;
+        open.server.as_mut().unwrap().tls = None;
+        assert_eq!(connection_tip(&open), None);
+    }
+
+    #[test]
     fn the_whole_tree_of_a_catalog() {
         let mut shop_info = info("shop", ConnectionState::Connected, Some(shop()));
         shop_info.server = Some(ServerInfo {
             product: "SQLite".into(),
             version: "3.50.2".into(),
+            ..ServerInfo::default()
         });
         let connections = [shop_info];
         let open = open_all(&connections);

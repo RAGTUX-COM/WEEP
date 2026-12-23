@@ -45,6 +45,10 @@ pub(crate) const STRIKE: &str = "weep.markup.strikethrough";
 /// them in one colour, its themes' `keyword` colour in Dark: an estimate
 /// of the key).
 pub(crate) const MARK: &str = "keyword";
+/// A code span between its backticks (WEEP's own key: Fleet's themes paint
+/// it as a code block; the editor washes its background as the JetBrains
+/// IDEs do).
+pub const CODE_SPAN: &str = "weep.markup.code.span";
 
 /// The blocks' highlight query, WEEP's own on Fleet's keys (the grammar's
 /// stock one, nvim-treesitter's, paints the marks as punctuation and a
@@ -80,6 +84,10 @@ pub(crate) const BLOCK_HIGHLIGHTS: &str = r#"
   (task_list_marker_unchecked)
 ] @markdown.mark
 
+(pipe_table_header "|" @markdown.mark)
+(pipe_table_row "|" @markdown.mark)
+(pipe_table_delimiter_row) @markdown.mark
+
 (link_reference_definition (link_label) @markdown.link)
 (link_reference_definition (link_destination) @markdown.link)
 (link_reference_definition (link_title) @markdown.title)
@@ -105,6 +113,10 @@ pub(crate) const INJECTIONS: &str = r#"
  (#set! weep.named-children))
 
 ((inline) @injection.content
+ (#set! injection.language "markdown_inline")
+ (#set! weep.named-children))
+
+((pipe_table_cell) @injection.content
  (#set! injection.language "markdown_inline")
  (#set! weep.named-children))
 "#;
@@ -173,6 +185,34 @@ pub(crate) fn inline_spans<S: Source + ?Sized>(
     out
 }
 
+/// What an inline link's or an image's parentheses hold (the address and a
+/// title), in bytes, for each in an inline tree: `[text](this)`.
+pub(crate) fn link_addresses_in(tree: &Tree, out: &mut Vec<Range<usize>>) {
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if matches!(node.kind(), "inline_link" | "image") {
+            let mut inner = node.walk();
+            let children: Vec<Node> = node.children(&mut inner).collect();
+            let open = children.iter().rev().find(|n| n.kind() == "(");
+            let close = children.last().filter(|n| n.kind() == ")");
+            if let (Some(open), Some(close)) = (open, close) {
+                if open.end_byte() < close.start_byte() {
+                    out.push(open.end_byte()..close.start_byte());
+                }
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
 /// What a node adds to the keys of the nodes round it.
 fn own_key(node: Node<'_>) -> Option<&'static str> {
     let parent = node.parent().map(|p| p.kind()).unwrap_or_default();
@@ -189,7 +229,7 @@ fn own_key(node: Node<'_>) -> Option<&'static str> {
         "strong_emphasis" => "markup.bold",
         "strikethrough" => STRIKE,
         "emphasis_delimiter" => MARK,
-        "code_span" => "markup.code.block",
+        "code_span" => CODE_SPAN,
         // A code span's backticks in the text's colour, as Fleet.
         "code_span_delimiter" => "punctuation",
         "link_text" | "image_description" | "link_destination" | "link_label" => LINK,

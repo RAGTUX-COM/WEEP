@@ -23,8 +23,12 @@ mod connection_forms; // the databases pack's revisit, step 12: the connection f
 mod console; // the databases pack: the SQL console (a .sql file run on a connection)
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
+mod debug_go; // the Go pack: Delve installed by `go install` on the click
+pub(crate) mod debug_jvm; // the Java and Kotlin pack: java-debug inside JDT LS, its plans
 mod debug_tools; // M9: the dap lane
 mod desktop; // Linux: the desktop entry's actions and its one offer
+mod dotnet; // the C# and F# pack's rung 5: the active solution, Fleet's dotnet/solution/* builds, Restore
+mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd), JSON as C# types
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
@@ -35,15 +39,18 @@ mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod main_icons; // C and C++: a run icon on a source's `main`
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod markup_inspect; // HTML's obsolete attributes as problems, in HTML and Markdown files
 mod mcp; // the databases pack, step 14: the MCP server for agents, its asked calls
 mod packs; // packs with code: their instances, actions, outcomes and processes
 mod packs_live; // packs taking effect while WEEP runs: what went taken away, languages detected again
 pub(crate) use packs::packs_gone_globally;
+mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Core's commands
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
 mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
+mod repl; // the language consoles: Python's (Fleet's python/console/*) and F# Interactive, the editor's code sent to one
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
 mod smart;
@@ -56,6 +63,7 @@ mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under it
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
 mod test_icons; // the web pack: run icons from the syntax tree
+mod test_jump; // the test-to-tested jump by name (`weep/goto-test`), any language whose row names its tests
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
@@ -154,14 +162,26 @@ pub enum Tool {
     DebuggerConsole,
     Disassembly,
     Files,
+    /// The C# and F# pack's F# Interactive (`repl_tool.rs`, rung 6): many,
+    /// as the Python console; offered only where an F# file is
+    /// (`pack::LANGUAGE_TOOLS`).
+    FsharpConsole,
     Gallery,
     Git,
     History,
     Memory,
     Notifications,
+    /// The C# and F# pack's rung 6: a .NET project's or solution's
+    /// vulnerable, deprecated and outdated packages (`packages_tool.rs`);
+    /// WEEP's own; offered where a C# or F# file is (`pack::LANGUAGE_TOOLS`).
+    DotnetPackages,
     ParallelStacks,
     Preview,
     Problems,
+    /// The Python pack's console, Fleet's "Python REPL" (`repl_tool.rs`):
+    /// many, told apart by `instance`, as terminals; offered only where a
+    /// Python file is (`pack::LANGUAGE_TOOLS`).
+    PythonConsole,
     /// The databases pack: what the SQL console's runs gave, the log and
     /// the results (`query_output.rs`); WEEP's own.
     QueryOutput,
@@ -190,7 +210,7 @@ pub enum Tool {
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them, ignoring case
     /// ("Terminal", "Tests", "TODO").
-    pub const ALL: [Tool; 27] = [
+    pub const ALL: [Tool; 30] = [
         Tool::Bookmarks,
         Tool::Breakpoints,
         Tool::BuildOutput,
@@ -200,6 +220,8 @@ impl Tool {
         Tool::Debug,
         Tool::DebuggerConsole,
         Tool::Disassembly,
+        // "F# Interactive" before "Files" ('#' sorts before 'i').
+        Tool::FsharpConsole,
         Tool::Files,
         Tool::Gallery,
         Tool::Git,
@@ -208,9 +230,11 @@ impl Tool {
         Tool::History,
         Tool::Memory,
         Tool::Notifications,
+        Tool::DotnetPackages,
         Tool::ParallelStacks,
         Tool::Preview,
         Tool::Problems,
+        Tool::PythonConsole,
         Tool::QueryOutput,
         Tool::Run,
         Tool::Search,
@@ -234,14 +258,19 @@ impl Tool {
             Tool::DebuggerConsole => "Debugger Console",
             Tool::Disassembly => "Disassembly",
             Tool::Files => "Files",
+            // Rider's tool's name (live probe), WEEP's own here.
+            Tool::FsharpConsole => "F# Interactive",
             Tool::Gallery => "Gallery",
             Tool::Git => "Git",
             Tool::History => "History",
             Tool::Memory => "Memory",
             Tool::Notifications => "Notifications",
+            Tool::DotnetPackages => "NuGet Packages",
             Tool::ParallelStacks => "Parallel Stacks",
             Tool::Preview => "Preview",
             Tool::Problems => "Problems",
+            // Fleet's actions' word ("New Python REPL Tool").
+            Tool::PythonConsole => "Python REPL",
             Tool::QueryOutput => "Query Output",
             Tool::Run => "Run",
             Tool::Search => "Search",
@@ -275,9 +304,11 @@ impl Tool {
             Tool::History => "expui/general/history",
             Tool::Memory => "weep/memory",
             Tool::Notifications => "expui/toolwindows/notifications",
+            Tool::DotnetPackages => "expui/nodes/package",
             Tool::ParallelStacks => "weep/stacks",
             Tool::Preview => "weep/preview",
             Tool::Problems => "expui/toolwindows/problems",
+            Tool::PythonConsole | Tool::FsharpConsole => "weep/console",
             Tool::QueryOutput => "weep/console",
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
@@ -1230,6 +1261,9 @@ pub struct Workspace {
     asking: Option<closing::Asking>,
     /// The window is gone; something may still keep the workspace.
     window_closed: bool,
+    /// The C# and F# pack's rung 6: the IL or decompiled view being made,
+    /// or ilspycmd being installed (`workspace/dotnet_views.rs`), one each.
+    dotnet_views: std::collections::HashSet<&'static str>,
     /// The packs with code started here (`workspace/packs.rs`); empty
     /// without the `plugins` feature.
     #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
@@ -1258,6 +1292,14 @@ pub struct Workspace {
     /// The terminals (M5), by the id their panel tab carries.
     terminals: Vec<(usize, Entity<TerminalView>)>,
     next_terminal: usize,
+    /// The Python pack's consoles, by their tabs' instance, and the one
+    /// used last (where the editor's code goes).
+    repls: Vec<(usize, Entity<crate::repl_tool::ReplView>)>,
+    next_repl: usize,
+    last_repl: Option<usize>,
+    /// The C# and F# pack's rung 6: the packages' check, EF Core's
+    /// commands (`workspace/dotnet_tools.rs`).
+    dotnet: dotnet_tools::DotnetState,
     /// The run tool's tabs (M6), by the id their panel tab carries; the
     /// Run & Debug popup while open; the recent runs' names, most recent first.
     runs: Vec<(usize, Entity<RunView>)>,
@@ -1286,6 +1328,8 @@ pub struct Workspace {
     manifest: manifest::ManifestState,
     /// The databases pack: the SQL files inspected (`workspace/sql_complete.rs`).
     sql: sql_complete::SqlState,
+    /// The HTML and Markdown files inspected (`workspace/markup_inspect.rs`).
+    markup: markup_inspect::MarkupState,
     /// M11: the languages the workspace holds a file of (`pack.rs`), from
     /// the file index.
     present: crate::pack::Present,
@@ -1483,6 +1527,7 @@ impl Workspace {
         let history = snapshots::HistoryState::new(cx);
         let structure = cx.new(crate::structure_tool::StructureTool::new);
         let problems = problems::ProblemsState::new(root.clone(), cx);
+        let dotnet = dotnet_tools::DotnetState::new(root.clone(), cx);
         // M12: the Bookmarks tool, its line texts from the open documents.
         let bookmarks = bookmarks::new_tool(root.clone(), window, cx);
         let databases = databases::DatabasesState::new(root.clone(), cx);
@@ -1548,6 +1593,7 @@ impl Workspace {
             unwritten: Default::default(),
             asking: None,
             window_closed: false,
+            dotnet_views: Default::default(),
             packs: Default::default(),
             recent: layout.recent.clone(),
             locations,
@@ -1562,6 +1608,10 @@ impl Workspace {
             notifications_return: None,
             terminals: Vec::new(),
             next_terminal: 0,
+            repls: Vec::new(),
+            next_repl: 0,
+            last_repl: None,
+            dotnet,
             runs: Vec::new(),
             next_run: 0,
             run_popup: None,
@@ -1578,6 +1628,7 @@ impl Workspace {
             cargo: Default::default(),
             manifest: Default::default(),
             sql: Default::default(),
+            markup: Default::default(),
             present,
             toolchains: Default::default(),
             history,
@@ -1602,6 +1653,7 @@ impl Workspace {
         this.init_tests(window, cx);
         this.init_hierarchy(window, cx);
         this.init_problems(cx); // M12
+        this.init_dotnet_tools(cx); // the C# and F# pack's rung 6
         this.init_debug_tools(window, cx);
         this.init_cargo(window, cx);
         // M10: the chosen toolchains apply before a file opens (and so
@@ -1768,6 +1820,8 @@ impl Workspace {
         self.manifest_places_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
+        // HTML's obsolete attributes, in HTML and Markdown files.
+        self.markup_document_opened(&doc, cx);
         // M12: the TODO tool follows its edits.
         self.todo_document_opened(&doc, cx);
         // The web pack: run icons on the tests the syntax tree shows.
@@ -2677,6 +2731,7 @@ impl Workspace {
                     }
                 }
             }
+            PromptKind::Dotnet(asked) => self.dotnet_prompt_confirmed(asked, text, index, cx),
             PromptKind::LineEndings => {
                 if let Some(editor) = self.active_editor().cloned() {
                     editor.update(cx, |e, cx| e.set_crlf(index == 1, cx));
@@ -3513,6 +3568,12 @@ impl Workspace {
         if tool == Tool::Terminal {
             // The last terminal, or a new shell (M5).
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
+            return;
+        }
+        if let Some(language) = crate::workspace::repl::console_language(tool) {
+            // The last console, or a new one.
+            self.chooser = None;
+            self.repl_jump_to_tool(language, window, cx);
             return;
         }
         // A tool dragged among the editor's tabs is shown there.
@@ -4395,11 +4456,7 @@ impl Workspace {
                 self.run_view(tab.instance)
                     .map(|v| {
                         let v = v.read(cx);
-                        (
-                            crate::run_popup::kind_icon(v.kind()),
-                            v.failed(cx),
-                            v.running(cx),
-                        )
+                        (v.icon(), v.failed(cx), v.running(cx))
                     })
                     .unwrap_or((Tool::Run.icon(), false, false))
             });
@@ -4929,9 +4986,14 @@ impl Workspace {
             Tool::Problems => self.problems.tool.clone().into_any_element(), // M12
             Tool::Todo => self.todo.tool.clone().into_any_element(),         // M12
             Tool::Bookmarks => self.bookmarks.clone().into_any_element(),
+            Tool::DotnetPackages => self.dotnet.packages.clone().into_any_element(),
             Tool::Database => self.databases.tool.clone().into_any_element(),
             Tool::Structure => self.structure.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
+            Tool::PythonConsole | Tool::FsharpConsole => match self.repl_view(tab.instance) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
             Tool::Notifications => self.notifications_view().into_any_element(),
             Tool::Terminal => match self.terminal_view(tab.instance) {
                 Some(view) => view.clone().into_any_element(),
@@ -5481,6 +5543,7 @@ impl Workspace {
             Some(Tool::Problems) => Some(self.problems.tool.read(cx).shell().tui_bars()),
             Some(Tool::Todo) => Some(self.todo.tool.read(cx).shell().tui_bars()), // M12
             Some(Tool::Bookmarks) => Some(self.bookmarks.read(cx).shell().tui_bars()),
+            Some(Tool::DotnetPackages) => Some(self.dotnet.packages.read(cx).shell().tui_bars()),
             Some(Tool::Database) => Some(self.databases.tool.read(cx).shell().tui_bars()),
             Some(Tool::Structure) => Some(self.structure.read(cx).shell().tui_bars()),
             Some(Tool::QueryOutput) => Some(self.console.output.read(cx).shell().tui_bars()),
@@ -5489,6 +5552,9 @@ impl Workspace {
                 .map(|v| v.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
+                .map(|v| v.read(cx).tui_bars()),
+            Some(Tool::PythonConsole | Tool::FsharpConsole) => tab
+                .and_then(|t| self.repl_view(t.instance))
                 .map(|v| v.read(cx).tui_bars()),
             // M8: the debugger tools' lists.
             Some(Tool::Debug) => Some(self.debug_views.debug.read(cx).tui_bars()),
@@ -7204,6 +7270,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::debug_stop))
             .on_action(cx.listener(Self::debug_restart))
             .on_action(cx.listener(Self::debug_drop_frame))
+            .on_action(cx.listener(Self::debug_reload_changed_classes))
             .on_action(cx.listener(Self::debugger_attach_to_process))
             .on_action(cx.listener(Self::debug_quick_evaluate))
             .on_action(cx.listener(Self::debug_jump_to_tool))
@@ -7212,6 +7279,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_breakpoints_tool))
             .on_action(cx.listener(Self::debug_console_jump_to_tool))
             .on_action(cx.listener(Self::debug_console_new_tool))
+            .on_action(cx.listener(Self::python_console_jump_to_tool))
+            .on_action(cx.listener(Self::python_console_new_tool))
+            .on_action(cx.listener(Self::python_console_send))
+            .on_action(cx.listener(Self::python_console_interrupt))
+            .on_action(cx.listener(Self::python_console_restart))
+            .on_action(cx.listener(Self::fsharp_interactive_jump_to_tool))
+            .on_action(cx.listener(Self::fsharp_interactive_new_tool))
+            .on_action(cx.listener(Self::fsharp_interactive_send))
+            .on_action(cx.listener(Self::fsharp_interactive_interrupt))
+            .on_action(cx.listener(Self::fsharp_interactive_restart))
             .on_action(cx.listener(Self::diff_two_files))
             .on_action(cx.listener(Self::diff_with_clipboard))
             .on_action(cx.listener(Self::unsplit))
@@ -7318,10 +7395,13 @@ impl Render for Workspace {
             .map(|d| tests::actions(d, self.offers_tests(), cx))
             .map(|d| smart::hierarchy::actions(d, cx))
             .map(|d| smart::source_header::actions(d, cx))
+            .map(|d| dotnet_views::actions(d, cx))
+            .map(|d| test_jump::actions(d, cx))
             .map(|d| smart::flycheck::actions(d, cx))
             .map(|d| smart::marks::actions(d, cx))
             .map(|d| debug_tools::actions(d, cx))
             .map(|d| cargo::actions(d, cx))
+            .map(|d| dotnet::actions(d, cx))
             .map(|d| toolchains::actions(d, cx))
             .map(|d| settings_menu::actions(d, cx))
             // The main menu's Save As... and Unsplit All (`main_menu.rs`).
@@ -7344,6 +7424,8 @@ impl Render for Workspace {
             // M12: the TODO tool.
             .map(|d| todo::actions(d, cx))
             .map(|d| bookmarks::actions(d, cx))
+            // The C# and F# pack's rung 6.
+            .map(|d| dotnet_tools::actions(d, cx))
             // The databases pack.
             .map(|d| databases::actions(d, cx))
             .map(|d| connection_forms::actions(d, cx))
@@ -7592,7 +7674,9 @@ mod chooser_order_tests {
         let npm = by_title(tools, &titled("npm"));
         let at = |tool| npm.iter().position(|t| *t == tool).unwrap();
         assert_eq!(at(Tool::Cargo), at(Tool::Notifications) + 1);
-        assert_eq!(at(Tool::ParallelStacks), at(Tool::Cargo) + 1);
+        // "npm" before "NuGet Packages" (the C# and F# pack's rung 6).
+        assert_eq!(at(Tool::DotnetPackages), at(Tool::Cargo) + 1);
+        assert_eq!(at(Tool::ParallelStacks), at(Tool::DotnetPackages) + 1);
         assert_eq!(at(Tool::Coverage), at(Tool::BuildOutput) + 1);
     }
 }

@@ -363,6 +363,27 @@ pub fn begin(window: &Window, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
+/// How far above the window's bottom the Fleet skin's counter reaches,
+/// while it shows: what else sits in that corner and must be read (an
+/// agent's question with its buttons) goes above it.
+pub fn top_in_fleet(m: &Metrics, cx: &App) -> Option<f32> {
+    cx.global::<AppSettings>()
+        .settings
+        .weep_show_frame_rate()
+        .then(|| top_of(m))
+}
+
+/// The box as [`begin`] lays it: its place over the status bar, borders,
+/// the padding round and between the graph and the text.
+fn top_of(m: &Metrics) -> f32 {
+    m.status_bar_height
+        + m.tooltip_pad_x
+        + 2.
+        + 3. * m.tooltip_pad_y
+        + GRAPH_HEIGHT * m.zoom
+        + m.tooltip_line
+}
+
 /// The frame is on the screen: counted.
 fn finish(handle: AnyWindowHandle, cx: &mut App) {
     let end = Instant::now();

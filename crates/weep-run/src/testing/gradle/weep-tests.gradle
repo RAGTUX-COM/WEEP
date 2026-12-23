@@ -1,0 +1,118 @@
+// WEEP's test listener for Gradle (docs/java.md, "Rung 3: tests"). WEEP writes
+// this file into its own cache folder and passes it with `--init-script` to the
+// test runs its Tests tool starts; it is never written into a project. Each
+// event of every Test task is one line on standard output: `##weep-test ` and
+// a JSON object, which WEEP reads as the tests run. It changes the build in
+// two ways: a Test task runs each time (no up-to-date or cached result), since
+// a run the user started from the Tests tool is to run the tests, and a
+// `--tests` filter may match nothing in one of several projects (a rerun of
+// one project's failed tests names them in every test task it runs).
+//
+// With the system property `weep.jacoco.xml` (a file's path) it also applies
+// Gradle's own `jacoco` plugin to every project with Java's plugin and writes
+// the test task's JaCoCo XML report to that file, beside each project's own
+// (a project's index after the first: `<file>.<n>`), for WEEP's Coverage tool.
+import groovy.json.JsonOutput
+
+def weepEmit = { Map event ->
+    println('##weep-test ' + JsonOutput.toJson(event))
+}
+
+// A descriptor and the ones it is in that name a class, innermost first.
+def weepChain = { TestDescriptor d ->
+    def out = []
+    for (def p = d.parent; p != null; p = p.parent) {
+        if (p.className != null) {
+            out << [name: p.name, cls: p.className, display: p.displayName]
+        }
+    }
+    out
+}
+
+def weepFailures = { TestResult r ->
+    def out = []
+    try {
+        for (f in r.failures) {
+            def d = f.details
+            def one = [message: d.message, type: d.className, stack: d.stacktrace]
+            if (d.assertionFailure) {
+                one.assertion = true
+                if (d.expected != null || d.actual != null) {
+                    one.expected = d.expected
+                    one.actual = d.actual
+                }
+            }
+            out << one
+        }
+    } catch (Throwable ignored) {
+        // Gradle before 7.6 has no failure details: the exception alone.
+        for (e in r.exceptions) {
+            def text = new StringWriter()
+            e.printStackTrace(new PrintWriter(text))
+            out << [message: e.message, type: e.class.name, stack: text.toString()]
+        }
+    }
+    out
+}
+
+def weepCoverage = System.getProperty('weep.jacoco.xml')
+def weepCoverageIndex = 0
+
+allprojects { project ->
+    def projectDir = project.projectDir.absolutePath
+    project.tasks.withType(Test).configureEach { Test task ->
+        def path = task.path
+        task.outputs.upToDateWhen { false }
+        task.outputs.cacheIf { false }
+        task.filter.failOnNoMatchingTests = false
+        task.addTestListener(new TestListener() {
+            void beforeSuite(TestDescriptor d) {
+                if (d.parent == null) {
+                    weepEmit(e: 'task', task: path, dir: projectDir)
+                } else if (d.className != null) {
+                    weepEmit(e: 'suite', task: path, name: d.name, cls: d.className,
+                        display: d.displayName, in: weepChain(d))
+                }
+            }
+            void afterSuite(TestDescriptor d, TestResult r) {
+                if (d.parent == null) {
+                    weepEmit(e: 'task-end', task: path, result: r.resultType.toString(),
+                        ms: r.endTime - r.startTime)
+                } else if (d.className != null) {
+                    weepEmit(e: 'suite-end', task: path, name: d.name, cls: d.className,
+                        result: r.resultType.toString(), failures: weepFailures(r))
+                }
+            }
+            void beforeTest(TestDescriptor d) {
+                weepEmit(e: 'start', task: path, name: d.name, cls: d.className,
+                    display: d.displayName, in: weepChain(d))
+            }
+            void afterTest(TestDescriptor d, TestResult r) {
+                weepEmit(e: 'end', task: path, name: d.name, cls: d.className,
+                    display: d.displayName, in: weepChain(d),
+                    result: r.resultType.toString(), ms: r.endTime - r.startTime,
+                    failures: weepFailures(r))
+            }
+        })
+        task.addTestOutputListener(new TestOutputListener() {
+            void onOutput(TestDescriptor d, TestOutputEvent o) {
+                weepEmit(e: 'out', task: path, name: d.name, cls: d.className,
+                    err: o.destination == TestOutputEvent.Destination.StdErr,
+                    text: o.message)
+            }
+        })
+    }
+    if (weepCoverage != null) {
+        project.plugins.withId('java') {
+            project.apply(plugin: 'jacoco')
+            def index = weepCoverageIndex++
+            def file = index == 0 ? weepCoverage : weepCoverage + '.' + index
+            project.tasks.named('jacocoTestReport').configure { report ->
+                report.reports.xml.required = true
+                report.reports.xml.outputLocation = new File(file)
+                weepEmit(e: 'coverage', task: report.path, dir: projectDir, file: file)
+            }
+            project.tasks.named('test').configure { it.finalizedBy('jacocoTestReport') }
+        }
+    }
+}

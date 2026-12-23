@@ -8,9 +8,10 @@
 //!   ([`Kind::probe`], which runs it) and when a command line picks its own
 //!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
 //!   ([`rust`]), Node.js's ([`node`], the web pack), Python's
-//!   ([`python`], the Python pack) and the .NET SDK's ([`dotnet::sdk`],
-//!   the C# and F# pack). The language
-//!   table's rows name them.
+//!   ([`python`], the Python pack), the .NET SDK's ([`dotnet::sdk`],
+//!   the C# and F# pack), Go's ([`go::toolchain`], the Go pack) and the
+//!   JDK's ([`jdk`], the Java and Kotlin pack). The language table's rows
+//!   name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
 //!   folders put first on `PATH`, the variables set).
@@ -28,6 +29,13 @@
 //! - [`dotnet`]: the environment of every .NET process WEEP starts
 //!   ([`environment_of`] and [`environment_of_at`] by name), and the .NET
 //!   SDK's kind.
+//! - [`go`]: the environment of every Go process WEEP starts (the Go pack),
+//!   and the Go toolchain's kind.
+//! - [`jvm`]: the environment of every JVM WEEP starts for a language
+//!   server (the Java and Kotlin pack): no host name resolves.
+//! - [`jdk`]: the JDK's kind, and what the JDK chosen for a workspace
+//!   gives a Java language server: its settings ([`settings_of`]) and a
+//!   JVM it runs on ([`environment_of_at`]).
 //! - On Windows, [`job`]: a process and all it starts as one Job Object,
 //!   killed together (a debug server's tree, a formatter's leftovers).
 
@@ -36,8 +44,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub mod dotnet;
+pub mod go;
+pub mod jdk;
 #[cfg(windows)]
 pub mod job;
+pub mod jvm;
 pub mod node;
 pub mod python;
 pub mod rust;
@@ -85,13 +96,40 @@ pub struct Kind {
     /// A bare program of the kind does not read the workspace's pin by
     /// itself (`node` knows nothing of an `.nvmrc`; `cargo` through rustup
     /// reads `rust-toolchain.toml`), so the detected toolchain is applied
-    /// where the user chose none.
+    /// where the user chose none. False also where a bare program reads no
+    /// pin but WEEP is to change nothing unchosen: the JDK's (the owner's
+    /// decision of 2026-12-22, as the .NET SDK's), whose detected JDK is
+    /// shown and applied only once chosen.
     pub follows_pin: bool,
+    /// Fleet's keys naming a program the kind's discovery asks, with the
+    /// program's name (`poetry.executable`, `poetry`): read from the
+    /// user's own settings alone (a cloned repository names no program
+    /// WEEP runs) and handed in with [`set_programs`]; without one the
+    /// program is looked for on `PATH`.
+    pub program_keys: &'static [(&'static str, &'static str)],
+    /// Fleet's key that puts the workspace's toolchain into a new terminal
+    /// (`python.terminal.activateVirtualEnv`), on unless the settings turn
+    /// it off: a toolchain that sets variables of its own (an environment)
+    /// gives a new shell those variables and its folders first on `PATH`
+    /// ([`terminal_env`]).
+    pub terminal_key: Option<&'static str>,
+    /// Fleet's key listing folders the kind's runs import from
+    /// (`python.extraPaths`, put on `PYTHONPATH`): the app hands them in
+    /// per workspace ([`set_run_paths`]) for the runs a library starts by
+    /// itself (Coverage).
+    pub run_paths_key: Option<&'static str>,
 }
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 4] = [rust::KIND, node::KIND, python::KIND, dotnet::KIND];
+    static KINDS: [Kind; 6] = [
+        rust::KIND,
+        node::KIND,
+        python::KIND,
+        dotnet::KIND,
+        go::KIND,
+        jdk::KIND,
+    ];
     &KINDS
 }
 
@@ -99,20 +137,49 @@ pub fn kinds() -> &'static [Kind] {
 /// it, by the name a language server's row (`weep_lang::Server::environment`),
 /// a formatter's row and an install manager give: each variable set, or
 /// taken away with `None`; nothing for a name of no such family. `dotnet`
-/// is the .NET SDK's ([`dotnet::environment`]).
+/// is the .NET SDK's ([`dotnet::environment`]), `go` Go's
+/// ([`go::environment`]: no toolchain or module downloaded), `jvm` a
+/// JVM's kept off the network ([`jvm::environment`]) and `jvm.online` the
+/// same let onto it ([`jvm::online_environment`]).
 pub fn environment_of(name: &str) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment(),
+        "go" => go::environment(),
+        "jvm" => jvm::environment(),
+        "jvm.online" => jvm::online_environment(),
         _ => Vec::new(),
     }
 }
 
 /// [`environment_of`] for a process started in `dir`: the toolchain
 /// chosen for the workspace holding it is kept (the .NET SDK's install as
-/// `DOTNET_ROOT`, [`dotnet::environment_at`]).
+/// `DOTNET_ROOT`, [`dotnet::environment_at`]); a JVM's language server
+/// runs on a JDK it can run on where the chosen one, or with none chosen
+/// the environment's, is too old for it or missing
+/// ([`jdk::server::environment`]).
 pub fn environment_of_at(name: &str, dir: &Path) -> Vec<(String, Option<String>)> {
     match name {
         "dotnet" => dotnet::environment_at(dir),
+        "go" => go::environment(),
+        "jvm" | "jvm.online" => {
+            let mut env = environment_of(name);
+            env.extend(jdk::server::environment(dir));
+            env
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What the toolchain of `kind` chosen for `dir` gives a language server
+/// of the kind started there, by the kind's id (a server row's
+/// `toolchain`): values at JSON pointers into the server's own section,
+/// each laid where the settings hold none. The JDK's: the chosen JDK as
+/// the server's runtime and Gradle's ([`jdk::server::settings`]; with none
+/// chosen, nothing but where the server had to leave the environment's
+/// JDK). Nothing for the other kinds.
+pub fn settings_of(kind: &str, dir: &Path) -> Vec<(String, serde_json::Value)> {
+    match kind {
+        jdk::ID => jdk::server::settings(dir),
         _ => Vec::new(),
     }
 }
@@ -171,6 +238,15 @@ pub struct Toolchain {
     pub path: Vec<PathBuf>,
     /// Variables set for its processes.
     pub env: Vec<(String, String)>,
+    /// What tells it apart from the others of its kind in the selector's
+    /// row, where its version and path do not (the Python kind's `venv`,
+    /// `Poetry`, `conda: base`, `pyenv 3.12.4`); none for a kind whose
+    /// rows differ by their versions.
+    pub tag: Option<String>,
+    /// The project folder whose toolchain it is, where the toolchain lies
+    /// outside it (Poetry's and pipenv's environments, kept in a folder of
+    /// the tool's own): detection takes it for that project's.
+    pub project: Option<PathBuf>,
 }
 
 impl Toolchain {
@@ -227,6 +303,135 @@ impl Discovery {
     /// Whether `key` is chosen but not on this machine.
     pub fn chosen_missing(&self, chosen: Option<&str>) -> bool {
         chosen.is_some_and(|k| self.find(k).is_none())
+    }
+}
+
+// ---- programs named by the settings -----------------------------------------------
+
+/// The programs the user's settings name for the kinds' discovery
+/// ([`Kind::program_keys`]), by program name.
+static PROGRAMS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+/// Sets the programs the user's settings name (each kind's
+/// [`Kind::program_keys`], read by the app), replacing those set before.
+/// Whether anything changed.
+pub fn set_programs(programs: Vec<(String, PathBuf)>) -> bool {
+    let mut all = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *all != programs;
+    *all = programs;
+    changed
+}
+
+/// The program the settings name for `name` (`poetry`), if they do.
+pub fn program_setting(name: &str) -> Option<PathBuf> {
+    let all = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().find(|(n, _)| n == name).map(|(_, p)| p.clone())
+}
+
+/// The program a kind's discovery asks: the one the settings name when it
+/// is there, else the first `name` on `path` that is no version
+/// manager's shim.
+pub fn program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(set) = program_setting(name) {
+        let set = match set.to_str().and_then(|s| s.strip_prefix("~/")) {
+            Some(rest) => home().map(|h| h.join(rest)).unwrap_or(set),
+            None => set,
+        };
+        return if set.components().count() == 1 {
+            find_on(&set.to_string_lossy(), path)
+        } else {
+            set.is_file().then_some(set)
+        };
+    }
+    find_on(name, path).filter(|p| !python::is_shim(p))
+}
+
+// ---- folders the runs import from --------------------------------------------------
+
+/// The folders of each workspace root's runs, by kind
+/// ([`Kind::run_paths_key`]).
+static RUN_PATHS: Mutex<Vec<(PathBuf, String, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+
+/// Sets the folders the runs of `kind` under `root` import from (absolute;
+/// none takes them away).
+pub fn set_run_paths(root: &Path, kind: &str, dirs: Vec<PathBuf>) {
+    let mut all = RUN_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(r, k, _)| !(r == root && k == kind));
+    if !dirs.is_empty() {
+        all.push((root.to_path_buf(), kind.to_string(), dirs));
+    }
+}
+
+/// The folders the runs of `kind` in `dir` import from: those of the
+/// deepest root holding it.
+pub fn run_paths(kind: &str, dir: &Path) -> Vec<PathBuf> {
+    let dir = absolute(dir);
+    let all = RUN_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .filter(|(root, k, _)| k == kind && dir.starts_with(root))
+        .max_by_key(|(root, _, _)| root.components().count())
+        .map(|(_, _, dirs)| dirs.clone())
+        .unwrap_or_default()
+}
+
+// ---- the terminal ------------------------------------------------------------------
+
+/// What a new terminal in `dir` gets of the toolchains applied there, for
+/// the kinds whose [`Kind::terminal_key`] `on` says is on: each such
+/// toolchain that sets variables of its own (an environment) sets them,
+/// and its folders go first on `PATH` (`inherited_path` after them). The
+/// plain form of an environment's activation, for any shell: no script is
+/// sourced and nothing is typed into the shell.
+pub fn terminal_env(
+    toolchains: &[Toolchain],
+    on: impl Fn(&str) -> bool,
+    inherited_path: Option<OsString>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut front: Vec<PathBuf> = Vec::new();
+    for t in toolchains {
+        let Some(key) = kind(t.kind).and_then(|k| k.terminal_key) else {
+            continue;
+        };
+        if t.env.is_empty() || !on(key) {
+            continue;
+        }
+        for (k, v) in &t.env {
+            env.retain(|(o, _)| o != k);
+            env.push((k.clone(), v.clone()));
+        }
+        front.extend(t.path.iter().cloned());
+    }
+    if !front.is_empty() {
+        let rest = inherited_path
+            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut dirs = front;
+        for d in rest {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        if let Some(joined) = std::env::join_paths(dirs)
+            .ok()
+            .and_then(|p| p.into_string().ok())
+        {
+            env.push(("PATH".into(), joined));
+        }
+    }
+    env
+}
+
+/// Whether a toolchain is still on disk: the first of its kind's programs
+/// it has, else its folder (a link whose target went counts as gone).
+pub fn still_there(t: &Toolchain) -> bool {
+    let program = kind(t.kind)
+        .and_then(|k| k.programs.iter().find_map(|p| t.tool(p)))
+        .map(Path::to_path_buf);
+    match (program, &t.home) {
+        (Some(p), _) => p.exists(),
+        (None, Some(home)) => home.exists(),
+        (None, None) => true,
     }
 }
 
@@ -303,7 +508,8 @@ pub struct Resolved {
 
 impl Resolved {
     /// The program a spawn names. Windows starts a bare name only as an
-    /// `.exe`, and npm, pnpm and yarn are `.cmd` files: one found on the
+    /// `.exe`, and npm, pnpm, yarn and Maven are `.cmd` files, Gradle a
+    /// `.bat` file: one found on the
     /// `PATH` the process gets (`own_path` when the caller sets one, else
     /// the one set here, else WEEP's own) is named whole. The standard
     /// library then quotes the arguments for `cmd`, and refuses those it
@@ -324,9 +530,10 @@ impl Resolved {
     }
 }
 
-/// The `.cmd` file a bare `program` without a suffix means on `path`, when
-/// no `.exe` of that name comes before it (Windows; nowhere else is one
-/// found).
+/// The `.cmd` or `.bat` file a bare `program` without a suffix means on
+/// `path`, when no `.exe` of that name comes before it (Windows; nowhere
+/// else is one found). Gradle's launcher is `gradle.bat`, Maven's
+/// `mvn.cmd`.
 pub fn script_on(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.components().count() != 1 || program.extension().is_some() {
         return None;
@@ -334,7 +541,7 @@ pub fn script_on(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     let found = find_on(program.to_str()?, path)?;
     found
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
         .then_some(found)
 }
 
@@ -433,10 +640,27 @@ pub fn no_window(command: &mut std::process::Command) {
 }
 
 /// The first `name` (with the platform's executable suffixes) on `path`.
+/// On Windows a folder's `.exe`, then `.cmd`, then `.bat` (Gradle's `bin`
+/// holds the shell script `gradle` beside `gradle.bat`, which is the one
+/// Windows starts); the name as given only when it ends in one of them: a
+/// file without one (pyenv-win's shell-script shims beside their `.bat`)
+/// is no program Windows starts.
 pub fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{name}.exe"), format!("{name}.cmd"), name.into()]
+        let lower = name.to_ascii_lowercase();
+        let mut names = vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            format!("{name}.bat"),
+        ];
+        if [".exe", ".cmd", ".bat", ".com"]
+            .iter()
+            .any(|s| lower.ends_with(s))
+        {
+            names.push(name.into());
+        }
+        names
     } else {
         vec![name.into()]
     };
@@ -467,6 +691,28 @@ pub fn tools_in(bin: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     out.sort();
     out
+}
+
+/// A path as Windows writes it to a program: `canonicalize` gives the
+/// verbatim form (`\\?\C:\…`), which Node.js cannot start a script from
+/// (its `realpath` reads `C:` as a folder) and cmd.exe cannot run in. A
+/// drive's path loses the prefix; a UNC path and every path elsewhere stay
+/// as they are.
+pub fn drive_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let plain = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            let b = rest.as_bytes();
+            b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+    match plain {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
 }
 
 /// The user's home folder.
@@ -541,6 +787,23 @@ mod tests {
         assert_eq!(abs.program, PathBuf::from("/x/cargo"));
     }
 
+    /// Windows: a drive's verbatim path loses its `\\?\`; a UNC one and a
+    /// plain one stay.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_drive_path_is_written_plain() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(drive_path(p(r"\\?\C:\w\a.ts")), p(r"C:\w\a.ts"));
+        assert_eq!(drive_path(p(r"C:\w")), p(r"C:\w"));
+        assert_eq!(
+            drive_path(p(r"\\?\UNC\server\share\a")),
+            p(r"\\?\UNC\server\share\a")
+        );
+        assert_eq!(drive_path(p(r"\\?\C:")), p(r"\\?\C:"));
+        let real = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(!drive_path(real).to_string_lossy().starts_with(r"\\"));
+    }
+
     /// Windows: a bare name that is a `.cmd` file on the `PATH` is named
     /// whole; an `.exe` before it, a path and a name with a suffix are left
     /// to the system. The caller's own `PATH` comes before the one set.
@@ -561,6 +824,20 @@ mod tests {
         assert_eq!(found("weep-says.cmd", &[&bin]), None);
         assert_eq!(found("./weep-says", &[&bin]), None);
         assert_eq!(found("weep-none", &[&bin]), None);
+        // A `.bat` file (Gradle's `gradle.bat`) is one too, and comes
+        // before the shell script of the same name beside it.
+        let gradle = dir.path().join("gradle");
+        std::fs::create_dir_all(&gradle).unwrap();
+        std::fs::write(gradle.join("gradle"), "#!/bin/sh\n").unwrap();
+        std::fs::write(gradle.join("gradle.bat"), "").unwrap();
+        assert_eq!(
+            found("gradle", &[&gradle, &bin]),
+            Some(gradle.join("gradle.bat"))
+        );
+        assert_eq!(
+            find_on("gradle", Some(&path(&[&gradle]))),
+            Some(gradle.join("gradle.bat"))
+        );
 
         let resolved = Resolved {
             program: "weep-says".into(),
@@ -608,6 +885,69 @@ mod tests {
         assert_eq!(d.effective(Some("a")).unwrap().key, "a");
         assert_eq!(d.effective(Some("gone")).unwrap().key, "b");
         assert!(d.chosen_missing(Some("gone")) && !d.chosen_missing(Some("a")));
+    }
+
+    /// A new terminal gets an environment's variables and its folder first
+    /// on `PATH`, for a kind whose terminal key is on; a toolchain that
+    /// sets no variables (an interpreter of its own) and a kind without the
+    /// key give nothing.
+    #[test]
+    fn a_terminal_gets_an_environment() {
+        let venv = Toolchain {
+            kind: "python",
+            key: "/w/.venv".into(),
+            path: vec![PathBuf::from("/w/.venv/bin")],
+            env: vec![("VIRTUAL_ENV".into(), "/w/.venv".into())],
+            ..Toolchain::default()
+        };
+        let base = Toolchain {
+            kind: "python",
+            key: "pyenv:3.12.4".into(),
+            path: vec![PathBuf::from("/p/3.12.4/bin")],
+            ..Toolchain::default()
+        };
+        let rust = chain("beta", "/tc/bin");
+        let inherited = || std::env::join_paths(["/usr/bin", "/w/.venv/bin"]).ok();
+        let env = terminal_env(&[venv.clone(), rust.clone()], |_| true, inherited());
+        assert_eq!(env[0], ("VIRTUAL_ENV".to_string(), "/w/.venv".to_string()));
+        let path: Vec<PathBuf> = std::env::split_paths(&env[1].1).collect();
+        assert_eq!(
+            path,
+            [PathBuf::from("/w/.venv/bin"), PathBuf::from("/usr/bin")]
+        );
+        assert_eq!(env.len(), 2, "the Rust toolchain's kind has no key");
+        assert!(terminal_env(
+            &[venv],
+            |k| k != "python.terminal.activateVirtualEnv",
+            inherited()
+        )
+        .is_empty());
+        assert!(terminal_env(&[base], |_| true, inherited()).is_empty());
+    }
+
+    #[test]
+    fn a_toolchain_whose_program_went_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("python3");
+        std::fs::write(&python, "").unwrap();
+        let t = Toolchain {
+            kind: "python",
+            tools: vec![("python".into(), python.clone())],
+            ..Toolchain::default()
+        };
+        assert!(still_there(&t));
+        std::fs::remove_file(&python).unwrap();
+        assert!(!still_there(&t));
+        #[cfg(unix)]
+        {
+            // A link whose target went, as a venv's after its base did.
+            let target = dir.path().join("base");
+            std::fs::write(&target, "").unwrap();
+            std::os::unix::fs::symlink(&target, &python).unwrap();
+            assert!(still_there(&t));
+            std::fs::remove_file(&target).unwrap();
+            assert!(!still_there(&t));
+        }
     }
 
     #[test]

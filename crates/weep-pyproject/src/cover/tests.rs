@@ -166,6 +166,12 @@ fn make_fixture() -> Result<Fixture, String> {
             "fail/test_f.py",
             "def test_f():\n    assert 1 == 2\n",
         ),
+        // A test importing a module only an extra path holds.
+        ("extra/vendor/helper.py", "def two():\n    return 2\n"),
+        (
+            "extra/tests/test_helper.py",
+            "from helper import two\n\n\ndef test_two():\n    assert two() == 2\n",
+        ),
     ];
     for (file, text) in files {
         let path = root.join(file);
@@ -244,17 +250,53 @@ fn failed_tests_still_cover() {
     assert!(!lines(&coverage, &f.root.join("fail/test_f.py")).is_empty());
 }
 
+/// Fleet's `python.extraPaths`, handed in for the workspace, are on the
+/// coverage run's `PYTHONPATH` as on a run's: without them the test
+/// cannot import its module.
+#[test]
+fn extra_paths_reach_a_coverage_run() {
+    let Some(f) = fixture() else { return };
+    let root = f.root.join("extra");
+    let row = json!({
+        "type": "python-tests", "name": "x", "testFramework": "pytest",
+        "targets": ["tests/test_helper.py"], "workingDir": root.to_string_lossy(),
+    });
+    let args = (COVERER.args)(&row).unwrap();
+    // pytest stops at the collection: no report, its words.
+    let without = (COVERER.run)(&root, None, &args).unwrap_err();
+    assert!(without.contains("No module named 'helper'"), "{without}");
+    weep_toolchain::set_run_paths(&root, "python", vec![root.join("vendor")]);
+    let with = (COVERER.run)(&root, None, &args);
+    weep_toolchain::set_run_paths(&root, "python", Vec::new());
+    let with = with.unwrap();
+    assert_eq!(with.tests_failed, None);
+}
+
 /// A Python without pytest-cov or coverage (a bare venv of the system's
 /// Python): each said with its install line, nothing installed.
 #[test]
 fn a_missing_coverage_module_is_said_with_its_install_line() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let made = std::process::Command::new("python3")
-        .args(["-m", "venv", "--without-pip"])
-        .arg(root.join("env"))
-        .status();
-    if !made.is_ok_and(|s| s.success()) {
+    // `python3`, else Windows' `python`, that is an interpreter (no
+    // version manager's shim, not the Windows Store's stub).
+    let python = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .flat_map(|dir| {
+                ["python3", "python"]
+                    .map(|n| weep_toolchain::find_on(n, Some(dir.as_os_str())))
+                    .into_iter()
+                    .flatten()
+            })
+            .find(|p| !weep_toolchain::python::is_shim(p))
+    });
+    let made = python.map(|python| {
+        std::process::Command::new(python)
+            .args(["-m", "venv", "--without-pip"])
+            .arg(root.join("env"))
+            .status()
+    });
+    if !made.is_some_and(|m| m.is_ok_and(|s| s.success())) {
         eprintln!("skipped: no python3 to make a bare venv with");
         return;
     }
@@ -276,13 +318,18 @@ fn a_missing_coverage_module_is_said_with_its_install_line() {
     assert!(pytest.contains("pip install pytest-cov"), "{pytest}");
     let unittest = unittest.unwrap_err();
     assert!(unittest.contains("coverage is not installed"), "{unittest}");
-    // Nothing was installed into it.
-    let site = std::fs::read_dir(root.join("env/lib"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path().join("site-packages"))
-        .next()
-        .unwrap();
+    // Nothing was installed into it (`Lib\site-packages` on Windows,
+    // `lib/python3.x/site-packages` elsewhere).
+    let site = if cfg!(windows) {
+        root.join("env").join("Lib").join("site-packages")
+    } else {
+        std::fs::read_dir(root.join("env/lib"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("site-packages"))
+            .next()
+            .unwrap()
+    };
     let names: Vec<String> = std::fs::read_dir(site)
         .unwrap()
         .flatten()

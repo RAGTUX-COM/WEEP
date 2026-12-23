@@ -89,6 +89,14 @@ pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
         Language::FSharp => tree_sitter_fsharp::LANGUAGE_FSHARP.into(),
         Language::FSharpSignature => tree_sitter_fsharp::LANGUAGE_SIGNATURE.into(),
         Language::Razor => tree_sitter_razor_modern::LANGUAGE.into(),
+        Language::Go => tree_sitter_go::LANGUAGE.into(),
+        Language::Java => tree_sitter_java::LANGUAGE.into(),
+        Language::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        Language::Groovy => tree_sitter_groovy::LANGUAGE.into(),
+        Language::Properties => tree_sitter_properties::LANGUAGE.into(),
+        Language::GoMod => tree_sitter_go_modules::LANGUAGE_GOMOD.into(),
+        Language::GoSum => tree_sitter_go_modules::LANGUAGE_GOSUM.into(),
+        Language::GoWork => tree_sitter_go_modules::LANGUAGE_GOWORK.into(),
         Language::Pack(grammar) => grammar.language().clone(),
     })
 }
@@ -560,11 +568,132 @@ impl SyntaxTree {
         folds
     }
 
+    /// The tag pair of the element whose opening or closing tag holds
+    /// `byte` (its ends included): the opening tag from its `<` to the end
+    /// of its name, and the whole closing tag, as byte ranges. HTML's
+    /// elements (and the grammars made of its nodes), and JSX's. None for a
+    /// tag with no partner (`<br>`, `<img />`).
+    fn matching_tags_in(tree: &Tree, byte: usize) -> Option<(Range<usize>, Range<usize>)> {
+        const TAGS: [(&str, &str); 2] = [
+            ("start_tag", "end_tag"),
+            ("jsx_opening_element", "jsx_closing_element"),
+        ];
+        let root = tree.root_node();
+        let tag_at = |b: usize| {
+            let mut node = root.descendant_for_byte_range(b, b)?;
+            loop {
+                let kind = node.kind();
+                if TAGS
+                    .iter()
+                    .any(|(open, close)| kind == *open || kind == *close)
+                {
+                    return (node.start_byte() <= byte && byte <= node.end_byte()).then_some(node);
+                }
+                node = node.parent()?;
+            }
+        };
+        let tag = tag_at(byte).or_else(|| byte.checked_sub(1).and_then(tag_at))?;
+        let (open_kind, close_kind) = *TAGS
+            .iter()
+            .find(|(open, close)| tag.kind() == *open || tag.kind() == *close)?;
+        let element = tag.parent()?;
+        let mut cursor = element.walk();
+        let children: Vec<Node> = element.children(&mut cursor).collect();
+        let open = children.iter().find(|c| c.kind() == open_kind)?;
+        let close = children.iter().rev().find(|c| c.kind() == close_kind)?;
+        // The name: HTML's `tag_name` child, JSX's `name` field.
+        let mut cursor = open.walk();
+        let name_end = open
+            .child_by_field_name("name")
+            .or_else(|| open.children(&mut cursor).find(|c| c.kind() == "tag_name"))
+            .map_or(open.end_byte(), |n| n.end_byte());
+        if close.start_byte() == close.end_byte() {
+            // A closing tag the parser made up.
+            return None;
+        }
+        Some((open.start_byte()..name_end, byte_range(*close)))
+    }
+
+    /// See `matching_tags_in`.
+    pub fn matching_tags(&self, byte: usize) -> Option<(Range<usize>, Range<usize>)> {
+        self.layer_at(byte)
+            .and_then(|layer| Self::matching_tags_in(&layer.tree, byte))
+            .or_else(|| Self::matching_tags_in(&self.tree, byte))
+    }
+
     /// See `matching_bracket_in`.
     pub fn matching_bracket(&self, byte: usize) -> Option<(usize, usize)> {
         self.layer_at(byte)
             .and_then(|layer| Self::matching_bracket_in(&layer.tree, byte))
             .or_else(|| Self::matching_bracket_in(&self.tree, byte))
+    }
+
+    /// The two quotes of the string a quote at `byte`, or just before it,
+    /// opens or closes (bytes of both, the opening one first), as the
+    /// JetBrains IDEs box a string's quotes with the caret beside one.
+    /// `char_at` reads the text's char at a byte. A string whose ends are
+    /// not one same quote (a prefixed or a triple-quoted one) has none.
+    pub fn matching_quotes(
+        &self,
+        byte: usize,
+        char_at: &dyn Fn(usize) -> Option<char>,
+    ) -> Option<(usize, usize)> {
+        let found = |at: usize| {
+            self.layer_at(at)
+                .and_then(|layer| Self::matching_quotes_in(&layer.tree, at, char_at))
+                .or_else(|| Self::matching_quotes_in(&self.tree, at, char_at))
+        };
+        found(byte).or_else(|| byte.checked_sub(1).and_then(found))
+    }
+
+    /// The quotes of the string the quote at `at` delimits.
+    fn matching_quotes_in(
+        tree: &Tree,
+        at: usize,
+        char_at: &dyn Fn(usize) -> Option<char>,
+    ) -> Option<(usize, usize)> {
+        let quote = char_at(at).filter(|c| matches!(c, '"' | '\'' | '`'))?;
+        let leaf = tree.root_node().descendant_for_byte_range(at, at + 1)?;
+        // The grammar has the quotes as tokens of their own: the first and
+        // the last of them in the string's node.
+        if !leaf.is_named() && leaf.start_byte() == at && leaf.end_byte() == at + 1 {
+            let parent = leaf.parent()?;
+            let mut cursor = parent.walk();
+            let quotes: Vec<Node> = parent
+                .children(&mut cursor)
+                .filter(|n| !n.is_named() && n.kind() == leaf.kind())
+                .collect();
+            let (first, last) = (quotes.first()?, quotes.last()?);
+            let ends = first.start_byte() != last.start_byte()
+                && (first.start_byte() == at || last.start_byte() == at);
+            return ends.then(|| (first.start_byte(), last.start_byte()));
+        }
+        // Else the string is one node, or its quotes are named ones: the
+        // nearest string that begins or ends with this quote.
+        let mut node = Some(leaf);
+        for _ in 0..4 {
+            let n = node?;
+            let kind = n.kind();
+            let (start, end) = (n.start_byte(), n.end_byte());
+            let is_string = n.is_named()
+                && (kind.contains("string") || kind.contains("char_lit"))
+                && !kind.contains("content")
+                && !kind.contains("fragment")
+                // Python's `string_start` and `string_end` are the quotes.
+                && !kind.ends_with("_start")
+                && !kind.ends_with("_end");
+            if is_string && end >= start + 2 && (start == at || end == at + 1) {
+                let whole = char_at(start) == Some(quote) && char_at(end - 1) == Some(quote);
+                let triple = end >= start + 6
+                    && char_at(start + 1) == Some(quote)
+                    && char_at(start + 2) == Some(quote);
+                if whole && !triple {
+                    return Some((start, end - 1));
+                }
+            }
+            node = n.parent();
+        }
+        None
     }
 
     /// See `errors_in`. An embedded range's errors are its own grammar's,
@@ -602,6 +731,21 @@ impl SyntaxTree {
                 out = kept;
             }
         }
+        out
+    }
+
+    /// A Markdown text's link addresses: what the parentheses of each
+    /// inline link and image hold, in bytes, in the text's order (an
+    /// image's inside a link's text too). None in any other language.
+    pub fn link_addresses(&self) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        for layer in &self.layers {
+            if layer.language == Language::MarkdownInline {
+                crate::markdown::link_addresses_in(&layer.tree, &mut out);
+            }
+        }
+        out.sort_by_key(|r| (r.start, r.end));
+        out.dedup();
         out
     }
 
@@ -730,11 +874,17 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             | Language::C
             | Language::Cpp
             | Language::CSharp
+            | Language::Go
             | Language::Css
             | Language::Scss
             | Language::Less,
             "comment",
         ) => block_comment_fold(node, text),
+        // Java's, Kotlin's and Groovy's `/* */` and `/** */` comments.
+        (Language::Java | Language::Kotlin, "block_comment")
+        | (Language::Groovy, "comment" | "groovy_doc") => block_comment_fold(node, text),
+        // Kotlin's `when`: its braces follow its subject.
+        (Language::Kotlin, "when_expression") => crate::jvm::braces_fold(node),
         // C#'s `///` lines over several rows, from the end of the first.
         (Language::CSharp, "documentation_comment") => line_region_fold(node, text),
         // F#: a `(* *)` comment between its marks, `///` lines from the end
@@ -803,6 +953,13 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),
+        // The Go pack: a `go.mod`'s or `go.work`'s directive block between
+        // its parentheses (`require (` … `)`).
+        (
+            Language::GoMod | Language::GoWork,
+            "module_directive" | "require_directive" | "exclude_directive" | "replace_directive"
+            | "retract_directive" | "tool_directive" | "ignore_directive" | "use_directive",
+        ) => crate::go::directive_fold(node),
         // A block, from its head's `:` to its last line of code; a string
         // over several lines (a docstring) between its quotes.
         (Language::Python, "block") => python_block_fold(node, text),
@@ -1233,6 +1390,93 @@ mod tests {
         }
         assert_eq!(range.start, table);
         assert!(SQL[range].starts_with("CREATE TABLE users"));
+    }
+
+    #[test]
+    fn a_strings_two_quotes_are_found_from_either() {
+        let quotes = |language: Language, text: &str, at: usize| {
+            let tree = SyntaxTree::parse(language, text).unwrap();
+            let char_at = |b: usize| {
+                text.as_bytes()
+                    .get(b)
+                    .filter(|c| c.is_ascii())
+                    .map(|c| *c as char)
+            };
+            tree.matching_quotes(at, &char_at)
+        };
+        // Rust: before the opening quote, after it, before and after the closing one.
+        let rust = "fn f() { let s = \"ab\"; let c = 'x'; let l: &'static str = s; }";
+        let (open, close) = (rust.find('"').unwrap(), rust.rfind('"').unwrap());
+        for at in [open, open + 1, close, close + 1] {
+            assert_eq!(
+                quotes(Language::Rust, rust, at),
+                Some((open, close)),
+                "{at}"
+            );
+        }
+        assert_eq!(quotes(Language::Rust, rust, open + 2), None);
+        let c = rust.find('\'').unwrap();
+        assert_eq!(quotes(Language::Rust, rust, c), Some((c, c + 2)));
+        // A lifetime's quote is no string's.
+        let life = rust.find("'static").unwrap();
+        assert_eq!(quotes(Language::Rust, rust, life), None);
+        // HTML's attribute values, and a Markdown file's HTML.
+        let html = "<img src=\"a.gif\" alt='An x'>";
+        let (open, close) = (html.find('"').unwrap(), html.rfind('"').unwrap());
+        assert_eq!(quotes(Language::Html, html, open), Some((open, close)));
+        assert_eq!(quotes(Language::Html, html, close + 1), Some((open, close)));
+        let (open, close) = (html.find('\'').unwrap(), html.rfind('\'').unwrap());
+        assert_eq!(quotes(Language::Html, html, close), Some((open, close)));
+        let md = "Text.\n\n<p align=\"center\">\n  x\n</p>\n";
+        let (open, close) = (md.find('"').unwrap(), md.rfind('"').unwrap());
+        assert_eq!(
+            quotes(Language::Markdown, md, open + 1),
+            Some((open, close))
+        );
+        // JSON, TOML, Python, JavaScript.
+        let json = "{\"k\": \"v\"}";
+        assert_eq!(quotes(Language::Json, json, 1), Some((1, 3)));
+        assert_eq!(quotes(Language::Json, json, 9), Some((6, 8)));
+        let toml = "name = \"weep\"\n";
+        assert_eq!(quotes(Language::Toml, toml, 7), Some((7, 12)));
+        let py = "x = 'a' + \"\"\"doc\"\"\"\n";
+        assert_eq!(quotes(Language::Python, py, 4), Some((4, 6)));
+        assert_eq!(
+            quotes(Language::Python, py, py.find("\"\"\"").unwrap()),
+            None
+        );
+        let js = "const a = `t` + \"u\";";
+        assert_eq!(quotes(Language::JavaScript, js, 10), Some((10, 12)));
+        assert_eq!(
+            quotes(Language::JavaScript, js, js.len() - 1),
+            Some((16, 18))
+        );
+        // No quote at the caret: nothing.
+        assert_eq!(quotes(Language::JavaScript, js, 2), None);
+    }
+
+    #[test]
+    fn matching_tags_are_an_elements_two() {
+        let html = "<div class=\"a\"><p>one</p><br></div>";
+        let tree = parse(Language::Html, html);
+        let div = (0..4, html.len() - 6..html.len());
+        // On the `<`, in the name, in an attribute, on the `>`.
+        for b in [0, 2, 8, 14] {
+            assert_eq!(tree.matching_tags(b), Some(div.clone()), "{b}");
+        }
+        // From the closing tag too; the text between belongs to neither.
+        assert_eq!(tree.matching_tags(html.len() - 2), Some(div));
+        let p = at(html, "<p>");
+        assert_eq!(tree.matching_tags(p + 1), Some((p..p + 2, p + 6..p + 10)));
+        assert_eq!(tree.matching_tags(at(html, "one") + 1), None);
+        // A void element has no partner.
+        assert_eq!(tree.matching_tags(at(html, "<br>") + 2), None);
+        // Markdown's HTML is a layer of its own.
+        let md = "# T\n\n<h1 align=\"center\">WEEP</h1>\n";
+        let tree = parse(Language::Markdown, md);
+        let h1 = at(md, "<h1");
+        let end = at(md, "</h1>");
+        assert_eq!(tree.matching_tags(h1 + 1), Some((h1..h1 + 3, end..end + 5)));
     }
 
     #[test]

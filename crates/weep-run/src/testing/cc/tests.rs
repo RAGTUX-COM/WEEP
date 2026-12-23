@@ -590,11 +590,9 @@ fn launched(command: &Command) -> Command {
             let exe = executable_of_call(&call).expect("the reply names the executable");
             (exe.to_string_lossy().into_owned(), call.args.clone())
         }
-        Action::Ctest => {
-            let mut args = vec!["--test-dir".to_string(), call.build.display().to_string()];
-            args.extend(call.args.iter().cloned());
-            ("ctest".to_string(), args)
-        }
+        // The launcher's own arguments: `-C Debug` among them, which a
+        // multi-configuration folder (Visual Studio's) needs.
+        Action::Ctest => ("ctest".to_string(), weep_cmake::launcher::ctest_args(&call)),
         other => panic!("{other:?}"),
     };
     Command {
@@ -1114,9 +1112,14 @@ fn ctest_runs_lists_reruns_and_debugs_one_test() {
     // Debugging one test: its own command, folder and environment.
     let row = (CTEST.debug_one)(&source, &tree.test_id(by_name(&tree, "passes")).unwrap()).unwrap();
     assert_eq!(row.kind, "command");
+    // `build/gt`, or `build\Debug\gt.exe` in a multi-configuration folder.
+    let reply = Reply::read(&p.build).unwrap();
+    let gt = reply.config(Some("Debug")).unwrap().target("gt").unwrap();
     assert_eq!(
         row.program.as_deref().map(Path::new),
-        Some(p.build.join("gt").as_path())
+        gt.executable(),
+        "{:?}",
+        row.program
     );
     assert_eq!(row.args, ["--gtest_filter=Math.Adds"]);
     assert_eq!(row.working_dir.as_deref().map(Path::new), Some(p.root()));

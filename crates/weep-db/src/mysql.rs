@@ -31,12 +31,13 @@ use crate::catalog::{
 };
 use crate::connections::{Auth, Isolation, Options, ServerInfo, ServerTarget, Target};
 use crate::session::{Canceller, Credentials, CLOSED_RESULT};
+use crate::tls::{Tls, Try};
 use crate::value::{
     changes_rows, only_reads, Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value,
 };
 use mysql_async::consts::{ColumnFlags, ColumnType, StatusFlags};
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts, OptsBuilder, QueryResult, TextProtocol};
+use mysql_async::{ClientIdentity, Conn, Opts, OptsBuilder, QueryResult, SslOpts, TextProtocol};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -364,9 +365,10 @@ fn opts(server: &ServerTarget, user: &str, password: Option<&str>) -> Result<Opt
         Opts::from_url(&format!("mysql://localhost/?{}", query.join("&")))
             .map_err(|e| Error::new(e.to_string()))?
     };
+    let (host, port) = server.dial();
     let mut builder = OptsBuilder::from_opts(base)
-        .ip_or_hostname(server.host.clone())
-        .tcp_port(server.port)
+        .ip_or_hostname(host.to_string())
+        .tcp_port(port)
         .user(Some(user))
         .pass(password)
         .db_name(server.database.clone())
@@ -383,6 +385,52 @@ fn opts(server: &ServerTarget, user: &str, password: Option<&str>) -> Result<Opt
         builder = builder.prefer_socket(false);
     }
     Ok(builder.into())
+}
+
+/// The crate's TLS options for a mode: the CA file's or the system's roots
+/// where the mode verifies, the client's certificate and key, and the name
+/// checked: the host the connection names (through a tunnel too), or for
+/// `verify-ca` one the certificate holds, as [`crate::tls::probe`] found.
+fn ssl_opts(tls: &Tls, dialled: &str, names: &[String]) -> Result<SslOpts, Error> {
+    crate::tls::install_default_provider();
+    let mut ssl = SslOpts::default();
+    // Read here first, for this module's words about a missing or an
+    // encrypted file.
+    tls.identity()?;
+    if let (Some(cert), Some(key)) = (&tls.cert, &tls.key) {
+        ssl = ssl.with_client_identity(Some(ClientIdentity::new(
+            cert.clone().into(),
+            key.clone().into(),
+        )));
+    }
+    if tls.mode.verifies() {
+        let roots = match &tls.ca {
+            Some(ca) => vec![ca.clone().into()],
+            None => crate::tls::system_roots()?
+                .into_iter()
+                .map(|cert| cert.to_vec().into())
+                .collect(),
+        };
+        ssl = ssl.with_root_certs(roots).with_disable_built_in_roots(true);
+        let name = names.iter().find(|name| !name.is_empty()).map(|name| {
+            // A wildcard's name: any name it stands for.
+            match name.strip_prefix("*.") {
+                Some(rest) => format!("weep.{rest}"),
+                None => name.clone(),
+            }
+        });
+        if tls.mode == crate::connections::SslMode::VerifyCa {
+            if let Some(name) = name {
+                return Ok(ssl.with_danger_tls_hostname_override(Some(name)));
+            }
+        }
+    } else {
+        ssl = ssl.with_danger_accept_invalid_certs(true);
+    }
+    if dialled != tls.name {
+        ssl = ssl.with_danger_tls_hostname_override(Some(tls.name.clone()));
+    }
+    Ok(ssl)
 }
 
 /// A connection of its own that stops what the connection `id` runs.
@@ -593,6 +641,9 @@ pub struct Mysql {
     mariadb: bool,
     /// `VERSION()`'s answer.
     version: String,
+    /// The encryption's protocol (`TLS 1.3`), where the session is
+    /// encrypted.
+    tls: Option<String>,
 }
 
 impl Mysql {
@@ -604,14 +655,6 @@ impl Mysql {
         let Target::Server(server) = target else {
             return Err(Error::new("MySQL is a server, not a file"));
         };
-        if server.ssl.is_some() {
-            return Err(Error::new(
-                "an encrypted connection (`ssl`) is not built yet",
-            ));
-        }
-        if server.ssh.is_some() {
-            return Err(Error::new("an SSH tunnel (`ssh`) is not built yet"));
-        }
         let user = server.user.clone().or_else(os_user).ok_or_else(|| Error {
             message: "the connection names no user".to_string(),
             kind: ErrorKind::Auth,
@@ -626,26 +669,114 @@ impl Mysql {
                 ))
             }
         };
-        let opts = opts(server, &user, password)?;
+        let plain = opts(server, &user, password)?;
         let runtime = runtime()?;
-        let place = match opts.socket() {
+        let (host, port) = server.dial();
+        let place = match plain.socket() {
             Some(socket) => socket.to_string(),
             None => format!("{}:{}", server.host, server.port),
         };
-        let conn = runtime.block_on(async {
-            match tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(opts.clone())).await {
-                Ok(Ok(conn)) => Ok(conn),
-                Ok(Err(mysql_async::Error::Server(e))) => {
-                    Err(error(mysql_async::Error::Server(e), ""))
+        // A Unix socket is never encrypted, as the client has it.
+        let tls = Tls::of(server);
+        let tries: &[Try] = if plain.socket().is_some() {
+            &[Try::Plain]
+        } else {
+            tls.tries()
+        };
+        let refused = || {
+            Error::new(format!(
+                "the server at {place} does not take encrypted connections (it has no \
+                 certificate, or `ssl` is off): give it one, or choose PREFERRED or DISABLED"
+            ))
+        };
+        // A mode that checks the certificate checks it in a handshake of
+        // its own first.
+        let mut names = Vec::new();
+        if tries.contains(&Try::Encrypted) && tls.mode.verifies() {
+            let probed = runtime.block_on(async {
+                match tokio::time::timeout(CONNECT_TIMEOUT, crate::tls::probe(&tls, host, port))
+                    .await
+                {
+                    Ok(probed) => probed,
+                    Err(_) => Err(Error::new(format!(
+                        "error connecting to server at {place}: timed out"
+                    ))),
                 }
-                Ok(Err(e)) => Err(Error::new(format!(
-                    "error connecting to server at {place}: {e}"
-                ))),
-                Err(_) => Err(Error::new(format!(
-                    "error connecting to server at {place}: timed out"
-                ))),
+            })?;
+            if probed.refused {
+                return Err(refused());
             }
-        })?;
+            names = probed.names;
+        }
+        let mut failed = None;
+        let mut opened = None;
+        for (at, way) in tries.iter().enumerate() {
+            let last = at + 1 == tries.len();
+            let opts: Opts = match way {
+                Try::Plain => plain.clone(),
+                Try::Encrypted => OptsBuilder::from_opts(plain.clone())
+                    .ssl_opts(ssl_opts(&tls, host, &names)?)
+                    .into(),
+            };
+            let attempt = runtime.block_on(async {
+                tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(opts.clone())).await
+            });
+            let e = match attempt {
+                Ok(Ok(conn)) => {
+                    opened = Some((conn, opts, *way == Try::Encrypted));
+                    break;
+                }
+                Err(_) => {
+                    failed = Some(Error::new(format!(
+                        "error connecting to server at {place}: timed out"
+                    )));
+                    break;
+                }
+                Ok(Err(e)) => e,
+            };
+            let no_tls = matches!(
+                e,
+                mysql_async::Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer)
+            );
+            let words = tls.explain(&e);
+            // `allow`: a server that wants encryption refuses the clear
+            // (MySQL's 3159, or an account made `REQUIRE SSL`: 1045).
+            let wants_tls = matches!(&e, mysql_async::Error::Server(server)
+                if server.code == 3159 || server.code == 1045);
+            let may_retry = match way {
+                Try::Encrypted => !tls.required() && (no_tls || words.is_some()),
+                Try::Plain => wants_tls,
+            };
+            failed = Some(match e {
+                _ if no_tls => refused(),
+                mysql_async::Error::Server(server) => {
+                    let mut e = error(mysql_async::Error::Server(server), "");
+                    // An account made `REQUIRE X509` refuses a connection
+                    // without a client certificate in the same words as a
+                    // wrong password.
+                    if e.code.as_deref() == Some("1045")
+                        && *way == Try::Encrypted
+                        && tls.cert.is_none()
+                    {
+                        e.message.push_str(
+                            " (or the account asks for a client certificate: name it and its \
+                             key, `ssl.cert` and `ssl.key`)",
+                        );
+                    }
+                    e
+                }
+                e => Error::new(match words {
+                    Some(words) => words,
+                    None => format!("error connecting to server at {place}: {e}"),
+                }),
+            });
+            if last || !may_retry {
+                break;
+            }
+        }
+        let Some((conn, opts, encrypted)) = opened else {
+            return Err(failed.unwrap_or_else(|| Error::new("no connection was made")));
+        };
         let id = conn.id();
         let mut session = Mysql {
             shared: Arc::new(Mutex::new(Shared {
@@ -661,6 +792,7 @@ impl Mysql {
             id,
             mariadb: false,
             version: String::new(),
+            tls: None,
         };
         let version = session
             .rows("SELECT VERSION()")?
@@ -669,6 +801,19 @@ impl Mysql {
             .unwrap_or_default();
         session.mariadb = version.contains("MariaDB");
         session.version = version;
+        if encrypted {
+            // `TLSv1.3`, as the server says it.
+            let said = session
+                .rows("SHOW SESSION STATUS LIKE 'Ssl_version'")?
+                .first()
+                .and_then(|row| text(row, 1))
+                .unwrap_or_default();
+            session.tls = Some(match said.strip_prefix("TLSv") {
+                Some(number) => format!("TLS {number}"),
+                None if said.is_empty() => "TLS".to_string(),
+                None => said,
+            });
+        }
         let mut setup = Vec::new();
         if options.read_only {
             setup.push("SET SESSION TRANSACTION READ ONLY".to_string());
@@ -727,6 +872,8 @@ impl Mysql {
         Ok(ServerInfo {
             product: if self.mariadb { "MariaDB" } else { "MySQL" }.to_string(),
             version: number.to_string(),
+            tls: self.tls.clone(),
+            tunnel: None,
         })
     }
 

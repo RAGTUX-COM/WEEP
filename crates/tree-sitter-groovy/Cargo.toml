@@ -1,0 +1,30 @@
+# murtaza64/tree-sitter-groovy at 2a6ddd5 (MIT, its LICENSE beside this file; ABI 15), the
+# grammar Gradle's Groovy scripts need: command calls without parentheses (`id 'java'`), closures,
+# strings with `${}`. It is not on crates.io (the crate published as tree-sitter-groovy 0.1.2 is
+# another grammar, which reads neither), so its generated `src/parser.c` is vendored here,
+# gzipped (`src/parser.c.gz`: SHA-256
+# 5ec80af680626dbe87cac861678f8bd102bdf6be474eeb8e3d321ef73df9b33e unzipped, 6.3 MB), and the
+# build script writes it out with its 1,055 "large" states in the compact form
+# (`bindings/rust/compact.rs`, tree-sitter-sequel's). Only what WEEP uses is kept (no
+# grammar.js, node-types.json or queries: WEEP writes its own). Outside the workspace, as the
+# other vendored grammars.
+[package]
+edition = "2021"
+name = "tree-sitter-groovy"
+version = "0.1.0"
+build = "bindings/rust/build.rs"
+description = "Groovy grammar for tree-sitter (murtaza64/tree-sitter-groovy)"
+license = "MIT"
+repository = "https://github.com/murtaza64/tree-sitter-groovy"
+publish = false
+
+[lib]
+name = "tree_sitter_groovy"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2.1"
+flate2 = "1"

@@ -1,7 +1,7 @@
 # The C# and F# pack (`docs/csharp.md`): rung 0's grammars and comment
 # marks, rung 1's servers ("Rung 1: C#'s server"), rung 2's toolchain and
-# runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"); no adapter or
-# build tool yet (the later rungs add them). The ids are VS Code's and the language servers',
+# runs ("Rung 2: run"), rung 3's tests ("Rung 3: tests"), rung 4's
+# debugger ("Rung 4: debug"), rung 5's build tool ("Rung 5: build"). The ids are VS Code's and the language servers',
 # `csharp` and `fsharp`.
 #
 # Rung 2: both run under the .NET SDK's install (the toolchain kind
@@ -18,6 +18,17 @@
 # through VSTest, its console lines and TRX file); both rows name the
 # runner, so that an F# file's tests get their run icons as a C# file's.
 #
+# Rung 4: both are debugged by netcoredbg (decision 3; `weep_dap::dotnet`,
+# on its pipes; a project built first, a test's host attached to), so a
+# .NET-only folder has no native debugger's tools.
+#
+# Rung 6 (`docs/csharp.md`, "Rung 6: IL, traces, JSON, the test jump"):
+# a test type is named as the type it tests with `Tests` or `Test` after
+# it (`FooTests` and `Foo`, the test-to-tested jump, `weep/goto-test`),
+# and a .NET stack frame names its place as `in <path>:line <n>` (the
+# runtime's English words), a link in run, test and debug output and in
+# the terminal while a C# or F# file is in the workspace.
+#
 # C#'s scripts (`.csx`) are C#.
 [[language]]
 id = "csharp"
@@ -28,8 +39,11 @@ line_comment = "// "
 block_comment = ["/*", "*/"]
 servers = ["roslyn"]
 toolchain = "dotnet"
+adapter = "netcoredbg"
 run_types = ["dotnet", "dotnet-launch-settings", "weep.dotnet-file", "weep.dotnet-watch", "dotnet-test-experimental"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
+test_names = ["{}Tests", "{}Test"]
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
 
 # F#'s source files, signature files (`.fsi`, parsed with the grammar's
 # signature twin: `weep_syntax::Language::from_path`) and scripts.
@@ -42,8 +56,11 @@ line_comment = "// "
 block_comment = ["(*", "*)"]
 servers = ["fsautocomplete"]
 toolchain = "dotnet"
+adapter = "netcoredbg"
 run_types = ["weep.dotnet-fsi"]
 test_runners = [{ run_type = "dotnet-test-experimental", runner = "dotnet-test" }]
+test_names = ["{}Tests", "{}Test"]
+output_links = ['\bin (?P<path>\S.*?):line (?P<line>\d+)']
 
 # Razor and Blazor (decision 10): `.razor` components and `.cshtml` pages,
 # one grammar (tree-sitter-razor-modern, C#'s with Razor's markup), its
@@ -56,11 +73,24 @@ extensions = ["razor", "cshtml"]
 grammar = "razor"
 block_comment = ["@*", "*@"]
 
-# The solution and project files (`.sln`, `.slnx`, `.csproj`, `.fsproj`,
-# `Directory.Build.props`, ...) have no row at this rung: they are plain
-# text, and a folder of them alone makes nothing of the pack present (rule
-# 4). Their row is rung 5's, with the build tool (decision 6), as CMake's
-# is C and C++'s.
+# Rung 5 ("Rung 5: build", decision 6): the solution and project files'
+# row, as CMake's is C and C++'s. Its build tool `dotnet` (`weep-dotnet`)
+# reads a folder's solutions (`.sln`, `.slnx`, `.slnf`) and project files
+# (`.csproj`, `.fsproj`), each a manifest by its extension (`*.<ext>`); one
+# alone brings the build tool's tool and nothing else: no toolchain kind,
+# so none of C#'s run types, no server, no test runner, no adapter. Its one
+# run type is WEEP's `weep.dotnet-build` (build, rebuild, clean, restore,
+# pack). No grammar: the files are plain text, the XML ones with XML's
+# comment marks. `Directory.Build.props`, `Directory.Packages.props`,
+# `global.json` and `NuGet.Config` have no row and bring nothing.
+[[language]]
+id = "msbuild"
+name = "MSBuild"
+extensions = ["csproj", "fsproj", "slnx"]
+block_comment = ["<!--", "-->"]
+build_tool = "dotnet"
+manifests = ["*.sln", "*.slnx", "*.slnf", "*.csproj", "*.fsproj"]
+run_types = ["weep.dotnet-build"]
 
 # F#'s server (rung 1, decision 2): FsAutoComplete (Apache-2.0), on the F#
 # Compiler Service as Rider's F# is, its formatter Fantomas (decision 5).
@@ -203,6 +233,8 @@ more_sections = [
 install = { line = "dotnet tool install --global roslyn-language-server --version 5.8.0-1.26252.1 (or: dotnet tool install --global csharp-ls)", into_folder = { manager = "dotnet", packages = ["roslyn-language-server@5.8.0-1.26252.1"] } }
 logged = [
     { starts = "[LanguageServerProjectLoader] Project ", ends = " has unresolved dependencies", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" },
+    # roslyn-ls 5.13 (`roslyn-language-server` 5.13.0-1.26514.10) logs it under this category.
+    { starts = "[LanguageServerProjectSystem] Project ", ends = " has unresolved dependencies", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" },
 ]
 # Documents that are no files: csharp-ls' decompiled types (`csharp:`, with
 # `metadata-uris` on) and roslyn-ls' source generators' output

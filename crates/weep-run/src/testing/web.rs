@@ -599,8 +599,10 @@ fn report_file(scratch: &Path, kind: Kind) -> PathBuf {
 }
 
 /// A path as node's `--test-reporter` and `import()` take it on every
-/// platform: a `file:` URL.
+/// platform: a `file:` URL (on Windows a real path's `\\?\` taken off
+/// first: `file:////%3F/C:/…` names nothing).
 fn file_url(path: &Path) -> String {
+    let path = weep_toolchain::drive_path(path.to_path_buf());
     let text = path.to_string_lossy().replace('\\', "/");
     let mut out = String::from("file://");
     if !text.starts_with('/') {

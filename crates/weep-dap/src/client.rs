@@ -28,6 +28,7 @@
 //! keeps each frame's instruction pointer and each variable's memory
 //! reference until the next stop, for the disassembly and memory views.
 
+use crate::emulate::{self, Emulation, Verdict};
 use crate::eval::{self, EvalRequest, Walk};
 use crate::protocol::{self, FunctionPart, Pending};
 use crate::transport::{self, Incoming, Wake};
@@ -40,6 +41,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+
+/// How long a session's close waits for the adapter's answer to its
+/// `disconnect` before the adapter is killed ([`Connection::part`]; an
+/// estimate, `docs/fleet-probe.md`).
+pub const PART_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// What a connection ends with: the adapter's own process (an adapter on
 /// its pipes), or one connection to a server adapter (`server.rs`), whose
@@ -148,6 +154,18 @@ struct StacksJoin {
     waiting: usize,
 }
 
+/// A stop at a breakpoint held back while the client decides whether the
+/// owner sees it (`emulate.rs`: a hit count or log point the adapter
+/// lacks): the event, then the frame its message is evaluated in and the
+/// values come.
+struct Held {
+    event: Event,
+    thread_id: i64,
+    hit_breakpoint_ids: Vec<i64>,
+    parts: Vec<emulate::Part>,
+    values: Vec<Option<Result<String, String>>>,
+}
+
 /// A request made before the configuration went out.
 struct Queued {
     id: RequestId,
@@ -159,6 +177,12 @@ struct Queued {
 /// One debug session: the adapter process and the protocol state.
 pub(crate) struct Connection {
     name: String,
+    /// The Java and Kotlin pack: when the adapter says a build completed
+    /// (java-debug's `hotcodereplace` event), the classes it compiled are
+    /// replaced at once (`jvm::REDEFINE_CLASSES`); else the console says
+    /// so once ([`Connection::set_reload_after_build`]).
+    reload_after_build: bool,
+    reload_said: bool,
     /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]).
     lldb: bool,
     link: Link,
@@ -225,6 +249,25 @@ pub(crate) struct Connection {
     instruction_pointers: HashMap<i64, String>,
     /// ... and each variable's memory reference, by its container and name.
     memory_references: HashMap<(i64, String), String>,
+    /// ... and each frame's source file.
+    frame_paths: HashMap<i64, PathBuf>,
+    /// The adapter is in a process group of its own, its debuggee with it
+    /// (`adapters::leaves_its_debuggee`), killed whole ...
+    group: bool,
+    /// ... also when WEEP ends (`server::watchdog`).
+    watchdog: Option<Child>,
+    /// Windows' group: a Job Object holding the adapter and what it
+    /// launches, killed whole, and by the kernel when WEEP ends.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
+    /// Hit counts and log points the adapter lacks, kept by the client.
+    emulation: Emulation,
+    /// Stops held back by [`Connection::emulation`], by key.
+    held: HashMap<u64, Held>,
+    next_held: u64,
+    /// The containers shown in pages, for an adapter that pages (Delve's,
+    /// `paging.rs`); `None` for the others.
+    pages: Option<crate::paging::Pages>,
 }
 
 impl Connection {
@@ -254,6 +297,19 @@ impl Connection {
                 cmd.current_dir(cwd);
             }
         }
+        if adapter.name == crate::NETCOREDBG {
+            // netcoredbg reaches a .NET process through the runtime's own
+            // pipes in the temporary folder: it gets the environment the
+            // .NET processes WEEP starts get (`TMPDIR` among it).
+            crate::dotnet::adapter_environment(&mut cmd, start.cwd());
+        }
+        let group = crate::adapters::leaves_its_debuggee(adapter);
+        #[cfg(unix)]
+        if group {
+            use std::os::unix::process::CommandExt;
+            // A group of its own: what it launches is killed with it.
+            cmd.process_group(0);
+        }
         #[allow(unused_mut)]
         let mut debuggee_path = None;
         #[cfg(windows)]
@@ -269,15 +325,34 @@ impl Connection {
                 }
             }
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", adapter.program.display()))?;
+        // Windows has no process group: an adapter that leaves its
+        // debuggee starts in a Job Object instead (netcoredbg's launched
+        // program is a process of its own, not under the native debugger,
+        // and outlives the adapter's kill otherwise).
+        #[cfg(windows)]
+        let (spawned, job) = if group {
+            match weep_toolchain::job::Job::spawn(&mut cmd, CREATE_NO_WINDOW) {
+                Ok((child, job)) => (Ok(child), job),
+                Err(e) => (Err(e), None),
+            }
+        } else {
+            (cmd.spawn(), None)
+        };
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        let mut child =
+            spawned.map_err(|e| format!("cannot start {}: {e}", adapter.program.display()))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
         let (err_tx, err_rx) = channel::<String>();
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
         let pid = child.id();
+        let watchdog = if group {
+            crate::server::watchdog(pid, None)
+        } else {
+            None
+        };
         let mut connection = Connection::open(
             adapter,
             Link::Process(child),
@@ -290,6 +365,12 @@ impl Connection {
             wake,
         );
         connection.debuggee_path = debuggee_path;
+        connection.group = group;
+        connection.watchdog = watchdog;
+        #[cfg(windows)]
+        {
+            connection.job = job;
+        }
         Ok(connection)
     }
 
@@ -352,6 +433,8 @@ impl Connection {
             phase: Phase::Initializing,
             start: Some(start),
             attach,
+            reload_after_build: false,
+            reload_said: false,
             ask_rust_unit: false,
             debuggee_path: None,
             initial_breakpoints: Vec::new(),
@@ -373,6 +456,15 @@ impl Connection {
             stacks_joins: HashMap::new(),
             instruction_pointers: HashMap::new(),
             memory_references: HashMap::new(),
+            frame_paths: HashMap::new(),
+            group: false,
+            watchdog: None,
+            #[cfg(windows)]
+            job: None,
+            emulation: Emulation::default(),
+            held: HashMap::new(),
+            next_held: 0,
+            pages: (adapter.name == crate::adapters::DLV).then(Default::default),
         };
         client.initial_breakpoints = breakpoints
             .into_iter()
@@ -421,6 +513,13 @@ impl Connection {
         self.attach
     }
 
+    /// Whether a `disconnect` went out and neither its answer nor the end of
+    /// the link came yet.
+    pub fn is_parting(&self) -> bool {
+        self.phase != Phase::Over
+            && (self.pending.values()).any(|(_, p)| matches!(p, Pending::Disconnect))
+    }
+
     /// Whether the session is over (the adapter exited or was killed).
     pub fn is_over(&self) -> bool {
         self.phase == Phase::Over
@@ -450,7 +549,19 @@ impl Connection {
     }
 
     /// Puts a request on the wire now.
-    fn write(&mut self, id: Option<RequestId>, command: &str, arguments: Value, pending: Pending) {
+    fn write(
+        &mut self,
+        id: Option<RequestId>,
+        command: &str,
+        mut arguments: Value,
+        pending: Pending,
+    ) {
+        if let Pending::SetBreakpoints(path) = &pending {
+            // What the adapter lacks is the client's to do (`emulate.rs`).
+            let log = self.supports("supportsLogPoints");
+            let hit = self.supports("supportsHitConditionalBreakpoints");
+            self.emulation.take(path, &mut arguments, log, hit);
+        }
         if command == "threads" && self.baseline_pending {
             self.baseline_pending = false;
             if self.stopped_once {
@@ -797,6 +908,14 @@ impl Connection {
             ) {
                 self.instruction_pointers.insert(id, ip);
             }
+            if let (Some(id), Some(path)) = (
+                f.get("id").and_then(Value::as_i64),
+                f.get("source")
+                    .and_then(|s| s.get("path"))
+                    .and_then(Value::as_str),
+            ) {
+                self.frame_paths.insert(id, PathBuf::from(path));
+            }
         }
     }
 
@@ -841,6 +960,9 @@ impl Connection {
         while let Ok(line) = self.stderr.try_recv() {
             if !line.trim().is_empty() {
                 events.push(Event::Error(format!("{}: {line}", self.name)));
+                if let Some(words) = self.lldb.then(|| missing_python(&line)).flatten() {
+                    events.push(Event::Error(words));
+                }
             }
         }
         let mut closed = false;
@@ -961,7 +1083,38 @@ impl Connection {
         body: &Value,
         events: &mut Vec<Event>,
     ) {
+        if let (Some(pages), None) = (self.pages.as_mut(), &error) {
+            match &pending {
+                Pending::Evaluate(_) => pages.note(body),
+                Pending::Variables(_)
+                | Pending::PagedNamed { .. }
+                | Pending::PagedIndexed { .. } => pages.note_all(body),
+                _ => {}
+            }
+        }
         match pending {
+            Pending::PagedNamed { reference, count } => {
+                self.paged_named(id, reference, count, error, body, events)
+            }
+            Pending::PagedIndexed { reference, named } => {
+                if error.is_none() {
+                    self.remember_variables(reference, body);
+                }
+                if let Some(id) = id {
+                    let result = match error {
+                        Some(e) => Err(e),
+                        None => {
+                            let mut variables = named;
+                            variables.extend(protocol::variables_of(body));
+                            Ok(Response::Variables {
+                                reference,
+                                variables,
+                            })
+                        }
+                    };
+                    events.push(Event::Response { id, result });
+                }
+            }
             Pending::Initialize => match error {
                 None => {
                     self.capabilities = body.clone();
@@ -1104,6 +1257,28 @@ impl Connection {
             Pending::AllStacksTrace { owner, index } => {
                 self.stacks_trace(owner, index, error, body, events)
             }
+            Pending::HeldStop(key) => self.held_frame(key, error, body, events),
+            Pending::HeldValue { key, index } => {
+                let value = match error {
+                    None => Ok(body
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()),
+                    Some(e) => Err(eval::clean_error(&e)),
+                };
+                self.held_value(key, index, value, events);
+            }
+            Pending::Reload => {
+                let text = match error {
+                    None => crate::jvm::reloaded_words(body),
+                    Some(e) => format!("{}\n", crate::jvm::reload_failed_words(&e)),
+                };
+                events.push(Event::Output {
+                    category: crate::OutputCategory::Console,
+                    text,
+                });
+            }
             Pending::Command => {
                 if let Some(id) = id {
                     let output = body.get("result").and_then(Value::as_str).unwrap_or("");
@@ -1134,11 +1309,55 @@ impl Connection {
                         for id in breakpoints.iter().filter_map(|b| b.id) {
                             self.breakpoint_paths.insert(id, path.clone());
                         }
+                        self.emulation.answered(path, breakpoints);
+                    } else if let Pending::SetBreakpoints(path) = &pending {
+                        self.emulation.answered(path, &[]);
                     }
                     events.push(Event::Response { id, result });
                 }
             }
         }
+    }
+
+    /// A container's named children arrived (`paging.rs`): its elements
+    /// follow, asked for as one range when they are few, else as ranges of
+    /// the client's own.
+    fn paged_named(
+        &mut self,
+        id: Option<RequestId>,
+        reference: i64,
+        count: i64,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(id) = id else { return };
+        if let Some(e) = error {
+            events.push(Event::Response { id, result: Err(e) });
+            return;
+        }
+        self.remember_variables(reference, body);
+        let mut named = protocol::variables_of(body);
+        if count <= crate::paging::CHUNK {
+            self.write(
+                Some(id),
+                "variables",
+                json!({"variablesReference": reference, "filter": "indexed",
+                    "start": 0, "count": count}),
+                Pending::PagedIndexed { reference, named },
+            );
+            return;
+        }
+        if let Some(pages) = self.pages.as_mut() {
+            named.extend(pages.ranges(reference, 0, count));
+        }
+        events.push(Event::Response {
+            id,
+            result: Ok(Response::Variables {
+                reference,
+                variables: named,
+            }),
+        });
     }
 
     /// The session cannot go on: says why, ends the adapter.
@@ -1167,13 +1386,14 @@ impl Connection {
                 self.disconnect();
             }
             _ => match protocol::event(name, &body) {
-                Some(Event::BreakpointChanged {
-                    path: None,
-                    breakpoint,
-                }) => {
-                    let path = breakpoint
-                        .id
-                        .and_then(|id| self.breakpoint_paths.get(&id).cloned());
+                Some(Event::BreakpointChanged { path, breakpoint }) => {
+                    self.emulation.changed(&breakpoint);
+                    // A `breakpoint` event may leave the source out.
+                    let path = path.or_else(|| {
+                        breakpoint
+                            .id
+                            .and_then(|id| self.breakpoint_paths.get(&id).cloned())
+                    });
                     events.push(Event::BreakpointChanged { path, breakpoint });
                 }
                 Some(Event::Stopped {
@@ -1190,10 +1410,11 @@ impl Connection {
                     // Frame ids and variable references are the stop's own.
                     self.instruction_pointers.clear();
                     self.memory_references.clear();
-                    let sigstop = reason == "exception"
-                        && description
-                            .as_deref()
-                            .is_some_and(|d| d.contains("SIGSTOP"));
+                    self.frame_paths.clear();
+                    if let Some(pages) = self.pages.as_mut() {
+                        pages.clear();
+                    }
+                    let sigstop = is_interrupt_stop(&reason, description.as_deref());
                     // lldb-dap reports a watchpoint's stop as a "breakpoint"
                     // described "watchpoint 1", with no hit ids.
                     let watchpoint = reason == "breakpoint"
@@ -1211,22 +1432,201 @@ impl Connection {
                     };
                     self.entry_pending = false;
                     self.pausing = false;
-                    events.push(Event::Stopped {
-                        reason,
+                    let event = Event::Stopped {
+                        reason: reason.clone(),
                         thread_id,
                         all_threads,
                         description,
-                        hit_breakpoint_ids,
-                    });
+                        hit_breakpoint_ids: hit_breakpoint_ids.clone(),
+                    };
+                    match thread_id {
+                        Some(thread_id) if reason == "breakpoint" && !self.emulation.is_empty() => {
+                            self.hold(event, thread_id, hit_breakpoint_ids)
+                        }
+                        _ => events.push(event),
+                    }
                 }
+                // netcoredbg's warning for each of the framework's
+                // assemblies (`dotnet.rs`, `is_release_warning`).
+                Some(Event::Output { text, .. })
+                    if self.name == crate::NETCOREDBG
+                        && crate::dotnet::is_release_warning(&text) => {}
                 Some(e @ Event::Exited(_)) => {
                     self.report_running(events);
                     events.push(e);
                 }
                 Some(e) => events.push(e),
-                None => {}
+                None => self.adapter_event(name, &body, events),
             },
         }
+    }
+
+    /// An event of the adapter's own, not the protocol's: java-debug's
+    /// word that a build completed, answered as the owner chose
+    /// ([`Connection::set_reload_after_build`]).
+    fn adapter_event(&mut self, name: &str, body: &Value, events: &mut Vec<Event>) {
+        if !crate::jvm::is_build_complete(name, body) || self.phase == Phase::Over {
+            return;
+        }
+        if self.reload_after_build {
+            self.write(
+                None,
+                crate::jvm::REDEFINE_CLASSES,
+                json!({}),
+                Pending::Reload,
+            );
+        } else if !std::mem::replace(&mut self.reload_said, true) {
+            events.push(Event::Output {
+                category: crate::OutputCategory::Console,
+                text: crate::jvm::RELOAD_OFFERED.to_string(),
+            });
+        }
+    }
+
+    /// Whether a build the adapter reports replaces the changed classes in
+    /// the session at once (Fleet's `java.debugger.reloadClassesAfterCompilation`).
+    pub fn set_reload_after_build(&mut self, on: bool) {
+        self.reload_after_build = on;
+    }
+
+    /// A breakpoint stop while the client keeps hit counts or log points:
+    /// held back, the stopped frame asked for (netcoredbg names no
+    /// `hitBreakpointIds`, so the frame's place says which breakpoint).
+    fn hold(&mut self, event: Event, thread_id: i64, hit_breakpoint_ids: Vec<i64>) {
+        let key = self.next_held;
+        self.next_held += 1;
+        self.held.insert(
+            key,
+            Held {
+                event,
+                thread_id,
+                hit_breakpoint_ids,
+                parts: Vec::new(),
+                values: Vec::new(),
+            },
+        );
+        let args = json!({"threadId": thread_id, "startFrame": 0, "levels": 1});
+        self.write(None, "stackTrace", args, Pending::HeldStop(key));
+    }
+
+    /// The held stop's frame: which breakpoint, and what it comes to.
+    fn held_frame(
+        &mut self,
+        key: u64,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(held) = self.held.get(&key) else {
+            return;
+        };
+        let top = match (
+            error,
+            protocol::response(&Pending::StackTrace(held.thread_id), body),
+        ) {
+            (None, Response::StackTrace { frames, .. }) => frames.into_iter().next(),
+            _ => None,
+        };
+        let ids = held.hit_breakpoint_ids.clone();
+        let rule = if ids.is_empty() {
+            top.as_ref()
+                .and_then(|f| Some((f.path.clone()?, f.line)))
+                .and_then(|(path, line)| self.emulation.at(&path, line))
+        } else {
+            self.emulation.by_id(&ids)
+        };
+        let verdict = rule.map_or(Verdict::Stop, |r| r.hit());
+        let Some(mut held) = self.held.remove(&key) else {
+            return;
+        };
+        match verdict {
+            Verdict::Stop => events.push(held.event),
+            Verdict::NotUnderstood(text) => {
+                let place = top
+                    .as_ref()
+                    .map(|f| {
+                        let file = f
+                            .path
+                            .as_deref()
+                            .and_then(Path::file_name)
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        format!(" at {file}:{}", f.line + 1)
+                    })
+                    .unwrap_or_default();
+                // estimate: the words.
+                events.push(Event::Output {
+                    category: crate::OutputCategory::Console,
+                    text: format!(
+                        "WEEP: the hit count '{text}' of the breakpoint{place} is not a count                          it reads (a number, or one after ==, >, >=, <, <= or %); it stops                          every time\n"
+                    ),
+                });
+                events.push(held.event);
+            }
+            Verdict::Go => self.go_on(held.thread_id),
+            Verdict::Log(parts) => {
+                let expressions = emulate::expressions(&parts);
+                let frame = top.as_ref().map(|f| f.id);
+                held.parts = parts;
+                held.values = vec![None; expressions.len()];
+                let thread_id = held.thread_id;
+                if expressions.is_empty() {
+                    events.push(Event::Output {
+                        category: crate::OutputCategory::Console,
+                        text: emulate::log_line(&held.parts, &[]),
+                    });
+                    self.go_on(thread_id);
+                    return;
+                }
+                self.held.insert(key, held);
+                for (index, expression) in expressions.iter().enumerate() {
+                    let mut args = json!({"expression": expression, "context": "watch"});
+                    if let Some(frame) = frame {
+                        args["frameId"] = json!(frame);
+                    }
+                    self.write(None, "evaluate", args, Pending::HeldValue { key, index });
+                }
+            }
+        }
+    }
+
+    /// One value of a held log point's message; with the last, the line is
+    /// printed and the thread goes on.
+    fn held_value(
+        &mut self,
+        key: u64,
+        index: usize,
+        value: Result<String, String>,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(held) = self.held.get_mut(&key) else {
+            return;
+        };
+        if let Some(slot) = held.values.get_mut(index) {
+            *slot = Some(value);
+        }
+        if held.values.iter().any(Option::is_none) {
+            return;
+        }
+        let Some(held) = self.held.remove(&key) else {
+            return;
+        };
+        let values: Vec<Result<String, String>> = held.values.into_iter().flatten().collect();
+        events.push(Event::Output {
+            category: crate::OutputCategory::Console,
+            text: emulate::log_line(&held.parts, &values),
+        });
+        self.go_on(held.thread_id);
+    }
+
+    /// A held thread let go, unseen by the owner.
+    fn go_on(&mut self, thread_id: i64) {
+        self.write(
+            None,
+            "continue",
+            json!({"threadId": thread_id}),
+            Pending::Ack,
+        );
     }
 
     /// `initialized`: the breakpoints, the owner's queued breakpoints, then
@@ -1590,6 +1990,12 @@ impl Connection {
         self.request("threads", json!({}), Pending::Threads)
     }
 
+    /// A request of the adapter's own, not the protocol's (java-debug's
+    /// `redefineClasses`), answered by [`Response::Custom`].
+    pub fn custom(&mut self, command: &'static str, arguments: Value) -> RequestId {
+        self.request(command, arguments, Pending::Custom)
+    }
+
     /// Every frame of the thread, innermost first.
     pub fn stack_trace(&mut self, thread_id: i64) -> RequestId {
         self.request(
@@ -1608,6 +2014,41 @@ impl Connection {
     }
 
     pub fn variables(&mut self, reference: i64) -> RequestId {
+        use crate::paging::Plan;
+        let plan = match self.pages.as_mut() {
+            Some(pages) => pages.plan(reference),
+            None => Plan::Plain,
+        };
+        match plan {
+            Plan::Plain => {}
+            Plan::Container { count } => {
+                return self.request(
+                    "variables",
+                    json!({"variablesReference": reference, "filter": "named"}),
+                    Pending::PagedNamed { reference, count },
+                )
+            }
+            Plan::Slice { real, start, count } => {
+                return self.request(
+                    "variables",
+                    json!({"variablesReference": real, "filter": "indexed",
+                        "start": start, "count": count}),
+                    Pending::Variables(reference),
+                )
+            }
+            Plan::Ranges(variables) => {
+                let id = self.allocate();
+                self.local.push(Event::Response {
+                    id,
+                    result: Ok(Response::Variables {
+                        reference,
+                        variables,
+                    }),
+                });
+                (self.wake)();
+                return id;
+            }
+        }
         self.request(
             "variables",
             json!({"variablesReference": reference}),
@@ -1725,6 +2166,13 @@ impl Connection {
                 return;
             }
         }
+        // netcoredbg's C# compiler errors for an F# frame's expression.
+        let cleaned = if self.name == crate::NETCOREDBG {
+            let path = request.frame_id.and_then(|f| self.frame_paths.get(&f));
+            crate::dotnet::evaluation_error(&cleaned, path.map(PathBuf::as_path))
+        } else {
+            cleaned
+        };
         events.push(Event::Response {
             id,
             result: Err(cleaned),
@@ -1896,20 +2344,70 @@ impl Connection {
 
     fn kill_now(&mut self) {
         if self.phase != Phase::Over {
+            self.part(PART_WAIT);
             self.close_link(true);
             self.phase = Phase::Over;
+        }
+    }
+
+    /// Before the link is cut without a stop (the window closes, the
+    /// session is dropped): a session under way is told to end with
+    /// `disconnect`, `terminateDebuggee` true for a launch and false for an
+    /// attach, and its answer awaited for at most `wait`. An attached
+    /// program is so detached and runs on; killed without it, the adapter
+    /// leaves its breakpoints in the program, which dies at the next one
+    /// it reaches (seen with Delve). Nothing is sent where a stop already
+    /// asked (`terminate` or `disconnect` sent) or the session has not
+    /// started.
+    fn part(&mut self, wait: std::time::Duration) {
+        let under_way = matches!(self.phase, Phase::Configuring | Phase::Configured);
+        if !under_way || self.disconnect_sent || self.terminate_sent {
+            return;
+        }
+        self.disconnect();
+        let seq = self.next_seq - 1;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self.incoming.recv_timeout(left) {
+                Ok(Incoming::Response { request_seq, .. }) if request_seq == seq => break,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
         }
     }
 
     /// Ends the link: the adapter's process killed (`kill`) and reaped, a
     /// server's connection shut down.
     fn close_link(&mut self, kill: bool) {
+        if let Some(mut watchdog) = self.watchdog.take() {
+            // First, so it does not fire on a group id used again.
+            let _ = watchdog.kill();
+            let _ = watchdog.wait();
+        }
         match &mut self.link {
             Link::Process(child) => {
                 if kill {
+                    if self.group {
+                        crate::server::kill_group(child.id());
+                    }
+                    #[cfg(windows)]
+                    if let Some(job) = &self.job {
+                        job.kill();
+                    }
                     let _ = child.kill();
                 }
                 let _ = child.wait();
+                // Not killed: what is left runs on, as a Unix group's does.
+                #[cfg(windows)]
+                if let Some(job) = self.job.take() {
+                    if !kill {
+                        job.let_go();
+                    }
+                }
             }
             Link::Stream(closer) => closer.close(),
         }
@@ -2034,10 +2532,40 @@ fn command_line(command: &str, lldb: bool) -> String {
     }
 }
 
-/// The LLDB command that sets the panic's regex breakpoint.
+/// What WEEP says after lldb-dap's line for a Python DLL its LLDB could not
+/// load (LLVM's Windows builds load `python3.dll` when LLDB starts, older
+/// ones `python3NN.dll`, and end at once without it: seen 2026-12-22 with
+/// LLVM 23.1.5 and no Python on `PATH`). `None` for any other line.
+fn missing_python(line: &str) -> Option<String> {
+    let dll = line.split("could not load '").nth(1)?.split('\'').next()?;
+    let lower = dll.to_ascii_lowercase();
+    if !(lower.starts_with("python") && lower.ends_with(".dll")) {
+        return None;
+    }
+    // estimate: the words.
+    Some(format!(
+        "lldb-dap ended: its LLDB needs Python ({dll}) and finds none. Install Python \
+         for Windows and put it on PATH, or unpack Python's embeddable package into a \
+         folder named lldb-python beside weep.exe."
+    ))
+}
+
+/// Whether a stop is the one lldb-dap reports for a pause or a stop on
+/// entry: an "exception" described "signal SIGSTOP" on Linux and macOS,
+/// "interrupt" on Windows (LLDB 23, seen 2026-12-22). Only taken for one
+/// while a pause or an entry stop is waited for.
+fn is_interrupt_stop(reason: &str, description: Option<&str>) -> bool {
+    reason == "exception" && description.is_some_and(|d| d.contains("SIGSTOP") || d == "interrupt")
+}
+
+/// The LLDB command that sets the panic's regex breakpoint. On Windows it
+/// binds at the function's first instruction (`-K false`): past the
+/// prologue LLDB 23 picks, from the PDB's lines, a place inside an
+/// inlined `abort_internal` that a panic never reaches (seen 2026-12-22).
 fn panic_breakpoint_command(condition: Option<&str>) -> String {
+    let skip = if cfg!(windows) { " -K false" } else { "" };
     let mut line = format!(
-        "{COMMAND_ESCAPE}breakpoint set -N {PANIC_BREAKPOINT_NAME} -r \"{RUST_PANIC_REGEX}\""
+        "{COMMAND_ESCAPE}breakpoint set -N {PANIC_BREAKPOINT_NAME}{skip} -r \"{RUST_PANIC_REGEX}\""
     );
     if let Some(c) = condition.map(str::trim).filter(|c| !c.is_empty()) {
         let c = c.replace('\\', "\\\\").replace('"', "\\\"");
@@ -2078,6 +2606,43 @@ mod tests {
             [llvm, runtime]
         );
         assert!(lldb_path(&exe, &extended).is_none());
+    }
+
+    #[test]
+    fn a_missing_python_is_said_in_words() {
+        let line = "could not load 'python3.dll': python3.dll: Can't open: The specified \
+                    module could not be found.  (0x7E)";
+        let words = missing_python(line).unwrap();
+        assert!(words.contains("(python3.dll)") && words.contains("lldb-python"));
+        assert!(missing_python("could not load 'python310.dll': gone").is_some());
+        assert!(missing_python("warning: could not locate the Python runtime library").is_none());
+        assert!(missing_python("could not load 'liblldb.dll': gone").is_none());
+    }
+
+    #[test]
+    fn a_pause_is_known_by_each_systems_words() {
+        assert!(is_interrupt_stop("exception", Some("signal SIGSTOP")));
+        assert!(is_interrupt_stop("exception", Some("interrupt")));
+        assert!(!is_interrupt_stop(
+            "exception",
+            Some("Exception 0xc0000005")
+        ));
+        assert!(!is_interrupt_stop("exception", None));
+        assert!(!is_interrupt_stop("breakpoint", Some("interrupt")));
+    }
+
+    #[test]
+    fn the_panic_breakpoint_is_a_named_regex_one() {
+        let line = panic_breakpoint_command(Some("n == \"x\""));
+        let skip = if cfg!(windows) { " -K false" } else { "" };
+        assert_eq!(
+            line,
+            format!(
+                "`breakpoint set -N weep_rust_panic{skip} -r \"{RUST_PANIC_REGEX}\" \
+                 -c \"n == \\\"x\\\"\""
+            )
+        );
+        assert!(!panic_breakpoint_command(Some("  ")).contains(" -c "));
     }
 
     #[test]

@@ -198,9 +198,14 @@ pub fn nuget_packages() -> Vec<PathBuf> {
     if let Some(folder) = std::env::var_os("NUGET_PACKAGES").filter(|f| !f.is_empty()) {
         return vec![PathBuf::from(folder)];
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| vec![PathBuf::from(home).join(".nuget").join("packages")])
+    // NuGet's home on Windows is `%USERPROFILE%`, whatever a `HOME` that
+    // Git's shell sets says.
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    };
+    home.map(|home| vec![PathBuf::from(home).join(".nuget").join("packages")])
         .unwrap_or_default()
 }
 

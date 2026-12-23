@@ -12,6 +12,10 @@
 //! - [`Kind::SetOperation`]: in a `UNION`, `INTERSECT` or `EXCEPT`, before
 //!   each item of a later branch the name the first branch gives its
 //!   column.
+//! - [`Kind::Join`]: before a `JOIN`'s table, how many rows of each side a
+//!   row of the other meets (`1 ↔ 0..n`), from the keys, foreign keys and
+//!   `NOT NULL`s of the columns its `ON` or `USING` equates (revisit step
+//!   10's fifth kind, 2026-12-22).
 //!
 //! Read from [`crate::script`]'s lexer and [`crate::complete`]'s scope
 //! (aliases, CTEs, subqueries), as the inspections are, and as silent as
@@ -21,7 +25,7 @@
 //! `BY NAME`, more values than columns: no hint. Only the catalog handed
 //! in is read; nothing connects or queries.
 
-use crate::catalog::{Catalog, TableKind};
+use crate::catalog::{Catalog, Schema, Table, TableKind};
 use crate::complete::{
     self, ends_operand, is_name, Ident, Lex, Resolved, Source, Stmt, Token, CLAUSES, SET_OPERATORS,
 };
@@ -36,6 +40,17 @@ pub enum Kind {
     InsertSelect,
     Star,
     SetOperation,
+    Join(JoinType),
+}
+
+/// A join's type, each with its own switch (the extension has one for each
+/// of the four). `NATURAL` and `CROSS` joins get no hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JoinType {
+    Inner,
+    Left,
+    Right,
+    Full,
 }
 
 /// Which kinds are wanted (one setting each in the app).
@@ -45,6 +60,10 @@ pub struct Kinds {
     pub insert_select: bool,
     pub star: bool,
     pub set_operations: bool,
+    pub inner_join: bool,
+    pub left_join: bool,
+    pub right_join: bool,
+    pub full_join: bool,
 }
 
 impl Kinds {
@@ -53,10 +72,32 @@ impl Kinds {
         insert_select: true,
         star: true,
         set_operations: true,
+        inner_join: true,
+        left_join: true,
+        right_join: true,
+        full_join: true,
+    };
+
+    pub const NONE: Kinds = Kinds {
+        insert_values: false,
+        insert_select: false,
+        star: false,
+        set_operations: false,
+        inner_join: false,
+        left_join: false,
+        right_join: false,
+        full_join: false,
     };
 
     pub fn any(&self) -> bool {
-        self.insert_values || self.insert_select || self.star || self.set_operations
+        self.insert_values
+            || self.insert_select
+            || self.star
+            || self.set_operations
+            || self.inner_join
+            || self.left_join
+            || self.right_join
+            || self.full_join
     }
 
     fn wants(&self, kind: Kind) -> bool {
@@ -65,6 +106,10 @@ impl Kinds {
             Kind::InsertSelect => self.insert_select,
             Kind::Star => self.star,
             Kind::SetOperation => self.set_operations,
+            Kind::Join(JoinType::Inner) => self.inner_join,
+            Kind::Join(JoinType::Left) => self.left_join,
+            Kind::Join(JoinType::Right) => self.right_join,
+            Kind::Join(JoinType::Full) => self.full_join,
         }
     }
 }
@@ -136,6 +181,9 @@ fn statement(stmt: &Stmt, catalog: Option<&Catalog>, out: &mut Vec<Hint>) {
             }
         }
         set_operation(stmt, &lv, &segs, catalog, out);
+        for seg in &segs {
+            joins(stmt, &lv, seg.clone(), catalog, out);
+        }
     }
     for i in 0..stmt.ts.len() {
         if is_insert_into(stmt, i) {
@@ -402,6 +450,339 @@ fn push_name(stmt: &Stmt, item: &[usize], name: &str, kind: Kind, out: &mut Vec<
     });
 }
 
+// ---- joins ------------------------------------------------------------------------
+
+/// The words that end a join's `ON` condition on its level.
+const CONDITION_ENDS: &[&str] = &[
+    "JOIN",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "INNER",
+    "CROSS",
+    "NATURAL",
+    "OUTER",
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "FETCH",
+    "WINDOW",
+    "QUALIFY",
+    "FOR",
+    "RETURNING",
+    "SET",
+    "ON",
+    "USING",
+    "STRAIGHT_JOIN",
+    "ASOF",
+    "POSITIONAL",
+    "ANTI",
+    "SEMI",
+    "LATERAL",
+];
+
+/// The type of the join whose `JOIN` is `lv[k]`; none for `NATURAL`,
+/// `CROSS` and the joins only some engines have (DuckDB's `ASOF`,
+/// `POSITIONAL`, `SEMI`, `ANTI`).
+fn join_type(stmt: &Stmt, lv: &[usize], k: usize) -> Option<JoinType> {
+    let word = |k: usize| -> Option<&str> {
+        let t = &stmt.ts[lv[k]];
+        (t.lex == Lex::Word).then_some(t.up.as_str())
+    };
+    let mut ty = JoinType::Inner;
+    let mut j = k;
+    while j > 0 {
+        j -= 1;
+        match word(j) {
+            Some("OUTER") => {}
+            Some("INNER") => ty = JoinType::Inner,
+            Some("LEFT") => ty = JoinType::Left,
+            Some("RIGHT") => ty = JoinType::Right,
+            Some("FULL") => ty = JoinType::Full,
+            Some("NATURAL" | "CROSS" | "ASOF" | "POSITIONAL" | "SEMI" | "ANTI" | "GLOBAL") => {
+                return None
+            }
+            _ => break,
+        }
+    }
+    Some(ty)
+}
+
+/// A side's column of an equality: `q.c`, with the source `q` names.
+fn operand<'s>(stmt: &Stmt, toks: &[usize], sources: &'s [Source]) -> Option<(&'s Source, Ident)> {
+    let [q, dot, c] = toks else { return None };
+    if !stmt.ts[*dot].is(".") {
+        return None;
+    }
+    let (q, c) = (stmt.ident(*q)?, stmt.ident(*c)?);
+    let mut named = sources.iter().filter(|s| {
+        s.called()
+            .is_some_and(|called| complete::name_eq(called, q, stmt.driver))
+    });
+    let source = named.next()?;
+    named.next().is_none().then(|| (source, c.clone()))
+}
+
+/// The catalog's name of `table`'s column `c`.
+fn column_of(table: &Table, c: &Ident, driver: &Driver) -> Option<String> {
+    let mut found = table
+        .columns
+        .iter()
+        .filter(|col| c.names(&col.name, driver));
+    let col = found.next()?;
+    found.next().is_none().then(|| col.name.clone())
+}
+
+/// Whether `columns` hold all of a key's or a unique index's (one with no
+/// `WHERE`): then at most one row of `table` has given values in them.
+fn unique_in(table: &Table, columns: &[String]) -> bool {
+    let covers = |key: &[String]| !key.is_empty() && key.iter().all(|k| columns.contains(k));
+    table.keys.iter().any(|k| covers(&k.columns))
+        || table.indexes.iter().any(|i| {
+            i.unique
+                && !i
+                    .source
+                    .as_deref()
+                    .is_some_and(|s| s.to_uppercase().contains(" WHERE "))
+                && covers(&i.columns)
+        })
+}
+
+/// How many rows of `to` a row of `from` meets when `pairs` (`from`'s
+/// column, `to`'s column) are equal: `1` where a foreign key of `from`'s
+/// is exactly those pairs into `to` and its columns are `NOT NULL`,
+/// `0..1` where `to`'s columns hold a key, else `0..n`.
+fn meets(
+    from: (&Schema, &Table),
+    to: (&Schema, &Table),
+    pairs: &[(String, String)],
+) -> &'static str {
+    let to_columns: Vec<String> = pairs.iter().map(|(_, t)| t.clone()).collect();
+    if !unique_in(to.1, &to_columns) {
+        return "0..n";
+    }
+    let mut want: Vec<&(String, String)> = pairs.iter().collect();
+    want.sort();
+    want.dedup();
+    let exact = key_pairs_from(from, to).into_iter().any(|fk| {
+        let mut fk: Vec<&(String, String)> = fk.iter().collect();
+        fk.sort();
+        fk.dedup();
+        fk == want
+    });
+    let not_null = pairs
+        .iter()
+        .all(|(f, _)| from.1.columns.iter().any(|c| c.name == *f && c.not_null));
+    if exact && not_null {
+        "1"
+    } else {
+        "0..1"
+    }
+}
+
+/// The pairs (`a`'s column, `b`'s column) of each foreign key of `a`'s
+/// into `b`. A key with no schema refers to a table of its own table's
+/// schema; one with no columns named, to the primary key.
+fn key_pairs_from(a: (&Schema, &Table), b: (&Schema, &Table)) -> Vec<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for fk in &a.1.foreign_keys {
+        if fk.table != b.1.name || *fk.schema.as_ref().unwrap_or(&a.0.name) != b.0.name {
+            continue;
+        }
+        let to = if fk.to.is_empty() {
+            b.1.primary_key()
+                .map(|k| k.columns.clone())
+                .unwrap_or_default()
+        } else {
+            fk.to.clone()
+        };
+        if to.len() == fk.columns.len() {
+            out.push(fk.columns.iter().cloned().zip(to).collect());
+        }
+    }
+    out
+}
+
+/// After each `JOIN` of the part `lv[seg]` whose condition only equates
+/// columns of the joined table with columns of one table before it: how
+/// many rows of that table a row of the joined one meets, and how many of
+/// the joined one a row of that table meets (`1`, `0..1`, `0..n`). Silent
+/// for anything else: a subquery, a CTE, a table function, a table whose
+/// columns were not read, an `OR`, a constant, a function, brackets.
+fn joins(
+    stmt: &Stmt,
+    lv: &[usize],
+    seg: Range<usize>,
+    catalog: Option<&Catalog>,
+    out: &mut Vec<Hint>,
+) {
+    let Some(catalog) = catalog else { return };
+    let sources: Vec<Source> = stmt
+        .sources_in(lv, seg.clone())
+        .into_iter()
+        .filter(|s| !s.into)
+        .collect();
+    if sources.len() < 2 {
+        return;
+    }
+    let ctes = stmt.ctes_at(stmt.ts[lv[seg.start]].range.start);
+    let table_of = |s: &Source| match stmt.resolve(s, &ctes, Some(catalog), 0) {
+        Resolved::Table(schema, table) if !table.columns.is_empty() => Some((schema, table)),
+        _ => None,
+    };
+    for k in seg.clone() {
+        if !stmt.ts[lv[k]].is("JOIN") {
+            continue;
+        }
+        let Some(ty) = join_type(stmt, lv, k) else {
+            continue;
+        };
+        let Some(joined) = sources.iter().find(|s| s.at > lv[k]) else {
+            continue;
+        };
+        if sources.iter().any(|s| s.at > lv[k] && s.at < joined.at) {
+            continue;
+        }
+        let Some(right) = table_of(joined) else {
+            continue;
+        };
+        // The condition: what follows the joined table up to the next join
+        // or clause.
+        let Some(start) = (k + 1..seg.end).find(|j| {
+            let t = &stmt.ts[lv[*j]];
+            t.is("ON") || t.is("USING") || t.is(",") || t.is("JOIN")
+        }) else {
+            continue;
+        };
+        let before: Vec<&Source> = sources.iter().filter(|s| s.at < joined.at).collect();
+        // (the earlier table, its column, the joined table's column)
+        let mut pairs: Vec<(usize, String, String)> = Vec::new();
+        if stmt.ts[lv[start]].is("USING") {
+            let Some(&open) = lv.get(start + 1).filter(|i| stmt.ts[**i].is("(")) else {
+                continue;
+            };
+            let names: Vec<Ident> = split_items(stmt, open)
+                .into_iter()
+                .filter_map(|item| match item.as_slice() {
+                    [i] => stmt.ident(*i).cloned(),
+                    _ => None,
+                })
+                .collect();
+            let all = stmt.level(Some(open)).len();
+            if names.is_empty() || names.len() * 2 - 1 != all {
+                continue;
+            }
+            let mut found = None;
+            let mut many = false;
+            for (b, s) in before.iter().enumerate() {
+                let Some(t) = table_of(s) else {
+                    // An earlier side whose columns are not known could be
+                    // the one `USING` means.
+                    many = true;
+                    continue;
+                };
+                if names
+                    .iter()
+                    .all(|n| column_of(t.1, n, stmt.driver).is_some())
+                {
+                    many |= found.is_some();
+                    found = Some(b);
+                }
+            }
+            let (Some(b), false) = (found, many) else {
+                continue;
+            };
+            let left = table_of(before[b]).expect("a table");
+            let mut ok = true;
+            for n in &names {
+                match (
+                    column_of(left.1, n, stmt.driver),
+                    column_of(right.1, n, stmt.driver),
+                ) {
+                    (Some(l), Some(r)) => pairs.push((b, l, r)),
+                    _ => ok = false,
+                }
+            }
+            if !ok {
+                continue;
+            }
+        } else if stmt.ts[lv[start]].is("ON") {
+            let end = (start + 1..seg.end)
+                .find(|j| {
+                    let t = &stmt.ts[lv[*j]];
+                    t.is(",")
+                        || t.is(";")
+                        || (t.lex == Lex::Word && CONDITION_ENDS.contains(&t.up.as_str()))
+                })
+                .unwrap_or(seg.end);
+            let cond: Vec<usize> = lv[start + 1..end].to_vec();
+            let mut ok = !cond.is_empty();
+            for part in cond.split(|i| stmt.ts[*i].is("AND")) {
+                let Some(eq) = part.iter().position(|i| stmt.ts[*i].is("=")) else {
+                    ok = false;
+                    break;
+                };
+                let (Some(a), Some(b)) = (
+                    operand(stmt, &part[..eq], &sources),
+                    operand(stmt, &part[eq + 1..], &sources),
+                ) else {
+                    ok = false;
+                    break;
+                };
+                let (mine, theirs) = if a.0.at == joined.at {
+                    (a, b)
+                } else if b.0.at == joined.at {
+                    (b, a)
+                } else {
+                    ok = false;
+                    break;
+                };
+                let Some(b) = before.iter().position(|s| s.at == theirs.0.at) else {
+                    ok = false;
+                    break;
+                };
+                let Some(left) = table_of(before[b]) else {
+                    ok = false;
+                    break;
+                };
+                match (
+                    column_of(left.1, &theirs.1, stmt.driver),
+                    column_of(right.1, &mine.1, stmt.driver),
+                ) {
+                    (Some(l), Some(r)) => pairs.push((b, l, r)),
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok || pairs.iter().any(|p| p.0 != pairs[0].0) {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        let Some(left) = pairs.first().and_then(|p| table_of(before[p.0])) else {
+            continue;
+        };
+        let lr: Vec<(String, String)> = pairs.iter().map(|p| (p.1.clone(), p.2.clone())).collect();
+        let rl: Vec<(String, String)> = pairs.iter().map(|p| (p.2.clone(), p.1.clone())).collect();
+        // How many of the earlier table's rows a joined row meets, then the
+        // other way round: the association's two ends, as UML writes them.
+        let label = format!("{} ↔ {}", meets(right, left, &rl), meets(left, right, &lr));
+        // Before the joined table, with it: `JOIN 1 ↔ 0..n orders`.
+        out.push(Hint {
+            offset: stmt.ts[joined.at].range.start,
+            label,
+            side: Side::Next,
+            kind: Kind::Join(ty),
+        });
+    }
+}
+
 // ---- INSERT -----------------------------------------------------------------------
 
 /// Whether token `i` is an `INSERT`'s `INTO` (`INSERT INTO`, SQLite's
@@ -615,7 +996,14 @@ mod tests {
     /// Each hint as `label@the text after it` (`*`: `the text before@label`),
     /// in order.
     fn shown(text: &str, driver: &Driver, catalog: Option<&Catalog>) -> Vec<String> {
-        hints(text, driver, catalog, Kinds::ALL)
+        let columns = Kinds {
+            inner_join: false,
+            left_join: false,
+            right_join: false,
+            full_join: false,
+            ..Kinds::ALL
+        };
+        hints(text, driver, catalog, columns)
             .into_iter()
             .map(|h| {
                 let before: String = text.chars().take(h.offset).collect();
@@ -1028,14 +1416,224 @@ mod tests {
                 Kind::InsertSelect
             ]
         );
-        let none = Kinds {
-            insert_values: false,
-            insert_select: false,
-            star: false,
-            set_operations: false,
-        };
+        let none = Kinds::NONE;
         assert!(kinds_of(none).is_empty());
         assert_eq!(kinds_of(Kinds { star: true, ..none }), [Kind::Star]);
+    }
+
+    /// customers (id) ← orders (customer_id NOT NULL) ← lines (order_id,
+    /// nullable), people (id, partner_id unique and nullable → people),
+    /// badges (code unique index), tags (no key).
+    fn keyed() -> Catalog {
+        use crate::catalog::{ForeignKey, Index, Key};
+        let pk = |c: &str| Key {
+            name: None,
+            primary: true,
+            columns: vec![c.into()],
+        };
+        let fk = |cols: &[&str], table: &str, to: &[&str]| ForeignKey {
+            columns: cols.iter().map(|c| c.to_string()).collect(),
+            table: table.into(),
+            to: to.iter().map(|c| c.to_string()).collect(),
+            ..ForeignKey::default()
+        };
+        let mut customers = table("customers", &["id", "name", "region"]);
+        customers.keys = vec![pk("id")];
+        let mut orders = table("orders", &["id", "customer_id", "total"]);
+        orders.columns[1].not_null = true;
+        orders.keys = vec![pk("id")];
+        orders.foreign_keys = vec![fk(&["customer_id"], "customers", &["id"])];
+        let mut lines = table("lines", &["order_id", "n", "sku"]);
+        lines.keys = vec![Key {
+            name: None,
+            primary: true,
+            columns: vec!["order_id".into(), "n".into()],
+        }];
+        // SQLite: a key that names no columns is to the primary key.
+        lines.foreign_keys = vec![fk(&["order_id"], "orders", &[])];
+        let mut people = table("people", &["id", "partner_id"]);
+        people.keys = vec![
+            pk("id"),
+            Key {
+                name: None,
+                primary: false,
+                columns: vec!["partner_id".into()],
+            },
+        ];
+        people.foreign_keys = vec![fk(&["partner_id"], "people", &["id"])];
+        let mut badges = table("badges", &["code", "region"]);
+        badges.indexes = vec![
+            Index {
+                name: "badges_code".into(),
+                unique: true,
+                columns: vec!["code".into()],
+                source: Some("CREATE UNIQUE INDEX badges_code ON badges (code)".into()),
+            },
+            Index {
+                name: "badges_region".into(),
+                unique: true,
+                columns: vec!["region".into()],
+                source: Some("CREATE UNIQUE INDEX r ON badges (region) WHERE code > 0".into()),
+            },
+        ];
+        let tags = table("tags", &["sku", "label"]);
+        Catalog {
+            schemas: vec![Schema {
+                name: "main".into(),
+                current: true,
+                loaded: true,
+                tables: vec![customers, orders, lines, people, badges, tags],
+                ..Schema::default()
+            }],
+        }
+    }
+
+    fn joined(text: &str, driver: &Driver) -> Vec<String> {
+        hints(text, driver, Some(&keyed()), Kinds::ALL)
+            .into_iter()
+            .filter(|h| matches!(h.kind, Kind::Join(_)))
+            .map(|h| {
+                let before: String = text.chars().take(h.offset).collect();
+                let word: String = before.split_whitespace().last().unwrap_or("").into();
+                format!("{word}[{}]", h.label)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_join_s_cardinality_from_its_keys() {
+        // One customer to each order (the key is NOT NULL), any number of
+        // orders to a customer; either way round.
+        assert_eq!(
+            joined(
+                "select * from customers c join orders o on o.customer_id = c.id",
+                &SQLITE
+            ),
+            ["join[1 ↔ 0..n]"]
+        );
+        assert_eq!(
+            joined(
+                "select * from orders o left join customers c on c.id = o.customer_id",
+                &SQLITE
+            ),
+            ["join[0..n ↔ 1]"]
+        );
+        // A nullable key: at most one; a key to the primary key by default;
+        // several joins, each to the table its condition names.
+        assert_eq!(
+            joined(
+                "select * from customers c inner join orders o on c.id = o.customer_id \
+                 right outer join lines l on l.order_id = o.id",
+                &SQLITE
+            ),
+            ["join[1 ↔ 0..n]", "join[0..1 ↔ 0..n]"]
+        );
+        // A self-join through a unique, nullable key: one to one at most.
+        assert_eq!(
+            joined(
+                "select * from people a full join people b on b.partner_id = a.id",
+                &SQLITE
+            ),
+            ["join[0..1 ↔ 0..1]"]
+        );
+        // No foreign key: a unique index's side at most one, a plain column
+        // any number; a partial unique index is no key.
+        assert_eq!(
+            joined(
+                "select * from tags t join badges b on b.code = t.label; \
+                 select * from customers c join badges b on b.region = c.region; \
+                 select * from tags t join lines l on l.sku = t.sku",
+                &SQLITE
+            ),
+            [
+                "join[0..n ↔ 0..1]",
+                "join[0..n ↔ 0..n]",
+                "join[0..n ↔ 0..n]"
+            ]
+        );
+        // `USING`: the one earlier table with the columns.
+        assert_eq!(
+            joined("select * from tags join lines using (sku)", &PG),
+            ["join[0..n ↔ 0..n]"]
+        );
+        // MySQL's backticks, PostgreSQL's case folding.
+        assert_eq!(
+            joined(
+                "select * from `customers` c join orders o on o.`customer_id` = c.ID",
+                &Driver::Mysql
+            ),
+            ["join[1 ↔ 0..n]"]
+        );
+        assert_eq!(
+            joined(
+                "SELECT * FROM Customers C JOIN Orders O ON O.Customer_Id = C.Id",
+                &PG
+            ),
+            ["JOIN[1 ↔ 0..n]"]
+        );
+    }
+
+    #[test]
+    fn a_join_is_silent_unless_sure() {
+        for text in [
+            // More than equalities of the two tables' columns.
+            "select * from customers c join orders o on o.customer_id = c.id or o.id = 1",
+            "select * from customers c join orders o on o.customer_id = c.id and o.total > 1",
+            "select * from customers c join orders o on (o.customer_id = c.id)",
+            "select * from customers c join orders o on o.customer_id = 1",
+            "select * from customers c join orders o on customer_id = c.id",
+            // Natural, cross, a subquery, an unknown table or column.
+            "select * from customers natural join orders",
+            "select * from customers cross join orders",
+            "select * from customers c join (select * from orders) o on o.customer_id = c.id",
+            "select * from customers c join nowhere o on o.customer_id = c.id",
+            "select * from customers c join orders o on o.nothing = c.id",
+            // Equalities with two earlier tables.
+            "select * from customers c, tags t join lines l on l.order_id = c.id and l.sku = t.sku",
+            // `USING` a column two earlier tables have.
+            "select * from tags, lines join badges using (sku)",
+        ] {
+            assert!(joined(text, &SQLITE).is_empty(), "{text}");
+        }
+        // Nothing without a catalog.
+        assert!(hints(
+            "select * from customers c join orders o on o.customer_id = c.id",
+            &SQLITE,
+            None,
+            Kinds::ALL
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn each_join_type_has_its_switch() {
+        let text = "select * from customers c join orders o on o.customer_id = c.id \
+                    left join lines l on l.order_id = o.id \
+                    right join lines m on m.order_id = o.id \
+                    full join lines n on n.order_id = o.id";
+        let types = |kinds: Kinds| -> Vec<Kind> {
+            hints(text, &SQLITE, Some(&keyed()), kinds)
+                .into_iter()
+                .map(|h| h.kind)
+                .filter(|k| *k != Kind::Star)
+                .collect()
+        };
+        assert_eq!(
+            types(Kinds::ALL),
+            [
+                Kind::Join(JoinType::Inner),
+                Kind::Join(JoinType::Left),
+                Kind::Join(JoinType::Right),
+                Kind::Join(JoinType::Full)
+            ]
+        );
+        assert_eq!(
+            types(Kinds {
+                left_join: true,
+                ..Kinds::NONE
+            }),
+            [Kind::Join(JoinType::Left)]
+        );
     }
 
     #[test]
@@ -1053,10 +1651,15 @@ mod tests {
             Driver::Duckdb,
             Driver::Mysql,
         ] {
-            for end in 0..=text.chars().count() {
-                let cut: String = text.chars().take(end).collect();
-                for h in hints(&cut, &driver, Some(&cat), Kinds::ALL) {
-                    assert!(h.offset <= end);
+            let joins =
+                "select * from customers c left outer join orders o on o.customer_id = c.id \
+                         and c.id = o.id join lines using (order_id, n) full join people p on";
+            for (text, cat) in [(text, &cat), (joins, &keyed())] {
+                for end in 0..=text.chars().count() {
+                    let cut: String = text.chars().take(end).collect();
+                    for h in hints(&cut, &driver, Some(cat), Kinds::ALL) {
+                        assert!(h.offset <= end);
+                    }
                 }
             }
         }

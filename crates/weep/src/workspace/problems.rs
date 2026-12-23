@@ -36,7 +36,7 @@ use weep_lsp::lsp_types as lsp;
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
 
 pub(super) struct ProblemsState {
-    store: Store,
+    pub(super) store: Store,
     pub(super) tool: Entity<ProblemsTool>,
     /// The open documents followed: each with its observer and the buffer
     /// version its text was last seen at.
@@ -120,6 +120,7 @@ fn open_entry(source: &str, p: &Problem, line: u32, column: u32) -> Option<Entry
             let name = match source {
                 SYNTAX_SOURCE => "syntax",
                 console::ERROR_SOURCE | sql_complete::INSPECTIONS => "SQL",
+                markup_inspect::SOURCE => "HTML",
                 other => other,
             };
             (name.to_string(), None)
@@ -147,12 +148,16 @@ fn build_entry(root: &Path, d: &BuildDiagnostic) -> Option<(PathBuf, Entry)> {
     let span = d.primary_span()?;
     // A lint of a tool is named `tool::lint`; the rest is the compiler's.
     // C and C++: a CMake build's messages say who says them first
-    // (`compiler::-Wunused-variable`, `cmake::`), the code after it.
+    // (`compiler::-Wunused-variable`, `cmake::`), the code after it; a
+    // .NET build's too (`dotnet::CS0029`).
     let (source, code) = match d.code.as_deref().and_then(|c| c.split_once("::")) {
-        Some((who, code)) if weep_cmake::messages::SOURCES.contains(&who) => (
+        Some((who, code)) if crate::pack::is_message_source(who) => (
             who.to_string(),
             (!code.is_empty()).then(|| code.to_string()),
         ),
+        // A build tool's text lines (`weep_cargo::build::TextLines`) say
+        // who reports them and no code: `go::`.
+        Some((tool, "")) => (tool.to_string(), None),
         Some((tool, _)) => (tool.to_string(), d.code.clone()),
         None => ("rustc".to_string(), d.code.clone()),
     };
@@ -187,8 +192,52 @@ impl Workspace {
                 let focus = tool.read(cx).focus_handle(cx);
                 this.problems_tool_sort_menu(*at, focus, cx);
             }
+            ProblemsEvent::ShowMenu { at, rows } => {
+                let focus = tool.read(cx).focus_handle(cx);
+                this.problems_tool_show_menu(*at, rows, tool, focus, cx);
+            }
         })
         .detach();
+        let open = self.open_document_fn(cx);
+        self.problems
+            .tool
+            .update(cx, |tool, _| tool.set_open_documents(open));
+    }
+
+    /// The tool's Show menu: a row per kind that can be left out of the
+    /// list, checked while it is listed; its top right corner at `at`.
+    fn problems_tool_show_menu(
+        &mut self,
+        at: Point<Pixels>,
+        rows: &[(crate::problem_store::Shown, bool)],
+        tool: Entity<ProblemsTool>,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::menu::{MenuEntry, MenuIcon};
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let mut entries = vec![MenuEntry::Header("Show".into())];
+        entries.extend(rows.iter().map(|&(row, on)| {
+            let tool = tool.clone();
+            let mut entry = MenuEntry::custom(row.title(), move |_, cx| {
+                tool.update(cx, |tool, cx| tool.toggle_shown(row, cx));
+            });
+            if let MenuEntry::Item(item) = &mut entry {
+                item.icon = Some(MenuIcon {
+                    path: "weep/check".into(),
+                    color: if on {
+                        theme.popup_text
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    glyph: if on { "✓" } else { " " },
+                });
+            }
+            entry
+        }));
+        let at = point(at.x - px(m.menu_min_width), at.y + px(3.5));
+        self.open_menu(entries, at, Some(focus), cx);
     }
 
     /// The tool's sliders menu: the problems widget's "Sort by", its top
@@ -339,7 +388,7 @@ impl Workspace {
     }
 
     /// Something the tool lists may have changed: read it again soon.
-    fn problems_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn problems_changed(&mut self, cx: &mut Context<Self>) {
         if self.problems.scheduled {
             return;
         }
@@ -393,9 +442,12 @@ impl Workspace {
         }
         self.problems.store.set_open(open);
         let files = self.problems.store.files();
-        self.problems
-            .tool
-            .update(cx, |tool, cx| tool.set_files(files, cx));
+        // The preview reads the documents open now.
+        let open = self.open_document_fn(cx);
+        self.problems.tool.update(cx, |tool, cx| {
+            tool.set_open_documents(open);
+            tool.set_files(files, cx)
+        });
     }
 }
 
@@ -506,6 +558,11 @@ mod tests {
         clippy.code = Some("clippy::needless_return".into());
         let (_, entry) = build_entry(Path::new("/w"), &clippy).unwrap();
         assert_eq!(entry.source, "clippy");
+        // A build tool's text line names the tool alone (`go::`).
+        let mut text_line = m.diagnostic.clone();
+        text_line.code = Some("go::".into());
+        let (_, entry) = build_entry(Path::new("/w"), &text_line).unwrap();
+        assert_eq!((entry.origin(), entry.code), ("go".to_string(), None));
         let mut summary = m.diagnostic.clone();
         summary.spans.clear();
         assert!(build_entry(Path::new("/w"), &summary).is_none());

@@ -1,0 +1,24 @@
+[package]
+name = "weep-dotnet"
+description = "Solutions and MSBuild project files for WEEP's common tools, free of gpui: the solution as a build tool's project, MSBuild's lines as problems, package help over nuget.org, coverlet's coverage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The neutral shapes the build tool's tool reads (`build`) and the row a build tool is found by.
+weep-cargo.workspace = true
+# The manifest help's seam (`Helper`, `Survey`, the completion's `Item`).
+weep-crates.workspace = true
+# The .NET rows a node starts, the solution files' reader, .NET's environment on a coverage run.
+weep-run.workspace = true
+# The `dotnet` of the workspace's chosen install.
+weep-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

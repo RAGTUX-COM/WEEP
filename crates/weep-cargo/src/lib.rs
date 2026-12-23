@@ -66,6 +66,9 @@ pub struct BuildTool {
     /// names nothing to run (cargo's targets are the tool's rows and the
     /// language server's runnables).
     pub places: Option<build::Places>,
+    /// Where its steps print findings as text lines of one form, what a
+    /// run tab reads of them ([`build::TextLines`]).
+    pub text_lines: Option<build::TextLines>,
 }
 
 /// How a build tool reads a project.
@@ -107,6 +110,7 @@ impl BuildTool {
             with_messages: |_| None,
             coverage: None,
             places: None,
+            text_lines: None,
         }
     }
 }
@@ -166,6 +170,7 @@ pub const CARGO: BuildTool = BuildTool {
     with_messages: messages::with_json_messages,
     coverage: Some(project::COVERER),
     places: None,
+    text_lines: None,
 };
 
 #[cfg(test)]
@@ -201,6 +206,7 @@ mod tests {
             with_messages: |_| None,
             coverage: None,
             places: None,
+            text_lines: None,
         };
         assert!(scripts.coverage.is_none());
         assert!(scripts.load(Path::new("/nonexistent")).is_err());

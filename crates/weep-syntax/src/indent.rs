@@ -10,7 +10,10 @@
 //! code goes, as IntelliJ's Python editor does (Fleet's own is unprobed:
 //! an estimate, `docs/fleet-probe.md`). F#'s blocks go by indentation as
 //! Python's do: a binding's head ends in `=`, a match arm's in `->`, and
-//! `then`, `do`, `with` open what follows (an estimate too).
+//! `then`, `do`, `with` open what follows (an estimate too). Go's `case`
+//! and `default` clauses have no brackets either: their bodies stand one
+//! level in (gofmt's), so Enter after a clause's `:` goes one level in (an
+//! estimate of the IDEs' Go editor, Fleet's unprobed).
 
 use crate::Language;
 
@@ -36,6 +39,7 @@ pub fn after_line(language: Language, line: &str) -> Step {
     match language {
         Language::Python => crate::python::step_after(line),
         Language::FSharp | Language::FSharpSignature => crate::dotnet::fsharp_step_after(line),
+        Language::Go => crate::go::step_after(line),
         _ => Step::Same,
     }
 }

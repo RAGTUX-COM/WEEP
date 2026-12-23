@@ -148,7 +148,9 @@ fn locations_from_json(value: Option<&Value>) -> Vec<crate::recent_locations::Pl
 const OLD_BUILD_CHOICES: &str = "cargoFeatures";
 
 /// The entry's build tool's choices: `buildChoices`, else what an older
-/// WEEP wrote under [`OLD_BUILD_CHOICES`].
+/// WEEP wrote under [`OLD_BUILD_CHOICES`]. Since 2026-12-22 one value a
+/// workspace no more ([`BUILD_CHOICES_BY_TOOL`]): this single value is
+/// read only where a build tool has kept none of its own.
 fn build_choices(entry: &Value) -> Option<Value> {
     entry
         .get("buildChoices")
@@ -156,11 +158,57 @@ fn build_choices(entry: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// The entry's `exceptionBreakpoints` array: `filter`, `label`, `enabled`.
+/// The key of an entry's build tools' choices, one value per build tool by
+/// its id (`{"cargo": ..., "pyproject": ...}`): a workspace with projects
+/// of two build tools keeps both's between runs.
+const BUILD_CHOICES_BY_TOOL: &str = "buildChoicesByTool";
+
+/// The choices of the build tool `tool` in an entry: its own, else the
+/// single value an older WEEP kept for whichever build tool spoke last
+/// (each build tool's `Project::choices` takes only what it can read).
+fn tool_build_choices(entry: &Value, tool: &str) -> Option<Value> {
+    entry
+        .get(BUILD_CHOICES_BY_TOOL)
+        .and_then(|all| all.get(tool))
+        .cloned()
+        .or_else(|| build_choices(entry))
+}
+
+/// The entry with `value` as the choices of the build tool `tool`, the
+/// other build tools' left as they are. The older single value stays for
+/// the build tools that have none of their own yet.
+fn set_tool_build_choices(entry: &mut Value, tool: &str, value: Value) {
+    if !entry
+        .get(BUILD_CHOICES_BY_TOOL)
+        .is_some_and(Value::is_object)
+    {
+        entry[BUILD_CHOICES_BY_TOOL] = json!({});
+    }
+    entry[BUILD_CHOICES_BY_TOOL][tool] = value;
+    // Carried under the new name (an entry an older WEEP wrote).
+    if let Some(old) = entry
+        .as_object_mut()
+        .and_then(|m| m.remove(OLD_BUILD_CHOICES))
+    {
+        if entry.get("buildChoices").is_none() {
+            entry["buildChoices"] = old;
+        }
+    }
+}
+
+/// The entry's `exceptionBreakpoints` array: `filter`, `label`, `enabled`,
+/// and since 2026-12-22 `adapter` (left out when empty, as an older WEEP
+/// wrote every entry).
 fn exceptions_to_json(list: &[ExceptionBreakpoint]) -> Value {
     Value::Array(
         list.iter()
-            .map(|e| json!({"filter": e.filter, "label": e.label, "enabled": e.enabled}))
+            .map(|e| {
+                let mut v = json!({"filter": e.filter, "label": e.label, "enabled": e.enabled});
+                if !e.adapter.is_empty() {
+                    v["adapter"] = json!(e.adapter);
+                }
+                v
+            })
             .collect(),
     )
 }
@@ -174,6 +222,11 @@ fn exceptions_from_json(value: Option<&Value>) -> Vec<ExceptionBreakpoint> {
         .filter_map(|v| {
             let filter = v.get("filter")?.as_str()?.to_string();
             Some(ExceptionBreakpoint {
+                adapter: v
+                    .get("adapter")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 label: v
                     .get("label")
                     .and_then(Value::as_str)
@@ -388,6 +441,9 @@ impl Layout {
         if let Some(choices) = previous.and_then(build_choices) {
             entry["buildChoices"] = choices;
         }
+        if let Some(by_tool) = previous.and_then(|p| p.get(BUILD_CHOICES_BY_TOOL)) {
+            entry[BUILD_CHOICES_BY_TOOL] = by_tool.clone();
+        }
         entry
     }
 
@@ -420,23 +476,19 @@ impl Layout {
         Self::save_key(root, "exceptionBreakpoints", exceptions_to_json(list));
     }
 
-    /// The build tool's tool's choices `layout.json` holds for `root`
-    /// (M9's feature choices, since M12 any build tool's); `None` while
-    /// the user has chosen none.
-    pub fn load_cargo_features(root: &Path) -> Option<Value> {
+    /// The choices of the build tool `tool` (its id) `layout.json` holds
+    /// for `root` (M9's feature choices, since M12 any build tool's, since
+    /// 2026-12-22 per build tool, [`tool_build_choices`]); `None` while the
+    /// user has chosen none.
+    pub fn load_build_choices(root: &Path, tool: &str) -> Option<Value> {
         let all = Self::read_all();
-        build_choices(all.get(&root.display().to_string())?)
+        tool_build_choices(all.get(&root.display().to_string())?, tool)
     }
 
-    /// Writes `root`'s build choices, as [`Self::save_breakpoints`], under
-    /// `buildChoices` alone: the old name goes.
-    pub fn save_cargo_features(root: &Path, value: Value) {
-        Self::edit_entry(root, |entry| {
-            entry["buildChoices"] = value;
-            if let Value::Object(m) = entry {
-                m.remove(OLD_BUILD_CHOICES);
-            }
-        });
+    /// Writes the choices of the build tool `tool` for `root`, as
+    /// [`Self::save_breakpoints`], beside the other build tools' own.
+    pub fn save_build_choices(root: &Path, tool: &str, value: Value) {
+        Self::edit_entry(root, |entry| set_tool_build_choices(entry, tool, value));
     }
 
     /// M10: "Mute All Notifications" as the workspace was left with it
@@ -758,11 +810,13 @@ mod tests {
     fn exceptions() -> Vec<ExceptionBreakpoint> {
         vec![
             ExceptionBreakpoint {
+                adapter: String::new(),
                 filter: "rust_panic".into(),
                 label: "Rust: on panic".into(),
                 enabled: true,
             },
             ExceptionBreakpoint {
+                adapter: "lldb-dap".into(),
                 filter: "cpp_throw".into(),
                 label: "C++: on throw".into(),
                 enabled: false,
@@ -835,5 +889,62 @@ mod tests {
         let both = json!({"cargoFeatures": {"all": true}, "buildChoices": choices});
         assert_eq!(build_choices(&both), Some(choices));
         assert_eq!(build_choices(&json!({})), None);
+    }
+
+    /// 2026-12-22: the choices kept per build tool, so a workspace with a
+    /// Rust and a Python project keeps both's; the single value an older
+    /// WEEP kept is read by a build tool with none of its own, never lost.
+    #[test]
+    fn each_build_tool_keeps_its_own_choices() {
+        let cargo = json!({"all": false, "enabled": ["serde"]});
+        let python = json!({"pyproject": {".": {"extras": ["web"], "groups": []}}});
+        let npm = json!({"web": {"scripts": []}});
+        // An older WEEP's entry: one value (cargo's, the last to speak).
+        let mut entry = json!({"left": {}, "buildChoices": cargo});
+        assert_eq!(tool_build_choices(&entry, "cargo"), Some(cargo.clone()));
+        assert_eq!(tool_build_choices(&entry, "pyproject"), Some(cargo.clone()));
+        // Python's choice is kept, and cargo's is not lost by it.
+        set_tool_build_choices(&mut entry, "pyproject", python.clone());
+        assert_eq!(
+            tool_build_choices(&entry, "pyproject"),
+            Some(python.clone())
+        );
+        assert_eq!(tool_build_choices(&entry, "cargo"), Some(cargo.clone()));
+        // Cargo's and npm's keep theirs beside it.
+        set_tool_build_choices(&mut entry, "cargo", json!({"all": true}));
+        set_tool_build_choices(&mut entry, "npm", npm.clone());
+        assert_eq!(
+            tool_build_choices(&entry, "cargo"),
+            Some(json!({"all": true}))
+        );
+        assert_eq!(tool_build_choices(&entry, "npm"), Some(npm.clone()));
+        assert_eq!(
+            tool_build_choices(&entry, "pyproject"),
+            Some(python.clone())
+        );
+        // The joined tree: Go's `gomod` (no choices of its own yet) keys
+        // its value beside them and leaves theirs.
+        set_tool_build_choices(&mut entry, "gomod", json!({}));
+        assert_eq!(tool_build_choices(&entry, "gomod"), Some(json!({})));
+        assert_eq!(tool_build_choices(&entry, "npm"), Some(npm.clone()));
+        assert_eq!(
+            tool_build_choices(&entry, "pyproject"),
+            Some(python.clone())
+        );
+        // A layout saved again carries them all.
+        let again = Layout::fresh().entry_json(Some(&entry));
+        assert_eq!(tool_build_choices(&again, "pyproject"), Some(python));
+        assert_eq!(tool_build_choices(&again, "npm"), Some(npm));
+        assert_eq!(
+            tool_build_choices(&again, "cargo"),
+            Some(json!({"all": true}))
+        );
+        // An entry with the oldest name: carried under `buildChoices` on
+        // the first write.
+        let mut oldest = json!({"cargoFeatures": cargo});
+        set_tool_build_choices(&mut oldest, "pyproject", json!(null));
+        assert!(oldest.get(OLD_BUILD_CHOICES).is_none());
+        assert_eq!(tool_build_choices(&oldest, "cargo"), Some(cargo));
+        assert_eq!(tool_build_choices(&json!({}), "cargo"), None);
     }
 }

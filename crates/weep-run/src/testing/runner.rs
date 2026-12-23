@@ -19,7 +19,10 @@
 //! on the `vitest`, `jest`, `mocha` and `node` rows; the Python pack's
 //! ([`super::python`]: pytest and unittest) on `python-tests` rows; the
 //! C# and F# pack's ([`super::dotnet`]: `dotnet test` through VSTest) on
-//! `dotnet-test-experimental` rows.
+//! `dotnet-test-experimental` rows; the Go pack's ([`super::go`]: `go test
+//! -json`) on `go-test` rows; the Java and Kotlin pack's
+//! ([`super::gradle`]: Gradle's test tasks through WEEP's init script;
+//! [`super::surefire`]: Maven's Surefire) on `gradle` and `maven` rows.
 //!
 //! A runner may also be supplied at run time ([`register`]): an
 //! [`External`] (a pack's component, through `weep-plugin`) reads the
@@ -92,6 +95,13 @@ pub struct TestPath {
     pub leaf: String,
     /// Where the test stands, when its name says.
     pub location: Option<Location>,
+    /// The tests this one may run inside, innermost first, each with what
+    /// its row shows there: Go's subtest `TestArea/zero/edge` inside
+    /// `TestArea/zero`, else inside `TestArea` as `zero/edge`. The first
+    /// that is a test of the suite takes its row under its own, a test that
+    /// is then also a container; with none, [`TestPath::groups`] and
+    /// [`TestPath::leaf`] stand.
+    pub within: Vec<(String, String)>,
 }
 
 impl TestPath {
@@ -101,6 +111,7 @@ impl TestPath {
             groups: Vec::new(),
             leaf: name.to_string(),
             location: None,
+            within: Vec::new(),
         }
     }
 
@@ -112,6 +123,7 @@ impl TestPath {
             groups,
             leaf,
             location: None,
+            within: Vec::new(),
         }
     }
 }
@@ -456,7 +468,10 @@ impl Reader for Refused {
 fn natives() -> &'static [Arc<Runner>] {
     use super::cc::{CTEST, TEST_BINARY};
     use super::dotnet::DOTNET_TEST;
+    use super::go::GO_TEST;
+    use super::gradle::GRADLE_TEST;
     use super::python::PYTHON_TESTS;
+    use super::surefire::SUREFIRE;
     use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     static NATIVES: LazyLock<Vec<Arc<Runner>>> = LazyLock::new(|| {
         #[cfg(not(test))]
@@ -470,6 +485,9 @@ fn natives() -> &'static [Arc<Runner>] {
             CTEST,
             PYTHON_TESTS,
             DOTNET_TEST,
+            GO_TEST,
+            GRADLE_TEST,
+            SUREFIRE,
         ];
         #[cfg(test)]
         let natives = [
@@ -483,6 +501,9 @@ fn natives() -> &'static [Arc<Runner>] {
             CTEST,
             PYTHON_TESTS,
             DOTNET_TEST,
+            GO_TEST,
+            GRADLE_TEST,
+            SUREFIRE,
         ];
         natives.into_iter().map(Arc::new).collect()
     });

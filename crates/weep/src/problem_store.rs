@@ -70,6 +70,13 @@ impl Entry {
         }
     }
 
+    /// What the row's icon says: a proofreader's grammar error, typo or
+    /// style suggestion by its rule, any other problem by its severity
+    /// (the editor's counters' kinds, `editor/corner.rs`).
+    pub fn shown_kind(&self) -> crate::editor::corner::Kind {
+        crate::editor::corner::kind_of_parts(&self.source, self.code.as_deref(), self.severity)
+    }
+
     /// `:line:column`, 1-based.
     pub fn place(&self) -> String {
         format!(":{}:{}", self.line + 1, self.column + 1)
@@ -357,12 +364,17 @@ impl Kind {
     }
 }
 
-/// Which kinds are listed. All of them to begin with.
+/// Which kinds are listed. All of them to begin with. The header's tags
+/// turn a severity's kind on and off; the Show menu those and a
+/// proofreader's three (`Shown`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     pub errors: bool,
     pub warnings: bool,
     pub others: bool,
+    pub grammar: bool,
+    pub typos: bool,
+    pub style: bool,
 }
 
 impl Default for Filter {
@@ -371,6 +383,53 @@ impl Default for Filter {
             errors: true,
             warnings: true,
             others: true,
+            grammar: true,
+            typos: true,
+            style: true,
+        }
+    }
+}
+
+/// A row of the Show menu: a kind of problem that can be left out of the
+/// list. Errors cannot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Warnings,
+    WeakWarnings,
+    Grammar,
+    Typos,
+    Style,
+}
+
+impl Shown {
+    pub const ALL: [Shown; 5] = [
+        Shown::Warnings,
+        Shown::WeakWarnings,
+        Shown::Grammar,
+        Shown::Typos,
+        Shown::Style,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Shown::Warnings => "Warnings",
+            Shown::WeakWarnings => "Weak Warnings",
+            Shown::Grammar => "Grammar Errors",
+            Shown::Typos => "Typos",
+            Shown::Style => "Style Suggestions",
+        }
+    }
+
+    /// Whether `entry` is of this row's kind. A proofreader's problem is
+    /// of its own kind and of its severity's.
+    fn has(self, entry: &Entry) -> bool {
+        use crate::editor::corner::Kind as Proof;
+        match self {
+            Shown::Warnings => Kind::of(entry.severity) == Kind::Warning,
+            Shown::WeakWarnings => Kind::of(entry.severity) == Kind::Other,
+            Shown::Grammar => entry.shown_kind() == Proof::Grammar,
+            Shown::Typos => entry.shown_kind() == Proof::Typo,
+            Shown::Style => entry.shown_kind() == Proof::Style,
         }
     }
 }
@@ -393,6 +452,53 @@ impl Filter {
             Kind::Other => self.others = !self.others,
         }
     }
+
+    /// Whether the Show menu's row is checked.
+    pub fn shows_row(&self, row: Shown) -> bool {
+        match row {
+            Shown::Warnings => self.warnings,
+            Shown::WeakWarnings => self.others,
+            Shown::Grammar => self.grammar,
+            Shown::Typos => self.typos,
+            Shown::Style => self.style,
+        }
+    }
+
+    pub fn toggle_row(&mut self, row: Shown) {
+        match row {
+            Shown::Warnings => self.warnings = !self.warnings,
+            Shown::WeakWarnings => self.others = !self.others,
+            Shown::Grammar => self.grammar = !self.grammar,
+            Shown::Typos => self.typos = !self.typos,
+            Shown::Style => self.style = !self.style,
+        }
+    }
+
+    /// Whether `entry` is listed: its severity's kind is, and for a
+    /// proofreader's problem its own kind too.
+    pub fn lists(&self, entry: &Entry) -> bool {
+        use crate::editor::corner::Kind as Proof;
+        self.shows(Kind::of(entry.severity))
+            && match entry.shown_kind() {
+                Proof::Grammar => self.grammar,
+                Proof::Typo => self.typos,
+                Proof::Style => self.style,
+                Proof::Problem(_) => true,
+            }
+    }
+}
+
+/// The Show menu's rows for `files`: Warnings and Weak Warnings always, a
+/// proofreader's kinds only while it reports one (nothing of a tool shows
+/// before the tool does).
+pub fn show_rows(files: &[FileProblems]) -> Vec<Shown> {
+    Shown::ALL
+        .into_iter()
+        .filter(|row| {
+            matches!(row, Shown::Warnings | Shown::WeakWarnings)
+                || files.iter().flat_map(|f| &f.entries).any(|e| row.has(e))
+        })
+        .collect()
 }
 
 /// A row of the list.
@@ -430,7 +536,7 @@ pub fn rows(
     let mut rows = Vec::new();
     for (file, f) in files.iter().enumerate() {
         let mut shown: Vec<usize> = (0..f.entries.len())
-            .filter(|&i| filter.shows(Kind::of(f.entries[i].severity)))
+            .filter(|&i| filter.lists(&f.entries[i]))
             .collect();
         if shown.is_empty() {
             continue;
@@ -827,5 +933,56 @@ mod tests {
         e.source = "clippy".into();
         e.code = Some("clippy::needless_return".into());
         assert_eq!(e.origin(), "clippy::needless_return");
+    }
+
+    #[test]
+    fn the_show_menu_lists_a_proofreaders_kinds_while_it_reports() {
+        use crate::editor::corner::{Kind as Proof, PROOFREADER};
+        let proof = |line, rule: &str| Entry {
+            code: Some(rule.to_string()),
+            ..entry(line, Severity::Info, "said", PROOFREADER)
+        };
+        let code = vec![FileProblems {
+            path: "/w/a.rs".into(),
+            entries: vec![entry(0, Severity::Error, "bad", "rustc")],
+        }];
+        assert_eq!(show_rows(&code), [Shown::Warnings, Shown::WeakWarnings]);
+        let files = vec![FileProblems {
+            path: "/w/README.md".into(),
+            entries: vec![
+                proof(0, "OxfordComma"),
+                proof(1, "SplitWords"),
+                proof(2, "ToDoHyphen"),
+                entry(3, Severity::Info, "plain", "rustc"),
+            ],
+        }];
+        assert_eq!(show_rows(&files), Shown::ALL);
+        let kinds: Vec<_> = files[0].entries.iter().map(Entry::shown_kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Proof::Style,
+                Proof::Typo,
+                Proof::Grammar,
+                Proof::Problem(Severity::Info)
+            ]
+        );
+        // Style suggestions left out: the others stay.
+        let mut filter = Filter::default();
+        filter.toggle_row(Shown::Style);
+        assert!(!filter.shows_row(Shown::Style));
+        let none = HashSet::new();
+        let listed = rows(&files, filter, ProblemSort::LineNumber, &none);
+        assert_eq!(
+            listed[0],
+            Row::File {
+                file: 0,
+                count: 3,
+                open: true
+            }
+        );
+        // Weak warnings left out take a proofreader's infos with them.
+        filter.toggle_row(Shown::WeakWarnings);
+        assert!(rows(&files, filter, ProblemSort::LineNumber, &none).is_empty());
     }
 }
