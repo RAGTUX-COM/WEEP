@@ -525,14 +525,16 @@ pub(crate) fn socket_folder() -> Option<PathBuf> {
 /// Kills the process group `pgid` when this process is gone: a shell that
 /// reads a pipe only this process holds, in a group of its own (a
 /// terminal's Ctrl+C ends WEEP, not it), and on the pipe's end kills and
-/// removes `folder` (the socket's, which this process no longer can).
+/// removes `folder` (the socket's, which this process no longer can). No
+/// `--` before the group: dash, Debian's `/bin/sh`, takes it for a number
+/// and kills nothing.
 #[cfg(unix)]
 pub(crate) fn watchdog(pgid: u32, folder: Option<&std::path::Path>) -> Option<Child> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("/bin/sh");
     cmd.args([
         "-c",
-        "while read -r _; do :; done; kill -KILL -- \"-$0\" 2>/dev/null; \
+        "while read -r _; do :; done; kill -KILL \"-$0\" 2>/dev/null; \
          [ -z \"$1\" ] || /bin/rm -rf -- \"$1\"",
         &pgid.to_string(),
     ])

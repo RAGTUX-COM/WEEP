@@ -217,6 +217,16 @@ pub fn gradle_home_of(gradle: &Path) -> Option<PathBuf> {
 /// for a project with a wrapper (the import runs the wrapper's) or with no
 /// Gradle build file. Files alone: nothing runs.
 pub fn gradle_home(root: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    let named = std::env::var_os("GRADLE_HOME").filter(|v| !v.is_empty());
+    gradle_home_in(root, named.map(PathBuf::from), path)
+}
+
+/// [`gradle_home`] with `GRADLE_HOME`'s value given.
+pub(crate) fn gradle_home_in(
+    root: &Path,
+    named: Option<PathBuf>,
+    path: Option<&OsStr>,
+) -> Option<PathBuf> {
     let gradle = [
         "settings.gradle",
         "settings.gradle.kts",
@@ -233,9 +243,7 @@ pub fn gradle_home(root: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     if !gradle || wrapper {
         return None;
     }
-    std::env::var_os("GRADLE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    named
         .filter(|d| is_gradle_home(d))
         .or_else(|| crate::find_on("gradle", path).and_then(|g| gradle_home_of(&g)))
 }

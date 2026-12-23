@@ -337,7 +337,7 @@ fn watchdog(group: u32) -> Option<Child> {
     Command::new("/bin/sh")
         .args([
             "-c",
-            "while read -r _; do :; done; kill -KILL -- \"-$0\" 2>/dev/null",
+            "while read -r _; do :; done; kill -KILL \"-$0\" 2>/dev/null",
             &group.to_string(),
         ])
         .stdin(Stdio::piped())
