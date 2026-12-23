@@ -414,6 +414,20 @@ impl TextLines {
             Some(path) => percent_decoded(path),
             None => file.to_string(),
         };
+        // Windows: Maven writes a source's path `/C:/w/A.java` (its URI's
+        // path): the drive after the slash, in the system's own form.
+        let file = match file.as_bytes() {
+            [b'/', drive, b':', b'/' | b'\\', ..]
+                if cfg!(windows) && drive.is_ascii_alphabetic() =>
+            {
+                Path::new(&file[1..])
+                    .components()
+                    .collect::<PathBuf>()
+                    .display()
+                    .to_string()
+            }
+            _ => file,
+        };
         let number = |text: &str| -> Option<(usize, usize)> {
             let digits = text.chars().take_while(char::is_ascii_digit).count();
             Some((text[..digits].parse().ok()?, digits))
@@ -802,7 +816,8 @@ mod tests {
         let d = lines
             .read("Main.kt:2:16: error: initializer type mismatch", cwd)
             .unwrap();
-        assert_eq!(place(&d), ("/w/Main.kt".into(), 2, 16));
+        let joined = cwd.join("Main.kt").display().to_string();
+        assert_eq!(place(&d), (joined, 2, 16));
         let d = lines
             .read(
                 "e: file:///w/src/main/kotlin/My%20App.kt:3:5 Unresolved reference 'x'.",

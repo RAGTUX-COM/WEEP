@@ -887,7 +887,7 @@ mod tests {
         };
         let f = failure(&[thrown], "demo.CalcTest", Some(dir.path())).unwrap();
         let at = f.location.unwrap();
-        assert_eq!((at.path, at.line), (file.display().to_string(), 5));
+        assert_eq!((Path::new(&at.path), at.line), (file.as_path(), 5));
         assert_eq!(f.comparison.unwrap().left, "3");
         // A test's place, in a Kotlin file not named after its class.
         let mut sources = Sources::default();

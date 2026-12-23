@@ -422,11 +422,13 @@ const INIT_DIR: &str = "gradle-init";
 /// the app's), else the system's temporary folder.
 fn cache_folder() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    let home = || {
-        var("HOME")
-            .or_else(|| var("USERPROFILE"))
-            .map(PathBuf::from)
+    // The profile first on Windows (a `HOME` there is a Unix shell's).
+    let (first, second) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
     };
+    let home = || var(first).or_else(|| var(second)).map(PathBuf::from);
     let base = if cfg!(windows) {
         var("LOCALAPPDATA").map(PathBuf::from).or_else(home)
     } else if cfg!(target_os = "macos") {

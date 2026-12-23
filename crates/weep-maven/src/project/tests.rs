@@ -7,9 +7,31 @@ fn line(row: &Value) -> (String, Vec<String>) {
     let config: weep_run::RunConfig = serde_json::from_value(row.clone()).unwrap();
     let cwd = std::path::PathBuf::from(row["workingDir"].as_str().unwrap());
     let command = config.command(&cwd, None).unwrap();
-    (command.program, command.args)
+    (spawned(command.program), command.args)
 }
 
+/// A bare program as a spawn names it: Windows starts a bare name only as
+/// an `.exe`, and Maven's is `mvn.cmd` (the app's runs name it so through
+/// `weep_toolchain::Resolved::spawned`). Elsewhere as it is.
+fn spawned(program: String) -> String {
+    if cfg!(windows) && !program.contains(['/', '\\']) {
+        if let Some(found) = crate::program::on_path(&program) {
+            return found.display().to_string();
+        }
+    }
+    program
+}
+
+/// A temporary folder as the tools name it: links resolved (macOS's
+/// temporary folder sits behind one), without the `\\?\` Windows resolves
+/// to, which a JVM refuses (`Bad pathname`) and Maven never prints.
+fn real(dir: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -163,7 +185,12 @@ fn fleets_keys_name_the_program_and_the_user_settings() {
     let (_dir, root) = fixture();
     let project = load(&root).unwrap();
     let home = root.join("maven-home");
-    write(&home, "bin/mvn", "");
+    // Maven's launcher by the system's name (`bin\mvn.cmd` on Windows).
+    let mvn = home
+        .join("bin")
+        .join(if cfg!(windows) { "mvn.cmd" } else { "mvn" });
+    std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
+    std::fs::write(&mvn, "").unwrap();
     let setting = |key: &str| match key {
         "maven.home" => Some(json!([home.display().to_string()])),
         "maven.user.settings" => Some(json!("/etc/maven/corp.xml")),
@@ -176,7 +203,7 @@ fn fleets_keys_name_the_program_and_the_user_settings() {
         .row;
     assert_eq!(
         program(&root, choices["home"].as_str()).program,
-        home.join("bin/mvn").display().to_string()
+        mvn.display().to_string()
     );
     // No profile differs from its default here: no `-P`.
     assert_eq!(row["args"], json!(["-s", "/etc/maven/corp.xml"]));
@@ -191,7 +218,7 @@ fn fleets_keys_name_the_program_and_the_user_settings() {
         },
     );
     let (program, args) = line(&row);
-    assert_eq!(program, home.join("bin/mvn").display().to_string());
+    assert_eq!(program, mvn.display().to_string());
     assert_eq!(args, ["package", "-s", "/etc/maven/corp.xml"]);
     crate::program::set_maven(&root, Default::default());
 }
@@ -377,8 +404,8 @@ fn real_maven_builds_a_row_and_its_errors_are_read() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap().join("p");
-    let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+    let root = real(dir.path()).join("p");
+    let home = real(dir.path()).join("home");
     std::fs::create_dir_all(&home).unwrap();
     write(
         &root,
@@ -424,10 +451,8 @@ fn real_maven_builds_a_row_and_its_errors_are_read() {
     assert!(!found.is_empty(), "{text}");
     let d = &found[0];
     assert_eq!(
-        d.spans[0].file_name,
+        Path::new(&d.spans[0].file_name),
         root.join("app/src/main/java/demo/App.java")
-            .display()
-            .to_string()
     );
     assert_eq!((d.spans[0].line_start, d.spans[0].column_start), (4, 13));
     assert!(d.message.contains("incompatible types"), "{}", d.message);

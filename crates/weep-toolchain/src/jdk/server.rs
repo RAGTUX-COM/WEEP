@@ -201,7 +201,7 @@ pub fn is_gradle_home(dir: &Path) -> bool {
 /// distribution (nixpkgs' and Homebrew's `libexec`, nixpkgs'
 /// `libexec/gradle`).
 pub fn gradle_home_of(gradle: &Path) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(gradle).ok()?;
+    let real = super::real_path(gradle)?;
     let top = real.parent()?.parent()?;
     [
         top.to_path_buf(),

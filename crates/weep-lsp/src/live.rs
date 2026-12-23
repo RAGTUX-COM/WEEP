@@ -16,6 +16,17 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// A temporary folder as the tools name it: links resolved (macOS's
+/// temporary folder sits behind one), without the `\\?\` Windows resolves
+/// to, which a JVM refuses as `user.home` or `-data` (`Bad pathname`).
+pub(crate) fn real(dir: &Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
+}
+
 pub(crate) struct Harness {
     pub(crate) client: Client,
     pub(crate) events: Vec<Event>,

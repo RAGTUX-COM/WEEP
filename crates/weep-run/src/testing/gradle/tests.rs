@@ -141,8 +141,10 @@ fn read(text: &str, dir: &Path) -> (TestTree, GradlePlan) {
     let mut tree = TestTree::new(plan.dialect());
     let mut reader = plan.reader();
     tree.begin_run(Rerun::All);
-    let dir = dir.display().to_string();
-    for line in text.replace("@DIR@", &dir).lines() {
+    // The folder as the script's JSON writes it (Windows' `\` escaped).
+    let dir = serde_json::to_string(&dir.display().to_string()).unwrap();
+    let dir = &dir[1..dir.len() - 1];
+    for line in text.replace("@DIR@", dir).lines() {
         for event in reader.feed(Stream::Stdout, line) {
             tree.apply(&event);
         }
@@ -336,7 +338,7 @@ fn a_junit5_run_is_its_classes_nested_classes_and_invocations_with_display_names
     assert_eq!((c.left.as_str(), c.right.as_str()), ("3", "2"));
     assert_eq!(c.message.as_deref(), Some("half of four"));
     let at = halves.location.unwrap();
-    assert_eq!((at.path.as_str(), at.line), (file.to_str().unwrap(), 21));
+    assert_eq!((Path::new(&at.path), at.line), (file.as_path(), 21));
     // Its pane's text: the trace.
     let pane = &tree
         .node(test_node(&tree, "demo.CalcTest#halves()"))
@@ -761,8 +763,9 @@ pub(crate) fn run(
     rerun: Rerun,
 ) -> bool {
     let command = plan.command();
-    let mut child = std::process::Command::new(&command.program)
-        .args(&command.args)
+    // Through the resolver, as a run starts it: on Windows a bare `gradle`
+    // or `mvn` is named as its `gradle.bat` or `mvn.cmd` on `PATH`.
+    let mut child = weep_toolchain::command(&command.program, &command.args, &command.cwd)
         .current_dir(&command.cwd)
         .envs(command.env.iter().cloned())
         .envs(env.iter().cloned())

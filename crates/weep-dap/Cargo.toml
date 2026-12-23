@@ -23,10 +23,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-# The server's named pipe on Windows (`server/pipe.rs`).
+# The server's named pipe on Windows (`server/pipe.rs`); the TCP listeners' table, where a
+# JVM waits for its debugger (`jvm.rs`' `port_taken`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

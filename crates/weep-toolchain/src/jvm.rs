@@ -68,11 +68,63 @@ pub fn offline_option() -> String {
 /// The option that gives a guarded JVM's Gradle clients a daemon registry
 /// of their own in `dir`; none for a folder whose name a variable's words
 /// cannot carry (white space or a quote in it).
+///
+/// On Windows, where a user name (and so `%LOCALAPPDATA%`) often has a
+/// space, a folder with white space or `'` is said as one double-quoted
+/// word: the JVM reads `JAVA_TOOL_OPTIONS`' quotes (seen on Windows 11
+/// with JDK 21: `"-D…=C:\Users\a b\…"` read whole, and Gradle 8.14.4 then
+/// listing its daemon in that folder). A Windows path holds no `"`. The
+/// quoted form is a word of `JAVA_TOOL_OPTIONS`, not a program argument.
 pub fn registry_option(dir: &Path) -> Option<String> {
     let dir = dir.to_str()?;
-    let plain =
-        !dir.is_empty() && !dir.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'');
-    plain.then(|| format!("{REGISTRY}{dir}"))
+    if dir.is_empty() {
+        return None;
+    }
+    let plain = !dir.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+    if plain {
+        return Some(format!("{REGISTRY}{dir}"));
+    }
+    (cfg!(windows) && !dir.contains('"')).then(|| format!("\"{REGISTRY}{dir}\""))
+}
+
+/// `JAVA_TOOL_OPTIONS`' words as the JVM splits them: at white space
+/// outside quotes, each word as written (its quotes kept).
+fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        word.push(c);
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// A word as the JVM reads it: its quotes taken away.
+fn unquoted(word: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    for c in word.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// `JAVA_TOOL_OPTIONS` as it is, with or without the guard's options
@@ -81,11 +133,12 @@ pub fn registry_option(dir: &Path) -> Option<String> {
 /// this one is not said twice (or is taken away).
 fn tool_options(current: Option<&str>, offline: bool, registry: Option<&Path>) -> Option<String> {
     let ours = offline_option();
-    let mut options: Vec<String> = current
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter(|option| *option != ours && !option.starts_with(REGISTRY))
-        .map(str::to_string)
+    let mut options: Vec<String> = words(current.unwrap_or_default())
+        .into_iter()
+        .filter(|option| {
+            let read = unquoted(option);
+            read != ours && !read.starts_with(REGISTRY)
+        })
         .collect();
     if offline {
         options.push(ours);
@@ -153,7 +206,33 @@ mod tests {
             tool_options(Some(&both), false, None),
             Some("-Xmx2g".into())
         );
+        #[cfg(not(windows))]
         assert_eq!(registry_option(Path::new("/Users/a b/cache")), None);
+        // Windows: a folder with a space (a user name with one) is said as
+        // one quoted word, which the JVM reads whole; said once.
+        #[cfg(windows)]
+        {
+            let spaced = Path::new(r"C:\Users\a b\AppData\Local\weep\gradle-daemons");
+            let quoted = registry_option(spaced).unwrap();
+            assert_eq!(
+                quoted,
+                r#""-Dorg.gradle.daemon.registry.base=C:\Users\a b\AppData\Local\weep\gradle-daemons""#
+            );
+            let both = tool_options(Some("-Xmx2g"), true, Some(spaced)).unwrap();
+            assert_eq!(both, format!("-Xmx2g {ours} {quoted}"));
+            assert_eq!(tool_options(Some(&both), true, Some(spaced)).unwrap(), both);
+            assert_eq!(
+                tool_options(Some(&both), false, None),
+                Some("-Xmx2g".into())
+            );
+            let o = Path::new(r"C:\Users\o'brien\AppData\Local\weep\gradle-daemons");
+            assert!(registry_option(o).unwrap().starts_with('"'));
+        }
+        // A user's own quoted option is one word, kept as written.
+        assert_eq!(
+            tool_options(Some(r#""-Dx=a  b" -Xmx2g"#), true, None),
+            Some(format!(r#""-Dx=a  b" -Xmx2g {ours}"#))
+        );
         let named = crate::environment_of("jvm");
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].0, "JAVA_TOOL_OPTIONS");

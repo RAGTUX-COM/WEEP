@@ -201,10 +201,33 @@ fn home_in(dir: &Path) -> Option<PathBuf> {
     .or_else(|| home_of_program(&dir.join("bin").join(exe("java"))))
 }
 
+/// `path` with its links followed, as the tools write it: on Windows
+/// without the `\\?\` that `canonicalize` puts before it (a JVM refuses
+/// `\\?\C:\…` as `user.home`, `gradle.bat` and `JAVA_HOME` take it as no
+/// home, and the selector would show it), `\\?\UNC\` as `\\`. A home
+/// becomes `JAVA_HOME` and the server's settings, so its form matters.
+pub(crate) fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    if cfg!(windows) {
+        if let Some(text) = real.to_str() {
+            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+                return Some(PathBuf::from(format!(r"\\{rest}")));
+            }
+            if let Some(rest) = text.strip_prefix(r"\\?\") {
+                let drive = rest.as_bytes();
+                if drive.len() >= 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':' {
+                    return Some(PathBuf::from(rest));
+                }
+            }
+        }
+    }
+    Some(real)
+}
+
 /// The home of a `java` program: the folder above its `bin`, links
 /// followed, where that folder is a home.
 pub fn home_of_program(java: &Path) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(java).ok()?;
+    let real = real_path(java)?;
     let bin = real.parent()?;
     if bin.file_name()? != "bin" {
         return None;
@@ -221,11 +244,10 @@ fn installation(home: &Path) -> Option<Toolchain> {
     }
     // nixpkgs' home is a folder of links into `lib/openjdk`, where the
     // `release` file is: the home `bin/java` really lies in.
-    let home = std::fs::canonicalize(home.join("bin").join(exe("java")))
-        .ok()
+    let home = real_path(&home.join("bin").join(exe("java")))
         .and_then(|java| Some(java.parent()?.parent()?.to_path_buf()))
         .filter(|h| is_home(h))
-        .or_else(|| std::fs::canonicalize(home).ok())
+        .or_else(|| real_path(home))
         .unwrap_or_else(|| home.to_path_buf());
     let release = std::fs::read_to_string(home.join("release")).unwrap_or_default();
     let version = release_value(&release, "JAVA_VERSION").filter(|v| !v.is_empty());

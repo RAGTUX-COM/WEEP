@@ -124,7 +124,7 @@ fn the_wrapper_of_the_build_is_the_program_once_downloaded() {
     // Maven's wrapper: in the module's folder or one above it in the reactor.
     write(root, "m/pom.xml", "<project/>");
     write(root, "m/core/pom.xml", "<project/>");
-    write(root, "m/mvnw", "#!/bin/sh\n");
+    write(root, &format!("m/{MAVEN_WRAPPER}"), "#!/bin/sh\n");
     assert_eq!(maven_wrapper_dir(&root.join("m/core")), root.join("m"));
     let l = program_line(program::maven_with(
         &root.join("m"),
@@ -132,7 +132,10 @@ fn the_wrapper_of_the_build_is_the_program_once_downloaded() {
         Some(&home),
         false,
     ));
-    assert!(l.program.ends_with("mvnw") || l.args.first().is_some_and(|a| a.ends_with("mvnw")));
+    assert!(
+        l.program.ends_with(MAVEN_WRAPPER)
+            || l.args.first().is_some_and(|a| a.ends_with(MAVEN_WRAPPER))
+    );
     let l = program_line(program::maven_with(
         &root.join("m"),
         None,
@@ -175,10 +178,7 @@ fn fleets_maven_keys_reach_a_rows_line() {
     );
     let goals = row(json!({"type": "maven", "name": "p", "tasks": ["package"]}));
     let l = line(&goals, root, &root.join("s"));
-    assert_eq!(
-        l.program,
-        root.join("maven-home").join(mvn).display().to_string()
-    );
+    assert_eq!(Path::new(&l.program), root.join("maven-home").join(mvn));
     assert_eq!(l.args, ["package", "-s", "/etc/maven/corp.xml"]);
     let own = row(
         json!({"type": "maven", "name": "p", "tasks": ["package"], "args": ["-s", "mine.xml"]}),
@@ -605,13 +605,10 @@ fn rows_are_offered_per_build_file_that_runs_something() {
 
 // ---- against the real tools -----------------------------------------------------
 
-/// A tool on `PATH`, else `None` with the test's skip said.
+/// A tool on `PATH` (Windows' `.cmd`, `.bat` and `.exe` tried: `mvn.cmd`,
+/// `gradle.bat`, `java.exe`), else `None` with the test's skip said.
 fn on_path(program: &str) -> Option<PathBuf> {
-    let found = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|d| d.join(program))
-            .find(|p| p.is_file())
-    });
+    let found = program::on_path(program);
     if found.is_none() {
         eprintln!("skipped: no {program} on PATH");
     }
@@ -641,9 +638,10 @@ fn run(
     env: &[(String, String)],
     limit: Duration,
 ) -> (Option<i32>, String) {
-    let mut process = std::process::Command::new(&command.program);
+    // Through the resolver, as a run starts it: on Windows a bare `gradle`
+    // or `mvn` is named as its `gradle.bat` or `mvn.cmd` on `PATH`.
+    let mut process = weep_toolchain::command(&command.program, &command.args, &command.cwd);
     process
-        .args(&command.args)
         .current_dir(&command.cwd)
         .stdin(std::process::Stdio::null());
     for (k, v) in command.env.iter().chain(env) {
@@ -663,8 +661,12 @@ fn run(
             unsafe {
                 libc::kill(pid as i32, libc::SIGKILL);
             }
-            // Elsewhere the test waits on (no live tool is run there).
-            #[cfg(not(unix))]
+            // Windows: the tree of the process this test started.
+            #[cfg(windows)]
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+            #[cfg(not(any(unix, windows)))]
             let _ = pid;
         }
     });

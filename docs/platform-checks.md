@@ -715,6 +715,45 @@ Windows:
 6. The build tool's tool: Gradle's and Maven's trees, "Reload project" (the listing file in the
    cache), "Download dependencies"; a wrapper not yet downloaded named in the tree.
 
+Seen on Windows 11 (2026-12-22), library level, no WEEP window: JDK 21.0.12 (Temurin),
+Gradle 8.14.4, Maven 3.9.12, JDT LS 1.58.0, java-debug 0.53.1, every JVM's home a scratch
+folder. The status item, the selector, Problems, the gutter, the trees and every console
+window stay open: they need the app.
+
+- Item 1: the discovery test with fake `Program Files\Java`, `Eclipse Adoptium`, `Microsoft`
+  and `%USERPROFILE%\.jdks` folders passes: all four found, `JAVA_HOME`'s first, a
+  `java.runtimes` entry matched. Fixed: a JDK's home was `\\?\C:\…` (Windows' canonical
+  form), and a JVM given it as `JAVA_HOME` or `user.home` refuses it (`Bad pathname`).
+- Item 2: the row finds `jdtls.bat` (the launcher folder holds the Python script `jdtls`
+  beside it), which starts `python`, which starts `java`. The live tests pass: diagnostics,
+  completion, navigation, rename, a Gradle import offline. State under the cache's
+  `server-state`. The log shows `UnknownHostException: services.gradle.org`; with
+  `-Djdk.net.hosts.file=NUL` no host resolves and localhost still does. The import's daemon
+  is listed in the cache's `gradle-daemons` and not in the user's registry, and is stopped
+  after. Fixed: a kill or a drop of the server killed `cmd` alone, and `python` and `java`
+  ran on; servers now run in a Job Object. Fixed: a cache path with a space dropped the
+  registry option; on Windows it is now one double-quoted word, and JDK 21 and Gradle read
+  it whole. The three live JDT LS tests at once miss the harness's 60 s for "ready" on a
+  loaded machine; one at a time they pass. No console window checked.
+- Item 3: a bare `gradle` and `mvn` start `gradle.bat` and `mvn.cmd` (the resolver tried
+  `.exe` and the bare name only), `maven.home`'s `bin\mvn.cmd` is the program, `gradlew.bat`
+  and `mvnw.cmd` once their distribution is present. The real runs pass: `java Hello.java`,
+  a Gradle row and a `main`'s icon through the init script, Maven's main class, Kotlin's
+  `main`. Fixed: the wrappers' home is now `USERPROFILE` before `HOME` (a Unix shell's
+  `HOME` is another folder).
+- Item 4: Gradle's init script lines, Surefire's reports and JaCoCo's XML read on real runs.
+  `C:\…\A.java:5: error:` reads with its drive. Fixed: Maven's `[ERROR] /C:/…/A.java:[4,13]`
+  was read as `\C:\…` and missed its file.
+- Item 5: the jar's pin checks (SHA-256 matched). The live test passes: a launch to a
+  breakpoint, a step, a hot code replace, an attach at "Listening for transport dt_socket",
+  a detach. Fixed: a JVM waiting for its debugger was not seen as listening, since Windows
+  let the probe bind its port beside it; the port is now looked up in the system's listener
+  table. A launched program inherits the server's `JAVA_TOOL_OPTIONS` unless the launch
+  sets it; the app's launch does (`debug_jvm.rs`), the test's does not. `--debug-jvm` from
+  the gutter not run.
+- Item 6: the tree's listing on real Gradle and Maven projects passes. "Reload project",
+  "Download dependencies" and a wrapper not downloaded not seen.
+
 macOS (Intel and Apple Silicon): items 1 to 6, with the JDKs of
 `/Library/Java/JavaVirtualMachines/*/Contents/Home`, `~/Library/Java/JavaVirtualMachines`,
 Homebrew's (`/opt/homebrew/opt/openjdk*`) and `/usr/libexec/java_home`'s answer against the

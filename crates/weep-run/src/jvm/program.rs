@@ -45,9 +45,18 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// The user's home folder (`HOME`, else `USERPROFILE`), as the wrappers'
 /// scripts find it. WEEP never moves it: a JVM's own `user.home` is the
 /// account's, which the wrappers' shell scripts do not read.
+///
+/// On Windows `USERPROFILE` comes first: the wrappers' `.bat`/`.cmd` scripts
+/// and the JVM's `user.home` read the profile, and a `HOME` there is often
+/// a Unix shell's (Git Bash, MSYS2, Cygwin), another folder.
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let (first, second) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
+    std::env::var_os(first)
+        .or_else(|| std::env::var_os(second))
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
 }

@@ -16,7 +16,7 @@ fn jdk_at(home: &Path, version: &str, implementor: &str) {
 }
 
 fn canonical(p: &Path) -> String {
-    std::fs::canonicalize(p).unwrap().display().to_string()
+    real_path(p).unwrap().display().to_string()
 }
 
 fn v(text: &str) -> JavaVersion {
@@ -73,6 +73,10 @@ fn a_home_says_its_version_and_vendor_from_its_release_file() {
     jdk_at(&home, "21.0.5", "Eclipse Adoptium");
     let t = from_folder(&home).unwrap();
     assert_eq!(t.key, canonical(&home));
+    // Windows: the home as the tools write it, never `\\?\C:\…` (which
+    // `JAVA_HOME`, `gradle.bat` and a JVM's `user.home` do not take).
+    assert!(!t.key.starts_with(r"\\?\"), "{}", t.key);
+    assert_eq!(t.env, vec![("JAVA_HOME".to_string(), t.key.clone())]);
     assert_eq!(t.kind, "jdk");
     assert_eq!(t.version.as_deref(), Some("21.0.5"));
     assert_eq!(t.label(), "Java 21.0.5");
@@ -152,7 +156,7 @@ struct Machine {
 
 fn machine() -> Machine {
     let dir = tempfile::tempdir().unwrap();
-    let d = std::fs::canonicalize(dir.path()).unwrap();
+    let d = real_path(dir.path()).unwrap();
     let home = d.join("home");
     let var = |name: &str| match name {
         "XDG_DATA_HOME" => Some(home.join(".local/share")),
@@ -322,7 +326,7 @@ fn the_usual_folders_of_each_platform() {
     // A Mac's `JavaVirtualMachines` as discovery reads it, and Homebrew's
     // `opt` only for its `openjdk` kegs.
     let dir = tempfile::tempdir().unwrap();
-    let d = std::fs::canonicalize(dir.path()).unwrap();
+    let d = real_path(dir.path()).unwrap();
     jdk_at(
         &d.join("JavaVirtualMachines/zulu-21.jdk/Contents/Home"),
         "21.0.5",
@@ -534,7 +538,7 @@ fn the_pin_picks_its_jdk_and_says_what_is_missing() {
 #[test]
 fn a_java_server_is_told_the_chosen_jdk() {
     let dir = tempfile::tempdir().unwrap();
-    let d = std::fs::canonicalize(dir.path()).unwrap();
+    let d = real_path(dir.path()).unwrap();
     jdk_at(&d.join("jdk-17"), "17.0.13", "Eclipse Adoptium");
     jdk_at(&d.join("jdk-21"), "21.0.5", "Eclipse Adoptium");
     jdk_at(&d.join("jdk-8"), "1.8.0_392", "Eclipse Adoptium");
@@ -661,7 +665,7 @@ fn a_java_server_is_told_the_chosen_jdk() {
 #[test]
 fn with_no_jdk_chosen_a_java_server_finds_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    let d = std::fs::canonicalize(dir.path()).unwrap();
+    let d = real_path(dir.path()).unwrap();
     jdk_at(&d.join("jdk-17"), "17.0.13", "Eclipse Adoptium");
     jdk_at(&d.join("jdk-21"), "21.0.5", "Eclipse Adoptium");
     jdk_at(&d.join("jdk-25"), "25.0.1", "Eclipse Adoptium");
@@ -768,4 +772,85 @@ fn a_real_jdk_is_found_and_its_files_agree_with_its_java() {
     let mut probed_found = found.clone();
     probe(&home, &mut probed_found);
     assert_eq!(probed_found.toolchains[0].version, t.version);
+}
+
+/// Windows' layout as discovery reads it (`docs/platform-checks.md`, "Java
+/// and Kotlin", Windows item 1): the vendors' folders under `Program
+/// Files` (Oracle's `Java`, Adoptium's, Microsoft's), IntelliJ's
+/// `%USERPROFILE%\.jdks`, `JAVA_HOME` and `PATH`'s `java.exe`, each home
+/// once, named as the tools write it (no `\\?\`); a `java.runtimes` entry
+/// by its home, its `bin` or its `java.exe`.
+#[cfg(windows)]
+#[test]
+fn windows_jdks_are_found_in_their_usual_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = real_path(dir.path()).unwrap();
+    let pf = d.join("Program Files");
+    let profile = d.join("Users").join("a b");
+    let oracle = pf.join(r"Java\jdk-17");
+    let temurin = pf.join(r"Eclipse Adoptium\jdk-21.0.12.101-hotspot");
+    let microsoft = pf.join(r"Microsoft\jdk-21.0.6.7-hotspot");
+    let jetbrains = profile.join(r".jdks\openjdk-25");
+    jdk_at(&oracle, "17.0.12", "Oracle Corporation");
+    jdk_at(&temurin, "21.0.12", "Eclipse Adoptium");
+    jdk_at(&microsoft, "21.0.6", "Microsoft");
+    jdk_at(&jetbrains, "25.0.1", "Oracle Corporation");
+    let var = |name: &str| match name {
+        "ProgramFiles" | "ProgramW6432" => Some(pf.clone()),
+        _ => None,
+    };
+    let mut parents = own_folders(&var, Some(&profile));
+    parents.extend(usual_folders(Os::Windows, &var, Some(&profile)));
+    let env = Env {
+        // The installer's `bin` on `PATH`, as Adoptium's MSI puts it.
+        path: path_of(&[&temurin.join("bin")]),
+        java_home: Some(microsoft.clone()),
+        parents,
+    };
+    let root = d.join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    let found = discover_in(&root, &env);
+    let sources: Vec<(String, &str)> = found
+        .toolchains
+        .iter()
+        .map(|t| (t.source.clone(), t.version.as_deref().unwrap()))
+        .collect();
+    let named = |p: &Path| p.display().to_string();
+    assert_eq!(
+        sources,
+        [
+            ("JAVA_HOME".to_string(), "21.0.6"),
+            ("PATH".to_string(), "21.0.12"),
+            ("~/.jdks".to_string(), "25.0.1"),
+            (named(&pf.join("Java")), "17.0.12"),
+        ],
+        "each home once"
+    );
+    assert_eq!(found.reason.as_deref(), Some("JAVA_HOME"));
+    assert_eq!(found.detected, Some(named(&microsoft)));
+    for t in &found.toolchains {
+        assert!(!t.key.starts_with(r"\\?\"), "{}", t.key);
+        assert_eq!(t.env, vec![("JAVA_HOME".to_string(), t.key.clone())]);
+        assert_eq!(
+            t.tool("java"),
+            Some(Path::new(&t.key).join(r"bin\java.exe").as_path())
+        );
+    }
+    // IntelliJ's download named under the profile, as the selector shows it.
+    let jdks = found
+        .toolchains
+        .iter()
+        .find(|t| t.source == "~/.jdks")
+        .unwrap();
+    assert_eq!(jdks.key, named(&jetbrains));
+    // A `java.runtimes` entry: the home, its `bin` or its `java.exe`.
+    for entry in [
+        temurin.clone(),
+        temurin.join("bin"),
+        temurin.join(r"bin\java.exe"),
+    ] {
+        let t = from_folder(&entry).unwrap();
+        assert_eq!(t.key, named(&temurin), "{}", entry.display());
+        assert_eq!(t.tag.as_deref(), Some("Eclipse Adoptium"));
+    }
 }

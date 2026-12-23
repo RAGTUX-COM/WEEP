@@ -508,7 +508,8 @@ pub struct Resolved {
 
 impl Resolved {
     /// The program a spawn names. Windows starts a bare name only as an
-    /// `.exe`, and npm, pnpm and yarn are `.cmd` files: one found on the
+    /// `.exe`, and npm, pnpm, yarn and Maven are `.cmd` files, Gradle a
+    /// `.bat` file: one found on the
     /// `PATH` the process gets (`own_path` when the caller sets one, else
     /// the one set here, else WEEP's own) is named whole. The standard
     /// library then quotes the arguments for `cmd`, and refuses those it
@@ -529,9 +530,10 @@ impl Resolved {
     }
 }
 
-/// The `.cmd` file a bare `program` without a suffix means on `path`, when
-/// no `.exe` of that name comes before it (Windows; nowhere else is one
-/// found).
+/// The `.cmd` or `.bat` file a bare `program` without a suffix means on
+/// `path`, when no `.exe` of that name comes before it (Windows; nowhere
+/// else is one found). Gradle's launcher is `gradle.bat`, Maven's
+/// `mvn.cmd`.
 pub fn script_on(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.components().count() != 1 || program.extension().is_some() {
         return None;
@@ -539,7 +541,7 @@ pub fn script_on(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     let found = find_on(program.to_str()?, path)?;
     found
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
         .then_some(found)
 }
 
@@ -638,14 +640,20 @@ pub fn no_window(command: &mut std::process::Command) {
 }
 
 /// The first `name` (with the platform's executable suffixes) on `path`.
-/// On Windows the name as given only when it ends in one of them: a file
-/// without one (pyenv-win's shell-script shims beside their `.bat`) is no
-/// program Windows starts.
+/// On Windows a folder's `.exe`, then `.cmd`, then `.bat` (Gradle's `bin`
+/// holds the shell script `gradle` beside `gradle.bat`, which is the one
+/// Windows starts); the name as given only when it ends in one of them: a
+/// file without one (pyenv-win's shell-script shims beside their `.bat`)
+/// is no program Windows starts.
 pub fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     let names: Vec<String> = if cfg!(windows) {
         let lower = name.to_ascii_lowercase();
-        let mut names = vec![format!("{name}.exe"), format!("{name}.cmd")];
+        let mut names = vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            format!("{name}.bat"),
+        ];
         if [".exe", ".cmd", ".bat", ".com"]
             .iter()
             .any(|s| lower.ends_with(s))
@@ -816,6 +824,20 @@ mod tests {
         assert_eq!(found("weep-says.cmd", &[&bin]), None);
         assert_eq!(found("./weep-says", &[&bin]), None);
         assert_eq!(found("weep-none", &[&bin]), None);
+        // A `.bat` file (Gradle's `gradle.bat`) is one too, and comes
+        // before the shell script of the same name beside it.
+        let gradle = dir.path().join("gradle");
+        std::fs::create_dir_all(&gradle).unwrap();
+        std::fs::write(gradle.join("gradle"), "#!/bin/sh\n").unwrap();
+        std::fs::write(gradle.join("gradle.bat"), "").unwrap();
+        assert_eq!(
+            found("gradle", &[&gradle, &bin]),
+            Some(gradle.join("gradle.bat"))
+        );
+        assert_eq!(
+            find_on("gradle", Some(&path(&[&gradle]))),
+            Some(gradle.join("gradle.bat"))
+        );
 
         let resolved = Resolved {
             program: "weep-says".into(),

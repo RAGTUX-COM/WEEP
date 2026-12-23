@@ -81,7 +81,7 @@ struct Fixture {
 impl Fixture {
     fn new(files: &[(&str, &str)]) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = crate::live::real(dir.path());
         let root = base.join("ws");
         for (name, text) in files {
             let path = root.join(name);
@@ -168,6 +168,12 @@ fn open(h: &mut Harness, uri: &Uri, text: &str) {
         });
 }
 
+/// Whether two `file:` URIs name one file, as the app matches them (by
+/// path): on Windows WEEP spells the drive `c:` and JDT LS `C:`.
+pub(crate) fn same_file(a: &Uri, b: &Uri) -> bool {
+    a == b || crate::path(a).is_some_and(|p| Some(p) == crate::path(b))
+}
+
 /// The first diagnostics for `uri` that `good` accepts.
 fn diagnostics(
     h: &mut Harness,
@@ -176,7 +182,7 @@ fn diagnostics(
     good: impl Fn(&[Diagnostic]) -> bool,
 ) -> Vec<Diagnostic> {
     h.wait(secs, |e| match e {
-        Event::Diagnostics(p) if &p.uri == uri && good(&p.diagnostics) => {
+        Event::Diagnostics(p) if same_file(&p.uri, uri) && good(&p.diagnostics) => {
             Some(p.diagnostics.clone())
         }
         _ => None,

@@ -7,9 +7,31 @@ fn line(row: &Value) -> (String, Vec<String>) {
     let config: weep_run::RunConfig = serde_json::from_value(row.clone()).unwrap();
     let cwd = std::path::PathBuf::from(row["workingDir"].as_str().unwrap());
     let command = config.command(&cwd, None).unwrap();
-    (command.program, command.args)
+    (spawned(command.program), command.args)
 }
 
+/// A bare program as a spawn names it: Windows starts a bare name only as
+/// an `.exe`, and Gradle's is `gradle.bat` (the app's runs name it so
+/// through `weep_toolchain::Resolved::spawned`). Elsewhere as it is.
+fn spawned(program: String) -> String {
+    if cfg!(windows) && !program.contains(['/', '\\']) {
+        if let Some(found) = tools::on_path(&program) {
+            return found.display().to_string();
+        }
+    }
+    program
+}
+
+/// A temporary folder as the tools name it: links resolved (macOS's
+/// temporary folder sits behind one), without the `\\?\` Windows resolves
+/// to, which a JVM refuses (`Bad pathname`) and Maven never prints.
+fn real(dir: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -22,7 +44,7 @@ fn labels(nodes: &[Node]) -> Vec<String> {
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = real(dir.path());
     let root = base.join("shop");
     let cache = base.join("cache");
     write(
@@ -194,7 +216,14 @@ fn the_wrapper_is_the_program_once_its_gradle_is_downloaded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, "settings.gradle", "");
-    write(root, "gradlew", "#!/bin/sh\n");
+    // The wrapper and the distribution's launcher by the system's names
+    // (`gradlew.bat` and `bin/gradle.bat` on Windows).
+    let (wrapper, launcher) = if cfg!(windows) {
+        ("gradlew.bat", "gradle.bat")
+    } else {
+        ("gradlew", "gradle")
+    };
+    write(root, wrapper, "#!/bin/sh\n");
     let url = "https://services.gradle.org/distributions/gradle-8.14.4-bin.zip";
     write(
         root,
@@ -207,14 +236,14 @@ fn the_wrapper_is_the_program_once_its_gradle_is_downloaded() {
     assert!(wrapper_installed(url, &home).is_none());
     write(
         &home,
-        "wrapper/dists/gradle-8.14.4-bin/3abc/gradle-8.14.4/bin/gradle",
+        &format!("wrapper/dists/gradle-8.14.4-bin/3abc/gradle-8.14.4/bin/{launcher}"),
         "",
     );
     assert!(wrapper_installed(url, &home).is_some());
     if tools::on_path("gradle").is_none() {
         let p = program(root);
         assert!(matches!(p.how, How::WrapperDownloads(_)));
-        assert_eq!(p.program, root.join("gradlew").display().to_string());
+        assert_eq!(p.program, root.join(wrapper).display().to_string());
         let project = load_with(root, None).unwrap();
         assert_eq!(
             project.notes(&Value::Null)[1],
@@ -347,7 +376,7 @@ fn real_gradle_lists_its_tasks_and_a_rows_errors_are_read() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = real(dir.path());
     let (root, cache, home) = (base.join("g1"), base.join("cache"), base.join("home"));
     std::fs::create_dir_all(&home).unwrap();
     write(
@@ -425,10 +454,8 @@ fn real_gradle_lists_its_tasks_and_a_rows_errors_are_read() {
     assert_eq!(found.len(), 1, "{text}");
     let d = &found[0];
     assert_eq!(
-        d.spans[0].file_name,
+        Path::new(&d.spans[0].file_name),
         root.join("app/src/main/java/demo/App.java")
-            .display()
-            .to_string()
     );
     assert_eq!(d.spans[0].line_start, 5);
     assert_eq!(

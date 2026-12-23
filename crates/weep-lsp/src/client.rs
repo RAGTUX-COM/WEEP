@@ -1401,6 +1401,57 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::Failed(_))));
     }
 
+    /// Windows: a server started through a `.bat` (JDT LS' `jdtls.bat`,
+    /// which starts `python`, which starts `java`) ends whole on a kill, its
+    /// grandchild with it, and on a drop.
+    #[cfg(windows)]
+    #[test]
+    fn a_servers_whole_tree_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for drop_only in [false, true] {
+            let pid_file = dir.path().join(format!("pid-{drop_only}.txt"));
+            let script = dir.path().join(format!("server-{drop_only}.bat"));
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\npowershell -NoProfile -NonInteractive -Command \
+                     \"Set-Content -LiteralPath '{}' $PID; Start-Sleep 60\"\r\n",
+                    pid_file.display()
+                ),
+            )
+            .unwrap();
+            let command = crate::ServerCommand {
+                name: "tree".into(),
+                program: script,
+                args: Vec::new(),
+                row: None,
+                init_patch: None,
+                env: Vec::new(),
+            };
+            let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+            let start = Instant::now();
+            let pid = loop {
+                let read = std::fs::read_to_string(&pid_file).unwrap_or_default();
+                if let Ok(pid) = read.trim().parse::<u32>() {
+                    break pid;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30), "no grandchild");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert!(weep_toolchain::job::alive(pid));
+            if drop_only {
+                drop(client);
+            } else {
+                client.kill();
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while weep_toolchain::job::alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!weep_toolchain::job::alive(pid), "the grandchild lives");
+        }
+    }
+
     #[test]
     fn settings_nest_by_dots() {
         let mut settings = serde_json::Map::new();

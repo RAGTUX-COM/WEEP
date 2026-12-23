@@ -302,12 +302,76 @@ pub fn surefire_banner(line: &str) -> bool {
 /// to take it (on IPv4's and IPv6's loopback) and never by a connection:
 /// a JVM waiting for its debugger takes the first connection for one, and
 /// ends when it is not.
+///
+/// Windows lets another socket bind the port a JVM's JDWP agent listens
+/// on, on every address (seen on Windows 11 with JDK 21: a JVM at `*:`,
+/// `localhost:` or a bare port, and `127.0.0.1`, `0.0.0.0`, `::1` and `::`
+/// all bound beside it), so there the system's table of TCP listeners is
+/// read instead; the bind only where that table cannot be had.
 pub fn port_taken(port: u16) -> bool {
+    #[cfg(windows)]
+    if let Some(listens) = windows_listener(port) {
+        return listens;
+    }
     use std::io::ErrorKind::AddrInUse;
     use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
     let in_use = |r: std::io::Result<TcpListener>| matches!(r, Err(e) if e.kind() == AddrInUse);
     in_use(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
         || in_use(TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
+}
+
+/// Whether a TCP socket on this machine listens on `port`, IPv4's or
+/// IPv6's, by the system's table (`GetExtendedTcpTable`, the listeners
+/// alone); `None` where it cannot be read.
+#[cfg(windows)]
+fn windows_listener(port: u16) -> Option<bool> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const NO_ERROR: u32 = 0;
+    const INSUFFICIENT_BUFFER: u32 = 122;
+    // (family, a row's size, its local port's offset): `MIB_TCPROW_OWNER_PID`
+    // and `MIB_TCP6ROW_OWNER_PID`, after the table's `dwNumEntries`.
+    let mut any = false;
+    for (family, row, at) in [(AF_INET, 24usize, 8usize), (AF_INET6, 56, 20)] {
+        let mut size = 0u32;
+        let mut buffer: Vec<u32> = Vec::new();
+        let mut answer = INSUFFICIENT_BUFFER;
+        for _ in 0..4 {
+            buffer.resize((size as usize).div_ceil(4).max(1), 0);
+            size = (buffer.len() * 4) as u32;
+            answer = unsafe {
+                GetExtendedTcpTable(
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    family,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if answer != INSUFFICIENT_BUFFER {
+                break;
+            }
+        }
+        if answer != NO_ERROR {
+            return None;
+        }
+        let bytes: Vec<u8> = buffer.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let count = u32::from_ne_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
+        for i in 0..count {
+            let start = 4 + i * row + at;
+            let word = u32::from_ne_bytes(bytes.get(start..start + 4)?.try_into().ok()?);
+            // The port in network order in the low two bytes.
+            let local = u16::from_be_bytes([word as u8, (word >> 8) as u8]);
+            if local == port {
+                any = true;
+            }
+        }
+    }
+    Some(any)
 }
 
 /// The classes a [`REDEFINE_CLASSES`] answer names as replaced.
@@ -420,6 +484,53 @@ mod tests {
             Some(41234)
         );
         assert_eq!(listening_port("> Task :test"), None);
+    }
+
+    /// Windows: a real JVM waiting for its debugger (`suspend=y`) at each
+    /// address form the build tools give it (Gradle's `--debug-jvm` `*:`,
+    /// Surefire's `localhost:`, a bare port) says the line its port is
+    /// read from, and the port is known as taken without a connection,
+    /// whichever loopback Windows bound. Skipped without a `java` on `PATH`.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_jvm_waiting_for_its_debugger_is_found() {
+        use std::io::BufRead;
+        let path = std::env::var_os("PATH");
+        let Some(java) = weep_toolchain::find_on("java", path.as_deref()) else {
+            eprintln!("skipped: no java on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for form in ["*:", "localhost:", ""] {
+            let port = {
+                let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                free.local_addr().unwrap().port()
+            };
+            let mut child = std::process::Command::new(&java)
+                .arg(format!(
+                    "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address={form}{port}"
+                ))
+                .args(["-cp", ".", "WeepNoSuchClass"])
+                .current_dir(dir.path())
+                .env(
+                    "JAVA_TOOL_OPTIONS",
+                    format!("-Duser.home={}", dir.path().display()),
+                )
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            let said = listening_port(&line);
+            let taken = said.is_some_and(port_taken);
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(said, Some(port), "{form}: {line:?}");
+            assert!(taken, "{form}{port} not seen as taken");
+        }
     }
 
     #[test]

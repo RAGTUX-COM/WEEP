@@ -105,6 +105,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!(d.message, "cannot find symbol");
+        // Windows: Maven writes the drive after a slash (`/C:/w/A.java`);
+        // the file is read with its drive, as the system writes it.
+        #[cfg(windows)]
+        {
+            let d = lines
+                .read(
+                    "[ERROR] /C:/w/src/A.java:[4,13] cannot find symbol",
+                    Path::new(r"D:\elsewhere"),
+                )
+                .unwrap();
+            assert_eq!(d.spans[0].file_name, r"C:\w\src\A.java");
+            assert_eq!((d.spans[0].line_start, d.spans[0].column_start), (4, 13));
+            // javac's own line, as Gradle's and `java A.java`'s runs print it.
+            let javac = weep_run::jvm::JAVAC_LINES
+                .read(
+                    r"C:\w\src\A.java:5: error: incompatible types",
+                    Path::new(r"D:\elsewhere"),
+                )
+                .unwrap();
+            assert_eq!(javac.spans[0].file_name, r"C:\w\src\A.java");
+            assert_eq!(javac.spans[0].line_start, 5);
+        }
         assert!(build_tool("gradle").is_none());
         assert!(weep_cargo::build_tool("maven").is_none());
         let help = manifest_help("maven").unwrap();

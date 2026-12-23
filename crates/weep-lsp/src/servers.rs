@@ -1260,11 +1260,15 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// `name` (with the platform's executable suffixes) in the folder `dir`.
+/// On Windows a `.bat` comes before the bare name: JDT LS' `bin` holds
+/// the Python script `jdtls`, which Windows cannot start, beside
+/// `jdtls.bat`, which runs it through `python`.
 pub(crate) fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![
             format!("{name}.exe"),
             format!("{name}.cmd"),
+            format!("{name}.bat"),
             name.to_string(),
         ]
     } else {

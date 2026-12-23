@@ -223,7 +223,7 @@ fn a_run_is_read_from_the_reports_each_case_by_its_own_class() {
     let c = halves.comparison.clone().unwrap();
     assert_eq!((c.left.as_str(), c.right.as_str()), ("3", "2"));
     let at = halves.location.unwrap();
-    assert_eq!((at.path.as_str(), at.line), (file.to_str().unwrap(), 21));
+    assert_eq!((Path::new(&at.path), at.line), (file.as_path(), 21));
     let pane = &tree
         .node(test_node(&tree, "demo.CalcTest#halves"))
         .test

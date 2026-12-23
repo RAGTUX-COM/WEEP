@@ -281,7 +281,11 @@ mod live {
             return None;
         }
         let java = match std::env::var_os("WEEP_TEST_JDK") {
-            Some(home) => PathBuf::from(home).join("bin").join("java"),
+            Some(home) => PathBuf::from(home).join("bin").join(if cfg!(windows) {
+                "java.exe"
+            } else {
+                "java"
+            }),
             None => match servers::find_on_path("java") {
                 Some(java) => java,
                 None => {
@@ -303,7 +307,7 @@ mod live {
     impl Fixture {
         fn new() -> Fixture {
             let dir = tempfile::tempdir().unwrap();
-            let base = std::fs::canonicalize(dir.path()).unwrap();
+            let base = crate::live::real(dir.path());
             let root = base.join("ws");
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join("Hello.java"), HELLO).unwrap();
@@ -404,13 +408,27 @@ mod live {
     struct Dap {
         client: weep_dap::Client,
         events: Vec<DapEvent>,
+        /// What one poll brought after the event a wait returned on (a
+        /// step's answer and its stop arrive together on Windows), for
+        /// the next wait.
+        queued: std::collections::VecDeque<DapEvent>,
     }
 
     impl Dap {
+        fn new(client: weep_dap::Client) -> Dap {
+            Dap {
+                client,
+                events: Vec::new(),
+                queued: Default::default(),
+            }
+        }
+
         fn wait<T>(&mut self, secs: u64, mut found: impl FnMut(&DapEvent) -> Option<T>) -> T {
             let deadline = Instant::now() + Duration::from_secs(secs);
             loop {
-                for e in self.client.poll() {
+                let polled = self.client.poll();
+                self.queued.extend(polled);
+                while let Some(e) = self.queued.pop_front() {
                     if let Some(t) = found(&e) {
                         return t;
                     }
@@ -548,10 +566,7 @@ mod live {
         let client =
             weep_dap::Client::start(&adapter(&tools.jar), start, breakpoints.clone(), || {})
                 .unwrap();
-        let mut dap = Dap {
-            client,
-            events: Vec::new(),
-        };
+        let mut dap = Dap::new(client);
         let verified = dap.wait(60, |e| match e {
             DapEvent::Response {
                 result: Ok(Response::SetBreakpoints { breakpoints, .. }),
@@ -665,10 +680,7 @@ mod live {
         );
         let client =
             weep_dap::Client::start(&adapter(&tools.jar), start, breakpoints, || {}).unwrap();
-        let mut dap = Dap {
-            client,
-            events: Vec::new(),
-        };
+        let mut dap = Dap::new(client);
         let (reason, thread) = dap.stopped();
         assert_eq!(reason, "breakpoint");
         assert_eq!(dap.top_frame(thread).line, DOUBLED);
