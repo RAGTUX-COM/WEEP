@@ -628,7 +628,7 @@ fn restore(dotnet: &Path, root: &Path, what: &str) {
 fn the_real_sdk_runs_each_type() {
     let Some(dotnet) = real_sdk() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     write(&root.join("nuget.config"), NUGET_CONFIG);
     write(&root.join("Cs/Cs.csproj"), EXE);
@@ -652,9 +652,12 @@ fn the_real_sdk_runs_each_type() {
         &root.join("s.fsx"),
         "printfn \"fsx %s\" (String.concat \",\" fsi.CommandLineArgs.[1..])\n",
     );
+    // Native AOT off: with it (a file program's default) SDK 11's restore
+    // asks for the ILCompiler and the runtime packs, which an offline
+    // restore has nowhere (seen, 11.0.101 on Windows 11, NU1100).
     write(
         &root.join("app.cs"),
-        "System.Console.WriteLine(\"file \" + string.Join(\",\", args));\n",
+        "#:property PublishAot=false\nSystem.Console.WriteLine(\"file \" + string.Join(\",\", args));\n",
     );
 
     let start = |value: Value| {
@@ -760,4 +763,15 @@ fn the_real_sdk_runs_each_type() {
         "{lines:?}"
     );
     run.kill();
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

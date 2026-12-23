@@ -379,7 +379,7 @@ pub fn apply_build_settings(
 ) {
     if restore && args.iter().any(|a| a == "--no-restore") {
         args.retain(|a| a != "--no-restore");
-        env.retain(|(name, _)| name != sdks::SWITCH.0);
+        env.retain(|(name, _)| name != sdks::SWITCH.0 && name != sdks::NO_SERVER.0);
     }
     if let Some(n) = parallel.filter(|n| *n > 0) {
         if !args
@@ -398,10 +398,14 @@ pub fn apply_build_settings(
 /// The variables a `dotnet` command line started in `cwd` gets: WEEP's
 /// .NET environment ([`environment`]) and, where a project it builds
 /// names an SDK this machine has nowhere, the switch that keeps MSBuild's
-/// NuGet SDK resolver from fetching it ([`sdks::guard`]).
+/// NuGet SDK resolver from fetching it ([`sdks::guard`]), with the line
+/// kept off the MSBuild server, which reads no switch ([`sdks::NO_SERVER`]).
 pub fn line_environment(args: &[String], cwd: &Path) -> Vec<(String, String)> {
     let mut all = environment(cwd);
-    all.extend(sdks::guard(args, cwd));
+    if let Some(switch) = sdks::guard(args, cwd) {
+        all.push(switch);
+        all.push((sdks::NO_SERVER.0.to_string(), sdks::NO_SERVER.1.to_string()));
+    }
     all
 }
 

@@ -761,9 +761,12 @@ mod tests {
         let root = dir.path();
         let project = load(root).unwrap();
         let sln = root.join("Demo.slnx").display().to_string();
-        let app = root.join("src/App/App.csproj").display().to_string();
-        let tests = root
-            .join("tests/Lib.Tests/Lib.Tests.csproj")
+        // As the tree names them: the solution's paths joined part by
+        // part, so with the system's separator.
+        let app = solution::under(root, "src/App/App.csproj")
+            .display()
+            .to_string();
+        let tests = solution::under(root, "tests/Lib.Tests/Lib.Tests.csproj")
             .display()
             .to_string();
         let launch = |node: String, action: &str| project.launch(&Value::Null, &node, action);

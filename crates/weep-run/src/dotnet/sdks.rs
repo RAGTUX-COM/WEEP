@@ -19,6 +19,11 @@
 //!   either.
 //! - Left on, the resolver takes an SDK that is in the global packages
 //!   folder with no connection at all.
+//! - SDK 11 (11.0.101 on Windows 11, seen) evaluates in the MSBuild
+//!   server, a process the user's builds share, and there the switch is
+//!   not read: the feed was asked as without it. With
+//!   `DOTNET_CLI_USE_MSBUILD_SERVER=0` beside it ([`NO_SERVER`]) nothing
+//!   was asked; `--disable-build-servers` did the same.
 //!
 //! So the rule, [`guard`]: a command WEEP composes with `--no-restore` gets
 //! the switch only while a NuGet SDK its project names is **not** in the
@@ -40,6 +45,14 @@ use std::path::{Path, PathBuf};
 /// The variable that switches MSBuild's NuGet SDK resolver off, and the
 /// one value it reads.
 pub const SWITCH: (&str, &str) = ("MSBUILDDISABLENUGETSDKRESOLVER", "1");
+
+/// The variable that keeps a `dotnet` line off the MSBuild server, set
+/// beside [`SWITCH`]: SDK 11 evaluates in a long-lived server process
+/// (`MSBuild.exe /nodemode:8` on Windows) shared by the user's builds,
+/// whose resolver does not read the switch from the line's environment
+/// (seen, SDK 11.0.101 on Windows 11: twelve requests to the feed with
+/// the switch set, none with this beside it).
+pub const NO_SERVER: (&str, &str) = ("DOTNET_CLI_USE_MSBUILD_SERVER", "0");
 
 /// An SDK a file names, with its version where the file gives one.
 pub type Named = (String, Option<String>);
@@ -169,15 +182,19 @@ fn in_packages(packages: Option<&Path>, name: &str, version: Option<&str>) -> bo
 }
 
 /// The global packages folder: `NUGET_PACKAGES`, else `.nuget/packages`
-/// in the home folder. A `globalPackagesFolder` of a `NuGet.Config` is not
-/// read.
+/// in the home folder (on Windows `%USERPROFILE%`, as NuGet takes it,
+/// whatever a `HOME` that Git's shell sets says). A
+/// `globalPackagesFolder` of a `NuGet.Config` is not read.
 pub fn packages_folder() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-    var("NUGET_PACKAGES").map(PathBuf::from).or_else(|| {
-        var("HOME")
-            .or_else(|| var("USERPROFILE"))
-            .map(|home| PathBuf::from(home).join(".nuget").join("packages"))
-    })
+    let home = if cfg!(windows) {
+        var("USERPROFILE")
+    } else {
+        var("HOME").or_else(|| var("USERPROFILE"))
+    };
+    var("NUGET_PACKAGES")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".nuget").join("packages")))
 }
 
 /// The SDKs the project file at `project` names (itself, or through the
@@ -513,6 +530,25 @@ mod tests {
         assert_eq!(
             guard(&args(&["build", "--no-restore"]), &root.join("B")),
             None
+        );
+    }
+
+    /// Windows: with no `NUGET_PACKAGES` the packages folder is under
+    /// `%USERPROFILE%`, also where a shell set a `HOME` of its own.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_packages_folder_is_the_profiles() {
+        if std::env::var_os("NUGET_PACKAGES").is_some_and(|v| !v.is_empty()) {
+            assert_eq!(
+                packages_folder(),
+                std::env::var_os("NUGET_PACKAGES").map(PathBuf::from)
+            );
+            return;
+        }
+        let profile = std::env::var_os("USERPROFILE").unwrap();
+        assert_eq!(
+            packages_folder(),
+            Some(PathBuf::from(profile).join(".nuget").join("packages"))
         );
     }
 }

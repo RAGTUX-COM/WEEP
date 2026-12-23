@@ -256,6 +256,10 @@ pub(crate) struct Connection {
     group: bool,
     /// ... also when WEEP ends (`server::watchdog`).
     watchdog: Option<Child>,
+    /// Windows' group: a Job Object holding the adapter and what it
+    /// launches, killed whole, and by the kernel when WEEP ends.
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
     /// Hit counts and log points the adapter lacks, kept by the client.
     emulation: Emulation,
     /// Stops held back by [`Connection::emulation`], by key.
@@ -321,9 +325,23 @@ impl Connection {
                 }
             }
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", adapter.program.display()))?;
+        // Windows has no process group: an adapter that leaves its
+        // debuggee starts in a Job Object instead (netcoredbg's launched
+        // program is a process of its own, not under the native debugger,
+        // and outlives the adapter's kill otherwise).
+        #[cfg(windows)]
+        let (spawned, job) = if group {
+            match weep_toolchain::job::Job::spawn(&mut cmd, CREATE_NO_WINDOW) {
+                Ok((child, job)) => (Ok(child), job),
+                Err(e) => (Err(e), None),
+            }
+        } else {
+            (cmd.spawn(), None)
+        };
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        let mut child =
+            spawned.map_err(|e| format!("cannot start {}: {e}", adapter.program.display()))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -349,6 +367,10 @@ impl Connection {
         connection.debuggee_path = debuggee_path;
         connection.group = group;
         connection.watchdog = watchdog;
+        #[cfg(windows)]
+        {
+            connection.job = job;
+        }
         Ok(connection)
     }
 
@@ -437,6 +459,8 @@ impl Connection {
             frame_paths: HashMap::new(),
             group: false,
             watchdog: None,
+            #[cfg(windows)]
+            job: None,
             emulation: Emulation::default(),
             held: HashMap::new(),
             next_held: 0,
@@ -2363,9 +2387,20 @@ impl Connection {
                     if self.group {
                         crate::server::kill_group(child.id());
                     }
+                    #[cfg(windows)]
+                    if let Some(job) = &self.job {
+                        job.kill();
+                    }
                     let _ = child.kill();
                 }
                 let _ = child.wait();
+                // Not killed: what is left runs on, as a Unix group's does.
+                #[cfg(windows)]
+                if let Some(job) = self.job.take() {
+                    if !kill {
+                        job.let_go();
+                    }
+                }
             }
             Link::Stream(closer) => closer.close(),
         }

@@ -343,7 +343,10 @@ fn outdated_against_a_folder_source_offline() {
 
     sh(&dotnet, &app, &["restore"], &env);
     let report = run(&dotnet, &project, Check::Outdated, &env).unwrap();
-    assert_eq!(report.sources, [feed.display().to_string()]);
+    // Compared as paths: on Windows the command writes a folder source
+    // with forward slashes (`C:/…/feed`, SDK 11.0.101, seen).
+    let sources: Vec<&Path> = report.sources.iter().map(Path::new).collect();
+    assert_eq!(sources, [feed.as_path()], "{:?}", report.sources);
     assert_eq!(report.findings.len(), 1, "{report:?}");
     let f = &report.findings[0];
     assert_eq!(f.id, "Weep.Fixture");

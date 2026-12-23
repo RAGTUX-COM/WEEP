@@ -867,7 +867,7 @@ type MathTests() =
 fn the_real_frameworks_run_rerun_and_run_one_test() {
     let Some(folder) = primed() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     let cache = root.join(".cache");
     write(&root.join("nuget.config"), NUGET_CONFIG);
@@ -999,7 +999,7 @@ fn the_real_frameworks_run_rerun_and_run_one_test() {
 fn the_real_sdk_says_a_project_not_restored_and_refuses_the_testing_platform() {
     let Some(folder) = primed() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     let cache = root.join(".cache");
     write(&root.join("nuget.config"), NUGET_CONFIG);
@@ -1068,4 +1068,15 @@ fn the_real_sdk_says_a_project_not_restored_and_refuses_the_testing_platform() {
         said.contains("V3.csproj runs its tests on Microsoft.Testing.Platform"),
         "{said}"
     );
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

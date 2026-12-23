@@ -465,4 +465,18 @@ mod tests {
         );
         assert!(cached_versions(&root.join("pk"), "../etc").is_empty());
     }
+
+    /// Windows: the user's file is `%APPDATA%\NuGet\NuGet.Config`, as
+    /// `dotnet nuget config paths` names it.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_user_config_is_under_appdata() {
+        let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) else {
+            return;
+        };
+        assert_eq!(
+            user_config(),
+            Some(PathBuf::from(appdata).join("NuGet").join("NuGet.Config"))
+        );
+    }
 }

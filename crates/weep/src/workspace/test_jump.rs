@@ -117,7 +117,9 @@ impl Workspace {
         let found: Vec<Found> = files
             .iter()
             .map(|file| {
-                let full = self.root.join(file);
+                // Part by part: on Windows a path of backslashes, as the
+                // same file opened another way.
+                let full = self.file_index.absolute(file);
                 let range = declared_in(&full, asked.names()).unwrap_or(0..0);
                 (full, range)
             })

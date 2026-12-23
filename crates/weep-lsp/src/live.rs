@@ -250,7 +250,7 @@ impl Harness {
         good: impl Fn(&PublishDiagnosticsParams) -> bool,
     ) -> Option<PublishDiagnosticsParams> {
         self.wait(secs, |e| match e {
-            Event::Diagnostics(p) if p.uri == *uri && good(p) => Some(p.clone()),
+            Event::Diagnostics(p) if same_document(&p.uri, uri) && good(p) => Some(p.clone()),
             _ => None,
         })
     }
@@ -1027,4 +1027,15 @@ fn a_folder_named_with_brackets_against_rust_analyzer() {
     let other = root.join("src/other.rs");
     assert_eq!(Some(&target), crate::uri(&other).as_ref());
     assert_eq!(crate::path(&target).as_deref(), Some(other.as_path()));
+}
+
+/// Whether two URIs name one document: the same file by its path, as the
+/// app matches a server's URIs (FsAutoComplete and roslyn-ls answer a
+/// Windows file as `file:///c%3A/…` to WEEP's `file:///c:/…`), else the
+/// same text.
+pub(crate) fn same_document(a: &Uri, b: &Uri) -> bool {
+    match (crate::path(a), crate::path(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
 }

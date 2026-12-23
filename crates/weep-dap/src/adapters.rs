@@ -147,7 +147,8 @@ pub fn known(name: &str) -> bool {
 /// Whether a program the adapter launches outlives it when it is killed:
 /// netcoredbg's debuggee does (seen: left stopped at its breakpoint), so
 /// netcoredbg starts in a process group of its own, which its kill (and
-/// WEEP's end, through a watchdog) takes whole (`client.rs`). lldb-dap's
+/// WEEP's end, through a watchdog) takes whole (`client.rs`); on Windows
+/// a Job Object, which the kernel also closes when WEEP ends. lldb-dap's
 /// debuggee goes with it; debugpy's launcher kills its own.
 pub(crate) fn leaves_its_debuggee(adapter: &AdapterCommand) -> bool {
     adapter.name == NETCOREDBG

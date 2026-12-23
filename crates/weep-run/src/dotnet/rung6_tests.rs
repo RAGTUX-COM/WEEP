@@ -87,7 +87,7 @@ fn the_real_ilspycmd_shows_il_and_csharp_of_a_built_assembly() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     write(&root.join("nuget.config"), NUGET_CONFIG);
     write(
@@ -194,7 +194,7 @@ fn the_real_ilspycmd_shows_il_and_csharp_of_a_built_assembly() {
 fn the_classes_and_records_made_from_json_compile_and_read_it() {
     let Some(sdk) = real_sdk() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     write(&root.join("nuget.config"), NUGET_CONFIG);
     let json = r#"{"id": 7, "first_name": "Ada", "big": 3000000000, "ratio": 0.5, "active": true,
@@ -228,5 +228,16 @@ fn the_classes_and_records_made_from_json_compile_and_read_it() {
             out.contains("7 Ada 3000000000 0.5 True True 123 2.5 True x y 0 3"),
             "{name}: {out}"
         );
+    }
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
     }
 }

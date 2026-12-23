@@ -142,6 +142,50 @@ fn push(out: &mut Vec<Event>, text: String) {
     }
 }
 
+/// A stream's bytes with each CRLF made LF, a CR at a piece's end held
+/// until the next shows what follows it. F# Interactive on Windows ends
+/// its own lines with CRLF (`val x: int = 3\r\n`, seen with SDK 11.0.101
+/// on Windows 11), the sentinel's with LF: the prompt filter and the
+/// console see LF only, as on Linux.
+#[derive(Debug, Default)]
+pub struct Crlf {
+    held_cr: bool,
+}
+
+impl Crlf {
+    /// The piece `bytes` as passed on.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() + 1);
+        if std::mem::take(&mut self.held_cr) && bytes.first() != Some(&b'\n') {
+            out.push(b'\r');
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\r' {
+                match bytes.get(i + 1) {
+                    Some(b'\n') => {}
+                    Some(_) => out.push(b),
+                    None => self.held_cr = true,
+                }
+            } else {
+                out.push(b);
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// What is held, at the stream's end.
+    pub fn finish(&mut self) -> Vec<u8> {
+        if std::mem::take(&mut self.held_cr) {
+            vec![b'\r']
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// The two streams' events made one: output passes as it comes, a done
 /// frame once both streams have shown theirs, with the status the
 /// language reads from the run's error output. The error stream's text
@@ -191,6 +235,26 @@ impl Merge {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod crlf_tests {
+    use super::Crlf;
+
+    #[test]
+    fn crlf_is_lf_also_across_pieces() {
+        let mut c = Crlf::default();
+        assert_eq!(c.feed(b"val x: int = 3\r\n> "), b"val x: int = 3\n> ");
+        let mut c = Crlf::default();
+        let mut all = c.feed(b"a\r");
+        all.extend(c.feed(b"\nb\rc\r"));
+        all.extend(c.feed(b"d"));
+        all.extend(c.feed(b"\r"));
+        all.extend(c.finish());
+        assert_eq!(all, b"a\nb\rc\rd\r");
+        // LF alone passes as it is.
+        assert_eq!(Crlf::default().feed(b"x\n\n"), b"x\n\n");
     }
 }
 

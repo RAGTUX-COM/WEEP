@@ -583,6 +583,32 @@ mod tests {
         assert!(LineForm::new(r"(?P<path>").is_none());
     }
 
+    /// Windows: a frame's path has a drive, its colon inside the path, and
+    /// a folder with a space (`dotnet run`'s trace on Windows 11, SDK
+    /// 11.0.101: `in C:\…\Program.cs:line 12`).
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_frames_drive_is_part_of_its_path() {
+        let list: &'static [&'static str] = &[r"C:\w\App\Program.cs", r"C:\My Demo\Lib.fs"];
+        let forms = [LineForm::new(DOTNET).unwrap()];
+        let is_file = files(list);
+        let r = Resolver {
+            bases: &[],
+            home: None,
+            is_file: &is_file,
+            forms: &forms,
+        };
+        let frame = r"   at Demo.Program.Main(String[] args) in C:\w\App\Program.cs:line 12";
+        let l = find_links(frame, &r);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(&frame[l[0].range.clone()], r"C:\w\App\Program.cs:line 12");
+        assert_eq!(l[0].target, file(r"C:\w\App\Program.cs", Some((12, 1))));
+        let fs = r"   at Lib.go() in C:\My Demo\Lib.fs:line 3";
+        let l = find_links(fs, &r);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(l[0].target, file(r"C:\My Demo\Lib.fs", Some((3, 1))));
+    }
+
     #[test]
     fn urls_end_before_the_punctuation_round_them() {
         with(FILES, |r| {

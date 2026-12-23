@@ -149,13 +149,17 @@ impl Job {
             &result,
         );
         let folder = self.project.parent().unwrap_or(&self.root).to_path_buf();
-        let output = std::process::Command::new(&self.dotnet)
+        let mut build = std::process::Command::new(&self.dotnet);
+        build
             .args(&args)
             .current_dir(&folder)
             // WEEP's .NET environment and rung 5's guard (D.12): a
             // project naming an SDK that is nowhere fetches nothing.
             .envs(weep_run::dotnet::line_environment(&args, &folder))
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::null());
+        // No console window on Windows (WEEP is a window program).
+        weep_toolchain::no_window(&mut build);
+        let output = build
             .output()
             .map_err(|e| format!("{}: {e}", self.dotnet.display()))?;
         if !output.status.success() {
@@ -172,6 +176,7 @@ impl Job {
                 .args(ilspy::args(self.view, &assembly, type_name))
                 .current_dir(&folder)
                 .stdin(std::process::Stdio::null());
+            weep_toolchain::no_window(&mut command);
             for (name, value) in ilspy::environment(&self.root) {
                 match value {
                     Some(value) => command.env(name, value),

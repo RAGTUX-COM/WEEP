@@ -99,7 +99,7 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
     // the coverage run read it from the environment.
     std::env::set_var("NUGET_PACKAGES", &folder);
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let root = root.as_path();
     write(&root.join("nuget.config"), NUGET_CONFIG);
     write(
@@ -194,23 +194,25 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
     ));
     let mut reader = weep_dotnet::messages::Reader::new(&command.cwd);
     let found: Vec<_> = lines.iter().filter_map(|l| reader.feed(l)).collect();
-    let rows: Vec<(&str, usize, &str)> = found
+    // The places compared as paths: MSBuild names them with the system's
+    // separator (backslashes on Windows).
+    let rows: Vec<(&str, usize, &Path)> = found
         .iter()
         .map(|d| {
             (
                 d.code.as_deref().unwrap(),
                 d.spans[0].line_start,
-                d.spans[0].file_name.as_str(),
+                Path::new(d.spans[0].file_name.as_str()),
             )
         })
         .collect();
-    let calc = root.join("src/Lib/Calc.cs").display().to_string();
+    let calc = root.join("src/Lib/Calc.cs");
     assert!(
-        rows.contains(&("dotnet::CS0029", 21, calc.as_str())),
+        rows.contains(&("dotnet::CS0029", 21, calc.as_path())),
         "{rows:#?}"
     );
     assert!(
-        rows.contains(&("dotnet::CS0168", 21, calc.as_str())),
+        rows.contains(&("dotnet::CS0168", 21, calc.as_path())),
         "{rows:#?}"
     );
     assert_eq!(
@@ -299,6 +301,14 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
         "{:?}",
         command.env
     );
+    // Off the MSBuild server, whose resolver reads no switch (SDK 11).
+    assert!(
+        command
+            .env
+            .contains(&("DOTNET_CLI_USE_MSBUILD_SERVER".to_string(), "0".to_string())),
+        "{:?}",
+        command.env
+    );
     assert!(
         lines
             .iter()
@@ -320,4 +330,15 @@ fn a_solution_is_built_restored_covered_against_the_real_sdk() {
         .env
         .iter()
         .all(|(k, _)| k != "MSBUILDDISABLENUGETSDKRESOLVER"));
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

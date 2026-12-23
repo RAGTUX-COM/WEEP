@@ -258,6 +258,29 @@ fn fsi_runs_entries_in_one_session() {
     assert_eq!(out, "val it: int = 7\n");
 }
 
+/// Windows: no signal reaches a process without a console of ours, so
+/// Interrupt says so and does nothing; the session runs on, and a kill
+/// (what Restart does) ends it and the `dotnet exec fsi.dll` it started.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_is_refused_in_words_and_a_kill_still_ends_all() {
+    let Some(dotnet) = dotnet() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Probe::start(&dotnet, root.path());
+    p.session
+        .execute("while true do System.Threading.Thread.Sleep 100")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let said = p.session.interrupt().unwrap_err();
+    assert!(said.contains("restart"), "{said}");
+    let started = Instant::now();
+    p.session.kill();
+    let events = p.until(|e| matches!(e, Event::Exited(_)));
+    assert!(matches!(events.last(), Some(Event::Exited(_))));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(unix)]
 #[test]
 fn ctrl_c_interrupts_the_running_entry() {
     let Some(dotnet) = dotnet() else { return };

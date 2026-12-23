@@ -93,11 +93,18 @@ struct Fixture {
 /// The fixture under `/tmp` (short paths), or `None` without `dotnet`.
 fn fixture() -> Option<Fixture> {
     servers::find_on_path("dotnet")?;
+    // Windows has no `/tmp` and no socket limit to keep under: its own
+    // temporary folder.
+    let short = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
     let dir = tempfile::Builder::new()
         .prefix("wcs")
-        .tempdir_in("/tmp")
+        .tempdir_in(short)
         .unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = resolved(dir.path());
     let root = base.join("Probe");
     let temp = base.join("t");
     let home = base.join("h");
@@ -121,12 +128,21 @@ impl Fixture {
     /// `command` with the scratch folders in its environment.
     fn scratch(&self, command: &mut crate::ServerCommand) {
         let home = self.home.display().to_string();
-        let vars = [
+        // .NET's temporary folder is `TMPDIR` on Unix, `TMP` (else
+        // `TEMP`) on Windows.
+        let temp_vars: &[&str] = if cfg!(windows) {
+            &["TMP", "TEMP"]
+        } else {
+            &["TMPDIR"]
+        };
+        let mut vars = vec![
             ("HOME", home.clone()),
             ("DOTNET_CLI_HOME", home.clone()),
             ("NUGET_PACKAGES", format!("{home}/nuget")),
-            ("TMPDIR", self.temp.display().to_string()),
         ];
+        for var in temp_vars {
+            vars.push((*var, self.temp.display().to_string()));
+        }
         command
             .env
             .retain(|(k, _)| !vars.iter().any(|(v, _)| v == k));
@@ -229,7 +245,9 @@ fn pulled(
             if let Ok(answer) = h.response(id, 60) {
                 last = crate::pull::items(&answer).unwrap_or_default();
                 let published = h.events.iter().rev().find_map(|e| match e {
-                    Event::Diagnostics(p) if p.uri == fx.program => Some(p.diagnostics.clone()),
+                    Event::Diagnostics(p) if crate::live::same_document(&p.uri, &fx.program) => {
+                        Some(p.diagnostics.clone())
+                    }
                     _ => None,
                 });
                 last.extend(published.unwrap_or_default());
@@ -693,4 +711,15 @@ fn roslyn_ls_previews_a_fix_in_another_file() {
             .all(|(_, m)| *m == crate::preview::Mark::Added),
         "{added:?}"
     );
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

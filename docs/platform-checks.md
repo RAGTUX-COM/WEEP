@@ -731,41 +731,89 @@ an xUnit test project:
 
 Windows:
 
+Seen 2026-12-22 on Windows 11 (x64) with the .NET SDK 11.0.101 alone (runtimes 6, 10 and 11;
+net10.0's packs installed, so the net10.0 fixtures build): the library tests and the real
+tools from a lane's worktree, no WEEP window opened. What needs the app stays open below.
+
 1. The build tool's tool ".NET": the tree read from a `.sln` whose project paths are written
    with backslashes and from a `.slnx`; Build, Rebuild, Clean, Restore, Pack on a solution and
    a project in a run tab with no console window; MSBuild's lines
    (`C:\…\Class1.cs(25,31): error CS0029: … [C:\…\Lib.csproj]`) in Problems with the drive
    letter and the backslashes, each once.
+   Seen 2026-12-22 on Windows 11: a `.sln` with backslashes and `..\`, and a `.slnx` with
+   either slash, read as Windows paths (`solution::windows_solutions_paths_are_the_disks`).
+   Restore, Build, Rebuild and Clean on a solution ran as the rows run them
+   (`weep-dotnet/tests/real.rs`); a build's `CS0029` came back once, its path with the drive
+   and backslashes (`messages::windows_lines_keep_their_drive_and_count_once` too). Pack was
+   not run. Runs start with `CREATE_NO_WINDOW` (read in `process.rs`); no window was looked at.
+   Fixed: the tests' `\\?\` folders (MSBuild read `\\?\C:\…` as `\\%3f\C:\…`, MSB4019).
 2. The active solution: `dotnet/open-solution` writes `weep.dotnet.solution` with forward
    slashes; roslyn-ls is told it (`solution/open` with a `file:///C:/…` address).
+   Seen 2026-12-22 on Windows 11: the address WEEP writes is `file:///c:/…`, the drive
+   lowercase (`projects::a_windows_solution_is_opened_by_its_file_uri`). roslyn-ls 5.13 loaded
+   a project told by `project/open` with such an address; `solution/open` to a real server and
+   the file `dotnet/open-solution` writes were not checked (the app). Fixed: `DOTNET_ROOT` was
+   `\\?\C:\Program Files\dotnet` (`canonicalize`): roslyn-ls, csharp-ls and FsAutoComplete then
+   loaded no project and F# scripts failed with "Invalid URI". It is a plain path now.
 3. D.12's guard: a project naming an SDK that is nowhere, built from the tree: the build fails
    in the resolver's own line and nothing is fetched (the global packages folder is
    `%USERPROFILE%\.nuget\packages` unless `NUGET_PACKAGES` names one; the install's `Sdks` are
    under `C:\Program Files\dotnet\sdk\<version>\Sdks`). The Restore link then restores.
+   Seen 2026-12-22 on Windows 11: SDK 11 builds through the MSBuild server, which ignores
+   `MSBUILDDISABLENUGETSDKRESOLVER`: 12 requests reached a local feed. Fixed: the guard also
+   sets `DOTNET_CLI_USE_MSBUILD_SERVER=0`; then no request (`tests/real.rs`). The packages
+   folder is `%USERPROFILE%\.nuget\packages` also where a shell sets `HOME` (fixed; it took
+   `HOME` first). The Restore link is the app's and was not seen.
 4. Package help in a `.csproj` with `weep.nuget.registryLookups` on: the hints, a completion,
    the cache under `%LOCALAPPDATA%` (WEEP's cache folder, `nuget\`); the user's `NuGet.Config`
    is `%APPDATA%\NuGet\NuGet.Config` (read for the "another source" refusal: add a source
    there and see both the help and the packages' check refuse).
+   Seen 2026-12-22 on Windows 11: `user_config` is `%APPDATA%\NuGet\NuGet.Config`
+   (`nuget::the_windows_user_config_is_under_appdata`). The hints, the completion and the cache
+   folder were not seen (the app).
 5. Coverage through coverlet's collector: the report's `filename`s are Windows paths; the
    stripes land on the right files.
+   Seen 2026-12-22 on Windows 11: the report's `filename`s are Windows paths, each a file of
+   the solution (`tests/real.rs`). The stripes were not seen.
 6. The installs on a click: `dotnet tool install --tool-path` puts `ilspycmd.exe` into
    `%APPDATA%\weep\tools\ilspycmd` and `dotnet-ef.exe` into `…\tools\dotnet-ef`, with no
    console window, and each is found afterwards (`ilspy::find`, `ef::find` look for the
    `.exe`).
+   Seen 2026-12-22 on Windows 11: `dotnet tool install --tool-path` puts ilspycmd 11.3 and
+   roslyn-language-server 5.13 as `.cmd` shims, dotnet-ef 11.0.1 as `.exe`. Fixed: `ef::find`
+   took only the `.exe`; both finds now take either (tests beside them). The click and the
+   folder under `%APPDATA%` were not seen.
 7. Show IL Code and Show Decompiled C#: the document in WEEP's cache opened read-only (the
    read-only attribute is set and cleared again for the next show; a document left open while
    it is rewritten). ilspycmd needs the runtime it was built for: note what it says with only
    a newer one.
+   Seen 2026-12-22 on Windows 11: ilspycmd 11.3 showed IL and C# with runtimes 10 and 11
+   installed (`rung6_tests`); only a newer runtime was not set up. A kept server document is
+   read-only and replaced (`documents::a_kept_document_is_read_only_and_can_be_kept_again`).
+   Fixed: the view's build and ilspycmd started with no `CREATE_NO_WINDOW`. The document in the
+   app was not seen.
 8. EF Core's commands: the two steps in a run tab, `dotnet-ef.exe` from the folder above, a
    local tool through `dotnet tool run`; a path with a space in the project's folder.
+   Seen 2026-12-22 on Windows 11: dotnet-ef 11.0.1 over EF Core 10.0.2 added a migration and
+   updated a SQLite database in a folder `My Blog` (`ef::tests`). The run tab was not seen.
 9. The NuGet Packages tool: `dotnet list <sln> package --format json` read with CRLF output;
    a click on a row opens the reference's line; "Check Packages" from the tree.
+   Seen 2026-12-22 on Windows 11: `dotnet list package --format json` is read (`packages`
+   tests); a folder source prints as `C:/…/feed`, forward slashes. The tool was not seen.
 10. F# Interactive: `dotnet fsi --nologo --readline-` on pipes with no console window; the
     sentinel found with CRLF line ends; Ctrl+C (there is no SIGINT on Windows: note whether
     Interrupt does anything, and that Restart always does).
+    Seen 2026-12-22 on Windows 11: F# Interactive ends its own lines with CRLF on pipes; an
+    entry's output kept a `\r` (fixed: CRLF read as LF, `sentinel::Crlf`). Interrupt does
+    nothing and says to restart. `dotnet fsi` runs `dotnet exec fsi.dll` as a child that a kill
+    left running (fixed: a Job Object; `ctrl_c_is_refused_in_words_and_a_kill_still_ends_all`).
 11. A stack frame's link in a run's output: `in C:\…\Program.cs:line 12` (a drive letter's
     colon inside the path) opens the file at the line; the test jump between `Foo.cs` and
     `FooTests.cs`; Paste JSON as Classes from the Windows clipboard.
+    Seen 2026-12-22 on Windows 11: `in C:\…\Program.cs:line 12` and a folder with a space are
+    one link at the line (`links::a_windows_frames_drive_is_part_of_its_path`). The test jump
+    joined `tests/FooTests.cs` onto the root with a `/` (fixed: part by part; compiled, not
+    seen). The classes from JSON compile (`rung6_tests`); the clipboard was not seen.
 
 macOS (Intel and Apple Silicon): items 1 to 11 with the paths' usual forms (the user's
 `NuGet.Config` is `~/.nuget/NuGet/NuGet.Config`, WEEP's folders under `~/Library`), Ctrl+C in

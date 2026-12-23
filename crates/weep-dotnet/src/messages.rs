@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(
             row(&d),
             (
-                "/w/src/FLib/Library.fs".into(),
+                cwd.join("src/FLib/Library.fs").display().to_string(),
                 4,
                 13,
                 "dotnet::FS0025",
@@ -224,6 +224,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!((row(&d).3, row(&d).5), ("dotnet::CS1030", false));
+    }
+
+    /// Windows' lines (SDK 11.0.101 on Windows 11, seen): the drive's
+    /// colon is no category's, the place is the file's with its
+    /// backslashes, and the summary's repeat counts once.
+    #[cfg(windows)]
+    #[test]
+    fn windows_lines_keep_their_drive_and_count_once() {
+        let cwd = Path::new(r"C:\w");
+        let line = r"C:\w\src\Lib\Class1.cs(25,31): error CS0029: Cannot implicitly convert type 'string' to 'int' [C:\w\src\Lib\Lib.csproj]";
+        let d = read(line, cwd).unwrap();
+        assert_eq!(
+            row(&d),
+            (
+                r"C:\w\src\Lib\Class1.cs".into(),
+                25,
+                31,
+                "dotnet::CS0029",
+                "Cannot implicitly convert type 'string' to 'int'",
+                true
+            )
+        );
+        let d = read(
+            r"C:\My Projects\a\a.csproj : error MSB4236: The SDK 'Example.Sdk/1.0.0' specified could not be found. [C:\My Projects\Demo.sln]",
+            cwd,
+        )
+        .unwrap();
+        assert_eq!(
+            (row(&d).0.as_str(), row(&d).1, row(&d).3),
+            (r"C:\My Projects\a\a.csproj", 1, "dotnet::MSB4236")
+        );
+        let d = read(
+            r"src\B.cs(2,3): warning CS0168: unused [C:\w\B.csproj]",
+            cwd,
+        )
+        .unwrap();
+        assert_eq!(row(&d).0, r"C:\w\src\B.cs");
+        let mut reader = Reader::new(cwd);
+        assert!(reader.feed(line).is_some());
+        assert!(reader.feed("Build FAILED.").is_none());
+        assert!(reader.feed(&format!("{line}\r")).is_none());
     }
 
     #[test]

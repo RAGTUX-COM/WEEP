@@ -224,12 +224,12 @@ mod tests {
     #[test]
     fn a_text_solutions_projects_and_their_folders() {
         let found = sln(SLN, Path::new("/w/demo"));
-        let rows: Vec<(&str, &str, Vec<&str>)> = found
+        let rows: Vec<(&str, &Path, Vec<&str>)> = found
             .iter()
             .map(|p| {
                 (
                     p.name.as_str(),
-                    p.path.to_str().unwrap(),
+                    p.path.as_path(),
                     p.folders.iter().map(String::as_str).collect(),
                 )
             })
@@ -237,13 +237,13 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("App", "/w/demo/src/App/App.csproj", vec!["src"]),
+                ("App", Path::new("/w/demo/src/App/App.csproj"), vec!["src"]),
                 (
                     "Lib.Tests",
-                    "/w/demo/tests/Lib.Tests/Lib.Tests.csproj",
+                    Path::new("/w/demo/tests/Lib.Tests/Lib.Tests.csproj"),
                     vec!["tests"]
                 ),
-                ("FLib", "/w/other/FLib.fsproj", vec![]),
+                ("FLib", Path::new("/w/other/FLib.fsproj"), vec![]),
             ]
         );
         assert!(sln("", Path::new("/w")).is_empty());
@@ -265,12 +265,12 @@ mod tests {
   <Project />
 </Solution>"#;
         let found = slnx(text, Path::new("/w"));
-        let rows: Vec<(&str, &str, Vec<&str>)> = found
+        let rows: Vec<(&str, &Path, Vec<&str>)> = found
             .iter()
             .map(|p| {
                 (
                     p.name.as_str(),
-                    p.path.to_str().unwrap(),
+                    p.path.as_path(),
                     p.folders.iter().map(String::as_str).collect(),
                 )
             })
@@ -278,14 +278,14 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("App", "/w/src/App/App.csproj", vec!["src"]),
-                ("FLib", "/w/src/FLib/FLib.fsproj", vec!["src"]),
+                ("App", Path::new("/w/src/App/App.csproj"), vec!["src"]),
+                ("FLib", Path::new("/w/src/FLib/FLib.fsproj"), vec!["src"]),
                 (
                     "Lib.Tests",
-                    "/w/tests/Lib.Tests/Lib.Tests.csproj",
+                    Path::new("/w/tests/Lib.Tests/Lib.Tests.csproj"),
                     vec!["tests", "unit"]
                 ),
-                ("Gen", "/w/tools/Gen/Gen.csproj", vec![]),
+                ("Gen", Path::new("/w/tools/Gen/Gen.csproj"), vec![]),
             ]
         );
     }
@@ -313,5 +313,46 @@ mod tests {
         assert!(missing.starts_with("None.sln: "), "{missing}");
         std::fs::write(root.join("bad.slnf"), "{}").unwrap();
         assert!(projects(&root.join("bad.slnf")).is_err());
+    }
+
+    /// Windows: a solution in a folder with a drive and a space, its paths
+    /// in backslashes (as Visual Studio and `dotnet sln add` write them)
+    /// or slashes, `..` taken out; the paths are Windows' own, each project
+    /// file found on the disk.
+    #[cfg(windows)]
+    #[test]
+    fn windows_solutions_paths_are_the_disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("My Demo");
+        for p in [r"src\App", r"tests\Lib.Tests", r"other"] {
+            std::fs::create_dir_all(root.join(p)).unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        for p in [
+            r"My Demo\src\App\App.csproj",
+            r"My Demo\tests\Lib.Tests\Lib.Tests.csproj",
+            r"other\FLib.fsproj",
+        ] {
+            std::fs::write(dir.path().join(p), "<Project />").unwrap();
+        }
+        std::fs::write(root.join("Demo.sln"), SLN).unwrap();
+        std::fs::write(
+            root.join("Demo.slnx"),
+            "<Solution><Folder Name=\"/src/\"><Project Path=\"src\\App\\App.csproj\" /></Folder><Project Path=\"tests/Lib.Tests/Lib.Tests.csproj\" /></Solution>",
+        )
+        .unwrap();
+        let sln = projects(&root.join("Demo.sln")).unwrap();
+        let slnx = projects(&root.join("Demo.slnx")).unwrap();
+        let app = format!(r"{}\src\App\App.csproj", root.display());
+        let tests = format!(r"{}\tests\Lib.Tests\Lib.Tests.csproj", root.display());
+        let flib = format!(r"{}\other\FLib.fsproj", dir.path().display());
+        let names = |l: &[Listed]| {
+            l.iter()
+                .map(|p| p.path.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&sln), [app.clone(), tests.clone(), flib]);
+        assert_eq!(names(&slnx), [app, tests]);
+        assert!(sln.iter().chain(&slnx).all(|p| p.path.is_file()));
     }
 }

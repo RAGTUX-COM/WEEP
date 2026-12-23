@@ -285,7 +285,8 @@ fn both(
 fn the_commands_on_a_sqlite_project() {
     let Some((folder, ef)) = primed() else { return };
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("Blog");
+    // A folder with a space in its name: every line quotes it as one word.
+    let dir = root.path().join("My Blog");
     let project = dir.join("Blog.csproj");
     write(&project, BLOG);
     write(&dir.join("Program.cs"), PROGRAM_CS);
@@ -341,4 +342,18 @@ fn the_commands_on_a_sqlite_project() {
     assert!(left.is_empty(), "{left:?}");
     // No restore was asked of the network: the project's own config
     // clears every source, and the build carried `--no-restore`.
+}
+
+/// Windows: a tool published per runtime leaves a `.cmd` shim in the
+/// `--tool-path` folder, no `.exe` (ilspycmd 11.3 with SDK 11.0.101,
+/// seen); WEEP's folder's is found all the same.
+#[cfg(windows)]
+#[test]
+fn a_cmd_shim_in_weeps_folder_is_found() {
+    let root = tempfile::tempdir().unwrap();
+    let own = root.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    let shim = own.join("dotnet-ef.cmd");
+    std::fs::write(&shim, "@echo off\r\n").unwrap();
+    assert_eq!(find(root.path(), Some(&own), None), Some(Program::At(shim)));
 }

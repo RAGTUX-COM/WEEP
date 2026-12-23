@@ -137,7 +137,7 @@ fn adapter() -> Option<AdapterCommand> {
 /// a feed.
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = resolved(dir.path());
     std::fs::write(
         root.join("nuget.config"),
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration><packageSources><clear /></packageSources></configuration>\n",
@@ -202,7 +202,10 @@ fn project_with(
         ],
         env,
     );
-    dir.join("bin/Debug/net10.0").join(format!("{name}.dll"))
+    dir.join("bin")
+        .join("Debug")
+        .join("net10.0")
+        .join(format!("{name}.dll"))
 }
 
 fn at(line: usize) -> SourceBreakpoint {
@@ -392,8 +395,10 @@ fn a_csharp_program_stops_with_its_frames_variables_and_values() {
         Event::ExceptionFilters(f) => Some(f.clone()),
         _ => None,
     });
-    let ids: Vec<&str> = filters.iter().map(|f| f.filter.as_str()).collect();
-    assert_eq!(ids, ["user-unhandled", "all"]);
+    // In either order: netcoredbg 3.1.3's Windows build says `all` first.
+    let mut ids: Vec<&str> = filters.iter().map(|f| f.filter.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["all", "user-unhandled"]);
     let (reason, thread, _) = s.stopped().expect("the breakpoint");
     assert_eq!(reason, "breakpoint");
     let frames = s.frames(thread);
@@ -532,7 +537,7 @@ fn an_fsharp_program_stops_and_evaluates_what_csharp_shares() {
         fsproj,
         &[("Program.fs", FS_PROGRAM)],
     );
-    let source = root.join("FsApp/Program.fs");
+    let source = root.join("FsApp").join("Program.fs");
     let launch = Launch::new("FsApp", &dll, &root.join("FsApp"));
     let mut s = Session::start(
         &adapter,
@@ -575,7 +580,7 @@ fn a_running_program_is_attached_to_by_its_process_id() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = folder();
     let dll = project(&root, "Loop", "csproj", EXE, &[("Program.cs", LOOP)]);
-    let source = root.join("Loop/Program.cs");
+    let source = root.join("Loop").join("Program.cs");
     let pid_file = root.join("loop.pid");
     // Its apphost (named as the project), as a user's program runs.
     let apphost = dll.with_extension("");
@@ -601,8 +606,9 @@ fn a_running_program_is_attached_to_by_its_process_id() {
         assert!(Instant::now() < deadline, "the program never wrote its pid");
         std::thread::sleep(Duration::from_millis(50));
     };
-    // Known as .NET's though named as its project (on Linux, by its maps).
-    if cfg!(target_os = "linux") {
+    // Known as .NET's though named as its project (on Linux by its maps,
+    // on Windows by its `coreclr.dll`).
+    if cfg!(any(target_os = "linux", windows)) {
         assert!(dotnet::is_dotnet("Loop", pid));
     }
     let start = weep_dap::attach_to(weep_dap::NETCOREDBG, "Loop", pid, &root)
@@ -633,7 +639,7 @@ fn closing_an_attached_session_leaves_the_program_running() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = folder();
     let dll = project(&root, "Loop", "csproj", EXE, &[("Program.cs", LOOP)]);
-    let source = root.join("Loop/Program.cs");
+    let source = root.join("Loop").join("Program.cs");
     let pid_file = root.join("loop.pid");
     let apphost = dll.with_extension("");
     let mut cmd = std::process::Command::new(&apphost);
@@ -717,7 +723,7 @@ fn a_test_host_waiting_for_its_debugger_is_attached_to() {
         &[("Tests.cs", TESTS)],
         &nuget,
     );
-    let source = root.join("XTests/Tests.cs");
+    let source = root.join("XTests").join("Tests.cs");
     let mut cmd = std::process::Command::new("dotnet");
     cmd.args([
         "test",
@@ -802,13 +808,19 @@ fn gone(pid: u32) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether a process is gone (Windows: no longer running).
+#[cfg(windows)]
+fn gone(pid: u32) -> bool {
+    !weep_toolchain::job::alive(pid)
+}
+
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_killed_session_takes_the_program_it_launched_with_it() {
     let Some(adapter) = adapter() else { return };
     let (_dir, root) = folder();
     let dll = project(&root, "Loop", "csproj", EXE, &[("Program.cs", LOOP)]);
-    let source = root.join("Loop/Program.cs");
+    let source = root.join("Loop").join("Program.cs");
     let pid_file = root.join("loop.pid");
     let mut launch = Launch::new("Loop", &dll, &root);
     launch.args = vec![pid_file.display().to_string()];
@@ -831,5 +843,16 @@ fn a_killed_session_takes_the_program_it_launched_with_it() {
     while !gone(pid) {
         assert!(Instant::now() < deadline, "the program outlived netcoredbg");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
     }
 }

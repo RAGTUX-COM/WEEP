@@ -168,7 +168,7 @@ fn installation(root: &Path) -> Option<Toolchain> {
     if !dotnet.is_file() || !root.join("host").join("fxr").is_dir() {
         return None;
     }
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = super::canonical(root).unwrap_or_else(|_| root.to_path_buf());
     let dotnet = root.join(exe());
     let sdks = sdks_in(&root);
     let name = match sdks.is_empty() {
@@ -395,7 +395,7 @@ mod tests {
     }
 
     fn canonical(p: &Path) -> String {
-        std::fs::canonicalize(p).unwrap().display().to_string()
+        crate::dotnet::canonical(p).unwrap().display().to_string()
     }
 
     #[test]

@@ -327,6 +327,18 @@ mod tests {
         assert_eq!(find(None, None), None);
     }
 
+    /// Windows: ilspycmd 11.3 is published per runtime, and `dotnet tool
+    /// install --tool-path` leaves `ilspycmd.cmd` (no `.exe`) in the
+    /// folder (SDK 11.0.101, seen); it is found there.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_shim_in_weeps_folder_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("ilspycmd.cmd");
+        std::fs::write(&shim, "@echo off\r\n").unwrap();
+        assert_eq!(find(Some(dir.path()), None), Some(shim));
+    }
+
     /// ilspycmd 9.1's IL of the whole assembly, as printed (shortened).
     const IL: &str = "// IL code: App\n.class private auto ansi '<Module>'\n{\n} // end of class <Module>\n\n\
         .class public auto ansi beforefieldinit Demo.Shapes.Circle\n\textends [System.Runtime]System.Object\n{\n\

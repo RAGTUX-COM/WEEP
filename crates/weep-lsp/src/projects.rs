@@ -98,6 +98,22 @@ mod tests {
         assert!(solution.starts_with("file://") && solution.ends_with("/w/App.sln"));
     }
 
+    /// Windows: the solution's address has the drive (lowercase, as every
+    /// URI WEEP writes), forward slashes and a space escaped.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_solution_is_opened_by_its_file_uri() {
+        let root = PathBuf::from(r"C:\My Demo");
+        let (method, params) = opening(
+            &open(),
+            &root,
+            files(&root, &["App.sln", r"src\App\App.csproj"]),
+        )
+        .unwrap();
+        assert_eq!(method, "solution/open");
+        assert_eq!(params["solution"], "file:///c:/My%20Demo/App.sln");
+    }
+
     #[test]
     fn none_or_several_solutions_open_every_project() {
         let root = std::env::temp_dir().join("w");

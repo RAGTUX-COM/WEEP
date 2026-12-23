@@ -21,10 +21,8 @@ fn csharpier() -> &'static Cli {
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+    // `csharpier.exe`, `dotnet.exe` on Windows.
+    weep_toolchain::find_on(name, std::env::var_os("PATH").as_deref())
 }
 
 /// Runs the found CSharpier on `text` as the file `file`, with `more`
@@ -51,7 +49,7 @@ fn csharpier_beside_its_configuration_formats_unsaved_text() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let file = root.join("src").join("A.cs");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     // Not the project's yet: nothing runs under Auto.
@@ -94,13 +92,18 @@ fn csharpier_beside_its_configuration_formats_unsaved_text() {
 }
 
 /// The `.nupkg` nixpkgs' CSharpier was built from, in the folder of the
-/// tool it installed: a package source of one package.
+/// tool it installed: a package source of one package. Else (Windows,
+/// any `dotnet tool install --tool-path`) the one in the tool folder's
+/// own `.store`.
 fn nixpkgs_package_folder() -> Option<PathBuf> {
-    let program = std::fs::canonicalize(on_path("csharpier")?).ok()?;
-    let store = program
+    // Without Windows' `\\?\`, which NuGet takes for no folder.
+    let program = weep_toolchain::dotnet::canonical(&on_path("csharpier")?).ok()?;
+    let nix = program
         .parent()?
         .parent()?
         .join("lib/csharpier/.store/csharpier");
+    let beside = program.parent()?.join(".store").join("csharpier");
+    let store = if nix.is_dir() { nix } else { beside };
     for version in std::fs::read_dir(&store).ok()?.flatten() {
         let inner = version.path().join("csharpier");
         for folder in std::fs::read_dir(&inner).ok()?.flatten() {
@@ -128,7 +131,7 @@ fn csharpier_as_the_projects_local_tool_runs_through_dotnet_tool_run() {
     };
     let version = source.file_name().unwrap().to_string_lossy().to_string();
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = resolved(dir.path());
     let home = root.join("home");
     let packages = home.join("nuget");
     let project = root.join("repo");
@@ -179,8 +182,9 @@ fn csharpier_as_the_projects_local_tool_runs_through_dotnet_tool_run() {
         .unwrap();
     assert!(
         out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 
     let mut found = dotnet_local_tool(
@@ -195,4 +199,15 @@ fn csharpier_as_the_projects_local_tool_runs_through_dotnet_tool_run() {
         panic!("no text");
     };
     assert!(new.starts_with("class A\n{\n    void f()\n"), "{new}");
+}
+
+/// A folder as the .NET tools name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// MSBuild takes for a relative path (`MSB4019` on `\\%3f\C:\…`).
+fn resolved(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(dir).unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
 }

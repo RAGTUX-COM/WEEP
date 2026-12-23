@@ -177,9 +177,9 @@ pub fn host_pid(line: &str) -> Option<u32> {
 }
 
 /// Whether a running process is a .NET program: the `dotnet` host by its
-/// name, or (on Linux, where the process's maps can be read) any program
-/// with the runtime loaded (`libcoreclr.so`), an apphost named as its
-/// project among them.
+/// name, or any program with the runtime loaded (on Linux `libcoreclr.so`
+/// in the process's maps, on Windows `coreclr.dll` among its modules), an
+/// apphost named as its project among them.
 pub fn is_dotnet(process: &str, pid: u32) -> bool {
     let file = process
         .rsplit(['/', '\\'])
@@ -193,6 +193,12 @@ pub fn is_dotnet(process: &str, pid: u32) -> bool {
         if let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) {
             return maps_hold_runtime(&maps);
         }
+    }
+    // Windows: a program's apphost (`Loop.exe`) has the runtime's
+    // `coreclr.dll` loaded.
+    #[cfg(windows)]
+    if weep_toolchain::job::has_module(pid, "coreclr.dll") {
+        return true;
     }
     false
 }

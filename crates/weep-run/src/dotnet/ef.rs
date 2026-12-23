@@ -224,8 +224,10 @@ pub fn find(dir: &Path, own: Option<&Path>, path: Option<&OsStr>) -> Option<Prog
     if let Some(manifest_dir) = local_tool(dir) {
         return Some(Program::LocalTool { dir: manifest_dir });
     }
-    let exe = if cfg!(windows) { "dotnet-ef.exe" } else { TOOL };
-    if let Some(shim) = own.map(|o| o.join(exe)).filter(|p| p.is_file()) {
+    // On Windows `dotnet-ef.exe`, or `dotnet-ef.cmd` where the tool is
+    // published per runtime (as ilspycmd 11 is: `dotnet tool install
+    // --tool-path` leaves a `.cmd` shim then, seen with SDK 11.0.101).
+    if let Some(shim) = own.and_then(|o| weep_toolchain::find_on(TOOL, Some(o.as_os_str()))) {
         return Some(Program::At(shim));
     }
     weep_toolchain::find_on(TOOL, path).map(Program::At)

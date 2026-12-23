@@ -1,7 +1,9 @@
 //! A console's process: the interpreter running its driver on pipes, under
 //! the workspace's chosen toolchain (`weep_toolchain::resolve`, as every
 //! process of a language's tools starts), in a process group of its own so
-//! that Ctrl+C reaches it and what it started, and a restart ends them all.
+//! that Ctrl+C reaches it and what it started, and a restart ends them all
+//! (on Windows a Job Object, which a restart ends whole; Ctrl+C has no
+//! signal to send there).
 //!
 //! What it writes is read on worker threads into [`Event`]s, which the
 //! owner takes with [`Session::poll`] when `wake` says something arrived.
@@ -13,7 +15,7 @@
 //! after each entry ([`crate::sentinel`], F# Interactive's).
 
 use crate::frame::{request, Event, Reader};
-use crate::sentinel::{Merge, PromptFilter, Sentinel};
+use crate::sentinel::{Crlf, Merge, PromptFilter, Sentinel};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -148,7 +150,8 @@ impl Session {
                     Protocol::Sentinel(s) => Some(PromptFilter::new(s.prompt)),
                     Protocol::Driver => None,
                 };
-                read_frames(out, false, &tx, &wake, |events, end| {
+                let crlf = matches!(protocol, Protocol::Sentinel(_));
+                read_frames(out, false, crlf, &tx, &wake, |events, end| {
                     let Protocol::Sentinel(s) = protocol else {
                         return events;
                     };
@@ -174,7 +177,7 @@ impl Session {
             readers.push(std::thread::spawn(move || match protocol {
                 Protocol::Driver => read_text(err, &tx, &wake),
                 // The sentinel's done frame comes on this stream too.
-                Protocol::Sentinel(s) => read_frames(err, true, &tx, &wake, |events, _| {
+                Protocol::Sentinel(s) => read_frames(err, true, true, &tx, &wake, |events, _| {
                     lock(&merge).feed(events, true, s.status)
                 }),
             }));
@@ -332,6 +335,9 @@ impl Session {
     }
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.kill();
@@ -343,16 +349,19 @@ fn lock(merge: &Mutex<Merge>) -> std::sync::MutexGuard<'_, Merge> {
 }
 
 /// Reads a stream of frames and raw bytes (raw bytes as the error stream's
-/// output when `error`), each piece's events through `map` (`true` at the
-/// stream's end) and on to the owner.
+/// output when `error`; each CRLF made LF first when `crlf`, [`Crlf`]),
+/// each piece's events through `map` (`true` at the stream's end) and on
+/// to the owner.
 fn read_frames(
     mut stream: impl Read,
     error: bool,
+    crlf: bool,
     tx: &Sender<Event>,
     wake: &Wake,
     mut map: impl FnMut(Vec<Event>, bool) -> Vec<Event>,
 ) {
     let mut reader = Reader::default();
+    let mut lines = Crlf::default();
     let mut buf = [0u8; 8192];
     let as_stream = |events: Vec<Event>| -> Vec<Event> {
         events
@@ -368,12 +377,19 @@ fn read_frames(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        for e in map(as_stream(reader.feed(&buf[..n])), false) {
+        let events = if crlf {
+            reader.feed(&lines.feed(&buf[..n]))
+        } else {
+            reader.feed(&buf[..n])
+        };
+        for e in map(as_stream(events), false) {
             let _ = tx.send(e);
         }
         wake();
     }
-    for e in map(as_stream(reader.finish()), true) {
+    let mut events = reader.feed(&lines.finish());
+    events.extend(reader.finish());
+    for e in map(as_stream(events), true) {
         let _ = tx.send(e);
     }
 }

@@ -233,6 +233,8 @@ more_sections = [
 install = { line = "dotnet tool install --global roslyn-language-server --version 5.8.0-1.26252.1 (or: dotnet tool install --global csharp-ls)", into_folder = { manager = "dotnet", packages = ["roslyn-language-server@5.8.0-1.26252.1"] } }
 logged = [
     { starts = "[LanguageServerProjectLoader] Project ", ends = " has unresolved dependencies", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" },
+    # roslyn-ls 5.13 (`roslyn-language-server` 5.13.0-1.26514.10) logs it under this category.
+    { starts = "[LanguageServerProjectSystem] Project ", ends = " has unresolved dependencies", says = "{} is not restored: its packages are missing until it is (dotnet restore). WEEP does not restore by itself" },
 ]
 # Documents that are no files: csharp-ls' decompiled types (`csharp:`, with
 # `metadata-uris` on) and roslyn-ls' source generators' output
