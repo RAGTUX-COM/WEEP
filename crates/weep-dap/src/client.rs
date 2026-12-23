@@ -953,6 +953,9 @@ impl Connection {
         while let Ok(line) = self.stderr.try_recv() {
             if !line.trim().is_empty() {
                 events.push(Event::Error(format!("{}: {line}", self.name)));
+                if let Some(words) = self.lldb.then(|| missing_python(&line)).flatten() {
+                    events.push(Event::Error(words));
+                }
             }
         }
         let mut closed = false;
@@ -1404,10 +1407,7 @@ impl Connection {
                     if let Some(pages) = self.pages.as_mut() {
                         pages.clear();
                     }
-                    let sigstop = reason == "exception"
-                        && description
-                            .as_deref()
-                            .is_some_and(|d| d.contains("SIGSTOP"));
+                    let sigstop = is_interrupt_stop(&reason, description.as_deref());
                     // lldb-dap reports a watchpoint's stop as a "breakpoint"
                     // described "watchpoint 1", with no hit ids.
                     let watchpoint = reason == "breakpoint"
@@ -2525,10 +2525,40 @@ fn command_line(command: &str, lldb: bool) -> String {
     }
 }
 
-/// The LLDB command that sets the panic's regex breakpoint.
+/// What WEEP says after lldb-dap's line for a Python DLL its LLDB could not
+/// load (LLVM's Windows builds load `python3.dll` when LLDB starts, older
+/// ones `python3NN.dll`, and end at once without it: seen 2026-12-22 with
+/// LLVM 23.1.5 and no Python on `PATH`). `None` for any other line.
+fn missing_python(line: &str) -> Option<String> {
+    let dll = line.split("could not load '").nth(1)?.split('\'').next()?;
+    let lower = dll.to_ascii_lowercase();
+    if !(lower.starts_with("python") && lower.ends_with(".dll")) {
+        return None;
+    }
+    // estimate: the words.
+    Some(format!(
+        "lldb-dap ended: its LLDB needs Python ({dll}) and finds none. Install Python \
+         for Windows and put it on PATH, or unpack Python's embeddable package into a \
+         folder named lldb-python beside weep.exe."
+    ))
+}
+
+/// Whether a stop is the one lldb-dap reports for a pause or a stop on
+/// entry: an "exception" described "signal SIGSTOP" on Linux and macOS,
+/// "interrupt" on Windows (LLDB 23, seen 2026-12-22). Only taken for one
+/// while a pause or an entry stop is waited for.
+fn is_interrupt_stop(reason: &str, description: Option<&str>) -> bool {
+    reason == "exception" && description.is_some_and(|d| d.contains("SIGSTOP") || d == "interrupt")
+}
+
+/// The LLDB command that sets the panic's regex breakpoint. On Windows it
+/// binds at the function's first instruction (`-K false`): past the
+/// prologue LLDB 23 picks, from the PDB's lines, a place inside an
+/// inlined `abort_internal` that a panic never reaches (seen 2026-12-22).
 fn panic_breakpoint_command(condition: Option<&str>) -> String {
+    let skip = if cfg!(windows) { " -K false" } else { "" };
     let mut line = format!(
-        "{COMMAND_ESCAPE}breakpoint set -N {PANIC_BREAKPOINT_NAME} -r \"{RUST_PANIC_REGEX}\""
+        "{COMMAND_ESCAPE}breakpoint set -N {PANIC_BREAKPOINT_NAME}{skip} -r \"{RUST_PANIC_REGEX}\""
     );
     if let Some(c) = condition.map(str::trim).filter(|c| !c.is_empty()) {
         let c = c.replace('\\', "\\\\").replace('"', "\\\"");
@@ -2569,6 +2599,43 @@ mod tests {
             [llvm, runtime]
         );
         assert!(lldb_path(&exe, &extended).is_none());
+    }
+
+    #[test]
+    fn a_missing_python_is_said_in_words() {
+        let line = "could not load 'python3.dll': python3.dll: Can't open: The specified \
+                    module could not be found.  (0x7E)";
+        let words = missing_python(line).unwrap();
+        assert!(words.contains("(python3.dll)") && words.contains("lldb-python"));
+        assert!(missing_python("could not load 'python310.dll': gone").is_some());
+        assert!(missing_python("warning: could not locate the Python runtime library").is_none());
+        assert!(missing_python("could not load 'liblldb.dll': gone").is_none());
+    }
+
+    #[test]
+    fn a_pause_is_known_by_each_systems_words() {
+        assert!(is_interrupt_stop("exception", Some("signal SIGSTOP")));
+        assert!(is_interrupt_stop("exception", Some("interrupt")));
+        assert!(!is_interrupt_stop(
+            "exception",
+            Some("Exception 0xc0000005")
+        ));
+        assert!(!is_interrupt_stop("exception", None));
+        assert!(!is_interrupt_stop("breakpoint", Some("interrupt")));
+    }
+
+    #[test]
+    fn the_panic_breakpoint_is_a_named_regex_one() {
+        let line = panic_breakpoint_command(Some("n == \"x\""));
+        let skip = if cfg!(windows) { " -K false" } else { "" };
+        assert_eq!(
+            line,
+            format!(
+                "`breakpoint set -N weep_rust_panic{skip} -r \"{RUST_PANIC_REGEX}\" \
+                 -c \"n == \\\"x\\\"\""
+            )
+        );
+        assert!(!panic_breakpoint_command(Some("  ")).contains(" -c "));
     }
 
     #[test]

@@ -479,9 +479,45 @@ fn setup(dir: &Path, command: &Command) -> Setup {
     }
 }
 
-#[cfg(unix)]
+/// Windows has no helper script: the helper is a program that calls
+/// [`command::helper_main`] first thing in `main`, as WEEP does, named by
+/// `WEEP_TEST_HELPER`.
+#[cfg(windows)]
+fn windows_helper() -> Option<PathBuf> {
+    let helper = std::env::var_os("WEEP_TEST_HELPER").map(PathBuf::from);
+    if !helper.as_deref().is_some_and(Path::is_file) {
+        eprintln!("skipped: WEEP_TEST_HELPER names no program calling helper_main");
+        return None;
+    }
+    helper
+}
+
+#[cfg(windows)]
+fn setup(_dir: &Path, command: &Command) -> Setup {
+    Setup {
+        helper: windows_helper(),
+        triple: Some(host_triple(command).expect("rustc -vV names the host")),
+    }
+}
+
+/// Whether the helper tests can run here.
+fn helper_here() -> bool {
+    #[cfg(windows)]
+    {
+        windows_helper().is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        cfg!(unix)
+    }
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
+    if !helper_here() {
+        return;
+    }
     let dir = workspace();
     // macOS's temporary directory is behind a link, and cargo names the
     // real one.
@@ -525,7 +561,11 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
         "{out}"
     );
     let err = text(&events, Stream::Stderr);
-    assert!(err.contains("Running unittests src/lib.rs"), "{err}");
+    let sep = std::path::MAIN_SEPARATOR;
+    assert!(
+        err.contains(&format!("Running unittests src{sep}lib.rs")),
+        "{err}"
+    );
     assert!(err.contains("Doc-tests fx_a"), "{err}");
 
     // One test is mended and one is deleted; then the failed ones rerun.
@@ -556,14 +596,16 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     let (events, code) = run(&again, &mut tree);
     tree.finish_run(true);
     assert_eq!(code, Some(101), "{}", text(&events, Stream::Stderr));
-    // Exactly the failed tests ran, and the failed doctest's file.
+    // Exactly the failed tests ran, and the failed doctest's file (named
+    // `a\src\lib.rs` on Windows).
+    let doc = |rest: &str| format!("a{sep}src{sep}lib.rs - {rest}");
     assert_eq!(
         finished(&events),
         [
-            "a/src/lib.rs - (line 3)",
-            "a/src/lib.rs - add (line 13)",
-            "a/src/lib.rs - add (line 9)",
-            "a/src/lib.rs - shapes::Square (line 21)",
+            doc("(line 3)").as_str(),
+            doc("add (line 13)").as_str(),
+            doc("add (line 9)").as_str(),
+            doc("shapes::Square (line 21)").as_str(),
             "integ_fail",
             "tests::fails_eq",
             "tests::fails_ne",
@@ -650,9 +692,12 @@ fn the_same_workspace_reports_as_text_without_a_helper() {
     assert_eq!(rows(&tree), ROWS);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
+    if !helper_here() {
+        return;
+    }
     let dir = workspace();
     let root = real(dir.path());
     let source = cargo(
@@ -691,7 +736,10 @@ fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
     assert_eq!(
         node.test.as_ref().unwrap().location,
         Some(Location {
-            path: "a/src/lib.rs".into(),
+            // As rustc names the file: `a\src\lib.rs` on Windows.
+            path: ["a", "src", "lib.rs"]
+                .join(std::path::MAIN_SEPARATOR_STR)
+                .into(),
             line,
             column: 12
         })
@@ -857,9 +905,12 @@ fn nextest_reports_and_reruns_where_it_is_installed() {
 /// package with one passing and one failing test, the whole run, the
 /// listing after it, then the failed test again. The tree keeps the test
 /// that did not run again with its last result, and counts it.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn rerun_failed_keeps_the_passed_test_of_a_package_beside_it() {
+    if !helper_here() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = real(dir.path());
     std::fs::write(root.join("Cargo.toml"), manifest("tfx", "2021")).unwrap();

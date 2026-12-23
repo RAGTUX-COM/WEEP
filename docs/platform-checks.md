@@ -65,6 +65,54 @@ and Win32 as Wine has them; nothing about Windows' own behaviour.
   why it skipped. These are the first runs of js-debug over a named pipe (the review's B5).
   `cargo test -p weep-dap --lib server::` and `cargo test -p weep-toolchain job::` (CI runs
   them too) are the named pipe's and the Job Object's own tests.
+
+  Seen 2026-12-22, on Windows 11 (x64, Rust 1.100 MSVC, Node 24, js-debug 1.117.0 installed
+  by weep-dap's own `install` into a scratch `WEEP_TEST_ADAPTERS`, Edge as `WEEP_TEST_BROWSER`,
+  Vitest, Jest, Mocha and TypeScript in a scratch `WEEP_TEST_NODE_MODULES`):
+  - `--lib`: 119 passed. `--lib server::`: 11 passed. weep-toolchain `job::`: 4 passed.
+  - `--test js`: 15 passed, none skipped. Four were the tests', fixed: the temporary folder
+    canonical with `\\?\` (js-debug and LLDB answer such a path otherwise), `alive` through
+    `kill -0` (no `kill` on Windows: `wait_gone` passed for nothing; now `tasklist`), npm's and
+    tsc's `.cmd` shims not looked for, `node_modules` linked by a symbolic link only (now a
+    junction). js-debug says a child session's breakpoint verified after the stop, not before:
+    the test waits for it. `killing_the_client_process_kills_the_server_and_the_debuggees` now
+    runs on Windows too (TerminateProcess, as Task Manager's End task): it passes.
+  - `--test lldb` with LLVM 23.1.5's lldb-dap: 22 passed (`kill_ends_the_session_at_once` and
+    `the_lldb_python_folder_stays_out_of_the_programs_path` now run on Windows). Why CI's
+    sessions end at once: LLVM's Windows lldb loads `python3.dll` as LLDB starts and crashes
+    without it (`could not load 'python3.dll'`, exception 0xC06D007E). With a Python on `PATH`,
+    or the embeddable package in `lldb-python` beside the program, sessions run. The client now
+    says so after lldb-dap's line. Whether the runner's image lacks a Python LLVM can load is not
+    seen; CI's exclusion stays until a run there shows it.
+  - Found in `--test lldb` and fixed: a pause stops as "exception" described "interrupt", not
+    "signal SIGSTOP" (now "pause"); the Rust panic breakpoint bound past the prologue, inside an
+    inlined `abort_internal` no panic reaches (now `-K false` on Windows). The tests' own: C built
+    with `cc` and `unistd.h` (now LLVM's `clang`, a `unistd.h` of the test's), programs without
+    `.exe`, the C runtime's frames named after files on no disk, the loader's worker threads and
+    one `RtlUserThreadStart` root in the parallel stacks, the attach's stop on the thread Windows
+    starts to break in (`DbgBreakPoint`).
+  - LLDB's own on Windows, noted in the tests: a detach ends the attached program (0xC0000354,
+    `process detach` in lldb itself too); a step in stops in Rust's drop glue whatever the
+    step-avoid regex (`^.*$` too). Under load (20 sessions at once) one run's early `threads`
+    was answered "Process is not running."; alone it passed four times.
+  - The Rust rows, real cargo 1.100 and rust-analyzer: weep-toolchain 91 passed; weep-cargo 34
+    and its five test files 15 passed (one test expected Unix's join, fixed); weep-lsp's
+    rust-analyzer and clangd tests passed (its 8 failures are C#'s, Python's and the
+    preview's); weep-run's libtest tests passed, the helper's three among them, with a program
+    that calls `helper_main` first as WEEP's `main` does, named by `WEEP_TEST_HELPER` (they
+    skip without it on Windows; their expected `src/lib.rs` now `src\lib.rs` there). The
+    helper itself in the release build, a GUI program, is not run. weep-run's other 10 failures
+    are the Go, .NET and JVM rows' tests.
+  - Line ends: a clone with `core.autocrlf=true` (CRLF checkout) ran the workspace's tests but
+    `weep` and `weep-dap`: three more failed than in the LF worktree, each over its data's
+    `\r\n` (`weep-syntax` `blocks_comments_and_brackets_fold`, `weep-pack`
+    `a_user_pack_may_replace_a_disabled_bundled_one`, `weep-run`
+    `mstests_short_names_wait_for_its_file`). A `.gitattributes` now checks text out with LF
+    everywhere; the MSTest console fixture, mixed on purpose, stays as it is. With it the
+    same clone checks out LF and the three pass.
+  - This machine's clang finds Visual Studio 2026 Community, which has no C++ tools, and links
+    nothing outside a developer environment; the tests ran with Build Tools 2022's `LIB` and
+    `INCLUDE`.
 - **macOS**, with the same tools: `cargo test -p weep-dap --test js`.
 
 ## Web
@@ -76,22 +124,39 @@ Windows:
    `weep-dap-<WEEP's process id>-<n>-<16 hex digits>`, and
    `Get-NetTCPConnection -State Listen -OwningProcess <id>` for the js-debug `node` WEEP
    started (Task Manager's Details, its command line ends in the pipe's name) lists nothing.
+   Tests, 2026-12-22, on Windows 11: js-debug's sessions over the named pipe stop at
+   breakpoints, in child sessions and forks (`tests/js.rs`, 15 passed); the pipe's own tests
+   pass. The listings with WEEP running are still to do.
 2. Stop the session: `Get-Process node` shows neither js-debug's nor the program's `node`.
+   Tests, 2026-12-22, on Windows 11: `stopping_leaves_no_process_behind` passes (the server
+   and both `node` processes gone, by `tasklist`).
 3. Debug it again, and while it is stopped end WEEP from Task Manager (End task). Within a
    second `Get-Process node` shows neither, and the pipe is gone (B6: the Job Object).
+   Tests, 2026-12-22, on Windows 11: the session's owner ended by TerminateProcess
+   (`killing_the_client_process_kills_the_server_and_the_debuggees`) leaves neither the
+   server nor the debuggees; `job::` passes. WEEP itself ended from Task Manager is still to do.
 4. Debug a Vitest test from its run icon (the runner's fork is a child session, a second
    connection to the pipe). It stops in the test.
+   Tests, 2026-12-22, on Windows 11: `a_vitest_test_stops_in_the_runners_fork` and
+   `a_jest_test_stops` pass. The run icon is still to do.
 5. Debug a `browser` row (Edge or Chrome). It stops in the page's script; Stop closes the
    browser; ending WEEP from Task Manager closes it too. If the browser does not start at
    all, note it: running inside the job is the new thing.
+   Tests, 2026-12-22, on Windows 11: headless Edge starts inside the job and stops in the
+   page's script (`a_page_stops_in_a_headless_browser`); after Stop no `msedge` with the test's
+   profile was left (looked at by hand: the test checks it on Linux only). The window and the
+   end from Task Manager are still to do.
 6. Set `WEEP_DAP_TCP=1` before starting WEEP and debug the `node` row again: it stops, and
    `Get-NetTCPConnection` now lists js-debug's port on 127.0.0.1.
+   Tests, 2026-12-22, on Windows 11: `server::tests::a_server_is_reached_over_tcp_too` passes.
 7. Open the attach dialog (a `nodeAttach` row with no `pid`, or the attach action). The
    process list shows; no console window flashes up (`tasklist`).
    On Windows 11 (2026-12-22), below the GUI only: `tasklist /fo csv /nh` gives the quoted
    rows `parse_tasklist` reads (`"System","4","Services","0","14,748 K"`), and the listing's
    spawn sets `CREATE_NO_WINDOW` (`attach_popup.rs`, read). The dialog and the flash: not
    seen, still open.
+   Tests, 2026-12-22, on Windows 11: an attach by the inspector's port passes; the attach by
+   id is Unix's only in the tests. The dialog is still to do.
 8. With `vscode-langservers-extracted` not installed and `npm` on `PATH`, open an `.html`
    file and click the notification's "Install into WEEP's folder". No console window
    appears; "Installed …" follows and the HTML server answers (completion after `<`).
@@ -221,8 +286,18 @@ Windows (LLVM's installer: clangd and lldb-dap on `PATH`):
    colours need the GUI: open.
 4. Build a program with `clang -g -o hello.exe hello.c`, a `command` row naming
    `hello.exe`: Debug it from Run & Debug. It stops at a breakpoint with its variables.
+   Tests, 2026-12-22, on Windows 11: a C program built with LLVM 23.1.5's `clang -g -O0`,
+   launched through weep-dap's client, stops at its breakpoint with `x = 41` (`int`), steps,
+   evaluates and exits with its code (`c_breakpoint_frames_variables_step_and_exit`). lldb-dap
+   needs a Python it can load (`python3.dll`): without one it crashes as LLDB starts, and WEEP
+   now says what to do after its line. The row and the window are still to do.
 5. If an `lldb-python` folder sits beside `lldb-dap.exe` (LLVM builds that link one Python):
    the debugged program prints its `PATH` without that folder (commit `77d3142`).
+   The code looks beside WEEP's own executable, not beside `lldb-dap.exe` (README, "lldb-python").
+   Tests, 2026-12-22, on Windows 11: Python 3.14.2's embeddable package unpacked as
+   `lldb-python` beside the test's executable, no Python on `PATH`: every lldb test passes, and
+   the launched program's `PATH` is the test's own, without the folder
+   (`the_lldb_python_folder_stays_out_of_the_programs_path`).
 
 CMake (rungs 2, 3 and 5; Visual Studio's Build Tools and Kitware's CMake, first outside a
 developer prompt, then inside one with Ninja on `PATH`):

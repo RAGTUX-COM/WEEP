@@ -82,10 +82,38 @@ fn adapter() -> Option<AdapterCommand> {
     found
 }
 
-/// A scratch folder (canonical) holding `files`, and a scratch home in it.
+/// A program on `PATH`; on Windows also npm's `.cmd` shims (`npm.cmd`,
+/// `node_modules\.bin\tsc.cmd`).
+fn on_path(name: &str) -> Option<PathBuf> {
+    weep_dap::find_on_path(name).or_else(|| {
+        let path = std::env::var_os("PATH")?;
+        cfg!(windows)
+            .then(|| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(format!("{name}.cmd")))
+                    .find(|candidate| candidate.is_file())
+            })
+            .flatten()
+    })
+}
+
+/// `dir` canonical, on Windows without the `\\?\` prefix canonicalizing
+/// gives: WEEP hands adapters the paths a workspace was opened with.
+fn canonical(dir: &Path) -> PathBuf {
+    let path = dir.canonicalize().unwrap();
+    #[cfg(windows)]
+    if let Some(plain) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        if plain.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(plain);
+        }
+    }
+    path
+}
+
+/// A scratch folder ([`canonical`]) holding `files`, and a scratch home in it.
 fn fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = canonical(dir.path());
     for (name, text) in files {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -319,13 +347,21 @@ fn alive(pid: u32) -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
     }
 }
 
@@ -390,10 +426,27 @@ fn a_script_stops_in_a_child_session_and_its_fork_in_another() {
     let first = weep_dap::session_of(thread);
     assert!(first >= 1, "the stop is a child session's: {thread}");
     assert_eq!(hit, vec![breakpoint]);
-    // The breakpoint was verified by the child, under the owner's id.
-    assert!(s.seen.iter().any(|e| matches!(e,
+    // The breakpoint was verified by the child, under the owner's id (on
+    // Windows js-debug may say so after the stop).
+    let verified = |s: &Session| {
+        s.seen.iter().any(|e| {
+            matches!(e,
         Event::BreakpointChanged { path: Some(p), breakpoint: b }
-            if *p == source && b.id == Some(breakpoint) && b.verified)));
+            if *p == source && b.id == Some(breakpoint) && b.verified)
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !verified(&s) && Instant::now() < deadline {
+        s.pump(Duration::from_millis(50));
+    }
+    assert!(
+        verified(&s),
+        "{:#?}",
+        s.seen
+            .iter()
+            .filter(|e| !matches!(e, Event::Output { .. }))
+            .collect::<Vec<_>>()
+    );
 
     let threads = s.threads();
     assert_eq!(threads.len(), 1, "{threads:?}");
@@ -586,13 +639,13 @@ fn a_typescript_file_stops_where_it_was_written() {
 #[test]
 fn compiled_typescript_stops_in_its_source_through_the_map() {
     let Some(adapter) = adapter() else { return };
-    if weep_dap::find_on_path("tsc").is_none() {
+    let Some(tsc) = on_path("tsc") else {
         eprintln!("skipped: no tsc on PATH (nix-shell -p typescript)");
         return;
-    }
+    };
     let (_dir, root) = fixture(&[("src/area.ts", TYPED)]);
     let source = root.join("src/area.ts");
-    let built = std::process::Command::new("tsc")
+    let built = std::process::Command::new(tsc)
         .args(["--sourceMap", "--outDir", "out", "--rootDir", "src"])
         .args(["--target", "es2020", "--module", "commonjs", "src/area.ts"])
         .current_dir(&root)
@@ -684,7 +737,6 @@ fn helper_launches_and_waits() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn killing_the_client_process_kills_the_server_and_the_debuggees() {
     use std::io::{BufRead, BufReader};
@@ -713,7 +765,8 @@ fn killing_the_client_process_kills_the_server_and_the_debuggees() {
     }
     assert_eq!(pids.len(), 3, "the helper said its pids");
     assert!(pids.iter().all(|p| alive(*p)));
-    // SIGKILL: no destructor runs in the helper.
+    // SIGKILL (on Windows TerminateProcess, as Task Manager's End task):
+    // no destructor runs in the helper.
     helper.kill().unwrap();
     helper.wait().unwrap();
     wait_gone(&pids, "after the owner was killed");
@@ -722,7 +775,7 @@ fn killing_the_client_process_kills_the_server_and_the_debuggees() {
 #[test]
 fn a_command_line_is_debugged_through_its_node_children() {
     let Some(adapter) = adapter() else { return };
-    let Some(npm) = weep_dap::find_on_path("npm") else {
+    let Some(npm) = on_path("npm") else {
         eprintln!("skipped: no npm on PATH");
         return;
     };
@@ -799,11 +852,21 @@ fn a_runners_test_stops(package: &str, entry: &str, manifest: &str, test: &str, 
     #[cfg(unix)]
     std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
     // Windows makes a symbolic link only with Developer Mode on (or as an
-    // administrator).
+    // administrator); a junction, which npm itself links with, needs neither.
     #[cfg(windows)]
     if let Err(e) = std::os::windows::fs::symlink_dir(&modules, root.join("node_modules")) {
-        eprintln!("skipped: no link to the runner's node_modules: {e}");
-        return;
+        let junction = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(root.join("node_modules"))
+            .arg(&modules)
+            .stdout(std::process::Stdio::null())
+            .status();
+        if !junction.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no link to the runner's node_modules: {e}");
+            return;
+        }
     }
     let source = root.join("sum.test.js");
     let mut line = vec![root.join("node_modules").join(entry).display().to_string()];
