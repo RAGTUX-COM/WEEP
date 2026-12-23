@@ -197,6 +197,12 @@ while True:
 fn fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    // Without the `\\?\` Windows' canonical form has: a workspace is
+    // opened by its plain path, and Python spells its files so.
+    let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => root,
+    };
     for (name, text) in files {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -435,7 +441,11 @@ fn alive(pid: u32) -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        weep_toolchain::job::alive(pid)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -1167,7 +1177,8 @@ fn closing_an_attached_session_leaves_the_process_running() {
     let Some(adapter) = adapter(&root) else {
         return;
     };
-    if weep_dap::find_on_path("gdb").is_none() {
+    // On Windows debugpy injects itself without gdb.
+    if cfg!(not(windows)) && weep_dap::find_on_path("gdb").is_none() {
         eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
         return;
     }
@@ -1215,7 +1226,8 @@ fn a_running_process_is_attached_to_by_its_id() {
     let Some(adapter) = adapter(&root) else {
         return;
     };
-    if weep_dap::find_on_path("gdb").is_none() {
+    // On Windows debugpy injects itself without gdb.
+    if cfg!(not(windows)) && weep_dap::find_on_path("gdb").is_none() {
         eprintln!("skipped: debugpy attaches to a process through gdb, and none is on PATH");
         return;
     }
@@ -1261,6 +1273,43 @@ fn a_running_process_is_attached_to_by_its_id() {
     s.terminated();
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "the process goes on after the detach");
+}
+
+/// Windows names a file in any case: a workspace opened in another case
+/// than the disk's (`c:\users\...`) still stops at its breakpoints, in the
+/// launched file and in a child's; the frames give the file in the disk's
+/// own case (the app's debugger takes it back to the workspace's spelling
+/// through the canonical path, `debugger.rs`' `respell`).
+#[cfg(windows)]
+#[test]
+fn a_workspace_in_another_case_stops_and_its_frames_are_in_the_disks_case() {
+    let (_dir, real) = fixture(&[
+        ("parent.py", PARENT),
+        ("child.py", CHILD),
+        ("main.py", MAIN),
+    ]);
+    let root = PathBuf::from(real.display().to_string().to_lowercase());
+    assert_ne!(root, real);
+    let Some(adapter) = adapter(&root) else {
+        return;
+    };
+    for (program, name, line) in [
+        ("main.py", "main.py", CALL_LINE),
+        ("parent.py", "child.py", CHILD_LINE),
+    ] {
+        let source = root.join(name);
+        let start = python::launch(&file(&root, program));
+        let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(line)])]);
+        let (reason, thread, _) = s.stopped();
+        assert_eq!(reason, "breakpoint", "{program}");
+        let (_, _, path, at_line) = s.top_frame(thread);
+        assert_eq!(
+            (path.as_deref(), at_line),
+            (Some(real.join(name).as_path()), line),
+            "{program}"
+        );
+        s.client.kill();
+    }
 }
 
 #[test]

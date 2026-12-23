@@ -676,11 +676,12 @@ pub fn install_args(package: &weep_lang::Package, folder: &Path) -> Option<Vec<S
 
 /// The program `name` a package manager put into `folder` when it
 /// installed there: npm's `node_modules/.bin`, uv's `bin` (`pip install
-/// --target` puts a package's programs there, `Scripts` on Windows).
+/// --target` puts a package's programs there; on Windows too with uv
+/// 0.10.11, 2026-12-22, and `Scripts` is still looked in, pip's name).
 fn package_bin(manager: &str, folder: &Path, name: &str) -> Option<PathBuf> {
     let bins: &[&str] = match manager {
         "npm" => &["node_modules/.bin"],
-        "uv" if cfg!(windows) => &["Scripts", "bin"],
+        "uv" if cfg!(windows) => &["bin", "Scripts"],
         "uv" => &["bin"],
         // `--tool-path` puts the shims in the folder itself, `GOBIN` the
         // programs `go install` builds.
@@ -2307,7 +2308,8 @@ mod tests {
             std::fs::write(&file, "").unwrap();
             file
         };
-        let uv_bin = own_folder(&own, ruff).join(if cfg!(windows) { "Scripts" } else { "bin" });
+        // uv 0.10's `--target` layout, on Windows too (2026-12-22).
+        let uv_bin = own_folder(&own, ruff).join("bin");
         let in_own = put(&uv_bin, "ruff");
         let npm_bin = own_folder(&own, pyright).join("node_modules").join(".bin");
         let pyright_own = put(&npm_bin, "basedpyright-langserver");

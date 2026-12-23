@@ -150,7 +150,30 @@ fn spellings(path: &Path) -> Vec<String> {
             out.push(real);
         }
     }
+    if cfg!(windows) {
+        // Python's paths never carry the verbatim `\\?\` that Windows'
+        // canonical form has, and Poetry hashes `os.path.normcase`'s, which
+        // is lower case there.
+        for text in out.clone() {
+            let plain = windows_plain(&text);
+            for spelling in [plain.clone(), plain.to_lowercase()] {
+                if !out.contains(&spelling) {
+                    out.push(spelling);
+                }
+            }
+        }
+    }
     out
+}
+
+/// A Windows path's text without its verbatim prefix: `\\?\C:\x` is
+/// `C:\x`, `\\?\UNC\server\share` is `\\server\share`.
+fn windows_plain(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_string()
+    }
 }
 
 /// The environment folders in `dir` whose names end in `-<hash>` or hold
@@ -589,6 +612,22 @@ mod tests {
             ),
             "7-3Q5t6R"
         );
+    }
+
+    #[test]
+    fn a_windows_path_is_spelled_as_python_spells_it() {
+        assert_eq!(windows_plain(r"\\?\C:\Users\a\proj"), r"C:\Users\a\proj");
+        assert_eq!(windows_plain(r"\\?\UNC\srv\share\p"), r"\\srv\share\p");
+        assert_eq!(windows_plain(r"C:\p"), r"C:\p");
+        if cfg!(windows) {
+            // Poetry hashes `os.path.normcase(os.path.realpath(cwd))`.
+            let dir = tempfile::tempdir().unwrap();
+            let real = std::fs::canonicalize(dir.path()).unwrap();
+            let all = spellings(&real);
+            let plain = windows_plain(&real.display().to_string());
+            assert!(all.contains(&plain), "{all:?}");
+            assert!(all.contains(&plain.to_lowercase()), "{all:?}");
+        }
     }
 
     #[test]

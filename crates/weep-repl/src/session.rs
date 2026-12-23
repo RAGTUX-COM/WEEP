@@ -65,6 +65,13 @@ pub struct Session {
     input: Option<Sender<Vec<u8>>>,
     events: Receiver<Event>,
     protocol: Protocol,
+    /// Windows: the job the process and all it starts run in (`None` where
+    /// none could be made).
+    #[cfg(windows)]
+    job: Option<weep_toolchain::job::Job>,
+    #[cfg(not(windows))]
+    #[allow(dead_code)]
+    job: Option<()>,
 }
 
 impl Session {
@@ -105,7 +112,15 @@ impl Session {
                 });
             }
         }
-        let mut child = cmd.spawn().map_err(|e| {
+        // Windows: a Job Object stands for the group, so a restart ends what
+        // the code started too; the console of its own that CREATE_NO_WINDOW
+        // gives it is where Ctrl+C goes ([`Session::interrupt`]).
+        #[cfg(windows)]
+        let spawned =
+            weep_toolchain::job::Job::spawn(&mut cmd, 0x0800_0000 /* CREATE_NO_WINDOW */);
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn().map(|child| (child, None::<()>));
+        let (mut child, job) = spawned.map_err(|e| {
             if spec.cwd.is_dir() {
                 format!("could not start {}: {e}", program.display())
             } else {
@@ -199,6 +214,7 @@ impl Session {
             input,
             events: rx,
             protocol: spec.protocol,
+            job,
         };
         if let Protocol::Sentinel(s) = spec.protocol {
             // The REPL says it is up through the ready frame this prints.
@@ -248,8 +264,25 @@ impl Session {
 
     /// Ctrl+C: SIGINT to the process group. The driver turns it into a
     /// `KeyboardInterrupt` in the running code; idle, it ignores it.
-    /// Windows has no such signal for a process without a console: `Err`.
+    /// Windows has no such signal for a process without a console of
+    /// WEEP's: the driver is asked by a frame, and sends the Ctrl+C event
+    /// to the console it has of its own, which its code's processes share.
+    /// A REPL without a driver cannot be asked there: `Err`.
     pub fn interrupt(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            if !matches!(child.try_wait(), Ok(None)) {
+                return Err("the console has ended".into());
+            }
+            drop(child);
+            match self.protocol {
+                Protocol::Driver => self.send(request('c', "")),
+                Protocol::Sentinel(_) => {
+                    Err("interrupting is not possible here; restart the console".into())
+                }
+            }
+        }
         #[cfg(unix)]
         {
             // Under the lock the waiter cannot reap it meanwhile, so the id
@@ -267,7 +300,7 @@ impl Session {
             }
             Err(std::io::Error::last_os_error().to_string())
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             Err("interrupting is not possible here; restart the console".into())
         }
@@ -280,11 +313,20 @@ impl Session {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         // Reaped already: its id may be another's now.
         if !matches!(child.try_wait(), Ok(None)) {
+            // What its code left running lives on, as a group's does.
+            #[cfg(windows)]
+            if let Some(job) = self.job.take() {
+                job.let_go();
+            }
             return;
         }
         #[cfg(unix)]
         unsafe {
             libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
         }
         let _ = child.kill();
     }

@@ -278,11 +278,25 @@ fn extra_paths_reach_a_coverage_run() {
 fn a_missing_coverage_module_is_said_with_its_install_line() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let made = std::process::Command::new("python3")
-        .args(["-m", "venv", "--without-pip"])
-        .arg(root.join("env"))
-        .status();
-    if !made.is_ok_and(|s| s.success()) {
+    // `python3`, else Windows' `python`, that is an interpreter (no
+    // version manager's shim, not the Windows Store's stub).
+    let python = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .flat_map(|dir| {
+                ["python3", "python"]
+                    .map(|n| weep_toolchain::find_on(n, Some(dir.as_os_str())))
+                    .into_iter()
+                    .flatten()
+            })
+            .find(|p| !weep_toolchain::python::is_shim(p))
+    });
+    let made = python.map(|python| {
+        std::process::Command::new(python)
+            .args(["-m", "venv", "--without-pip"])
+            .arg(root.join("env"))
+            .status()
+    });
+    if !made.is_some_and(|m| m.is_ok_and(|s| s.success())) {
         eprintln!("skipped: no python3 to make a bare venv with");
         return;
     }
@@ -304,13 +318,18 @@ fn a_missing_coverage_module_is_said_with_its_install_line() {
     assert!(pytest.contains("pip install pytest-cov"), "{pytest}");
     let unittest = unittest.unwrap_err();
     assert!(unittest.contains("coverage is not installed"), "{unittest}");
-    // Nothing was installed into it.
-    let site = std::fs::read_dir(root.join("env/lib"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path().join("site-packages"))
-        .next()
-        .unwrap();
+    // Nothing was installed into it (`Lib\site-packages` on Windows,
+    // `lib/python3.x/site-packages` elsewhere).
+    let site = if cfg!(windows) {
+        root.join("env").join("Lib").join("site-packages")
+    } else {
+        std::fs::read_dir(root.join("env/lib"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("site-packages"))
+            .next()
+            .unwrap()
+    };
     let names: Vec<String> = std::fs::read_dir(site)
         .unwrap()
         .flatten()

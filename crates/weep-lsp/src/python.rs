@@ -53,10 +53,31 @@ struct Fixture {
     app: Uri,
 }
 
+/// The first `python3` or `python` on `PATH` that is an interpreter (no
+/// version manager's shim, not the Windows Store's stub).
+fn python_on_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .flat_map(|dir| {
+            ["python3", "python"]
+                .map(|n| weep_toolchain::find_on(n, Some(dir.as_os_str())))
+                .into_iter()
+                .flatten()
+        })
+        .find(|p| !weep_toolchain::python::is_shim(p))
+}
+
 fn fixture() -> Option<Fixture> {
-    let python = servers::find_on_path("python3")?;
+    let python = python_on_path()?;
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap().join("ws");
+    let real = std::fs::canonicalize(dir.path()).unwrap();
+    // A workspace is opened by its plain path, without the `\\?\` of
+    // Windows' canonical form.
+    let real = match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => real,
+    };
+    let root = real.join("ws");
     std::fs::create_dir_all(&root).unwrap();
     let venv = root.with_file_name("env");
     let made = std::process::Command::new(&python)
@@ -142,6 +163,18 @@ fn open(h: &mut Harness, uri: &Uri, text: &str) {
         });
 }
 
+/// Whether two `file:` URIs name one file, as the app compares them (by
+/// path: Pyright writes a Windows drive `file:///c%3A/...`).
+fn same_file(a: &Uri, b: &Uri) -> bool {
+    match (crate::path(a), crate::path(b)) {
+        (Some(a), Some(b)) if cfg!(windows) => a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy()),
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// The first diagnostics for `uri` that `good` accepts.
 fn diagnostics(
     h: &mut Harness,
@@ -150,7 +183,7 @@ fn diagnostics(
     good: impl Fn(&[Diagnostic]) -> bool,
 ) -> Vec<Diagnostic> {
     h.wait(secs, |e| match e {
-        Event::Diagnostics(p) if &p.uri == uri && good(&p.diagnostics) => {
+        Event::Diagnostics(p) if same_file(&p.uri, uri) && good(&p.diagnostics) => {
             Some(p.diagnostics.clone())
         }
         _ => None,
@@ -372,7 +405,7 @@ fn the_checkers_settings_reach_it() {
     open(&mut h, &fx.app, APP);
     // Something is published (the file was checked), and no mismatch.
     let published = h.wait(60, |e| match e {
-        Event::Diagnostics(p) if p.uri == fx.app => Some(p.diagnostics.clone()),
+        Event::Diagnostics(p) if same_file(&p.uri, &fx.app) => Some(p.diagnostics.clone()),
         _ => None,
     });
     let published = published.expect("nothing published for app.py");
@@ -381,7 +414,7 @@ fn the_checkers_settings_reach_it() {
         .events
         .iter()
         .filter_map(|e| match e {
-            Event::Diagnostics(p) if p.uri == fx.app => Some(p.diagnostics.clone()),
+            Event::Diagnostics(p) if same_file(&p.uri, &fx.app) => Some(p.diagnostics.clone()),
             _ => None,
         })
         .next_back()
@@ -423,7 +456,7 @@ fn start_with(
 /// import on line 0 is not resolved (`None`: nothing published).
 fn unresolved_import(h: &mut Harness, uri: &Uri, secs: u64) -> Option<bool> {
     let first = h.wait(secs, |e| match e {
-        Event::Diagnostics(p) if &p.uri == uri => Some(p.diagnostics.clone()),
+        Event::Diagnostics(p) if same_file(&p.uri, uri) => Some(p.diagnostics.clone()),
         _ => None,
     })?;
     h.settle(3);
@@ -431,7 +464,7 @@ fn unresolved_import(h: &mut Harness, uri: &Uri, secs: u64) -> Option<bool> {
         .events
         .iter()
         .filter_map(|e| match e {
-            Event::Diagnostics(p) if &p.uri == uri => Some(p.diagnostics.clone()),
+            Event::Diagnostics(p) if same_file(&p.uri, uri) => Some(p.diagnostics.clone()),
             _ => None,
         })
         .next_back()
@@ -576,6 +609,8 @@ fn the_import_paths_go_where_each_row_says() {
         (config, sections)
     };
     let at = |p: &str| json!(root.join(p).display().to_string());
+    // A folder that is already absolute (`/abs/x` is not, on Windows).
+    let abs = if cfg!(windows) { r"C:\abs\x" } else { "/abs/x" };
     // No key: the common `tests` (no `src` here) for the checker, nothing
     // for Ruff.
     let none = serde_json::Map::new();
@@ -590,7 +625,7 @@ fn the_import_paths_go_where_each_row_says() {
     assert!(paths(&off, pyright).0.get("analysis").is_none());
     // The key's folders, the user's own list first.
     let set = serde_json::Map::from_iter([
-        ("python.extraPaths".to_string(), json!(["lib", "/abs/x"])),
+        ("python.extraPaths".to_string(), json!(["lib", abs])),
         (
             "weep.basedpyright.analysis.extraPaths".to_string(),
             json!(["mine"]),
@@ -599,13 +634,13 @@ fn the_import_paths_go_where_each_row_says() {
     let (config, _) = paths(&set, pyright);
     assert_eq!(
         config["analysis"]["extraPaths"],
-        json!(["mine", at("lib"), "/abs/x", at("tests")])
+        json!(["mine", at("lib"), abs, at("tests")])
     );
     // Ruff: its defaults first; a `configuration` naming a file is left.
     let (config, _) = paths(&set, ruff);
     assert_eq!(
         config["configuration"]["src"],
-        json!([root.display().to_string(), at("src"), at("lib"), "/abs/x"])
+        json!([root.display().to_string(), at("src"), at("lib"), abs])
     );
     let mut file = set.clone();
     file.insert("weep.ruff.configuration".into(), json!("ruff.toml"));

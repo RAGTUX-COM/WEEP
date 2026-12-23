@@ -170,6 +170,10 @@ pub struct Env {
     /// Variables set for the project tools asked ([`managers::asked`]):
     /// none but in tests, which point their folders into a scratch one.
     pub tool_vars: Vec<(String, String)>,
+    /// Folders holding Windows installs, one folder each named `Python*`
+    /// (python.org's `Python312`, the Python install manager's
+    /// `pythoncore-3.14-64`) with `python.exe` in it; none elsewhere.
+    pub installs: Vec<PathBuf>,
 }
 
 impl Env {
@@ -184,7 +188,7 @@ impl Env {
         let data = var("XDG_DATA_HOME").or_else(|| under_home(".local/share"));
         let uv_python = var("UV_PYTHON_INSTALL_DIR").or_else(|| {
             if cfg!(windows) {
-                var("APPDATA").map(|a| a.join("uv").join("data").join("python"))
+                var("APPDATA").map(|a| uv_windows_python(&a.join("uv")))
             } else {
                 data.as_ref().map(|d| d.join("uv").join("python"))
             }
@@ -281,7 +285,38 @@ impl Env {
                 .ok()
                 .filter(|v| !v.is_empty()),
             tool_vars: Vec::new(),
+            installs: if cfg!(windows) {
+                // python.org's installer: `%LOCALAPPDATA%\Programs\Python`
+                // for the user, `%ProgramFiles%` for all users; the Python
+                // install manager: `%LOCALAPPDATA%\Python`.
+                [
+                    local_app_data
+                        .as_ref()
+                        .map(|l| l.join("Programs").join("Python")),
+                    var("ProgramFiles"),
+                    var("ProgramFiles(x86)"),
+                    local_app_data.as_ref().map(|l| l.join("Python")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            } else {
+                Vec::new()
+            },
         }
+    }
+}
+
+/// uv's managed interpreters' folder on Windows under `%APPDATA%\uv`:
+/// `data\python` when uv's older data folder `data` is there (uv keeps
+/// using it), else `python` (what `uv python dir` prints since uv moved
+/// off it).
+fn uv_windows_python(uv: &Path) -> PathBuf {
+    let legacy = uv.join("data");
+    if legacy.is_dir() {
+        legacy.join("python")
+    } else {
+        uv.join("python")
     }
 }
 
@@ -718,6 +753,39 @@ fn managed(manager: &str, versions: &Path, links: bool) -> Vec<Toolchain> {
     found
 }
 
+/// The Windows installs in `folder` ([`Env::installs`]): each folder named
+/// `Python*` (any case) with its own `python.exe`, an installation of its
+/// own (its folder and `Scripts` first on `PATH`), named
+/// `python.org:<folder>`. Its version waits for the probe (`Python312`
+/// says no patch release, the install manager's `pythoncore-3.14-64` none
+/// either).
+fn installs_in(folder: &Path) -> Vec<Toolchain> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with("python"))
+        .collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for (name, dir) in dirs {
+        let python = dir.join("python.exe");
+        if !python.is_file() || is_venv(&dir) || is_conda(&dir) {
+            continue;
+        }
+        let mut t = toolchain_at(&dir, Layout::Own, python);
+        t.key = format!("python.org:{name}");
+        t.short = name;
+        t.source = "python.org".into();
+        t.tag = Some("python.org".into());
+        out.push(t);
+    }
+    out
+}
+
 /// conda's environments: each install's base and `envs`, and those
 /// `environments.txt` lists. Named `conda:<name>` (`conda:base`); a name
 /// two of them share, and an environment made by its path, by its folder.
@@ -825,7 +893,18 @@ fn walk_path(env: &Env) -> Vec<OnPath> {
     let names = path_names();
     let mut out = Vec::new();
     for dir in std::env::split_paths(path) {
-        for name in &names {
+        // pyenv-win's shims are batch files (`python.bat`), which a bare
+        // `python` runs first from their folder.
+        let shims: &[&str] = if cfg!(windows) && is_shim(&dir.join("python.bat")) {
+            &["python.bat", "python3.bat"]
+        } else {
+            &[]
+        };
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(shims.iter().copied())
+        {
             let p = dir.join(name);
             if !p.is_file() {
                 continue;
@@ -1043,6 +1122,11 @@ pub fn discover_in(root: &Path, env: &Env) -> Discovery {
                 }
                 push(t, &mut found);
             }
+        }
+    }
+    for folder in &env.installs {
+        for t in installs_in(folder) {
+            push(t, &mut found);
         }
     }
     for t in conda_envs(env) {

@@ -21,7 +21,7 @@ def _weep_console():
         out.write(mark + kind.encode() + b":" + str(len(data)).encode() + b"\n" + data)
         out.flush()
 
-    def read_frame():
+    def read_raw():
         head = inp.readline()
         if not head:
             return None, ""
@@ -34,6 +34,60 @@ def _weep_console():
                 return None, ""
             data += more
         return kind, data.decode("utf-8", "replace")
+
+    # Ctrl+C: on Unix SIGINT to the process group. Windows has no such
+    # signal for a process without a console of WEEP's; the session sends a
+    # `c` frame instead, which a thread reading the frames turns into a
+    # Ctrl+C event on the console this process has of its own (started with
+    # CREATE_NO_WINDOW): it and what its code started get it, as a group
+    # gets SIGINT. Idle, the handler ignores it.
+    running = [False]
+    if sys.platform == "win32":
+        import io
+        import queue
+        import threading
+
+        # The frames' pipe on a descriptor of its own that no child gets:
+        # while a read waits on it, Windows holds up every other call on the
+        # same pipe, a child's start among them. The code's processes get
+        # NUL as their input (`dup2` sets the standard handle too).
+        # Unbuffered: a daemon thread blocked in a buffered reader's lock
+        # breaks the interpreter's shutdown (an exit(3) ends in a crash).
+        own = os.dup(0)
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        inp = io.FileIO(own, "rb", closefd=False)
+        frames = queue.Queue()
+
+        def pump():
+            while True:
+                kind, data = read_raw()
+                if kind == "c":
+                    if running[0]:
+                        try:
+                            os.kill(0, signal.CTRL_C_EVENT)
+                        except OSError:
+                            import _thread
+
+                            _thread.interrupt_main()
+                    continue
+                frames.put((kind, data))
+                if kind is None:
+                    return
+
+        threading.Thread(target=pump, name="weep-frames", daemon=True).start()
+
+        def read_frame():
+            # A short wait at a time, so a Ctrl+C is taken meanwhile.
+            while True:
+                try:
+                    return frames.get(timeout=0.1)
+                except queue.Empty:
+                    pass
+
+    else:
+        read_frame = read_raw
 
     class Buffer:
         def __init__(self, stream):
@@ -160,12 +214,14 @@ def _weep_console():
             interpreter.runcode(compile(ast.Interactive([last]), "<console>", "single"))
 
     def quiet():
+        running[0] = False
         if hasattr(signal, "SIGINT"):
             signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     def interruptible():
         if hasattr(signal, "SIGINT"):
             signal.signal(signal.SIGINT, signal.default_int_handler)
+        running[0] = True
 
     # Ctrl+C before the first run reaches nothing either.
     quiet()

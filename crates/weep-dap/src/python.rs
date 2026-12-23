@@ -419,9 +419,12 @@ fn toolchain_interpreter(dir: &Path) -> Option<PathBuf> {
 /// The interpreter for processes in `dir`: the workspace's chosen one,
 /// else `python3`, then `python` on `PATH`. `None` when there is none.
 pub fn interpreter(dir: &Path) -> Option<PathBuf> {
+    // A version manager's shim or the Windows Store's stub (which says
+    // Python is not installed, or opens the Store) is never run.
+    let real = |p: &PathBuf| !weep_toolchain::python::is_shim(p);
     toolchain_interpreter(dir)
-        .or_else(|| crate::find_on_path("python3"))
-        .or_else(|| crate::find_on_path("python"))
+        .or_else(|| crate::find_on_path("python3").filter(real))
+        .or_else(|| crate::find_on_path("python").filter(real))
 }
 
 /// The folders an interpreter imports installed packages from, as far as

@@ -131,10 +131,47 @@ fn duration(ms: Option<f64>) -> Option<Duration> {
 /// A file's name as its suite has it: against `root` when it is below
 /// it, with `/` between the folders; else as it is.
 pub(super) fn suite_name(file: &str, root: &Path) -> String {
-    match Path::new(file).strip_prefix(root) {
-        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
+    match below(Path::new(file), root) {
+        Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
         _ => file.to_string(),
     }
+}
+
+/// `path` relative to `root` when it is below it. On Windows, where names
+/// are the same in any case, regardless of case and of the verbatim
+/// `\\?\` either may carry (a tool prints `C:\w\t.py` for a root WEEP
+/// holds as `c:\w` or `\\?\C:\w`).
+fn below(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let plain = |p: &Path| {
+        let text = p.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+        PathBuf::from(text)
+    };
+    let (path, root) = (plain(path), plain(root));
+    let mut parts = path.components();
+    for want in root.components() {
+        let got = parts.next()?;
+        let same = got
+            .as_os_str()
+            .to_string_lossy()
+            .to_lowercase()
+            .replace('/', "\\")
+            == want
+                .as_os_str()
+                .to_string_lossy()
+                .to_lowercase()
+                .replace('/', "\\");
+        if !same {
+            return None;
+        }
+    }
+    Some(parts.as_path().to_path_buf())
 }
 
 /// The suites of a run: its files, in the order they were first heard of.
@@ -435,6 +472,30 @@ mod tests {
 
     fn feed(reader: &mut ProtocolReader, record: &str) -> Vec<TestEvent> {
         reader.feed(Stream::Stdout, &format!("{MARK}{record}"))
+    }
+
+    #[test]
+    fn a_suite_is_named_from_the_root() {
+        assert_eq!(
+            suite_name("/w/app/t/a.test.ts", Path::new("/w/app")),
+            "t/a.test.ts"
+        );
+        assert_eq!(suite_name("/x/a.ts", Path::new("/w/app")), "/x/a.ts");
+        if cfg!(windows) {
+            // A tool's spelling of the root in another case, or without
+            // the verbatim prefix WEEP's canonical root has.
+            for root in [r"c:\W\App", r"\\?\C:\w\app"] {
+                assert_eq!(
+                    suite_name(r"C:\w\app\tests\test_a.py", Path::new(root)),
+                    "tests/test_a.py",
+                    "{root}"
+                );
+            }
+            assert_eq!(
+                suite_name(r"C:\w\apps\t.py", Path::new(r"c:\w\app")),
+                r"C:\w\apps\t.py"
+            );
+        }
     }
 
     #[test]

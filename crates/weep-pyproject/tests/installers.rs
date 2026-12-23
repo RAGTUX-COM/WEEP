@@ -19,10 +19,19 @@ fn write(root: &Path, file: &str, text: &str) {
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+    // With Windows' `.exe`.
+    weep_toolchain::find_on(name, std::env::var_os("PATH").as_deref())
+}
+
+/// A scratch project folder, real (macOS' temporary folder is a link) and
+/// without the `\\?\` of Windows' canonical form, which a workspace's
+/// folder never has.
+fn project_dir(dir: &tempfile::TempDir) -> PathBuf {
+    let root = dir.path().canonicalize().unwrap();
+    match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => root,
+    }
 }
 
 /// Runs a launch's `command` row (`program`, `args`, `workingDir`) with
@@ -65,7 +74,7 @@ fn poetrys_install_line_is_poetrys() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = project_dir(&dir);
     write(
         &root,
         "pyproject.toml",
@@ -122,7 +131,7 @@ fn pdms_install_and_scripts_are_pdms() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = project_dir(&dir);
     write(
         &root,
         "pyproject.toml",
@@ -140,7 +149,7 @@ test = []
 lint = []
 
 [tool.pdm.scripts]
-start = "python -c 'print(42)'"
+start = 'python -c "print(42)"'
 "#,
     );
     write(&root, "src/dcalc/__init__.py", "");
@@ -168,7 +177,7 @@ fn hatchs_environments_and_scripts_are_hatchs() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = project_dir(&dir);
     write(
         &root,
         "pyproject.toml",
@@ -178,12 +187,12 @@ version = "2.0"
 
 [tool.hatch.envs.default]
 skip-install = true
-scripts = { hello = "python -c 'print(7)'" }
+scripts = { hello = 'python -c "print(7)"' }
 
 [tool.hatch.envs.lint]
 skip-install = true
 [tool.hatch.envs.lint.scripts]
-check = "python -c 'print(8)'"
+check = 'python -c "print(8)"'
 "#,
     );
     let home = root.join(".home");

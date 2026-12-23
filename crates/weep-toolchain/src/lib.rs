@@ -638,10 +638,21 @@ pub fn no_window(command: &mut std::process::Command) {
 }
 
 /// The first `name` (with the platform's executable suffixes) on `path`.
+/// On Windows the name as given only when it ends in one of them: a file
+/// without one (pyenv-win's shell-script shims beside their `.bat`) is no
+/// program Windows starts.
 pub fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
     let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{name}.exe"), format!("{name}.cmd"), name.into()]
+        let lower = name.to_ascii_lowercase();
+        let mut names = vec![format!("{name}.exe"), format!("{name}.cmd")];
+        if [".exe", ".cmd", ".bat", ".com"]
+            .iter()
+            .any(|s| lower.ends_with(s))
+        {
+            names.push(name.into());
+        }
+        names
     } else {
         vec![name.into()]
     };

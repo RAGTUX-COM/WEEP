@@ -102,6 +102,7 @@ impl Machine {
             workon_home: Some(home.join(".local/share/virtualenvs")),
             pipenv_venv_name: None,
             tool_vars: Vec::new(),
+            installs: Vec::new(),
         }
     }
 
@@ -406,6 +407,97 @@ fn pyenvs_shims_stand_for_its_global_version() {
     let found = discover_in(&root, &env);
     assert_eq!(found.detected, Some(key(&usr)));
     assert_eq!(found.reason.as_deref(), Some("PATH"));
+}
+
+/// pyenv-win's shims are batch files (`shims\python.bat`, and a shell
+/// script `python` beside it): first on PATH they stand for its global
+/// version, and neither is listed nor run.
+#[cfg(windows)]
+#[test]
+fn pyenv_wins_batch_shims_stand_for_its_global_version() {
+    let m = Machine::new();
+    let home = m.home();
+    m.install(".pyenv/versions/3.12.4");
+    m.install(".pyenv/versions/3.11.9");
+    let shims = home.join(".pyenv/shims");
+    for name in ["python", "python.bat", "python3", "python3.bat"] {
+        touch(&shims.join(name));
+    }
+    fs::write(home.join(".pyenv/version"), "3.11.9\n").unwrap();
+    let org = m.install("Programs/Python/Python313");
+    let env = Env {
+        installs: vec![home.join("Programs/Python")],
+        ..m.env(path_of(&[shims.clone(), org.clone()]))
+    };
+    let root = m.workspace();
+    let found = discover_in(&root, &env);
+    assert_eq!(
+        keys(&found),
+        ["pyenv:3.11.9", "pyenv:3.12.4", "python.org:Python313"]
+    );
+    assert_eq!(found.detected.as_deref(), Some("pyenv:3.11.9"));
+    assert_eq!(found.reason.as_deref(), Some("pyenv global"));
+    // Without the shims, python.org's install on PATH is the one, found
+    // by its folder.
+    let env = Env {
+        path: path_of(&[org.clone()]),
+        ..env
+    };
+    let found = discover_in(&root, &env);
+    assert_eq!(found.detected.as_deref(), Some("python.org:Python313"));
+    assert_eq!(found.reason.as_deref(), Some("PATH"));
+}
+
+/// python.org's installs (and the Python install manager's) are found in
+/// their folders whether or not they are on PATH; a folder of another
+/// name, or one without `python.exe`, is none.
+#[test]
+fn windows_installs_are_found_in_their_folders() {
+    let m = Machine::new();
+    let home = m.home();
+    let user = home.join("Programs/Python");
+    let py312 = user.join("Python312");
+    touch(&py312.join("python.exe"));
+    touch(&py312.join("Scripts").join("pip.exe"));
+    touch(&user.join("Python311-32").join("python.exe"));
+    fs::create_dir_all(user.join("Launcher")).unwrap();
+    fs::create_dir_all(user.join("Python310")).unwrap();
+    let manager = home.join("Python");
+    touch(&manager.join("pythoncore-3.14-64").join("python.exe"));
+    let env = Env {
+        installs: vec![user, manager],
+        ..m.env(None)
+    };
+    let found = discover_in(&m.workspace(), &env);
+    assert_eq!(
+        keys(&found),
+        [
+            "python.org:Python311-32",
+            "python.org:Python312",
+            "python.org:pythoncore-3.14-64"
+        ]
+    );
+    let t = found.find("python.org:Python312").unwrap();
+    assert_eq!(t.tag.as_deref(), Some("python.org"));
+    assert_eq!(t.short, "Python312");
+    assert_eq!(t.version, None, "known once it is asked");
+    assert_eq!(t.tool("python"), Some(py312.join("python.exe").as_path()));
+    assert!(t.env.is_empty(), "a base interpreter sets no variable");
+    if cfg!(windows) {
+        assert_eq!(t.path, vec![py312.clone(), py312.join("Scripts")]);
+        assert!(t.tool("pip").is_some());
+    }
+}
+
+/// uv on Windows keeps its interpreters in `%APPDATA%\uv\python`, or
+/// under its older `data` folder while that is there.
+#[test]
+fn uvs_windows_folder_follows_its_data_folder() {
+    let m = Machine::new();
+    let uv = m.home().join("uv");
+    assert_eq!(uv_windows_python(&uv), uv.join("python"));
+    fs::create_dir_all(uv.join("data")).unwrap();
+    assert_eq!(uv_windows_python(&uv), uv.join("data").join("python"));
 }
 
 /// What discovery says: the key detected, why, and what is missing.

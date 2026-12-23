@@ -7,8 +7,16 @@ use std::time::{Duration, Instant};
 
 /// A real `python3` on `PATH`, else the test says so and skips.
 fn python() -> Option<PathBuf> {
-    let found = weep_toolchain::find_on("python3", std::env::var_os("PATH").as_deref())
-        .or_else(|| weep_toolchain::find_on("python", std::env::var_os("PATH").as_deref()));
+    // A shim (pyenv's) or the Windows Store's stub is no interpreter.
+    let path = std::env::var_os("PATH");
+    let found = std::env::split_paths(path.as_deref().unwrap_or_default())
+        .flat_map(|dir| {
+            ["python3", "python"]
+                .map(|n| weep_toolchain::find_on(n, Some(dir.as_os_str())))
+                .into_iter()
+                .flatten()
+        })
+        .find(|p| !weep_toolchain::python::is_shim(p));
     if found.is_none() {
         eprintln!("skipped: no python3 on PATH");
     }
@@ -326,11 +334,11 @@ fn a_console_runs_entries_in_one_namespace() {
     // from.
     std::fs::write(root.path().join("helper.py"), "VALUE = 7\n").unwrap();
     let cwd = p.run("import os; os.getcwd()").0;
-    let want = format!(
-        "{:?}\n",
-        root.path().canonicalize().unwrap().display().to_string()
-    )
-    .replace('"', "'");
+    // Python's folder on Windows is without the `\\?\` of the canonical
+    // form.
+    let real = root.path().canonicalize().unwrap().display().to_string();
+    let real = real.strip_prefix(r"\\?\").unwrap_or(&real).to_string();
+    let want = format!("{real:?}\n").replace('"', "'");
     assert_eq!(cwd, want);
     assert_eq!(p.run("import helper; helper.VALUE").0, "7\n");
     // Unicode both ways.
@@ -343,7 +351,9 @@ fn a_console_runs_entries_in_one_namespace() {
     assert_eq!(out, "raw\n");
     let (out, _, _) =
         p.run("import subprocess, sys; r = subprocess.run([sys.executable, '-c', 'print(5)'])");
-    assert_eq!(out, "5\n");
+    // A child writes its own line ends (Windows' `\r\n`; the transcript
+    // drops the `\r`).
+    assert_eq!(out.replace("\r\n", "\n"), "5\n");
 }
 
 #[test]
@@ -385,7 +395,8 @@ fn input_asks_the_console_for_a_line() {
     assert_eq!(p.run("name, line").0, "('Ada', 'second\\n')\n");
 }
 
-#[cfg(unix)]
+/// On Unix through the process group's SIGINT; on Windows through the
+/// driver's Ctrl+C event on its own console.
 #[test]
 fn ctrl_c_interrupts_the_running_code_and_what_it_started() {
     let Some(python) = python() else { return };
@@ -405,7 +416,10 @@ fn ctrl_c_interrupts_the_running_code_and_what_it_started() {
     assert!(err.contains("KeyboardInterrupt"), "{err}");
     // A child process in the same group ends too.
     p.session
-        .execute("import subprocess\nprint('go')\nsubprocess.run(['sleep', '30'])")
+        .execute(
+            "import subprocess, sys\nprint('go')\n\
+             subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])",
+        )
         .unwrap();
     p.until(|e| matches!(e, Event::Output { text, .. } if text.contains("go")));
     std::thread::sleep(Duration::from_millis(300));
@@ -438,6 +452,29 @@ fn a_kill_ends_a_busy_console() {
     p.session.kill();
     let events = p.until(|e| matches!(e, Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Exited(c)) if *c != Some(0)));
+}
+
+/// A kill (a restart, the tab closed) ends what the code started too: the
+/// job on Windows.
+#[cfg(windows)]
+#[test]
+fn a_kill_ends_what_the_code_started() {
+    let Some(python) = python() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Probe::start(&python, root.path(), Vec::new());
+    let (out, _, _) = p.run(
+        "import subprocess, sys\n\
+         c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\nc.pid",
+    );
+    let pid: u32 = out.trim().parse().expect("a pid");
+    assert!(weep_toolchain::job::alive(pid));
+    p.session.kill();
+    p.until(|e| matches!(e, Event::Exited(_)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while weep_toolchain::job::alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!weep_toolchain::job::alive(pid), "the child is gone");
 }
 
 #[test]

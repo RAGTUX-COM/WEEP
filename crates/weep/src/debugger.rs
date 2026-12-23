@@ -743,11 +743,23 @@ fn verdicts(lines: &[usize], known: &HashMap<usize, bool>) -> Vec<bool> {
 }
 
 /// A canonical path the adapter gave, under one of `roots`' canonical
-/// spellings, in the root's own spelling.
+/// spellings, in the root's own spelling. A path in another spelling of
+/// the same file is made canonical first: Windows' adapters give the
+/// disk's case and no `\\?\` (debugpy's `C:\Users\…` for a workspace
+/// opened as `c:\users\…`), which would read as outside the workspace.
 fn respell(path: PathBuf, roots: &[(PathBuf, PathBuf)]) -> PathBuf {
     for (canonical, spelled) in roots {
         if let Ok(rest) = path.strip_prefix(canonical) {
             return spelled.join(rest);
+        }
+    }
+    if cfg!(windows) && !roots.is_empty() {
+        if let Ok(real) = path.canonicalize() {
+            for (canonical, spelled) in roots {
+                if let Ok(rest) = real.strip_prefix(canonical) {
+                    return spelled.join(rest);
+                }
+            }
         }
     }
     path

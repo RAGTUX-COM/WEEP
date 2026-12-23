@@ -319,23 +319,71 @@ one by `uv venv`, `pytest` and `debugpy` in them; basedpyright and Ruff):
    (`%LOCALAPPDATA%\Programs\Python\Python3xx`). **No console window** flashes while the
    interpreters are probed (`CREATE_NO_WINDOW` since 2026-12-20). The Microsoft Store's
    `WindowsApps\python.exe` stub, if on `PATH`, is not listed and the Store does not open.
+
+   Seen 2026-12-22, on Windows 11, at library level (`python::discover` and `probe` on a
+   scratch project): a `python -m venv` `.venv` and a `uv venv` `.venv` are detected, reason
+   `.venv`, `Scripts` on `PATH`, versions probed. python.org's 3.14 install was not found
+   before: fixed (`Env::installs`, `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%`,
+   `%ProgramFiles(x86)%`, `%LOCALAPPDATA%\Python`). The Store stub is on this `PATH` and not
+   listed; it was what weep-repl's tests and debugpy's `PATH` fallback ran (exit 9009): fixed,
+   `is_shim` passes it over. Open: the status item, "Toolchains", and no window flashing.
 2. uv's managed interpreters (`uv python install 3.12`) and pyenv-win's
    (`%USERPROFILE%\.pyenv\pyenv-win\versions`) are listed. The code looks for uv's in
    `%APPDATA%\uv\data\python` unless `UV_PYTHON_INSTALL_DIR` is set: compare with what
    `uv python dir` prints.
+
+   Seen 2026-12-22, on Windows 11 (uv 0.10.11): `uv python dir` prints
+   `%APPDATA%\uv\python`, not `uv\data\python`. Fixed: `%APPDATA%\uv\python`, and
+   `uv\data\python` only where `uv\data` exists (uv's old layout). A uv 3.13 is listed as
+   `uv 3.13.12`, its minor-version junction not twice. pyenv-win's 3.14.2 is listed; its
+   `shims` folder on `PATH` holds `python.bat` and extensionless shell scripts, and
+   `find_on` returned the shell script: fixed (on Windows `.exe`, `.cmd`, or a name that has
+   its extension), and `walk_path` takes `python.bat` as pyenv's shim, never run. Open: the
+   "Toolchains" list in the app.
 3. basedpyright's and Ruff's diagnostics show; with neither installed the notification's
    install (`uv pip install --target`) puts Ruff where WEEP then finds it (`Scripts` or
    `bin` under WEEP's `servers\ruff`: note which).
+
+   Seen 2026-12-22, on Windows 11: `uv pip install --target <folder> ruff` (uv 0.10.11)
+   puts `ruff.exe` in `bin`, not `Scripts`. `package_bin` now looks in `bin` first, then
+   `Scripts`. weep-lsp's `python` tests pass with basedpyright 1.x and Ruff 0.17.8 from uv's
+   tools: the chosen environment, settings, extra paths, lints, fixes, formatting. Two were
+   the tests' own: Pyright writes `file:///c%3A/...`, so they compare by path now, and
+   `/abs/x` is not absolute on Windows. Open: the diagnostics and the install notification in
+   the app.
 4. A `python` row and the main guard's icon run the file in a run tab; `python.extraPaths`
    reaches the program (`PYTHONPATH` joined with `;`).
+
+   Seen 2026-12-22, on Windows 11: `add_python_path` joins with `;` (`std::env::join_paths`;
+   its test passes). Open: the run tab and the main guard's icon.
 5. A test from its icon: the Tests tool's tree, a failure's assertion and place (pytest's
    node ids keep `/` on Windows); unittest the same.
+
+   Seen 2026-12-22, on Windows 11 (pytest 9.2.0): weep-run's pytest and unittest tests run
+   the real tools and pass; node ids keep `/` (`tests/test_math.py::...`). A suite was named
+   by its whole path when the root was spelled `\\?\C:\...` and the file `C:\...`: fixed,
+   `protocol.rs`' `suite_name` strips the prefix and compares the parts without case on
+   Windows. Open: the Tests tool's tree and a failure's place in the app.
 6. Debug a test and a `python` row: debugpy stops at the breakpoint, the frames open the
    files (debugpy may spell a drive or folder in another case than WEEP: if a frame does not
    open its file, or counts as a library frame, that is it). A `subprocess` child's session
    connects over 127.0.0.1 (note whether the firewall asks). Stop leaves no `python.exe`
    (`Get-Process python`).
+
+   Seen 2026-12-22, on Windows 11 (debugpy 1.8.23): weep-dap's `python` tests pass, the
+   attach by process id among them (debugpy injects without gdb on Windows; before, the
+   test skipped for want of gdb, and its "is it alive" check used `kill -0`, so it held on
+   Windows without looking). A breakpoint set on a `\\?\C:\...` path never stops: the
+   tests' own spelling, fixed; WEEP's workspace paths have no `\\?\`. A `subprocess` child's
+   session stops at its breakpoint. With the workspace spelled `c:\users\...`, breakpoints
+   stop, in a child too, but the frames are in the disk's case (`C:\Users\...`): the app's
+   `respell` now maps a frame through its canonical path, so such a frame is the workspace's
+   and not a library's (type-checked, `cargo check -p weep`, not seen). No `python.exe` is
+   left after the tests (`Get-Process python`). Open: the frames opening their files, and the
+   firewall.
 7. A conda environment (Miniconda): found, its `Library\bin` on `PATH` for runs.
+
+   Not checked 2026-12-22: no conda on this machine.
 
 macOS (Homebrew's Python and python.org's, a `.venv`): items 1 to 6 (`bin/python3`; pyenv's
 shims on `PATH` are passed over and never run). Not looked at either.
@@ -348,21 +396,59 @@ on Windows:
    poetry install" (`pdm install`, `hatch env create`) run from its row, the tree read again when
    it ends; `poetry.executable` set to a `poetry.exe` not on `PATH` is the program the row runs
    (the run tab's command line).
+
+   Seen 2026-12-22, on Windows 11 (Poetry, PDM and Hatch from `uv tool install`): weep-pyproject's
+   `tests/installers.rs` runs the rows' lines and passes, after two fixes of the test's own:
+   the tools were looked for without `.exe`, so the tests skipped, and the scripts' single
+   quotes (`python -c 'print(42)'`) are not quotes to Windows. The coverage test with a bare
+   venv skipped (it asked for `python3`) and read `lib/python3.x`; it runs and passes now.
+   Open: the tree, the run tab, `poetry.executable`.
 9. Poetry's environment (`%LOCALAPPDATA%\pypoetry\Cache\virtualenvs`) and pipenv's
    (`%USERPROFILE%\.virtualenvs`) found and tagged in "Toolchains"; a new terminal (PowerShell
    and `cmd`) has `VIRTUAL_ENV` and the environment's `Scripts` first on `PATH`.
+
+   Seen 2026-12-22, on Windows 11: Poetry reports `%LOCALAPPDATA%\pypoetry\Cache\virtualenvs`.
+   weep-toolchain's test with real Poetry, pipenv and Hatch passes. Poetry's environment was
+   not found before: Poetry hashes the folder as `os.path.normcase` spells it (lower case, no
+   `\\?\`), WEEP hashed `\\?\C:\...`. Fixed: on Windows `managers.rs` also tries the plain and
+   the lower case spellings. `terminal_env` puts the environment's folders first, joined with
+   `;`, and its tests pass. Open: a real terminal, PowerShell and `cmd`.
 10. The environment deleted while WEEP runs, then a run, a debug start and a new console: each
     finds the interpreter again, the warning's card shows both paths whole.
+
+    Not checked 2026-12-22: needs the app.
 11. The console (New Python REPL Tool): an entry, `input()`, a traceback, Ctrl+C on
     `while True: pass` (Windows has no process group signal: note what ends it, and whether
     `python.exe` is left in `Get-Process python`), `exit(3)` and Enter for a new process.
+
+    Seen 2026-12-22, on Windows 11, at library level (weep-repl's tests, real Python 3.14):
+    Ctrl+C did nothing on Windows; now the console's helper sends `CTRL_C_EVENT` to its own
+    hidden console, which interrupts `while True: pass`, `time.sleep` and a child it waits
+    for (`_thread.interrupt_main` stops only the first). `subprocess.run` hung (the helper's
+    pending read on stdin blocks a child's start): the helper keeps stdin for itself and gives
+    children `NUL`. `exit(3)` crashed the helper (0xC0000005): stdin is read unbuffered now.
+    The session runs in a Job Object: killing it ends what the code started, no
+    `python.exe` left. F# Interactive's Ctrl+C is still an error on Windows. Open: the
+    console in the app.
 12. "No debug adapter found", then its link: debugpy put into WEEP's `adapters\debugpy`
     (uv's `--target`, or `python.exe -m pip install --target`) and the session starting
     from it; a `weep.python-attach` row with `pathMappings` to a debuggee listening on
     127.0.0.1 (note whether the firewall asks).
+
+    Seen 2026-12-22, on Windows 11: the install line is `uv pip install --no-python-downloads
+    --python <interpreter> --target <folder> debugpy`; debugpy is a package there, no program,
+    so `bin` or `Scripts` does not matter. weep-dap's install test
+    (`WEEP_TEST_DEBUGPY_INSTALL=1`, python.org's 3.14 without debugpy) installs it with uv
+    and debugs from it. Every Python spawn looked at sets
+    `CREATE_NO_WINDOW` (the probe, the managers' questions, the adapter and its install,
+    coverage, the servers, runs, the console). Open: the notification, its link, the
+    firewall.
 13. `pyproject.toml`: run icons on the scripts; a requirement with
     `; sys_platform == "win32"` gets no "not for" hint there, one with `sys_platform == "linux"`
     does.
+
+    Seen 2026-12-22, on Windows 11: `spec`'s marker tests pass; `sys_platform` is `win32`,
+    `platform_system` `Windows`, `os_name` `nt`. Open: the hints in the editor.
 
 macOS: items 8 to 13, with Poetry's `~/Library/Caches/pypoetry/virtualenvs`, the console's
 Ctrl+C (a process group's SIGINT, as Linux), and `sys_platform == "darwin"` for 13.
