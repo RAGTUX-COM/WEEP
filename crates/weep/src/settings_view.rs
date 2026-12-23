@@ -339,6 +339,13 @@ fn profile_choices(cx: &App) -> Vec<Choice> {
     out
 }
 
+fn initial_choice(choices: &[Choice], value: &Value) -> Option<usize> {
+    choices
+        .iter()
+        .position(|c| matches!(c, Choice::Value { json, .. } if values_equal(json, value)))
+        .or_else(|| step_choice(choices, None, true))
+}
+
 /// The row an Up or Down moves the highlight to among `choices` from `at`,
 /// over separators, stopping at the ends; from none, the first or last.
 fn step_choice(choices: &[Choice], at: Option<usize>, forward: bool) -> Option<usize> {
@@ -1566,12 +1573,9 @@ impl SettingsView {
             self.dropdown = Some(item.key);
             let value = self.value_of(item, cx);
             let choices = self.choices(item, cx).unwrap_or_default();
-            self.highlight = choices
-                .iter()
-                .position(|c| matches!(c, Choice::Value { json, .. } if values_equal(json, &value)))
-                .or_else(|| step_choice(&choices, None, true));
+            self.highlight = initial_choice(&choices, &value);
             self.options_scroll.set_offset(point(px(0.), px(0.)));
-            self.reveal_highlight(choices.len(), cx);
+            self.reveal_highlight(cx);
         }
         cx.notify();
     }
@@ -1586,7 +1590,7 @@ impl SettingsView {
         }
         let choices = self.choices(item, cx).unwrap_or_default();
         self.highlight = step_choice(&choices, self.highlight, forward).or(self.highlight);
-        self.reveal_highlight(choices.len(), cx);
+        self.reveal_highlight(cx);
         cx.notify();
     }
 
@@ -1597,32 +1601,19 @@ impl SettingsView {
         }
         let choices = self.choices(item, cx).unwrap_or_default();
         self.highlight = step_choice(&choices, None, !last);
-        self.reveal_highlight(choices.len(), cx);
+        self.reveal_highlight(cx);
         cx.notify();
     }
 
-    /// Scrolls a long list (fonts) so the highlighted row shows.
-    fn reveal_highlight(&mut self, len: usize, cx: &App) {
+    /// Each choice, including a separator, is one child. Scroll after layout:
+    /// a short window can leave room for fewer than seven rows.
+    fn reveal_highlight(&self, cx: &App) {
         let Some(at) = self.highlight else {
             return;
         };
-        if Skin::current(cx) == Skin::Tui {
-            return;
+        if Skin::current(cx) != Skin::Tui {
+            self.options_scroll.scroll_to_item(at);
         }
-        let m = cx.global::<Metrics>();
-        let pitch = m.settings_option_wash + m.settings_option_gap;
-        let top = at as f32 * pitch;
-        let shown = len.min(SETTINGS_OPTIONS_ROWS) as f32 * pitch - m.settings_option_gap;
-        let y = -f32::from(self.options_scroll.offset().y);
-        let y = if top < y {
-            top
-        } else if top + m.settings_option_wash > y + shown {
-            top + m.settings_option_wash - shown
-        } else {
-            y
-        };
-        self.options_scroll
-            .set_offset(point(px(0.), px(-y.max(0.))));
     }
 
     /// Enter, Space or a click on an open list's row: its value written,
@@ -2050,35 +2041,9 @@ impl SettingsView {
         let on = value.as_bool().unwrap_or(false);
         let key = item.key;
         let pad = (m.settings_row - m.settings_label_line) / 2.;
-        let tick = if enabled {
-            theme.checkbox_icon
-        } else {
-            theme.checkbox_icon_disabled
-        };
-        let check = div()
-            .size(px(m.settings_checkbox))
+        let check = crate::checkbox::square(on.into(), enabled, theme, m)
             .relative()
-            .top(px(-m.settings_checkbox_lift))
-            .flex_shrink_0()
-            .rounded(px(m.settings_checkbox_radius))
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|d| match (on, enabled) {
-                (true, true) => d.bg(theme.checkbox_on_bg),
-                (true, false) => d.bg(theme.checkbox_on_bg_disabled),
-                (false, true) => d
-                    .bg(theme.checkbox_off_bg)
-                    .border_1()
-                    .border_color(theme.checkbox_off_border),
-                (false, false) => d
-                    .border_1()
-                    .border_color(theme.checkbox_off_border_disabled),
-            })
-            // The tick as the dialog's check box draws it (`dialog::check_box`).
-            .when(on, |d| {
-                d.child(icon("weep/check", m.settings_checkbox - 2. * m.zoom, tick))
-            });
+            .top(px(-m.settings_checkbox_lift));
         let line = div()
             .flex()
             .items_start()
@@ -2124,7 +2089,7 @@ impl SettingsView {
             Some(d) => row.pt(px(pad)).child(line).child(
                 d.mt(px(m.settings_check_description_top))
                     .mb(px(m.settings_check_description_bottom))
-                    .pl(px(m.settings_checkbox + m.settings_checkbox_gap)),
+                    .pl(px(m.checkbox + m.settings_checkbox_gap)),
             ),
             None => row
                 .min_h(px(m.settings_row))
@@ -2172,7 +2137,9 @@ impl SettingsView {
                     e,
                 );
                 let page = self.focus_handle.clone();
+                let hovered = theme.dropdown_border_hovered;
                 let control = dropdown_box(text, open, focused, theme, m)
+                    .when(!focused, |d| d.hover(move |s| s.border_color(hovered)))
                     .id(ElementId::Name(format!("settings-drop-{key}").into()))
                     .cursor_pointer()
                     .children(list)
@@ -2258,13 +2225,17 @@ impl SettingsView {
                     (false, true) => (theme.input_focus_border, theme.input_focus_outline),
                     (false, false) => (theme.input_border, theme.input_focus_outline),
                 };
+                let hovered = theme.input_border_hovered;
                 field_box(theme, m)
                     .border_color(border)
+                    .when(!focused && error.is_none(), |d| {
+                        d.hover(move |s| s.border_color(hovered))
+                    })
                     .child(crate::focus_cycle::reveal(&handle))
                     .child(div().flex_1().min_w_0().h_full().child(input))
                     .when(focused, |d| {
                         d.child(crate::dialog::focus_ring(
-                            px(1.),
+                            px(m.control_border),
                             m.focus_outline,
                             m.button_radius,
                             outline,
@@ -2275,8 +2246,9 @@ impl SettingsView {
                         deferred(
                             div()
                                 .absolute()
-                                .left(px(-1.))
-                                .top(px(m.settings_control_height - 1. + m.settings_error_tag_gap))
+                                .left(px(-m.control_border))
+                                .top(px(m.settings_control_height - m.control_border
+                                    + m.settings_error_tag_gap))
                                 .h(px(m.settings_error_tag))
                                 .px(px(m.tooltip_pad_x))
                                 .flex()
@@ -2757,12 +2729,14 @@ impl SettingsView {
         );
         // The slot the list hangs from: as wide as the control and the
         // overhang on both sides, under the control and the gap; the
-        // control's border box is its parent's padding box less 1.
+        // absolute positions start inside the control's border.
         div()
             .absolute()
-            .left(px(-1. - m.settings_options_overhang))
-            .right(px(-1. - m.settings_options_overhang))
-            .top(px(m.settings_control_height - 1. + m.settings_options_gap))
+            .left(px(-m.control_border - m.settings_options_overhang))
+            .right(px(-m.control_border - m.settings_options_overhang))
+            .top(px(
+                m.settings_control_height - m.control_border + m.settings_options_gap
+            ))
             .h(px(0.))
             .child(list)
     }
@@ -2790,7 +2764,7 @@ fn dropdown_box(
         .flex()
         .items_center()
         .rounded(px(m.button_radius))
-        .border_1()
+        .map(|d| crate::theme::with_border(d, px(m.control_border)))
         .border_color(if focused {
             theme.dropdown_focus_border
         } else {
@@ -2826,7 +2800,7 @@ fn dropdown_box(
         )
         .when(focused, |d| {
             d.child(crate::dialog::focus_ring(
-                px(1.),
+                px(m.control_border),
                 m.focus_outline,
                 m.button_radius,
                 theme.dropdown_focus_outline,
@@ -2880,7 +2854,7 @@ fn field_box(theme: &Theme, m: &Metrics) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(m.button_radius))
-        .border_1()
+        .map(|d| crate::theme::with_border(d, px(m.control_border)))
         .bg(theme.input_bg)
 }
 
@@ -3068,7 +3042,7 @@ impl crate::list::ListKeys for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let focused = self.search.read(cx).is_focused(window);
         self.follow_field_focus(window, cx);
         self.focused_control = self
@@ -4480,6 +4454,21 @@ mod tests {
         assert!(runs("tab", "Status Bar").is_none());
         assert!(runs("git", "Show coverage in the gutter").is_none());
         assert_eq!(runs("ont", "Font"), Some(vec!["ont"]));
+    }
+
+    #[test]
+    fn opening_and_stepping_target_the_same_child_past_a_separator() {
+        let rows = [
+            Choice::plain(Value::from("a"), "A"),
+            Choice::plain(Value::from("b"), "B"),
+            Choice::plain(Value::from("c"), "C"),
+            Choice::Separator,
+            Choice::plain(Value::from("d"), "D"),
+        ];
+        let selected = initial_choice(&rows, &Value::from("d"));
+        assert_eq!(selected, Some(4));
+        assert_eq!(step_choice(&rows, Some(2), true), selected);
+        assert_eq!(initial_choice(&rows, &Value::Null), Some(0));
     }
 
     #[test]

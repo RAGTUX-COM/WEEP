@@ -7081,6 +7081,7 @@ impl Element for EditorElement {
             // only of its thumb.
             if tm.scrollbar_thumb > 0. {
                 crate::scrollbar::zone(tm.scrollbar_thumb, cx.global::<Metrics>())
+                    .max(tm.scrollbar_mark_width)
             } else {
                 0.
             },

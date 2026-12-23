@@ -8410,3 +8410,50 @@ seen on a screen:
 | The documentation card, second pass | inline code as a chip (`background.primary` behind it) and web links in `link.text.default` with ` ↗` inside the prose, opened on a click; MDN's opening paragraphs for an HTML element where the server's answer links its page (`weep_lsp::mdn`, the text CC BY-SA 2.5, attributed under it); a row of two buttons at the bottom right (`expui/general/edit`: the declaration; `expui/general/moreVertical`: a menu of "Show on Mouse Move", "Copy Text", "Open in Browser"); a press on the card moves it, a 6 px band along its right and bottom edges and a 12 px corner resize it, never under 220 × 96; its text scrolls; every card from the pointer now stays 300 ms after the pointer left its symbol | RustRover's card (behaviour only; the owner's screencast of 2026-12-21); sizes estimates |
 | The documentation card, third pass | its text selected with the mouse (a press on a line of text; the title, the edges and the button row still move the card), copied by `copy` or the menu; the menu's rows: Show on Mouse Move, the three font size rows (a tenth a step, `weep.editor.documentationZoom`), Back and Forward through the last 20 cards shown, Copy, Open in Browser | RustRover's card and its menu (behaviour only); no Documentation tool window, so no row for it |
 | A tag's name underlined | the editor's own line under the name's letters alone, 1.5 px thick, 1.5 px above a problem underline's place (`TAG_UNDERLINE`, `TAG_UNDERLINE_RISE`), in `tagName.html`'s colour, `weep.editor.underlineTags`; not drawn on the tui grid | RustRover's HTML (the owner's screenshots of 2026-12-21) |
+
+## Windows controls and Git list (2026-12-23)
+
+Fleet 1.48.261, dark theme, Windows at 100% display scale. Compare the
+same folder with the Fleet skin of WEEP, starting at `bf76310`. Request a
+1264 by 791 window (the WEEP capture is 790 high). Start on an empty
+`main`, add `README.md` and `src/items.js` to the index, edit the latter
+again, then create 42 untracked files `src/view-01.js` through
+`src/view-42.js`. This gives all three checkbox states and 44 changes
+without a remote. Change *UI zoom* independently of the display scale.
+
+Read an empty square across its centre, including the stroke, and measure
+row pitch between the same edges of adjacent boxes. The two applications
+gave the following physical pixels after the change, checked on screen.
+
+| Zoom | Git square | Stroke on one side | Git row pitch |
+| ---: | ---: | ---: | ---: |
+| 90% | 13 | 1 | 24 |
+| 100% | 14 | 1 | 26 |
+| 110% | 15 | 2 | 28 |
+| 120% | 17 | 2 | 31 |
+| 130% | 18 | 2 | 34 |
+| 150% | 21 | 2 | 39 |
+
+At 110% the old Git square was 16 with a 1 px stroke and the pitch was
+29. Settings already used a 15 px square but also had a 1 px stroke.
+Rounding the 14 unit square separately from the 12 units of vertical
+space accounts for all six pitches. The stroke rounds up. Use the
+current window's scale when snapping and return logical lengths to GPUI.
+The DPI conversion is unit tested. These captures only establish the
+measurements at 100% display scale.
+
+At 110% scroll down three wheel detents over the file list (Windows set
+to three lines per detent). In Fleet and the updated WEEP, view-01 moves
+up 90 px with the header. The message field and the split stay put. The
+original WEEP kept the header still and moved view-06 up 207 px. Fleet
+also moved 90 px at 120%. Windows line events use 10 logical pixels per
+line here. Trackpad pixel events keep the normal GPUI path.
+
+At 110% the thumb appears for the scroll and fades out at rest. The
+Fleet capture has a 7 px thumb. WEEP's default `wide` preference gives
+13 px and still leaves the boxes clickable. Drag the thumb down the
+track, then check that the viewport follows it. Clicking view-03's
+checkbox twice after the three detents adds and removes that path in
+`git diff --cached --name-only`. In General settings, focus Zoom with
+Tab, open with Down and use End and Home. The highlight must remain
+visible. Escape dismisses the list without applying the highlighted zoom.

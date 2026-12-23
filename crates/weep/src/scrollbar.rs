@@ -95,6 +95,16 @@ pub fn scrollbar(
 /// while painting, so it follows a scroll made in that frame (a keyboard
 /// move, a reveal, the thumb dragged) as well as the wheel.
 pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    list_fades(handle, theme, m, false)
+}
+
+/// Git additionally fades the cut-off last row until the bottom is reached.
+pub fn list_fades(
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+    bottom: bool,
+) -> impl IntoElement {
     let handle = handle.clone();
     let color = theme.island_background;
     let height = m.list_top_fade;
@@ -105,22 +115,26 @@ pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoE
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                if !faded(f32::from(handle.offset().y)) {
-                    return;
-                }
+                let offset = handle.offset().y;
                 let list = handle.bounds();
-                let band = Bounds::new(
-                    list.origin,
-                    size(list.size.width, px(height).min(list.size.height)),
-                );
-                window.paint_quad(fill(
-                    band,
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(color, 0.),
-                        linear_color_stop(color.opacity(0.), 1.),
-                    ),
-                ));
+                let h = px(height).min(list.size.height);
+                let mut paint = |y, angle| {
+                    let band = Bounds::new(point(list.left(), y), size(list.size.width, h));
+                    window.paint_quad(fill(
+                        band,
+                        linear_gradient(
+                            angle,
+                            linear_color_stop(color, 0.),
+                            linear_color_stop(color.opacity(0.), 1.),
+                        ),
+                    ));
+                };
+                if faded(f32::from(offset)) {
+                    paint(list.top(), 180.);
+                }
+                if bottom && -offset < handle.max_offset().y {
+                    paint(list.bottom() - h, 0.);
+                }
             },
         )
         .absolute()
@@ -381,7 +395,7 @@ impl Thumb {
 /// Whether `across`, measured from the bar's outer edge inwards, is on the
 /// bar: the `zone` next to the edge.
 pub fn in_zone(across: f32, zone: f32) -> bool {
-    across >= 0. && across < zone
+    across > 0. && across <= zone
 }
 
 /// The hovered bar's width for an idle thumb `thin` wide: Fleet's 6 becomes
@@ -392,7 +406,7 @@ pub fn wide(thin: f32, m: &Metrics) -> f32 {
 
 /// How much next to the edge takes the pointer.
 pub fn zone(thin: f32, m: &Metrics) -> f32 {
-    m.scrollbar_hit.max(wide(thin, m))
+    m.scrollbar_thumb_hovered.max(wide(thin, m))
 }
 
 /// How a bar is drawn: the thumb `thin` across at rest and `wide` under the
@@ -988,14 +1002,25 @@ mod tests {
 
     #[test]
     fn the_zone_is_next_to_the_edge() {
-        assert!(in_zone(0., 12.));
-        assert!(in_zone(11.9, 12.));
-        assert!(!in_zone(12., 12.));
-        assert!(!in_zone(-0.5, 12.));
+        for zoom in [1., 1.1, 2.] {
+            for (style, width) in [("fleet", 8.), ("wide", 14.), ("vscode", 14.)] {
+                let settings = weep_settings::Settings::parse(&format!(
+                    r#"{{"weep.scrollbar.thumb":"{style}"}}"#
+                ))
+                .unwrap();
+                let m = Metrics::for_settings(zoom, &settings);
+                let hit = zone(m.scrollbar_thumb, &m);
+                assert!(near(hit, width * zoom), "{style} at {zoom}");
+                // Both axes measure distance back from the exclusive far edge.
+                assert!(!in_zone(-0.5, hit));
+                assert!(!in_zone(0., hit));
+                assert!(in_zone(0.5, hit));
+                assert!(in_zone(hit, hit));
+                assert!(!in_zone(hit + 0.5, hit));
+            }
+        }
         let m = Metrics::at(1.);
-        // Fleet's 6 becomes 8, in a zone of 12; the popup's 4.67 grows by the same 2.
         assert_eq!(wide(m.scrollbar_thumb, &m), 8.);
-        assert_eq!(zone(m.scrollbar_thumb, &m), 12.);
         assert!(near(wide(m.popup_scrollbar_thumb, &m), 6.67));
         // VS Code's: 14 at rest and under the pointer, square with corners
         // rounded by 3, a 20 px least length.
@@ -1012,7 +1037,7 @@ mod tests {
         // A zoomed bar scales, zone and all.
         let m = Metrics::at(2.);
         assert_eq!(wide(m.scrollbar_thumb, &m), 16.);
-        assert_eq!(zone(m.scrollbar_thumb, &m), 24.);
+        assert_eq!(zone(m.scrollbar_thumb, &m), 16.);
     }
 
     #[test]

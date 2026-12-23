@@ -55,10 +55,11 @@
 use crate::actions::{DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint};
 use crate::assets::icon;
 use crate::breakpoints::{BreakpointStore, ExceptionBreakpoint, LineBreakpoint, Look, Properties};
+use crate::checkbox::{checkbox, CheckState};
 use crate::debug_tool::{relative_path, section_title, DebugViewEvent, Follow};
 use crate::debugger::{access_label, DataBreakpointEntry};
 use crate::empty_state::EmptyState;
-use crate::git_tool::{checkbox, tui_list, CheckState};
+use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
 use crate::skin::{self, Cell, FrameBars, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -786,7 +787,7 @@ impl BreakpointsTool {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         if items.is_empty() {
             let empty = no_breakpoints().fleet(&theme, &m);
             return self

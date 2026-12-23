@@ -1492,7 +1492,7 @@ impl PluginsView {
 impl Render for PluginsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let tui = Skin::current(cx) == Skin::Tui;
         let cell = Cell::current(cx);
         let focused = self.search.read(cx).is_focused(window);

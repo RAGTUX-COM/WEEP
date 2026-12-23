@@ -246,7 +246,6 @@ pub fn check_ring<E: Styled + ParentElement>(
     element: E,
     focused: bool,
     on: bool,
-    radius: f32,
     theme: &Theme,
     m: &Metrics,
 ) -> E {
@@ -258,7 +257,7 @@ pub fn check_ring<E: Styled + ParentElement>(
     } else {
         (theme.border_focused, theme.focus_outline)
     };
-    ring_in(element, focused, radius, colors, m)
+    ring_in(element, focused, m.checkbox_radius, colors, m)
 }
 
 fn ring_in<E: Styled + ParentElement>(

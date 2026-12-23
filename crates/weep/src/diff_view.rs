@@ -16,9 +16,10 @@
 
 use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
+use crate::checkbox::{checkbox, CheckState};
 use crate::editor::{styled_line, TextMetrics};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
-use crate::git_tool::{checkbox, status_text_color, tui_list, CheckState};
+use crate::git_tool::{status_text_color, tui_list};
 use crate::keymap::hint_for;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{
@@ -1063,7 +1064,7 @@ pub(crate) fn disabled_button(
         .items_center()
         .justify_center()
         .rounded(px(m.button_radius))
-        .border_1()
+        .border(px(m.control_border))
         .border_color(theme.button_secondary_border_disabled)
         .text_color(theme.button_secondary_text_disabled)
         .whitespace_nowrap()
@@ -1392,7 +1393,7 @@ impl Render for DiffView {
             return self.render_tui(cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let font_size = TextMetrics::current(cx).font_size;
         self.advance = {
             let text = cx.text_system();
@@ -1431,11 +1432,9 @@ impl Render for DiffView {
             .when(self.is_changed_files() && !self.merging(), |d| {
                 d.child(focus_cycle::check_ring(
                     focus_cycle::stop(
-                        checkbox("diff-check-all", all, &theme, &m)
-                            .size(px(m.diff_checkbox))
-                            .on_click(move |_, _, cx| {
-                                all_entity.update(cx, |this, cx| this.stage_toggle_all(cx))
-                            }),
+                        checkbox("diff-check-all", all, &theme, &m).on_click(move |_, _, cx| {
+                            all_entity.update(cx, |this, cx| this.stage_toggle_all(cx))
+                        }),
                         &self.stops.check_all,
                         {
                             let entity = entity.clone();
@@ -1444,7 +1443,6 @@ impl Render for DiffView {
                     ),
                     self.ring == Some(DiffStop::CheckAll),
                     all != CheckState::Off,
-                    3. * m.zoom,
                     &theme,
                     &m,
                 ))
@@ -1597,7 +1595,6 @@ impl DiffView {
                     theme,
                     m,
                 )
-                .size(px(m.diff_checkbox))
                 .on_click(move |_, _, cx| {
                     // Staging, not the header's open/close.
                     cx.stop_propagation();
@@ -1606,7 +1603,7 @@ impl DiffView {
                 }),
             );
         } else {
-            header = header.child(div().size(px(m.diff_checkbox)));
+            header = header.child(div().size(px(m.checkbox)));
         }
         header = header
             .child(
@@ -1614,7 +1611,7 @@ impl DiffView {
                     .ml(px(if conflict {
                         0.
                     } else {
-                        icon_x - check_x - m.diff_checkbox
+                        icon_x - check_x - m.checkbox
                     }))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
@@ -1940,7 +1937,6 @@ impl DiffView {
                                 theme,
                                 m,
                             )
-                            .size(px(m.diff_checkbox))
                             .tooltip(Tooltip::text("Add"))
                             .on_click(move |_, _, cx| {
                                 stage.update(cx, |this, cx| this.hunk_toggle(card, h, cx));

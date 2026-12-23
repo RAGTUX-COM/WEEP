@@ -245,6 +245,9 @@ pub mod metrics {
     pub const LIST_TOP_FADE: f32 = 12.;
     /// A wheel notch moves the row 30 px; gpui's notch is three lines.
     pub const PANEL_TAB_WHEEL_LINE: f32 = 10.;
+    /// Git lists on Windows move by 30 logical pixels per three lines,
+    /// independent of the UI zoom (110 and 120 percent).
+    pub const GIT_WHEEL_LINE: f32 = 10.;
     /// The row's scroll bar: a thumb 2 px thick on the island's top edge
     /// from 7 px inside its left one, seen for a while after the wheel
     /// (Fleet's is there 0.7 s after a notch, dimmer, and gone at 1.7 s:
@@ -861,10 +864,10 @@ pub mod metrics {
     /// The Git and History tools (ninth pass). The field's top is at y 76,
     /// 1 under where WEEP's panel body begins; 24 tall. The island splits in
     /// two equal blocks; the lower one's texts and buttons start 22 in.
-    /// Then 8.67 to the 24 px Commit button, 12 to the 24 px "Changed files"
+    /// Then 8 (8.67 in the ninth pass) to the 24 px Commit button, 12 to the 24 px "Changed files"
     /// header, 2 to the first 26 px row; in a row the glyph ends 16.67 in,
-    /// the icon is centred 34 in, the name starts 46.67 in, the 14.67 px
-    /// checkbox ends 12.67 before the island's edge. A 2 px gap splits the
+    /// the icon is centred 34 in, the name starts 46.67 in, the 14 px
+    /// checkbox ends at least 12.67 before the island's edge. A 2 px gap splits the
     /// island; under it "Unsynced commits" on a 24 line 8 down, the 24.67 px
     /// Push button 13.33 lower, the branch chip (21.33 tall, 40–81) 24 lower,
     /// commits 22.67 lower as 40 px blocks (a 6.67 dot 12 in, text 30.67 in,
@@ -873,7 +876,11 @@ pub mod metrics {
     pub const GIT_FIELD_TOP: f32 = 1.;
     pub const GIT_LOWER_X: f32 = 16.;
     pub const GIT_FIELD_HEIGHT: f32 = 24.;
-    pub const GIT_BUTTON_GAP: f32 = 8.67;
+    pub const GIT_BUTTON_GAP: f32 = if cfg!(target_os = "windows") {
+        8.
+    } else {
+        8.67
+    };
     pub const GIT_HEADER_GAP: f32 = 12.;
     pub const GIT_HEADER_HEIGHT: f32 = 24.;
     pub const GIT_HEADER_PAD_X: f32 = 6.67;
@@ -884,7 +891,14 @@ pub mod metrics {
     pub const GIT_ICON_X: f32 = 34.;
     pub const GIT_NAME_X: f32 = 46.67;
     pub const GIT_OLD_NAME_GAP: f32 = 6.67;
-    pub const GIT_CHECKBOX: f32 = 14.67;
+    /// Shared by Git, diffs, dialogs and Settings. Windows rounds the
+    /// control separately from a Git row's remaining vertical space.
+    pub const CHECKBOX: f32 = 14.;
+    /// The box's corners: 2 (Fleet's first rows of the box's edge 2 and 1
+    /// device px in from its corner, WEEP's 3 gave 4, 2, 1, 1).
+    pub const CHECKBOX_RADIUS: f32 = 2.;
+    pub const CHECKBOX_DASH: f32 = 8.;
+    pub const CONTROL_BORDER: f32 = 1.;
     pub const GIT_CHECKBOX_RIGHT: f32 = 6.67;
     pub const GIT_SPLIT_GAP: f32 = 2.;
     pub const GIT_UNSYNCED_TOP: f32 = 8.;
@@ -1007,9 +1021,6 @@ pub mod metrics {
     pub const DIFF_NEW_NUMBER_RIGHT: f32 = 35.33;
     pub const DIFF_NEW_TEXT_X: f32 = 42.;
     pub const DIFF_NUMBER_WIDTH: f32 = 28.;
-    /// Every checkbox of the Changed Files tab (the tab header's, the card's,
-    /// each change's) is 14 (M10 git pass, Linux at scale 2).
-    pub const DIFF_CHECKBOX: f32 = 14.;
     pub const DIFF_COLLAPSED_ROW: f32 = 42.;
     pub const DIFF_COLLAPSED_CHECK_X: f32 = 14.;
     pub const DIFF_COLLAPSED_ICON_X: f32 = 34.;
@@ -1322,9 +1333,6 @@ pub mod metrics {
     /// track of the same 8 (Linux, 2026-12-07, "The scrollbar under the pointer":
     /// 1264-1272 in the editor, 360-368 in Files).
     pub const SCROLLBAR_THUMB_HOVERED: f32 = 8.;
-    /// What takes the pointer for the bar. Fleet's is the track's 8 and no more;
-    /// WEEP's own 12 (estimate, not Fleet's: the owner could not grab the bar).
-    pub const SCROLLBAR_HIT: f32 = 12.;
     /// The track and the thumb's hovered and pressed colours come and go in about
     /// 150 ms (five of Fleet's frames 37 ms apart, the steps getting smaller), and
     /// a list's thumb stays about 1.5 s after the last scroll before it goes the
@@ -1620,7 +1628,6 @@ pub mod metrics {
     /// at 144).
     pub const DIALOG_FIELD_GAP: f32 = 8.;
     pub const DIALOG_CHECK_ROW: f32 = 16.;
-    pub const DIALOG_CHECKBOX: f32 = 14.;
     pub const DIALOG_CHECK_GAP: f32 = 8.;
     /// Toasts: the tui skin's box width (360, estimate); 8 apart and shown
     /// 5 s unless an error (estimates). Fleet's toast (M10 pass, Linux) sits
@@ -1929,12 +1936,8 @@ pub mod metrics {
     /// more lines than one has 7.5 over and under it, and the 40 px row
     /// centres a single line; the box 2.5 above the label's cap where WEEP
     /// drew it 1 to 1.5 lower, so it sits 1.5 above the line's centre.
-    pub const SETTINGS_CHECKBOX: f32 = 14.;
     pub const SETTINGS_CHECKBOX_GAP: f32 = 8.;
     pub const SETTINGS_CHECKBOX_LIFT: f32 = 1.5;
-    /// The box's corners: 2 (Fleet's first rows of the box's edge 2 and 1
-    /// device px in from its corner, WEEP's 3 gave 4, 2, 1, 1).
-    pub const SETTINGS_CHECKBOX_RADIUS: f32 = 2.;
     pub const SETTINGS_LABEL_LINE: f32 = 18.;
     pub const SETTINGS_DESCRIPTION_LINE: f32 = 16.;
     pub const SETTINGS_CHECK_DESCRIPTION_TOP: f32 = 4.;
@@ -2227,12 +2230,14 @@ macro_rules! scaled_metrics {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Metrics {
             pub zoom: f32,
+            /// Resolved separately from lengths that scale linearly.
+            pub control_border: f32,
             $(pub $field: f32,)*
         }
 
         impl Metrics {
             pub fn at(zoom: f32) -> Metrics {
-                Metrics { zoom, $($field: metrics::$konst * zoom,)* }
+                Metrics { zoom, control_border: metrics::CONTROL_BORDER, $($field: metrics::$konst * zoom,)* }
             }
         }
     };
@@ -2540,7 +2545,9 @@ scaled_metrics!(
     git_icon_x = GIT_ICON_X,
     git_name_x = GIT_NAME_X,
     git_old_name_gap = GIT_OLD_NAME_GAP,
-    git_checkbox = GIT_CHECKBOX,
+    checkbox = CHECKBOX,
+    checkbox_radius = CHECKBOX_RADIUS,
+    checkbox_dash = CHECKBOX_DASH,
     git_checkbox_right = GIT_CHECKBOX_RIGHT,
     git_split_gap = GIT_SPLIT_GAP,
     git_unsynced_top = GIT_UNSYNCED_TOP,
@@ -2603,7 +2610,6 @@ scaled_metrics!(
     diff_new_number_right = DIFF_NEW_NUMBER_RIGHT,
     diff_new_text_x = DIFF_NEW_TEXT_X,
     diff_number_width = DIFF_NUMBER_WIDTH,
-    diff_checkbox = DIFF_CHECKBOX,
     diff_collapsed_row = DIFF_COLLAPSED_ROW,
     diff_collapsed_check_x = DIFF_COLLAPSED_CHECK_X,
     diff_collapsed_icon_x = DIFF_COLLAPSED_ICON_X,
@@ -2736,7 +2742,6 @@ scaled_metrics!(
     scrollbar_thumb = SCROLLBAR_THUMB,
     scrollbar_thumb_min = SCROLLBAR_THUMB_MIN,
     scrollbar_thumb_hovered = SCROLLBAR_THUMB_HOVERED,
-    scrollbar_hit = SCROLLBAR_HIT,
     scrollbar_track_end = SCROLLBAR_TRACK_END,
     scrollbar_square = SCROLLBAR_SQUARE,
     popup_scrollbar_thumb = POPUP_SCROLLBAR_THUMB,
@@ -2897,7 +2902,6 @@ scaled_metrics!(
     dialog_check_top = DIALOG_CHECK_TOP,
     dialog_field_gap = DIALOG_FIELD_GAP,
     dialog_check_row = DIALOG_CHECK_ROW,
-    dialog_checkbox = DIALOG_CHECKBOX,
     dialog_check_gap = DIALOG_CHECK_GAP,
     toast_width = TOAST_WIDTH,
     toast_gap = TOAST_GAP,
@@ -3058,10 +3062,8 @@ scaled_metrics!(
     settings_group_spacer = SETTINGS_GROUP_SPACER,
     settings_scrollbar = SETTINGS_SCROLLBAR,
     settings_scope_pad_x = SETTINGS_SCOPE_PAD_X,
-    settings_checkbox = SETTINGS_CHECKBOX,
     settings_checkbox_gap = SETTINGS_CHECKBOX_GAP,
     settings_checkbox_lift = SETTINGS_CHECKBOX_LIFT,
-    settings_checkbox_radius = SETTINGS_CHECKBOX_RADIUS,
     settings_label_line = SETTINGS_LABEL_LINE,
     settings_description_line = SETTINGS_DESCRIPTION_LINE,
     settings_check_description_top = SETTINGS_CHECK_DESCRIPTION_TOP,
@@ -3195,8 +3197,28 @@ impl Metrics {
             }
             _ => {}
         }
-        m.scrollbar_hit = m.scrollbar_hit.max(m.scrollbar_thumb_hovered);
         m
+    }
+
+    /// Resolve control edges for this window, including after a monitor move.
+    /// The app-wide metrics stay in logical pixels for all other views.
+    pub fn for_window(window: &Window, cx: &gpui::App) -> Self {
+        let m = *cx.global::<Metrics>();
+        if cfg!(target_os = "windows") {
+            m.windows_controls(window.scale_factor())
+        } else {
+            m
+        }
+    }
+
+    fn windows_controls(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        let space = snap(self.git_row - self.checkbox);
+        self.checkbox = snap(self.checkbox);
+        self.git_row = self.checkbox + space;
+        self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
+        self.input_focus_border = self.control_border;
+        self
     }
 
     /// The editor's text metrics for the settings: `editor.fontSize` times the
@@ -3717,10 +3739,14 @@ pub struct Theme {
     // dropdown.*, checkbox.* (the Settings tool's controls)
     pub dropdown_bg: Hsla,
     pub dropdown_border: Hsla,
+    pub dropdown_border_hovered: Hsla,
     pub dropdown_text: Hsla,
     pub checkbox_on_bg: Hsla,
+    pub checkbox_on_bg_hovered: Hsla,
     pub checkbox_off_bg: Hsla,
+    pub checkbox_off_bg_hovered: Hsla,
     pub checkbox_off_border: Hsla,
+    pub checkbox_off_border_hovered: Hsla,
     pub checkbox_icon: Hsla,
     // checkbox.on.focusBorder and .focusOutline: a ticked check box holding
     // the keyboard focus (an unticked one has the generic ring's colours,
@@ -4579,15 +4605,37 @@ impl Theme {
             ),
             popup_close_icon: c("popup.closeIcon.default", text_primary.with_alpha(0x43)),
             dropdown_bg: c("dropdown.background.default", text_primary.with_alpha(0x16)),
+            dropdown_border_hovered: first(
+                &["dropdown.border.hovered", "dropdown.border.default"],
+                Color::rgb(0x3E, 0x41, 0x47),
+            ),
             dropdown_border: c("dropdown.border.default", Color::rgb(0x3E, 0x41, 0x47)),
             dropdown_text: c("dropdown.text.default", text_primary),
+            checkbox_on_bg_hovered: first(
+                &[
+                    "checkbox.on.background.hovered",
+                    "checkbox.on.background.default",
+                ],
+                Color::rgb(0x08, 0x70, 0xE4),
+            ),
             checkbox_on_bg: c(
                 "checkbox.on.background.default",
                 Color::rgb(0x08, 0x70, 0xE4),
             ),
+            checkbox_off_bg_hovered: first(
+                &[
+                    "checkbox.off.background.hovered",
+                    "checkbox.off.background.default",
+                ],
+                text_primary.with_alpha(0x12),
+            ),
             checkbox_off_bg: c(
                 "checkbox.off.background.default",
                 text_primary.with_alpha(0x12),
+            ),
+            checkbox_off_border_hovered: first(
+                &["checkbox.off.border.hovered", "checkbox.off.border.default"],
+                text_primary.with_alpha(0x59),
             ),
             checkbox_off_border: c("checkbox.off.border.default", text_primary.with_alpha(0x59)),
             checkbox_icon: c("checkbox.icon.default", Color::rgb(0xFF, 0xFF, 0xFF)),
@@ -4710,6 +4758,34 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_controls_follow_fleet_at_each_zoom() {
+        for (zoom, side, stroke, row) in [
+            (0.9, 13., 1., 24.),
+            (1., 14., 1., 26.),
+            (1.1, 15., 2., 28.),
+            (1.2, 17., 2., 31.),
+            (1.3, 18., 2., 34.),
+            (1.5, 21., 2., 39.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!((m.checkbox, m.control_border), (side, stroke));
+            assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn control_rounding_uses_device_pixels_only_once() {
+        let global = Metrics::at(1.1);
+        for dpi in [1.25, 1.5, 2.] {
+            let m = global.windows_controls(dpi);
+            assert_eq!(m.checkbox * dpi, (14. * global.zoom * dpi).round());
+            assert_eq!(m.control_border * dpi, (global.zoom * dpi).ceil());
+            assert_eq!(m.input_focus_border, m.control_border);
+            assert_eq!(m.toolbar_height, global.toolbar_height);
+        }
+    }
 
     #[test]
     fn every_bundled_theme_loads() {

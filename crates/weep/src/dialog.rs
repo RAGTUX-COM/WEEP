@@ -384,11 +384,11 @@ pub fn button(
         .cursor_pointer()
         .bg(bg)
         .text_color(text)
-        .border_1()
+        .border(px(m.control_border))
         .border_color(if focused { focus_border } else { border })
         .when(focused, |d| {
             d.relative().child(focus_ring(
-                px(1.),
+                px(m.control_border),
                 m.focus_outline,
                 m.button_radius,
                 focus_outline,
@@ -399,31 +399,8 @@ pub fn button(
         .child(label)
 }
 
-/// Fleet's check box in a dialog (`confirm-revert.png`): 14 px, radius 3
-/// (estimate), `checkbox.off.background.default` inside a 1 px
-/// `checkbox.off.border.default`; ticked, `checkbox.on.background.default`
-/// with the check in `checkbox.icon.default`.
 pub fn check_box(on: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
-    div()
-        .size(px(m.dialog_checkbox))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3. * m.zoom))
-        .map(|d| {
-            if on {
-                d.bg(theme.checkbox_on_bg).child(crate::assets::icon(
-                    "weep/check",
-                    m.dialog_checkbox - 2. * m.zoom,
-                    theme.checkbox_icon,
-                ))
-            } else {
-                d.bg(theme.checkbox_off_bg)
-                    .border_1()
-                    .border_color(theme.checkbox_off_border)
-            }
-        })
+    crate::checkbox::square(on.into(), true, theme, m)
 }
 
 /// Fleet's focus ring: `width` px of `color` just outside an element's
@@ -644,7 +621,7 @@ impl Render for ConfirmDialog {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let entity = cx.entity();
         // Cancel first, the action last: the callers' list reversed.
         let buttons = self.buttons.iter().enumerate().rev().map(|(ix, b)| {
@@ -807,7 +784,6 @@ impl Render for ConfirmDialog {
                                     check_box(on, &theme, &m),
                                     check_focused,
                                     on,
-                                    3. * m.zoom,
                                     &theme,
                                     &m,
                                 ))

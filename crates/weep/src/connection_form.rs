@@ -1056,7 +1056,7 @@ impl ConnectionForm {
     ) -> AnyElement {
         let tui = Skin::current(cx) == Skin::Tui;
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let handle = self.stop_handle(name, cx);
         let focused = self.is_focused(&handle, window);
         let (click, press) = (cx.entity(), cx.entity());
@@ -1083,7 +1083,6 @@ impl ConnectionForm {
                     dialog::check_box(on, &theme, &m),
                     focused,
                     on,
-                    3. * m.zoom,
                     &theme,
                     &m,
                 ))

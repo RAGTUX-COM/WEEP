@@ -27,9 +27,10 @@
 //! are estimates (`docs/fleet-probe.md`, M9 cargo).
 
 use crate::assets::icon;
+use crate::checkbox::{checkbox, CheckState};
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
-use crate::git_tool::{checkbox, tui_list, CheckState};
+use crate::git_tool::tui_list;
 use crate::menu::MenuEntry;
 use crate::rust_tools::{ToolEvent, ToolShell};
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -690,7 +691,7 @@ impl CargoTool {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
         let anchor = self.shell.anchor.clone();
