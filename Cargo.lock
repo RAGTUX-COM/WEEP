@@ -8220,12 +8220,15 @@ version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.23.1",
  "libc",
+ "polling",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
  "weep-search",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

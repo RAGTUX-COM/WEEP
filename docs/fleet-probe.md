@@ -8410,3 +8410,20 @@ seen on a screen:
 | The documentation card, second pass | inline code as a chip (`background.primary` behind it) and web links in `link.text.default` with ` ↗` inside the prose, opened on a click; MDN's opening paragraphs for an HTML element where the server's answer links its page (`weep_lsp::mdn`, the text CC BY-SA 2.5, attributed under it); a row of two buttons at the bottom right (`expui/general/edit`: the declaration; `expui/general/moreVertical`: a menu of "Show on Mouse Move", "Copy Text", "Open in Browser"); a press on the card moves it, a 6 px band along its right and bottom edges and a 12 px corner resize it, never under 220 × 96; its text scrolls; every card from the pointer now stays 300 ms after the pointer left its symbol | RustRover's card (behaviour only; the owner's screencast of 2026-12-21); sizes estimates |
 | The documentation card, third pass | its text selected with the mouse (a press on a line of text; the title, the edges and the button row still move the card), copied by `copy` or the menu; the menu's rows: Show on Mouse Move, the three font size rows (a tenth a step, `weep.editor.documentationZoom`), Back and Forward through the last 20 cards shown, Copy, Open in Browser | RustRover's card and its menu (behaviour only); no Documentation tool window, so no row for it |
 | A tag's name underlined | the editor's own line under the name's letters alone, 1.5 px thick, 1.5 px above a problem underline's place (`TAG_UNDERLINE`, `TAG_UNDERLINE_RISE`), in `tagName.html`'s colour, `weep.editor.underlineTags`; not drawn on the tui grid | RustRover's HTML (the owner's screenshots of 2026-12-21) |
+
+### A terminal's program status (M13)
+
+Fleet's terminal tab says nothing of its program, so all of this is WEEP's, every value an
+estimate; the marks are the run tab's sizes (`RUN_TAB_BADGE`, `RUN_TAB_RUNNING_DOT`), no new metric.
+
+| What | Value | From |
+|---|---|---|
+| Working | the running run tab's green dot; with a progress, a bar along the icon's bottom, half that dot high, in `icon.background.green` over `text.tertiary` | the run tab; it stands still, so it draws no frames |
+| Waiting for the user | a 7 px dot in `icon.background.yellow` | estimate |
+| Failed | the failed run tab's red badge | the run tab |
+| Done, not yet seen | a 5 px dot in `icon.background.blue` | estimate |
+| Among the editor's tabs | the same marks, in the icon's box, which a tool's tab leaves empty | estimate |
+| Looking whether the program still runs | every second, only while one says it works or waits (`STATUS_LOOK`) | estimate |
+| A shell's own report | dropped after 2 s back at its prompt (`BACK_AT_THE_SHELL`), at once at an OSC 133 `A` | estimate |
+| The next notification of one terminal | after 5 s, sooner only for a more pressing state (`NOTIFY_AGAIN`) | estimate |
+| A program's message | cut after 120 characters (`MESSAGE_CHARS`) | estimate |

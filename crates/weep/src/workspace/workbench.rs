@@ -422,14 +422,22 @@ impl Workspace {
             }
             let released = this.unwritten.release(documents, cancel);
             this.let_go(released, cx);
-            let closed = dialog.read(cx).focus_handle(cx);
-            this.focus_after(closed, cx);
+            // M13: a question cancelled from a terminal leaves the user
+            // typing there.
+            match this.dialog_terminal.take().filter(|_| cancel) {
+                Some(terminal) => this.focus_later(terminal, cx),
+                None => {
+                    let closed = dialog.read(cx).focus_handle(cx);
+                    this.focus_after(closed, cx);
+                }
+            }
             cx.notify();
         })
         .detach();
         let handle = dialog.read(cx).focus_handle(cx);
         self.dialog = Some(dialog);
         self.dialog_callback = Some(Box::new(on));
+        self.remember_terminal(cx);
         self.focus_later(handle, cx);
         cx.notify();
     }

@@ -103,6 +103,9 @@ Kept short on purpose; everything not listed here follows Fleet.
   its own axis, as tiling window managers do; Fleet takes one gap at a time.
   No setting or action (`tiling::junctions`, `workspace/junctions.rs`;
   `docs/fleet-probe.md`, "Junctions").
+- **Program status and safe closing** (M13). A terminal's tab says
+  what its program reports about itself, and closing a busy terminal asks
+  first and can be undone; Fleet does neither. The behaviour is Rex's.
 
 ## Built so far: the Fleet base (M0 to M8) and M9
 
@@ -1083,7 +1086,8 @@ order's seven packs are so each built to rung 5 or beyond on Linux. Next:
 the owner's open choices of the day's packs (`docs/java.md`,
 `docs/csharp.md` and `docs/go.md`, each "For the owner"), their checks on
 macOS and Windows (`docs/platform-checks.md`), then Services and the
-packs' rung 6 items.
+packs' rung 6 items. M13, the terminal's program status and safe
+closing, was built outside that order (2026-12-23).
 
 #### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
@@ -1762,6 +1766,140 @@ typed (the same program, a new subcommand; not narrowed to its call).
   restart (`layout.json` has no field for them); in a narrow editor
   region the empty pane's tiles and recent files are cut at the left edge
   (not looked into; thought older than M12).
+
+#### M13 The terminal knows what runs in it (M; built 2026-12-23 on macOS, Linux and Windows unseen)
+
+Not from Fleet and not from an IDE: the behaviour is Rex's (Superlogical's
+terminal multiplexer, 1.0.1; its public documentation read and its server
+probed on macOS, 2026-12-23). A deliberate departure at the owner's ask.
+Two parts: a terminal's tab says what its program is doing, and closing a
+terminal does not lose that program by accident. The second uses what the
+first knows, so they are built in this order.
+
+**Where WEEP stood** (read in the source 2026-12-23). `vte` drops every
+OSC this needs (9, 9;4, 133, 777, 7501) as unhandled. A terminal's tab
+always says "Terminal", with no state; a run tab has its green dot and
+failed badge. Closing a terminal ends its shell without a word, quitting
+asks about unsaved work but not about running programs, and
+`tabs/reopen-closed-tab` opens files only.
+
+**Part 1: program status (S to M)**
+
+- **The protocol** is OSC 7501, the Program Status Protocol, an open draft
+  (revision 0.4, 2026-10-10,
+  `https://www.superlogical.com/rex/docs/build/program-status.md`). A
+  program reports `idle`, `working`, `blocked`, `done` or `error`, with an
+  optional `kind` (`permission`, `question`, `auth`), `progress`, `app`,
+  `title` and `msg`; records are kept by `id`, `a/b` under `a`. Claude Code
+  2.1.357 speaks it: asked in a bare PTY, it queried `7501;?` and then sent
+  `state=blocked:app=claude-code:kind=permission`. OSC 9;4 (progress) sets
+  the root record until a 7501 report comes, then is ignored until a full
+  reset. OSC 9 and 777 are notifications, not state: out of this milestone.
+- **The library** is a gpui-free `status` module in `weep-terminal`: the
+  parser with the draft's hard limits (4096 bytes a sequence, 256 records,
+  the base64 and control character rules, a bad report dropped whole) and
+  the store of records, tested with tables of bytes and results.
+- **The seam.** `alacritty_terminal`'s `EventLoop` takes any `EventedPty`,
+  so a wrapper whose reader copies the bytes to a scanner sees them before
+  `vte` does; it must keep its state across reads, a sequence being cut
+  anywhere. What it finds goes into the same event channel as Alacritty's
+  own events: the answer to `7501;?` must be written before the answer to a
+  `CSI c` sent after it, or the program takes the protocol as unsupported.
+- **How long a record lives.** `working` and `blocked` go when the program
+  that reported them ends; `done` and `error` stay until the user has come
+  back to the terminal and pressed a key; a full reset clears all. Seen in
+  Rex's server: `working` and `blocked` were gone once the script had ended,
+  `done` stayed after its command. The draft ends them at the shell's prompt
+  (OSC 133), which WEEP does not hear, so WEEP remembers the PTY's
+  foreground process group at the report and drops them when it is gone
+  (Linux and macOS). A report of the shell's own (a script's `printf` at the
+  prompt) goes after two seconds back at the prompt, or at once at an
+  OSC 133 `A` from a shell that marks its prompt. Windows has no foreground
+  group: a record there stays until the program changes it (to be tried).
+- **On the tab.** Working: the run tab's still dot, not a spinner, which
+  would draw frames all the time; a bar when there is a progress.
+  Blocked: a dot that asks for attention. Error and done: the run tab's
+  badge and a blue dot, until seen. Of several records the most pressing shows: blocked,
+  error, working, done, idle. The message is in the tooltip, as plain text
+  with invisible and direction characters taken out, never as markup. Both
+  skins; the pieces are the run tab's, and each new constant is an estimate
+  in `docs/fleet-probe.md`.
+- **A system notification** for blocked, error and done, only while no WEEP
+  window is active, one a terminal at a time and rate-limited, naming the
+  workspace and terminal it came from. gpui 0.3 has
+  `App::show_system_notification`; macOS delivers it only from an app
+  bundle. A click brings the terminal forward.
+
+**Part 2: closing without loss (S to M)**
+
+- **What counts as busy**, one tested plain function used by every way of
+  closing: the program's own record when it has one (working, blocked, or a
+  done or error not yet seen: busy; idle: not), else whether anything but
+  the shell is in the foreground. A program that reports nothing
+  (`npm run dev`) is so still asked about, which Rex's rule, by status
+  alone, does not say it does. On Windows a shell is busy while it has a
+  child process.
+- **The question** is Fleet's confirm dialog, naming the program, when a
+  busy terminal is closed. Closing a window and quitting ask once for all
+  their terminals, in the unsaved changes dialog when both are due, never
+  two dialogs in a row. macOS' Dock Quit still cannot be refused
+  (`workspace/closing.rs`).
+- **Undo.** `tabs/reopen-closed-tab`, Fleet's id, gets a closed terminal
+  back too, in the order things were closed. For a while after the close the
+  shell is only hidden and its program runs on, so it comes back as it was,
+  in its old place; after that it is ended, and reopening gives a new shell
+  in the same folder. A hidden terminal still counts as busy when its window
+  closes or WEEP quits, and is ended with it.
+
+**Ids** (proposed; Fleet's inventory has none for these, and
+`docs/weep-ids.md` gets the rows when they are built):
+
+| Key | Values | Default |
+|---|---|---|
+| `weep.terminal.programStatus` | bool | `true` |
+| `weep.terminal.statusNotifications` | bool | `false` |
+| `weep.terminal.confirmClose` | `never`, `automatic`, `always` | `automatic` |
+| `weep.terminal.undoCloseSeconds` | 0 (off) to 600 | 60 |
+
+**Steps.** (1) The parser and the store. (2) The wrapped PTY, the answer to
+the query, records' ends. (3) The tab's marks and tooltip in both skins.
+(4) System notifications. (5) Busy, the question, closing a window and
+quitting. (6) Undo.
+
+**Done when**
+
+- a sequence cut at every byte gives the same records, and random bytes
+  through the scanner change nothing in the grid;
+- the real Claude Code shows blocked at a permission question and done
+  after a turn, its mark gone once seen;
+- a busy terminal cannot be lost by one click, and an undo within the time
+  finds the same process id;
+- the quiet test: with no program reporting, every Fleet scene is as it
+  was, no process more is started, and heavy output is measured with and
+  without the scanner;
+- Linux, macOS and Windows have been looked at. ConPTY may swallow an OSC it
+  does not know: to be seen first, since on Windows part 1 hangs on it.
+
+**Seen on macOS (2026-12-23)**: every mark in the Fleet skin, waiting and
+failed in the tui skin; Claude Code 2.1.357 at its trust question; the
+question for a program that reports nothing; one question for unsaved files
+and programs together; a closed terminal back with the same process id, and
+after the wait a new shell in the same folder. The scanner alone reads 1.2 to
+4.3 GB/s, two to three times what `vte`'s parser does. **Not seen yet**: a
+system notification (it needs the app bundle), Claude Code's `done` after a
+turn, a terminal among the editor's tabs, Linux, Windows.
+
+**For the owner**
+
+- Decided 2026-12-23: system notifications start off, and a closed terminal
+  is kept for 60 seconds.
+
+**Out**, and not promised for later: a server that keeps shells alive past
+WEEP, remote hosts, OSC 7577 (a program saying how to start it again),
+shell integration (`terminal.shellIntegration`, Fleet's key, still without
+an effect), terminals restored at the next start, status on the build and
+test tabs. This is no exception to "never: AI": the protocol names no
+agent, and any build tool or script can send it.
 
 #### The packs (each M to XL)
 

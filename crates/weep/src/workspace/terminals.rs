@@ -131,9 +131,11 @@ impl Workspace {
 
     /// A tool's tab is gone (closed in its panel, or among the editor's
     /// tabs): a terminal's shell and a run go with it.
-    pub(super) fn tool_tab_gone(&mut self, tab: ToolTab, cx: &mut Context<Self>) {
+    /// M13: the shell only after a while, `tabs/reopen-closed-tab` bringing
+    /// it back to `place` until then (`terminal_close.rs`).
+    pub(super) fn tool_tab_gone(&mut self, tab: ToolTab, place: TabPlace, cx: &mut Context<Self>) {
         if tab.tool == Tool::Terminal {
-            self.terminals.retain(|(id, _)| *id != tab.instance);
+            self.terminal_closed(tab.instance, place, cx);
         }
         if tab.tool == Tool::Run {
             self.drop_run(tab.instance, cx);
@@ -166,33 +168,7 @@ impl Workspace {
             );
             return;
         };
-        let root = self.root.clone();
-        // The toolchain applied, where it is an environment and its kind's
-        // terminal key is on (`python.terminal.activateVirtualEnv`), then
-        // `node_modules/.bin` before its `PATH`.
-        let mut env = self.toolchain_terminal_env(cx);
-        let path = env
-            .iter()
-            .find(|(k, _)| k == "PATH")
-            .map(|(_, v)| std::ffi::OsString::from(v))
-            .or_else(|| std::env::var_os("PATH"));
-        let modules = node_modules_path(&root, Self::settings(cx), path);
-        if !modules.is_empty() {
-            env.retain(|(k, _)| k != "PATH");
-            env.extend(modules);
-        }
-        // Step 14: the database server for agents, while it runs.
-        env.extend(self.mcp_env());
-        let view = cx.new(|cx| TerminalView::with_env(profile, root, &env, cx));
-        // The C# and F# pack's rung 6: a stack frame's place a link where
-        // its language is present.
-        let forms = self.present.link_forms();
-        view.update(cx, |v, _| v.set_link_forms(forms));
-        cx.subscribe_in(&view, window, Self::on_terminal_event)
-            .detach();
-        let id = self.next_terminal;
-        self.next_terminal += 1;
-        self.terminals.push((id, view.clone()));
+        let id = self.open_shell(profile, self.root.clone(), window, cx);
         let panel = self.panel_mut(Side::Bottom);
         panel.tools.push(ToolTab {
             tool: Tool::Terminal,
@@ -202,11 +178,51 @@ impl Workspace {
         panel.open = true;
         self.chooser = None;
         if focus {
-            let handle = view.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
+            if let Some(view) = self.terminal_view(id) {
+                let handle = view.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+            }
         }
         self.save_layout();
         cx.notify();
+    }
+
+    /// Starts `profile`'s shell in `folder`; the caller gives it a tab.
+    /// Returns its id.
+    pub(super) fn open_shell(
+        &mut self,
+        profile: Profile,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        // The toolchain applied, where it is an environment and its kind's
+        // terminal key is on (`python.terminal.activateVirtualEnv`), then
+        // `node_modules/.bin` before its `PATH`.
+        let mut env = self.toolchain_terminal_env(cx);
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        let modules = node_modules_path(&self.root, Self::settings(cx), path);
+        if !modules.is_empty() {
+            env.retain(|(k, _)| k != "PATH");
+            env.extend(modules);
+        }
+        // Step 14: the database server for agents, while it runs.
+        env.extend(self.mcp_env());
+        let view = cx.new(|cx| TerminalView::with_env(profile, folder, &env, cx));
+        // The C# and F# pack's rung 6: a stack frame's place a link where
+        // its language is present.
+        let forms = self.present.link_forms();
+        view.update(cx, |v, _| v.set_link_forms(forms));
+        cx.subscribe_in(&view, window, Self::on_terminal_event)
+            .detach();
+        let id = self.next_terminal;
+        self.next_terminal += 1;
+        self.terminals.push((id, view));
+        id
     }
 
     /// M8: a debug adapter's `runInTerminal` (lldb-dap's launcher, which
@@ -242,7 +258,10 @@ impl Workspace {
             .collect();
         let view = cx.new(|cx| TerminalView::with_env(profile, cwd, &env, cx));
         let forms = self.present.link_forms();
-        view.update(cx, |v, _| v.set_link_forms(forms));
+        view.update(cx, |v, _| {
+            v.set_link_forms(forms);
+            v.set_runs_once();
+        });
         let pid = match view.read(cx).pid() {
             Some(pid) => pid,
             None => {
@@ -290,8 +309,11 @@ impl Workspace {
                     .map(|(id, _)| *id)
                 {
                     self.close_terminal(id, window, cx);
+                } else {
+                    self.kept_terminal_exited(view);
                 }
             }
+            TerminalEvent::Status(before) => self.terminal_status_changed(view, *before, cx),
             TerminalEvent::FocusEditor => self.focus_editor_now(window, cx),
             TerminalEvent::ContextMenu(position) => {
                 self.terminal_context_menu(view.clone(), *position, cx)
@@ -423,16 +445,40 @@ impl Workspace {
         }
         for side in Side::ALL {
             if let Some(ix) = self.panel_mut(side).seek(this) {
-                self.close_tool_tab(side, ix, window, cx);
+                self.remove_tool_tab(side, ix, window, cx);
                 return;
             }
         }
         self.terminals.retain(|(tid, _)| *tid != id);
     }
 
-    /// Removes a panel tab; a terminal's shell goes with it. The next tab
-    /// takes its place, and the editor the focus if the tab had it.
+    /// Closes a panel tab as the user asks, a busy terminal only after a
+    /// question (M13).
     pub(super) fn close_tool_tab(
+        &mut self,
+        side: Side,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ToolTab {
+            tool: Tool::Terminal,
+            instance,
+        }) = self.panel(side).tools.get(ix).copied()
+        {
+            // By its id: the tabs may have moved when the answer comes.
+            if self.ask_about_terminals(&[instance], cx, move |this, window, cx| {
+                this.close_terminal(instance, window, cx)
+            }) {
+                return;
+            }
+        }
+        self.remove_tool_tab(side, ix, window, cx);
+    }
+
+    /// Removes a panel tab, asking nothing of a terminal. The next tab
+    /// takes its place, and the editor the focus if the tab had it.
+    fn remove_tool_tab(
         &mut self,
         side: Side,
         ix: usize,
@@ -457,12 +503,13 @@ impl Workspace {
             return;
         }
         let tab = panel.tools.remove(ix);
+        let place = TabPlace::Half(side, panel.id, ix);
         if panel.active >= panel.tools.len() {
             panel.active = panel.tools.len().saturating_sub(1);
         } else if panel.active > ix {
             panel.active -= 1;
         }
-        self.tool_tab_gone(tab, cx);
+        self.tool_tab_gone(tab, place, cx);
         if had_focus {
             if self.panel(side).tools.is_empty() {
                 self.focus_editor_now(window, cx);

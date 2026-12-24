@@ -467,6 +467,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Find: the editor's command line under the grid (the grid gives it its rows; the rule joins
   the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↪`. Matches fill their cells
   as the editor's do, the current one in the selection's colour.
+- A program that reports its status (M13) puts a glyph before its tab's name, as a run's does:
+  ` ▶ name ` working (`text_positive`), ` ? name ` waiting for the user (`icon_yellow`),
+  ` ! name ` failed (`text_dangerous`), ` ✓ name ` done and not yet seen (`text_positive`). Among
+  the editor's tabs it takes the tool's `▪`. A progress is in the tooltip only.
 
 ### Run tool
 - A tab per run in the panel's top edge (` ▶ name ` running in `text_positive`, ` ■ name ` when

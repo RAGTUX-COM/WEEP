@@ -326,24 +326,36 @@ pub fn button(
     theme: &Theme,
     cell: Cell,
 ) -> Stateful<Div> {
+    if primary {
+        let hovered = theme.button_primary_bg_hovered;
+        button_hovered(id, label, hovered, cell)
+            .bg(theme.button_primary_bg)
+            .text_color(theme.button_primary_text)
+    } else {
+        button_hovered(id, label, theme.button_secondary_bg_hovered, cell)
+            .text_color(theme.button_secondary_text)
+    }
+}
+
+/// [`button`]'s cells with only its fill under the pointer: gpui takes one
+/// hover style an element.
+pub fn button_hovered(
+    id: impl Into<ElementId>,
+    label: &str,
+    hovered: Hsla,
+    cell: Cell,
+) -> Stateful<Div> {
     let text = format!("[ {label} ]");
     let cols = Cell::text_cols(&text);
-    let d = div()
+    div()
         .id(id.into())
         .flex_shrink_0()
         .w(cell.cols(cols))
         .h(px(cell.h))
         .whitespace_nowrap()
         .cursor_pointer()
-        .child(gpui::SharedString::from(text));
-    if primary {
-        d.bg(theme.button_primary_bg)
-            .text_color(theme.button_primary_text)
-            .hover(|s| s.bg(theme.button_primary_bg_hovered))
-    } else {
-        d.text_color(theme.button_secondary_text)
-            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-    }
+        .child(gpui::SharedString::from(text))
+        .hover(move |s| s.bg(hovered))
 }
 
 /// A check box's three cells: `[x]` or `[ ]`.

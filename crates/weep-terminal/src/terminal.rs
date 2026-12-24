@@ -3,10 +3,13 @@
 //! it writes keys, reads a [`Snapshot`] to paint, scrolls, selects, and
 //! drains Alacritty's events (title, bell, exit) into plain fields.
 
+use crate::foreground;
 use crate::mouse::{MouseEvent, MouseMode, MouseReporter};
 use crate::pixels::{self, Placement};
 use crate::profile::Profile;
 use crate::search::{lines_to_uncover, Cover, MatchSpan, Search, SearchOptions, SearchStatus};
+use crate::status::{self, Heard, Record, Statuses};
+use crate::tee::Tee;
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -27,6 +30,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long the shell is back at its prompt before a `working` or `blocked`
+/// that the shell itself sent (a function's `printf`) is over: a shell that
+/// marks its prompt (OSC 133) says so itself, the others do not.
+const BACK_AT_THE_SHELL: Duration = Duration::from_secs(2);
 
 /// The grid's size: cells, and the cell's pixel size the PTY reports to
 /// programs that ask (`TIOCGWINSZ`).
@@ -229,16 +238,24 @@ pub enum SelectionKind {
     Line,
 }
 
+/// What Alacritty's thread tells the view, in the order it came.
+enum Told {
+    Event(Event),
+    /// What a program said of itself, and the process group then in the
+    /// foreground.
+    Heard(Heard, Option<u32>),
+}
+
 /// Alacritty's listener: every event goes to the channel and wakes the view.
 #[derive(Clone)]
 struct Listener {
-    tx: mpsc::Sender<Event>,
+    tx: mpsc::Sender<Told>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        let _ = self.tx.send(event);
+        let _ = self.tx.send(Told::Event(event));
         (self.wake)();
     }
 }
@@ -246,7 +263,7 @@ impl EventListener for Listener {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     notifier: Notifier,
-    events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<Told>,
     config: Config,
     size: Size,
     /// The profile that started the shell.
@@ -277,6 +294,11 @@ pub struct Terminal {
     /// The pixels the view sits beyond Alacritty's display offset (pixel
     /// scrolling, [`crate::pixels`]); any whole-line scroll clears them.
     frac: Slot<f32>,
+    /// What the programs say they are doing (M13).
+    statuses: Statuses,
+    /// Since when the shell itself is in the foreground, while a record it
+    /// sent waits for that.
+    at_shell: Option<Instant>,
 }
 
 impl Terminal {
@@ -344,6 +366,17 @@ impl Terminal {
         let pid = Some(pty.child().id());
         #[cfg(windows)]
         let pid = pty.child_watcher().pid().map(|p| p.get());
+        // Told from inside the read, so before what the parser makes of the
+        // same bytes: the order the answers are written in (`tee.rs`).
+        let told = listener.clone();
+        let pty = Tee::new(pty, move |heard| {
+            let owner = match heard {
+                Heard::Report { .. } | Heard::Progress(Some(_)) => pid.and_then(foreground::group),
+                _ => None,
+            };
+            let _ = told.tx.send(Told::Heard(heard, owner));
+            (told.wake)();
+        });
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)
             .context("the terminal's event loop")?;
         let notifier = Notifier(event_loop.channel());
@@ -368,6 +401,8 @@ impl Terminal {
             line_px: 0.,
             view_px: 0.,
             frac: Slot::new(0.),
+            statuses: Statuses::default(),
+            at_shell: None,
         })
     }
 
@@ -384,10 +419,76 @@ impl Terminal {
         folder_of(self.pid?)
     }
 
+    /// What the terminal's programs say they are doing: the most pressing of
+    /// their records.
+    pub fn status(&self) -> Option<&Record> {
+        self.statuses.top()
+    }
+
+    /// The program that says so, by its own name for itself (`claude-code`).
+    pub fn status_app(&self) -> Option<&str> {
+        self.statuses.app()
+    }
+
+    /// Whether [`Terminal::settle`] has something to look after.
+    pub fn status_live(&self) -> bool {
+        self.statuses.live()
+    }
+
+    /// Drops the records of programs that have ended since, which nothing in
+    /// the PTY tells; true when one went. Asked now and then while
+    /// [`Terminal::status_live`]. On Windows, which knows no foreground, a
+    /// record lasts until its program takes it back or the shell ends.
+    pub fn status_settle(&mut self) -> bool {
+        let Some(shell) = self.pid.filter(|_| self.statuses.live()) else {
+            self.at_shell = None;
+            return false;
+        };
+        let at_shell = foreground::group(shell) == Some(shell) && foreground::is_shell(shell);
+        let back = if at_shell {
+            self.at_shell.get_or_insert_with(Instant::now).elapsed() >= BACK_AT_THE_SHELL
+        } else {
+            self.at_shell = None;
+            false
+        };
+        self.statuses
+            .owners_gone(|owner| (back && owner == shell) || foreground::group_gone(owner))
+    }
+
+    /// The user typed here: a result (`done`, `error`) has been seen. True
+    /// when one went.
+    pub fn status_seen(&mut self) -> bool {
+        self.statuses.seen()
+    }
+
+    /// Whether closing the terminal would end something that would be
+    /// missed ([`status::busy`]).
+    pub fn busy(&self) -> bool {
+        let foreground = self.pid.is_some_and(foreground::busy);
+        self.exited.is_none() && status::busy(self.status().map(|r| r.state), foreground)
+    }
+
+    /// The name of the program in the foreground, where the platform tells it.
+    pub fn foreground_name(&self) -> Option<String> {
+        foreground::name(foreground::group(self.pid?)?)
+    }
+
     /// Drains Alacritty's events; true when the grid may have changed.
     pub fn pump(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(told) = self.events.try_recv() {
+            let event = match told {
+                Told::Event(event) => event,
+                Told::Heard(Heard::Query, _) => {
+                    self.notifier.notify(status::ANSWER.as_bytes());
+                    continue;
+                }
+                Told::Heard(heard, owner) => {
+                    self.at_shell = None;
+                    changed |= self.statuses.hear(heard, owner);
+                    continue;
+                }
+            };
             match event {
                 Event::Wakeup => {
                     self.output = true;
@@ -405,6 +506,7 @@ impl Terminal {
                 Event::Bell => self.bells += 1,
                 Event::Exit => {
                     self.exited.get_or_insert(0);
+                    self.statuses.exited();
                     changed = true;
                 }
                 Event::ChildExit(status) => {
@@ -1055,6 +1157,7 @@ mod tests {
         assert_eq!(centred_offset(8, 10, 20), 0);
     }
     use super::*;
+    use crate::status::State;
 
     /// The shell this machine has for the PTY tests.
     fn shell() -> Option<Profile> {
@@ -1353,6 +1456,123 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success());
         assert!(alive);
+    }
+
+    /// `/bin/sh -c script` in a terminal.
+    #[cfg(unix)]
+    fn script(script: &str) -> Terminal {
+        let args = vec!["-c".into(), script.into()];
+        let size = Size {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        Terminal::spawn(
+            &Profile::new("probe", "/bin/sh", args),
+            None,
+            size,
+            100,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn")
+    }
+
+    #[cfg(unix)]
+    fn wait_until(terminal: &mut Terminal, mut pred: impl FnMut(&mut Terminal) -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            terminal.pump();
+            if pred(terminal) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The answer to the query comes before the one to a `CSI c` sent after
+    /// it, or a program takes the protocol for unknown.
+    #[cfg(unix)]
+    #[test]
+    fn answers_whether_it_speaks_the_protocol() {
+        // The parser's answer to `CSI c` is five bytes.
+        let count = status::ANSWER.len() + 5;
+        let mut terminal = script(&format!(
+            "stty raw -echo; printf '\\033]7501;?\\033\\\\\\033[c'; \
+             dd bs=1 count={count} 2>/dev/null | od -An -c | tr -d ' \\n'; sleep 5"
+        ));
+        let mut text = String::new();
+        let done = wait_until(&mut terminal, |t| {
+            let snap = t.snapshot();
+            text = (0..snap.rows).map(|r| snap.row_text(r)).collect();
+            text.contains("[?6")
+        });
+        assert!(done, "{text}");
+        let status = text.find("]7501;?:states=idle,working,done,blocked,error");
+        assert!(
+            status.is_some_and(|at| at < text.find("[?6").unwrap()),
+            "{text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_says_what_it_does_and_ends() {
+        // `-i` and `-m`: the inner shell gives each command a group of its
+        // own, as a user's does.
+        let mut terminal = script(
+            "exec sh -i -c 'set -m; sh -c \"printf \\\"\\033]7501;state=working:progress=40\\a\\\"; sleep 2\"; \
+             printf \"\\033]7501;state=done:id=b\\a\"; sleep 30'",
+        );
+        assert!(wait_until(&mut terminal, |t| t.status().is_some()));
+        let record = terminal.status().unwrap();
+        assert_eq!((record.state, record.progress), (State::Working, Some(40)));
+        assert!(terminal.busy() && terminal.status_live());
+        assert!(!terminal.status_settle());
+        // It ends without a word: its record goes, the result stays.
+        let ended = wait_until(&mut terminal, |t| {
+            t.status_settle();
+            t.status().map(|r| r.state) == Some(State::Done)
+        });
+        assert!(ended, "{:?}", terminal.status());
+        assert!(terminal.status_seen());
+        assert!(terminal.status().is_none());
+    }
+
+    /// A shell at its prompt is not busy; a program that says nothing is.
+    #[cfg(unix)]
+    #[test]
+    fn busy_with_a_program_that_says_nothing() {
+        let size = Size {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &Profile::new("probe", "/bin/sh", vec!["-i".into()]),
+            None,
+            size,
+            100,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        assert!(wait_until(&mut terminal, |t| t.take_output() && !t.busy()));
+        terminal.write(b"sleep 30\r".as_slice());
+        assert!(wait_until(&mut terminal, |t| t.busy()));
+        assert_eq!(terminal.foreground_name().as_deref(), Some("sleep"));
+        terminal.write(b"\x03".as_slice());
+        assert!(wait_until(&mut terminal, |t| !t.busy()));
+        // Sent by the shell itself and never taken back: over once the
+        // shell has been at its prompt for a while.
+        terminal.write(b"printf '\\033]7501;state=working\\a'\r".as_slice());
+        assert!(wait_until(&mut terminal, |t| t.status().is_some()));
+        assert!(!terminal.status_settle());
+        assert!(wait_until(&mut terminal, |t| t.status_settle()));
+        assert!(!terminal.busy());
     }
 
     #[test]

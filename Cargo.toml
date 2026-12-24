@@ -161,6 +161,9 @@ globset = "0.4"
 trash = "5"
 # The terminal's PTY, parser and grid (Apache-2.0; what Zed uses too). WEEP paints the grid itself.
 alacritty_terminal = "0.26"
+# Its event loop's poller (MIT/Apache-2.0, the version it uses): named in the PTY traits
+# weep-terminal's `tee` implements round its PTY.
+polling = "3.8"
 # The channel that wakes a terminal view from Alacritty's thread (gpui depends on it already).
 futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7). Since 0.96 a URI is
