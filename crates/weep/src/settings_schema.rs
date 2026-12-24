@@ -322,6 +322,12 @@ const CLICKS: &[(&str, &str)] = &[
 ];
 // Each written as its label; "Same as in the editor" follows
 // `editor.caretShape` (`weep_settings::Settings::terminal_caret_shape`).
+// WEEP's own (`weep.terminal.confirmClose`, M13).
+const CONFIRM_CLOSE: &[(&str, &str)] = &[
+    ("\"automatic\"", "While something runs in it"),
+    ("\"always\"", "Always"),
+    ("\"never\"", "Never"),
+];
 const TERMINAL_CARETS: &[(&str, &str)] = &[
     ("\"Block\"", "Block"),
     ("\"Outline\"", "Outline"),
@@ -1022,6 +1028,33 @@ pub const SECTIONS: &[Section] = &[
                         DEFAULT_PROFILE,
                     ),
                     item("Terminal profiles", "terminal.profiles", Kind::Link, "[]"),
+                    // WEEP's own, after Fleet's rows (M13).
+                    described(
+                        "Show program status on terminal tabs",
+                        "weep.terminal.programStatus",
+                        "true",
+                        "Mark a tab when its program says that it is working, waiting for you, failed or done",
+                    ),
+                    described(
+                        "Notify when a terminal's program needs you",
+                        "weep.terminal.statusNotifications",
+                        "false",
+                        "Send a system notification when it waits, fails or is done and no WEEP window is active",
+                    ),
+                    item(
+                        "Ask before closing a terminal",
+                        "weep.terminal.confirmClose",
+                        Kind::Dropdown(CONFIRM_CLOSE),
+                        "\"automatic\"",
+                    )
+                    .centred(),
+                    item(
+                        "Keep a closed terminal running (seconds)",
+                        "weep.terminal.undoCloseSeconds",
+                        Kind::Number,
+                        "60",
+                    )
+                    .describe("How long Reopen Closed Tab gets it back as it was; 0 ends it at once"),
                 ],
             },
             Group {

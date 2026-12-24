@@ -4,19 +4,23 @@
 //! [`Snapshot`] and sends keys through [`keys::encode`]; the find bar searches
 //! the screen and the scrollback through [`Terminal::search`]; the mouse goes
 //! to a program that asked for it through [`Terminal::report_mouse`] (see
-//! [`mouse`]); [`links`] reads the URLs and file paths on the grid.
+//! [`mouse`]); [`links`] reads the URLs and file paths on the grid; [`status`]
+//! is what the programs say they are doing.
 //!
 //! Fleet's settings are the API's vocabulary: `terminal.profiles` rows are
 //! [`Profile`]s (Fleet's `Profile(name, program, args)`), `terminal.lineCapacity`
 //! is the scrollback and `terminal.caretShape` the default cursor.
 
 pub mod colors;
+mod foreground;
 pub mod keys;
 pub mod links;
 pub mod mouse;
 pub mod pixels;
 pub mod profile;
 mod search;
+pub mod status;
+mod tee;
 mod terminal;
 
 pub use pixels::Placement;

@@ -4,6 +4,7 @@
 //! comes from [`Metrics`], every colour from [`Theme`]; what was measured
 //! where is in `docs/fleet-probe.md`.
 
+use self::terminal_close::{Closed, TabPlace};
 use crate::actions::*;
 use crate::assets::{file_icon, icon};
 use crate::breakpoints::{moved_path, BreakpointStore};
@@ -61,6 +62,8 @@ mod structure; // M12: the Symbols in File tool // the databases pack: completio
 mod switch_files; // Ctrl+Tab's "Switch Files" (`switcher.rs`)
 mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
+mod terminal_close; // M13: the question before a busy terminal closes, and getting it back
+mod terminal_status; // M13: what a terminal's program says, on its tab and as a notification
 mod terminals;
 mod test_icons; // the web pack: run icons from the syntax tree
 mod test_jump; // the test-to-tested jump by name (`weep/goto-test`), any language whose row names its tests
@@ -1201,7 +1204,12 @@ pub struct Workspace {
     editor_area: Rc<Cell<Bounds<Pixels>>>,
     panels: [Panel; 3],
     /// Paths of closed tabs, most recent last, for `tabs/reopen-closed-tab`.
-    closed: Vec<PathBuf>,
+    closed: Vec<Closed>,
+    /// M13: the terminal that had the focus when the dialog took it.
+    dialog_terminal: Option<FocusHandle>,
+    /// M13: what each terminal last sent a system notification for, and when.
+    status_notified:
+        std::collections::HashMap<usize, (weep_terminal::status::State, std::time::Instant)>,
     /// One document per open file, shared by every tab and split showing it.
     documents: Vec<Entity<Document>>,
     /// Polls the open files' modification times once a second (Fleet's
@@ -1558,6 +1566,8 @@ impl Workspace {
             editor_area: Rc::new(Cell::new(Bounds::default())),
             panels,
             closed: Vec::new(),
+            dialog_terminal: None,
+            status_notified: Default::default(),
             documents: Vec::new(),
             disk_poll: None,
             folders: Default::default(),
@@ -2172,11 +2182,12 @@ impl Workspace {
     fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
         if let Some(path) = tab.path(cx) {
-            self.closed.push(path);
+            self.closed.push(Closed::File(path));
         }
         // A tool among the editor's tabs: its shell or run ends with its tab.
         if let TabView::Tool(hosted) = &tab.view {
-            self.tool_tab_gone(hosted.tab, cx);
+            let place = TabPlace::Pane(self.panes[p].id, ix);
+            self.tool_tab_gone(hosted.tab, place, cx);
         }
         drop(tab);
         self.prune_documents(cx);
@@ -2416,9 +2427,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = self.closed.pop() {
-            self.open_path(path, false, cx);
-            self.focus_editor_now(window, cx);
+        match self.closed.pop() {
+            Some(Closed::File(path)) => {
+                self.open_path(path, false, cx);
+                self.focus_editor_now(window, cx);
+            }
+            Some(Closed::Terminal(terminal)) => self.reopen_terminal(terminal, window, cx),
+            None => {}
         }
     }
 
@@ -2784,7 +2799,8 @@ impl Workspace {
             }
         }
         self.smart_refresh_editors(cx);
-        for path in self.recent.iter_mut().chain(&mut self.closed) {
+        let closed = self.closed.iter_mut().filter_map(Closed::path_mut);
+        for path in self.recent.iter_mut().chain(closed) {
             if let Some(moved) = moved_path(path, from, &to) {
                 *path = moved;
             }
@@ -2977,7 +2993,7 @@ impl Workspace {
         for id in docked {
             self.remove_docked(id, cx);
         }
-        self.closed.retain(|c| c != path);
+        self.closed.retain(|c| c.path().is_none_or(|c| c != path));
         self.prune_documents(cx);
         self.files_changed(cx);
         self.focus_active_editor(cx);
@@ -3696,6 +3712,15 @@ impl Workspace {
         let tab = &pane.tabs[ix];
         let tab_id = tab.id();
         let is_tool = matches!(tab.view, TabView::Tool(_));
+        // M13: a terminal among the editor's tabs shows its program's mark
+        // too, in the icon's place, which a tool's tab leaves empty.
+        let (mark, words) = match &tab.view {
+            TabView::Tool(hosted) => (
+                self.terminal_mark(hosted.tab, cx),
+                self.terminal_words(hosted.tab, cx),
+            ),
+            _ => (None, None),
+        };
         let slots = pane.slots.clone();
         let selected = pane.active == Some(ix);
         // A stop inside the tab (a Changed Files card's button) keeps it focused.
@@ -3711,6 +3736,10 @@ impl Workspace {
             .map(display_path)
             .unwrap_or_else(|| tab.title(cx))
             .into();
+        let path_text = match words {
+            Some(words) => format!("{path_text} · {words}").into(),
+            None => path_text,
+        };
         let close_left = Self::settings(cx).tab_close_button_on_the_left();
         let entity = cx.entity();
         let ghost_title = title.clone();
@@ -3831,7 +3860,9 @@ impl Workspace {
                         TabView::Plugins(_) => ("◆", theme.text_secondary),
                         TabView::Connection(_) => ("◆", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
-                        TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
+                        TabView::Tool(_) => mark
+                            .map(|mark| mark.glyph(theme))
+                            .unwrap_or((TUI_TOOL_GLYPH, theme.text_secondary)),
                     };
                     let cells = |n: usize| px(n as f32 * cell.w);
                     let gap = || div().w(cells(1)).flex_shrink_0();
@@ -3933,7 +3964,8 @@ impl Workspace {
                                     .children(
                                         icon_path
                                             .map(|p| icon(p, m.icon_size, theme.icon_secondary)),
-                                    ),
+                                    )
+                                    .children(mark.map(|mark| mark.badge(theme, m))),
                             )
                             .when(close_left, |d| {
                                 d.child(
@@ -4460,6 +4492,8 @@ impl Workspace {
                     })
                     .unwrap_or((Tool::Run.icon(), false, false))
             });
+            // M13: what the terminal's program says it is doing.
+            let mark = self.terminal_mark(*tab, cx);
             let tooltip = if is_run {
                 self.run_view(tab.instance).map(|v| {
                     let v = v.read(cx);
@@ -4468,10 +4502,13 @@ impl Workspace {
             } else if is_terminal {
                 self.terminal_view(tab.instance).map(|v| {
                     let v = v.read(cx);
-                    (
-                        label.clone(),
-                        format!("{} {}", v.profile().name, display_path(&self.root)),
-                    )
+                    let place = format!("{} {}", v.profile().name, display_path(&self.root));
+                    let detail = match self.terminal_words(*tab, cx) {
+                        // First: a long folder is what the row cuts.
+                        Some(words) => format!("{words} · {place}"),
+                        None => place,
+                    };
+                    (label.clone(), detail)
                 })
             } else {
                 None
@@ -4601,30 +4638,9 @@ impl Workspace {
                                 )
                             })
                             .when(failed && !running, |d| {
-                                // The red disc with its "!" in the island's colour.
-                                let bar = m.run_tab_badge / 7.;
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right_0()
-                                        .bottom_0()
-                                        .size(px(m.run_tab_badge))
-                                        .rounded_full()
-                                        .bg(theme.icon_red)
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(bar * 0.75))
-                                        .child(
-                                            div()
-                                                .w(px(bar))
-                                                .h(px(bar * 2.5))
-                                                .bg(theme.island_background),
-                                        )
-                                        .child(div().size(px(bar)).bg(theme.island_background)),
-                                )
-                            }),
+                                d.child(terminal_status::failed_badge(theme, m))
+                            })
+                            .children(mark.map(|mark| mark.badge(theme, m))),
                     )
                 })
                 // M10: a Search tab titled by its query has a magnifier
@@ -5332,7 +5348,10 @@ impl Workspace {
                     } else {
                         ("■", theme.text_tertiary)
                     }
-                });
+                })
+                // M13: a terminal's likewise, while its program says so.
+                .or_else(|| self.terminal_mark(*tab, cx).map(|mark| mark.glyph(theme)));
+            let words = self.terminal_words(*tab, cx);
             let name = self.tool_tab_label(*tab, cx).to_string();
             let select = cx.entity();
             let menu = cx.entity();
@@ -5347,6 +5366,9 @@ impl Workspace {
                         ix as u64,
                     ))
                     .group(group.clone())
+                    .when_some(words, |d, words| {
+                        d.tooltip(Tooltip::one_line(name.clone(), words))
+                    })
                     .flex()
                     .flex_shrink_0()
                     .relative()

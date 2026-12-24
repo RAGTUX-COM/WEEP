@@ -44,6 +44,7 @@ use weep_settings::CaretShape;
 use weep_terminal::keys::{self, KeyModes};
 use weep_terminal::links::{self, GridLink, Kind, Resolver, Target};
 use weep_terminal::mouse::{self, Button, MouseAction};
+use weep_terminal::status;
 use weep_terminal::{
     Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
 };
@@ -74,7 +75,14 @@ pub enum TerminalEvent {
     ContextMenu(Point<Pixels>),
     /// A link clicked: a URL for the desktop, a file for the editor.
     OpenLink(Target),
+    /// M13: its program says something else of itself than before, which
+    /// was this.
+    Status(Option<status::State>),
 }
+
+/// How often a terminal whose program says it is at work looks whether that
+/// program still runs (M13, estimate).
+const STATUS_LOOK: Duration = Duration::from_secs(1);
 
 pub struct TerminalView {
     terminal: Option<Terminal>,
@@ -130,6 +138,12 @@ pub struct TerminalView {
     last_bell: Option<Instant>,
     /// The terminal's own zoom of its text (`zoom.rs`), 1 for none.
     zoom: f32,
+    /// M13: what its program was last heard to say of itself.
+    told: Option<status::Record>,
+    /// Looks whether the program that said it still runs, while one does.
+    status_look: Option<gpui::Task<()>>,
+    /// It runs one program, a debugger's, and no shell to start again.
+    once: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -216,6 +230,9 @@ impl TerminalView {
             window: None,
             last_bell: None,
             zoom: 1.,
+            told: None,
+            status_look: None,
+            once: false,
             terminal,
             error,
             profile,
@@ -310,10 +327,100 @@ impl TerminalView {
             }
             cx.notify();
         }
+        self.status_changed(cx);
         if exited && !self.exit_reported {
             self.exit_reported = true;
             cx.emit(TerminalEvent::Exited);
         }
+    }
+
+    /// Tells the workspace when its program's status is another (M13).
+    fn status_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
+        let now = terminal.status();
+        if now != self.told.as_ref() {
+            let now = now.cloned();
+            let before = std::mem::replace(&mut self.told, now).map(|r| r.state);
+            cx.emit(TerminalEvent::Status(before));
+        }
+        if !terminal.status_live() {
+            self.status_look = None;
+        } else if self.status_look.is_none() {
+            self.status_look = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(STATUS_LOOK).await;
+                let go_on = this.update(cx, |this, cx| {
+                    let Some(terminal) = this.terminal.as_mut() else {
+                        return false;
+                    };
+                    terminal.status_settle();
+                    if terminal.status_live() {
+                        this.status_changed(cx);
+                        return true;
+                    }
+                    // This runs in that very task: it ends by itself.
+                    if let Some(look) = this.status_look.take() {
+                        look.detach();
+                    }
+                    this.status_changed(cx);
+                    false
+                });
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
+            }));
+        }
+    }
+
+    /// The user typed here: what is done or failed has been seen (M13).
+    fn status_seen(&mut self, cx: &mut Context<Self>) {
+        if self.terminal.as_mut().is_some_and(Terminal::status_seen) {
+            self.status_changed(cx);
+        }
+    }
+
+    /// What its program says it is doing (M13).
+    pub fn status(&self) -> Option<&status::Record> {
+        self.terminal.as_ref()?.status()
+    }
+
+    /// The name that program gives itself.
+    pub fn status_app(&self) -> Option<&str> {
+        self.terminal.as_ref()?.status_app()
+    }
+
+    /// Whether closing it would lose something (`status::busy`).
+    pub fn busy(&self) -> bool {
+        self.terminal.as_ref().is_some_and(Terminal::busy)
+    }
+
+    /// Whether its program ended, or never started.
+    pub fn ended(&self) -> bool {
+        self.terminal.as_ref().is_none_or(|t| t.exited.is_some())
+    }
+
+    /// What runs in it, for the question before it closes.
+    pub fn program_name(&self) -> String {
+        let app = self.status_app().map(status::plain);
+        app.filter(|name| !name.trim().is_empty())
+            .or_else(|| self.terminal.as_ref()?.foreground_name())
+            .unwrap_or_else(|| self.profile.name.clone())
+    }
+
+    /// The folder its shell is in, else the one it started in.
+    pub fn folder(&self) -> PathBuf {
+        let now = self.terminal.as_ref().and_then(Terminal::current_dir);
+        now.unwrap_or_else(|| self.cwd.clone())
+    }
+
+    /// It runs one program and no shell (a debugger's `runInTerminal`).
+    pub fn set_runs_once(&mut self) {
+        self.once = true;
+    }
+
+    pub fn runs_once(&self) -> bool {
+        self.once
     }
 
     /// `terminal.bell`: the platform's bell (gpui's `play_system_bell`:
@@ -864,6 +971,7 @@ impl TerminalView {
         if let Some(bytes) = keys::encode(&ks.key, ks.key_char.as_deref(), mods, key_modes) {
             terminal.clear_selection();
             terminal.write(bytes);
+            self.status_seen(cx);
             cx.stop_propagation();
             cx.notify();
         }
@@ -905,6 +1013,7 @@ impl TerminalView {
         if let Some(terminal) = &self.terminal {
             terminal.clear_selection();
             terminal.paste(&text);
+            self.status_seen(cx);
             cx.notify();
         }
     }
@@ -1063,6 +1172,7 @@ impl gpui::EntityInputHandler for TerminalView {
         if let Some(terminal) = &self.terminal {
             terminal.clear_selection();
             terminal.write(text.into_bytes());
+            self.status_seen(cx);
             cx.notify();
         }
     }

@@ -1320,6 +1320,39 @@ impl Settings {
         self.bool("terminal.bell").unwrap_or(true)
     }
 
+    /// `weep.terminal.programStatus`: a terminal's tab shows what its
+    /// program says it is doing (OSC 7501 and 9;4, M13). Fleet has no such
+    /// key. True.
+    pub fn weep_terminal_program_status(&self) -> bool {
+        self.bool("weep.terminal.programStatus").unwrap_or(true)
+    }
+
+    /// `weep.terminal.statusNotifications`: a system notification when a
+    /// terminal's program waits for the user, fails or is done and no window
+    /// is active. False, the owner's choice of 2026-12-23.
+    pub fn weep_terminal_status_notifications(&self) -> bool {
+        self.bool("weep.terminal.statusNotifications")
+            .unwrap_or(false)
+    }
+
+    /// `weep.terminal.confirmClose`: whether closing a terminal, its window
+    /// or the app asks first: `never`, `automatic` (while something runs in
+    /// it) or `always`. An unknown value is `automatic`.
+    pub fn weep_terminal_confirm_close(&self) -> &str {
+        match self.str("weep.terminal.confirmClose") {
+            Some(s @ ("never" | "automatic" | "always")) => s,
+            _ => "automatic",
+        }
+    }
+
+    /// `weep.terminal.undoCloseSeconds`: how long a closed terminal's shell
+    /// runs on for `tabs/reopen-closed-tab` to get back, 0 (it ends at once)
+    /// to 600. 60, the owner's choice of 2026-12-23.
+    pub fn weep_terminal_undo_close_seconds(&self) -> u64 {
+        self.f64("weep.terminal.undoCloseSeconds")
+            .map_or(60, |s| s.clamp(0., 600.) as u64)
+    }
+
     /// `terminal.clearTerminalOnCmdK`: "Clear terminal on Cmd+K". False.
     pub fn terminal_clear_on_cmd_k(&self) -> bool {
         self.bool("terminal.clearTerminalOnCmdK").unwrap_or(false)
@@ -1919,6 +1952,28 @@ mod tests {
             level(r#"{"weep.html.obsoleteAttributes": false}"#),
             "warning"
         );
+    }
+
+    #[test]
+    fn a_terminals_status_and_its_closing() {
+        let read = |json: &str| Settings::parse(json).unwrap();
+        let none = read("{}");
+        assert!(none.weep_terminal_program_status());
+        assert!(!none.weep_terminal_status_notifications());
+        assert_eq!(none.weep_terminal_confirm_close(), "automatic");
+        assert_eq!(none.weep_terminal_undo_close_seconds(), 60);
+        for (json, policy) in [
+            ("\"never\"", "never"),
+            ("\"x\"", "automatic"),
+            ("1", "automatic"),
+        ] {
+            let settings = read(&format!(r#"{{"weep.terminal.confirmClose": {json}}}"#));
+            assert_eq!(settings.weep_terminal_confirm_close(), policy);
+        }
+        for (json, seconds) in [("0", 0), ("-5", 0), ("90", 90), ("1e9", 600), ("true", 60)] {
+            let settings = read(&format!(r#"{{"weep.terminal.undoCloseSeconds": {json}}}"#));
+            assert_eq!(settings.weep_terminal_undo_close_seconds(), seconds);
+        }
     }
 
     #[test]

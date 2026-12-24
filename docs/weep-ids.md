@@ -887,6 +887,20 @@ Shift+F8, so F11 and Shift+F11 are the bookmarks' alone).
 |---|---|---|
 | `weep.editor.showCodeAuthor` | setting, bool, default `false` | The author of most of a declaration's lines, from git's blame, as a code vision entry over it (`Ada Quill +1`; `code_author.rs`). Fleet 1.48 has only `editor.showCodeVision` and names no author in its rows, so the key is WEEP's own and off by default; it shows only while `editor.showCodeVision` is on too. A click on the entry is Fleet's `git/toggle-blame` |
 
+### A terminal's program (M13)
+
+Fleet's inventory has no id for a program's status or for a question before a terminal closes
+(`actions.txt`, `settings.txt`). Getting a closed terminal back is Fleet's own
+`tabs/reopen-closed-tab`, which in Fleet opens files only. The protocol is OSC 7501
+(`weep_terminal::status`); no language, no server.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.terminal.programStatus` | setting, bool, default `true` | A terminal's tab shows what its program reports (OSC 7501, or OSC 9;4's progress): working, waiting for the user, failed, done; its words are in the tab's tooltip. Off, nothing is shown and nothing notified; the question before closing still goes by it |
+| `weep.terminal.statusNotifications` | setting, bool, default `false` (the owner, 2026-12-23) | A system notification when a terminal's program waits, fails or is done while no WEEP window is active; a click brings that terminal forward. macOS: only from the app bundle |
+| `weep.terminal.confirmClose` | setting, `"never"`, `"automatic"` or `"always"`, default `"automatic"` | Whether closing a terminal, its window or WEEP asks first. `automatic`: while something runs in it (its program's own report, else anything but a shell in the foreground) |
+| `weep.terminal.undoCloseSeconds` | setting, number 0 to 600, default `60` (the owner, 2026-12-23) | How long a closed terminal's shell runs on, unseen, for `tabs/reopen-closed-tab` to bring back as it was; after that, or with 0, reopening starts a new shell in the same folder |
+
 ### The frame rate counter
 
 Fleet 1.48 has no frame rate or performance overlay: no action id or settings key for one
