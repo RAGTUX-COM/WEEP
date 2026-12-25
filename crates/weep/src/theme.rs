@@ -1058,24 +1058,15 @@ pub mod metrics {
     pub const FILTER_MENU_SECTION_FONT: f32 = 10.;
     pub const FILTER_MENU_SECTION_RULE_GAP: f32 = 9.;
     pub const FILTER_MENU_SECTION_INDENT: f32 = 4.;
-    /// The Changed Files tab (ninth pass): 16 under the tab row a 28 px header row with its
-    /// checkbox 15.33 in; cards 6 inside the island with a 40 px header (the
-    /// checkbox 10.67 in, the icon 32, the name 58; Revert 60 wide at the
-    /// right end, the pencil 25 before it), a 6 px strip, then 22 px diff
-    /// rows: the old text 7.33 in, its numbers ending 22 before the 2 px
-    /// separator, the new numbers ending 35.33 after it and its text 42;
-    /// collapsed files are 42 px rows (the checkbox 14 in, the icon 34).
-    /// M10 git pass (Linux, the `hunks` scene): the header's checkbox at
-    /// 95-109 and the first card at 128 as on Windows; WEEP's were 4 lower,
-    /// so the header row sits 12 under the tab row, not 16.
-    pub const DIFF_HEADER_TOP: f32 = 12.;
-    pub const DIFF_HEADER_HEIGHT: f32 = 28.;
-    pub const DIFF_HEADER_CHECK_X: f32 = 15.33;
+    /// Changed Files and history share card columns. The file counter
+    /// aligns with the first checkbox and has one inset above and below.
+    /// Opening a card leaves the header and its hit targets in place.
+    pub const DIFF_COUNT_GAP: f32 = 4.;
     pub const DIFF_CARD_INSET: f32 = 6.;
     pub const DIFF_CARD_HEADER: f32 = 40.;
-    pub const DIFF_CARD_CHECK_X: f32 = 10.67;
-    pub const DIFF_CARD_ICON_X: f32 = 32.;
-    pub const DIFF_CARD_NAME_X: f32 = 58.;
+    pub const DIFF_CARD_CHECK_X: f32 = 10.;
+    pub const DIFF_CARD_ICON_X: f32 = 28.;
+    pub const DIFF_CARD_NAME_X: f32 = 48.;
     pub const DIFF_REVERT_WIDTH: f32 = 60.;
     pub const DIFF_PENCIL_GAP: f32 = 9.;
     pub const DIFF_STRIP: f32 = 6.;
@@ -1087,9 +1078,7 @@ pub mod metrics {
     pub const DIFF_NEW_TEXT_X: f32 = 42.;
     pub const DIFF_NUMBER_WIDTH: f32 = 28.;
     pub const DIFF_COLLAPSED_ROW: f32 = 42.;
-    pub const DIFF_COLLAPSED_CHECK_X: f32 = 14.;
-    pub const DIFF_COLLAPSED_ICON_X: f32 = 34.;
-    pub const DIFF_CARD_GAP: f32 = 12.;
+    pub const DIFF_CARD_GAP: f32 = 14.;
     pub const DIFF_CARD_RADIUS: f32 = 6.;
     /// A change's wash (M10 diff forms, the git probe's hunk-01 at scale 2):
     /// a rect over the change's rows, 6 from the separator and 7 from the
@@ -2673,9 +2662,7 @@ scaled_metrics!(
     filter_menu_section_font = FILTER_MENU_SECTION_FONT,
     filter_menu_section_rule_gap = FILTER_MENU_SECTION_RULE_GAP,
     filter_menu_section_indent = FILTER_MENU_SECTION_INDENT,
-    diff_header_top = DIFF_HEADER_TOP,
-    diff_header_height = DIFF_HEADER_HEIGHT,
-    diff_header_check_x = DIFF_HEADER_CHECK_X,
+    diff_count_gap = DIFF_COUNT_GAP,
     diff_card_inset = DIFF_CARD_INSET,
     diff_card_header = DIFF_CARD_HEADER,
     diff_card_check_x = DIFF_CARD_CHECK_X,
@@ -2692,8 +2679,6 @@ scaled_metrics!(
     diff_new_text_x = DIFF_NEW_TEXT_X,
     diff_number_width = DIFF_NUMBER_WIDTH,
     diff_collapsed_row = DIFF_COLLAPSED_ROW,
-    diff_collapsed_check_x = DIFF_COLLAPSED_CHECK_X,
-    diff_collapsed_icon_x = DIFF_COLLAPSED_ICON_X,
     diff_card_gap = DIFF_CARD_GAP,
     diff_card_radius = DIFF_CARD_RADIUS,
     git_tree_indent = GIT_TREE_INDENT,
@@ -3338,6 +3323,13 @@ impl Metrics {
         self.git_sync_row = snap(self.git_sync_row);
         self.git_unsynced_top = snap(self.git_unsynced_top);
         self.git_checkbox_right = snap(self.git_checkbox_right);
+        // Snap the pitch so closing a long list does not accumulate a
+        // fractional row offset. The strip and margins are separate boxes.
+        self.diff_card_inset = snap(self.diff_card_inset);
+        self.diff_card_header = snap(self.diff_card_header);
+        self.diff_collapsed_row = snap(self.diff_collapsed_row);
+        self.diff_strip = snap(self.diff_strip);
+        self.diff_card_gap = snap(self.diff_card_gap);
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
         self
@@ -4894,6 +4886,27 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn windows_diff_cards_align_the_counter_and_headers() {
+        let m = Metrics::at(1.1).windows_controls(1.);
+        let counter = m.diff_card_header + 2. * m.diff_card_inset;
+        assert_eq!(counter, 58.);
+        assert_eq!((m.diff_card_header, m.diff_collapsed_row), (44., 46.));
+        assert_eq!((m.diff_strip, m.diff_card_gap), (7., 15.));
+        assert_eq!(m.diff_card_inset + m.diff_card_check_x, 18.);
+        assert_eq!((m.diff_card_inset + m.diff_card_name_x).round(), 60.);
+        for dpi in [1., 1.25, 1.5, 2.] {
+            for zoom in [0.9, 1., 1.1, 1.2, 1.5] {
+                let m = Metrics::at(zoom).windows_controls(dpi);
+                let pitch = m.diff_collapsed_row * dpi;
+                assert!((pitch - pitch.round()).abs() < 0.001);
+                assert!(m.diff_collapsed_row >= m.diff_card_header);
+                assert!(m.diff_card_check_x + m.checkbox < m.diff_card_icon_x);
+                assert!(m.diff_card_icon_x + m.icon_size < m.diff_card_name_x);
+            }
         }
     }
 

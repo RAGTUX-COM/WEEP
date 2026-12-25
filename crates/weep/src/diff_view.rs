@@ -1,10 +1,10 @@
 //! The Changed Files tab (M4, batch 10: `docs/fleet-probe.md`, ninth pass):
 //! a header row with a tri-state checkbox and "2/4 files", then one card per
-//! changed file 6 inside the island. The open card has a 40 px header in
-//! `listItem.background.focused` (checkbox, icon, name in the status colour,
-//! a pencil and a Revert button), a 6 px strip, then the side-by-side diff:
+//! changed file 6 inside the island. The selected card has a rounded header
+//! (checkbox, icon, name in the status colour, a pencil and Revert when
+//! available). Opening it adds a 6 px gap and the side-by-side diff:
 //! the old text with its numbers right-aligned before a 2 px separator, the
-//! new numbers and text after it, 22 px rows, unchanged runs collapsed to a
+//! new numbers and text after it, editor line spacing, unchanged runs collapsed to a
 //! wavy separator, added rows washed in `diff.added`, and each change's
 //! first row carrying a checkbox in the new numbers' column that stages or
 //! unstages that change alone (`weep_git::Repo::toggle_hunk`). Collapsed
@@ -32,7 +32,7 @@ use gpui::{
     Focusable, Hsla, MouseButton, Pixels, Point, ScrollHandle, SharedString, StyledText, TextRun,
     Window,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ pub struct DiffSource {
     pub title: String,
     /// The folder shown after the name on a collapsed row.
     pub folder: Option<String>,
-    /// The local file the pencil can open, when there is one.
+    /// Also used to reveal a live change, even after deletion.
     pub path: Option<PathBuf>,
     /// Only a live change can be staged or reverted. History keeps the
     /// status for display separately, even in a comparison with the disk.
@@ -110,6 +110,24 @@ pub struct DiffSource {
 }
 
 impl DiffSource {
+    fn edit_path(&self) -> Option<&PathBuf> {
+        self.path.as_ref().filter(|_| {
+            !self
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.status == Status::Deleted)
+        })
+    }
+
+    fn revert_entry(&self) -> Option<&StatusEntry> {
+        self.entry.as_ref().filter(|e| {
+            !matches!(
+                e.status,
+                Status::Untracked | Status::Ignored | Status::Conflict
+            )
+        })
+    }
+
     fn file(root: &Path, path: &Path) -> Self {
         Self {
             key: path.to_string_lossy().into_owned(),
@@ -310,16 +328,15 @@ impl Loaded {
     }
 }
 
-/// The immutable file list and its outstanding reads. Dropping a card's
-/// task on collapse cancels delivery even if it is opened again at once.
 pub enum RevisionTitle {
     Commit(String),
     Comparison(String),
 }
 
+/// The immutable file list and its outstanding reads. Dropping a card's
+/// task on collapse cancels delivery even if it is opened again at once.
 struct RevisionCards {
     title: RevisionTitle,
-    preview: Option<usize>,
     repo: Repo,
     diff: Arc<RevisionDiff>,
     reads: HashMap<usize, gpui::Task<()>>,
@@ -330,7 +347,6 @@ impl RevisionCards {
     fn new(repo: Repo, diff: Arc<RevisionDiff>, title: RevisionTitle) -> Self {
         Self {
             title,
-            preview: None,
             repo,
             diff,
             reads: HashMap::new(),
@@ -352,6 +368,56 @@ impl RevisionCards {
     }
 }
 
+/// The Git pane previews one file at a time. Opening cards in the tab
+/// keeps them open across both preview switches and status reordering.
+#[derive(Default)]
+struct OpenCards {
+    manual: HashSet<String>,
+    preview: Option<String>,
+}
+
+impl OpenCards {
+    fn contains(&self, key: &str) -> bool {
+        self.preview.as_deref() == Some(key) || self.manual.contains(key)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.preview.is_none() && self.manual.is_empty()
+    }
+
+    fn toggle(&mut self, key: &str) {
+        if self.preview.as_deref() == Some(key) {
+            self.preview = None;
+        } else if !self.manual.remove(key) {
+            self.manual.insert(key.to_owned());
+        }
+    }
+
+    /// Returns the card to close, if any. Revealing a manually opened
+    /// card does not convert it to a temporary preview.
+    fn reveal(&mut self, key: &str) -> Option<String> {
+        if self.preview.as_deref() == Some(key) {
+            return None;
+        }
+        let previous = self.preview.take();
+        if !self.manual.contains(key) {
+            self.preview = Some(key.to_owned());
+        }
+        previous
+    }
+
+    fn retain(&mut self, keys: &HashSet<&str>) {
+        self.manual.retain(|key| keys.contains(key.as_str()));
+        if self
+            .preview
+            .as_deref()
+            .is_some_and(|key| !keys.contains(key))
+        {
+            self.preview = None;
+        }
+    }
+}
+
 pub struct DiffView {
     /// Only Changed Files follows refreshes and writes the index.
     repo: Option<Repo>,
@@ -359,7 +425,7 @@ pub struct DiffView {
     /// None for the repository's changed files; a title for a custom diff.
     custom_title: Option<String>,
     sources: Vec<DiffSource>,
-    expanded: Vec<String>,
+    expanded: OpenCards,
     rows: HashMap<String, Vec<DiffRow>>,
     /// The open cards' changes, by key, in the order of the rows' `hunk`.
     changes: HashMap<String, Vec<Change>>,
@@ -507,7 +573,7 @@ impl DiffView {
             revision: None,
             custom_title: None,
             sources: Vec::new(),
-            expanded: Vec::new(),
+            expanded: OpenCards::default(),
             rows: HashMap::new(),
             changes: HashMap::new(),
             merges: HashMap::new(),
@@ -547,7 +613,7 @@ impl DiffView {
     pub fn custom(title: String, sources: Vec<DiffSource>, cx: &mut Context<Self>) -> Self {
         let mut view = Self::empty(cx);
         view.custom_title = Some(title);
-        view.expanded = sources.iter().map(|s| s.key.clone()).collect();
+        view.expanded.manual = sources.iter().map(|s| s.key.clone()).collect();
         view.sources = sources;
         view.rebuild(cx);
         view
@@ -670,12 +736,8 @@ impl DiffView {
         if std::mem::take(&mut self.refresh_again) {
             self.refresh(cx);
         }
-        entries.sort_by(|a, b| {
-            a.path
-                .file_name()
-                .cmp(&b.path.file_name())
-                .then(a.path.cmp(&b.path))
-        });
+        crate::git_tool::sort_changes(&mut entries, &repo.root);
+        let selected = self.cursor_key();
         self.sources = entries
             .into_iter()
             .map(|entry| {
@@ -685,15 +747,25 @@ impl DiffView {
                 source
             })
             .collect();
-        let keys: Vec<String> = self.sources.iter().map(|s| s.key.clone()).collect();
-        self.expanded.retain(|k| keys.contains(k));
-        if let Some(ix) = self
-            .pending_expand
-            .take()
-            .and_then(|path| self.card_for_path(&path))
-        {
-            self.select_card(ix);
-            self.expanded = vec![self.sources[ix].key.clone()];
+        let previous = self.cursor;
+        self.cursor = selected
+            .as_ref()
+            .and_then(|key| self.sources.iter().position(|s| s.key == *key))
+            .or_else(|| (!self.sources.is_empty()).then_some(0));
+        if self.cursor != previous || self.cursor_key() != selected {
+            self.docs.current = None;
+        }
+        if !self.expanded.is_empty() {
+            self.expanded
+                .retain(&self.sources.iter().map(|s| s.key.as_str()).collect());
+        }
+        if let Some(path) = self.pending_expand.take() {
+            if let Some(ix) = self.card_for_path(&path) {
+                self.select_card(ix);
+                self.expanded.reveal(&self.sources[ix].key);
+            } else if self.refreshing {
+                self.pending_expand = Some(path);
+            }
         }
         if self.expanded.is_empty()
             && cx
@@ -701,7 +773,7 @@ impl DiffView {
                 .settings
                 .ff_expand_git_diff_by_default()
         {
-            self.expanded = keys;
+            self.expanded.manual = self.sources.iter().map(|s| s.key.clone()).collect();
         }
         // The texts are read again from disk and HEAD with every refresh.
         self.loaded.clear();
@@ -754,13 +826,13 @@ impl DiffView {
 
     fn select_card(&mut self, ix: usize) {
         self.cursor = Some(ix);
+        self.docs.current = None;
         self.tui_reveal = Some(self.sources[ix].key.clone());
         self.scroll.scroll_to_top_of_item(ix);
     }
 
-    /// Opens the card for `path` (and closes the others, as Fleet's shot
-    /// shows one open), scrolled into view; a file the running refresh has
-    /// not listed yet opens once it has.
+    /// Preview the file at the top of the list, even if the running
+    /// refresh has not listed it yet.
     pub fn expand(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.revision.is_some() {
             return self.reveal_revision(&path, cx);
@@ -769,8 +841,13 @@ impl DiffView {
         self.pending_expand = self.refreshing.then(|| path.clone());
         if let Some(ix) = self.card_for_path(&path) {
             self.select_card(ix);
-            self.expanded = vec![self.sources[ix].key.clone()];
-            self.load_expanded(cx);
+            let key = &self.sources[ix].key;
+            let open = self.expanded.contains(key);
+            if self.expanded.reveal(key).is_some() || !open {
+                self.load_expanded(cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
@@ -780,39 +857,38 @@ impl DiffView {
         let Some(ix) = self.revision.as_ref().and_then(|r| r.index_of(path)) else {
             return;
         };
-        let old = self.revision.as_ref().and_then(|r| r.preview);
-        if let Some(previous) = old.filter(|&p| p != ix) {
-            self.toggle_expanded(self.sources[previous].key.clone(), cx);
-        }
         self.select_card(ix);
         let key = self.sources[ix].key.clone();
-        if self.expanded.contains(&key) {
+        let open = self.expanded.contains(&key);
+        if let Some(previous) = self.expanded.reveal(&key) {
+            self.sync_revision_card(previous, cx);
+        }
+        if open {
             cx.notify();
         } else {
-            self.toggle_expanded(key, cx);
-            if let Some(revision) = &mut self.revision {
-                revision.preview = Some(ix);
-            }
+            self.sync_revision_card(key, cx);
         }
     }
 
     fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
-        let closing = self.expanded.iter().position(|k| *k == key);
-        if let Some(at) = closing {
-            self.expanded.remove(at);
+        self.pending_expand = None;
+        self.docs.current = None;
+        self.expanded.toggle(&key);
+        if self.revision.is_some() {
+            self.sync_revision_card(key, cx);
         } else {
-            self.expanded.push(key.clone());
+            self.load_expanded(cx);
         }
+    }
+
+    fn sync_revision_card(&mut self, key: String, cx: &mut Context<Self>) {
         let Some(revision) = &mut self.revision else {
-            return self.load_expanded(cx);
+            return;
         };
         let Some(ix) = self.sources.iter().position(|s| s.key == key) else {
             return;
         };
-        if closing.is_some() {
-            if revision.preview == Some(ix) {
-                revision.preview = None;
-            }
+        if !self.expanded.contains(&key) {
             revision.reads.remove(&ix);
             revision.errors.remove(&ix);
             self.rows.remove(&key);
@@ -1018,7 +1094,7 @@ impl DiffView {
     /// repository on both sides, outside a merge.
     fn revertable(&self, ix: usize) -> bool {
         let source = &self.sources[ix];
-        source.entry.is_some()
+        source.revert_entry().is_some()
             && source.path.is_some()
             && !Self::is_conflict(source)
             && !self.merging()
@@ -1046,20 +1122,13 @@ impl DiffView {
         cx.emit(DiffViewEvent::RevertChange { path, shown, text });
     }
 
-    /// `git/revert` with the tab focused: the change last clicked, else
-    /// the files (the workspace's own handler).
-    fn revert_current(&mut self, cx: &mut Context<Self>) -> bool {
-        // A history tab consumes the shortcut so it cannot fall through to
-        // the workspace and revert an unrelated working-tree selection.
-        if self.revision.is_some() {
-            return true;
-        }
-        match self.docs.current {
-            Some((ix, change)) if ix < self.sources.len() && self.revertable(ix) => {
+    /// A docked diff can sit beside an unrelated active editor. Never
+    /// forward Revert there when this view has no editable hunk selected.
+    fn revert_current(&mut self, _: &GitRevert, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((ix, change)) = self.docs.current {
+            if self.cursor == Some(ix) && ix < self.sources.len() {
                 self.revert_change(ix, change, cx);
-                true
             }
-            _ => false,
         }
     }
 
@@ -1443,10 +1512,10 @@ impl DiffView {
             return out;
         };
         let source = &self.sources[ix];
-        if source.path.is_some() {
+        if source.edit_path().is_some() {
             out.push(st.edit.clone());
         }
-        if Self::is_conflict(source) || source.entry.is_some() {
+        if Self::is_conflict(source) || source.revert_entry().is_some() {
             out.push(st.revert.clone());
         }
         let open = self.expanded.contains(&source.key);
@@ -1502,6 +1571,8 @@ impl crate::list::ListKeys for DiffView {
         self.cursor
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.pending_expand = None;
+        self.docs.current = None;
         self.cursor = Some(ix);
         if Skin::current(cx) == Skin::Tui {
             self.tui_reveal = self.sources.get(ix).map(|s| s.key.clone());
@@ -1549,7 +1620,8 @@ impl crate::list::ListKeys for DiffView {
         let path = self
             .cursor
             .and_then(|ix| self.sources.get(ix))
-            .and_then(|s| s.path.clone());
+            .and_then(DiffSource::edit_path)
+            .cloned();
         if let Some(path) = path {
             cx.emit(DiffViewEvent::Open(path));
         }
@@ -1575,8 +1647,10 @@ impl Render for DiffView {
             return self.render_tui(cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
-        let font_size = TextMetrics::current(cx).font_size;
+        let mut m = Metrics::for_window(window, cx);
+        let text = TextMetrics::current(cx);
+        let font_size = text.font_size;
+        m.diff_row = text.line_height;
         self.advance = {
             let text = cx.text_system();
             let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
@@ -1603,15 +1677,15 @@ impl Render for DiffView {
             .into()
         };
         let all_entity = entity.clone();
+        let merging = self.is_changed_files() && self.merging();
         let header = div()
             .flex_shrink_0()
-            .mt(px(m.diff_header_top))
-            .h(px(m.diff_header_height))
-            .pl(px(m.diff_header_check_x))
+            .h(px(m.diff_card_header + 2. * m.diff_card_inset))
+            .pl(px(m.diff_card_inset + m.diff_card_check_x))
             .flex()
             .items_center()
-            .gap(px(m.git_count_gap))
-            .when(self.is_changed_files() && !self.merging(), |d| {
+            .gap(px(m.diff_count_gap))
+            .when(self.is_changed_files() && !merging, |d| {
                 d.child(focus_cycle::check_ring(
                     focus_cycle::stop(
                         checkbox("diff-check-all", all, &theme, &m).on_click(move |_, _, cx| {
@@ -1635,21 +1709,13 @@ impl Render for DiffView {
             .sources
             .iter()
             .enumerate()
-            .map(|(ix, source)| {
-                let open = self.expanded.contains(&source.key);
-                let rows = self.rows.get(&source.key);
-                self.render_card(ix, source, open, rows, font_size, &theme, &m, cx)
-            })
+            .map(|(ix, source)| self.render_card(ix, source, merging, font_size, &theme, &m, cx))
             .collect();
 
         let history = self.revision.is_some();
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("DiffView"))
-            .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
-                if !this.revert_current(cx) {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(Self::revert_current))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .track_focus(&self.focus_handle)
@@ -1668,16 +1734,12 @@ impl Render for DiffView {
                         .px(px(m.diff_card_inset))
                         .flex()
                         .flex_col()
-                        .when(!history, |d| {
-                            d.pt(px(m.diff_card_gap))
-                                .pb(px(m.diff_card_inset))
-                                .gap(px(m.diff_card_gap))
-                        })
                         .children(cards)
                         // Like an editor, allow even the last card at the top.
-                        .when(history && !self.expanded.is_empty(), |d| {
-                            d.child(div().flex_shrink_0().h_full().mt(-px(m.diff_card_header)))
-                        }),
+                        .when(
+                            self.custom_title.is_none() && !self.expanded.is_empty(),
+                            |d| d.child(div().flex_shrink_0().h_full().mt(-px(m.diff_card_header))),
+                        ),
                     &self.scroll,
                 )
                 .flex_1()
@@ -1701,14 +1763,15 @@ impl DiffView {
         &self,
         ix: usize,
         source: &DiffSource,
-        open: bool,
-        rows: Option<&Vec<DiffRow>>,
+        merging: bool,
         font_size: f32,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let entity = cx.entity();
+        let open = self.expanded.contains(&source.key);
+        let rows = self.rows.get(&source.key);
         let name: SharedString = source.title.clone().into();
         let revision = self.revision_entry(ix);
         let display = revision.or(source.entry.as_ref());
@@ -1729,62 +1792,27 @@ impl DiffView {
         let merge_card = self.merges.get(&source.key).filter(|_| open);
         let key = source.key.clone();
         let toggle = entity.clone();
-        let (check_x, icon_x, name_x) = if revision.is_some() {
-            (
-                m.git_glyph_x - m.checkbox / 2.,
-                m.git_icon_x - m.icon_size / 2.,
-                m.git_name_x,
-            )
-        } else if open {
-            (m.diff_card_check_x, m.diff_card_icon_x, m.diff_card_name_x)
-        } else {
-            (
-                m.diff_collapsed_check_x,
-                m.diff_collapsed_icon_x,
-                m.diff_card_name_x,
-            )
-        };
-        let header = div()
+        let selected = self.cursor == Some(ix);
+        let mut header = div()
             .id(ElementId::NamedInteger(
                 "diff-card-header".into(),
                 ix as u64,
             ))
-            .h(px(if open || revision.is_some() {
-                m.diff_card_header
-            } else {
-                m.diff_collapsed_row
-            }))
+            .h(px(m.diff_card_header))
             .flex_shrink_0()
-            .pl(px(check_x))
+            .pl(px(m.diff_card_check_x))
             .flex()
             .items_center()
             .cursor_pointer()
-            .when(revision.is_some(), |d| {
-                d.rounded(px(m.diff_card_radius))
-                    .when(self.cursor == Some(ix), |d| {
-                        d.bg(if self.list_focused {
-                            theme.list_bg_focused
-                        } else {
-                            theme.list_bg_selected
-                        })
-                    })
-                    .when(self.cursor != Some(ix), |d| {
-                        d.hover(|s| s.bg(theme.list_bg_hovered))
-                    })
-            })
-            .when(open && revision.is_none(), |d| {
-                d.bg(if self.list_focused && self.cursor == Some(ix) {
+            .rounded(px(m.diff_card_radius))
+            .when(selected, |d| {
+                d.bg(if self.list_focused {
                     theme.list_bg_focused
                 } else {
                     theme.list_bg_selected
                 })
-                .rounded_t(px(m.diff_card_radius))
             })
-            .when(!open && revision.is_none(), |d| {
-                d.border_b_1()
-                    .border_color(theme.separator)
-                    .hover(|s| s.bg(theme.list_bg_hovered))
-            })
+            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
             .on_click(move |_, window, cx| {
                 let key = key.clone();
                 toggle.update(cx, |this, cx| {
@@ -1793,18 +1821,9 @@ impl DiffView {
                     this.toggle_expanded(key, cx)
                 });
             });
-        let header = focus_cycle::ring(
-            header,
-            revision.is_none() && self.cursor == Some(ix) && self.list_focused,
-            m.diff_card_radius,
-            theme,
-            m,
-        );
-        let mut header = header;
         // A conflicted file has no checkbox and its icon stands where the
         // box would; while a conflict is left no file has one (merge-03).
         let conflict = Self::is_conflict(source);
-        let merging = revision.is_none() && self.merging();
         if let Some(entry) = revision {
             header = header.child(status_mark(entry.status, theme, m).w(px(m.checkbox)));
         } else if conflict {
@@ -1834,7 +1853,7 @@ impl DiffView {
                     .ml(px(if conflict {
                         0.
                     } else {
-                        icon_x - check_x - m.checkbox
+                        m.diff_card_icon_x - m.diff_card_check_x - m.checkbox
                     }))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
@@ -1842,7 +1861,7 @@ impl DiffView {
             )
             .child(
                 div()
-                    .ml(px(name_x - icon_x - m.icon_size))
+                    .ml(px(m.diff_card_name_x - m.diff_card_icon_x - m.icon_size))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -1859,7 +1878,8 @@ impl DiffView {
                     }))
                     .children(folder.map(|f| div().text_color(theme.text_secondary).child(f))),
             );
-        if let Some(path) = source.path.clone() {
+        let revert_entry = source.revert_entry();
+        if let Some(path) = source.edit_path().cloned() {
             let open_entity = entity.clone();
             let press_path = path.clone();
             let pencil = self.card_stop(
@@ -1868,10 +1888,10 @@ impl DiffView {
                 div()
                     .id(ElementId::NamedInteger("diff-edit".into(), ix as u64))
                     .size(px(m.button_height))
-                    .mr(px(if revision.is_some() {
-                        m.diff_card_inset
-                    } else {
+                    .mr(px(if conflict || revert_entry.is_some() {
                         m.diff_pencil_gap
+                    } else {
+                        m.diff_card_inset
                     }))
                     .flex_shrink_0()
                     .flex()
@@ -1912,7 +1932,7 @@ impl DiffView {
                         m,
                     )
                     .w(px(m.merge_mark_width))
-                    .mr(px(m.diff_card_inset / 6.))
+                    .mr(px((m.diff_card_header - m.button_height) / 2.))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         resolve.update(cx, |this, cx| {
@@ -1923,7 +1943,7 @@ impl DiffView {
                     cx,
                 ),
             );
-        } else if let Some(entry) = source.entry.clone() {
+        } else if let Some(entry) = revert_entry.cloned() {
             let revert = entity.clone();
             let press_entry = entry.clone();
             header = header.child(
@@ -1939,7 +1959,7 @@ impl DiffView {
                         m,
                     )
                     .w(px(m.diff_revert_width))
-                    .mr(px(m.diff_card_inset / 6.))
+                    .mr(px((m.diff_card_header - m.button_height) / 2.))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let entry = entry.clone();
@@ -1949,32 +1969,23 @@ impl DiffView {
                     cx,
                 ),
             );
-        } else if revision.is_none() {
-            header = header.child(div().w(px(m.diff_card_inset)));
         }
 
         let mut card = div()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .when(revision.is_some(), |d| {
-                d.mb(px(if open {
-                    m.diff_card_gap
-                } else {
-                    m.diff_collapsed_row - m.diff_card_header
-                }))
-            })
+            .mb(px(if open {
+                m.diff_card_gap
+            } else {
+                m.diff_collapsed_row - m.diff_card_header
+            }))
             .child(header);
         if open {
-            card = card.child(
-                div()
-                    .h(px(m.diff_strip))
-                    .flex_shrink_0()
-                    .when(revision.is_none(), |d| d.bg(theme.background_secondary)),
-            );
+            card = card.child(div().h(px(m.diff_strip)).flex_shrink_0());
             let body = match merge_card {
                 Some(merge) => self.merge_body(ix, merge, theme, m, cx),
-                None if revision.is_some() && rows.is_none() => self
+                None if display.is_some() && rows.is_none() => self
                     .read_message(ix, theme)
                     .px(px(m.diff_card_inset))
                     .into_any_element(),
@@ -1992,12 +2003,11 @@ impl DiffView {
                     )
                     .into_any_element(),
             };
-            card = card.child(if revision.is_some() {
+            card = card.child(if merge_card.is_none() {
                 div()
                     .rounded(px(m.diff_card_radius))
                     .border_1()
                     .border_color(theme.border)
-                    .py(px(m.diff_strip))
                     .overflow_hidden()
                     .child(body)
                     .into_any_element()
@@ -2244,8 +2254,11 @@ impl DiffView {
                     .items_stretch()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.focus(&focus, cx);
-                        current.update(cx, |this, _| {
+                        current.update(cx, |this, cx| {
+                            this.pending_expand = None;
+                            this.cursor = Some(card);
                             this.docs.current = change.map(|c| (card, c));
+                            cx.notify();
                         });
                     })
                     .on_mouse_down(MouseButton::Right, move |event, _, cx| {
@@ -2399,11 +2412,7 @@ impl DiffView {
         let shift = top - first.unwrap_or(top).min(top);
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("DiffView"))
-            .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
-                if !this.revert_current(cx) {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(Self::revert_current))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .track_focus(&self.focus_handle)
@@ -2552,7 +2561,7 @@ impl DiffView {
             .h(px(cell.h))
             .flex()
             .bg(bg);
-        if let Some(path) = source.path.clone() {
+        if let Some(path) = source.edit_path().cloned() {
             let open_entity = entity.clone();
             let press_path = path.clone();
             let button = skin::button(
@@ -2578,48 +2587,56 @@ impl DiffView {
         if Self::is_conflict(source) {
             let resolve = entity.clone();
             buttons = buttons.child(gap()).child(
+                self.card_stop(
+                    ix,
+                    DiffStop::Revert,
+                    skin::button(
+                        ElementId::NamedInteger("tui-diff-mark-resolved".into(), ix as u64),
+                        "Mark Resolved",
+                        self.rings(ix, DiffStop::Revert),
+                        theme,
+                        cell,
+                    )
+                    .on_click(move |_, _, cx| {
+                        resolve.update(cx, |this, cx| {
+                            this.merge_act(ix, MergeAct::MarkResolved, cx)
+                        })
+                    }),
+                    move |this, cx| this.merge_act(ix, MergeAct::MarkResolved, cx),
+                    cx,
+                ),
+            );
+        } else if let Some(entry) = source.entry.clone() {
+            let stage = entity.clone();
+            buttons = buttons.child(gap()).child(
                 skin::button(
-                    ElementId::NamedInteger("tui-diff-mark-resolved".into(), ix as u64),
-                    "Mark Resolved",
+                    ElementId::NamedInteger("tui-diff-stage".into(), ix as u64),
+                    if entry.fully_staged() {
+                        "Unstage"
+                    } else {
+                        "Stage"
+                    },
                     false,
                     theme,
                     cell,
                 )
                 .on_click(move |_, _, cx| {
-                    resolve.update(cx, |this, cx| {
-                        this.merge_act(ix, MergeAct::MarkResolved, cx)
-                    })
+                    let entry = entry.clone();
+                    stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
                 }),
             );
-        } else if let Some(entry) = source.entry.clone() {
-            let stage = entity.clone();
+        }
+        if let Some(revert_entry) = source.revert_entry().cloned() {
             let revert = entity.clone();
-            let revert_entry = entry.clone();
-            buttons = buttons
-                .child(gap())
-                .child(
-                    skin::button(
-                        ElementId::NamedInteger("tui-diff-stage".into(), ix as u64),
-                        if entry.fully_staged() {
-                            "Unstage"
-                        } else {
-                            "Stage"
-                        },
-                        false,
-                        theme,
-                        cell,
-                    )
-                    .on_click(move |_, _, cx| {
-                        let entry = entry.clone();
-                        stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
-                    }),
-                )
-                .child(gap())
-                .child(
+            let press_entry = revert_entry.clone();
+            buttons = buttons.child(gap()).child(
+                self.card_stop(
+                    ix,
+                    DiffStop::Revert,
                     skin::button(
                         ElementId::NamedInteger("tui-diff-revert".into(), ix as u64),
                         "Revert",
-                        false,
+                        self.rings(ix, DiffStop::Revert),
                         theme,
                         cell,
                     )
@@ -2627,7 +2644,10 @@ impl DiffView {
                         let entry = revert_entry.clone();
                         revert.update(cx, |_, cx| cx.emit(DiffViewEvent::Revert(entry)));
                     }),
-                );
+                    move |_, cx| cx.emit(DiffViewEvent::Revert(press_entry.clone())),
+                    cx,
+                ),
+            );
         }
         buttons = buttons.child(gap());
 
@@ -2990,6 +3010,55 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_switches_keep_manual_cards_and_survive_a_refresh() {
+        let mut cards = OpenCards::default();
+        cards.toggle("manual");
+        assert_eq!(cards.reveal("a"), None);
+        assert_eq!(cards.reveal("a"), None);
+        assert!(cards.contains("a"));
+        assert_eq!(cards.reveal("b").as_deref(), Some("a"));
+        assert!(!cards.contains("a"));
+        assert!(cards.contains("manual"));
+        cards.toggle("b");
+        assert!(!cards.contains("b"));
+        cards.reveal("b");
+        assert!(cards.contains("b"));
+        assert_eq!(cards.reveal("manual").as_deref(), Some("b"));
+        assert_eq!(cards.reveal("new"), None);
+        cards.retain(&HashSet::from(["manual"]));
+        assert!(!cards.contains("new"));
+        assert!(cards.contains("manual"));
+        cards.retain(&HashSet::new());
+        assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn live_actions_leave_deleted_and_untracked_files_selectable() {
+        let mut source = DiffSource::file(Path::new("root"), Path::new("root/test"));
+        for (status, edit, revert) in [
+            (Status::Untracked, true, false),
+            (Status::Added, true, true),
+            (Status::Deleted, false, true),
+            (Status::Renamed, true, true),
+            (Status::Conflict, true, false),
+        ] {
+            let path = PathBuf::from("root/test");
+            source.path = Some(path.clone());
+            source.entry = Some(StatusEntry {
+                path: path.clone(),
+                status,
+                staged: status == Status::Added,
+                unstaged: status != Status::Added,
+                old_path: None,
+            });
+            assert_eq!(source.edit_path().is_some(), edit, "{status:?}");
+            assert_eq!(source.revert_entry().is_some(), revert, "{status:?}");
+            assert_eq!(source.path.as_ref(), Some(&path));
+            assert!(source.entry.is_some());
+        }
+    }
 
     #[test]
     fn line_spans_clip_multiline_highlights_in_utf8_bytes() {
