@@ -120,7 +120,7 @@ impl GitTool {
         let Some(edit) = self.writes.pending.front().cloned() else {
             // A card can outlive the snapshot it displayed, including on
             // an error. Read the actual disk and index after the last edit.
-            cx.emit(GitToolEvent::Changed);
+            cx.emit(GitToolEvent::IndexChanged);
             cx.notify();
             return;
         };

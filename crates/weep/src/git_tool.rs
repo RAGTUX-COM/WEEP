@@ -35,7 +35,9 @@ use weep_git::{Commit, MergeState, Repo, Status, StatusEntry};
 
 #[derive(Clone, Debug)]
 pub enum GitToolEvent {
-    /// Files were staged, unstaged or committed: the workspace re-reads git.
+    /// Only the index changed. No file search or project reindex is needed.
+    IndexChanged,
+    /// A commit, merge or rebase may also have changed the files on disk.
     Changed,
     Diff {
         path: PathBuf,

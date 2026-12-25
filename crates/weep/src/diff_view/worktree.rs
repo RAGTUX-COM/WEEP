@@ -81,7 +81,7 @@ impl DiffView {
         };
         let changed = !Arc::ptr_eq(&cards.diff, &diff);
         let recovered = cards.refresh_error.take().is_some();
-        if !initial && !changed && !recovered && cards.disk == disk && cards.errors.is_empty() {
+        if !initial && !changed && !recovered && cards.disk == disk {
             return;
         }
         let previous = std::mem::replace(&mut cards.disk, disk);
@@ -99,9 +99,7 @@ impl DiffView {
             source.path = cards.disk[ix].as_ref().map(|_| entry.path.clone());
             if !initial
                 && self.expanded.contains(&source.key)
-                && (changed
-                    || previous.get(ix) != cards.disk.get(ix)
-                    || cards.errors.contains_key(&ix))
+                && (changed || previous.get(ix) != cards.disk.get(ix))
             {
                 reload.push(source.key.clone());
             }

@@ -156,10 +156,8 @@ impl Workspace {
             &git_tool,
             window,
             |this, _, event: &GitToolEvent, window, cx| match event {
-                GitToolEvent::Changed => {
-                    this.refresh_git(cx);
-                    this.files_changed(cx);
-                }
+                GitToolEvent::IndexChanged => this.refresh_git(cx),
+                GitToolEvent::Changed => this.files_changed(cx),
                 GitToolEvent::Diff { path, preview } => {
                     this.show_changed_files(Some(path.clone()), *preview, cx)
                 }
@@ -1020,10 +1018,7 @@ impl Workspace {
                 this.git_tool
                     .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
             }
-            DiffViewEvent::Changed => {
-                this.refresh_git(cx);
-                this.files_changed(cx);
-            }
+            DiffViewEvent::Changed => this.files_changed(cx),
             DiffViewEvent::Open(path) if view.read(cx).revision_diff().is_some() => {
                 this.edit_git_file(path.clone(), cx);
             }
@@ -1354,7 +1349,6 @@ impl Workspace {
                     Err(e) => this.notify_error(&format!("{what} failed"), e.clone(), cx),
                 }
                 this.git_tool.update(cx, |t, cx| t.report(result, cx));
-                this.refresh_git(cx);
                 this.files_changed(cx);
             });
         })
@@ -1452,7 +1446,6 @@ impl Workspace {
                 });
             }
         }
-        self.refresh_git(cx);
         self.files_changed(cx);
     }
 
@@ -1627,7 +1620,6 @@ impl Workspace {
             }
             Err(e) => self.notify_error("Cannot check out branch", git_sentence(&e), cx),
         }
-        self.refresh_git(cx);
         self.files_changed(cx);
     }
 
