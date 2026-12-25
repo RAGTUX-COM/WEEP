@@ -1607,11 +1607,19 @@ fn parent_names(path: &str) -> impl Iterator<Item = &str> {
 
 fn check_file_name(path: &str) -> Result<()> {
     anyhow::ensure!(
-        !Path::new(path).is_absolute() && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
+        !path.contains('\0')
+            && !Path::new(path).is_absolute()
+            && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
         "Expected a repository file path, got '{}'",
         path
     );
     Ok(())
+}
+
+// Leave room for git's executable, options and quoting within the Windows
+// command line limit of 32,767 UTF-16 units. UTF-8 bounds the name lengths.
+fn paths_fit_args<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
+    paths.map(|path| path.len() + 1).sum::<usize>() <= 16 * 1024
 }
 
 impl Repo {
@@ -1695,7 +1703,11 @@ impl Repo {
             ],
         };
         query.push("--");
-        query.extend(roots);
+        // ls-files and diff have no --pathspec-from-file. The roots only
+        // narrow the scan. The same selection checks apply to a full scan.
+        if paths_fit_args(roots.iter().copied()) {
+            query.extend(roots);
+        }
         git(&self.root, &query)
     }
 
@@ -1740,11 +1752,24 @@ impl Repo {
             anyhow::bail!("Rename source '{}' changed. Refresh the file list.", path);
         }
         let mut args = match action {
-            IndexAction::Stage => vec![LITERAL, "add", "--"],
-            IndexAction::Unstage | IndexAction::Revert => vec![LITERAL, "reset", "--quiet", "--"],
+            IndexAction::Stage => vec![LITERAL, "add"],
+            IndexAction::Unstage | IndexAction::Revert => vec![LITERAL, "reset", "--quiet"],
         };
-        args.extend(paths.iter().chain(old).map(String::as_str));
-        git(&self.root, &args).map(|_| ())
+        let names = paths.iter().chain(old).map(String::as_str);
+        if action == IndexAction::Revert || paths_fit_args(names.clone()) {
+            args.push("--");
+            args.extend(names);
+            return git(&self.root, &args).map(|_| ());
+        }
+        // Keep the whole selection in one index transaction, including
+        // both sides of a rename. Quoted names and newlines are literal.
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        let mut input = Vec::new();
+        for name in names {
+            input.extend_from_slice(name.as_bytes());
+            input.push(0);
+        }
+        git_stdin(&self.root, &args, &input)
     }
 
     /// `git commit -m` with what the index holds.
@@ -2642,6 +2667,54 @@ mod tests {
     }
 
     const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+    #[test]
+    fn a_large_group_stages_and_unstages_only_the_selected_literal_paths() {
+        let Some(t) = TestRepo::new(&[("keep", "original\n"), ("before", TEN)]) else {
+            return;
+        };
+        t.write("keep", "staged\n");
+        t.git(&["add", "keep"]);
+        let before = t.git(&["write-tree"]);
+        t.write("keep", "on disk\n");
+        t.git(&["mv", "before", "renamed"]);
+        // Both the top-level roots and the final paths exceed 32K.
+        for n in 0..570 {
+            t.write(
+                &format!("module_{n:04}_generated_common_serialized_component_entry_tests.rs"),
+                "new\n",
+            );
+        }
+        t.write("-отчёт [ab].txt", "selected\n");
+        t.write("-отчёт a.txt", "unselected\n");
+        #[cfg(unix)]
+        t.write("line\n\"quoted\"", "new\n");
+        let entries = t.repo.status_entries().unwrap();
+        let rows: Vec<_> = entries
+            .iter()
+            .filter(|e| !e.path.ends_with("keep") && !e.path.ends_with("-отчёт a.txt"))
+            .collect();
+        t.repo.set_staging(&rows, true).unwrap();
+        let staged = t.repo.status_entries().unwrap();
+        assert_eq!(staged.len(), entries.len());
+        for entry in &staged {
+            if entry.path.ends_with("-отчёт a.txt") {
+                assert!(!entry.staged);
+            } else if !entry.path.ends_with("keep") {
+                assert!(entry.fully_staged(), "{entry:?}");
+            }
+        }
+        t.repo.set_staging(&rows, false).unwrap();
+        assert_eq!(t.git(&["write-tree"]), before);
+        assert_eq!(t.read("keep"), "on disk\n");
+        assert_eq!(t.read("renamed"), TEN);
+        assert_eq!(t.read("-отчёт [ab].txt"), "selected\n");
+    }
+
+    #[test]
+    fn a_nul_cannot_split_a_file_name_into_two_pathspecs() {
+        assert!(check_file_name("a\0b").is_err());
+    }
 
     #[test]
     fn either_menu_action_can_finish_a_partial_rename_without_touching_other_files() {
