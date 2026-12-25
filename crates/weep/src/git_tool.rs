@@ -45,6 +45,11 @@ pub enum GitToolEvent {
         path: PathBuf,
         preview: bool,
     },
+    /// Verify that the selected file still belongs to the commit in Amend.
+    CheckHead {
+        path: PathBuf,
+        preview: bool,
+    },
     Revert(StatusEntry),
     FileMenu {
         path: PathBuf,
@@ -731,6 +736,10 @@ impl GitTool {
         })
     }
 
+    pub(crate) fn cancel_head_check(&mut self) {
+        self.head_open = None;
+    }
+
     pub fn can_toggle_amend(&self) -> bool {
         !self.writing()
             && self.merge_state.is_none()
@@ -807,6 +816,7 @@ impl GitTool {
     }
 
     fn toggle_folder(&mut self, group: FileGroup, dir: PathBuf, cx: &mut Context<Self>) {
+        self.cancel_head_check();
         let folded = &mut self.options.folded[group as usize];
         if !folded.remove(&dir) {
             folded.insert(dir);

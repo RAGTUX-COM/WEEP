@@ -68,7 +68,7 @@ impl Workspace {
                 self.open_revision(key.clone(), path.clone(), *pin, history, cx);
             }
             CommitAction::Menu { key, at } => {
-                self.begin_revision();
+                self.begin_revision(cx);
                 self.commit_menu(key, *at, cx);
             }
             CommitAction::Group(at) => {
@@ -104,7 +104,7 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let request = self.begin_revision();
+        let request = self.begin_revision(cx);
         let data = repo.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -141,7 +141,7 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        self.begin_revision();
+        self.begin_revision(cx);
         if let Some((id, view, diff)) = self.docked.iter().find_map(|(_, tab)| {
             let TabView::Diff(view) = &tab.view else {
                 return None;
@@ -249,7 +249,8 @@ impl Workspace {
     }
 
     /// A later selection or tab activation supersedes a pending Git read.
-    pub(super) fn begin_revision(&mut self) -> u64 {
+    pub(super) fn begin_revision(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.git_tool.update(cx, |tool, _| tool.cancel_head_check());
         self.revision_previews.cancel();
         self.revision_request = self.revision_request.wrapping_add(1);
         self.revision_request
@@ -277,7 +278,7 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let request = self.begin_revision();
+        let request = self.begin_revision(cx);
         let data = repo.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -405,7 +406,7 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let request = self.begin_revision();
+        let request = self.begin_revision(cx);
         let root = repo.root.clone();
         cx.spawn(async move |this, cx| {
             let head = cx.background_spawn(async move { repo.current_branch_head() }).await;

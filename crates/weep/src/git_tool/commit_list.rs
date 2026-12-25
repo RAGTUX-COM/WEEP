@@ -236,6 +236,10 @@ impl GitTool {
     }
 
     pub(super) fn open_head_file(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+        cx.emit(GitToolEvent::CheckHead { path, preview });
+    }
+
+    pub(crate) fn check_head_file(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
         let (Some(repo), Some(amend)) = (self.repo.clone(), self.options.current_amend()) else {
             return;
         };

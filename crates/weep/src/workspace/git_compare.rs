@@ -235,7 +235,7 @@ impl Workspace {
             );
             return;
         };
-        let request = self.begin_revision();
+        let request = self.begin_revision(cx);
         let branch = self.git_tool.read(cx).sync_branch();
         let at = self.branch_anchor.position(window, cx);
         let placeholder = match picker {

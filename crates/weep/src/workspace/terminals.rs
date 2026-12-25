@@ -123,6 +123,8 @@ impl Workspace {
         let Some(tab) = self.panel(side).tools.get(ix).copied() else {
             return;
         };
+        // A late Git read must not open another tab over the chosen tool.
+        self.begin_revision(cx);
         match self.tool_focus(tab, cx) {
             Some(handle) => handle.focus(window, cx),
             None => self.panel(side).focus_handle.focus(window, cx),

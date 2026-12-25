@@ -163,13 +163,19 @@ impl Workspace {
                 GitToolEvent::Diff { path, preview } => {
                     this.show_changed_files(Some(path.clone()), *preview, cx)
                 }
+                GitToolEvent::CheckHead { path, preview } => {
+                    this.begin_revision(cx);
+                    this.git_tool.update(cx, |tool, cx| {
+                        tool.check_head_file(path.clone(), *preview, cx);
+                    });
+                }
                 GitToolEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
                 GitToolEvent::FileMenu { path, at } => {
                     let rows = this
                         .git_tool
                         .update(cx, |tool, cx| tool.file_menu(path, cx));
                     if !rows.is_empty() {
-                        this.begin_revision();
+                        this.begin_revision(cx);
                         this.open_menu(rows, *at, None, cx);
                     }
                 }
@@ -927,7 +933,7 @@ impl Workspace {
     }
 
     fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
-        self.begin_revision();
+        self.begin_revision(cx);
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
             view.update(cx, |v, cx| {
