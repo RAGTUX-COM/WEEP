@@ -126,6 +126,7 @@ fn resets_preserve_uncommitted_work_and_apply_the_selected_index_policy() {
             let root = &repo.root;
             fs::write(root.join("other"), "local").unwrap();
             git(root, &["add", "other"]).unwrap();
+            git(root, &["update-index", "--assume-unchanged", ".gitignore"]).unwrap();
             fs::write(root.join("extra"), "untracked").unwrap();
             repo.reset_branch(head, first, mode).unwrap();
             assert_eq!(repo.current_branch_head().unwrap().id, first);
@@ -166,6 +167,56 @@ fn a_partly_staged_file_always_keeps_both_versions() {
 }
 
 #[test]
+fn reset_preserves_index_only_content_hidden_from_status() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        history(|repo, first, head| {
+            let root = &repo.root;
+            let path = root.join("other");
+            fs::write(&path, "only in the index").unwrap();
+            git(root, &["add", "other"]).unwrap();
+            git(root, &["update-index", flag, "other"]).unwrap();
+            if flag == "--skip-worktree" {
+                fs::remove_file(&path).unwrap();
+            } else {
+                fs::write(&path, "working copy").unwrap();
+            }
+            for mode in [ResetMode::Mixed, ResetMode::Keep] {
+                assert!(
+                    repo.reset_branch(head, first, mode).is_err(),
+                    "{flag} {mode:?}"
+                );
+                assert_eq!(&repo.current_branch_head().unwrap(), head);
+            }
+            repo.reset_branch(head, first, ResetMode::Soft).unwrap();
+            assert_eq!(
+                git(root, &["show", ":other"]).unwrap(),
+                b"only in the index"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_replacement_after_a_staged_deletion_survives_reset() {
+    history(|repo, first, head| {
+        let root = &repo.root;
+        let name = if root.join("NOTE").exists() {
+            "NOTE"
+        } else {
+            "note"
+        };
+        git(root, &["rm", "note"]).unwrap();
+        let replacement = root.join(name);
+        fs::write(&replacement, "replacement").unwrap();
+        assert!(repo.reset_branch(head, first, ResetMode::Keep).is_err());
+        assert_eq!(&repo.current_branch_head().unwrap(), head);
+        repo.reset_branch(head, first, ResetMode::Mixed).unwrap();
+        assert_eq!(fs::read(&replacement).unwrap(), b"replacement");
+        assert_eq!(git(root, &["show", ":note"]).unwrap(), b"one");
+    });
+}
+
+#[test]
 fn an_edit_overlapping_a_changed_path_blocks_checkout_and_keep() {
     history(|repo, first, head| {
         let note = repo.root.join("note");
@@ -173,9 +224,12 @@ fn an_edit_overlapping_a_changed_path_blocks_checkout_and_keep() {
         assert!(repo.checkout_commit(first).is_err());
         assert!(repo.create_branch_at("copy", first).is_err());
         assert!(repo.reset_branch(head, first, ResetMode::Keep).is_err());
-        assert_eq!(fs::read(&note).unwrap(), b"local edit");
         assert!(!repo.branch_exists("copy"));
         assert_eq!(&repo.current_branch_head().unwrap(), head);
+        assert_eq!(fs::read(&note).unwrap(), b"local edit");
+        repo.reset_branch(head, first, ResetMode::Mixed).unwrap();
+        assert_eq!(fs::read(&note).unwrap(), b"local edit");
+        assert_eq!(git(&repo.root, &["show", ":note"]).unwrap(), b"one");
     });
 }
 

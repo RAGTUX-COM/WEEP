@@ -3,6 +3,7 @@
 use crate::conflict::{sentence, switched};
 use crate::{git, git_report, parse_status_entries, Repo, Status};
 use anyhow::{ensure, Context, Result};
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -120,8 +121,7 @@ impl Repo {
         Ok(())
     }
 
-    pub fn reset_branch(&self, expected: &BranchHead, id: &str, mode: ResetMode) -> Result<String> {
-        let target = self.commit_target(id)?;
+    fn check_reset_index(&self, mode: ResetMode) -> Result<()> {
         let status = git(
             &self.root,
             &[
@@ -132,6 +132,7 @@ impl Repo {
                 "--ignore-submodules=none",
             ],
         )?;
+        let mut staged = HashSet::new();
         for entry in parse_status_entries(&status, &self.root) {
             ensure!(
                 entry.status != Status::Conflict,
@@ -142,7 +143,31 @@ impl Repo {
                 "'{}' has staged and unstaged changes. Use Soft to keep both versions.",
                 entry.path.display()
             );
+            if mode != ResetMode::Soft && entry.staged && entry.status != Status::Deleted {
+                staged.insert(entry.path);
+            }
         }
+        // Status hides working tree changes for skip-worktree (S) and
+        // assume-unchanged (lowercase) paths. The index may hold the only copy.
+        if !staged.is_empty() {
+            let flags = git(&self.root, &["ls-files", "-v", "-z"])?;
+            for row in flags.split(|&b| b == 0) {
+                if let [b'S' | b'a'..=b'z', b' ', name @ ..] = row {
+                    let path = self.root.join(String::from_utf8_lossy(name).as_ref());
+                    ensure!(
+                        !staged.contains(&path),
+                        "Git skips checking '{}'. Use Soft to keep its staged version.",
+                        path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_branch(&self, expected: &BranchHead, id: &str, mode: ResetMode) -> Result<String> {
+        let target = self.commit_target(id)?;
+        self.check_reset_index(mode)?;
         let flag = match mode {
             ResetMode::Soft => "--soft",
             ResetMode::Mixed => "--mixed",
