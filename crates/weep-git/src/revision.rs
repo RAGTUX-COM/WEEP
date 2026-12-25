@@ -12,6 +12,24 @@ fn full_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn revision_entries(out: &[u8], root: &Path) -> Result<Vec<StatusEntry>> {
+    let records = std::str::from_utf8(out).context("A changed path is not UTF-8")?;
+    // Git uses '/' only. A literal '\' aliases a different file on Windows,
+    // and a drive prefix would make Path::join drop the repository root.
+    #[cfg(windows)]
+    for name in records.split('\0') {
+        ensure!(
+            !name.contains('\\')
+                && !matches!(
+                    Path::new(name).components().next(),
+                    Some(Component::Prefix(_))
+                ),
+            "Cannot represent Git path {name:?} on Windows"
+        );
+    }
+    Ok(parse_name_status(records.as_bytes(), root))
+}
+
 /// The file list pins both commits before the user chooses a file. Only
 /// the working tree is read live when opening that file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,9 +137,8 @@ impl Repo {
         args.extend(target_id.as_deref());
         args.push("--");
         let out = git(&self.root, &args)?;
-        std::str::from_utf8(&out).context("A changed path is not UTF-8")?;
         Ok(RevisionDiff {
-            entries: parse_name_status(&out, &self.root),
+            entries: revision_entries(&out, &self.root)?,
             source_id,
             target_id,
         })
@@ -236,6 +253,24 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::tests::TestRepo;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_does_not_alias_distinct_git_paths() {
+        let root = Path::new(r"C:\repo");
+        for records in [
+            "A\0file/part.txt\0A\0file\\part.txt\0",
+            "R100\0file\\part.txt\0new.txt\0",
+            "A\0C:part.txt\0",
+        ] {
+            assert!(
+                revision_entries(records.as_bytes(), root).is_err(),
+                "{records:?}"
+            );
+        }
+        let entries = revision_entries("A\0путь/файл.txt\0".as_bytes(), root).unwrap();
+        assert_eq!(entries[0].path, root.join("путь/файл.txt"));
+    }
 
     fn file<'a>(t: &TestRepo, diff: &'a RevisionDiff, name: &str) -> &'a StatusEntry {
         let path = t.repo.root.join(name);
