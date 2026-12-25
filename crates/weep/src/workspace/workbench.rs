@@ -1002,15 +1002,13 @@ impl Workspace {
         // A conflicted card asks whether the work tree's file has unsaved
         // edits in an editor before it writes over the file.
         let workspace = cx.entity().downgrade();
-        view.update(cx, |v, _| {
+        view.update(cx, |v, cx| {
+            if v.is_changed_files() {
+                v.set_documents(self.document_texts(cx), cx);
+            }
             v.set_open_documents(Rc::new(move |path, cx| {
                 let workspace = workspace.upgrade()?;
-                let workspace = workspace.read(cx);
-                workspace
-                    .documents
-                    .iter()
-                    .find(|d| d.read(cx).path.as_deref() == Some(path))
-                    .cloned()
+                workspace.read(cx).open_document_for(path, cx)
             }))
         });
         cx.subscribe(&view, |this, view, event: &DiffViewEvent, cx| match event {
@@ -1019,7 +1017,9 @@ impl Workspace {
                     .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
             }
             DiffViewEvent::Changed => this.files_changed(cx),
-            DiffViewEvent::Open(path) if view.read(cx).revision_diff().is_some() => {
+            DiffViewEvent::Open(path)
+                if view.read(cx).is_changed_files() || view.read(cx).revision_diff().is_some() =>
+            {
                 this.edit_git_file(path.clone(), cx);
             }
             DiffViewEvent::Open(path) => {
@@ -1082,8 +1082,31 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.document_for(path, cx) else {
-            return;
+        let doc = match self.open_document_for(path, cx) {
+            Some(doc) => doc,
+            None => {
+                let Some(repo) = &self.repo else { return };
+                // A closed file could have been replaced since the preview.
+                let text = match repo.working_text(path) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        self.notify_error("Cannot revert change", format!("{err:#}"), cx);
+                        view.update(cx, |v, cx| v.refresh(cx));
+                        return;
+                    }
+                };
+                if Self::big_file_size(path, cx).is_some()
+                    || weep_db::datafile::is_binary_table_file(path)
+                {
+                    self.notify_error(
+                        "Cannot revert change",
+                        "This file is not editable as text.".into(),
+                        cx,
+                    );
+                    return;
+                }
+                self.new_text_document(path, &text, cx)
+            }
         };
         let editable = {
             let d = doc.read(cx);
@@ -1121,13 +1144,14 @@ impl Workspace {
         .detach();
     }
 
-    /// The open documents' texts, by path, for the Changed Files tab.
+    /// Only unsaved documents override the disk side of a live diff.
     fn document_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
         self.documents
             .iter()
             .filter_map(|d| {
                 let d = d.read(cx);
-                Some((d.path.clone()?, d.buffer.text()))
+                let path = d.path.as_ref()?;
+                d.is_dirty().then(|| (path.clone(), d.buffer.text()))
             })
             .collect()
     }

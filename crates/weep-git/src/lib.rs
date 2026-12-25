@@ -1186,7 +1186,7 @@ impl Repo {
                 ],
             )?;
             parse_status_entries(&status, &self.root).as_slice() == std::slice::from_ref(entry)
-                && Some(std::fs::read_to_string(&entry.path)?.as_str()) == untracked_text
+                && Some(self.working_text(&entry.path)?.as_str()) == untracked_text
         } else {
             self.index_diff(entry)? == *shown
         };

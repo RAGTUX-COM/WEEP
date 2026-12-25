@@ -1,4 +1,4 @@
-//! Read-only diffs for History and the branch menu.
+//! Git diff text and read-only comparisons for History and the branch menu.
 
 use crate::{git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
 use anyhow::{ensure, Context, Result};
@@ -156,17 +156,38 @@ impl Repo {
         diff: &RevisionDiff,
         entry: &StatusEntry,
     ) -> Result<(Option<String>, Option<String>)> {
-        let old = if entry.status == Status::Added {
+        let source = diff.source_id.as_deref();
+        let target = diff.target_id.as_deref();
+        ensure!(
+            source.is_none_or(full_id) && target.is_none_or(full_id),
+            "Invalid revision"
+        );
+        self.diff_texts(source, target, entry)
+    }
+
+    /// The live card uses HEAD and the working tree. A missing side is
+    /// determined by status, never by a failed or unsupported read.
+    pub fn changed_texts(&self, entry: &StatusEntry) -> Result<(Option<String>, Option<String>)> {
+        self.diff_texts(Some("HEAD"), None, entry)
+    }
+
+    fn diff_texts(
+        &self,
+        source: Option<&str>,
+        target: Option<&str>,
+        entry: &StatusEntry,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let old = if matches!(entry.status, Status::Added | Status::Untracked) {
             None
         } else {
             let path = entry.old_path.as_deref().unwrap_or(&entry.path);
-            let id = diff.source_id.as_deref().context("Missing source commit")?;
+            let id = source.context("Missing source commit")?;
             Some(self.revision_text(Some(id), path)?)
         };
         let new = if entry.status == Status::Deleted {
             None
         } else {
-            Some(self.revision_text(diff.target_id.as_deref(), &entry.path)?)
+            Some(self.revision_text(target, &entry.path)?)
         };
         Ok((old, new))
     }
@@ -192,7 +213,7 @@ impl Repo {
     }
 
     fn tree_bytes(&self, id: &str, rel: &Path) -> Result<Vec<u8>> {
-        ensure!(full_id(id), "Invalid commit ID");
+        ensure!(id == "HEAD" || full_id(id), "Invalid commit ID");
         let name = self.relative(rel);
         let out = git(&self.root, &[LITERAL, "ls-tree", "-lz", id, "--", &name])?;
         let (header, listed) = std::str::from_utf8(&out)?
@@ -213,11 +234,15 @@ impl Repo {
         self.blob(blob)
     }
 
-    /// The pencil opens the checked-out file, never a link or submodule.
-    /// Checking its availability must not read the file's contents.
+    /// Git Edit and F4 recheck the file on demand, even if the preview
+    /// was never expanded or the file was replaced since the last scan.
     pub fn revision_edit_path(&self, path: &Path) -> Result<PathBuf> {
-        self.revision_edit_metadata(path)?;
+        self.working_text(path)?;
         Ok(path.to_owned())
+    }
+
+    pub fn working_text(&self, path: &Path) -> Result<String> {
+        self.revision_text(None, path)
     }
 
     /// Reject indirections before accessing any component on disk.
@@ -253,7 +278,8 @@ impl Repo {
     }
 
     fn working_bytes(&self, path: &Path) -> Result<Vec<u8>> {
-        let file = std::fs::File::open(self.revision_edit_path(path)?)?;
+        self.revision_edit_metadata(path)?;
+        let file = std::fs::File::open(path)?;
         ensure!(file.metadata()?.len() <= MAX_BYTES, "File exceeds 4 MiB");
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
@@ -461,6 +487,92 @@ mod tests {
     }
 
     #[test]
+    fn changed_files_reads_the_old_path_and_checks_head_even_for_a_deletion() {
+        let Some(t) = TestRepo::new(&[("old", "original\n"), ("binary", "x\0y")]) else {
+            return;
+        };
+        t.git(&["mv", "old", "new"]);
+        t.write("new", "changed\n");
+        t.git(&["rm", "-q", "binary"]);
+        let entries = t.repo.status_entries().unwrap();
+        let renamed = entries
+            .iter()
+            .find(|e| e.status == Status::Renamed)
+            .unwrap();
+        let deleted = entries
+            .iter()
+            .find(|e| e.status == Status::Deleted)
+            .unwrap();
+        assert_eq!(
+            t.repo.changed_texts(renamed).unwrap(),
+            (Some("original\n".into()), Some("changed\n".into()))
+        );
+        let err = t.repo.changed_texts(deleted).unwrap_err();
+        assert!(err.to_string().contains("binary"), "{err}");
+    }
+
+    #[test]
+    fn untracked_preview_and_edit_apply_the_same_text_limits() {
+        let Some(t) = TestRepo::new(&[("a", "base")]) else {
+            return;
+        };
+        t.write("new", "ok");
+        let entry = t.repo.status_entries().unwrap().pop().unwrap();
+        assert_eq!(entry.status, Status::Untracked);
+        assert_eq!(
+            t.repo.changed_texts(&entry).unwrap(),
+            (None, Some("ok".into()))
+        );
+        let check = |reason: &str| {
+            let preview = t.repo.changed_texts(&entry).unwrap_err();
+            let edit = t.repo.revision_edit_path(&entry.path).unwrap_err();
+            for error in [preview, edit] {
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+        };
+        t.write("new", "ok\0bad");
+        check("binary");
+        std::fs::write(&entry.path, [0xff]).unwrap();
+        check("UTF-8");
+        std::fs::File::create(&entry.path)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        check("4 MiB");
+    }
+
+    #[test]
+    fn replacing_an_untracked_file_with_a_link_cannot_stage_it_as_the_shown_text() {
+        let Some(t) = TestRepo::new(&[("tracked", "same\n")]) else {
+            return;
+        };
+        t.write("draft", "same\n");
+        let entry = t.repo.status_entries().unwrap().pop().unwrap();
+        let shown = t.repo.index_diff(&entry).unwrap();
+        std::fs::rename(&entry.path, t.repo.root.join("saved")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("tracked", &entry.path).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file("tracked", &entry.path) {
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        let change = crate::Change {
+            old: 0..0,
+            new: 0..1,
+        };
+        assert!(t.repo.changed_texts(&entry).is_err());
+        assert!(t.repo.revision_edit_path(&entry.path).is_err());
+        assert!(t
+            .repo
+            .toggle_hunk(&entry, &change, &shown, Some("same\n"))
+            .is_err());
+        assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "");
+    }
+
+    #[test]
     fn a_shallow_boundary_is_not_an_initial_commit() {
         let Some(t) = TestRepo::new(&[("a", "initial"), ("b", "unchanged")]) else {
             return;
@@ -504,6 +616,7 @@ mod tests {
         }
         assert!(t.repo.revision_edit_path(&entry.path).is_err());
         assert!(t.repo.revision_texts(&diff, entry).is_err());
+        assert!(t.repo.changed_texts(entry).is_err());
     }
 
     #[test]

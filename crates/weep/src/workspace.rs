@@ -1770,15 +1770,18 @@ impl Workspace {
         })
     }
 
+    fn open_document_for(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+        self.documents
+            .iter()
+            .find(|d| d.read(cx).path.as_deref() == Some(path))
+            .cloned()
+    }
+
     /// The document for `path`, shared with every tab already showing it,
     /// else read from disk. `None` when the file cannot be read as text.
     fn document_for(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<Document>> {
-        if let Some(doc) = self
-            .documents
-            .iter()
-            .find(|d| d.read(cx).path.as_deref() == Some(path))
-        {
-            return Some(doc.clone());
+        if let Some(doc) = self.open_document_for(path, cx) {
+            return Some(doc);
         }
         // M10: past `localBigFileMinimumThreshold` the file is not read;
         // its editor shows Fleet's empty state (`file_states.rs`). Revisit
@@ -1815,9 +1818,18 @@ impl Workspace {
                 return None;
             }
         };
+        Some(self.new_text_document(path, &text, cx))
+    }
+
+    fn new_text_document(
+        &mut self,
+        path: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<Document> {
         let doc = cx.new(|cx| {
             let settings = &cx.global::<AppSettings>().settings;
-            Document::new(Some(path.to_path_buf()), &text, settings)
+            Document::new(Some(path.to_path_buf()), text, settings)
         });
         self.documents.push(doc.clone());
         self.diff_follow_document(&doc, cx);
@@ -1839,7 +1851,7 @@ impl Workspace {
         self.test_icons_document_opened(&doc, cx);
         // C and C++: a run icon on a source's `main`.
         self.main_icons_document_opened(&doc, cx);
-        Some(doc)
+        doc
     }
 
     /// Drops the documents no tab shows any more (their server hears `didClose`).

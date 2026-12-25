@@ -274,8 +274,7 @@ fn change_words(
 }
 
 /// A changed file's two texts and git's hunks for it, read on the
-/// background executor (`git show`, `git diff` and the disk take seconds
-/// each on a network share).
+/// background executor (each can take seconds on a network share).
 struct Loaded {
     old: Option<String>,
     new: Option<String>,
@@ -288,7 +287,7 @@ struct Loaded {
 }
 
 impl Loaded {
-    fn read(repo: &Repo, entry: &StatusEntry, three_way: bool) -> Loaded {
+    fn read(repo: &Repo, entry: &StatusEntry, three_way: bool) -> anyhow::Result<Loaded> {
         if three_way && entry.status == Status::Conflict {
             // The result kept beside the repository, if the card was
             // worked on before (in this tab or an earlier one).
@@ -298,34 +297,30 @@ impl Loaded {
                 .flatten()
                 .and_then(|stages| repo.load_result(&stages));
             if let Ok(Some(conflict)) = repo.conflict(&entry.path, kept.as_deref()) {
-                return Loaded {
+                return Ok(Loaded {
                     old: None,
                     new: None,
                     hunks: None,
                     index: Err("Resolve conflicts before staging changes.".into()),
                     conflict: Some(conflict),
-                };
+                });
             }
         }
-        let old = match entry.status {
-            Status::Untracked | Status::Added => None,
-            Status::Renamed => entry.old_path.as_deref().and_then(|p| repo.head_text(p)),
-            _ => repo.head_text(&entry.path),
-        };
-        let new = match entry.status {
-            Status::Deleted => None,
-            _ => std::fs::read_to_string(&entry.path).ok(),
-        };
-        Loaded {
+        let (old, new) = repo.changed_texts(entry)?;
+        Ok(Loaded {
             old,
             new,
-            hunks: repo.file_diff(entry).ok(),
+            hunks: if entry.status == Status::Untracked {
+                None
+            } else {
+                repo.file_diff(entry).ok()
+            },
             index: repo
                 .index_diff(entry)
                 .map(Arc::new)
                 .map_err(|e| format!("{e:#}")),
             conflict: None,
-        }
+        })
     }
 }
 
@@ -447,8 +442,8 @@ pub struct DiffView {
     merge_state: Option<weep_git::MergeState>,
     /// The open cards' texts, by key; cleared by every refresh and read
     /// again for the cards that are open.
-    loaded: HashMap<String, Loaded>,
-    /// Bumped by each refresh, so a read started before it is dropped.
+    loaded: HashMap<String, Result<Loaded, String>>,
+    /// A later read or refresh supersedes the entire set of pending cards.
     load_generation: u64,
     /// A refresh is reading the changed files on the background executor;
     /// one asked for meanwhile runs after it.
@@ -745,7 +740,6 @@ impl DiffView {
         }
         // The texts are read again from disk and HEAD with every refresh.
         self.loaded.clear();
-        self.load_generation = self.load_generation.wrapping_add(1);
         self.load_expanded(cx);
     }
 
@@ -769,6 +763,7 @@ impl DiffView {
     /// Reads the texts of the open cards that lack them on the background
     /// executor, then rebuilds the rows (at once when none is missing).
     fn load_expanded(&mut self, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.wrapping_add(1);
         let missing: Vec<(String, StatusEntry)> = self
             .sources
             .iter()
@@ -786,7 +781,11 @@ impl DiffView {
                 .background_spawn(async move {
                     missing
                         .into_iter()
-                        .map(|(key, entry)| (key, Loaded::read(&repo, &entry, three_way)))
+                        .map(|(key, entry)| {
+                            let file = Loaded::read(&repo, &entry, three_way)
+                                .map_err(|e| format!("Cannot display diff: {e:#}"));
+                            (key, file)
+                        })
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -918,8 +917,23 @@ impl DiffView {
         cx.notify();
     }
 
+    fn loaded_file(&self, key: &str) -> Result<&Loaded, &str> {
+        self.loaded
+            .get(key)
+            .ok_or("Refreshing changes…")?
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
     fn read_message(&self, ix: usize, theme: &Theme) -> gpui::Div {
-        match self.revision.as_ref().and_then(|r| r.errors.get(&ix)) {
+        let error = match &self.revision {
+            Some(cards) => cards.errors.get(&ix),
+            None => self
+                .loaded
+                .get(&self.sources[ix].key)
+                .and_then(|r| r.as_ref().err()),
+        };
+        match error {
             Some(error) => div().text_color(theme.text_dangerous).child(error.clone()),
             None => div().text_color(theme.text_tertiary).child("Loading…"),
         }
@@ -955,7 +969,7 @@ impl DiffView {
                 .as_deref()
                 .and_then(Language::from_path);
             // A conflict in three panes.
-            if let Some(conflict) = self.loaded.get(&key).and_then(|l| l.conflict.clone()) {
+            if let Some(conflict) = self.loaded_file(&key).ok().and_then(|l| l.conflict.clone()) {
                 // The result so far is the document of these stages.
                 let card = self.merge_card(&key, conflict, language, &theme, cx);
                 self.rows.remove(&key);
@@ -1078,7 +1092,7 @@ impl DiffView {
     /// The open document's text in place of the disk's, when it differs.
     fn unsaved_text(&self, ix: usize) -> Option<&String> {
         let source = &self.sources[ix];
-        let disk = self.loaded.get(&source.key)?.new.as_deref()?;
+        let disk = self.loaded_file(&source.key).ok()?.new.as_deref()?;
         let live = self.docs.live.get(source.path.as_ref()?)?;
         (!same_text(live, disk)).then_some(live)
     }
@@ -1091,6 +1105,7 @@ impl DiffView {
             && source.path.is_some()
             && !Self::is_conflict(source)
             && !self.merging()
+            && self.loaded_file(&source.key).is_ok()
             && self.docs.shown.contains_key(&source.key)
     }
 
@@ -1136,7 +1151,7 @@ impl DiffView {
         if source.old.is_some() || source.new.is_some() {
             return Some((source.old.clone(), source.new.clone(), None));
         }
-        let loaded = self.loaded.get(&source.key)?;
+        let loaded = self.loaded_file(&source.key).ok()?;
         // An edited document: WEEP's own pairing, git's hunks being the disk's.
         if let Some(live) = self.unsaved_text(ix) {
             return Some((loaded.old.clone(), Some(live.clone()), None));
@@ -1176,7 +1191,7 @@ impl DiffView {
     /// never stand in for the whole file's.
     fn hunk_state(&self, ix: usize, hunk: usize) -> Result<CheckState, &str> {
         let source = &self.sources[ix];
-        let loaded = self.loaded.get(&source.key).ok_or("Refreshing changes…")?;
+        let loaded = self.loaded_file(&source.key)?;
         let diff = loaded.index.as_ref().map_err(String::as_str)?;
         if self.unsaved_text(ix).is_some() {
             return Ok(CheckState::of(source.entry.as_ref()));
@@ -1199,7 +1214,7 @@ impl DiffView {
             return;
         }
         let source = &self.sources[ix];
-        let Some(loaded) = self.loaded.get(&source.key) else {
+        let Ok(loaded) = self.loaded_file(&source.key) else {
             return;
         };
         let (Some(entry), Ok(shown), Some(change)) = (
@@ -3152,6 +3167,29 @@ mod tests {
             .all(|s| s.old.is_none() && s.new.is_none() && s.entry.is_none()));
         assert!(revision.reads.is_empty());
         assert!(revision.errors.is_empty());
+    }
+
+    #[test]
+    fn a_failed_untracked_read_is_not_an_empty_or_stageable_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            root: dir.path().into(),
+        };
+        let entry = StatusEntry {
+            path: dir.path().join("draft"),
+            status: Status::Untracked,
+            staged: false,
+            unstaged: true,
+            old_path: None,
+        };
+        std::fs::write(&entry.path, "left\0right").unwrap();
+        let error = Loaded::read(&repo, &entry, true).err().unwrap();
+        assert!(error.to_string().contains("binary"));
+        std::fs::write(&entry.path, "text").unwrap();
+        let loaded = Loaded::read(&repo, &entry, true).unwrap();
+        assert!(loaded.old.is_none());
+        assert_eq!(loaded.new.as_deref(), Some("text"));
+        assert!(loaded.index.unwrap().untracked);
     }
 
     #[test]
