@@ -95,15 +95,16 @@ pub fn scrollbar(
 /// while painting, so it follows a scroll made in that frame (a keyboard
 /// move, a reveal, the thumb dragged) as well as the wheel.
 pub fn top_fade(handle: &ScrollHandle, theme: &Theme, m: &Metrics) -> impl IntoElement {
-    list_fades(handle, theme, m, false)
+    list_fades(handle, theme, m, None)
 }
 
-/// Git additionally fades the cut-off last row until the bottom is reached.
+/// A list can additionally fade the cut-off last row. Pass its horizontal
+/// padding so the gradient never paints over the island's bottom corners.
 pub fn list_fades(
     handle: &ScrollHandle,
     theme: &Theme,
     m: &Metrics,
-    bottom: bool,
+    bottom_inset: Option<Pixels>,
 ) -> impl IntoElement {
     let handle = handle.clone();
     let color = theme.island_background;
@@ -118,8 +119,7 @@ pub fn list_fades(
                 let offset = handle.offset().y;
                 let list = handle.bounds();
                 let h = px(height).min(list.size.height);
-                let mut paint = |y, angle| {
-                    let band = Bounds::new(point(list.left(), y), size(list.size.width, h));
+                let mut paint = |band, angle| {
                     window.paint_quad(fill(
                         band,
                         linear_gradient(
@@ -130,10 +130,13 @@ pub fn list_fades(
                     ));
                 };
                 if faded(f32::from(offset)) {
-                    paint(list.top(), 180.);
+                    paint(Bounds::new(list.origin, size(list.size.width, h)), 180.);
                 }
-                if bottom && -offset < handle.max_offset().y {
-                    paint(list.bottom() - h, 0.);
+                if let Some(band) = bottom_inset
+                    .filter(|_| -offset < handle.max_offset().y)
+                    .and_then(|inset| bottom_band(list, h, inset))
+                {
+                    paint(band, 0.);
                 }
             },
         )
@@ -142,6 +145,16 @@ pub fn list_fades(
         .left_0()
         .size_0()
         .into_any_element()
+    })
+}
+
+fn bottom_band(list: Bounds<Pixels>, h: Pixels, inset: Pixels) -> Option<Bounds<Pixels>> {
+    let width = list.size.width - inset * 2.;
+    (width > px(0.) && h > px(0.)).then(|| {
+        Bounds::new(
+            point(list.left() + inset, list.bottom() - h),
+            size(width, h),
+        )
     })
 }
 
@@ -926,6 +939,16 @@ mod tests {
         assert!(!faded(0.));
         assert!(faded(-0.5));
         assert!(faded(-300.));
+    }
+
+    #[test]
+    fn the_bottom_fade_covers_only_the_row_not_the_panel_corners() {
+        let list = Bounds::new(point(px(9.), px(143.)), size(px(396.), px(616.)));
+        let band = bottom_band(list, px(13.), px(7.)).unwrap();
+        assert_eq!((band.left(), band.right()), (px(16.), px(398.)));
+        assert_eq!((band.top(), band.bottom()), (px(746.), list.bottom()));
+        let narrow = Bounds::new(list.origin, size(px(13.), px(20.)));
+        assert!(bottom_band(narrow, px(13.), px(7.)).is_none());
     }
 
     #[test]

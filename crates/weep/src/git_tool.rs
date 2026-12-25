@@ -1506,7 +1506,12 @@ fn git_list(
                     }),
             )
         })
-        .child(scrollbar::list_fades(handle, theme, m, true))
+        .child(scrollbar::list_fades(
+            handle,
+            theme,
+            m,
+            Some(px(m.panel_pad_x)),
+        ))
         .child(scrollbar::scrollbar(
             bar,
             handle,

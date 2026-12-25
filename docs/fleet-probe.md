@@ -8517,6 +8517,13 @@ so changes in the stroke do not displace the label, close target or neighbour.
 The focused input also has a ring outside the field. Its outermost ink is
 not the edge of the layout box.
 
+Compare the two lower corners of a long History with the same corners in
+Files while its contents fit. At 110% the list ran from x=9 to 404 but
+the rows ran from x=16 to 397. Painting the bottom fade across the whole
+list covered the rounded corners. With the fade limited to the rows,
+the outer margins in both views agreed at all eight zoom levels. The
+partially visible commit at the bottom still faded into the panel.
+
 To compare weight, render the same word against a uniform background in
 the same position, active and inactive. Sum the positive difference from
 the most frequent green-channel value in a tight box, divided by the range
