@@ -257,6 +257,7 @@ impl HistoryTool {
         if let Some(details) = &self.details {
             details.update(cx, |d, cx| d.set_grouped(grouped, cx));
         }
+        cx.notify();
     }
 
     pub fn show_details(

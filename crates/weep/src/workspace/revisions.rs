@@ -72,14 +72,27 @@ impl Workspace {
                 self.commit_menu(key, *at, cx);
             }
             CommitAction::Group(at) => {
-                let Some(on) = self.history_tool.read(cx).grouped(cx) else {
+                if self.history_tool.read(cx).grouped(cx).is_none() {
                     return;
-                };
-                let tool = self.history_tool.clone();
-                let row = Self::git_option("Directory", on, cx, move |cx| {
-                    tool.update(cx, |t, cx| t.set_grouped(!on, cx))
+                }
+                let menu = cx.new(|cx| {
+                    ContextMenu::options(
+                        &self.history_tool,
+                        *at,
+                        None,
+                        |tool, cx| {
+                            let Some(on) = tool.read(cx).grouped(cx) else {
+                                return Vec::new();
+                            };
+                            let row = Self::git_option("Directory", on, cx, move |cx| {
+                                tool.update(cx, |t, cx| t.set_grouped(!on, cx))
+                            });
+                            vec![MenuEntry::disabled("Group by"), row]
+                        },
+                        cx,
+                    )
                 });
-                self.open_menu(vec![MenuEntry::disabled("Group by"), row], *at, None, cx)
+                self.show_menu(menu, cx);
             }
             CommitAction::Edit(path) => self.edit_git_file(path.clone(), cx),
         }

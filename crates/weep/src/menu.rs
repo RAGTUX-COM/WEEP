@@ -426,6 +426,14 @@ pub struct ContextMenu {
     /// main menu and its submenus (View 288.5 wide from its soft wrap row's
     /// label + 40 + 28, the 2026-12-18 Linux pass). Kept by the submenus.
     chord_room: bool,
+    /// An options menu follows the live settings and stays open after a
+    /// toggle. The model determines both the checks and the enabled rows.
+    options: Option<Options>,
+}
+
+struct Options {
+    _subscription: Subscription,
+    beside: Option<crate::list::Anchor>,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -468,7 +476,32 @@ impl ContextMenu {
             width: None,
             from_right: false,
             chord_room: false,
+            options: None,
         }
+    }
+
+    pub(crate) fn options<T: 'static>(
+        model: &Entity<T>,
+        position: Point<Pixels>,
+        beside: Option<crate::list::Anchor>,
+        rows: impl Fn(Entity<T>, &App) -> Vec<MenuEntry> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut menu = Self::new(rows(model.clone(), cx), position, None, cx);
+        let subscription = cx.observe(model, move |menu, model, cx| {
+            menu.entries = rows(model, cx);
+            if menu.entries.is_empty() {
+                cx.emit(MenuEvent::Dismissed);
+                return;
+            }
+            menu.selected = menu.selected.filter(|i| *i < menu.entries.len());
+            cx.notify();
+        });
+        menu.options = Some(Options {
+            _subscription: subscription,
+            beside,
+        });
+        menu
     }
 
     /// Only arrows carry over to the live menu. Never run Enter on an
@@ -846,6 +879,12 @@ impl ContextMenu {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.entries.get(ix) {
             Some(MenuEntry::Item(item)) if item.enabled => {
+                if self.options.is_some() {
+                    if let Some(toggle) = item.on_select.clone() {
+                        toggle(window, cx);
+                        return;
+                    }
+                }
                 let action = item.action.boxed_clone();
                 let custom = item.on_select.clone();
                 self.restore_focus(window, cx);
@@ -1064,7 +1103,12 @@ impl ContextMenu {
                 - self.row_inset(m);
             Some((menu.laid, offset))
         });
-        let mut position = self.position;
+        // Amend changes both the field height and the Commit label width.
+        let mut position = self
+            .options
+            .as_ref()
+            .and_then(|options| options.beside.as_ref())
+            .map_or(self.position, |button| button.beside(self.position));
         if self.from_right && parent.is_none() {
             position.x -= desired.width;
         }

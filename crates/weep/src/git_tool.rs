@@ -114,7 +114,7 @@ struct GitStops {
     push: FocusHandle,
     chip: FocusHandle,
     pull: FocusHandle,
-    options_at: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    options_at: crate::list::Anchor,
     chip_at: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
@@ -134,7 +134,7 @@ impl GitStops {
             push: cx.focus_handle(),
             chip: cx.focus_handle(),
             pull: cx.focus_handle(),
-            options_at: Rc::default(),
+            options_at: crate::list::Anchor::default(),
             chip_at: Rc::default(),
         }
     }
@@ -1149,9 +1149,12 @@ impl GitTool {
         cx.notify();
     }
 
-    /// The options button pressed by a key: its menu under it.
+    pub fn options_anchor(&self) -> crate::list::Anchor {
+        self.stops.options_at.clone()
+    }
+
     fn press_options(&mut self, cx: &mut Context<Self>) {
-        let at = under(self.stops.options_at.get());
+        let at = self.stops.options_at.at(Default::default());
         cx.emit(GitToolEvent::Options(at));
     }
 
@@ -1843,7 +1846,8 @@ impl Render for GitTool {
                         focus_cycle::stop(
                             div()
                                 .id("git-options")
-                                .size(px(m.button_height))
+                                .relative()
+                                .size(px(m.search_sliders_button))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1855,7 +1859,7 @@ impl Render for GitTool {
                                     options_entity
                                         .update(cx, |_, cx| cx.emit(GitToolEvent::Options(at)));
                                 })
-                                .child(focus_cycle::bounds(options_at))
+                                .child(options_at.child())
                                 .child(icon("weep/sliders", m.icon_size, theme.icon_primary)),
                             &st.options,
                             move |_, cx| {
@@ -1869,13 +1873,16 @@ impl Render for GitTool {
                     )),
             )
             .children(self.error.clone().map(|e| {
+                let message = SharedString::from(e);
                 div()
+                    .id("git-error")
                     .px(px(m.panel_pad_x))
                     .mt(px(m.git_button_gap))
                     .text_color(theme.text_dangerous)
-                    .whitespace_nowrap()
+                    .line_clamp(2)
                     .overflow_hidden()
-                    .child(SharedString::from(e))
+                    .tooltip(crate::tooltip::Tooltip::with_detail("Git", message.clone()))
+                    .child(message)
             }))
             .child(focus_cycle::scrolls(&self.scroll))
             .child(rows_list)
@@ -3401,7 +3408,7 @@ impl GitTool {
             .child(div().flex_1())
             .child(stop(
                 tui_chip("git-options", "≡", &theme, cell)
-                    .child(focus_cycle::bounds(st.options_at.clone()))
+                    .child(st.options_at.child())
                     .on_click(move |event, _, cx| {
                         let at = event.position();
                         options_entity.update(cx, |_, cx| cx.emit(GitToolEvent::Options(at)));

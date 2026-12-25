@@ -74,6 +74,15 @@ impl Anchor {
             fallback
         }
     }
+
+    pub fn beside(&self, fallback: Point<Pixels>) -> Point<Pixels> {
+        let b = self.0.get();
+        if b.size.height > px(0.) {
+            b.top_right()
+        } else {
+            fallback
+        }
+    }
 }
 
 /// A move of the selection.

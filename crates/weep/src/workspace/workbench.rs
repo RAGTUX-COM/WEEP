@@ -1512,8 +1512,7 @@ impl Workspace {
 
     /// The Git tool's options button (M10 diff forms, Fleet's tool-01,
     /// -03, -04): a secondary "Group by" header, "Directory" and, under a
-    /// separator, "Amend Commit", each with a check while on. Fleet keeps
-    /// the menu open after a click; WEEP's menu closes (a gap).
+    /// separator, "Amend Commit", each with a check while on.
     pub(super) fn git_option(
         label: &'static str,
         on: bool,
@@ -1536,28 +1535,34 @@ impl Workspace {
     }
 
     fn show_git_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (grouped, amend) = {
-            let options = &self.git_tool.read(cx).options;
-            (options.group_by_directory, options.amending())
-        };
-        let tool = self.git_tool.clone();
+        let anchor = self.git_tool.read(cx).options_anchor();
+        let menu = cx.new(|cx| {
+            ContextMenu::options(&self.git_tool, at, Some(anchor), Self::git_options, cx)
+        });
+        self.show_menu(menu, cx);
+    }
+
+    fn git_options(model: Entity<GitTool>, cx: &App) -> Vec<MenuEntry> {
+        let options = &model.read(cx).options;
+        let grouped = options.group_by_directory;
+        let amend = options.amending();
+        let tool = model.clone();
         let group = Self::git_option("Directory", grouped, cx, move |cx| {
             tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))
         });
-        let tool = self.git_tool.clone();
+        let tool = model.clone();
         let mut amend_row = Self::git_option("Amend Commit", amend, cx, move |cx| {
             tool.update(cx, |t, cx| t.set_amend(!amend, cx))
         });
         if let MenuEntry::Item(item) = &mut amend_row {
-            item.enabled = self.git_tool.read(cx).can_toggle_amend();
+            item.enabled = model.read(cx).can_toggle_amend();
         }
-        let entries = vec![
+        vec![
             MenuEntry::disabled("Group by"),
             group,
             MenuEntry::Separator,
             amend_row,
-        ];
-        self.open_menu(entries, at, None, cx);
+        ]
     }
 
     /// `git/commit/jump-to-tool`: the Git tool with its message field focused.
