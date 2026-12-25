@@ -893,7 +893,7 @@ impl Workspace {
     }
 
     fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
-        self.revision_request = self.revision_request.wrapping_add(1);
+        self.begin_revision();
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
             view.update(cx, |v, cx| {
@@ -902,7 +902,7 @@ impl Workspace {
                     v.expand(file, cx);
                 }
             });
-            self.reveal_docked(id, cx);
+            self.show_docked(id, !preview, cx);
             return;
         }
         if let Some((p, ix, view)) = self.changed_files_tab(cx) {

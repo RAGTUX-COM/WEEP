@@ -7,6 +7,39 @@ use crate::menu::MenuEntry;
 use std::sync::Arc;
 use weep_git::{ResetMode, RevisionDiff};
 
+struct Preview {
+    root: PathBuf,
+    key: CommitKey,
+    path: Option<PathBuf>,
+    pin: bool,
+    history: bool,
+}
+
+/// Holding Down in a large history should not start a git process per row.
+/// There is one read in flight. Its answer can serve another click on the
+/// same commit, including a different file or a double click to pin it.
+#[derive(Default)]
+pub(super) struct PreviewQueue {
+    running: bool,
+    latest: Option<Preview>,
+}
+
+impl PreviewQueue {
+    fn request(&mut self, preview: Preview) -> bool {
+        self.latest = Some(preview);
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn cancel(&mut self) {
+        self.latest = None;
+    }
+
+    fn finish(&mut self) -> Option<Preview> {
+        self.running = false;
+        self.latest.take()
+    }
+}
+
 impl Workspace {
     pub(super) fn commit_action(
         &mut self,
@@ -18,7 +51,10 @@ impl Workspace {
             CommitAction::Open { key, path, pin } => {
                 self.open_revision(key.clone(), path.clone(), *pin, history, cx);
             }
-            CommitAction::Menu { key, at } => self.commit_menu(key, *at, cx),
+            CommitAction::Menu { key, at } => {
+                self.begin_revision();
+                self.commit_menu(key, *at, cx);
+            }
             CommitAction::Group(at) => {
                 let Some(on) = self.history_tool.read(cx).grouped(cx) else {
                     return;
@@ -76,7 +112,18 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let request = self.begin_revision();
+        self.begin_revision();
+        if let Some((id, view, diff)) = self.docked.iter().find_map(|(_, tab)| {
+            let TabView::Diff(view) = &tab.view else {
+                return None;
+            };
+            let diff = view.read(cx).commit_revision(&repo.root, &key.id)?.clone();
+            Some((tab.id(), view.clone(), diff))
+        }) {
+            self.reveal_revision(&view, &key, diff, path, history, cx);
+            self.show_docked(id, pin, cx);
+            return;
+        }
         for (p, pane) in self.panes.iter().enumerate() {
             for (ix, tab) in pane.tabs.iter().enumerate() {
                 let TabView::Diff(view) = &tab.view else {
@@ -92,15 +139,41 @@ impl Workspace {
             }
         }
         let id = key.id.clone();
+        if !self.revision_previews.request(Preview {
+            root: repo.root.clone(),
+            key,
+            path,
+            pin,
+            history,
+        }) {
+            return;
+        }
         let data = repo.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { data.commit_diff(&id) })
+            let (id, result) = cx
+                .background_spawn(async move {
+                    let result = data.commit_diff(&id);
+                    (id, result)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if !this.current_revision(request, &repo)
+                let Some(Preview {
+                    root,
+                    key,
+                    path,
+                    pin,
+                    history,
+                }) = this.revision_previews.finish()
+                else {
+                    return;
+                };
+                if this.repo.as_ref().is_none_or(|r| r.root != root)
                     || (history && !this.history_tool.read(cx).is_selected(&key.id, cx))
                 {
+                    return;
+                }
+                if repo.root != root || key.id != id {
+                    this.open_revision(key, path, pin, history, cx);
                     return;
                 }
                 match result {
@@ -144,7 +217,8 @@ impl Workspace {
     }
 
     /// A later selection or tab activation supersedes a pending Git read.
-    fn begin_revision(&mut self) -> u64 {
+    pub(super) fn begin_revision(&mut self) -> u64 {
+        self.revision_previews.cancel();
         self.revision_request = self.revision_request.wrapping_add(1);
         self.revision_request
     }
@@ -330,5 +404,47 @@ impl Workspace {
                 );
             });
         }).detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn select(id: &str, path: &str, pin: bool) -> Preview {
+        Preview {
+            root: PathBuf::from("root"),
+            key: CommitKey {
+                id: id.into(),
+                short_id: id.into(),
+            },
+            path: Some(path.into()),
+            pin,
+            history: false,
+        }
+    }
+
+    #[test]
+    fn double_click_and_file_selection_share_a_running_commit_read() {
+        let mut reads = PreviewQueue::default();
+        assert!(reads.request(select("a", "first", false)));
+        assert!(!reads.request(select("a", "second", true)));
+        let last = reads.finish().unwrap();
+        assert!(last.pin);
+        assert_eq!(last.path, Some("second".into()));
+    }
+
+    #[test]
+    fn a_later_menu_or_tab_suppresses_the_previous_preview() {
+        let mut reads = PreviewQueue::default();
+        assert!(reads.request(select("a", "one", false)));
+        reads.cancel();
+        assert!(reads.finish().is_none());
+        assert!(reads.request(select("b", "two", false)));
+        reads.cancel();
+        assert!(!reads.request(select("c", "three", false)));
+        assert!(!reads.request(select("d", "four", false)));
+        assert_eq!(reads.finish().unwrap().key.id, "d");
+        assert!(reads.request(select("e", "five", false)));
     }
 }

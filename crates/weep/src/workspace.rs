@@ -1236,6 +1236,7 @@ pub struct Workspace {
     git_tool: Entity<GitTool>,
     history_tool: Entity<HistoryTool>,
     revision_request: u64,
+    revision_previews: revisions::PreviewQueue,
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
     /// What had the focus when Goto opened: it gets it back on Escape and
@@ -1578,6 +1579,7 @@ impl Workspace {
             git_tool,
             history_tool,
             revision_request: 0,
+            revision_previews: Default::default(),
             notifications: cx.new(|_| {
                 let mut n = Notifications::new();
                 n.set_muted(muted);
@@ -2066,7 +2068,7 @@ impl Workspace {
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
     fn after_activate(&mut self, cx: &mut Context<Self>) {
-        self.revision_request = self.revision_request.wrapping_add(1);
+        self.begin_revision();
         self.locations_activated(cx);
         if let Some(path) = self.active_editor().and_then(|e| e.read(cx).path(cx)) {
             self.touch_recent(&path);
