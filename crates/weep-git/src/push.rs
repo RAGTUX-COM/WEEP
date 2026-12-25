@@ -305,18 +305,28 @@ impl Repo {
         // A plain hex refspec can be a tag or branch of the same name. Peeling
         // pins the commit even if a local ref moves while Git starts.
         let spec = format!("{}^{{commit}}:refs/heads/{}", plan.id, plan.destination);
-        let mut report = git_report(
-            &self.root,
-            &[
-                "push",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--",
-                &plan.remote,
-                &spec,
-            ],
-        )
-        .map_err(crate::conflict::sentence)?;
+        let mut args = vec!["push", "--no-follow-tags", "--recurse-submodules=no"];
+        let new_branch = plan.source().is_some_and(|(row, _)| row.remote.is_none());
+        let create;
+        if new_branch {
+            // “Push to a New Remote Branch” must never advance an existing
+            // branch, even if it appeared after opening the dialog.
+            create = format!("--force-with-lease=refs/heads/{}:", plan.destination);
+            args.extend(["--porcelain", &create]);
+        }
+        args.extend(["--", &plan.remote, &spec]);
+        let mut report = git_report(&self.root, &args).map_err(crate::conflict::sentence)?;
+        if new_branch {
+            // An equal tip counts as a successful no-op even with a lease.
+            // Only a new ref ('*') should establish tracking.
+            anyhow::ensure!(
+                report.lines().any(|line| line.starts_with("*\t")),
+                "Branch '{}/{}' was not created. Check the remote and choose a new name.",
+                plan.remote,
+                plan.destination
+            );
+            report = format!("Created '{}/{}'.", plan.remote, plan.destination);
+        }
         if plan.set_upstream {
             if let Err(error) = self.track_pushed_branch(plan) {
                 report.push_str(&format!(

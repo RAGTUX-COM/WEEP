@@ -744,6 +744,38 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_remote_branch_must_not_advance_an_existing_one() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "-u", "origin", "trunk"]);
+            let old = run(&["rev-parse", "trunk"]);
+            run(&["switch", "-c", "topic"]);
+            run(&["commit", "--allow-empty", "-m", "topic"]);
+            run(&["switch", "trunk"]);
+            let row = repo.branch_rows().unwrap().remove(1);
+            assert_eq!(row.name, "topic");
+            assert!(row.remote.is_none());
+            let plan = repo.prepare_push_branch(&row, "fresh").unwrap();
+            // The new ref appears on the server after the dialog is drawn.
+            run(&[
+                "--git-dir=origin.git",
+                "update-ref",
+                "refs/heads/fresh",
+                "refs/heads/trunk",
+            ]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(repo.push_branch(&row, "trunk").is_err());
+            // Git reports success for an existing branch at the same tip.
+            run(&["push", "origin", "topic:already-there"]);
+            assert!(repo.push_branch(&row, "already-there").is_err());
+            for name in ["refs/heads/fresh", "refs/heads/trunk"] {
+                assert_eq!(run(&["--git-dir=origin.git", "rev-parse", name]), old);
+            }
+            assert!(repo.branch_rows().unwrap()[1].remote.is_none());
+        });
+    }
+
+    #[test]
     fn first_push_sets_tracking_but_does_not_guess_between_remotes() {
         with_branches(|repo| {
             let run = |args: &[&str]| git(&repo.root, args).unwrap();
