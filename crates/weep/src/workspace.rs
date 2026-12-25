@@ -4432,6 +4432,16 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn panel_tab_focused(&self, panel: &Half, window: &Window, cx: &App) -> bool {
+        // GPUI's focus ancestry still describes the previous frame on a tab switch.
+        panel.focus_handle.contains_focused(window, cx)
+            || panel
+                .tools
+                .get(panel.active)
+                .and_then(|&tab| self.tool_focus(tab, cx))
+                .is_some_and(|handle| handle.is_focused(window))
+    }
+
     /// A panel's tab row: its tools, then the `+` that opens the chooser.
     /// The selected tab takes the `selectedFocused` colours while its panel
     /// has the focus, as the editor tabs do (batch 9: the terminal's tab is
@@ -4448,7 +4458,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
-        let panel_focused = panel.focus_handle.contains_focused(window, cx);
+        let panel_focused = self.panel_tab_focused(panel, window, cx);
         // During a drag the dragged tab has left the row and the gap lies
         // where it would land, as in the editor's rows.
         let rows = self.half_row(side, h);
@@ -4468,13 +4478,7 @@ impl Workspace {
             let drag_entity = cx.entity();
             let dragged = *tab;
             let selected = ix == panel.active;
-            // `contains_focused` reads the last rendered frame; a terminal
-            // focused as its panel opens is asked directly.
-            let own_focus = tab.tool == Tool::Terminal
-                && self
-                    .terminal_view(tab.instance)
-                    .is_some_and(|v| v.read(cx).focus_handle(cx).is_focused(window));
-            let focused = selected && (panel_focused || own_focus);
+            let focused = selected && panel_focused;
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
@@ -5297,7 +5301,7 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let cell = Grid::current(cx);
         let cols = panel.tui_grid.get().0;
-        let panel_focused = panel.focus_handle.contains_focused(window, cx);
+        let panel_focused = self.panel_tab_focused(panel, window, cx);
         // A tab is ` name ` set into the top edge, as the editor's tabs are:
         // the selected one filled (reverse video while the panel has the
         // focus), the others plain text on the line, one cell of line after
