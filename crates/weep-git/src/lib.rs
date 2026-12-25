@@ -508,6 +508,26 @@ impl Repo {
         self.history_of(None, path, limit)
     }
 
+    /// Commits reachable from HEAD but not from any remote-tracking ref.
+    /// The count includes rows beyond the visible page.
+    pub fn unpublished_commits(&self, limit: usize) -> Result<(usize, Vec<Commit>)> {
+        let revisions = ["HEAD", "--not", "--remotes", "--"];
+        let page = format!("-n{}", limit.saturating_add(1));
+        let format = format!("--format={LOG_FIELDS}");
+        let mut args = vec!["log", "-z", &format, LOG_DATE, &page];
+        args.extend(revisions);
+        let log = git(&self.root, &args)?;
+        let mut rows = parse_history(&String::from_utf8_lossy(&log), None).commits;
+        if rows.len() <= limit {
+            return Ok((rows.len(), rows));
+        }
+        rows.truncate(limit);
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(revisions);
+        let count = git(&self.root, &args)?;
+        Ok((std::str::from_utf8(&count)?.trim().parse()?, rows))
+    }
+
     /// The same on another branch (the History tool's branch chip); None
     /// is HEAD.
     pub fn history_of(

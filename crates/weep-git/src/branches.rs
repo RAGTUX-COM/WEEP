@@ -259,6 +259,30 @@ impl Repo {
             .unwrap_or_default()
     }
 
+    /// Change tracking only. Choosing origin/HEAD follows its displayed target.
+    pub fn track_remote_branch(&self, local: &str, choice: &RemoteBranch) -> Result<String> {
+        let rows = self.remote_branch_rows();
+        let target = choice.resolved_name();
+        anyhow::ensure!(
+            rows.iter()
+                .any(|r| r.name == choice.name && r.target == choice.target)
+                && rows.iter().any(|r| r.name == target && r.target.is_none()),
+            "Remote branch changed. Choose it again."
+        );
+        // for-each-ref omits an upstream if its remote is no longer configured.
+        let merge = format!("branch.{local}.merge");
+        let configured = git_command(&self.root, &["config", "--get-all", &merge]).output()?;
+        anyhow::ensure!(
+            configured.status.code() == Some(1)
+                && self
+                    .current_branch_row(local)
+                    .is_some_and(|r| r.upstream.is_none() && r.remote.is_none()),
+            "Current branch or upstream changed. Choose the remote branch again."
+        );
+        let set = format!("--set-upstream-to=refs/remotes/{target}");
+        git_report(&self.root, &["branch", &set, "--", local])
+    }
+
     /// "New Branch from 'feature'": a branch at `start`, checked out, with
     /// git's report.
     pub fn create_branch_from(&self, name: &str, start: &str) -> Result<String> {
@@ -429,6 +453,96 @@ pub(super) fn with_branches(test: impl FnOnce(&Repo)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpublished_commits_exclude_every_remote_but_keep_the_total_beyond_the_page() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            let (total, local) = repo.unpublished_commits(1).unwrap();
+            assert_eq!(total, 1);
+            assert_eq!(local[0].summary, "base");
+            run(&["push", "origin", "trunk"]);
+            run(&["checkout", "-b", "review"]);
+            for name in ["one", "two"] {
+                run(&["commit", "--allow-empty", "-m", name]);
+            }
+            let (total, local) = repo.unpublished_commits(1).unwrap();
+            assert_eq!(total, 2);
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0].summary, "two");
+            run(&["remote", "add", "second", "."]);
+            run(&[
+                "fetch",
+                "second",
+                "refs/heads/review:refs/remotes/second/seen",
+            ]);
+            let (total, local) = repo.unpublished_commits(20).unwrap();
+            assert_eq!(total, 0);
+            assert!(local.is_empty());
+            assert_eq!(repo.history(None, 1).unwrap()[0].summary, "two");
+            assert!(repo.upstream().is_none());
+        });
+    }
+
+    #[test]
+    fn tracking_a_remote_head_changes_only_the_local_upstream() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "origin", "trunk:team/shared"]);
+            run(&["remote", "set-head", "origin", "team/shared"]);
+            run(&["commit", "--allow-empty", "-m", "local"]);
+            std::fs::write(repo.root.join("note"), "staged").unwrap();
+            run(&["add", "note"]);
+            std::fs::write(repo.root.join("note"), "working").unwrap();
+            let before = || {
+                (
+                    run(&["show-ref"]),
+                    run(&["write-tree"]),
+                    run(&["ls-remote", "origin"]),
+                )
+            };
+            let snapshot = before();
+            let alias = repo
+                .remote_branch_rows()
+                .into_iter()
+                .find(|r| r.name == "origin/HEAD")
+                .unwrap();
+            repo.track_remote_branch("trunk", &alias).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("origin/team/shared"));
+            assert_eq!(before(), snapshot);
+            assert_eq!(
+                std::fs::read_to_string(repo.root.join("note")).unwrap(),
+                "working"
+            );
+            assert_eq!(repo.ahead_behind().unwrap().ahead, 1);
+        });
+    }
+
+    #[test]
+    fn a_stale_remote_picker_cannot_retarget_a_branch() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "origin", "trunk:one", "trunk:two"]);
+            run(&["remote", "set-head", "origin", "one"]);
+            let rows = repo.remote_branch_rows();
+            let alias = rows.iter().find(|r| r.name == "origin/HEAD").unwrap();
+            let one = rows.iter().find(|r| r.name == "origin/one").unwrap();
+            run(&["remote", "set-head", "origin", "two"]);
+            assert!(repo.track_remote_branch("trunk", alias).is_err());
+            run(&["checkout", "-b", "other"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert!(repo.upstream().is_none());
+            run(&["checkout", "trunk"]);
+            assert!(repo.upstream().is_none());
+            run(&["config", "branch.trunk.remote", "vanished"]);
+            run(&["config", "branch.trunk.merge", "refs/heads/old"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert_eq!(run(&["config", "branch.trunk.remote"]), b"vanished\n");
+            run(&["branch", "--set-upstream-to=origin/two", "trunk"]);
+            assert!(repo.track_remote_branch("trunk", one).is_err());
+            assert_eq!(repo.upstream().as_deref(), Some("origin/two"));
+        });
+    }
 
     #[test]
     fn goto_lists_local_branches_then_remote_ones_without_a_remote_head() {
