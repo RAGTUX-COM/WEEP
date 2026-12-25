@@ -21,6 +21,7 @@ pub mod blame;
 pub mod branches;
 pub mod conflict;
 pub mod refs;
+mod revision;
 pub mod words;
 pub use blame::{age_fade, blame_date, code_author, local_offset, CodeAuthor};
 pub use branches::{BranchRow, RefRow, RemoteBranch};
@@ -30,6 +31,7 @@ pub use conflict::{
     Region, Resolution, Side, Stages,
 };
 pub use refs::{parse_refs, HistoryRef};
+pub use revision::RevisionDiff;
 pub use words::{line_pieces, word_diff, WordChange};
 
 /// What `git status` says about a file, folded to the states Fleet colours.
@@ -429,6 +431,7 @@ pub struct Commit {
     /// ISO 8601, as `%aI` prints it.
     pub date: String,
     pub summary: String,
+    pub body: String,
     /// The parents' full ids (`%P`): none for a root, two or more for a merge.
     pub parents: Vec<String>,
 }
@@ -451,10 +454,10 @@ pub struct BlameLine {
     pub time: i64,
 }
 
-/// Five NUL-ended fields; the date in the machine's zone, as Fleet shows it
+/// Seven NUL-ended fields; the date in the machine's zone, as Fleet shows it
 /// (the fixture's `2026-01-01T00:00:00Z` commit reads `18:00 Dec 31, 2025`
 /// in Fleet's rows, ninth pass).
-const LOG_FORMAT: &str = "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%P%x00";
+const LOG_FORMAT: &str = "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%b%x00%P%x00";
 const LOG_DATE: &str = "--date=format-local:%Y-%m-%dT%H:%M:%S";
 
 impl Repo {
@@ -472,17 +475,15 @@ impl Repo {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let limit = format!("-n{limit}");
-        let mut args = vec!["log", LOG_FORMAT, LOG_DATE, &limit];
-        if let Some(branch) = branch {
-            args.push(branch);
-        }
-        let rel;
-        if let Some(path) = path {
-            rel = self.relative(path);
+        let mut args = vec![LITERAL, "log", LOG_FORMAT, LOG_DATE, &limit];
+        if path.is_some() {
             args.push("--follow");
-            args.push("--");
-            args.push(&rel);
         }
+        args.push("--end-of-options");
+        args.extend(branch);
+        args.push("--");
+        let rel = path.map(|p| self.relative(p));
+        args.extend(rel.as_deref());
         let out = git(&self.root, &args)?;
         Ok(parse_log(&String::from_utf8_lossy(&out)))
     }
@@ -532,7 +533,7 @@ impl Repo {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
-            .replace('\\', "/")
+            .replace(std::path::MAIN_SEPARATOR, "/")
     }
 }
 
@@ -1437,19 +1438,15 @@ pub fn parse_ahead_behind(out: &str) -> Option<AheadBehind> {
     Some(AheadBehind { ahead, behind })
 }
 
-/// Parses `git log` printed with [`LOG_FORMAT`]: six NUL-ended fields per
+/// Parses `git log` printed with [`LOG_FORMAT`]: seven NUL-ended fields per
 /// commit, the last the parents separated by spaces.
 pub fn parse_log(out: &str) -> Vec<Commit> {
-    let mut fields = out.split('\0').map(|s| s.trim_start_matches('\n'));
+    let mut fields = out.split('\0');
     let mut commits = Vec::new();
-    while let (Some(id), Some(short_id), Some(author), Some(date), Some(summary), Some(parents)) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    ) {
+    while let [Some(id), Some(short_id), Some(author), Some(date), Some(summary), Some(body), Some(parents)] =
+        std::array::from_fn(|_| fields.next())
+    {
+        let id = id.trim_start_matches('\n');
         if id.is_empty() {
             break;
         }
@@ -1459,6 +1456,7 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
             author: author.to_string(),
             date: date.to_string(),
             summary: summary.to_string(),
+            body: body.trim_end_matches(['\r', '\n']).to_string(),
             parents: parents.split_whitespace().map(str::to_string).collect(),
         });
     }
@@ -1624,20 +1622,7 @@ impl Repo {
     /// The files the last commit changed, for the Git tool's "Changes from
     /// HEAD" while "Amend Commit" is on (`git diff-tree`, renames found).
     pub fn head_changes(&self) -> Result<Vec<StatusEntry>> {
-        let out = git(
-            &self.root,
-            &[
-                "diff-tree",
-                "--root",
-                "--no-commit-id",
-                "-r",
-                "-M",
-                "-z",
-                "--name-status",
-                "HEAD",
-            ],
-        )?;
-        Ok(parse_name_status(&out, &self.root))
+        Ok(self.commit_diff("HEAD")?.entries)
     }
 
     /// The last commit's whole message (what "Amend Commit" puts in the
@@ -1879,11 +1864,13 @@ mod tests {
 
     #[test]
     fn parses_log_and_blame() {
-        let log = "abc123def\x00abc123d\x00Ada\x002026-11-02T10:00:00+01:00\x00First\x000f0f0f0f0 1234abcd\x00\n0f0f0f0f0\x000f0f0f0\x00Bo\x002026-11-01T09:00:00+01:00\x00Second line\x00\x00\n";
+        let log = "abc123def\x00abc123d\x00Ada\x002026-11-02T10:00:00+01:00\x00First\x00Details\n\nMore\n\x000f0f0f0f0 1234abcd\x00\n0f0f0f0f0\x000f0f0f0\x00Bo\x002026-11-01T09:00:00+01:00\x00Second line\x00\x00\x00\n";
         let commits = parse_log(log);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].short_id, "abc123d");
         assert_eq!(commits[0].author, "Ada");
+        assert_eq!(commits[0].body, "Details\n\nMore");
+        assert!(commits[1].body.is_empty());
         assert_eq!(commits[1].summary, "Second line");
         assert_eq!(commits[0].parents, ["0f0f0f0f0", "1234abcd"], "a merge");
         assert!(commits[1].parents.is_empty(), "a root");
@@ -2285,14 +2272,14 @@ mod tests {
         );
     }
 
-    /// A temp repository with one commit of `files`, for the hunk tests.
-    struct TestRepo {
+    /// A temp repository with one commit of `files`.
+    pub(super) struct TestRepo {
         _dir: tempfile::TempDir,
-        repo: Repo,
+        pub(super) repo: Repo,
     }
 
     impl TestRepo {
-        fn new(files: &[(&str, &str)]) -> Option<TestRepo> {
+        pub(super) fn new(files: &[(&str, &str)]) -> Option<TestRepo> {
             if Command::new("git").arg("--version").output().is_err() {
                 return None;
             }
@@ -2313,7 +2300,7 @@ mod tests {
             Some(t)
         }
 
-        fn git(&self, args: &[&str]) -> String {
+        pub(super) fn git(&self, args: &[&str]) -> String {
             let out = Command::new("git")
                 .args(args)
                 .current_dir(&self.repo.root)
@@ -2328,7 +2315,7 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         }
 
-        fn write(&self, name: &str, text: &str) {
+        pub(super) fn write(&self, name: &str, text: &str) {
             let path = self.repo.root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();

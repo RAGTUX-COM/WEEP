@@ -1,0 +1,465 @@
+//! Read-only diffs for History and the branch menu.
+
+use crate::{git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
+use anyhow::{ensure, Context, Result};
+use std::io::Read;
+use std::path::{Component, Path};
+
+// The same large-file threshold as weep-search, per side.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+fn full_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The file list pins both commits before the user chooses a file. Only
+/// the working tree is read live when opening that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevisionDiff {
+    /// None for the empty tree before the root commit.
+    pub source_id: Option<String>,
+    /// None for the working tree, including staged and unstaged changes.
+    pub target_id: Option<String>,
+    pub entries: Vec<StatusEntry>,
+}
+
+impl Repo {
+    /// A commit against its first parent, also for a merge.
+    pub fn commit_diff(&self, id: &str) -> Result<RevisionDiff> {
+        let (target, parent) = self.commit_and_parent(id)?;
+        self.revision_diff(parent, Some(target))
+    }
+
+    /// The chosen commit on the left, HEAD or the working tree on the right.
+    pub fn compare_commit(&self, id: &str, working_tree: bool) -> Result<RevisionDiff> {
+        let (source, _) = self.commit_and_parent(id)?;
+        self.compare_to_current(source, working_tree)
+    }
+
+    /// A full branch ref or a short name (local first, then remote).
+    /// Exact ref lookup avoids resolving a tag or revision expression.
+    pub fn compare_branch(&self, name: &str, working_tree: bool) -> Result<RevisionDiff> {
+        let lookup = |full: &str| git(&self.root, &["show-ref", "--hash", "--verify", full]);
+        let out = if name.starts_with("refs/heads/") || name.starts_with("refs/remotes/") {
+            lookup(name)
+        } else {
+            lookup(&format!("refs/heads/{name}"))
+                .or_else(|_| lookup(&format!("refs/remotes/{name}")))
+        }
+        .with_context(|| format!("Cannot find branch {name}"))?;
+        self.compare_to_current(std::str::from_utf8(&out)?.trim().to_owned(), working_tree)
+    }
+
+    fn commit_and_parent(&self, id: &str) -> Result<(String, Option<String>)> {
+        ensure!(
+            id == "HEAD"
+                || ((4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Invalid commit ID"
+        );
+        let rev = format!("{id}^{{commit}}");
+        // --parents drops the real parent at a shallow boundary. The raw
+        // header preserves it, so a missing parent fails the diff instead
+        // of showing every file as added.
+        let out = git(
+            &self.root,
+            &[
+                "rev-list",
+                "-1",
+                "--pretty=raw",
+                "--end-of-options",
+                &rev,
+                "--",
+            ],
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        let mut header = text.lines().take_while(|line| !line.is_empty());
+        let commit = header
+            .next()
+            .and_then(|l| l.strip_prefix("commit "))
+            .context("Commit not found")?;
+        ensure!(
+            id == "HEAD" || commit.starts_with(&id.to_ascii_lowercase()),
+            "Ambiguous commit ID"
+        );
+        let parent = header.nth(1).and_then(|l| l.strip_prefix("parent "));
+        Ok((commit.to_owned(), parent.map(str::to_owned)))
+    }
+
+    fn compare_to_current(&self, source: String, working_tree: bool) -> Result<RevisionDiff> {
+        let target = if working_tree {
+            None
+        } else {
+            Some(self.head_id().context("No commit at HEAD")?)
+        };
+        self.revision_diff(Some(source), target)
+    }
+
+    fn revision_diff(
+        &self,
+        source_id: Option<String>,
+        target_id: Option<String>,
+    ) -> Result<RevisionDiff> {
+        ensure!(
+            source_id.as_deref().is_none_or(full_id) && target_id.as_deref().is_none_or(full_id),
+            "Invalid revision"
+        );
+        let mut args = if target_id.is_some() {
+            vec!["diff-tree", "--root", "--no-commit-id", "-r"]
+        } else {
+            vec!["--no-optional-locks", "diff"]
+        };
+        args.extend([
+            "--no-ext-diff",
+            "--no-textconv",
+            "-M",
+            "-z",
+            "--name-status",
+        ]);
+        args.extend(source_id.as_deref());
+        args.extend(target_id.as_deref());
+        args.push("--");
+        let out = git(&self.root, &args)?;
+        std::str::from_utf8(&out).context("A changed path is not UTF-8")?;
+        Ok(RevisionDiff {
+            entries: parse_name_status(&out, &self.root),
+            source_id,
+            target_id,
+        })
+    }
+
+    /// None denotes an absent side of an addition or deletion. A missing
+    /// file, unreadable blob or unsupported format is an error instead.
+    pub fn revision_texts(
+        &self,
+        diff: &RevisionDiff,
+        entry: &StatusEntry,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let old = if entry.status == Status::Added {
+            None
+        } else {
+            let path = entry.old_path.as_deref().unwrap_or(&entry.path);
+            let id = diff.source_id.as_deref().context("Missing source commit")?;
+            Some(self.revision_text(Some(id), path)?)
+        };
+        let new = if entry.status == Status::Deleted {
+            None
+        } else {
+            Some(self.revision_text(diff.target_id.as_deref(), &entry.path)?)
+        };
+        Ok((old, new))
+    }
+
+    fn revision_text(&self, id: Option<&str>, path: &Path) -> Result<String> {
+        let rel = path.strip_prefix(&self.root)?;
+        ensure!(
+            !rel.as_os_str().is_empty()
+                && rel.components().all(|c| matches!(c, Component::Normal(_))),
+            "Invalid repository path"
+        );
+        let bytes = match id {
+            Some(id) => self.tree_bytes(id, rel)?,
+            None => self.working_bytes(rel)?,
+        };
+        ensure!(bytes.len() as u64 <= MAX_BYTES, "File exceeds 4 MiB");
+        ensure!(!bytes.contains(&0), "Cannot display a binary file");
+        String::from_utf8(bytes).context("File is not UTF-8 text")
+    }
+
+    fn tree_bytes(&self, id: &str, rel: &Path) -> Result<Vec<u8>> {
+        ensure!(full_id(id), "Invalid commit ID");
+        let name = self.relative(rel);
+        let out = git(&self.root, &[LITERAL, "ls-tree", "-lz", id, "--", &name])?;
+        let (header, listed) = std::str::from_utf8(&out)?
+            .split_once('\t')
+            .context("Missing file in commit")?;
+        ensure!(
+            listed.strip_suffix('\0') == Some(&name),
+            "Unexpected file in commit"
+        );
+        let mut fields = header.split_whitespace();
+        ensure!(
+            matches!(fields.next(), Some("100644" | "100755")) && fields.next() == Some("blob"),
+            "Cannot display links or submodules"
+        );
+        let blob = fields.next().context("Missing blob ID")?;
+        let size = fields.next().context("Missing blob size")?.parse::<u64>()?;
+        ensure!(size <= MAX_BYTES, "File exceeds 4 MiB");
+        self.blob(blob)
+    }
+
+    fn working_bytes(&self, rel: &Path) -> Result<Vec<u8>> {
+        let mut path = self.root.clone();
+        let mut parts = rel.iter().peekable();
+        while let Some(part) = parts.next() {
+            #[cfg(windows)]
+            ensure!(
+                !part.as_encoded_bytes().contains(&b':'),
+                "Invalid file name"
+            );
+            path.push(part);
+            let meta = path.symlink_metadata()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                ensure!(
+                    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                    "Cannot follow a link"
+                );
+            }
+            if parts.peek().is_some() {
+                ensure!(meta.is_dir(), "Expected a directory");
+            } else {
+                ensure!(meta.is_file(), "Cannot display links or submodules");
+                ensure!(meta.len() <= MAX_BYTES, "File exceeds 4 MiB");
+            }
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::TestRepo;
+
+    fn file<'a>(t: &TestRepo, diff: &'a RevisionDiff, name: &str) -> &'a StatusEntry {
+        let path = t.repo.root.join(name);
+        diff.entries
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("Missing {name}"))
+    }
+
+    fn assert_texts(
+        t: &TestRepo,
+        diff: &RevisionDiff,
+        name: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) {
+        let (left, right) = t.repo.revision_texts(diff, file(t, diff, name)).unwrap();
+        assert_eq!((left.as_deref(), right.as_deref()), (old, new), "{name}");
+    }
+
+    #[test]
+    fn commits_pin_both_sides_including_renames_additions_and_deletions() {
+        let Some(t) = TestRepo::new(&[("src/[x]", "rename me"), ("gone", "delete me")]) else {
+            return;
+        };
+        let base = t.repo.head_id().unwrap();
+        let root = t.repo.commit_diff(&base).unwrap();
+        assert!(root.source_id.is_none());
+        assert_eq!(root.target_id.as_ref(), Some(&base));
+        assert_texts(&t, &root, "src/[x]", None, Some("rename me"));
+
+        t.git(&["mv", "src/[x]", "src/new name"]);
+        t.git(&["rm", "-q", "gone"]);
+        t.write("-added", "new\n");
+        t.git(&["add", "-A"]);
+        t.git(&["commit", "-qm", "two", "-m", "details\n\nmore"]);
+        let log = t.repo.history(None, 2).unwrap();
+        assert_eq!(log[0].summary, "two");
+        assert_eq!(log[0].body, "details\n\nmore");
+        assert!(log[1].body.is_empty());
+        let diff = t.repo.commit_diff(&log[0].short_id).unwrap();
+        assert_eq!(diff.source_id, Some(base));
+        assert_eq!(diff.target_id.as_ref(), Some(&log[0].id));
+        assert_eq!(diff.entries.len(), 3);
+        assert_eq!(file(&t, &diff, "src/new name").status, Status::Renamed);
+        t.write("-added", "different");
+        t.git(&["commit", "-qam", "three"]);
+        assert_texts(
+            &t,
+            &diff,
+            "src/new name",
+            Some("rename me"),
+            Some("rename me"),
+        );
+        assert_texts(&t, &diff, "gone", Some("delete me"), None);
+        assert_texts(&t, &diff, "-added", None, Some("new\n"));
+    }
+
+    #[test]
+    fn comparisons_distinguish_branches_tags_head_and_the_work_tree() {
+        let Some(t) = TestRepo::new(&[("a", "initial"), ("b", "initial")]) else {
+            return;
+        };
+        let base = t.repo.head_id().unwrap();
+        t.git(&["branch", "feature"]);
+        t.git(&["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        t.write("a", "committed");
+        t.git(&["commit", "-qam", "second"]);
+        t.git(&["tag", "feature"]);
+        t.git(&["branch", "origin/feature"]);
+        t.write("a", "staged");
+        t.write("new", "staged only");
+        t.git(&["add", "a", "new"]);
+        t.write("a", "edited again");
+        t.write("b", "unstaged only");
+        t.write("ignore", "untracked");
+
+        let saved = t.repo.compare_branch("feature", false).unwrap();
+        assert_eq!(saved.source_id.as_ref(), Some(&base));
+        assert_eq!(saved.target_id, t.repo.head_id());
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(saved, t.repo.compare_commit(&base, false).unwrap());
+        assert_eq!(
+            saved,
+            t.repo
+                .compare_branch("refs/remotes/origin/feature", false)
+                .unwrap()
+        );
+        assert!(t
+            .repo
+            .compare_branch("origin/feature", false)
+            .unwrap()
+            .entries
+            .is_empty());
+
+        let live = t.repo.compare_commit(&base, true).unwrap();
+        assert_eq!(
+            live,
+            t.repo.compare_branch("refs/heads/feature", true).unwrap()
+        );
+        assert!(live.target_id.is_none());
+        assert_eq!(live.entries.len(), 3);
+        t.git(&["branch", "-f", "feature", "HEAD"]);
+        assert_texts(&t, &saved, "a", Some("initial"), Some("committed"));
+        assert_texts(&t, &live, "a", Some("initial"), Some("edited again"));
+        assert_texts(&t, &live, "b", Some("initial"), Some("unstaged only"));
+        assert_texts(&t, &live, "new", None, Some("staged only"));
+        assert_eq!(t.git(&["show", ":a"]), "staged");
+        for bad in ["--help", "feature~1", "HEAD:a", "trunk..feature", "@{-1}"] {
+            assert!(t.repo.compare_branch(bad, true).is_err(), "{bad}");
+            assert!(t.repo.compare_commit(bad, false).is_err(), "{bad}");
+            assert!(t.repo.commit_diff(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn missing_and_unsupported_files_are_not_reported_as_deletions() {
+        let Some(t) = TestRepo::new(&[("a", "initial")]) else {
+            return;
+        };
+        let id = t.repo.head_id().unwrap();
+        t.write("a", "changed");
+        t.write("binary", "a\0b");
+        std::fs::File::create(t.repo.root.join("large"))
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        t.git(&["add", "-A"]);
+        let live = t.repo.compare_commit(&id, true).unwrap();
+        std::fs::rename(t.repo.root.join("a"), t.repo.root.join("other")).unwrap();
+        assert!(t.repo.revision_texts(&live, file(&t, &live, "a")).is_err());
+        let blob = t.git(&["rev-parse", "HEAD:a"]);
+        t.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "120000",
+            blob.trim(),
+            "link",
+        ]);
+        t.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &id,
+            "module",
+        ]);
+        t.git(&["commit", "-qm", "files"]);
+        let saved = t.repo.commit_diff("HEAD").unwrap();
+        for diff in [&live, &saved] {
+            for (name, reason) in [("binary", "binary"), ("large", "4 MiB")] {
+                let err = t
+                    .repo
+                    .revision_texts(diff, file(&t, diff, name))
+                    .unwrap_err();
+                assert!(err.to_string().contains(reason), "{err}");
+            }
+        }
+        for name in ["link", "module"] {
+            assert!(t
+                .repo
+                .revision_texts(&saved, file(&t, &saved, name))
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn a_shallow_boundary_is_not_an_initial_commit() {
+        let Some(t) = TestRepo::new(&[("a", "initial"), ("b", "unchanged")]) else {
+            return;
+        };
+        let base = t.repo.head_id().unwrap();
+        t.write("a", "changed");
+        t.git(&["commit", "-qam", "second"]);
+        let tip = t.repo.head_id().unwrap();
+        std::fs::write(t.repo.root.join(".git/shallow"), format!("{tip}\n")).unwrap();
+        let diff = t.repo.commit_diff(&tip).unwrap();
+        assert_eq!(diff.source_id, Some(base));
+        assert_eq!(diff.entries.len(), 1);
+        assert_texts(&t, &diff, "a", Some("initial"), Some("changed"));
+    }
+
+    #[test]
+    fn working_files_must_stay_inside_the_repository() {
+        let Some(t) = TestRepo::new(&[("src/a", "initial")]) else {
+            return;
+        };
+        t.write("src/a", "changed");
+        let diff = t.repo.compare_commit("HEAD", true).unwrap();
+        let entry = file(&t, &diff, "src/a");
+        let mut other = entry.clone();
+        other.path = t.repo.root.join("src/../src/a");
+        assert!(t.repo.revision_texts(&diff, &other).is_err());
+        let src = t.repo.root.join("src");
+        let moved = t.repo.root.join("moved");
+        std::fs::rename(&src, &moved).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&moved, &src).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(&moved, &src) {
+            // Windows without developer mode requires a privilege for links.
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        assert!(t.repo.revision_texts(&diff, entry).is_err());
+    }
+
+    #[test]
+    fn a_merge_shows_the_changes_since_its_first_parent() {
+        let Some(t) = TestRepo::new(&[("a", "base")]) else {
+            return;
+        };
+        t.git(&["checkout", "-qb", "feature"]);
+        t.write("a", "changed");
+        t.git(&["commit", "-qam", "edit"]);
+        t.git(&["checkout", "-q", "trunk"]);
+        t.git(&["merge", "-q", "--no-ff", "-m", "merge", "feature"]);
+        let entries = t.repo.head_changes().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, t.repo.root.join("a"));
+    }
+
+    #[test]
+    fn file_history_matches_a_literal_path() {
+        let Some(t) = TestRepo::new(&[("a", "base"), ("[a]", "other")]) else {
+            return;
+        };
+        t.write("a", "changed");
+        t.git(&["commit", "-qam", "edit"]);
+        let log = t.repo.history(Some(&t.repo.root.join("[a]")), 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].summary, "one");
+    }
+}
