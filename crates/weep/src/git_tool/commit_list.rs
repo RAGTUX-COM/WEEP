@@ -229,7 +229,15 @@ impl GitTool {
         let Some(amend) = &self.options.amend else {
             return;
         };
-        if amend.files.iter().any(|e| e.path == path) {
+        if !self
+            .amend_diff()
+            .is_some_and(|diff| diff.entries.iter().any(|e| e.path == path))
+        {
+            return;
+        }
+        if !self.contains_file(FileGroup::Changes, &path) {
+            cx.emit(GitToolEvent::Diff { path, preview });
+        } else {
             cx.emit(CommitAction::Open {
                 key: CommitKey::from(&amend.commit),
                 path: Some(path),
@@ -562,7 +570,11 @@ mod tests {
                 previous: String::new(),
                 branch: "main".into(),
                 commit: example(),
-                files: vec![file("/w/src/a"), file("/w/src/b")],
+                diff: Arc::new(RevisionDiff {
+                    source_id: None,
+                    target_id: Some(example().id),
+                    entries: vec![file("/w/src/a"), file("/w/src/b")],
+                }),
             }),
             ..GitOptions::default()
         };

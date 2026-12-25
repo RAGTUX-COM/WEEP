@@ -78,11 +78,9 @@ impl GitTool {
     }
 
     fn amend_id_for(&self, path: &Path) -> Option<&str> {
-        let draft = self.options.amend.as_ref()?;
-        (self.branch.as_ref() == Some(&draft.branch)
-            && self.commits.first()?.id == draft.commit.id
-            && draft.files.iter().any(|e| e.path == path))
-        .then_some(draft.commit.id.as_str())
+        let diff = self.amend_diff()?;
+        diff.entries.iter().find(|e| e.path == path)?;
+        diff.target_id.as_deref()
     }
 
     pub(crate) fn file_menu(&self, path: &Path, cx: &Context<Self>) -> Vec<MenuEntry> {

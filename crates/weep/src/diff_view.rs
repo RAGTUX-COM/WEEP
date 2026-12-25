@@ -42,6 +42,7 @@ use weep_git::{
 };
 use weep_syntax::{Highlighter, Language, Span};
 
+mod amend;
 mod gutter;
 mod merge;
 mod worktree;
@@ -288,9 +289,32 @@ struct Loaded {
     conflict: Option<weep_git::FileConflict>,
 }
 
+enum CardRead {
+    Live(StatusEntry),
+    Committed(Arc<RevisionDiff>, usize),
+}
+
+impl CardRead {
+    fn load(self, repo: &Repo) -> anyhow::Result<Loaded> {
+        match self {
+            Self::Live(entry) => Loaded::read(repo, &entry),
+            Self::Committed(diff, ix) => {
+                let (old, new) = repo.revision_texts(&diff, &diff.entries[ix])?;
+                Ok(Loaded {
+                    old,
+                    new,
+                    hunks: None,
+                    index: Err("This change is already committed.".into()),
+                    conflict: None,
+                })
+            }
+        }
+    }
+}
+
 impl Loaded {
-    fn read(repo: &Repo, entry: &StatusEntry, three_way: bool) -> anyhow::Result<Loaded> {
-        if three_way && entry.status == Status::Conflict {
+    fn read(repo: &Repo, entry: &StatusEntry) -> anyhow::Result<Loaded> {
+        if entry.status == Status::Conflict {
             // The result kept beside the repository, if the card was
             // worked on before (in this tab or an earlier one).
             let kept = repo
@@ -449,6 +473,7 @@ pub struct DiffView {
     /// Only Changed Files can write the index.
     repo: Option<Repo>,
     revision: Option<RevisionCards>,
+    amend: Option<amend::AmendCards>,
     /// None for the repository's changed files; a title for a custom diff.
     custom_title: Option<String>,
     sources: Vec<DiffSource>,
@@ -598,6 +623,7 @@ impl DiffView {
         DiffView {
             repo: None,
             revision: None,
+            amend: None,
             custom_title: None,
             sources: Vec::new(),
             expanded: OpenCards::default(),
@@ -695,6 +721,9 @@ impl DiffView {
     }
 
     fn revision_entry(&self, ix: usize) -> Option<&StatusEntry> {
+        if let Some(cards) = &self.amend {
+            return cards.entry(ix);
+        }
         self.revision_diff()?.entries.get(ix)
     }
 
@@ -767,7 +796,7 @@ impl DiffView {
                 source
             })
             .collect();
-        self.replace_sources(sources);
+        self.replace_live(sources);
         if let Some(path) = self.pending_expand.take() {
             if let Some(ix) = self.card_for_path(&path) {
                 self.select_card(ix);
@@ -784,8 +813,19 @@ impl DiffView {
         {
             self.expanded.manual = self.sources.iter().map(|s| s.key.clone()).collect();
         }
-        // The texts are read again from disk and HEAD with every refresh.
-        self.loaded.clear();
+        // Only successful reads of immutable, still visible commits survive.
+        if self.amend.is_some() {
+            let committed: HashSet<_> = self
+                .sources
+                .iter()
+                .filter(|s| s.entry.is_none())
+                .map(|s| &s.key)
+                .collect();
+            self.loaded
+                .retain(|key, result| result.is_ok() && committed.contains(key));
+        } else {
+            self.loaded.clear();
+        }
         self.load_expanded(cx);
     }
 
@@ -810,25 +850,34 @@ impl DiffView {
     /// executor, then rebuilds the rows (at once when none is missing).
     fn load_expanded(&mut self, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
-        let missing: Vec<(String, StatusEntry)> = self
+        let missing: Vec<_> = self
             .sources
             .iter()
-            .filter(|s| self.expanded.contains(&s.key) && !self.loaded.contains_key(&s.key))
-            .filter_map(|s| Some((s.key.clone(), s.entry.clone()?)))
+            .enumerate()
+            .filter(|(_, s)| self.expanded.contains(&s.key) && !self.loaded.contains_key(&s.key))
+            .filter_map(|(ix, s)| {
+                let read = if let Some(entry) = &s.entry {
+                    CardRead::Live(entry.clone())
+                } else {
+                    let cards = self.amend.as_ref()?;
+                    CardRead::Committed(cards.diff.clone(), cards.index(ix)?)
+                };
+                Some((s.key.clone(), read))
+            })
             .collect();
         let Some(repo) = self.repo.clone().filter(|_| !missing.is_empty()) else {
             self.rebuild(cx);
             return;
         };
         let generation = self.load_generation;
-        let three_way = true;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
                     missing
                         .into_iter()
-                        .map(|(key, entry)| {
-                            let file = Loaded::read(&repo, &entry, three_way)
+                        .map(|(key, read)| {
+                            let file = read
+                                .load(&repo)
                                 .map_err(|e| format!("Cannot display diff: {e:#}"));
                             (key, file)
                         })
@@ -849,9 +898,10 @@ impl DiffView {
 
     /// Compare components (git's slashes against the editor's backslashes).
     fn card_for_path(&self, path: &Path) -> Option<usize> {
-        self.sources
-            .iter()
-            .position(|s| s.path.as_deref() == Some(path))
+        self.sources.iter().enumerate().position(|(ix, s)| {
+            s.path.as_deref() == Some(path)
+                || self.revision_entry(ix).is_some_and(|e| e.path == path)
+        })
     }
 
     fn select_card(&mut self, ix: usize) {
@@ -1013,6 +1063,7 @@ impl DiffView {
             let language = self.sources[ix]
                 .path
                 .as_deref()
+                .or_else(|| self.revision_entry(ix).map(|e| e.path.as_path()))
                 .and_then(Language::from_path);
             // A conflict in three panes.
             if let Some(conflict) = self.loaded_file(&key).ok().and_then(|l| l.conflict.clone()) {
@@ -1152,6 +1203,7 @@ impl DiffView {
     /// The open document's text in place of the disk's, when it differs.
     fn unsaved_text(&self, ix: usize) -> Option<&String> {
         let source = &self.sources[ix];
+        source.entry.as_ref()?;
         let disk = self.loaded_file(&source.key).ok()?.new.as_deref()?;
         let live = self.docs.live.get(source.path.as_ref()?)?;
         (!same_text(live, disk)).then_some(live)
@@ -3318,10 +3370,10 @@ mod tests {
             old_path: None,
         };
         std::fs::write(&entry.path, "left\0right").unwrap();
-        let error = Loaded::read(&repo, &entry, true).err().unwrap();
+        let error = Loaded::read(&repo, &entry).err().unwrap();
         assert!(error.to_string().contains("binary"));
         std::fs::write(&entry.path, "text").unwrap();
-        let loaded = Loaded::read(&repo, &entry, true).unwrap();
+        let loaded = Loaded::read(&repo, &entry).unwrap();
         assert!(loaded.old.is_none());
         assert_eq!(loaded.new.as_deref(), Some("text"));
         assert!(loaded.index.unwrap().untracked);

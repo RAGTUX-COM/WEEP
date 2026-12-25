@@ -31,7 +31,8 @@ use gpui::{
 use history_details::CommitDetails;
 use std::path::PathBuf;
 use std::rc::Rc;
-use weep_git::{Commit, MergeState, Repo, Status, StatusEntry};
+use std::sync::Arc;
+use weep_git::{Commit, MergeState, Repo, RevisionDiff, Status, StatusEntry};
 
 #[derive(Clone, Debug)]
 pub enum GitToolEvent {
@@ -335,7 +336,27 @@ struct AmendDraft {
     previous: String,
     branch: String,
     commit: Commit,
-    files: Vec<StatusEntry>,
+    diff: Arc<RevisionDiff>,
+}
+
+/// The worktree owns a path even in a folded directory. The explicit
+/// "Show Changes From HEAD" action still exposes an overlapping original.
+pub(crate) fn amend_only<'a>(
+    diff: &RevisionDiff,
+    changes: impl Iterator<Item = &'a StatusEntry>,
+) -> Vec<usize> {
+    let mut paths = std::collections::HashSet::new();
+    for change in changes {
+        if change.status == Status::Conflict {
+            return Vec::new();
+        }
+        paths.insert(&change.path);
+    }
+    diff.entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| (!paths.contains(&e.path)).then_some(i))
+        .collect()
 }
 
 impl GitOptions {
@@ -349,14 +370,9 @@ impl GitOptions {
         let Some(draft) = &self.amend else {
             return Vec::new();
         };
-        if changes.iter().any(|e| e.status == Status::Conflict) {
-            return Vec::new();
-        }
-        let paths: std::collections::HashSet<_> = changes.iter().map(|e| &e.path).collect();
-        draft
-            .files
-            .iter()
-            .filter(|e| !paths.contains(&e.path))
+        amend_only(&draft.diff, changes.iter())
+            .into_iter()
+            .map(|i| &draft.diff.entries[i])
             .collect()
     }
 
@@ -655,6 +671,14 @@ impl GitTool {
         cx.notify();
     }
 
+    pub(crate) fn amend_diff(&self) -> Option<&Arc<RevisionDiff>> {
+        let draft = self.options.amend.as_ref()?;
+        (self.branch.as_ref() == Some(&draft.branch)
+            && self.commits.first()?.id == draft.commit.id
+            && self.merge_state.is_none())
+        .then_some(&draft.diff)
+    }
+
     pub fn can_toggle_amend(&self) -> bool {
         !self.writing()
             && (self.options.amending()
@@ -689,7 +713,7 @@ impl GitTool {
             let id = commit.id.clone();
             let result = cx
                 .background_spawn(async move {
-                    let files = repo.commit_diff(&id)?.entries;
+                    let diff = Arc::new(repo.commit_diff(&id)?);
                     let message = repo
                         .last_commit_message()
                         .ok_or_else(|| anyhow::anyhow!("Cannot read the last commit message"))?;
@@ -697,7 +721,7 @@ impl GitTool {
                         repo.head_id() == Some(id),
                         "HEAD changed. Reopen Amend Commit."
                     );
-                    Ok::<_, anyhow::Error>((files, message))
+                    Ok::<_, anyhow::Error>((diff, message))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -707,7 +731,7 @@ impl GitTool {
                         this.error =
                             Some("Message edited. Reopen Amend Commit to continue.".into());
                     }
-                    Ok((files, message))
+                    Ok((diff, message))
                         if this.branch.as_ref() == Some(&branch)
                             && this.commits.first().map(|c| &c.id) == Some(&commit.id)
                             && this.merge_state.is_none() =>
@@ -716,7 +740,7 @@ impl GitTool {
                             previous,
                             branch,
                             commit,
-                            files,
+                            diff,
                         });
                         this.message
                             .update(cx, |m, cx| m.set_text_at_end(&message, cx));
@@ -867,10 +891,7 @@ impl GitTool {
             && self.conflicts() == 0
             && !self.message.read(cx).text().trim().is_empty()
             && match &self.options.amend {
-                Some(draft) => {
-                    self.branch.as_ref() == Some(&draft.branch)
-                        && self.commits.first().map(|c| &c.id) == Some(&draft.commit.id)
-                }
+                Some(_) => self.amend_diff().is_some(),
                 None => self.entries.iter().any(|e| e.staged),
             }
     }

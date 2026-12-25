@@ -1029,6 +1029,7 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         view.update(cx, |v, cx| {
             if v.is_changed_files() {
+                v.follow_amend(&self.git_tool, cx);
                 v.set_documents(self.document_texts(cx), cx);
             }
             v.set_open_documents(Rc::new(move |path, cx| {
