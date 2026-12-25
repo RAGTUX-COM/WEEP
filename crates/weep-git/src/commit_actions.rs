@@ -1,0 +1,168 @@
+//! Actions on a history row. The row supplies an object id, never a revision expression.
+
+use crate::conflict::{sentence, switched};
+use crate::{git, git_report, parse_status_entries, Repo, Status};
+use anyhow::{ensure, Context, Result};
+use std::io::ErrorKind;
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchHead {
+    pub branch: String,
+    pub id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Keep,
+}
+
+impl Repo {
+    fn commit_target(&self, id: &str) -> Result<String> {
+        ensure!(
+            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Expected a full commit ID"
+        );
+        // Peeling verifies the object type. Equality rejects annotated tags and
+        // a 40-digit abbreviation in a SHA-256 repository.
+        let target = format!("{id}^{{commit}}");
+        let commit = git(&self.root, &["rev-parse", "--verify", &target]).map_err(sentence)?;
+        ensure!(
+            std::str::from_utf8(&commit)?
+                .trim()
+                .eq_ignore_ascii_case(id),
+            "Expected a full commit ID"
+        );
+        self.check_no_operation()?;
+        // Checkout and switch prefer a same-named branch even over a full id.
+        Ok(target)
+    }
+
+    pub fn checkout_commit(&self, id: &str) -> Result<String> {
+        let target = self.commit_target(id)?;
+        git_report(
+            &self.root,
+            &[
+                "checkout",
+                "--detach",
+                "--no-overwrite-ignore",
+                "--no-recurse-submodules",
+                &target,
+                "--",
+            ],
+        )
+        .map(|report| switched(&report))
+        .map_err(sentence)
+    }
+
+    pub fn create_branch_at(&self, name: &str, id: &str) -> Result<String> {
+        self.check_branch_name(name)?;
+        let target = self.commit_target(id)?;
+        self.switch_branch(&["-c", name, "--no-recurse-submodules", "--", &target])
+    }
+
+    /// The branch and tip shown in the confirmation, from the same Git process.
+    pub fn current_branch_head(&self) -> Result<BranchHead> {
+        let out = git(
+            &self.root,
+            &[
+                "rev-parse",
+                "--revs-only",
+                "HEAD",
+                "--symbolic-full-name",
+                "HEAD",
+                "--",
+            ],
+        )?;
+        let mut lines = std::str::from_utf8(&out)?.lines();
+        let id = lines.next().context("The branch has no commits")?;
+        let branch = lines
+            .next()
+            .and_then(|line| line.strip_prefix("refs/heads/"))
+            .context("Check out a local branch first")?;
+        Ok(BranchHead {
+            branch: branch.into(),
+            id: id.into(),
+        })
+    }
+
+    // Unlike checkout, reset --keep has no --no-overwrite-ignore. Protect paths
+    // absent from the index that Git would populate from the target tree.
+    fn check_keep_paths(&self, target: &str) -> Result<()> {
+        let added = git(
+            &self.root,
+            &[
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "--diff-filter=D",
+                "-z",
+                target,
+                "--",
+            ],
+        )?;
+        for name in std::str::from_utf8(&added)?.split_terminator('\0') {
+            let mut path = self.root.clone();
+            let mut parts = Path::new(name).components().peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                match path.symlink_metadata() {
+                    Err(e) if e.kind() == ErrorKind::NotFound => break,
+                    Err(e) => return Err(e.into()),
+                    Ok(meta) if parts.peek().is_some() && meta.is_dir() => {}
+                    Ok(_) => anyhow::bail!("Reset would overwrite '{}'", path.display()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_branch(&self, expected: &BranchHead, id: &str, mode: ResetMode) -> Result<String> {
+        let target = self.commit_target(id)?;
+        let status = git(
+            &self.root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=no",
+                "--ignore-submodules=none",
+            ],
+        )?;
+        for entry in parse_status_entries(&status, &self.root) {
+            ensure!(
+                entry.status != Status::Conflict,
+                "Resolve all conflicts first"
+            );
+            ensure!(
+                mode == ResetMode::Soft || !entry.staged || !entry.unstaged,
+                "'{}' has staged and unstaged changes. Use Soft to keep both versions.",
+                entry.path.display()
+            );
+        }
+        let flag = match mode {
+            ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
+            ResetMode::Keep => {
+                self.check_keep_paths(&target)?;
+                "--keep"
+            }
+        };
+        ensure!(
+            &self.current_branch_head()? == expected,
+            "The current branch or its tip changed. Review the reset again."
+        );
+        git_report(
+            &self.root,
+            &["reset", flag, "--no-recurse-submodules", &target, "--"],
+        )
+        .map_err(sentence)?;
+        Ok(format!("Reset '{}' to {}", expected.branch, &id[..7]))
+    }
+}
+
+#[cfg(test)]
+mod tests;

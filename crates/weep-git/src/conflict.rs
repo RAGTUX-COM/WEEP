@@ -1058,7 +1058,7 @@ pub fn sanitize_branch_name(name: &str) -> String {
 
 /// The line of a checkout's report that says where HEAD went ("Switched
 /// to branch 'feature'"); the report lists the changed files before it.
-fn switched(report: &str) -> String {
+pub(crate) fn switched(report: &str) -> String {
     report
         .lines()
         .find(|l| l.starts_with("Switched"))
@@ -1416,7 +1416,10 @@ impl Repo {
 
     /// The merge, rebase, cherry-pick or revert that stopped half way.
     pub fn operation(&self) -> Option<Operation> {
-        let dir = self.git_dir()?;
+        Self::operation_in(&self.git_dir()?)
+    }
+
+    fn operation_in(dir: &Path) -> Option<Operation> {
         if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply").is_dir() {
             Some(Operation::Rebase)
         } else if dir.join("MERGE_HEAD").is_file() {
@@ -1428,6 +1431,17 @@ impl Repo {
         } else {
             None
         }
+    }
+
+    pub(crate) fn check_no_operation(&self) -> Result<()> {
+        let dir = self.git_dir().context("Cannot locate the Git directory")?;
+        if Self::operation_in(&dir).is_some()
+            || dir.join("sequencer").try_exists()?
+            || dir.join("BISECT_START").try_exists()?
+        {
+            anyhow::bail!("Finish the current Git operation first");
+        }
+        Ok(())
     }
 
     /// One line of git's answer, trimmed; None when git fails or says nothing.
@@ -1583,7 +1597,18 @@ impl Repo {
     /// branch 'f'"). The name is checked first.
     pub fn create_branch(&self, name: &str) -> Result<String> {
         self.check_branch_name(name)?;
-        git_report(&self.root, &["checkout", "-b", name, "--"])
+        git_report(
+            &self.root,
+            &["checkout", "--no-overwrite-ignore", "-b", name, "--"],
+        )
+        .map(|report| switched(&report))
+        .map_err(sentence)
+    }
+
+    pub(crate) fn switch_branch(&self, args: &[&str]) -> Result<String> {
+        let mut command = vec!["switch", "--no-overwrite-ignore"];
+        command.extend_from_slice(args);
+        git_report(&self.root, &command)
             .map(|report| switched(&report))
             .map_err(sentence)
     }
@@ -1592,17 +1617,13 @@ impl Repo {
     /// reinterpret a missing branch as a file to restore or a tag to detach at.
     pub fn checkout_report(&self, branch: &str) -> Result<String> {
         self.check_branch_name(branch)?;
-        git_report(&self.root, &["switch", "--", branch])
-            .map(|report| switched(&report))
-            .map_err(sentence)
+        self.switch_branch(&["--", branch])
     }
 
     /// The local branch selected in the menu must still exist.
     pub fn checkout_local(&self, branch: &str) -> Result<String> {
         self.check_branch_name(branch)?;
-        git_report(&self.root, &["switch", "--no-guess", "--", branch])
-            .map(|report| switched(&report))
-            .map_err(sentence)
+        self.switch_branch(&["--no-guess", "--", branch])
     }
 
     /// Reuse a local branch only if it tracks the selected remote branch.
@@ -1630,12 +1651,7 @@ impl Repo {
             return self.checkout_local(name);
         }
         self.check_branch_name(name)?;
-        git_report(
-            &self.root,
-            &["switch", "-c", name, "--track", "--", &target],
-        )
-        .map(|report| switched(&report))
-        .map_err(sentence)
+        self.switch_branch(&["-c", name, "--track", "--", &target])
     }
 
     /// The remote branches' short names (`origin/main`), for the branch

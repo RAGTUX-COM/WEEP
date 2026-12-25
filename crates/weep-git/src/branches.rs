@@ -227,15 +227,19 @@ impl Repo {
     pub fn create_branch_from(&self, name: &str, start: &str) -> Result<String> {
         self.check_branch_name(name)?;
         let start = format!("refs/heads/{start}");
-        git_report(&self.root, &["checkout", "-b", name, &start, "--"])
-            .map(|report| {
-                report
-                    .lines()
-                    .find(|l| l.starts_with("Switched"))
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .map_err(crate::conflict::sentence)
+        git_report(
+            &self.root,
+            &[
+                "checkout",
+                "--no-overwrite-ignore",
+                "-b",
+                name,
+                &start,
+                "--",
+            ],
+        )
+        .map(|report| crate::conflict::switched(&report))
+        .map_err(crate::conflict::sentence)
     }
 
     /// The commit a local branch points at.

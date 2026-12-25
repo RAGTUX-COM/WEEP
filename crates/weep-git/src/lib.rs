@@ -19,12 +19,14 @@ use std::process::Command;
 
 pub mod blame;
 pub mod branches;
+mod commit_actions;
 pub mod conflict;
 pub mod refs;
 mod revision;
 pub mod words;
 pub use blame::{age_fade, blame_date, code_author, local_offset, CodeAuthor};
 pub use branches::{BranchRow, RefRow, RemoteBranch};
+pub use commit_actions::{BranchHead, ResetMode};
 pub use conflict::{
     has_markers, mark_plan, marker_blocks, merge3, sanitize_branch_name, Chunk, ChunkKind,
     ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,
@@ -585,9 +587,9 @@ impl Repo {
         Ok(branches)
     }
 
-    /// `git checkout <branch>`.
+    /// Like `checkout_report`, without the success message.
     pub fn checkout(&self, branch: &str) -> Result<()> {
-        git(&self.root, &["checkout", "--quiet", branch]).map(|_| ())
+        self.checkout_report(branch).map(|_| ())
     }
 }
 
