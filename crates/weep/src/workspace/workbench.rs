@@ -755,26 +755,27 @@ impl Workspace {
             .filter_map(|doc| Some((doc.clone(), doc.read(cx).path.clone()?)))
             .collect();
         let mut blames: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
-        for p in 0..self.panes.len() {
-            for ix in 0..self.panes[p].tabs.len() {
-                match &self.panes[p].tabs[ix].view {
-                    TabView::Diff(view) => {
-                        let view = view.clone();
-                        let texts = self.document_texts(cx);
-                        view.update(cx, |v, cx| {
-                            if v.is_changed_files() {
-                                v.set_documents(texts, cx);
-                            }
-                            v.refresh(cx)
-                        });
-                    }
-                    TabView::Editor(editor) if editor.read(cx).blame_shown() => {
-                        if let Some(path) = editor.read(cx).path(cx) {
-                            blames.push((editor.clone(), path));
+        let tabs = self
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .chain(self.docked.iter().map(|(_, tab)| tab));
+        for tab in tabs {
+            match &tab.view {
+                TabView::Diff(view) => {
+                    view.update(cx, |v, cx| {
+                        if v.is_changed_files() {
+                            v.set_documents(self.document_texts(cx), cx);
                         }
-                    }
-                    _ => {}
+                        v.refresh(cx);
+                    });
                 }
+                TabView::Editor(editor) if editor.read(cx).blame_shown() => {
+                    if let Some(path) = editor.read(cx).path(cx) {
+                        blames.push((editor.clone(), path));
+                    }
+                }
+                _ => {}
             }
         }
         let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p)| p.clone()).collect();

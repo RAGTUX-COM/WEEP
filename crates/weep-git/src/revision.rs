@@ -112,6 +112,11 @@ impl Repo {
         self.revision_diff(Some(source), target)
     }
 
+    /// Re-read tracked changes against the original base, even after checkout.
+    pub fn compare_worktree(&self, source_id: &str) -> Result<RevisionDiff> {
+        self.revision_diff(Some(source_id.to_owned()), None)
+    }
+
     fn revision_diff(
         &self,
         source_id: Option<String>,
@@ -211,6 +216,12 @@ impl Repo {
     /// The pencil opens the checked-out file, never a link or submodule.
     /// Checking its availability must not read the file's contents.
     pub fn revision_edit_path(&self, path: &Path) -> Result<PathBuf> {
+        self.revision_edit_metadata(path)?;
+        Ok(path.to_owned())
+    }
+
+    /// Reject indirections before accessing any component on disk.
+    pub fn revision_edit_metadata(&self, path: &Path) -> Result<std::fs::Metadata> {
         let rel = self.revision_relative(path)?;
         let mut path = self.root.clone();
         let mut parts = rel.iter().peekable();
@@ -235,9 +246,10 @@ impl Repo {
                 ensure!(meta.is_dir(), "Expected a directory");
             } else {
                 ensure!(meta.is_file(), "Cannot display links or submodules");
+                return Ok(meta);
             }
         }
-        Ok(path)
+        anyhow::bail!("Expected a file")
     }
 
     fn working_bytes(&self, path: &Path) -> Result<Vec<u8>> {
@@ -379,6 +391,16 @@ mod tests {
         assert_texts(&t, &live, "b", Some("initial"), Some("unstaged only"));
         assert_texts(&t, &live, "new", None, Some("staged only"));
         assert_eq!(t.git(&["show", ":a"]), "staged");
+        t.write("b", "initial");
+        t.write("a", "after checkout");
+        let refreshed = t
+            .repo
+            .compare_worktree(live.source_id.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(refreshed.entries.len(), 2);
+        assert_texts(&t, &refreshed, "a", Some("initial"), Some("after checkout"));
+        assert_eq!(t.git(&["show", ":a"]), "staged");
+        assert!(t.repo.compare_worktree("HEAD").is_err());
         for bad in ["--help", "feature~1", "HEAD:a", "trunk..feature", "@{-1}"] {
             assert!(t.repo.compare_branch(bad, true).is_err(), "{bad}");
             assert!(t.repo.compare_commit(bad, false).is_err(), "{bad}");

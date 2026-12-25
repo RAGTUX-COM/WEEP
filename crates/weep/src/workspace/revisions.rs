@@ -7,6 +7,22 @@ use crate::menu::MenuEntry;
 use std::sync::Arc;
 use weep_git::{ResetMode, RevisionDiff};
 
+fn comparison_title(from: &BranchStart, diff: &RevisionDiff) -> String {
+    // A branch can advance while this tab is pinned.
+    let short = |id: &str| id.chars().take(7).collect::<String>();
+    let left = match (&from, diff.source_id.as_deref()) {
+        (BranchStart::Commit { short_id, .. }, _) => short_id.clone(),
+        (_, Some(id)) => format!("{} ({})", from.label(), short(id)),
+        _ => from.label().to_string(),
+    };
+    let right = diff
+        .target_id
+        .as_deref()
+        .map(short)
+        .unwrap_or_else(|| "Working Tree".into());
+    format!("{left} ↔ {right}")
+}
+
 struct Preview {
     root: PathBuf,
     key: CommitKey,
@@ -246,18 +262,17 @@ impl Workspace {
             return;
         };
         let request = self.begin_revision();
-        let to = if working { "Working Tree" } else { "HEAD" };
-        let title = format!("{} ↔ {to}", from.label());
         let data = repo.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    match from {
-                        BranchStart::Commit { id, .. } => data.compare_commit(&id, working),
+                    let diff = match &from {
+                        BranchStart::Commit { id, .. } => data.compare_commit(id, working),
                         BranchStart::Branch(name) | BranchStart::Current(name) => {
                             data.compare_branch(&format!("refs/heads/{name}"), working)
                         }
-                    }
+                    }?;
+                    Ok::<_, anyhow::Error>((comparison_title(&from, &diff), diff))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -265,10 +280,10 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(diff) if diff.entries.is_empty() => {
+                    Ok((title, diff)) if diff.entries.is_empty() => {
                         this.notify(Level::Info, title, Some("No differences".into()), cx)
                     }
-                    Ok(diff) => {
+                    Ok((title, diff)) => {
                         let view = cx.new(|cx| {
                             DiffView::revision(
                                 repo,
@@ -415,6 +430,26 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_names_the_snapshots_that_were_read() {
+        let mut diff = RevisionDiff {
+            source_id: Some("fa1234567".into()),
+            target_id: Some("aa1122334".into()),
+            entries: vec![],
+        };
+        let branch = BranchStart::Branch("feature".into());
+        assert_eq!(
+            comparison_title(&branch, &diff),
+            "feature (fa12345) ↔ aa11223"
+        );
+        diff.target_id = None;
+        let commit = BranchStart::Commit {
+            id: "fa1234567".into(),
+            short_id: "fa123456".into(),
+        };
+        assert_eq!(comparison_title(&commit, &diff), "fa123456 ↔ Working Tree");
+    }
 
     fn select(id: &str, path: &str, pin: bool) -> Preview {
         Preview {

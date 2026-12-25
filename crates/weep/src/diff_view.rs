@@ -43,6 +43,7 @@ use weep_git::{
 use weep_syntax::{Highlighter, Language, Span};
 
 mod merge;
+mod worktree;
 pub use merge::MergeAct;
 use merge::{MergeCard, MergeEditor};
 
@@ -333,7 +334,7 @@ pub enum RevisionTitle {
     Comparison(String),
 }
 
-/// The immutable file list and its outstanding reads. Dropping a card's
+/// A file list and its outstanding reads. Dropping a card's
 /// task on collapse cancels delivery even if it is opened again at once.
 struct RevisionCards {
     title: RevisionTitle,
@@ -341,6 +342,8 @@ struct RevisionCards {
     diff: Arc<RevisionDiff>,
     reads: HashMap<usize, gpui::Task<()>>,
     errors: HashMap<usize, String>,
+    disk: Vec<Option<worktree::Stamp>>,
+    refresh_error: Option<String>,
 }
 
 impl RevisionCards {
@@ -351,6 +354,8 @@ impl RevisionCards {
             diff,
             reads: HashMap::new(),
             errors: HashMap::new(),
+            disk: Vec::new(),
+            refresh_error: None,
         }
     }
 
@@ -419,7 +424,7 @@ impl OpenCards {
 }
 
 pub struct DiffView {
-    /// Only Changed Files follows refreshes and writes the index.
+    /// Only Changed Files can write the index.
     repo: Option<Repo>,
     revision: Option<RevisionCards>,
     /// None for the repository's changed files; a title for a custom diff.
@@ -628,37 +633,11 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::empty(cx);
-        let revision = RevisionCards::new(repo.clone(), diff.clone(), title);
+        let revision = RevisionCards::new(repo, diff, title);
         view.sources = revision.sources();
         view.cursor = (!view.sources.is_empty()).then_some(0);
         view.revision = Some(revision);
-        // A path in an old commit need not exist in today's checkout.
-        // Do the metadata lookups off the UI thread, without reading blobs.
-        cx.spawn(async move |this, cx| {
-            let (diff, paths) = cx
-                .background_spawn(async move {
-                    let paths = diff
-                        .entries
-                        .iter()
-                        .map(|entry| repo.revision_edit_path(&entry.path).ok())
-                        .collect::<Vec<_>>();
-                    (diff, paths)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if !this
-                    .revision_diff()
-                    .is_some_and(|active| Arc::ptr_eq(active, &diff))
-                {
-                    return;
-                }
-                for (source, path) in this.sources.iter_mut().zip(paths) {
-                    source.path = path;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        view.scan_revision(true, cx);
         view
     }
 
@@ -701,13 +680,14 @@ impl DiffView {
     /// git refresh); the open cards' diffs are rebuilt from disk. Git runs
     /// on the background executor; the tab follows once it has answered.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
         if self.refreshing {
             self.refresh_again = true;
             return;
         }
+        let Some(repo) = self.repo.clone() else {
+            self.scan_revision(false, cx);
+            return;
+        };
         self.refreshing = true;
         cx.spawn(async move |this, cx| {
             let (entries, state) = cx
@@ -737,8 +717,7 @@ impl DiffView {
             self.refresh(cx);
         }
         crate::git_tool::sort_changes(&mut entries, &repo.root);
-        let selected = self.cursor_key();
-        self.sources = entries
+        let sources = entries
             .into_iter()
             .map(|entry| {
                 let mut source = DiffSource::file(&repo.root, &entry.path);
@@ -747,18 +726,7 @@ impl DiffView {
                 source
             })
             .collect();
-        let previous = self.cursor;
-        self.cursor = selected
-            .as_ref()
-            .and_then(|key| self.sources.iter().position(|s| s.key == *key))
-            .or_else(|| (!self.sources.is_empty()).then_some(0));
-        if self.cursor != previous || self.cursor_key() != selected {
-            self.docs.current = None;
-        }
-        if !self.expanded.is_empty() {
-            self.expanded
-                .retain(&self.sources.iter().map(|s| s.key.as_str()).collect());
-        }
+        self.replace_sources(sources);
         if let Some(path) = self.pending_expand.take() {
             if let Some(ix) = self.card_for_path(&path) {
                 self.select_card(ix);
@@ -779,6 +747,23 @@ impl DiffView {
         self.loaded.clear();
         self.load_generation = self.load_generation.wrapping_add(1);
         self.load_expanded(cx);
+    }
+
+    fn replace_sources(&mut self, sources: Vec<DiffSource>) {
+        let selected = self.cursor_key();
+        let previous = self.cursor;
+        self.sources = sources;
+        self.cursor = selected
+            .as_ref()
+            .and_then(|key| self.sources.iter().position(|s| s.key == *key))
+            .or_else(|| (!self.sources.is_empty()).then_some(0));
+        if self.cursor != previous || self.cursor_key() != selected {
+            self.docs.current = None;
+        }
+        if !self.expanded.is_empty() {
+            self.expanded
+                .retain(&self.sources.iter().map(|s| s.key.as_str()).collect());
+        }
     }
 
     /// Reads the texts of the open cards that lack them on the background
@@ -896,14 +881,21 @@ impl DiffView {
             let repo = revision.repo.clone();
             let diff = revision.diff.clone();
             let read = cx.spawn(async move |this, cx| {
+                let reading = diff.clone();
                 let result = cx
-                    .background_spawn(async move { repo.revision_texts(&diff, &diff.entries[ix]) })
+                    .background_spawn(
+                        async move { repo.revision_texts(&reading, &reading.entries[ix]) },
+                    )
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     let Some(revision) = &mut this.revision else {
                         return;
                     };
+                    if !Arc::ptr_eq(&revision.diff, &diff) {
+                        return;
+                    }
                     revision.reads.remove(&ix);
+                    revision.errors.remove(&ix);
                     match result {
                         Ok((old, new)) => {
                             let language = Language::from_path(&revision.diff.entries[ix].path);
@@ -912,6 +904,7 @@ impl DiffView {
                             this.rows.insert(key, rows);
                         }
                         Err(error) => {
+                            this.rows.remove(&key);
                             revision
                                 .errors
                                 .insert(ix, format!("Cannot display diff: {error:#}"));
@@ -1713,6 +1706,7 @@ impl Render for DiffView {
             .collect();
 
         let history = self.revision.is_some();
+        let refresh_error = self.revision.as_ref().and_then(|r| r.refresh_error.clone());
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(Self::revert_current))
@@ -1724,6 +1718,14 @@ impl Render for DiffView {
             .flex_col()
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .when_some(refresh_error, |d, error| {
+                d.child(
+                    div()
+                        .px(px(m.diff_card_inset))
+                        .text_color(theme.text_dangerous)
+                        .child(error),
+                )
+            })
             .when(!history || cards.is_empty(), |d| d.child(header))
             .child(focus_cycle::scrolls(&self.scroll))
             .child(
