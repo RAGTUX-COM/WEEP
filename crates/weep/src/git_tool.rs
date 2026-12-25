@@ -8,9 +8,12 @@
 //! same commit rows. Both read through `weep-git`.
 
 mod commit_list;
+mod file_actions;
 mod file_row;
+mod staging;
 use file_row::file_caption;
 pub(crate) use file_row::status_mark;
+pub(crate) use staging::IndexEdit;
 mod history_details;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
@@ -39,6 +42,10 @@ pub enum GitToolEvent {
         preview: bool,
     },
     Revert(StatusEntry),
+    FileMenu {
+        path: PathBuf,
+        at: gpui::Point<gpui::Pixels>,
+    },
     /// The Push button.
     Push,
     /// The options button, at this window position: the workspace opens
@@ -283,6 +290,8 @@ pub struct GitTool {
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
     commit_busy: bool,
+    index_edits: staging::IndexEdits,
+    file_anchor: crate::list::Anchor,
     /// The upstream side of "Unsynced commits" (tool-02).
     sync: SyncState,
     /// A refresh is reading on the background executor; one asked for
@@ -446,6 +455,17 @@ struct GitToolData {
     incoming: Vec<Commit>,
 }
 
+/// The Git list and its diff cards follow the same relative path order.
+pub(crate) fn sort_changes(entries: &mut [StatusEntry], root: &std::path::Path) {
+    entries.sort_by_cached_key(|e| {
+        let path = e.path.strip_prefix(root).unwrap_or(&e.path);
+        (
+            e.status != Status::Conflict,
+            path.to_string_lossy().to_lowercase(),
+        )
+    });
+}
+
 impl GitToolData {
     fn load(repo: &Repo) -> GitToolData {
         let upstream = repo.upstream();
@@ -460,13 +480,7 @@ impl GitToolData {
         let commits = repo.history(None, HISTORY_LIMIT).unwrap_or_default();
         let parents = parents_of(&commits);
         let mut entries = repo.status_entries().unwrap_or_default();
-        entries.sort_by_cached_key(|e| {
-            e.path
-                .strip_prefix(&repo.root)
-                .unwrap_or(&e.path)
-                .to_string_lossy()
-                .to_lowercase()
-        });
+        sort_changes(&mut entries, &repo.root);
         GitToolData {
             entries,
             branch: repo.branch(),
@@ -531,6 +545,8 @@ impl GitTool {
             stops: GitStops::new(cx),
             options: GitOptions::default(),
             commit_busy: false,
+            index_edits: Default::default(),
+            file_anchor: Default::default(),
             sync: SyncState::default(),
             refreshing: false,
             refresh_again: false,
@@ -561,12 +577,24 @@ impl GitTool {
             self.refresh_again = true;
             return;
         }
+        if self.index_edits.busy() {
+            return;
+        }
+        let generation = self.index_edits.generation;
         self.refreshing = true;
         cx.spawn(async move |this, cx| {
             let data = cx
                 .background_spawn(async move { GitToolData::load(&repo) })
                 .await;
-            let _ = this.update(cx, |this, cx| this.apply(data, cx));
+            let _ = this.update(cx, |this, cx| {
+                if generation == this.index_edits.generation {
+                    this.apply(data, cx);
+                } else {
+                    this.refreshing = false;
+                    this.refresh_again = false;
+                    this.refresh(cx);
+                }
+            });
         })
         .detach();
     }
@@ -628,7 +656,7 @@ impl GitTool {
     }
 
     pub fn can_toggle_amend(&self) -> bool {
-        !self.commit_busy
+        !self.writing()
             && (self.options.amending()
                 || (self.merge_state.is_none()
                     && !self.commits.is_empty()
@@ -716,20 +744,15 @@ impl GitTool {
         if self.conflicts() > 0 {
             return;
         }
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let entries: Vec<&StatusEntry> = self
+        let paths: std::collections::HashSet<_> = paths.into_iter().collect();
+        let entries: Vec<_> = self
             .entries
             .iter()
-            .filter(|e| paths.contains(&e.path) && e.status != Status::Conflict)
+            .filter(|e| paths.contains(&e.path))
+            .cloned()
             .collect();
-        if entries.is_empty() {
-            return;
-        }
-        match repo.toggle_staging(&entries) {
-            Ok(()) => cx.emit(GitToolEvent::Changed),
-            Err(e) => self.fail(e, cx),
+        if !entries.is_empty() {
+            self.stage(IndexEdit::toggle(entries), cx);
         }
     }
 
@@ -778,43 +801,19 @@ impl GitTool {
     }
 
     fn toggle(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
         let Some(entry) = self.entries.iter().find(|e| e.path == path) else {
             return;
         };
-        // A conflict has no checkbox in Fleet; should one be reached, the
-        // file's three panes open, where "Mark Resolved" is.
         if entry.status == Status::Conflict {
             self.open_git_file(path, false, cx);
-            return;
-        }
-        if self.conflicts() > 0 {
-            return;
-        }
-        match repo.toggle_staging(&[entry]) {
-            Ok(()) => cx.emit(GitToolEvent::Changed),
-            Err(e) => self.fail(e, cx),
+        } else if self.conflicts() == 0 {
+            self.stage(IndexEdit::toggle(vec![entry.clone()]), cx);
         }
     }
 
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        // Every file but the conflicts: those are resolved one by one.
-        let entries: Vec<&StatusEntry> = self
-            .entries
-            .iter()
-            .filter(|e| e.status != Status::Conflict)
-            .collect();
-        if entries.is_empty() {
-            return;
-        }
-        match repo.toggle_staging(&entries) {
-            Ok(()) => cx.emit(GitToolEvent::Changed),
-            Err(e) => self.fail(e, cx),
+        if self.conflicts() == 0 && !self.entries.is_empty() {
+            self.stage(IndexEdit::toggle(self.entries.clone()), cx);
         }
     }
 
@@ -865,7 +864,7 @@ impl GitTool {
     /// The field holds a message and the index a change (amending, the
     /// message alone).
     fn can_commit(&self, cx: &App) -> bool {
-        !self.commit_busy
+        !self.writing()
             && self.merge_state.is_none()
             && self.conflicts() == 0
             && !self.message.read(cx).text().trim().is_empty()
@@ -1285,6 +1284,8 @@ impl crate::list::ListKeys for GitTool {
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_commits {
             self.commit_menu(window, cx);
+        } else if let Some(NavRow::File(FileGroup::Changes, path)) = self.selected_row(cx) {
+            self.keyboard_file_menu(path, window, cx);
         } else {
             cx.propagate();
         }
@@ -1436,6 +1437,9 @@ impl Render for GitTool {
                 div()
                     .id(ElementId::NamedInteger("git-row".into(), ix as u64))
                     .group("git-file")
+                    .when(!merging && with_box, |row| {
+                        self.with_file_menu(row, e, is_selected, cx)
+                    })
                     .h(px(m.git_row))
                     .flex_shrink_0()
                     .flex()
@@ -3643,6 +3647,7 @@ impl GitTool {
         };
         div()
             .id(ElementId::NamedInteger("tui-git-row".into(), ix as u64))
+            .when(!readonly, |row| self.with_file_menu(row, e, selected, cx))
             .h(px(cell.h))
             .flex_shrink_0()
             .flex()

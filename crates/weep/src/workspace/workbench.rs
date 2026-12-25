@@ -164,6 +164,15 @@ impl Workspace {
                     this.show_changed_files(Some(path.clone()), *preview, cx)
                 }
                 GitToolEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
+                GitToolEvent::FileMenu { path, at } => {
+                    let rows = this
+                        .git_tool
+                        .update(cx, |tool, cx| tool.file_menu(path, cx));
+                    if !rows.is_empty() {
+                        this.begin_revision();
+                        this.open_menu(rows, *at, None, cx);
+                    }
+                }
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
                 GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
@@ -1006,6 +1015,10 @@ impl Workspace {
             }))
         });
         cx.subscribe(&view, |this, view, event: &DiffViewEvent, cx| match event {
+            DiffViewEvent::Stage(edit) => {
+                this.git_tool
+                    .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
+            }
             DiffViewEvent::Changed => {
                 this.refresh_git(cx);
                 this.files_changed(cx);
@@ -1385,6 +1398,14 @@ impl Workspace {
     }
 
     fn do_revert(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
+        if self.git_tool.read(cx).writing() {
+            self.notify_error(
+                "Cannot revert",
+                "Wait for the current Git operation to finish.".into(),
+                cx,
+            );
+            return;
+        }
         let Some(repo) = self.repo.clone() else {
             return;
         };

@@ -52,7 +52,10 @@ pub type OpenDocuments = Rc<dyn Fn(&Path, &App) -> Option<gpui::Entity<crate::do
 #[derive(Clone, Debug)]
 pub enum DiffViewEvent {
     /// git refused something the view asked for: a notification.
-    Failed { title: String, message: String },
+    Failed {
+        title: String,
+        message: String,
+    },
     /// An Accept button of a conflicted card: its two-row menu, hung at
     /// `position`; the workspace asks `merge_menu` for the rows.
     MergeMenu {
@@ -60,6 +63,7 @@ pub enum DiffViewEvent {
         card: usize,
         side: weep_git::Side,
     },
+    Stage(crate::git_tool::IndexEdit),
     /// Files were staged or unstaged: the workspace re-reads git.
     Changed,
     /// The pencil: open the file in an editor.
@@ -1079,9 +1083,6 @@ impl DiffView {
     }
 
     fn stage_toggle(&mut self, entry: StatusEntry, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
         // A conflict is not staged, it is marked resolved (the tui skin's
         // button comes this way; Fleet's card has no checkbox for it).
         if entry.status == Status::Conflict {
@@ -1094,7 +1095,9 @@ impl DiffView {
             }
             return;
         }
-        Self::staging_result(repo.toggle_staging(&[&entry]), cx);
+        cx.emit(DiffViewEvent::Stage(crate::git_tool::IndexEdit::toggle(
+            vec![entry],
+        )));
     }
 
     fn staging_result(result: anyhow::Result<()>, cx: &mut Context<Self>) {
@@ -1133,9 +1136,6 @@ impl DiffView {
         if generation != self.load_generation {
             return;
         }
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
         let source = &self.sources[ix];
         let Some(loaded) = self.loaded.get(&source.key) else {
             return;
@@ -1170,33 +1170,31 @@ impl DiffView {
             }
             return;
         }
-        let untracked_text = shown.untracked.then(|| loaded.new.clone()).flatten();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    repo.toggle_hunk(&entry, &change, &shown, untracked_text.as_deref())
-                })
-                .await;
-            let _ = this.update(cx, |_, cx| Self::staging_result(result, cx));
-        })
-        .detach();
+        let untracked_text = shown
+            .untracked
+            .then(|| loaded.new.as_deref().map(Arc::from))
+            .flatten();
+        cx.emit(DiffViewEvent::Stage(crate::git_tool::IndexEdit::Hunk {
+            entry,
+            change,
+            shown,
+            untracked_text,
+        }));
     }
 
     fn stage_toggle_all(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        // Not the conflicts: adding one says it is resolved, markers and all.
-        let entries: Vec<&StatusEntry> = self
+        let entries: Vec<_> = self
             .sources
             .iter()
             .filter_map(|s| s.entry.as_ref())
             .filter(|e| e.status != Status::Conflict)
+            .cloned()
             .collect();
-        if entries.is_empty() {
-            return;
+        if !entries.is_empty() {
+            cx.emit(DiffViewEvent::Stage(crate::git_tool::IndexEdit::toggle(
+                entries,
+            )));
         }
-        Self::staging_result(repo.toggle_staging(&entries), cx);
     }
 }
 
