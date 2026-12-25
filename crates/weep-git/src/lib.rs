@@ -22,6 +22,7 @@ pub mod branches;
 mod commit_actions;
 pub mod conflict;
 pub mod refs;
+mod revert;
 mod revision;
 pub mod words;
 pub use blame::{age_fade, blame_date, code_author, local_offset, CodeAuthor};
@@ -33,6 +34,7 @@ pub use conflict::{
     Region, Resolution, Side, Stages,
 };
 pub use refs::{parse_refs, HistoryRef};
+pub use revert::RevertPlan;
 pub use revision::RevisionDiff;
 pub use words::{line_pieces, word_diff, WordChange};
 
@@ -670,51 +672,10 @@ impl Repo {
         Some(String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// `git/revert` on one changed file: HEAD's version comes back for a
-    /// tracked file (index and work tree alike), a rename is undone, and a
-    /// new file leaves the index and goes to the system trash (Fleet deletes
-    /// without a dialog elsewhere; the trash keeps WEEP's revert recoverable).
+    /// Revert immediately. A caller asking for confirmation uses prepare_revert
+    /// before opening the dialog and applies the plan when the user agrees.
     pub fn revert(&self, entry: &StatusEntry) -> Result<()> {
-        let rel = self.relative(&entry.path);
-        if entry.status != Status::Ignored {
-            self.check_revert_path(&entry.path, entry.status == Status::Deleted)?;
-        }
-        match entry.status {
-            Status::Untracked => trash_file(&entry.path),
-            Status::Added => {
-                git(
-                    &self.root,
-                    &[LITERAL, "rm", "--quiet", "--cached", "--force", "--", &rel],
-                )?;
-                trash_file(&entry.path)
-            }
-            Status::Renamed => {
-                let old = entry
-                    .old_path
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("a rename without its old path"))?;
-                self.check_revert_path(old, true)?;
-                let old = self.relative(old);
-                self.update_entries(&[entry], IndexAction::Revert)?;
-                git(
-                    &self.root,
-                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &old],
-                )?;
-                if entry.path.exists() {
-                    trash_file(&entry.path)?;
-                }
-                Ok(())
-            }
-            Status::Modified | Status::Deleted | Status::Conflict => {
-                self.update_entries(&[entry], IndexAction::Revert)?;
-                git(
-                    &self.root,
-                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &rel],
-                )
-                .map(|_| ())
-            }
-            Status::Ignored => Ok(()),
-        }
+        self.prepare_revert(vec![entry.clone()])?.apply()
     }
 
     fn check_revert_path(&self, path: &Path, must_be_absent: bool) -> Result<()> {
@@ -725,8 +686,12 @@ impl Repo {
             match current.symlink_metadata() {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e.into()),
-                Ok(meta) if current != path && meta.is_dir() => {}
-                Ok(meta) if current == path && !meta.is_dir() && !must_be_absent => {}
+                Ok(meta) if current != path && meta.is_dir() && !meta.is_symlink() => {}
+                Ok(meta)
+                    if current == path
+                        && meta.is_file()
+                        && !meta.is_symlink()
+                        && !must_be_absent => {}
                 Ok(_) => anyhow::bail!("Revert would overwrite '{}'", current.display()),
             }
         }
@@ -1753,10 +1718,12 @@ impl Repo {
         }
         let mut args = match action {
             IndexAction::Stage => vec![LITERAL, "add"],
-            IndexAction::Unstage | IndexAction::Revert => vec![LITERAL, "reset", "--quiet"],
+            IndexAction::Unstage => vec![LITERAL, "reset", "--quiet"],
+            // The actual checkout updates both the index and the work tree.
+            IndexAction::Revert => return Ok(()),
         };
         let names = paths.iter().chain(old).map(String::as_str);
-        if action == IndexAction::Revert || paths_fit_args(names.clone()) {
+        if paths_fit_args(names.clone()) {
             args.push("--");
             args.extend(names);
             return git(&self.root, &args).map(|_| ());
@@ -2837,6 +2804,75 @@ mod tests {
         assert!(t.repo.revert(&child).is_err());
         assert_eq!(t.index("a"), "staged\n");
         assert_eq!(t.read("a"), "working\n");
+    }
+
+    #[test]
+    fn revert_preserves_an_index_only_add_or_rename() {
+        for rename in [false, true] {
+            let Some(t) = TestRepo::new(&[("original", TEN)]) else {
+                return;
+            };
+            if rename {
+                t.git(&["mv", "original", "draft"]);
+            } else {
+                t.write("draft", TEN);
+                t.git(&["add", "draft"]);
+            }
+            let fresh = t.entry("draft");
+            let plan = t.repo.prepare_revert(vec![fresh]).unwrap();
+            let before = t.git(&["write-tree"]);
+            t.write("draft", "edited later");
+            assert!(plan.apply().is_err());
+            assert!(t.repo.revert(&t.entry("draft")).is_err());
+            assert_eq!(t.read("draft"), "edited later");
+            std::fs::remove_file(t.repo.root.join("draft")).unwrap();
+            assert!(t.repo.revert(&t.entry("draft")).is_err());
+            assert_eq!(t.git(&["write-tree"]), before);
+            assert_eq!(t.index("draft"), TEN);
+            assert_ne!(t.repo.root.join("original").exists(), rename);
+        }
+    }
+
+    #[test]
+    fn a_revert_dialog_checks_content_index_and_head_before_writing_any_file() {
+        let Some(t) = TestRepo::new(&[("a", "start"), ("b", "start")]) else {
+            return;
+        };
+        t.write("a", "one");
+        t.write("b", "one");
+        let plan = || {
+            t.repo
+                .prepare_revert(vec![t.entry("a"), t.entry("b")])
+                .unwrap()
+        };
+        let pending = plan();
+        t.write("b", "two");
+        assert!(pending.apply().is_err());
+        assert_eq!(t.read("a"), "one");
+        assert_eq!(t.read("b"), "two");
+
+        t.git(&["add", "b"]);
+        t.write("b", "end");
+        let pending = plan();
+        t.write("b", "new staged");
+        t.git(&["add", "b"]);
+        t.write("b", "end");
+        assert!(pending.apply().is_err());
+        assert_eq!(t.index("b"), "new staged");
+        assert_eq!(t.read("b"), "end");
+
+        t.git(&["restore", "--staged", "b"]);
+        let pending = plan();
+        t.git(&["commit", "--allow-empty", "-m", "advance"]);
+        assert!(pending.apply().is_err());
+        let pending = plan();
+        t.git(&["switch", "-c", "other"]);
+        assert!(pending.apply().is_err());
+        assert_eq!(t.read("a"), "one");
+        assert_eq!(t.read("b"), "end");
+        plan().apply().unwrap();
+        assert_eq!(t.read("a"), "start");
+        assert_eq!(t.read("b"), "start");
     }
 
     #[test]

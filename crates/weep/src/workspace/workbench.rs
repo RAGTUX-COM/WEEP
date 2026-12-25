@@ -1362,29 +1362,61 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let files = self.target_files(window, cx);
+        self.prepare_revert(
+            move |repo| {
+                Ok(repo
+                    .status_entries()?
+                    .into_iter()
+                    .filter(|e| files.iter().any(|f| e.path.starts_with(f)))
+                    .collect())
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn revert_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
+        self.prepare_revert(move |_| Ok(entries), cx);
+    }
+
+    fn prepare_revert(
+        &mut self,
+        select: impl FnOnce(&weep_git::Repo) -> anyhow::Result<Vec<StatusEntry>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let files = self.target_files(window, cx);
-        let entries: Vec<StatusEntry> = repo
-            .status_entries()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| files.iter().any(|f| e.path == *f || e.path.starts_with(f)))
-            .collect();
-        self.revert_entries(entries, cx);
-    }
-
-    /// Reverts the entries, asking first when `git.revert.confirm` is on:
-    /// Fleet's "Git Revert" dialog for one file (M10 pass) with its "Do not
-    /// ask again" check box (M10 forms: ticked and confirmed, it turns
-    /// `git.revert.confirm` off), the wording for several an estimate.
-    pub(super) fn revert_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
-        if entries.is_empty() {
+        if !self.begin_git_command(cx) {
             return;
         }
-        if !Self::settings(cx).git_revert_confirm() {
-            self.do_revert(entries, cx);
+        cx.spawn(async move |this, cx| {
+            let plan = cx
+                .background_spawn(async move {
+                    let entries = select(&repo)?;
+                    if entries.is_empty() {
+                        return Ok(None);
+                    }
+                    repo.prepare_revert(entries).map(Some)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match plan {
+                    Ok(Some(plan)) if this.dialog.is_none() => this.ask_revert(plan, cx),
+                    Ok(_) => {}
+                    Err(e) => this.notify_error("Cannot revert", format!("{e:#}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ask_revert(&mut self, plan: weep_git::RevertPlan, cx: &mut Context<Self>) {
+        let entries = plan.entries();
+        let mixed = entries.iter().any(|e| e.staged && e.unstaged);
+        if !mixed && !Self::settings(cx).git_revert_confirm() {
+            self.do_revert(plan, cx);
             return;
         }
         let question = if entries.len() == 1 {
@@ -1397,56 +1429,74 @@ impl Workspace {
         } else {
             format!("{} files", entries.len())
         };
+        let buttons = vec![
+            DialogButton::dangerous("Revert"),
+            DialogButton::secondary("Cancel"),
+        ];
+        if mixed {
+            self.confirm(
+                "Git Revert".into(),
+                Some(format!("Discard both staged and unstaged changes in {question}?").into()),
+                buttons,
+                cx,
+                move |this, choice, cx| {
+                    if choice == 0 {
+                        this.do_revert(plan, cx);
+                    }
+                },
+            );
+            return;
+        }
         self.confirm_checked(
             "Git Revert".into(),
             Some(format!("Do you want to revert changes in {question}?").into()),
-            vec![
-                DialogButton::dangerous("Revert"),
-                DialogButton::secondary("Cancel"),
-            ],
+            buttons,
             cx,
             move |this, choice, never_ask, cx| {
                 if choice == 0 {
                     if never_ask {
                         crate::settings::set_value("git.revert.confirm", false.into(), cx);
                     }
-                    this.do_revert(entries, cx);
+                    this.do_revert(plan, cx);
                 }
             },
         );
     }
 
-    fn do_revert(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
-        if self.git_tool.read(cx).writing() {
-            self.notify_error(
-                "Cannot revert",
-                "Wait for the current Git operation to finish.".into(),
-                cx,
-            );
+    fn do_revert(&mut self, plan: weep_git::RevertPlan, cx: &mut Context<Self>) {
+        if !self.begin_git_command(cx) {
             return;
         }
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        for entry in &entries {
-            if let Err(e) = repo.revert(entry) {
-                self.notify_error("Revert failed", format!("{e:#}"), cx);
-            }
-        }
-        // A reverted open file takes the disk's text at once.
-        for doc in self.documents.clone() {
-            let path = doc.read(cx).path.clone();
-            if path.is_some_and(|p| entries.iter().any(|e| e.path == p)) {
-                doc.update(cx, |d, cx| {
-                    if !d.is_dirty() {
-                        let _ = d.reload_from_disk(cx);
-                    } else {
-                        d.note_disk_change(cx);
+        let paths: std::collections::HashSet<_> = plan
+            .entries()
+            .iter()
+            .flat_map(|e| std::iter::once(&e.path).chain(&e.old_path))
+            .cloned()
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { plan.apply() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                if let Err(e) = result {
+                    this.notify_error("Revert failed", format!("{e:#}"), cx);
+                }
+                // A multi-file operation can stop after an earlier path succeeded.
+                for doc in this.documents.clone() {
+                    let path = doc.read(cx).path.clone();
+                    if path.is_some_and(|p| paths.contains(&p)) {
+                        doc.update(cx, |d, cx| {
+                            if d.is_dirty() {
+                                d.note_disk_change(cx);
+                            } else {
+                                let _ = d.reload_from_disk(cx);
+                            }
+                        });
                     }
-                });
-            }
-        }
-        self.files_changed(cx);
+                }
+                this.files_changed(cx);
+            });
+        })
+        .detach();
     }
 
     /// `git/history/jump-to-tool`: the History tool.
