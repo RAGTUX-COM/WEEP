@@ -293,6 +293,8 @@ pub struct GitTool {
     stops: GitStops,
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
+    /// Cancel a pending HEAD check when the user opens a different row.
+    head_open: Option<gpui::Task<()>>,
     writes: staging::GitWrites,
     file_anchor: crate::list::Anchor,
     /// The upstream side of "Unsynced commits" (tool-02).
@@ -330,6 +332,8 @@ pub struct GitOptions {
     /// The folders closed with their chevron, by path from the root.
     folded: [std::collections::HashSet<PathBuf>; 2],
     amend: Option<AmendDraft>,
+    /// Keep the field's contents separate from the stopped operation's message.
+    before_operation: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -338,6 +342,18 @@ struct AmendDraft {
     branch: String,
     commit: Commit,
     diff: Arc<RevisionDiff>,
+    stale: bool,
+}
+
+/// External Git commands can change HEAD between refreshes.
+fn check_amend_head(repo: &Repo, branch: &str, id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        repo.branch().as_deref() == Some(branch)
+            && repo.head_id().as_deref() == Some(id)
+            && repo.operation().is_none(),
+        "Git state changed. Review the current commit."
+    );
+    Ok(())
 }
 
 /// The worktree owns a path even in a folded directory. The explicit
@@ -362,13 +378,45 @@ pub(crate) fn amend_only<'a>(
 
 impl GitOptions {
     pub fn amending(&self) -> bool {
-        self.amend.is_some()
+        self.amend.is_some() && self.before_operation.is_none()
+    }
+
+    fn current_amend(&self) -> Option<&AmendDraft> {
+        self.amend
+            .as_ref()
+            .filter(|draft| !draft.stale && self.before_operation.is_none())
+    }
+
+    /// Keep both the edited Amend message and the earlier draft. An abort
+    /// can return to the same HEAD, even after several rebase stops.
+    fn sync_drafts(
+        &mut self,
+        branch: Option<&str>,
+        id: Option<&str>,
+        was: Option<&MergeState>,
+        now: Option<&MergeState>,
+        typed: &str,
+    ) -> Option<String> {
+        if let Some(draft) = &mut self.amend {
+            draft.stale =
+                branch != Some(draft.branch.as_str()) || id != Some(draft.commit.id.as_str());
+        }
+        if was == now {
+            return None;
+        }
+        if let Some(state) = now {
+            self.before_operation
+                .get_or_insert_with(|| typed.to_owned());
+            Some(state.subject.clone())
+        } else {
+            self.before_operation.take()
+        }
     }
 
     /// A working-tree change takes the row for its path, even if it is
     /// inside a folded directory. The original is still in the draft.
     fn head_files(&self, changes: &[StatusEntry]) -> Vec<&StatusEntry> {
-        let Some(draft) = &self.amend else {
+        let Some(draft) = self.current_amend() else {
             return Vec::new();
         };
         amend_only(&draft.diff, changes.iter())
@@ -534,7 +582,7 @@ impl Focusable for GitTool {
 }
 
 /// The commits the History tool lists at most.
-const HISTORY_LIMIT: usize = 200;
+pub(crate) const HISTORY_LIMIT: usize = 200;
 
 impl GitTool {
     pub fn new(repo: Option<Repo>, cx: &mut Context<Self>) -> Self {
@@ -571,6 +619,7 @@ impl GitTool {
             selected_group: FileGroup::Changes,
             stops: GitStops::new(cx),
             options: GitOptions::default(),
+            head_open: None,
             writes: Default::default(),
             file_anchor: Default::default(),
             sync: SyncState::default(),
@@ -640,26 +689,15 @@ impl GitTool {
         self.sync.behind = data.behind;
         self.sync.outgoing = data.outgoing;
         self.sync.incoming = data.incoming;
-        if self.options.amend.as_ref().is_some_and(|draft| {
-            self.branch.as_ref() != Some(&draft.branch)
-                || self.commits.first().map(|c| &c.id) != Some(&draft.commit.id)
-        }) && !self.writing()
-        {
-            self.error =
-                Some("HEAD changed. Turn Amend Commit off and review the current commit.".into());
-        }
-        // The field takes the subject of the commit merged or replayed
-        // when the operation stops (Fleet's "Feature changes", not git's
-        // MERGE_MSG), and loses it when the operation is over.
-        let subject = |state: &Option<MergeState>| state.as_ref().map(|s| s.subject.clone());
-        let (was, now) = (subject(&self.merge_state), subject(&data.state));
-        if was != now {
-            let typed = self.message.read(cx).text().to_string();
-            if typed.is_empty() || Some(&typed) == was.as_ref() {
-                let text = now.unwrap_or_default();
-                self.message
-                    .update(cx, |m, cx| m.set_text_at_end(&text, cx));
-            }
+        if let Some(text) = self.options.sync_drafts(
+            self.branch.as_deref(),
+            self.commits.first().map(|c| c.id.as_str()),
+            self.merge_state.as_ref(),
+            data.state.as_ref(),
+            self.message.read(cx).text(),
+        ) {
+            self.message
+                .update(cx, |m, cx| m.set_text_at_end(&text, cx));
         }
         self.merge_state = data.state;
         if self
@@ -683,19 +721,20 @@ impl GitTool {
     }
 
     pub(crate) fn amend_diff(&self) -> Option<&Arc<RevisionDiff>> {
-        let draft = self.options.amend.as_ref()?;
-        (self.branch.as_ref() == Some(&draft.branch)
-            && self.commits.first()?.id == draft.commit.id
-            && self.merge_state.is_none())
-        .then_some(&draft.diff)
+        Some(&self.options.current_amend()?.diff)
+    }
+
+    fn status_error(&self) -> Option<&str> {
+        self.error.as_deref().or_else(|| {
+            (self.options.amending() && self.amend_diff().is_none())
+                .then_some("HEAD changed. Turn Amend Commit off and review the current commit.")
+        })
     }
 
     pub fn can_toggle_amend(&self) -> bool {
         !self.writing()
-            && (self.options.amending()
-                || (self.merge_state.is_none()
-                    && !self.commits.is_empty()
-                    && self.branch.is_some()))
+            && self.merge_state.is_none()
+            && (self.options.amending() || (!self.commits.is_empty() && self.branch.is_some()))
     }
 
     pub fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -728,11 +767,8 @@ impl GitTool {
                     let message = repo
                         .last_commit_message()
                         .ok_or_else(|| anyhow::anyhow!("Cannot read the last commit message"))?;
-                    anyhow::ensure!(
-                        repo.head_id() == Some(id),
-                        "HEAD changed. Reopen Amend Commit."
-                    );
-                    Ok::<_, anyhow::Error>((diff, message))
+                    check_amend_head(&repo, &branch, &id)?;
+                    Ok::<_, anyhow::Error>((diff, message, branch))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -742,7 +778,7 @@ impl GitTool {
                         this.error =
                             Some("Message edited. Reopen Amend Commit to continue.".into());
                     }
-                    Ok((diff, message))
+                    Ok((diff, message, branch))
                         if this.branch.as_ref() == Some(&branch)
                             && this.commits.first().map(|c| &c.id) == Some(&commit.id)
                             && this.merge_state.is_none() =>
@@ -752,13 +788,17 @@ impl GitTool {
                             branch,
                             commit,
                             diff,
+                            stale: false,
                         });
                         this.message
                             .update(cx, |m, cx| m.set_text_at_end(&message, cx));
                         this.error = None;
                     }
                     Ok(_) => this.error = Some("HEAD changed. Reopen Amend Commit.".into()),
-                    Err(error) => this.fail(error, cx),
+                    Err(error) => {
+                        this.fail(error, cx);
+                        this.refresh(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -827,7 +867,7 @@ impl GitTool {
             return;
         };
         if entry.status == Status::Conflict {
-            self.open_git_file(path, false, cx);
+            self.open_git_file(FileGroup::Changes, path, false, cx);
         } else if self.conflicts() == 0 {
             cx.emit(GitToolEvent::Stage(IndexEdit::toggle(vec![entry.clone()])));
         }
@@ -851,16 +891,20 @@ impl GitTool {
     /// (merge-19, merge-22, rebase-04). Continue commits a merge with the
     /// field's text.
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+        let (Some(repo), Some(state)) = (self.repo.clone(), self.merge_state.clone()) else {
             return;
         };
-        if !self.begin_exclusive(cx) {
+        if !self.steps().contains(&(step, true)) || !self.begin_exclusive(cx) {
             return;
         }
         let message = self.message.read(cx).text().trim().to_string();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    anyhow::ensure!(
+                        repo.merge_state() == Some(state),
+                        "The Git operation changed. Review it and try again."
+                    );
                     match step {
                         Step::Continue => repo.continue_operation(&message),
                         Step::Skip => repo.skip_operation(),
@@ -944,6 +988,10 @@ impl GitTool {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    anyhow::ensure!(
+                        repo.operation().is_none(),
+                        "A Git operation started. Review it before committing."
+                    );
                     match amend {
                         Some((branch, id)) => repo.amend_at(&branch, &id, &message),
                         None => repo.commit(&message),
@@ -965,7 +1013,10 @@ impl GitTool {
                         this.error = None;
                         cx.emit(GitToolEvent::Changed);
                     }
-                    Err(e) => this.fail(e, cx),
+                    Err(e) => {
+                        this.fail(e, cx);
+                        this.refresh(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1106,7 +1157,7 @@ impl GitTool {
         tui_list_heights(
             self.tui_grid.get().1,
             self.message.read(cx).visible_lines(),
-            self.error.is_some(),
+            self.status_error().is_some(),
         )
     }
 
@@ -1251,6 +1302,7 @@ impl crate::list::ListKeys for GitTool {
         let Some(row) = rows.get(ix) else {
             return;
         };
+        self.head_open = None;
         self.selected_group = row.group();
         match row {
             NavRow::File(_, p) => {
@@ -1310,8 +1362,7 @@ impl crate::list::ListKeys for GitTool {
             return self.open_selected(true, cx);
         }
         match self.selected_row(cx) {
-            Some(NavRow::File(FileGroup::Head, path)) => self.open_head_file(path, false, cx),
-            Some(NavRow::File(FileGroup::Changes, path)) => self.open_git_file(path, false, cx),
+            Some(NavRow::File(group, path)) => self.open_git_file(group, path, false, cx),
             Some(NavRow::Folder(group, dir, _)) => self.toggle_folder(group, dir, cx),
             None => {}
         }
@@ -1356,6 +1407,7 @@ impl crate::list::ListKeys for GitTool {
             return self.open_selected(true, cx);
         }
         if let Some(NavRow::File(group, path)) = self.selected_row(cx) {
+            self.head_open = None;
             match group {
                 FileGroup::Changes => cx.emit(GitToolEvent::OpenFile(path)),
                 FileGroup::Head => cx.emit(CommitAction::Edit(GitEdit::Working(path))),
@@ -1491,6 +1543,7 @@ impl Render for GitTool {
                             // M10: the row's tool takes the keys (Enter).
                             this.focus_handle.focus(window, cx);
                             this.open_git_file(
+                                group,
                                 path.clone(),
                                 event.click_count() == 1 && !is_conflict,
                                 cx,
@@ -1905,8 +1958,8 @@ impl Render for GitTool {
                         &m,
                     )),
             )
-            .children(self.error.clone().map(|e| {
-                let message = SharedString::from(e);
+            .children(self.status_error().map(|e| {
+                let message = SharedString::from(e.to_owned());
                 div()
                     .id("git-error")
                     .px(px(m.panel_pad_x))
@@ -3458,7 +3511,7 @@ impl GitTool {
                 &st.options,
                 Box::new(|this, cx| this.press_options(cx)),
             ));
-        let error = self.error.clone().map(|e| {
+        let error = self.status_error().map(|e| {
             div()
                 .h(px(cell.h))
                 .flex_shrink_0()
@@ -3466,7 +3519,7 @@ impl GitTool {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_color(theme.text_dangerous)
-                .child(SharedString::from(e))
+                .child(SharedString::from(e.to_owned()))
         });
 
         // The rows below the buttons, in whole cells: the files list takes
@@ -3767,7 +3820,7 @@ impl GitTool {
                     this.selected = Some(path.clone());
                     this.selected_dir = None;
                     this.focus_handle.focus(window, cx);
-                    this.open_git_file(path.clone(), event.click_count() == 1, cx);
+                    this.open_git_file(group, path.clone(), event.click_count() == 1, cx);
                     cx.notify();
                 });
             })

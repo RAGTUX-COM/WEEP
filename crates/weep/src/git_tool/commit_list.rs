@@ -169,6 +169,7 @@ impl CommitList for GitTool {
         self.selected_commit.as_deref()
     }
     fn select_commit(&mut self, id: String) {
+        self.head_open = None;
         self.selected_commit = Some(id);
     }
     fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
@@ -217,33 +218,60 @@ impl GitTool {
         self.open_commit(key, false, cx);
     }
 
-    pub(super) fn open_git_file(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        if self.contains_file(FileGroup::Changes, &path) {
-            cx.emit(GitToolEvent::Diff { path, preview });
-        } else {
-            self.open_head_file(path, preview, cx);
+    pub(super) fn open_git_file(
+        &mut self,
+        group: FileGroup,
+        path: PathBuf,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.head_open = None;
+        if !self.contains_file(group, &path) {
+            return;
+        }
+        match group {
+            FileGroup::Changes => cx.emit(GitToolEvent::Diff { path, preview }),
+            FileGroup::Head => self.open_head_file(path, preview, cx),
         }
     }
 
-    pub(super) fn open_head_file(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        let Some(amend) = &self.options.amend else {
+    pub(super) fn open_head_file(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+        let (Some(repo), Some(amend)) = (self.repo.clone(), self.options.current_amend()) else {
             return;
         };
-        if !self
-            .amend_diff()
-            .is_some_and(|diff| diff.entries.iter().any(|e| e.path == path))
-        {
+        if self.writing() || !amend.diff.entries.iter().any(|e| e.path == path) {
             return;
         }
-        if !self.contains_file(FileGroup::Changes, &path) {
-            cx.emit(GitToolEvent::Diff { path, preview });
-        } else {
-            cx.emit(CommitAction::Open {
-                key: CommitKey::from(&amend.commit),
-                path: Some(path),
-                pin: !preview,
+        let generation = self.writes.generation;
+        let branch = amend.branch.clone();
+        let id = amend.commit.id.clone();
+        let diff = amend.diff.clone();
+        self.head_open = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { check_amend_head(&repo, &branch, &id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(amend) = this.options.current_amend() else {
+                    return;
+                };
+                if generation != this.writes.generation || !Arc::ptr_eq(&diff, &amend.diff) {
+                    return;
+                }
+                if let Err(e) = result {
+                    this.fail(e, cx);
+                    this.refresh(cx);
+                } else if this.contains_file(FileGroup::Changes, &path) {
+                    // A working card owns the path. Open the original separately.
+                    cx.emit(CommitAction::Open {
+                        key: CommitKey::from(&amend.commit),
+                        path: Some(path),
+                        pin: !preview,
+                    });
+                } else {
+                    cx.emit(GitToolEvent::Diff { path, preview });
+                }
             });
-        }
+        }));
     }
 }
 
@@ -556,20 +584,23 @@ mod tests {
         assert!(commit_at_cursor(&[], None).is_none());
     }
 
-    #[test]
-    fn amend_excludes_working_files_before_grouping_and_suppresses_head_during_conflicts() {
-        let file = |path: &str| StatusEntry {
+    fn file(path: &str) -> StatusEntry {
+        StatusEntry {
             path: path.into(),
             old_path: None,
             staged: false,
             unstaged: true,
             status: Status::Modified,
-        };
-        let mut opts = GitOptions {
+        }
+    }
+
+    fn amending() -> GitOptions {
+        GitOptions {
             amend: Some(AmendDraft {
-                previous: String::new(),
+                previous: "ordinary draft".into(),
                 branch: "main".into(),
                 commit: example(),
+                stale: false,
                 diff: Arc::new(RevisionDiff {
                     source_id: None,
                     target_id: Some(example().id),
@@ -577,7 +608,80 @@ mod tests {
                 }),
             }),
             ..GitOptions::default()
+        }
+    }
+
+    #[test]
+    fn stale_amend_neither_exposes_head_files_nor_becomes_a_regular_commit() {
+        let mut opts = amending();
+        let id = example().id;
+        for (branch, head) in [
+            (Some("other"), Some(id.as_str())),
+            (Some("main"), Some("different")),
+            (Some("main"), None),
+        ] {
+            assert_eq!(opts.sync_drafts(branch, head, None, None, "edited"), None);
+            assert!(opts.amending());
+            assert!(opts.current_amend().is_none());
+            for skin in [Skin::Fleet, Skin::Tui] {
+                assert!(opts.navigation(&[], Path::new("/w"), skin).is_empty());
+            }
+        }
+        assert_eq!(opts.amend.unwrap().previous, "ordinary draft");
+    }
+
+    #[test]
+    fn operation_message_is_separate_from_both_amend_drafts() {
+        let mut opts = amending();
+        let merge = MergeState {
+            operation: weep_git::Operation::Merge,
+            ours: "main".into(),
+            theirs: "feature".into(),
+            subject: "Feature changes".into(),
         };
+        let id = example().id;
+        let sync = |opts: &mut GitOptions, was, now, typed: &str| {
+            opts.sync_drafts(Some("main"), Some(&id), was, now, typed)
+        };
+        assert_eq!(
+            sync(&mut opts, None, Some(&merge), "edited amend"),
+            Some(merge.subject.clone())
+        );
+        assert!(!opts.amending());
+        assert!(opts.head_files(&[]).is_empty());
+        assert_eq!(sync(&mut opts, Some(&merge), Some(&merge), "custom"), None);
+        assert_eq!(
+            sync(&mut opts, Some(&merge), None, "custom").as_deref(),
+            Some("edited amend")
+        );
+        assert_eq!(opts.current_amend().unwrap().previous, "ordinary draft");
+    }
+
+    #[test]
+    fn successive_rebase_stops_do_not_replace_the_original_draft() {
+        let mut opts = GitOptions::default();
+        let first = MergeState {
+            operation: weep_git::Operation::Rebase,
+            ours: "main".into(),
+            theirs: "feature".into(),
+            subject: "First".into(),
+        };
+        let second = MergeState {
+            subject: "Second".into(),
+            ..first.clone()
+        };
+        let mut sync = |was, now, text: &str| opts.sync_drafts(None, None, was, now, text);
+        assert_eq!(sync(None, Some(&first), "First"), Some("First".into()));
+        assert_eq!(
+            sync(Some(&first), Some(&second), "edited replay"),
+            Some("Second".into())
+        );
+        assert_eq!(sync(Some(&second), None, "Second"), Some("First".into()));
+    }
+
+    #[test]
+    fn amend_excludes_working_files_before_grouping_and_suppresses_head_during_conflicts() {
+        let mut opts = amending();
         let root = Path::new("/w");
         let mut live = [file("/w/src/a")];
         for skin in [Skin::Fleet, Skin::Tui] {
