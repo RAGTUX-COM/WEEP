@@ -719,6 +719,55 @@ impl ContextMenu {
         self.dismiss(window, cx);
     }
 
+    fn frame(
+        &self,
+        frame: gpui::Div,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let frame = frame
+            .id("context-menu")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_mouse_down_out(
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if !this.contains(event.position, cx) {
+                        this.dismiss(window, cx);
+                    }
+                }),
+            )
+            .occlude();
+        if self.dropdown.is_none() {
+            return frame.key_context("Popup");
+        }
+        let entity = cx.entity();
+        let frame = frame
+            .key_context(crate::list::context("Popup"))
+            .on_action(cx.listener(|this, _: &crate::list::Confirm, window, cx| {
+                this.confirm(&PopupConfirm, window, cx)
+            }));
+        crate::list::scroll_keys(frame, None, move |mv, _, cx| {
+            use crate::list::Move;
+            entity.update(cx, |this, cx| match mv {
+                Move::Up | Move::Down => this.step(mv == Move::Down, cx),
+                _ => {
+                    let rows = this.selectable_indices();
+                    let at = this.selected.and_then(|ix| rows.binary_search(&ix).ok());
+                    if let Some(ix) = crate::list::step(at, rows.len(), mv, page) {
+                        this.selected = Some(rows[ix]);
+                        this.scroll.scroll_to_item(rows[ix]);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+    }
+
     fn selectable_indices(&self) -> Vec<usize> {
         self.entries
             .iter()
@@ -1572,7 +1621,6 @@ impl Render for ContextMenu {
                         .into_any_element()
                 }
             });
-        let close = entity.clone();
         let child = self.child.as_ref().map(|(_, c, _)| c.clone());
         // A filter menu's field heads the rows; the frame's pads count from
         // its outer edge, inside the 1 px border.
@@ -1652,25 +1700,10 @@ impl Render for ContextMenu {
                 .child(field)
         });
         let pads = self.filter_pads(&m);
-        let frame = div()
-            .id("context-menu")
-            .key_context("Popup")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_mouse_down_out(move |event, window, cx| {
-                close.update(cx, |this, cx| {
-                    // A click on the open submenu is not a click outside.
-                    if !this.contains(event.position, cx) {
-                        this.dismiss(window, cx);
-                    }
-                });
-            })
-            .occlude()
+        let usable = f32::from(self.laid.size.height - self.row_inset(&m) * 2.);
+        let page = ((usable + gap) / (row_height + gap)) as usize;
+        let frame = self
+            .frame(div(), page, cx)
             .absolute()
             .left(self.laid.left())
             .top(self.laid.top())
@@ -2030,7 +2063,6 @@ impl ContextMenu {
             .children(rule_row)
             .children(rows_el)
             .into_any_element();
-        let close = entity.clone();
         let child = self.child.as_ref().map(|(_, c, _)| c.clone());
         let frame = skin::boxed(
             cell,
@@ -2048,15 +2080,7 @@ impl ContextMenu {
             &theme,
             m,
         )
-        .id("context-menu")
-        .key_context("Popup")
-        .track_focus(&self.focus_handle)
-        .on_action(cx.listener(Self::up))
-        .on_action(cx.listener(Self::down))
-        .on_action(cx.listener(Self::confirm))
-        .on_action(cx.listener(Self::cancel))
-        .on_action(cx.listener(Self::left))
-        .on_action(cx.listener(Self::right))
+        .map(|frame| self.frame(frame, visible, cx))
         .on_scroll(cx.listener(move |this, event, window, cx| {
             cx.stop_propagation();
             if this.tui_scroll.wheel(event, cell, total, visible) {
@@ -2065,14 +2089,6 @@ impl ContextMenu {
                 cx.notify();
             }
         }))
-        .on_mouse_down_out(move |event, window, cx| {
-            close.update(cx, |this, cx| {
-                if !this.contains(event.position, cx) {
-                    this.dismiss(window, cx);
-                }
-            });
-        })
-        .occlude()
         .absolute()
         .left(left)
         .top(top)
