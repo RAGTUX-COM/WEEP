@@ -698,8 +698,7 @@ impl Render for ConfirmDialog {
                 .items_start()
                 .justify_center()
                 .pt(px(m.dialog_top))
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .child(
                     div()

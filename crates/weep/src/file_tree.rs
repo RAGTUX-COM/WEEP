@@ -111,9 +111,7 @@ impl Render for DragGhost {
             .border_1()
             .border_color(theme.drag_border)
             .bg(theme.popup_bg)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .map(|d| theme.ui_text(d))
             .text_color(theme.list_text)
             .child(icon(self.icon, m.icon_size, theme.icon_secondary))
             .child(self.title.clone())
@@ -2152,9 +2150,7 @@ pub(crate) fn search_field(
             .border(border)
             .border_color(theme.input_focus_border)
             .rounded(px(m.input_radius))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .map(|d| theme.ui_text(d))
             .text_color(theme.input_text)
             .child(crate::dialog::focus_ring(
                 border,

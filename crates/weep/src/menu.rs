@@ -26,9 +26,8 @@ use std::rc::Rc;
 
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, Hsla,
-    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Subscription, TextRun,
-    WeakEntity, Window,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, ScrollEvent,
+    ScrollHandle, SharedString, Size, Subscription, TextRun, WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -1216,17 +1215,10 @@ impl ContextMenu {
 
     /// The widest row: label, the gap, and the shortcut or the chevron.
     fn content_width(&self, theme: &Theme, m: &Metrics, window: &Window) -> Pixels {
-        let font = Font {
-            family: theme.ui_font.clone(),
-            features: FontFeatures::default(),
-            weight: crate::theme::UI_LABEL_WEIGHT,
-            style: FontStyle::Normal,
-            fallbacks: None,
-        };
         let measure = |text: &SharedString| -> Pixels {
             let run = TextRun {
                 len: text.len(),
-                font: font.clone(),
+                font: theme.ui_font.clone(),
                 color: theme.text_primary,
                 background_color: None,
                 underline: None,
@@ -1234,7 +1226,7 @@ impl ContextMenu {
             };
             window
                 .text_system()
-                .shape_line(text.clone(), px(m.ui_font_size), &[run], None)
+                .shape_line(text.clone(), window.rem_size(), &[run], None)
                 .width
                 // A text's box is its shaped width rounded up.
                 .ceil()
@@ -1723,9 +1715,7 @@ impl Render for ContextMenu {
             .map(|d| crate::theme::with_border(d, px(self.border)))
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .shadow(vec![BoxShadow {
                 color: theme.shadow_medium,

@@ -212,8 +212,7 @@ impl Render for ShortcutDialog {
                 .items_start()
                 .justify_center()
                 .pt(px(m.dialog_top))
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     refocus.focus(window, cx)

@@ -326,8 +326,7 @@ impl EditorView {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.text_secondary);
             match tui {
                 Some(_) => el,

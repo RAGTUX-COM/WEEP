@@ -1378,7 +1378,7 @@ impl Render for ImportForm {
             .border_color(theme.separator)
             .bg(theme.background_primary)
             .text_color(theme.text_primary)
-            .when(!geo.tui, |d| d.text_size(px(m.ui_font_size)))
+            .when(!geo.tui, |d| theme.ui_text(d))
             .child(div().px(px(geo.pad)).child(head))
             .child(body)
     }

@@ -3061,9 +3061,7 @@ impl Render for SettingsView {
             // M10: in a pane narrower than the column, the column takes the
             // pane less this inset at each side (`fixes/f01.png`, 528 px).
             .px(px(m.settings_column_inset))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
             .child(
                 div()

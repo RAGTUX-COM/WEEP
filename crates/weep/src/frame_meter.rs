@@ -284,7 +284,7 @@ pub fn begin(window: &Window, cx: &mut App) -> Option<AnyElement> {
         .flex_col()
         .bg(theme.tooltip_bg)
         .text_color(theme.tooltip_text)
-        .font_family(theme.mono_font.clone())
+        .font(gpui::font(theme.mono_font.clone()))
         .whitespace_nowrap();
     let text = div()
         .flex()

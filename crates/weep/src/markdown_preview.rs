@@ -711,7 +711,7 @@ impl Render for MarkdownPreview {
         let text_color = frame.theme.text_primary;
         let font = match tui {
             Some(_) => frame.theme.mono_font.clone(),
-            None => frame.theme.ui_font.clone(),
+            None => frame.theme.ui_font.family.clone(),
         };
         let blocks = list(self.list.clone(), move |ix, _, _| {
             let painter = Painter {
@@ -876,7 +876,7 @@ impl Painter<'_> {
             family: if mono || self.tui.is_some() {
                 self.theme.mono_font.clone()
             } else {
-                self.theme.ui_font.clone()
+                self.theme.ui_font.family.clone()
             },
             features: FontFeatures::default(),
             fallbacks: None,

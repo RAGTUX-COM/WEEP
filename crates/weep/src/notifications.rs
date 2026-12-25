@@ -672,8 +672,7 @@ impl Notifications {
                 .flex()
                 .flex_col()
                 .gap(px(m.toast_gap))
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .children(toasts)
                 .into_any_element(),
         )

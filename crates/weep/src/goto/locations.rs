@@ -425,7 +425,7 @@ impl GotoPanel {
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .on_click(move |event, _, cx| {
                 let shift = event.modifiers().shift;
                 entity.update(cx, |this, cx| {

@@ -1783,8 +1783,7 @@ impl Render for DiffView {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .when_some(refresh_error, |d, error| {
                 d.child(
                     div()
@@ -2082,7 +2081,7 @@ impl DiffView {
                         div()
                             .flex()
                             .flex_col()
-                            .font_family(theme.mono_font.clone())
+                            .font(gpui::font(theme.mono_font.clone()))
                             .text_size(px(font_size))
                             .line_height(px(m.diff_row))
                             .children(rows.iter().enumerate().map(|(r, row)| {
@@ -2164,7 +2163,7 @@ impl DiffView {
                         .w(px(columns.old_width))
                         .flex_shrink_0()
                         .text_color(theme.line_number)
-                        .font_family(theme.mono_font.clone())
+                        .font(gpui::font(theme.mono_font.clone()))
                         .flex()
                         .when(!cfg!(target_os = "windows"), |d| d.justify_end())
                         .child(SharedString::from(side.number.to_string()))

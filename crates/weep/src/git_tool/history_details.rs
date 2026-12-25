@@ -480,9 +480,7 @@ impl Render for CommitDetails {
             .min_h_0()
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .font_weight(crate::theme::UI_LABEL_WEIGHT)
+            .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
             .child(
                 div()

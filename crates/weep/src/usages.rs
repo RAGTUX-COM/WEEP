@@ -786,8 +786,7 @@ impl Render for UsagesPanel {
             .size_full()
             .pt(px(m.usages_gap_top))
             .pb(px(m.usages_gap_bottom))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .occlude()

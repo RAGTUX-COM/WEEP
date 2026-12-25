@@ -1539,8 +1539,7 @@ impl EditorView {
             .left(at.x)
             .top(at.y)
             .occlude()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))
             .border_1()
@@ -1674,7 +1673,7 @@ impl EditorView {
                     .pr(px(m.completion_pad_right))
                     .rounded(px(m.popup_row_radius))
                     .cursor_pointer()
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .when(is_selected, |d| d.bg(theme.list_bg_focused))
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
@@ -1700,7 +1699,7 @@ impl EditorView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .font_family(theme.ui_font.clone())
+                                    .font(theme.ui_font.clone())
                                     .text_size(px(m.completion_icon * 0.7))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_bright)
@@ -1898,7 +1897,7 @@ impl EditorView {
                         .into_any_element()
                 } else if line.code {
                     div()
-                        .font_family(theme.mono_font.clone())
+                        .font(gpui::font(theme.mono_font.clone()))
                         .line_height(px(m.smart_popup_line))
                         .whitespace_nowrap()
                         .child(SharedString::from(if line.text.is_empty() {
@@ -1988,7 +1987,7 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .px(px(m.smart_popup_pad_x))
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .whitespace_nowrap()
                     .text_color(if is_active {
@@ -2286,7 +2285,8 @@ impl EditorView {
                 div()
                     .line_height(px(m.smart_popup_line))
                     .when(line.code, |d| {
-                        d.font_family(theme.mono_font.clone()).whitespace_nowrap()
+                        d.font(gpui::font(theme.mono_font.clone()))
+                            .whitespace_nowrap()
                     })
                     .child(text)
                     // Laid out by now: its place is known to the pointer.

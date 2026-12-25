@@ -948,7 +948,7 @@ impl Workspace {
                     .px(px(m.notification_message_pad))
                     .rounded(px(m.button_radius))
                     .bg(theme.notification_bg_unread)
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .whitespace_normal()
                     .children(
                         sql.lines()
@@ -1013,8 +1013,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(px(m.toast_gap))
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .children(cards)
                 .into_any_element(),
         )

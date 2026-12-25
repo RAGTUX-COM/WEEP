@@ -687,7 +687,7 @@ impl VimBar {
                 .flex()
                 .items_center()
                 .pl(px(m.vim_command_line_x))
-                .font_family(theme.mono_font.clone())
+                .font(gpui::font(theme.mono_font.clone()))
                 .text_size(px(m.vim_pill_font))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
@@ -874,7 +874,7 @@ impl VimBar {
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
                 .text_color(theme.popup_text)
-                .font_family(theme.mono_font.clone())
+                .font(gpui::font(theme.mono_font.clone()))
                 .text_size(px(size))
                 .children(lines.into_iter().map(|l| {
                     div()

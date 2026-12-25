@@ -311,7 +311,7 @@ impl HistoryPopup {
                 .pt(px(m.menu_separator_pad))
                 .border_t_1()
                 .border_color(theme.popup_separator)
-                .font_family(theme.mono_font.clone())
+                .font(gpui::font(theme.mono_font.clone()))
                 .text_color(theme.text_secondary)
                 .flex()
                 .flex_col()
@@ -373,8 +373,7 @@ impl Render for HistoryPopup {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_goto_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .overflow_hidden()
                 .shadow(vec![BoxShadow {

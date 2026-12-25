@@ -724,7 +724,7 @@ impl CargoTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title(fixed(&words.units), &theme, &m))
+            .child(section_title(fixed(&words.units), &theme))
             .child(
                 div()
                     .ml(px(m.breakpoints_count_gap))

@@ -683,6 +683,10 @@ pub fn render(
             )
             .into_any_element()
         } else {
+            let mut m = m;
+            if state.caption == Caption::Windows && window.scale_factor() == 1. {
+                m.title_branch_gap = m.title_branch_icon_gap;
+            }
             render_fleet(
                 state, &theme, &m, window, cx, empty, on_toggle, on_branch, on_smart,
             )
@@ -958,16 +962,14 @@ fn fit_title(
 
 /// `text`'s width on one line in the text style it is laid out in, rounded
 /// up as `label::fitted` lays it out.
-fn text_width(window: &Window, text: &str) -> f32 {
-    let mut style = window.text_style();
-    style.font_weight = crate::theme::UI_LABEL_WEIGHT;
-    let font_size = style.font_size.to_pixels(window.rem_size());
+fn text_width(window: &Window, font: &gpui::Font, text: &str) -> f32 {
     let text: SharedString = text.replace('\n', " ").into();
-    let runs = [style.to_run(text.len())];
+    let mut run = window.text_style().to_run(text.len());
+    run.font = font.clone();
     f32::from(
         window
             .text_system()
-            .shape_line(text, font_size, &runs, None)
+            .shape_line(text, window.rem_size(), &[run], None)
             .width,
     )
     .ceil()
@@ -976,11 +978,11 @@ fn text_width(window: &Window, text: &str) -> f32 {
 /// `text`'s full width and the least it keeps truncated: its first character
 /// and "…", with `label::fitted`'s pixel of slack, since gpui's truncator
 /// adds up single advances where the shaped line kerns.
-fn text_widths(window: &Window, text: &str) -> (f32, f32) {
-    let full = text_width(window, text);
+fn text_widths(window: &Window, font: &gpui::Font, text: &str) -> (f32, f32) {
+    let full = text_width(window, font, text);
     let mut chars = text.chars();
     let least = match (chars.next(), chars.next()) {
-        (Some(first), Some(_)) => text_width(window, &format!("{first}…")) + 1.,
+        (Some(first), Some(_)) => text_width(window, font, &format!("{first}…")) + 1.,
         _ => full,
     };
     (full, least)
@@ -1209,14 +1211,15 @@ fn render_fleet(
         pad,
     );
     let tag_rest = m.title_branch_gap + m.icon_size + m.title_branch_icon_gap;
-    let label = state.branch.as_ref().map(|b| text_widths(window, b));
+    let widths = |text: &str| text_widths(window, &theme.ui_font, text);
+    let label = state.branch.as_deref().map(widths);
     let fit = if state.name_menu.rename.is_some() {
         // The rename field keeps its room before the branch tag does.
         let max = m.title_name_max_width;
         let label = label.filter(|(full, _)| room >= max + tag_rest + full);
         fit_title(room, (max, 0.), label, tag_rest)
     } else {
-        let (full, least) = text_widths(window, &state.workspace_name);
+        let (full, least) = widths(&state.workspace_name);
         fit_title(
             room,
             (full.min(m.title_name_max_width), least),
@@ -1253,7 +1256,7 @@ fn render_fleet(
                     .flex()
                     .items_center()
                     .text_color(name_color)
-                    .font_weight(crate::theme::UI_LABEL_WEIGHT)
+                    .font(theme.ui_font.clone())
                     .child(name_button(&state, theme, m, fit.name))
                     .children(tag),
             )

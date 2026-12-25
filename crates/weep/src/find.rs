@@ -1090,8 +1090,7 @@ impl Render for FindBar {
             .flex()
             .flex_col()
             .items_end()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
             // The bar sits over the text; clicks on it must not reach the editor.
             .occlude()

@@ -765,7 +765,7 @@ impl Render for QuickEvaluate {
             .max_w(width_cap)
             .flex()
             .flex_col()
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(m.ui_font_size))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))
@@ -811,7 +811,7 @@ impl Render for QuickEvaluate {
                         .px(px(m.smart_popup_pad_x))
                         .border_t_1()
                         .border_color(theme.popup_separator)
-                        .font_family(theme.ui_font.clone())
+                        .font(theme.ui_font.clone())
                         .child(
                             div()
                                 .id("quick-evaluate-watch")

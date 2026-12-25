@@ -8542,6 +8542,18 @@ x=518 instead of moving it to 516. The same test on the Commit, Push and
 Keymap labels favoured Medium. This observation concerns Windows UI text.
 It does not set the editor font or change other platforms' default weight.
 
+On a Windows display at 100%, compare the text masks for Search, History,
+.gitignore and README.md at 80, 90, 100, 110, 120, 130, 150 and 170% app zoom.
+The closest DirectWrite sizes were 10.43, 11.73, 12.41, 14.34, 15.67, 16.96,
+19.57 and 22.19 px. WEEP estimates 12.4 px at native size and 13.045 times
+zoom otherwise. These are matches to the ink, not row sizes. Other display
+scales keep the previous 13 px base. Enable kerning for both measurement
+and drawing. At 110% this brought Keymap from 16% to 2% mask difference
+(sum of absolute differences over combined coverage, aligned to whole
+pixels). At that zoom Orchard, feature/apples and Commit measured 55×12,
+100×14 and 53×12 px in both windows at 15% coverage. The project and branch
+are separated by the icon and a gap of about 8 logical px on either side.
+
 For Settings, measure the selected scope, divider and category list
 independently. The first five category pitches at 90, 100, 110, 120 and
 130% are 30, 34, 38, 41 and 44 px. At 150% in this viewport WEEP hides

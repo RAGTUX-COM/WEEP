@@ -822,6 +822,7 @@ impl Render for StartPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        m.set_ui_scale(window);
         let tui = Skin::current(cx) == Skin::Tui;
         let body = if tui {
             self.render_tui(&theme, &m, cx)
@@ -848,12 +849,12 @@ impl Render for StartPage {
             .flex_col()
             .bg(theme.background_primary)
             .map(|d| crate::window_frame::rounded(d, window, cx))
-            .font_family(if tui {
-                theme.mono_font.clone()
+            .font(if tui {
+                gpui::font(theme.mono_font.clone())
             } else {
                 theme.ui_font.clone()
             })
-            .text_size(px(m.ui_font_size))
+            .text_size(gpui::rems(1.))
             .text_color(theme.text_primary)
             .child(crate::toolbar::render_bare(
                 crate::toolbar::Caption::of(window),

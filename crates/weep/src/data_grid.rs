@@ -2827,7 +2827,7 @@ impl Render for DataGrid {
             .flex()
             .flex_col()
             .bg(theme.island_background)
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(geo.font_size))
             .child(body)
             .children(detail)

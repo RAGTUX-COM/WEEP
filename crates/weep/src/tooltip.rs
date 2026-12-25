@@ -322,8 +322,7 @@ impl Render for Tooltip {
                         spread_radius: px(0.),
                         inset: false,
                     }])
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .line_height(px(m.tooltip_line))
                     .text_color(theme.tooltip_text)
                     .child(

@@ -362,7 +362,7 @@ impl CoverageTool {
             .pr(px(m.debug_row_pad))
             .flex()
             .items_center()
-            .child(section_title("Coverage", &theme, &m))
+            .child(section_title("Coverage", &theme))
             .child(div().flex_1())
             .child(numbers(totals.0, totals.1, true))
             .child(div().w(px(m.debug_chevron_gap)))

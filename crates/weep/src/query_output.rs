@@ -755,7 +755,7 @@ impl QueryOutput {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .line_height(px(line_height))
                     .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {

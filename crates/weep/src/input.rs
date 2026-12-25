@@ -11,10 +11,10 @@ use crate::theme::{Metrics, Theme};
 use gpui::{
     actions, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, ContentMask,
     Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style,
-    TextAlign, TextRun, UTF16Selection, Window,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, Window,
 };
 use std::{borrow::Cow, ops::Range};
 use weep_settings::CaretShape;
@@ -989,7 +989,7 @@ struct TuiPaint {
 }
 
 impl TextInput {
-    fn display(&self, cx: &App) -> (SharedString, TextRun, f32, Option<Cell>) {
+    fn display(&self, window: &Window, cx: &App) -> (SharedString, TextRun, f32, Option<Cell>) {
         let theme = cx.global::<Theme>();
         let m = cx.global::<Metrics>();
         let placeholder = self.content.is_empty();
@@ -1003,22 +1003,16 @@ impl TextInput {
             self.content.clone().into()
         };
         let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
-        let font_size = tui.map(|c| c.font_size).unwrap_or(m.ui_font_size);
+        let font_size = match tui {
+            Some(cell) => cell.font_size,
+            None if self.mono => m.ui_font_size,
+            None => f32::from(window.rem_size()),
+        };
         let mono = self.mono || tui.is_some();
-        let font = Font {
-            family: if mono {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            },
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: if mono {
-                FontWeight::NORMAL
-            } else {
-                crate::theme::UI_LABEL_WEIGHT
-            },
-            style: FontStyle::Normal,
+        let font = if mono {
+            gpui::font(theme.mono_font.clone())
+        } else {
+            theme.ui_font.clone()
         };
         let color = if placeholder {
             theme.input_hint
@@ -1078,7 +1072,7 @@ impl Element for InputElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let input = self.input.read(cx);
-        let (text, run, font_size, tui) = input.display(cx);
+        let (text, run, font_size, tui) = input.display(window, cx);
         let font = run.font.clone();
         let placeholder = input.content.is_empty();
         let line = window

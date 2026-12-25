@@ -1978,11 +1978,7 @@ impl EditorView {
         let count = problems.len();
         let next_chord = crate::keymap::hint_for(cx, "editor/go-to-next-problem");
         let prev_chord = crate::keymap::hint_for(cx, "editor/go-to-previous-problem");
-        let ui = |d: gpui::Div| {
-            d.font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
-                .text_color(theme.popup_text)
-        };
+        let ui = |d: gpui::Div| theme.ui_text(d).text_color(theme.popup_text);
         // The badge or the widget's header sits on an island-coloured margin
         // that cuts the current line's wash around it (batch 11).
         // M8 (agent E): under the floating debug panel when it covers this editor.
@@ -2470,8 +2466,7 @@ impl EditorView {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .text_color(theme.popup_text)
                     .child(card)
                     .child(hints)
@@ -4891,8 +4886,7 @@ impl EditorView {
                     .border_1()
                     .border_color(theme.popup_border)
                     .bg(theme.popup_bg)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .shadow(vec![BoxShadow {
                         color: theme.shadow_medium,
                         offset: point(px(0.), px(m.popup_shadow_offset_y)),
@@ -7093,7 +7087,6 @@ impl Element for EditorElement {
         // the view reads its text offset.
         let blame_now = blame::now();
         let blame_column = self.editor.read(cx).blame.clone().map(|lines| {
-            let ui = cx.global::<Metrics>();
             let setting = match tm.cell {
                 Some(cell) => blame::Setting {
                     font: editor_font(FontWeight(options.font_weight), false, &theme, &options),
@@ -7105,14 +7098,8 @@ impl Element for EditorElement {
                     text_end: 0.,
                 },
                 None => blame::Setting {
-                    font: Font {
-                        family: theme.ui_font.clone(),
-                        features: FontFeatures::default(),
-                        fallbacks: None,
-                        weight: FontWeight::NORMAL,
-                        style: FontStyle::Normal,
-                    },
-                    size: px(ui.ui_font_size),
+                    font: theme.ui_font.clone(),
+                    size: window.rem_size(),
                     color: theme.text_tertiary,
                     cell_w: None,
                     text_x: tm.blame_text_x,
@@ -7329,13 +7316,6 @@ impl Element for EditorElement {
             .as_ref()
             .map(|_| document.read(cx).hunks.clone())
             .unwrap_or_default();
-        let ui_font = Font {
-            family: theme.ui_font.clone(),
-            features: FontFeatures::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
         let number_font = editor_font(FontWeight(options.font_weight), false, &theme, &options);
         let shape_number = |text: String, color: Hsla, window: &mut Window| {
             let text = SharedString::from(text);
@@ -7364,7 +7344,7 @@ impl Element for EditorElement {
                     px(tm.code_vision_font),
                     &[TextRun {
                         len: text.len(),
-                        font: ui_font.clone(),
+                        font: theme.ui_font.clone(),
                         color,
                         background_color: None,
                         underline: None,

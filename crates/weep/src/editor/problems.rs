@@ -10,8 +10,8 @@ use crate::document::{Problem, Severity};
 use crate::skin::{self, Cell};
 use crate::theme::{to_hsla, Metrics, Theme};
 use gpui::{
-    div, point, prelude::*, px, AnyElement, App, Bounds, BoxShadow, ElementId, Font, FontFeatures,
-    FontStyle, FontWeight, Global, Hsla, Pixels, Point, SharedString, TextRun, Window,
+    div, point, prelude::*, px, AnyElement, App, Bounds, BoxShadow, ElementId, Font, FontWeight,
+    Global, Hsla, Pixels, Point, SharedString, TextRun, Window,
 };
 use weep_lsp::preview::{Mark, PreviewLine};
 use weep_theme::Color;
@@ -228,11 +228,8 @@ pub(crate) fn severity_icon(
 /// The width of `text` in the UI face.
 fn text_width(text: &str, weight: FontWeight, size: f32, theme: &Theme, window: &Window) -> Pixels {
     let font = Font {
-        family: theme.ui_font.clone(),
-        features: FontFeatures::default(),
         weight,
-        style: FontStyle::Normal,
-        fallbacks: None,
+        ..theme.ui_font.clone()
     };
     let text: SharedString = text.to_string().into();
     let run = TextRun {
@@ -487,7 +484,7 @@ impl EditorView {
         cx: &App,
     ) -> (Pixels, Pixels) {
         let popup = self.smart.quick_fixes.as_ref().expect("open");
-        let font = m.ui_font_size;
+        let font = f32::from(window.rem_size());
         let mut width = px(0.);
         if let Some((_, message)) = &popup.header {
             width = width.max(
@@ -499,13 +496,13 @@ impl EditorView {
         for (title, _) in &popup.items {
             width = width.max(
                 px(2. * m.quick_fix_list_pad_x + 2. * m.quick_fix_row_pad_x)
-                    + text_width(title, FontWeight::NORMAL, font, theme, window),
+                    + text_width(title, crate::theme::UI_LABEL_WEIGHT, font, theme, window),
             );
         }
         let footer = self.quick_fix_footer(cx);
         width = width.max(
             px(2. * m.quick_fix_footer_pad_x)
-                + text_width(&footer, FontWeight::NORMAL, font, theme, window),
+                + text_width(&footer, crate::theme::UI_LABEL_WEIGHT, font, theme, window),
         );
         let width = width + px(2.);
         let header = if popup.header.is_some() {
@@ -636,8 +633,7 @@ impl EditorView {
             .top(y)
             .w(width)
             .occlude()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))
             .border_1()
@@ -706,8 +702,7 @@ impl EditorView {
                             .items_center()
                             .whitespace_nowrap()
                             .overflow_hidden()
-                            .font_family(theme.ui_font.clone())
-                            .text_size(px(m.ui_font_size))
+                            .map(|d| theme.ui_text(d))
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(line.text.clone()))
                             .into_any_element();
@@ -1010,7 +1005,7 @@ impl EditorView {
             .filter(|l| !l.is_empty());
         let primary_chord = crate::keymap::hint_for(cx, "apply-primary-quick-fix");
         let all_chord = crate::keymap::hint_for(cx, "quick-fixes");
-        let font = m.ui_font_size;
+        let font = f32::from(window.rem_size());
         let message: SharedString = one_line(&p.message).into();
         // The width: the message or the links, whichever is wider.
         let mut content = text_width(
@@ -1021,15 +1016,21 @@ impl EditorView {
             window,
         );
         if let Some(primary) = &primary {
-            let mut links = text_width(primary, FontWeight::NORMAL, font, theme, window);
+            let mut links = text_width(primary, crate::theme::UI_LABEL_WEIGHT, font, theme, window);
             if all_fixes {
                 links += px(m.problem_hover_link_gap)
-                    + text_width("All fixes...", FontWeight::NORMAL, font, theme, window);
+                    + text_width(
+                        "All fixes...",
+                        crate::theme::UI_LABEL_WEIGHT,
+                        font,
+                        theme,
+                        window,
+                    );
             }
             let chords = [&primary_chord, if all_fixes { &all_chord } else { &None }];
             for chord in chords.into_iter().flatten() {
                 links += px(m.problem_hover_chord_gap)
-                    + text_width(chord, FontWeight::NORMAL, font, theme, window);
+                    + text_width(chord, crate::theme::UI_LABEL_WEIGHT, font, theme, window);
             }
             content = content.max(links);
         }
@@ -1113,7 +1114,7 @@ impl EditorView {
             .top(y)
             .w(width)
             .occlude()
-            .font_family(theme.ui_font.clone())
+            .font(theme.ui_font.clone())
             .text_size(px(font))
             .text_color(theme.popup_text)
             .rounded(px(m.popup_radius))

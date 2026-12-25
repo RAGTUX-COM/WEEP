@@ -1367,12 +1367,7 @@ impl KeymapView {
             .flex_col()
             .px(px(if tui { cell.w } else { m.keymap_table_pad_x }))
             // The tui skin's text is the grid's (`docs/tui-skin.md`, rule 1).
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .text_color(theme.text_primary)
             .child(
                 div()
@@ -1423,12 +1418,7 @@ impl KeymapView {
             .justify_center()
             .px(px(m.settings_column_inset))
             // The tui skin's text is the grid's (`docs/tui-skin.md`, rule 1).
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .text_color(theme.text_primary)
             .child(
                 div()

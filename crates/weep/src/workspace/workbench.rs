@@ -748,7 +748,7 @@ impl Workspace {
                         .items_center()
                         .rounded(px(m.shortcut_overlay_radius))
                         .bg(theme.shortcut_overlay_bg)
-                        .font_family(theme.ui_font.clone())
+                        .font(theme.ui_font.clone())
                         .text_size(px(m.shortcut_overlay_font))
                         .text_color(theme.shortcut_overlay_text)
                         .child(text),
@@ -2100,8 +2100,7 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.popup_border)
                     .bg(theme.popup_bg)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .text_color(theme.text_primary)
                     .shadow(vec![BoxShadow {
                         color: theme.shadow_medium,
@@ -3705,8 +3704,7 @@ impl Workspace {
                 .border_1()
                 .border_color(theme.popup_border)
                 .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
+                .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,

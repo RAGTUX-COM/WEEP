@@ -87,7 +87,7 @@ impl TextInput {
         {
             return;
         }
-        let (text, run, font_size, _) = self.display(cx);
+        let (text, run, font_size, _) = self.display(window, cx);
         let state = self.multiline.as_mut().unwrap();
         let width = (state.width > px(0.)).then_some(state.width);
         let _ = state.shape(text, run, font_size, width, window);
@@ -321,7 +321,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (text, run, font_size, tui) = self.display(cx);
+        let (text, run, font_size, tui) = self.display(window, cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let head = self.cursor_offset();

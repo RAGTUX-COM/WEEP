@@ -295,8 +295,7 @@ pub fn render(window: &Window, cx: &App) -> Option<AnyElement> {
             spread_radius: px(0.),
             inset: false,
         }])
-        .font_family(theme.ui_font.clone())
-        .text_size(px(m.ui_font_size))
+        .map(|d| theme.ui_text(d))
         .whitespace_nowrap()
         .on_hover(|hovered, window, cx| hover(*hovered, window, cx))
         // The wheel over the card goes on zooming what it shows.

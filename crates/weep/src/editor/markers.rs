@@ -195,7 +195,7 @@ impl EditorView {
                                 .bg(theme.git_conflict_bg)
                                 .hover(|s| s.bg(theme.git_conflict_bg.opacity(0.4)))
                                 .cursor_pointer()
-                                .font_family(theme.ui_font.clone())
+                                .font(theme.ui_font.clone())
                                 .text_size(px(m.marker_chip_font))
                                 .whitespace_nowrap()
                                 .text_color(
@@ -224,13 +224,7 @@ fn chip_width(label: &str, theme: &Theme, m: &Metrics, window: &mut Window) -> P
     let text = SharedString::from(label.to_string());
     let run = TextRun {
         len: text.len(),
-        font: Font {
-            family: theme.ui_font.clone(),
-            features: Default::default(),
-            fallbacks: None,
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        },
+        font: theme.ui_font.clone(),
         color: theme.text_primary,
         background_color: None,
         underline: None,

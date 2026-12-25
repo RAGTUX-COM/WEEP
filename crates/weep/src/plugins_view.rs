@@ -1581,8 +1581,7 @@ impl Render for PluginsView {
             ))
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()));
         root.flex()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .w(px(m.plugins_list_width))

@@ -1447,14 +1447,12 @@ fn git_wheel_offset(delta: &gpui::ScrollDelta, y: f32, max: f32) -> Option<f32> 
     Some((y + lines.y * crate::theme::metrics::GIT_WHEEL_LINE).clamp(-max, 0.))
 }
 
-fn git_panel(theme: &Theme, m: &Metrics) -> gpui::Div {
+fn git_panel(theme: &Theme) -> gpui::Div {
     div()
         .size_full()
         .flex()
         .flex_col()
-        .font_family(theme.ui_font.clone())
-        .text_size(px(m.ui_font_size))
-        .font_weight(crate::theme::UI_LABEL_WEIGHT)
+        .map(|d| theme.ui_text(d))
 }
 
 // Split the available height between whole sections. A multiline message
@@ -1991,7 +1989,7 @@ impl Render for GitTool {
             .child(focus_cycle::scrolls(&self.scroll))
             .child(rows_list)
             .child(focus_cycle::scrolls_end());
-        let panel = git_panel(&theme, &m)
+        let panel = git_panel(&theme)
             .key_context("GitTool")
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
@@ -2710,7 +2708,7 @@ impl Render for HistoryTool {
                     .child(chip(HistoryChip::Author, "history-author", author_label)),
             )
             .child(commits);
-        git_panel(&theme, &m)
+        git_panel(&theme)
             .key_context("HistoryTool")
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))

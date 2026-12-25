@@ -1705,7 +1705,7 @@ impl DatabaseTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title("Connections", &theme, &m))
+            .child(section_title("Connections", &theme))
             .child(
                 div()
                     .ml(px(m.breakpoints_count_gap))

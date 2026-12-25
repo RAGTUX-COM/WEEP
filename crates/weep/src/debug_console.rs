@@ -540,7 +540,7 @@ impl DebugConsole {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .line_height(px(line_height))
                     .flex()
@@ -630,8 +630,7 @@ impl DebugConsole {
             .map(|row| match row {
                 BlockRow::Value { type_text, value } => div()
                     .min_h(px(m.console_block_row))
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .line_height(px(m.console_block_row))
                     .child(value_text(type_text.as_deref(), value, theme))
                     .into_any_element(),
@@ -663,8 +662,7 @@ impl DebugConsole {
                     .justify_end()
                     .gap(px(m.console_block_meta_gap))
                     .pr(px(m.console_block_meta_right))
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .line_height(px(m.console_block_row))
                     .child(
                         div()

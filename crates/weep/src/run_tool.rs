@@ -1303,7 +1303,7 @@ impl Render for RunView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(font_size))
             .line_height(px(line_height))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {

@@ -1025,8 +1025,7 @@ impl Render for TabGhost {
                     .border_color(theme.tab_drag_outline)
                     // Opaque: what lies under it shows only as the frost.
                     .bg(theme.island_background)
-                    .font_family(theme.ui_font.clone())
-                    .text_size(px(m.ui_font_size))
+                    .map(|d| theme.ui_text(d))
                     .children(self.frost.layer(self.shift, window, &theme, &m))
                     .child(body),
             )
@@ -7112,6 +7111,7 @@ impl Render for Workspace {
         let frame_meter = crate::frame_meter::begin(window, cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        m.set_ui_scale(window);
         // A drag that ended outside the window (gpui dropped it, nothing
         // was hit): a file's tab opens in a window of its own, any other
         // is back in its place.
@@ -7515,8 +7515,14 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme.background_primary)
             .map(|d| crate::window_frame::rounded(d, window, cx))
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| {
+                if tui {
+                    d.font_family(theme.ui_font.family.clone())
+                        .text_size(px(m.ui_font_size))
+                } else {
+                    theme.ui_text(d)
+                }
+            })
             .text_color(theme.text_primary)
             // Before a press closes the popup it lands outside of: which
             // toolbar button's popup is open, for that button's click. The

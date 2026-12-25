@@ -165,8 +165,7 @@ pub fn read_only_card(at: Point<Pixels>, theme: &Theme, m: &Metrics) -> AnyEleme
         .items_center()
         .gap(px(m.read_only_hint_gap))
         .whitespace_nowrap()
-        .font_family(theme.ui_font.clone())
-        .text_size(px(m.ui_font_size))
+        .map(|d| theme.ui_text(d))
         .text_color(theme.text_primary)
         .rounded(px(m.read_only_hint_radius))
         .border_1()
@@ -297,8 +296,7 @@ pub fn big_file(
             .flex_col()
             .items_center()
             .justify_center()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(icon(
                 "expui/status/errorOutline",
                 m.big_file_icon,

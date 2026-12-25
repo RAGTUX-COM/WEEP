@@ -1704,12 +1704,7 @@ impl Render for ConnectionForm {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .font_family(if tui {
-                theme.mono_font.clone()
-            } else {
-                theme.ui_font.clone()
-            })
-            .text_size(px(if tui { cell.font_size } else { m.ui_font_size }))
+            .map(|d| theme.panel_text(d, tui.then_some(cell)))
             .when(tui, |d| d.line_height(px(cell.h)))
             .text_color(theme.text_primary)
             .child(focus_cycle::scrolls(&self.scroll))

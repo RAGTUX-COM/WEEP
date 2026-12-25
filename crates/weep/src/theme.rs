@@ -9,7 +9,7 @@
 
 use crate::assets::{self, MONO_FONT, UI_FONT};
 use anyhow::{anyhow, Context as _, Result};
-use gpui::{px, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, Styled, Window};
+use gpui::{px, Font, FontWeight, Global, Hsla, Pixels, Rgba, SharedString, Styled, Window};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use weep_theme::Color;
@@ -21,6 +21,15 @@ pub const UI_LABEL_WEIGHT: FontWeight = if cfg!(target_os = "windows") {
 } else {
     FontWeight::NORMAL
 };
+
+fn ui_font() -> Font {
+    let mut font = gpui::font(UI_FONT);
+    font.weight = UI_LABEL_WEIGHT;
+    if cfg!(target_os = "windows") {
+        font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("kern".into(), 1)]));
+    }
+    font
+}
 
 /// Fleet's sizes, in logical pixels at zoom 1.0. Measured on Fleet 1.48.261
 /// rendering at 2.76 device pixels per logical pixel (display 1.38 × zoom 2.0)
@@ -3278,6 +3287,25 @@ scaled_metrics!(
 impl Global for Metrics {}
 
 impl Metrics {
+    pub fn set_ui_scale(&self, window: &mut Window) {
+        let size = if cfg!(target_os = "windows") {
+            self.windows_text_size(window.scale_factor())
+        } else {
+            self.ui_font_size
+        };
+        window.set_rem_size(px(size));
+    }
+
+    fn windows_text_size(&self, scale: f32) -> f32 {
+        if scale != 1. {
+            self.ui_font_size
+        } else if (self.zoom - 1.).abs() < f32::EPSILON {
+            12.4
+        } else {
+            13.045 * self.zoom
+        }
+    }
+
     /// The metrics at `zoom` with the scroll bars' thumb of
     /// `weep.scrollbar.thumb`: `wide` (WEEP's own 12, 14 under the pointer,
     /// which is then what takes the pointer too), `vscode` (VS Code's 14 at
@@ -3624,7 +3652,7 @@ impl Syntax {
 pub struct Theme {
     pub name: String,
     pub dark: bool,
-    pub ui_font: SharedString,
+    pub ui_font: Font,
     pub mono_font: SharedString,
 
     // text.*
@@ -4166,6 +4194,19 @@ fn theme_dirs() -> Vec<PathBuf> {
 }
 
 impl Theme {
+    pub fn ui_text<S: Styled>(&self, element: S) -> S {
+        element.font(self.ui_font.clone()).text_size(gpui::rems(1.))
+    }
+
+    pub fn panel_text<S: Styled>(&self, element: S, grid: Option<crate::skin::Cell>) -> S {
+        match grid {
+            Some(cell) => element
+                .font(gpui::font(self.mono_font.clone()))
+                .text_size(px(cell.font_size)),
+            None => self.ui_text(element),
+        }
+    }
+
     pub fn load(source: &ThemeSource) -> Result<Theme> {
         let json = match source {
             ThemeSource::Bundled(name) => assets::THEMES
@@ -4273,7 +4314,7 @@ impl Theme {
         Theme {
             name: t.name.clone(),
             dark,
-            ui_font: UI_FONT.into(),
+            ui_font: ui_font(),
             mono_font: MONO_FONT.into(),
             text_primary: to_hsla(text_primary),
             text_secondary: c("text.secondary", text_primary.with_alpha(0x85)),
@@ -5023,6 +5064,17 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_text_uses_the_current_monitor_without_resizing_rows() {
+        let m = Metrics::at(1.);
+        assert_eq!(m.windows_text_size(1.), 12.4);
+        assert_eq!(m.windows_text_size(1.5), 13.);
+        let zoomed = Metrics::at(1.1);
+        assert!((zoomed.windows_text_size(1.) - 14.35).abs() < 0.01);
+        assert_eq!(zoomed.windows_text_size(1.5), zoomed.ui_font_size);
+        assert_eq!(zoomed.tree_row_height, m.tree_row_height * 1.1);
+    }
 
     #[test]
     fn windows_island_edges_use_the_current_displays_metrics() {

@@ -209,11 +209,11 @@ fn single_line(text: &str) -> String {
 }
 
 /// A section's title in the Fleet skin: 13 px semibold `text.primary`.
-pub fn section_title(text: &'static str, theme: &Theme, m: &Metrics) -> Div {
+pub fn section_title(text: &'static str, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
-        .text_size(px(m.ui_font_size))
+        .map(|d| theme.ui_text(d))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_primary)
         .child(text)
@@ -1706,7 +1706,7 @@ impl DebugTool {
             .pl(px(m.debug_section_pad_x))
             .flex()
             .items_center()
-            .child(section_title(title, theme, m))
+            .child(section_title(title, theme))
             .child(div().flex_1())
             .children(right)
     }

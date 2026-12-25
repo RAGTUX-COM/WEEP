@@ -465,8 +465,7 @@ impl TodoTool {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .child(
                 div()
                     .flex_shrink_0()

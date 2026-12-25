@@ -396,8 +396,7 @@ impl Banner {
             .border_1()
             .border_color(look.border)
             .bg(look.bg)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(look.text)
             .when(look.shadow, |d| {
                 d.shadow(vec![BoxShadow {

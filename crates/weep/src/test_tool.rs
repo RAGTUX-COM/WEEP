@@ -1469,7 +1469,7 @@ impl TestTool {
             .flex()
             .items_center()
             .whitespace_nowrap()
-            .text_size(px(m.ui_font_size))
+            .text_size(gpui::rems(1.))
             .child(
                 div()
                     .flex_1()
@@ -1603,7 +1603,7 @@ impl TestTool {
             .track_scroll(&self.tree_scroll)
             .flex()
             .flex_col()
-            .text_size(px(m.ui_font_size))
+            .text_size(gpui::rems(1.))
             .children(tree_rows)
             .child(crate::scrollbar::top_fade(&self.tree_scroll, &theme, &m))
             .map(|d| {
@@ -1669,7 +1669,7 @@ impl TestTool {
                     .py(px(m.debug_splitter_gap))
                     .flex()
                     .flex_col()
-                    .font_family(theme.mono_font.clone())
+                    .font(gpui::font(theme.mono_font.clone()))
                     .text_size(px(font_size))
                     .line_height(px(line_height))
                     .children(lines),

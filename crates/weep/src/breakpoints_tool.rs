@@ -832,7 +832,7 @@ impl BreakpointsTool {
                 .pr(px(m.git_checkbox_right))
                 .flex()
                 .items_center()
-                .child(section_title(text, &theme, &m))
+                .child(section_title(text, &theme))
                 .child(
                     div()
                         .ml(px(m.breakpoints_count_gap))
@@ -1144,7 +1144,7 @@ impl BreakpointsTool {
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()
-                                .text_size(px(m.ui_font_size))
+                                .text_size(gpui::rems(1.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .child(SharedString::from(name)),

@@ -345,7 +345,7 @@ impl DisassemblyTool {
             .flex()
             .flex_col()
             .pt(px(m.breakpoints_top))
-            .font_family(theme.mono_font.clone())
+            .font(gpui::font(theme.mono_font.clone()))
             .text_size(px(font_size))
             .line_height(px(line_height))
             .children(self.error_row(cx))

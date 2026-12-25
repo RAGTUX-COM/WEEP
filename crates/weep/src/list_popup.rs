@@ -399,8 +399,7 @@ impl Render for ListPopup {
                             spread_radius: px(0.),
                             inset: false,
                         }])
-                        .font_family(theme.ui_font.clone())
-                        .text_size(px(m.ui_font_size))
+                        .map(|d| theme.ui_text(d))
                         .text_color(theme.popup_text)
                         .child(
                             div()
@@ -491,8 +490,7 @@ impl ListPopup {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
+            .map(|d| theme.ui_text(d))
             .text_color(theme.popup_text)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.emit_once(ListPopupEvent::Cancel, cx);

@@ -148,7 +148,7 @@ impl EmptyState {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .text_size(px(m.ui_font_size))
+                    .text_size(gpui::rems(1.))
                     .child(icon(self.icon, m.empty_panel_icon, theme.icon_primary))
                     .child(
                         div()
