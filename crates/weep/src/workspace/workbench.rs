@@ -1556,15 +1556,29 @@ impl Workspace {
     }
 
     fn do_revert(&mut self, plan: weep_git::RevertPlan, cx: &mut Context<Self>) {
-        if !self.begin_git_command(cx) {
-            return;
-        }
         let paths: std::collections::HashSet<_> = plan
             .entries()
             .iter()
             .flat_map(|e| std::iter::once(&e.path).chain(&e.old_path))
             .cloned()
             .collect();
+        // The confirmation describes disk and index versions only. It
+        // cannot authorize overwriting newer edits in an editor.
+        if let Some(path) = self.documents.iter().find_map(|doc| {
+            let d = doc.read(cx);
+            let path = d.path.as_ref()?;
+            (d.is_dirty() && paths.contains(path)).then(|| path.display().to_string())
+        }) {
+            self.notify_error(
+                "Unsaved changes",
+                format!("Save or discard the edits in {path} before reverting."),
+                cx,
+            );
+            return;
+        }
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { plan.apply() }).await;
             let _ = this.update(cx, |this, cx| {
@@ -1577,10 +1591,9 @@ impl Workspace {
                     let path = doc.read(cx).path.clone();
                     if path.is_some_and(|p| paths.contains(&p)) {
                         doc.update(cx, |d, cx| {
-                            if d.is_dirty() {
+                            d.check_file(cx);
+                            if d.disk_changed() {
                                 d.note_disk_change(cx);
-                            } else {
-                                let _ = d.reload_from_disk(cx);
                             }
                         });
                     }

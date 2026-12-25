@@ -2377,7 +2377,9 @@ impl Workspace {
             .chain(tabs.filter_map(|t| t.editor()))
             .map(|e| (e.clone(), e.read(cx).document.entity_id()));
         for editor in one_per_document(editors) {
-            self.save_editor(&editor, cx);
+            if editor.read(cx).document.read(cx).include_in_save_all() {
+                self.save_editor(&editor, cx);
+            }
         }
     }
 
