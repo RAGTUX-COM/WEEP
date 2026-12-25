@@ -8536,6 +8536,38 @@ independently. The first five category pitches at 90, 100, 110, 120 and
 the list to leave space for controls. Fleet kept it and clipped the value
 of some dropdowns. The existing minimum content width in WEEP is intentional.
 
+### Files
+
+Select the project root and measure the blue background, then use Down
+to measure the distance between rows. These are physical pixels at the
+same display scale. The two programs agreed on the root rectangle at
+all eight zoom levels.
+
+| UI zoom | Top | Height | Row pitch | Left | Right (inclusive) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 80% | 60 | 19 | 21 | 10 | 289 |
+| 90% | 67 | 22 | 24 | 12 | 325 |
+| 100% | 75 | 24 | 26 | 14 | 361 |
+| 110% | 83 | 26 | 28 | 15 | 398 |
+| 120% | 90 | 29 | 31 | 17 | 434 |
+| 130% | 98 | 31 | 34 | 17 | 470 |
+| 150% | 113 | 36 | 39 | 21 | 542 |
+| 170% | 128 | 41 | 44 | 24 | 615 |
+
+Snap the 24 px background, 2 px gap and 1 px leading inset separately.
+At 130% and 150% the gap is 3 px but the leading inset differs. At 110%
+the seventh row's README.md was centred at y=263 in both programs, down
+from y=270 in WEEP. At 100% the WEEP label was still wider (77 vs 73 px)
+and about 2 px higher. The label weight is shared across scales.
+
+Click the arrow beside a closed folder. The original selection stays
+put. Select a child and collapse the folder via its arrow. The hidden
+child is no longer a command target. Reopening the folder restores it.
+Pressing Down while it is closed goes to the next sibling instead. In
+WEEP also create a sibling earlier in sort order from outside the app.
+Verify that the selection moves with the original file and that removing
+the file does not leave the next one selected.
+
 ### Git and revision views
 
 At 110% the horizontal rule above Unsynced commits spans x=16…397 in
@@ -8581,6 +8613,11 @@ the application source separate from both sides of the test.
    the remote name and branch. Replace a tracked file with a folder that
    contains an ignored file before a pull with autostash. Check that the
    file survives and the pull stops before changing the working tree.
+6. Click Remote Branches and type part of a name without clicking Search.
+   Repeat with Up and Right from a fresh branch menu. In WEEP both routes
+   give the search field focus. The first Escape clears the text and the
+   second closes the menus. Try a checkout that conflicts with local
+   edits and check the branch, index and working copy after the refusal.
 
 The integration checks used Git for Windows 2.54.0. Pull uses
 `git fetch --porcelain` and, for diverged branches, `git merge-tree --write-tree`.
