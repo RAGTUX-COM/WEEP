@@ -8480,3 +8480,111 @@ before and after each scroll. Comparing the repeated file icons alone
 can give a match one row off. Some automated scroll attempts produced no
 movement when switching windows. A complete run in a single window
 confirmed the distance at both 110% and 120%.
+
+## Windows Git, History and shared controls (2026-12-25)
+
+Measured in Fleet Dark on Windows at display scale 100%. Change the
+application zoom and leave the editor font alone. The content area in
+these probes is 1264 px wide and 790–791 px high. The test project has a
+local bare remote, two outgoing commits, one staged file, one unstaged
+file, a partially staged file and an untracked file. Its last commit adds
+a file, modifies another and renames a third. The message has a subject,
+an empty line and two paragraphs, the last in Cyrillic.
+
+### Tabs, controls and type
+
+Select History and read the outer edge of the selected tab. Measure the
+distance between the centres of consecutive dots at the start of the log,
+away from a merge. All values in this table are physical pixels. Positions
+are relative to the captured client area.
+
+| UI zoom | Tab top | Tab height | Stroke | Commit pitch | Left edge in Fleet | Left edge in WEEP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 80% | 33 | 23 | 1 | 40 | 131 | 129 |
+| 90% | 37 | 24 | 1 | 42 | 145 | 143 |
+| 100% | 41 | 28 | 1 | 48 | 161 | 161 |
+| 110% | 45 | 32 | 2 | 54 | 178 | 178 |
+| 120% | 50 | 33 | 2 | 56 | 191 | 193 |
+| 130% | 54 | 37 | 2 | 64 | 212 | 209 |
+| 150% | 62 | 42 | 2 | 72 | 242 | 240 |
+| 170% | 71 | 47 | 2 | 80 | 272 | 272 |
+
+On this display, rounding the 12 px text box and each 6 px inset separately
+gives the observed pitch of two lines. At 110% this gives 54 px instead of
+the 53 px obtained by rounding the whole 48 px row. The visible background
+leaves room for the inter-row gap. Measure the tab stroke inside its bounds
+so changes in the stroke do not displace the label, close target or neighbour.
+The focused input also has a ring outside the field. Its outermost ink is
+not the edge of the layout box.
+
+To compare weight, render the same word against a uniform background in
+the same position, active and inactive. Sum the positive difference from
+the most frequent green-channel value in a tight box, divided by the range
+from background to the brightest text pixel. Ignore contributions below
+2%. The result estimates coverage. It cannot identify a font file or weight.
+At 110% the Search tab measured 196 → 226 in Fleet. The WEEP change from
+Regular to Medium for the inactive label moved 166 → 223 to 192 → 223.
+The active label uses Semibold. The reserved width accounts for both states.
+In Settings, switching Global and Orchard kept the start of Orchard at
+x=518 instead of moving it to 516. The same test on the Commit, Push and
+Keymap labels favoured Medium. This observation concerns Windows UI text.
+It does not set the editor font or change other platforms' default weight.
+
+For Settings, measure the selected scope, divider and category list
+independently. The first five category pitches at 90, 100, 110, 120 and
+130% are 30, 34, 38, 41 and 44 px. At 150% in this viewport WEEP hides
+the list to leave space for controls. Fleet kept it and clipped the value
+of some dropdowns. The existing minimum content width in WEEP is intentional.
+
+### Git and revision views
+
+At 110% the horizontal rule above Unsynced commits spans x=16…397 in
+Fleet. Its top was y=420, within a pixel of WEEP. Keep the split stable as
+the commit message grows. On short windows the field scrolls to the caret
+rather than covering Commit. The three filters in History should still open
+when the panel is narrowed to 220 px. Click the author filter, choose a
+name and compare the resulting list with `git log --author=<name>`.
+
+Open Changed Files and expand the partially staged change. The code frame
+started at y=192 with the second changed line at y=221. It spanned
+x=421…1247 with a 2 px border. The centre rule was at x=833…834, the
+right checkbox at x=863…877. A read-only revision reserves no checkbox
+column. A leading empty line at EOF can put the checkbox on an empty row.
+Align it with the first line containing text. Apply the original full hunk.
+
+Repeat the following in a disposable clone. Keep the repository used for
+the application source separate from both sides of the test.
+
+1. Stage the first of two edits to a file. Compare `git show :<path>` with
+   the working copy. Verify that Add, Unstage, a single hunk and a commit
+   leave unrelated entries alone. Add a new file to the index and edit it
+   again. The file menu offers Add and Unstage. Discarding the entire file
+   would lose the staged version, so Revert stays hidden. Use Enter for a
+   line break and Ctrl+Enter for the commit. Compare `git write-tree`
+   before with `HEAD^{tree}` after.
+2. Enter a draft, enable Amend Commit, inspect a file also changed since
+   HEAD, then turn Amend off. The draft returns. The change in HEAD and the
+   local change have separate rows, sources and keyboard targets. A read-only
+   revision must not stage, unstage or revert when pressing Space.
+3. Filter History by path, branch and author. Select a commit before a
+   rename, then use Edit. The file opened should be the current one. Compare
+   an unsaved line with the old revision and check both the text on disk
+   and the highlight across soft wraps.
+4. Test branch creation and reset on a throwaway branch. A soft reset keeps
+   the staged tree. For a dirty hard reset, check the stash on the original
+   base and restore the index as well as the working tree. A stash skips
+   ignored files and may transform content through Git filters.
+5. For sync use a local bare remote. Change the branch or upstream while the
+   menu or confirmation is open. A stale selection must fail. Creating a
+   remote branch must leave any existing branch at that name untouched,
+   including a branch already at the same tip. Check that notifications show
+   the remote name and branch. Replace a tracked file with a folder that
+   contains an ignored file before a pull with autostash. Check that the
+   file survives and the pull stops before changing the working tree.
+
+The integration checks used Git for Windows 2.54.0. Pull uses
+`git fetch --porcelain` and, for diverged branches, `git merge-tree --write-tree`.
+WEEP can detect an earlier upstream rewrite when a fork point remains
+in the tracking reflog. Expired reflogs, external writers racing Git itself
+and remote authentication were outside these checks. Repeat the UI probes
+on other operating systems and display scales before applying the same rules.
