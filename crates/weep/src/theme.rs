@@ -1878,6 +1878,7 @@ pub mod metrics {
     pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
     /// End of the separator, measured from the scope tabs on Windows.
     pub const SETTINGS_SEPARATOR_OFFSET: f32 = 9.;
+    pub const WINDOWS_SETTINGS_TREE_OFFSET: f32 = 32.;
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
     pub const SETTINGS_TREE_TOP: f32 = 30.;
     pub const SETTINGS_TREE_ROW: f32 = 34.;
@@ -2398,6 +2399,7 @@ scaled_metrics!(
     editor_min_height = EDITOR_MIN_HEIGHT,
     panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
+    panel_tab_label_size = UI_FONT_SIZE,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
     panel_tab_margin_right = PANEL_TAB_MARGIN_RIGHT,
@@ -3478,8 +3480,14 @@ impl Metrics {
     fn windows_settings(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let edge = self.control_border - metrics::CONTROL_BORDER;
-        self.settings_scope_pad_x = (self.settings_scope_pad_x - edge).max(0.);
-        self.settings_scope_pad_end = (self.settings_scope_pad_end - edge).max(0.);
+        if scale == 1. {
+            let pad = (snap(8. * self.zoom) - self.control_border).max(0.);
+            self.settings_scope_pad_x = pad;
+            self.settings_scope_pad_end = pad;
+        } else {
+            self.settings_scope_pad_x = (self.settings_scope_pad_x - edge).max(0.);
+            self.settings_scope_pad_end = (self.settings_scope_pad_end - edge).max(0.);
+        }
         self.settings_separator_gap =
             (snap(metrics::SETTINGS_SEPARATOR_OFFSET * self.zoom) - self.control_border).max(0.);
         // Round both insets before adding them to the icon. Rounding the
@@ -3488,6 +3496,18 @@ impl Metrics {
         let gap = snap(self.settings_tree_row - self.settings_tree_wash);
         self.settings_tree_wash = 2. * inset + snap(self.icon_size);
         self.settings_tree_row = self.settings_tree_wash + gap;
+        if scale == 1. {
+            self.settings_title_size = 18.75 * self.zoom;
+            self.settings_field_height = snap(self.settings_field_height);
+            self.settings_scope_height = snap(self.settings_scope_height);
+            self.settings_scope_gap =
+                snap(self.icon_size) + snap(self.settings_scope_gap - self.icon_size);
+            let tree_start = snap(metrics::WINDOWS_SETTINGS_TREE_OFFSET * self.zoom);
+            self.settings_tree_top = tree_start - self.control_border - gap / 2.;
+            self.settings_content_top = snap(self.settings_content_top) - edge;
+            self.settings_title_line = snap(self.settings_title_line);
+            self.settings_content_gap = snap(self.settings_content_gap);
+        }
         self
     }
 
@@ -3506,6 +3526,12 @@ impl Metrics {
         let spacing = snap(self.panel_tab_gap + self.panel_tab_margin_right);
         self.panel_tab_gap = snap(self.panel_tab_gap);
         self.panel_tab_margin_right = spacing - self.panel_tab_gap;
+        if scale == 1. {
+            self.panel_tab_label_size = 13.125 * self.zoom;
+            self.panel_tab_pad_x = snap(self.panel_tab_pad_x);
+            self.panel_tab_margin_right = self.panel_tab_gap;
+            self.panel_tab_min_width = snap(self.panel_tab_min_width);
+        }
         // The stroke grows inwards. Titles and close targets keep their width.
         let extra = self.control_border - snap(self.editor_tab_border).max(1. / scale);
         self.editor_tab_border = self.control_border;
@@ -5176,6 +5202,13 @@ mod tests {
             let m = raw.windows_controls(1.);
             assert_eq!((m.settings_tree_wash, m.settings_tree_row), (wash, pitch));
             assert_eq!(m.control_border, m.input_focus_border);
+            assert_eq!(m.settings_scope_pad_x, m.settings_scope_pad_end);
+            assert_eq!(
+                m.settings_scope_pad_x + m.control_border,
+                (8. * zoom).round()
+            );
+            assert_eq!(m.settings_title_size, 18.75 * zoom);
+            let m = raw.windows_controls(1.5);
             for (inset, before) in [
                 (m.settings_scope_pad_x, raw.settings_scope_pad_x),
                 (m.settings_scope_pad_end, raw.settings_scope_pad_end),

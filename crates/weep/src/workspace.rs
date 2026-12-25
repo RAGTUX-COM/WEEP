@@ -4453,6 +4453,11 @@ impl Workspace {
         let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
         let panel_focused = self.panel_tab_focused(panel, window, cx);
+        let inset = if cfg!(windows) && window.scale_factor() == 1. {
+            (m.island_margin + m.panel_pad_x).round() - m.island_margin.round()
+        } else {
+            m.panel_pad_x
+        };
         // During a drag the dragged tab has left the row and the gap lies
         // where it would land, as in the editor's rows.
         let rows = self.half_row(side, h);
@@ -4676,7 +4681,7 @@ impl Workspace {
                     },
                 )
                 // Semibold when selected, at the same width either way.
-                .child(crate::tool_tab::label(label, selected))
+                .child(crate::tool_tab::panel_label(label, selected, m))
                 // A docked editor tab with unsaved edits keeps its dot, as
                 // in the editor's row (`tab_body`).
                 .when(docked_dirty, |d| {
@@ -4795,7 +4800,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(m.panel_tab_gap))
-                            .pl(px(m.panel_pad_x))
+                            .pl(px(inset))
                             .pr(px(m.panel_tab_plus_gap))
                             .overflow_hidden()
                             .track_scroll(&panel.tab_scroll)
@@ -4815,8 +4820,8 @@ impl Workspace {
                 cx.entity_id(),
                 panel,
                 self.half_active_slot(side, h),
-                m.panel_pad_x,
-                m.panel_pad_x,
+                inset,
+                inset,
                 None,
             ))
             .when_some(thumb, |d, (start, len)| {

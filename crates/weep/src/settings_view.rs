@@ -2538,7 +2538,7 @@ impl SettingsView {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
             .map(|d| match scope {
-                Scope::Global => d.child(crate::tool_tab::label(label, shown)),
+                Scope::Global => d.child(crate::tool_tab::panel_label(label, shown, m)),
                 Scope::Workspace => d.child(
                     div()
                         .min_w_0()

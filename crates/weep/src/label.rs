@@ -41,7 +41,14 @@ pub struct Fitted {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     ellipsis: &'static str,
     vanishing: bool,
-    middle: bool,
+    cut: Cut,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    End,
+    Middle,
+    Branch,
 }
 
 /// `text` on one line in the text style it is laid out in.
@@ -57,7 +64,7 @@ pub fn fitted(text: impl Into<SharedString>) -> Fitted {
         highlights: Vec::new(),
         ellipsis: "…",
         vanishing: false,
-        middle: false,
+        cut: Cut::End,
     }
 }
 
@@ -92,15 +99,45 @@ impl Fitted {
     /// ("~/bstore2/r...rc/client.rs"): the start and the end kept equally
     /// wide, the ellipsis between them. The highlights go with a cut.
     pub fn middle(mut self) -> Self {
-        self.middle = true;
+        self.cut = Cut::Middle;
+        self
+    }
+
+    pub fn branch(mut self) -> Self {
+        self.cut = Cut::Branch;
         self
     }
 }
 
-/// Where a text cut in its middle keeps its start (`..head`) and its end
-/// (`tail..`), each at most `half` wide: `x` is the shaped line's x at a
-/// byte index, `total` its width.
-fn middle_cut(text: &str, x: impl Fn(usize) -> f32, total: f32, half: f32) -> (usize, usize) {
+fn middle_cut(
+    text: &str,
+    x: impl Fn(usize) -> f32,
+    total: f32,
+    half: f32,
+    cut: Cut,
+) -> (usize, usize) {
+    if cut == Cut::Branch {
+        let (mut head, mut tail) = (0, text.len());
+        while head < tail {
+            let mut chars = text[head..tail].chars();
+            let left = head + chars.next().unwrap().len_utf8();
+            let right = tail - text[..tail].chars().next_back().unwrap().len_utf8();
+            if left <= right && x(left) + total - x(right) <= 2. * half {
+                head = left;
+                tail = right;
+                continue;
+            }
+            let prefix = x(left) + total - x(tail);
+            let suffix = x(head) + total - x(right);
+            if suffix <= 2. * half && (prefix > 2. * half || suffix >= prefix) {
+                tail = right;
+            } else if prefix <= 2. * half {
+                head = left;
+            }
+            break;
+        }
+        return (head, tail);
+    }
     let mut head = 0;
     for (ix, c) in text.char_indices() {
         let end = ix + c.len_utf8();
@@ -248,7 +285,7 @@ impl Element for Fitted {
                 return;
             }
         }
-        if self.middle {
+        if self.cut != Cut::End {
             let ellipsis = window
                 .text_system()
                 .shape_line(
@@ -258,13 +295,15 @@ impl Element for Fitted {
                     None,
                 )
                 .width;
-            let half = (f32::from(room) - f32::from(ellipsis)) / 2.;
+            let slack = if self.cut == Cut::Branch { SLACK } else { 0. };
+            let half = (f32::from(room) + slack - f32::from(ellipsis)) / 2.;
             let line = &layout.line;
             let (head, tail) = middle_cut(
                 &self.text,
                 |ix| f32::from(line.x_for_index(ix)),
                 f32::from(line.width),
                 half,
+                self.cut,
             );
             let text: SharedString = format!(
                 "{}{}{}",
@@ -355,8 +394,13 @@ mod tests {
     fn a_middle_cut_keeps_both_ends_equally_wide() {
         // Ten wide a byte, as a monospace line.
         fn cut(text: &str, half: f32) -> (&str, &str) {
-            let (head, tail) =
-                middle_cut(text, |ix| ix as f32 * 10., text.len() as f32 * 10., half);
+            let (head, tail) = middle_cut(
+                text,
+                |ix| ix as f32 * 10.,
+                text.len() as f32 * 10.,
+                half,
+                Cut::Middle,
+            );
             (&text[..head], &text[tail..])
         }
         assert_eq!(cut("~/bstore2/README.md", 30.), ("~/b", ".md"));
@@ -366,8 +410,23 @@ mod tests {
         // Never the same character twice.
         assert_eq!(cut("abcde", 30.), ("abc", "de"));
         // Two-byte characters cut at their boundaries.
-        let (head, tail) = middle_cut("ñaña", |ix| ix as f32 * 10., 60., 25.);
+        let (head, tail) = middle_cut("ñaña", |ix| ix as f32 * 10., 60., 25., Cut::Middle);
         assert_eq!((head, tail), (2, 5));
+    }
+
+    #[test]
+    fn branch_keeps_a_suffix_in_the_space_left_by_the_prefix() {
+        let text = "ветка/ab";
+        let x = |ix| text[..ix].chars().count() as f32 * 10.;
+        for (room, start, end) in [
+            (0., "", ""),
+            (10., "", "b"),
+            (30., "в", "ab"),
+            (40., "ве", "ab"),
+        ] {
+            let (head, tail) = middle_cut(text, x, x(text.len()), room / 2., Cut::Branch);
+            assert_eq!((&text[..head], &text[tail..]), (start, end));
+        }
     }
 
     #[test]

@@ -8,6 +8,17 @@ use gpui::{div, prelude::*, Div, FontWeight, SharedString};
 /// switching tabs never shifts their neighbours. Both labels inherit
 /// italic and strikethrough.
 pub fn label(text: SharedString, selected: bool) -> Div {
+    tab_text(text, selected, None)
+}
+
+pub fn panel_label(text: SharedString, selected: bool, m: &crate::theme::Metrics) -> Div {
+    let size =
+        (m.panel_tab_label_size > m.ui_font_size).then_some(gpui::px(m.panel_tab_label_size));
+    tab_text(text, selected, size)
+}
+
+fn tab_text(text: SharedString, selected: bool, reserve: Option<gpui::Pixels>) -> Div {
+    let overlay = !selected || reserve.is_some();
     div()
         .relative()
         .flex_shrink_0()
@@ -15,10 +26,11 @@ pub fn label(text: SharedString, selected: bool) -> Div {
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .when(!selected, |d| d.invisible())
+                .when_some(reserve, |d, s| d.text_size(s))
+                .when(overlay, |d| d.invisible())
                 .child(text.clone()),
         )
-        .when(!selected, |d| {
+        .when(overlay, |d| {
             d.child(
                 div()
                     .absolute()
@@ -26,7 +38,11 @@ pub fn label(text: SharedString, selected: bool) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .font_weight(crate::theme::UI_LABEL_WEIGHT)
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        crate::theme::UI_LABEL_WEIGHT
+                    })
                     .child(text),
             )
         })

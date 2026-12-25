@@ -42,6 +42,11 @@ pub fn render_bare(
     skin::with_window(move |window, cx| {
         let empty = (traffic_lights || caption == Caption::Linux).then(|| empty_part(window, cx));
         let tui = Skin::current(cx) == Skin::Tui;
+        let m = if !tui && caption == Caption::Windows {
+            windows_toolbar(m, window.scale_factor())
+        } else {
+            m
+        };
         let height = if tui {
             tui_height(window, cx)
         } else {
@@ -400,7 +405,9 @@ fn caption_button(
         .h_full()
         .flex_shrink_0()
         .flex()
-        .items_center()
+        .pt(px((crate::theme::metrics::TOOLBAR_HEIGHT
+            - m.caption_glyph)
+            / 2.))
         .justify_center()
         .occlude()
         .hover(|s| s.bg(hover_bg))
@@ -485,8 +492,23 @@ fn caption_lead(caption: Caption, m: &Metrics) -> f32 {
     if caption == Caption::Linux {
         crate::theme::metrics::LINUX_CAPTION_LEAD * m.zoom - 2. * m.toolbar_gap
     } else {
-        m.toolbar_pad_x
+        m.toolbar_gap / 2.
     }
+}
+
+fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
+    use crate::theme::metrics::{CAPTION_BUTTON_WIDTH, CAPTION_GLYPH};
+    let snap = |value: f32| (value * scale).round() / scale;
+    let pitch = snap(m.toolbar_button + m.toolbar_gap);
+    m.caption_button_width = snap(CAPTION_BUTTON_WIDTH);
+    m.caption_glyph = snap(CAPTION_GLYPH);
+    m.toolbar_gap = snap(m.toolbar_gap);
+    m.toolbar_button = pitch - m.toolbar_gap;
+    m.toolbar_separator_margin = snap(m.toolbar_separator_margin);
+    m.toolbar_pad_x = snap(m.toolbar_pad_x);
+    m.title_branch_icon_gap = snap(m.title_branch_icon_gap);
+    m.title_branch_gap = m.title_branch_icon_gap;
+    m
 }
 
 /// The caption buttons' width with what follows them to the window's edge.
@@ -683,10 +705,11 @@ pub fn render(
             )
             .into_any_element()
         } else {
-            let mut m = m;
-            if state.caption == Caption::Windows && window.scale_factor() == 1. {
-                m.title_branch_gap = m.title_branch_icon_gap;
-            }
+            let m = if state.caption == Caption::Windows {
+                windows_toolbar(m, window.scale_factor())
+            } else {
+                m
+            };
             render_fleet(
                 state, &theme, &m, window, cx, empty, on_toggle, on_branch, on_smart,
             )
@@ -872,7 +895,12 @@ fn squeeze(
 /// a window opens with (gpui sets a window's least size only then), and
 /// never under Fleet's 352 (`metrics::WINDOW_MIN_WIDTH`).
 pub fn least_window_width(m: &Metrics, cx: &App) -> f32 {
-    least_width(m, Caption::at_open(cx))
+    let caption = Caption::at_open(cx);
+    if caption == Caption::Windows {
+        least_width(&windows_toolbar(*m, 1.), caption)
+    } else {
+        least_width(m, caption)
+    }
 }
 
 fn least_width(m: &Metrics, caption: Caption) -> f32 {
@@ -894,7 +922,8 @@ fn least_width(m: &Metrics, caption: Caption) -> f32 {
 /// between each two, then the bar's right pad, or on Windows a gap, the
 /// pad's spacer, a gap and the three caption buttons.
 fn right_group_width(m: &Metrics, caption: Caption) -> f32 {
-    let buttons = 5. * m.toolbar_button + 4. * m.toolbar_gap;
+    let gaps = if caption == Caption::Windows { 5. } else { 4. };
+    let buttons = 5. * m.toolbar_button + gaps * m.toolbar_gap;
     let end = if caption.shown() {
         2. * m.toolbar_gap + caption_lead(caption, m) + caption_width(caption, m)
     } else {
@@ -921,6 +950,23 @@ fn title_room(window_w: f32, left_end: f32, right_width: f32, clearance: f32, pa
 struct TitleFit {
     name: f32,
     branch: Option<f32>,
+}
+
+fn windows_title_area(width: f32, m: &Metrics) -> (f32, f32) {
+    let pitch = m.toolbar_button + m.toolbar_gap;
+    let controls = caption_width(Caption::Windows, m);
+    let offset = 2. * pitch - controls / 2.;
+    let reserve = 9. * pitch + (m.toolbar_gap - m.control_border) / 2.;
+    (offset, (width - controls - 2. * reserve).max(0.))
+}
+
+fn windows_branch_title(room: f32, name: f32, branch: f32, m: &Metrics) -> Option<TitleFit> {
+    let slot = room / 2.;
+    let label = (slot - m.icon_size - m.title_branch_icon_gap).max(0.);
+    (room > 0.).then(|| TitleFit {
+        name: name.min((slot - m.title_branch_gap).max(0.)),
+        branch: Some(branch.min(label)),
+    })
 }
 
 /// How the title gives way as its `room` shrinks. `name` and `branch` are
@@ -1023,7 +1069,7 @@ fn branch_tag(
                 on_branch(window, cx)
             }
         })
-        .child(icon("weep/git-branch", m.icon_size, theme.icon_primary))
+        .child(icon("weep/switch-branch", m.icon_size, theme.icon_primary))
         .child(
             div()
                 .relative()
@@ -1031,7 +1077,14 @@ fn branch_tag(
                 .max_w(px(label_width))
                 .min_w_0()
                 .overflow_hidden()
-                .child(crate::label::fitted(branch))
+                .when(label_width > 0., |d| {
+                    let label = crate::label::fitted(branch);
+                    d.child(if cfg!(target_os = "windows") {
+                        label.branch()
+                    } else {
+                        label
+                    })
+                })
                 .child(anchor.marker(pad)),
         )
 }
@@ -1071,11 +1124,6 @@ fn render_fleet(
     // Fleet on macOS has neither the logo nor the main menu button: the
     // panel toggles follow the traffic lights (fourteenth pass).
     let mac = cfg!(target_os = "macos");
-    // The title stays centred on the window in the room the two groups
-    // leave it on both sides alike, never over a button: the name
-    // truncates first, then the branch label, then the tag goes, and the
-    // title goes last (Fleet 1.48 narrowed on Linux: "Fleet demo…",
-    // "F…", then nothing; `fit_title`).
     let pad = metrics_name_pad(m);
     let window_w = f32::from(window.viewport_size().width);
     let start = if state.traffic_lights {
@@ -1203,13 +1251,20 @@ fn render_fleet(
             }
         })
         .collect();
-    let room = title_room(
-        window_w,
-        left_end,
-        right_group_width(m, state.caption),
-        m.toolbar_gap,
-        pad,
-    );
+    let (offset, room) = if state.caption == Caption::Windows {
+        windows_title_area(window_w, m)
+    } else {
+        (
+            0.,
+            title_room(
+                window_w,
+                left_end,
+                window_w - right_start,
+                m.toolbar_gap,
+                pad,
+            ),
+        )
+    };
     let tag_rest = m.title_branch_gap + m.icon_size + m.title_branch_icon_gap;
     let widths = |text: &str| text_widths(window, &theme.ui_font, text);
     let label = state.branch.as_deref().map(widths);
@@ -1220,12 +1275,11 @@ fn render_fleet(
         fit_title(room, (max, 0.), label, tag_rest)
     } else {
         let (full, least) = widths(&state.workspace_name);
-        fit_title(
-            room,
-            (full.min(m.title_name_max_width), least),
-            label,
-            tag_rest,
-        )
+        let name = full.min(m.title_name_max_width);
+        match (state.caption, label) {
+            (Caption::Windows, Some((branch, _))) => windows_branch_title(room, name, branch, m),
+            _ => fit_title(room, (name, least), label, tag_rest),
+        }
     };
     let tag = state
         .branch
@@ -1244,9 +1298,12 @@ fn render_fleet(
     let title = fit.map(|fit| {
         div()
             .absolute()
-            .left_0()
-            .right_0()
+            .left(px(offset))
+            .right(px(-offset))
             .top_0()
+            .when(state.caption == Caption::Windows, |d| {
+                d.pt(px(2. / window.scale_factor()))
+            })
             .h_full()
             .flex()
             .items_center()
@@ -1257,7 +1314,9 @@ fn render_fleet(
                     .items_center()
                     .text_color(name_color)
                     .font(theme.ui_font.clone())
-                    .child(name_button(&state, theme, m, fit.name))
+                    .when(fit.name > 0., |d| {
+                        d.child(name_button(&state, theme, m, fit.name))
+                    })
                     .children(tag),
             )
     });
@@ -1401,6 +1460,9 @@ fn render_fleet(
         .child({
             let bounds = state.settings_bounds.clone();
             icon_button("settings", "expui/general/settings", theme, m)
+                .when(state.caption == Caption::Windows, |b| {
+                    b.ml(px(m.toolbar_gap))
+                })
                 .when(!state.settings_menu_open, |b| {
                     b.tooltip(Tooltip::text("Settings"))
                 })
@@ -2028,7 +2090,7 @@ mod tests {
         let linux = right_group_width(&m, Caption::Linux);
         assert!((linux - (156. + 10. + 76. + 13.)).abs() < 1e-3);
         let caption = right_group_width(&m, Caption::Windows);
-        assert!((caption - (156. + 8. + 4. + 3. * 46.67)).abs() < 1e-3);
+        assert!((caption - (160. + 8. + 2. + 3. * 46.67)).abs() < 1e-3);
         // Zoomed, everything but the traffic lights and the separator's
         // 1 px line scales.
         let z = Metrics::at(2.);
@@ -2143,6 +2205,57 @@ mod tests {
             5,
         );
         assert_eq!(fit, (8, 1.));
+    }
+
+    #[test]
+    fn windows_caption_buttons_stay_fixed_as_the_title_moves() {
+        for (zoom, centre) in [
+            (0.8, 612.),
+            (1., 625.),
+            (1.1, 632.),
+            (1.3, 644.),
+            (1.5, 656.),
+            (1.7, 670.),
+        ] {
+            let m = windows_toolbar(Metrics::at(zoom), 1.);
+            assert_eq!(caption_width(Caption::Windows, &m), 141.);
+            assert_eq!(m.caption_glyph, 10.);
+            let (offset, _) = windows_title_area(1264., &m);
+            assert!((632. + offset - centre).abs() <= 2.);
+        }
+        let m = windows_toolbar(Metrics::at(1.1), 1.5);
+        assert_eq!(caption_width(Caption::Windows, &m), 140.);
+    }
+
+    #[test]
+    fn windows_branch_truncates_before_the_workspace_and_keeps_its_icon() {
+        let m = windows_toolbar(Metrics::at(1.1), 1.);
+        let fit = |width| windows_branch_title(windows_title_area(width, &m).1, 56., 100., &m);
+        assert_eq!(
+            fit(1264.),
+            Some(TitleFit {
+                name: 56.,
+                branch: Some(100.)
+            })
+        );
+        let short = fit(960.).unwrap();
+        assert_eq!(short.name, 56.);
+        assert!((56. ..68.).contains(&short.branch.unwrap()));
+        assert!((24. ..31.).contains(&fit(850.).unwrap().name));
+        assert_eq!(
+            fit(780.),
+            Some(TitleFit {
+                name: 0.,
+                branch: Some(0.)
+            })
+        );
+        assert_eq!(fit(700.), None);
+        for (z, least_name, least_branch) in [(1.5, 76., 87.), (1.7, 59., 31.)] {
+            let m = windows_toolbar(Metrics::at(z), 1.);
+            let room = windows_title_area(1264., &m).1;
+            let fit = windows_branch_title(room, 100., 160., &m).unwrap();
+            assert!(fit.name >= least_name && fit.branch.unwrap() >= least_branch);
+        }
     }
 
     /// The room is symmetric about the window's centre: the nearer group
