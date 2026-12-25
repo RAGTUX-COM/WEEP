@@ -19,7 +19,7 @@ use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
 use crate::editor::{styled_line, TextMetrics};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
-use crate::git_tool::{status_glyph, status_mark, status_text_color, tui_list};
+use crate::git_tool::{status_glyph, status_mark, status_text_color, tui_list, GitEdit};
 use crate::keymap::hint_for;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{
@@ -335,6 +335,8 @@ struct RevisionCards {
     title: RevisionTitle,
     repo: Repo,
     diff: Arc<RevisionDiff>,
+    /// A pinned commit can be reached from several file histories.
+    history_files: HashMap<PathBuf, PathBuf>,
     reads: HashMap<usize, gpui::Task<()>>,
     errors: HashMap<usize, String>,
     disk: Vec<Option<worktree::Stamp>>,
@@ -347,6 +349,7 @@ impl RevisionCards {
             title,
             repo,
             diff,
+            history_files: HashMap::new(),
             reads: HashMap::new(),
             errors: HashMap::new(),
             disk: Vec::new(),
@@ -365,6 +368,28 @@ impl RevisionCards {
     fn index_of(&self, path: &Path) -> Option<usize> {
         let path = self.repo.root.join(path);
         self.diff.entries.iter().position(|e| e.path == path)
+    }
+
+    fn bind_history_file(&mut self, then: &Path, now: &Path) -> Option<usize> {
+        if !matches!(self.title, RevisionTitle::Commit(_)) {
+            return None;
+        }
+        let ix = self.index_of(then)?;
+        self.history_files.insert(then.to_owned(), now.to_owned());
+        // A different file could already have occupied the destination
+        // in this commit. Its edit must prove its identity too.
+        self.history_files
+            .entry(now.to_owned())
+            .or_insert_with(|| now.to_owned());
+        Some(ix)
+    }
+
+    fn history_edit(&self, path: &Path) -> Option<GitEdit> {
+        Some(GitEdit::History {
+            current: self.history_files.get(path)?.clone(),
+            id: self.diff.target_id.clone()?,
+            path: path.to_owned(),
+        })
     }
 }
 
@@ -646,6 +671,25 @@ impl DiffView {
 
     pub fn revision_diff(&self) -> Option<&Arc<RevisionDiff>> {
         self.revision.as_ref().map(|revision| &revision.diff)
+    }
+
+    pub(crate) fn bind_history_file(&mut self, then: &Path, now: &Path, cx: &mut Context<Self>) {
+        let Some(cards) = &mut self.revision else {
+            return;
+        };
+        if let Some(ix) = cards.bind_history_file(then, now) {
+            // F4 and the pencil send the historical path. The file can
+            // still be edited even if that name no longer exists on disk.
+            self.sources[ix].path = Some(then.to_owned());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn git_edit(&self, path: &Path) -> GitEdit {
+        self.revision
+            .as_ref()
+            .and_then(|r| r.history_edit(path))
+            .unwrap_or_else(|| GitEdit::Working(path.to_owned()))
     }
 
     fn revision_entry(&self, ix: usize) -> Option<&StatusEntry> {
@@ -3126,6 +3170,56 @@ mod tests {
                     .eq(expected));
             }
         }
+    }
+
+    #[test]
+    fn history_edit_targets_survive_revealing_another_file_in_the_same_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let diff = Arc::new(RevisionDiff {
+            source_id: None,
+            target_id: Some("commit".into()),
+            entries: ["a/old", "b/old", "c/old"]
+                .map(|file| StatusEntry {
+                    path: root.join(file),
+                    old_path: None,
+                    status: Status::Added,
+                    staged: false,
+                    unstaged: false,
+                })
+                .to_vec(),
+        });
+        let mut cards = RevisionCards::new(
+            Repo { root: root.into() },
+            diff.clone(),
+            RevisionTitle::Commit("commit".into()),
+        );
+        let then = root.join("a/old");
+        let now = root.join("a/new");
+        assert_eq!(cards.bind_history_file(&then, &now), Some(0));
+        assert_eq!(
+            cards.bind_history_file(&root.join("b/old"), &root.join("b/new")),
+            Some(1)
+        );
+        assert_eq!(
+            cards.history_edit(&then),
+            Some(GitEdit::History {
+                id: "commit".into(),
+                path: then.clone(),
+                current: now.clone(),
+            })
+        );
+        assert_eq!(cards.history_edit(&root.join("c/old")), None);
+        assert_eq!(cards.index_of(&now), None);
+        assert_eq!(cards.sources()[0].key, then.to_string_lossy());
+        assert_eq!(diff.entries[0].path, then);
+        let mut comparison = RevisionCards::new(
+            Repo { root: root.into() },
+            diff,
+            RevisionTitle::Comparison("compare".into()),
+        );
+        assert_eq!(comparison.bind_history_file(&then, &now), None);
+        assert_eq!(comparison.history_edit(&then), None);
     }
 
     #[test]

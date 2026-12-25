@@ -23,7 +23,7 @@ use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use commit_list::{commit_row, CommitList, Lane};
-pub(crate) use commit_list::{CommitAction, CommitKey};
+pub(crate) use commit_list::{CommitAction, CommitKey, GitEdit};
 use gpui::{
     div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, ScrollHandle, SharedString, Window,
@@ -1325,7 +1325,7 @@ impl crate::list::ListKeys for GitTool {
         if let Some(NavRow::File(group, path)) = self.selected_row(cx) {
             match group {
                 FileGroup::Changes => cx.emit(GitToolEvent::OpenFile(path)),
-                FileGroup::Head => cx.emit(CommitAction::Edit(path)),
+                FileGroup::Head => cx.emit(CommitAction::Edit(GitEdit::Working(path))),
             }
         }
     }

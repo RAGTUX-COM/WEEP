@@ -178,7 +178,9 @@ impl Workspace {
                     this.git_pull_and_push(&crate::actions::GitPullAndPush, window, cx)
                 }
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
-                GitToolEvent::OpenFile(path) => this.edit_git_file(path.clone(), cx),
+                GitToolEvent::OpenFile(path) => {
+                    this.edit_git_file(crate::git_tool::GitEdit::Working(path.clone()), cx)
+                }
             },
         )
         .detach();
@@ -1027,7 +1029,8 @@ impl Workspace {
             DiffViewEvent::Open(path)
                 if view.read(cx).is_changed_files() || view.read(cx).revision_diff().is_some() =>
             {
-                this.edit_git_file(path.clone(), cx);
+                let edit = view.read(cx).git_edit(path);
+                this.edit_git_file(edit, cx);
             }
             DiffViewEvent::Open(path) => {
                 // The pencil had the focus in the diff's tab, which is now

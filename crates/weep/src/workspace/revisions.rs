@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::diff_view::RevisionTitle;
-use crate::git_tool::{CommitAction, CommitKey};
+use crate::git_tool::{CommitAction, CommitKey, GitEdit};
 use crate::menu::MenuEntry;
 use std::sync::Arc;
 use weep_git::{ResetMode, RevisionDiff};
@@ -94,13 +94,13 @@ impl Workspace {
                 });
                 self.show_menu(menu, cx);
             }
-            CommitAction::Edit(path) => self.edit_git_file(path.clone(), cx),
+            CommitAction::Edit(edit) => self.edit_git_file(edit.clone(), cx),
         }
     }
 
     /// The file on disk may have disappeared or become a link since the
     /// commit was selected. Check both keyboard and pencil requests here.
-    pub(super) fn edit_git_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn edit_git_file(&mut self, edit: GitEdit, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -108,7 +108,7 @@ impl Workspace {
         let data = repo.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { data.revision_edit_path(&path) })
+                .background_spawn(async move { edit.checked_path(&data) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if !this.current_revision(request, &repo) {
@@ -237,6 +237,9 @@ impl Workspace {
     ) {
         if history {
             self.history_tool.update(cx, |t, cx| {
+                if let Some((then, now)) = t.history_file(&key.id) {
+                    view.update(cx, |v, cx| v.bind_history_file(then, now, cx));
+                }
                 t.show_details(&key.id, diff, path.as_deref(), cx)
             });
         }

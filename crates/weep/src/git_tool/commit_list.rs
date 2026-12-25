@@ -22,6 +22,29 @@ impl From<&Commit> for CommitKey {
     }
 }
 
+/// Keep the name in the commit and the name selected in File History
+/// together until the worker has checked the current checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GitEdit {
+    Working(PathBuf),
+    History {
+        id: String,
+        path: PathBuf,
+        current: PathBuf,
+    },
+}
+
+impl GitEdit {
+    pub(crate) fn checked_path(self, repo: &Repo) -> anyhow::Result<PathBuf> {
+        match self {
+            Self::Working(path) => repo.revision_edit_path(&path),
+            Self::History { id, path, current } => {
+                repo.history_edit_path(&id, &path, &current, HISTORY_LIMIT)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum CommitAction {
     Open {
@@ -34,7 +57,7 @@ pub(crate) enum CommitAction {
         at: gpui::Point<gpui::Pixels>,
     },
     Group(gpui::Point<gpui::Pixels>),
-    Edit(PathBuf),
+    Edit(GitEdit),
 }
 
 impl EventEmitter<CommitAction> for GitTool {}
@@ -244,6 +267,13 @@ impl CommitList for HistoryTool {
 }
 
 impl HistoryTool {
+    pub(crate) fn history_file(&self, id: &str) -> Option<(&Path, &Path)> {
+        history_file(
+            self.log.matched_paths.get(id)?.as_path(),
+            self.file.as_deref()?,
+        )
+    }
+
     pub fn is_selected(&self, id: &str, cx: &App) -> bool {
         self.selected_id() == Some(id) && self.shown(cx).iter().any(|c| c.id == id)
     }
@@ -292,12 +322,14 @@ impl HistoryTool {
                         pin: *pin,
                     },
                     DetailsEvent::Edit(path) => {
-                        let at_commit = this.preview_path(&key.id);
-                        CommitAction::Edit(edit_path(
-                            path,
-                            at_commit.as_deref(),
-                            this.file.as_deref(),
-                        ))
+                        CommitAction::Edit(match this.history_file(&key.id) {
+                            Some((then, now)) if path == then || path == now => GitEdit::History {
+                                id: key.id.clone(),
+                                path: path.clone(),
+                                current: now.to_owned(),
+                            },
+                            _ => GitEdit::Working(path.clone()),
+                        })
                     }
                     DetailsEvent::Group(at) => CommitAction::Group(*at),
                 });
@@ -327,15 +359,9 @@ impl HistoryTool {
     }
 }
 
-/// F4 edits the tracked file under its current name, even if the old
-/// name has since been reused. Other files in that commit keep their paths.
-fn edit_path(path: &Path, at_commit: Option<&Path>, scope: Option<&Path>) -> PathBuf {
-    if let Some(file) = scope {
-        if at_commit == Some(path) && !path.starts_with(file) {
-            return file.to_owned();
-        }
-    }
-    path.to_owned()
+/// A folder's first matching child is a preview, never an edit alias.
+fn history_file<'a>(at_commit: &'a Path, scope: &'a Path) -> Option<(&'a Path, &'a Path)> {
+    (at_commit == scope || !at_commit.starts_with(scope)).then_some((at_commit, scope))
 }
 
 pub(super) fn matches(commit: &Commit, query: &str, author: Option<&AuthorFilter>) -> bool {
@@ -492,14 +518,16 @@ mod tests {
     }
 
     #[test]
-    fn editing_a_file_before_a_rename_does_not_redirect_siblings_or_directories() {
+    fn only_a_file_scope_can_bind_a_historical_path() {
         let old = Path::new("src/old");
         let now = Path::new("src/new");
-        let sibling = Path::new("src/b");
-        assert_eq!(edit_path(old, Some(old), Some(now)), now);
-        assert_eq!(edit_path(sibling, Some(old), Some(now)), sibling);
-        assert_eq!(edit_path(old, Some(old), Some(Path::new("src"))), old);
-        assert_eq!(edit_path(old, None, None), old);
+        assert_eq!(history_file(old, now), Some((old, now)));
+        assert_eq!(history_file(now, now), Some((now, now)));
+        assert_eq!(history_file(old, Path::new("src")), None);
+        assert_eq!(
+            history_file(old, Path::new("s")),
+            Some((old, Path::new("s")))
+        );
     }
 
     #[test]

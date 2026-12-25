@@ -241,6 +241,71 @@ impl Repo {
         Ok(path.to_owned())
     }
 
+    /// File History may come from another branch or a tab pinned before a
+    /// checkout. Only follow the selected name's current lifetime, never a
+    /// previous occupant of the same name or a copy's source.
+    pub fn history_edit_path(
+        &self,
+        id: &str,
+        at_commit: &Path,
+        current: &Path,
+        limit: usize,
+    ) -> Result<PathBuf> {
+        ensure!(full_id(id), "Invalid commit ID");
+        self.revision_relative(at_commit)?;
+        self.revision_edit_metadata(current)?;
+        let name = self.relative(current);
+        let indexed = git(&self.root, &[LITERAL, "ls-files", "-z", "--", &name])?;
+        ensure!(
+            indexed.strip_suffix(&[0]) == Some(name.as_bytes()),
+            "The selected file is no longer tracked or has an unresolved conflict"
+        );
+        // The same bounded walk as File History, with the change kind
+        // to distinguish a rename from deletion and recreation.
+        let out = git(
+            &self.root,
+            &[
+                LITERAL,
+                "log",
+                "--follow",
+                "-z",
+                "--name-status",
+                "--format=%x00%H",
+                &format!("-n{limit}"),
+                "--",
+                &name,
+            ],
+        )?;
+        let records = std::str::from_utf8(&out)?
+            .strip_prefix('\0')
+            .unwrap_or_default();
+        let mut expected = current.to_owned();
+        for record in records.split("\0\0") {
+            let Some((commit, changes)) = record.split_once("\0\n") else {
+                break;
+            };
+            let entries = revision_entries(changes.as_bytes(), &self.root)?;
+            let [entry] = entries.as_slice() else { break };
+            if entry.path != expected || entry.status == Status::Deleted {
+                break;
+            }
+            if commit == id && entry.path == at_commit {
+                return self.revision_edit_path(current);
+            }
+            match (&entry.status, &entry.old_path) {
+                (Status::Modified, _) => {}
+                (Status::Renamed, Some(old)) => expected = old.clone(),
+                _ => break,
+            }
+        }
+        anyhow::bail!(
+            "Cannot trace '{}' at {} to '{}' in this checkout. The name may have been reused.",
+            self.relative(at_commit),
+            &id[..7],
+            name
+        )
+    }
+
     pub fn working_text(&self, path: &Path) -> Result<String> {
         self.revision_text(None, path)
     }
@@ -291,6 +356,57 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::tests::TestRepo;
+
+    #[test]
+    fn file_history_edits_the_rename_even_after_the_old_name_is_taken() {
+        let Some(t) = TestRepo::new(&[("src/old", "fruit"), ("other/old", "sibling")]) else {
+            return;
+        };
+        let old = t.repo.root.join("src/old");
+        let now = t.repo.root.join("src/new name");
+        let id = t.git(&["rev-parse", "HEAD"]);
+        t.git(&["mv", "src/old", "src/new name"]);
+        t.git(&["commit", "-qm", "move"]);
+        let rename = t.git(&["rev-parse", "HEAD"]);
+        let edit = |path: &Path| t.repo.history_edit_path(id.trim(), &old, path, 10);
+        assert_eq!(edit(&now).unwrap(), now);
+        t.write("src/new name", "changed");
+        t.write("src/old", "unrelated");
+        t.git(&["add", "-A"]);
+        t.git(&["commit", "-qm", "reuse"]);
+        assert_eq!(edit(&now).unwrap(), now);
+        assert_eq!(
+            t.repo
+                .history_edit_path(rename.trim(), &now, &now, 10)
+                .unwrap(),
+            now
+        );
+        assert!(edit(&old).unwrap_err().to_string().contains("reused"));
+        assert!(edit(&t.repo.root.join("other/old")).is_err());
+        t.git(&["rm", "--cached", "-q", "src/new name"]);
+        assert!(edit(&now).is_err());
+    }
+
+    #[test]
+    fn a_pinned_file_history_never_opens_a_new_occupant_of_the_destination() {
+        let Some(t) = TestRepo::new(&[("a", "original")]) else {
+            return;
+        };
+        let original = t.git(&["rev-parse", "HEAD"]);
+        t.git(&["mv", "a", "b"]);
+        t.git(&["commit", "-qm", "move"]);
+        t.git(&["rm", "-q", "b"]);
+        t.git(&["commit", "-qm", "remove"]);
+        t.write("b", "replacement");
+        t.git(&["add", "b"]);
+        t.git(&["commit", "-qm", "replace"]);
+        let path = t.repo.root.join("b");
+        let error = t
+            .repo
+            .history_edit_path(original.trim(), &t.repo.root.join("a"), &path, 10)
+            .unwrap_err();
+        assert!(error.to_string().contains("reused"));
+    }
 
     #[cfg(windows)]
     #[test]
