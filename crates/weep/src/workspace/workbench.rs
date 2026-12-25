@@ -1520,17 +1520,11 @@ impl Workspace {
     /// The branch tag's menu (ninth pass): "+ Create New Branch..."
     /// (`git/new-branch`), then every local branch, the current one with a
     /// dot and its counts against the upstream; a row checks its branch out.
-    pub(super) fn show_branches(
-        &mut self,
-        at: Point<Pixels>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let m = *cx.global::<Metrics>();
-        let position = point(
-            at.x - px(m.branch_menu_offset_x),
-            px(m.toolbar_height + m.branch_menu_gap),
-        );
+    pub(super) fn show_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo.is_none() {
+            return;
+        }
+        let position = self.branch_anchor.position(window, cx);
         self.branches_menu(position, cx);
         self.menu_button = Some(crate::toolbar::Button::Branch);
     }
@@ -1540,18 +1534,52 @@ impl Workspace {
     /// rebase is stopped the menu is one row, "Resolve Conflicts..."
     /// (merge-13).
     fn branches_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        use super::branch_menu::BranchMenu;
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        if repo.operation().is_some() {
-            let weak = cx.weak_entity();
-            let entry = MenuEntry::custom("Resolve Conflicts...", move |window, cx| {
-                let _ = weak.update(cx, |this, cx| this.resolve_conflicts(window, cx));
+        let menu = cx.new(|cx| ContextMenu::loading("Loading branches…", position, cx));
+        let id = menu.entity_id();
+        self.show_menu(menu, cx);
+        cx.spawn(async move |this, cx| {
+            let (root, result) = cx
+                .background_spawn(async move {
+                    let result = BranchMenu::load(&repo);
+                    (repo.root, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Escape, another menu or even a second click on this tag
+                // retires the request. Never reopen it or take focus again.
+                let Some(menu) = this.menu.as_ref().filter(|m| m.entity_id() == id) else {
+                    return;
+                };
+                let entries = match result {
+                    _ if this.repo.as_ref().is_none_or(|repo| repo.root != root) => {
+                        vec![MenuEntry::disabled("Repository changed")]
+                    }
+                    BranchMenu::ResolveConflicts => {
+                        let weak = cx.weak_entity();
+                        vec![MenuEntry::custom(
+                            "Resolve Conflicts...",
+                            move |window, cx| {
+                                let _ =
+                                    weak.update(cx, |this, cx| this.resolve_conflicts(window, cx));
+                            },
+                        )]
+                    }
+                    BranchMenu::Branches { local, remote } => {
+                        this.branch_tag_rows(&local, remote, cx)
+                    }
+                    BranchMenu::Failed(error) => {
+                        eprintln!("weep: {error}");
+                        vec![MenuEntry::disabled("Cannot load branches")]
+                    }
+                };
+                menu.update(cx, |menu, cx| menu.finish_loading(entries, cx));
             });
-            self.open_menu(vec![entry], position, None, cx);
-            return;
-        }
-        self.branch_tag_menu(position, cx);
+        })
+        .detach();
     }
 
     /// Fleet's toast after a checkout (branch-11): a green check, "Checked
@@ -1606,22 +1634,14 @@ impl Workspace {
         self.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx);
     }
 
-    /// `git/branches`: the branch tag's menu, under the toolbar's middle
-    /// when no click says where the tag is.
+    /// The keyboard opens the menu at the same place as a click.
     pub(super) fn git_branches(
         &mut self,
         _: &GitBranches,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
-        let middle = window.viewport_size().width / 2.;
-        let position = point(
-            middle - px(m.branch_menu_offset_x),
-            px(m.toolbar_height + m.branch_menu_gap),
-        );
-        self.branches_menu(position, cx);
-        self.menu_button = Some(crate::toolbar::Button::Branch);
+        self.show_branches(window, cx);
     }
 
     /// What keeps the branch prompt open: nothing typed, or a name that

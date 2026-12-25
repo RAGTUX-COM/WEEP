@@ -204,6 +204,7 @@ pub struct ToolbarState {
     /// "Rename Workspace..."'s field in the name's place while it is open.
     pub name_menu: NameMenu,
     pub branch: Option<SharedString>,
+    pub branch_anchor: BranchAnchor,
     pub left_open: bool,
     pub bottom_open: bool,
     pub right_open: bool,
@@ -244,6 +245,41 @@ pub struct NameMenu {
     pub open: bool,
     pub rename: Option<gpui::Entity<crate::input::TextInput>>,
     pub on_click: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Where the branch menu opens, independent of the pointer or key used.
+/// A narrow toolbar can hide the tag entirely.
+#[derive(Clone, Default)]
+pub struct BranchAnchor(std::rc::Rc<std::cell::Cell<Option<Pixels>>>);
+
+impl BranchAnchor {
+    fn marker(&self, pad: f32) -> impl IntoElement {
+        let left = self.0.clone();
+        gpui::canvas(
+            move |b, _, _| left.set(Some(b.origin.x - px(pad))),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    pub fn position(&self, window: &Window, cx: &App) -> Point<Pixels> {
+        let x = self
+            .0
+            .get()
+            .unwrap_or_else(|| window.viewport_size().width / 2.);
+        if Skin::current(cx) == Skin::Tui {
+            // TUI menus round down to whole cells. Use the first cell's
+            // centre so snapping the marker to pixels can't lose a column.
+            let cell = skin::Cell::current(cx);
+            gpui::point(x + px(cell.w / 2.), tui_height(window, cx))
+        } else {
+            let m = cx.global::<Metrics>();
+            gpui::point(x, px(m.toolbar_height + m.branch_menu_gap))
+        }
+    }
 }
 
 /// A toolbar button with a popup of its own under it: the main menu, Goto's
@@ -631,12 +667,13 @@ pub fn render(
     theme: &Theme,
     m: &Metrics,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-    on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
+    on_branch: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     let theme = theme.clone();
     let m = *m;
     skin::with_window(move |window, cx| {
+        state.branch_anchor.0.set(None);
         let empty = (state.traffic_lights || state.caption == Caption::Linux)
             .then(|| empty_part(window, cx));
         if Skin::current(cx) == Skin::Tui {
@@ -954,9 +991,10 @@ fn text_widths(window: &Window, text: &str) -> (f32, f32) {
 fn branch_tag(
     branch: SharedString,
     label_width: f32,
+    anchor: &BranchAnchor,
     theme: &Theme,
     m: &Metrics,
-    on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    on_branch: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let pad = metrics_name_pad(m);
     div()
@@ -977,19 +1015,21 @@ fn branch_tag(
         .cursor_pointer()
         .hover(|s| s.bg(theme.ghost_hovered))
         .tooltip(Tooltip::text(format!("Current Branch: {branch}")))
-        .on_click(move |event, window, cx| {
+        .on_click(move |_, window, cx| {
             if may_open(Button::Branch, cx) {
-                on_branch(event.position(), window, cx)
+                on_branch(window, cx)
             }
         })
         .child(icon("weep/git-branch", m.icon_size, theme.icon_primary))
         .child(
             div()
+                .relative()
                 .ml(px(m.title_branch_icon_gap))
                 .max_w(px(label_width))
                 .min_w_0()
                 .overflow_hidden()
-                .child(crate::label::fitted(branch)),
+                .child(crate::label::fitted(branch))
+                .child(anchor.marker(pad)),
         )
 }
 
@@ -1003,7 +1043,7 @@ fn render_fleet(
     cx: &mut App,
     empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-    on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
+    on_branch: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     // Fleet stripes the panel's band in the toggle while that panel shows,
@@ -1187,7 +1227,16 @@ fn render_fleet(
         .branch
         .clone()
         .zip(fit.and_then(|f| f.branch))
-        .map(|(branch, label_width)| branch_tag(branch, label_width, theme, m, on_branch));
+        .map(|(branch, label_width)| {
+            branch_tag(
+                branch,
+                label_width,
+                &state.branch_anchor,
+                theme,
+                m,
+                on_branch,
+            )
+        });
     let title = fit.map(|fit| {
         div()
             .absolute()
@@ -1610,7 +1659,7 @@ fn render_tui(
     window: &Window,
     empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-    on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
+    on_branch: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     let rows = tui_rows(
@@ -1845,11 +1894,12 @@ fn render_tui(
             div().flex().child(div().w(cell.cols(2))).child(
                 tui_cell_button("branch-tag", cols, cell, theme)
                     .tooltip(Tooltip::text(format!("Current Branch: {branch}")))
-                    .on_click(move |event, window, cx| {
+                    .on_click(move |_, window, cx| {
                         if may_open(Button::Branch, cx) {
-                            on_branch(event.position(), window, cx)
+                            on_branch(window, cx)
                         }
                     })
+                    .child(state.branch_anchor.marker(0.))
                     .child(paint_branch(cell, mark))
                     .child(div().w(px(cell.w)))
                     .child(branch),

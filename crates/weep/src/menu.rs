@@ -353,12 +353,35 @@ pub enum MenuEvent {
     Activated,
 }
 
+/// Count arrows while the rows are loading. From no selection the first
+/// Down means the first row (0), the first Up means the last (-1).
+#[derive(Default)]
+struct PendingSelection(Option<isize>);
+
+impl PendingSelection {
+    fn step(&mut self, forward: bool) {
+        self.0 = Some(if forward {
+            self.0.map_or(0, |row| row + 1)
+        } else {
+            self.0.unwrap_or(0) - 1
+        });
+    }
+
+    fn resolve(self, rows: &[usize]) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
+        }
+        Some(rows[self.0?.rem_euclid(rows.len() as isize) as usize])
+    }
+}
+
 pub struct ContextMenu {
     entries: Vec<MenuEntry>,
     /// Where the menu's top-left corner goes, in window coordinates; moved
     /// inside the window when it would not fit.
     position: Point<Pixels>,
     selected: Option<usize>,
+    loading: Option<PendingSelection>,
     focus_handle: FocusHandle,
     /// The view to give the focus back to, and to dispatch the action on.
     return_focus: Option<FocusHandle>,
@@ -374,6 +397,7 @@ pub struct ContextMenu {
     scale: f32,
     /// The rows, which scroll when the menu is cut to the window's height.
     scroll: ScrollHandle,
+    tui_scroll: skin::RowScroll,
     /// A submenu's parent menu and the row it opened from: the Fleet skin
     /// places the submenu beside that row each frame, and the parent gets
     /// the keys back when the submenu closes from the keyboard.
@@ -419,6 +443,7 @@ impl ContextMenu {
             entries,
             position,
             selected: None,
+            loading: None,
             focus_handle: cx.focus_handle(),
             return_focus,
             child: None,
@@ -426,6 +451,7 @@ impl ContextMenu {
             border: 1.,
             scale: 1.,
             scroll: ScrollHandle::new(),
+            tui_scroll: skin::RowScroll::default(),
             parent: None,
             filter: None,
             max_width: None,
@@ -433,6 +459,30 @@ impl ContextMenu {
             from_right: false,
             chord_room: false,
         }
+    }
+
+    /// Only arrows carry over to the live menu. Never run Enter on an
+    /// action the user couldn't see when they pressed it.
+    pub(crate) fn loading(
+        label: &'static str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut menu = Self::new(vec![MenuEntry::disabled(label)], position, None, cx);
+        menu.loading = Some(PendingSelection::default());
+        menu
+    }
+
+    pub(crate) fn finish_loading(&mut self, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {
+        let Some(pending) = self.loading.take() else {
+            return;
+        };
+        self.entries = entries;
+        self.selected = pending.resolve(&self.selectable_indices());
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix);
+        }
+        cx.notify();
     }
 
     /// The position names the menu's top-right corner, not its top-left.
@@ -546,6 +596,7 @@ impl ContextMenu {
         }
         self.close_child(cx);
         self.scroll.set_offset(Point::default());
+        self.tui_scroll.reset();
         self.entries = entries;
         self.selected = if query.trim().is_empty() {
             None
@@ -632,6 +683,10 @@ impl ContextMenu {
     /// Fleet's menu: no row at first, the first Down the first row, Up
     /// from the first the last (the lists' wrapping, `list.rs`).
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(pending) = &mut self.loading {
+            pending.step(forward);
+            return;
+        }
         let rows = self.selectable_indices();
         let Some(next) = crate::list::wrap_among(&rows, self.selected, forward) else {
             return;
@@ -859,9 +914,11 @@ impl ContextMenu {
         // Fleet skin places it each frame from this menu (`placement`).
         let position = if Skin::current(cx) == Skin::Tui {
             let cell = Cell::current(cx);
+            let row =
+                ix.saturating_sub(self.tui_scroll.top) + if self.filter.is_some() { 2 } else { 0 };
             let position = point(
                 self.laid.origin.x + self.laid.size.width - px(cell.w),
-                self.laid.origin.y + cell.rows(ix),
+                self.laid.origin.y + cell.rows(row),
             );
             match &filter {
                 Some(_) => position - point(px(0.), cell.rows(2)),
@@ -1682,9 +1739,15 @@ impl ContextMenu {
             origin: point(left, top),
             size: Size { width, height },
         };
+        let total = self.entries.len();
+        let visible = rows.saturating_sub(head + 2);
+        crate::file_tree::reveal_rows(&mut self.tui_scroll, self.selected, total, visible);
+        let start = self.tui_scroll.top;
         let mut rules: Vec<usize> = self
             .entries
             .iter()
+            .skip(start)
+            .take(visible)
             .enumerate()
             .filter(|(_, e)| matches!(e, MenuEntry::Separator))
             .map(|(ix, _)| ix + 1 + head)
@@ -1706,6 +1769,8 @@ impl ContextMenu {
             .entries
             .iter()
             .enumerate()
+            .skip(start)
+            .take(visible)
             .map(|(ix, entry)| {
                 let (label, shortcut, enabled, submenu, row_icon) = match entry {
                     MenuEntry::Separator => {
@@ -1898,6 +1963,14 @@ impl ContextMenu {
         .on_action(cx.listener(Self::cancel))
         .on_action(cx.listener(Self::left))
         .on_action(cx.listener(Self::right))
+        .on_scroll(cx.listener(move |this, event, window, cx| {
+            cx.stop_propagation();
+            if this.tui_scroll.wheel(event, cell, total, visible) {
+                this.selected = None;
+                this.scroll_rows(event, window, cx);
+                cx.notify();
+            }
+        }))
         .on_mouse_down_out(move |event, window, cx| {
             close.update(cx, |this, cx| {
                 if !this.contains(event.position, cx) {
@@ -1927,6 +2000,22 @@ impl ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_during_loading_match_live_navigation_and_skip_disabled_rows() {
+        for rows in [&[][..], &[2][..], &[0, 2, 5][..]] {
+            for keys in ["", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU"] {
+                let mut pending = PendingSelection::default();
+                let mut selected = None;
+                for key in keys.bytes() {
+                    let forward = key == b'D';
+                    pending.step(forward);
+                    selected = crate::list::wrap_among(rows, selected, forward);
+                }
+                assert_eq!(pending.resolve(rows), selected, "{keys} on {rows:?}");
+            }
+        }
+    }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
         entries

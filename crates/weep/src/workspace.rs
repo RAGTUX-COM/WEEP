@@ -1245,6 +1245,7 @@ pub struct Workspace {
     menu: Option<Entity<ContextMenu>>,
     /// The toolbar button the open menu hangs under, if one opened it.
     menu_button: Option<toolbar::Button>,
+    branch_anchor: toolbar::BranchAnchor,
     /// Where the toolbar laid out its gear (the settings menu hangs from it).
     settings_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The open Keymap or Theme selector (`settings_menu.rs`).
@@ -1589,6 +1590,7 @@ impl Workspace {
             goto_return: None,
             menu: None,
             menu_button: None,
+            branch_anchor: Default::default(),
             settings_bounds: Default::default(),
             selector: None,
             shortcut_dialog: None,
@@ -7164,6 +7166,7 @@ impl Render for Workspace {
                     },
                 },
                 branch: self.branch.clone(),
+                branch_anchor: self.branch_anchor.clone(),
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
                 right_open: self.panels[2].open,
@@ -7194,9 +7197,7 @@ impl Render for Workspace {
             },
             {
                 let entity = entity.clone();
-                move |at, window, cx| {
-                    entity.update(cx, |this, cx| this.show_branches(at, window, cx))
-                }
+                move |window, cx| entity.update(cx, |this, cx| this.show_branches(window, cx))
             },
             move |_, _, cx| entity.update(cx, |this, cx| this.lightning_clicked(cx)),
         );

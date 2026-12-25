@@ -857,10 +857,8 @@ pub mod metrics {
     /// in the same corner.
     pub const RUN_TAB_BADGE: f32 = 7.;
     pub const RUN_TAB_RUNNING_DOT: f32 = 5.;
-    /// The branch tag's menu (ninth pass): 0.67 under the toolbar; its left
-    /// about 20 left of the click (the tag's icon, estimate).
+    /// The branch menu opens under the toolbar at the label's padded left edge.
     pub const BRANCH_MENU_GAP: f32 = 0.67;
-    pub const BRANCH_MENU_OFFSET_X: f32 = 20.;
     /// The Git and History tools (ninth pass). The field's top is at y 76,
     /// 1 under where WEEP's panel body begins; 24 tall. The island splits in
     /// two equal blocks. On Windows the publish button and heading line
@@ -2604,7 +2602,6 @@ scaled_metrics!(
     run_tab_badge = RUN_TAB_BADGE,
     run_tab_running_dot = RUN_TAB_RUNNING_DOT,
     branch_menu_gap = BRANCH_MENU_GAP,
-    branch_menu_offset_x = BRANCH_MENU_OFFSET_X,
     git_field_top = GIT_FIELD_TOP,
     git_lower_x = GIT_LOWER_X,
     git_field_height = GIT_FIELD_HEIGHT,

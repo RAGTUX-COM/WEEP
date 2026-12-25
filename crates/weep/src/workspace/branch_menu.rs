@@ -21,7 +21,53 @@
 
 use super::*;
 use crate::menu::{MenuEntry, MenuIcon, RowExtra};
-use weep_git::{BranchRow, RemoteBranch};
+use weep_git::{BranchRow, RemoteBranch, Repo};
+
+/// Only data crosses from the Git worker. Actions and theme colours belong
+/// to the menu that is still open when the result arrives.
+pub(super) enum BranchMenu {
+    ResolveConflicts,
+    Branches {
+        local: Vec<BranchRow>,
+        remote: Vec<(RemoteBranch, String)>,
+    },
+    Failed(String),
+}
+
+impl BranchMenu {
+    pub(super) fn load(repo: &Repo) -> Self {
+        if repo.operation().is_some() {
+            return Self::ResolveConflicts;
+        }
+        let local = match repo.branch_rows() {
+            Ok(rows) => rows,
+            Err(error) => return Self::Failed(format!("{error:#}")),
+        };
+        let remote = remote_counts(&local, repo.remote_branch_rows());
+        Self::Branches { local, remote }
+    }
+}
+
+/// The first local branch in menu order wins if several track the same
+/// upstream. origin/HEAD shows the counts of the branch it points to.
+fn remote_counts(local: &[BranchRow], remote: Vec<RemoteBranch>) -> Vec<(RemoteBranch, String)> {
+    let mut tracking = std::collections::HashMap::new();
+    for row in local {
+        if let Some(name) = row.upstream.as_deref() {
+            tracking.entry(name).or_insert(row);
+        }
+    }
+    remote
+        .into_iter()
+        .map(|branch| {
+            let counts = tracking
+                .get(branch.resolved_name())
+                .map(|row| row.counts_text())
+                .unwrap_or_else(|| "↑0 ↓0".to_string());
+            (branch, counts)
+        })
+        .collect()
+}
 
 #[derive(Clone)]
 enum BranchTarget {
@@ -30,29 +76,36 @@ enum BranchTarget {
 }
 
 impl Workspace {
-    /// The menu at `position` (the tag's click, the Git tool's chip,
-    /// `git/branches`).
-    pub(super) fn branch_tag_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
+    pub(super) fn branch_tag_rows(
+        &self,
+        rows: &[BranchRow],
+        remotes: Vec<(RemoteBranch, String)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
         let theme = cx.global::<Theme>().clone();
         let mut entries: Vec<MenuEntry> =
             MenuEntry::labelled("Create New Branch...", "git/new-branch", cx)
                 .into_iter()
                 .collect();
         if let Some(MenuEntry::Item(item)) = entries.first_mut() {
+            // A preview can replace the menu's old focus target. Like
+            // "New Branch from…", open the prompt in this workspace directly.
+            let current = rows
+                .iter()
+                .find(|row| row.current)
+                .map(|row| row.name.clone())
+                .or_else(|| self.branch.as_ref().map(ToString::to_string))
+                .unwrap_or_else(|| "HEAD".to_string());
+            item.on_select = Some(Rc::new(
+                self.branch_prompt(BranchStart::Current(current), cx),
+            ));
             item.icon = Some(MenuIcon {
                 path: "expui/general/add".into(),
                 color: theme.icon_primary,
                 glyph: "+",
             });
         }
-        let rows = repo.branch_rows().unwrap_or_else(|e| {
-            eprintln!("weep: {e:#}");
-            Vec::new()
-        });
-        for row in &rows {
+        for row in rows {
             let target = BranchTarget::Local(row.name.clone());
             let mut entry = MenuEntry::custom(row.name.clone(), self.checkout_fn(target, cx));
             if let Some(extra) = entry.extra_mut() {
@@ -81,16 +134,10 @@ impl Workspace {
             extra.hide_on_search = true;
         }
         remote.push(fetch);
-        let remotes = repo.remote_branch_rows();
         if !remotes.is_empty() {
             remote.push(MenuEntry::Separator);
         }
-        for branch in remotes {
-            let counts = rows
-                .iter()
-                .find(|r| r.upstream.as_deref() == Some(branch.resolved_name()))
-                .map(BranchRow::counts_text)
-                .unwrap_or_else(|| "↑0 ↓0".to_string());
+        for (branch, counts) in remotes {
             let mut entry = MenuEntry::custom(
                 branch.name.clone(),
                 self.checkout_fn(BranchTarget::Remote(branch), cx),
@@ -105,7 +152,7 @@ impl Workspace {
             "Search",
             remote,
         ));
-        self.open_menu(entries, position, None, cx);
+        entries
     }
 
     /// Keep the exact row the user chose until git runs off the UI thread.
@@ -146,6 +193,20 @@ impl Workspace {
         .detach();
     }
 
+    fn branch_prompt(
+        &self,
+        from: BranchStart,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let weak = cx.weak_entity();
+        move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let kind = PromptKind::NewBranch { from: from.clone() };
+                this.open_prompt(kind, "", Vec::new(), window, cx)
+            });
+        }
+    }
+
     /// A branch's "⋮" rows (more-03, more-07, more-10).
     fn branch_more_rows(&self, row: &BranchRow, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let theme = cx.global::<Theme>().clone();
@@ -154,6 +215,13 @@ impl Workspace {
                 let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
                 if let MenuEntry::Item(item) = &mut entry {
                     item.enabled = enabled;
+                    // These actions also belong to the workspace, even if
+                    // the view focused before opening the menu has gone.
+                    let workspace = self.focus_handle.clone();
+                    let action = item.action.boxed_clone();
+                    item.on_select = Some(Rc::new(move |window, cx| {
+                        workspace.dispatch_action(action.as_ref(), window, cx);
+                    }));
                 }
                 Some(entry)
             };
@@ -167,16 +235,9 @@ impl Workspace {
             .flatten()
             .collect();
         }
-        let weak = cx.weak_entity();
-        let from = BranchStart::Branch(row.name.clone());
         let mut rows = vec![MenuEntry::custom(
             format!("New Branch from '{}'", row.name),
-            move |window, cx| {
-                let from = from.clone();
-                let _ = weak.update(cx, |this, cx| {
-                    this.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx)
-                });
-            },
+            self.branch_prompt(BranchStart::Branch(row.name.clone()), cx),
         )];
         rows.extend(Self::comparison_rows(
             BranchStart::Branch(row.name.clone()),
@@ -316,5 +377,38 @@ impl Workspace {
         self.notifications.update(cx, |n, cx| {
             n.push_with_link(Level::Success, title, ("Restore".into(), restore), cx)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_head_and_its_target_use_the_first_tracking_branch() {
+        let local = |name: &str, ahead| BranchRow {
+            name: name.into(),
+            current: name == "main",
+            upstream: Some("origin/main".into()),
+            remote: None,
+            counts: Some(weep_git::AheadBehind { ahead, behind: 1 }),
+            time: 0,
+        };
+        let remote = |name: &str| RemoteBranch {
+            name: name.into(),
+            target: (name == "origin/HEAD").then(|| "origin/main".into()),
+            time: 0,
+        };
+        let rows = remote_counts(
+            &[local("main", 2), local("other", 5)],
+            vec![
+                remote("origin/HEAD"),
+                remote("origin/main"),
+                remote("origin/dev"),
+            ],
+        );
+        assert_eq!(rows[0].1, "↑2 ↓1");
+        assert_eq!(rows[1].1, "↑2 ↓1");
+        assert_eq!(rows[2].1, "↑0 ↓0");
     }
 }
