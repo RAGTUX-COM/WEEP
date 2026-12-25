@@ -12,6 +12,10 @@ fn full_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn full_branch_ref(name: &str) -> bool {
+    name.starts_with("refs/heads/") || name.starts_with("refs/remotes/")
+}
+
 fn revision_entries(out: &[u8], root: &Path) -> Result<Vec<StatusEntry>> {
     let records = std::str::from_utf8(out).context("A changed path is not UTF-8")?;
     // Git uses '/' only. A literal '\' aliases a different file on Windows,
@@ -57,15 +61,41 @@ impl Repo {
     /// A full branch ref or a short name (local first, then remote).
     /// Exact ref lookup avoids resolving a tag or revision expression.
     pub fn compare_branch(&self, name: &str, working_tree: bool) -> Result<RevisionDiff> {
+        self.compare_to_current(self.branch_tip(name)?, working_tree)
+    }
+
+    fn branch_tip(&self, name: &str) -> Result<String> {
         let lookup = |full: &str| git(&self.root, &["show-ref", "--hash", "--verify", full]);
-        let out = if name.starts_with("refs/heads/") || name.starts_with("refs/remotes/") {
+        let out = if full_branch_ref(name) {
             lookup(name)
         } else {
             lookup(&format!("refs/heads/{name}"))
                 .or_else(|_| lookup(&format!("refs/remotes/{name}")))
         }
         .with_context(|| format!("Cannot find branch {name}"))?;
-        self.compare_to_current(std::str::from_utf8(&out)?.trim().to_owned(), working_tree)
+        Ok(std::str::from_utf8(&out)?.trim().to_owned())
+    }
+
+    /// The commit ID and original text for Current File. Use the absolute
+    /// path at that commit, which can differ from the open document's name.
+    pub fn compare_file_text(&self, reference: &str, path: &Path) -> Result<(String, String)> {
+        let id = if full_branch_ref(reference) {
+            self.branch_tip(reference)?
+        } else {
+            ensure!(
+                full_id(reference),
+                "Expected a full branch ref or commit ID"
+            );
+            reference.to_owned()
+        };
+        let (commit, _) = self.commit_and_parent(&id)?;
+        // A 40-digit prefix in a SHA-256 repository is still an abbreviation.
+        ensure!(
+            commit.eq_ignore_ascii_case(&id),
+            "Expected a full commit ID"
+        );
+        let text = self.revision_text(Some(&commit), path)?;
+        Ok((commit, text))
     }
 
     fn commit_and_parent(&self, id: &str) -> Result<(String, Option<String>)> {
@@ -214,11 +244,12 @@ impl Repo {
 
     fn tree_bytes(&self, id: &str, rel: &Path) -> Result<Vec<u8>> {
         ensure!(id == "HEAD" || full_id(id), "Invalid commit ID");
+        ensure!(rel.to_str().is_some(), "File name is not UTF-8");
         let name = self.relative(rel);
         let out = git(&self.root, &[LITERAL, "ls-tree", "-lz", id, "--", &name])?;
         let (header, listed) = std::str::from_utf8(&out)?
             .split_once('\t')
-            .context("Missing file in commit")?;
+            .with_context(|| format!("Missing file in commit {id}: {name}"))?;
         ensure!(
             listed.strip_suffix('\0') == Some(&name),
             "Unexpected file in commit"
@@ -375,6 +406,12 @@ mod tests {
         t.git(&["add", "-A"]);
         t.git(&["commit", "-qm", "reuse"]);
         assert_eq!(edit(&now).unwrap(), now);
+        let log = t.repo.commit_log(None, Some(&now), 10).unwrap();
+        let original = &log.matched_paths[id.trim()];
+        assert_eq!(
+            t.repo.compare_file_text(id.trim(), original).unwrap(),
+            (id.trim().to_owned(), "fruit".to_owned())
+        );
         assert_eq!(
             t.repo
                 .history_edit_path(rename.trim(), &now, &now, 10)
@@ -484,6 +521,37 @@ mod tests {
     }
 
     #[test]
+    fn current_file_reads_one_literal_path_from_an_exact_commit() {
+        let text = "café\r\nвторая строка\n";
+        let Some(t) = TestRepo::new(&[("src/[x]", text), ("src/x", "other"), ("-empty", "")])
+        else {
+            return;
+        };
+        let id = t.repo.head_id().unwrap();
+        let read = |r: &str, name: &str| t.repo.compare_file_text(r, &t.repo.root.join(name));
+        t.write("src/[x]", "on disk");
+        assert_eq!(read(&id, "src/[x]").unwrap(), (id.clone(), text.to_owned()));
+        assert_eq!(read(&id, "-empty").unwrap().1, "");
+        let error = read(&id, "missing").unwrap_err().to_string();
+        assert!(error.contains("missing") && error.contains(&id), "{error}");
+        assert!(read(&id, "src/../src/x").is_err());
+        assert!(t.repo.compare_file_text(&id, Path::new("src/x")).is_err());
+
+        let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+        for bad in [
+            "trunk",
+            "HEAD",
+            "--help",
+            "refs/heads/trunk~0",
+            "refs/heads/trunk:src/x",
+            &id[..7],
+            tree.trim(),
+        ] {
+            assert!(read(bad, "src/x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn comparisons_distinguish_branches_tags_head_and_the_work_tree() {
         let Some(t) = TestRepo::new(&[("a", "initial"), ("b", "initial")]) else {
             return;
@@ -501,6 +569,16 @@ mod tests {
         t.write("a", "edited again");
         t.write("b", "unstaged only");
         t.write("ignore", "untracked");
+
+        let read = |r: &str| t.repo.compare_file_text(r, &t.repo.root.join("a"));
+        let initial = (base.clone(), "initial".to_owned());
+        assert_eq!(read("refs/heads/feature").unwrap(), initial);
+        assert_eq!(read("refs/remotes/origin/feature").unwrap(), initial);
+        assert_eq!(
+            read("refs/heads/origin/feature").unwrap(),
+            (t.repo.head_id().unwrap(), "committed".to_owned())
+        );
+        assert!(read("refs/tags/feature").is_err());
 
         let saved = t.repo.compare_branch("feature", false).unwrap();
         assert_eq!(saved.source_id.as_ref(), Some(&base));
@@ -585,6 +663,13 @@ mod tests {
         ]);
         t.git(&["commit", "-qm", "files"]);
         let saved = t.repo.commit_diff("HEAD").unwrap();
+        let tip = saved.target_id.as_deref().unwrap();
+        for name in ["binary", "large", "link", "module"] {
+            assert!(t
+                .repo
+                .compare_file_text(tip, &t.repo.root.join(name))
+                .is_err());
+        }
         for diff in [&live, &saved] {
             for (name, reason) in [("binary", "binary"), ("large", "4 MiB")] {
                 let err = t
