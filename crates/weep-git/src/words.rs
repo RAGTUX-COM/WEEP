@@ -146,21 +146,44 @@ pub fn word_diff(old: &str, new: &str) -> Vec<WordChange> {
 /// `\n`), relative to the line's start, without the whitespace at their
 /// ends; a line no range touches gets none.
 pub fn line_pieces(text: &str, ranges: &[Range<usize>]) -> Vec<Vec<Range<usize>>> {
+    line_pieces_by(text, ranges, |r| r, |_, part| part)
+}
+
+/// Split one side of a diff without losing which change owns each piece.
+/// Word changes are ordered and disjoint, so a line only visits its own
+/// changes and the first one beyond it. Other callers may supply ranges
+/// in arbitrary order, in which case output still follows their order.
+pub fn line_pieces_by<T, U>(
+    text: &str,
+    mut changes: &[T],
+    range: impl Fn(&T) -> &Range<usize>,
+    piece: impl Fn(&T, Range<usize>) -> U,
+) -> Vec<Vec<U>> {
+    let ordered = changes
+        .windows(2)
+        .all(|pair| range(&pair[0]).start <= range(&pair[1]).start);
     let mut out = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
         let end = start + line.len();
         let mut pieces = Vec::new();
-        for r in ranges {
+        while changes.first().is_some_and(|c| range(c).end <= start) {
+            changes = &changes[1..];
+        }
+        for change in changes {
+            let r = range(change);
+            if ordered && r.start >= end {
+                break;
+            }
             let (s, e) = (r.start.max(start), r.end.min(end));
             if s >= e {
                 continue;
             }
-            let piece = &text[s..e];
-            let lead = piece.len() - piece.trim_start().len();
-            let trail = piece.len() - piece.trim_end().len();
-            if lead + trail < piece.len() {
-                pieces.push(s + lead - start..e - trail - start);
+            let part = &text[s..e];
+            let lead = part.len() - part.trim_start().len();
+            let trail = part.len() - part.trim_end().len();
+            if lead + trail < part.len() {
+                pieces.push(piece(change, s + lead - start..e - trail - start));
             }
         }
         out.push(pieces);
@@ -243,6 +266,32 @@ mod tests {
         let r = 4..text.len() - 1;
         assert_eq!(line_pieces(text, &[r]), vec![vec![4..6], vec![4..9]]);
         assert_eq!(line_pieces("x\ny", &[]), vec![vec![], vec![]]);
+    }
+
+    #[test]
+    fn pieces_keep_their_change_across_crlf_and_blank_lines() {
+        let text = "π; кот\r\n \n\u{2003}猫! \n";
+        let cat = text.find('猫').unwrap();
+        let ranges = [
+            (0..2, 'a'),
+            (2..2, 'b'),
+            (3..cat + 3, 'c'),
+            (cat + 3..text.len(), 'd'),
+        ];
+        let rows = line_pieces_by(text, &ranges, |c| &c.0, |c, part| (part, c.1));
+        assert_eq!(
+            rows,
+            vec![
+                vec![(0..2, 'a'), (4..10, 'c')],
+                vec![],
+                vec![(3..6, 'c'), (6..7, 'd')],
+                vec![],
+            ]
+        );
+        assert_eq!(
+            line_pieces("a b\nc", &[2..5, 0..3]),
+            vec![vec![2..3, 0..3], vec![0..1]]
+        );
     }
 
     #[test]

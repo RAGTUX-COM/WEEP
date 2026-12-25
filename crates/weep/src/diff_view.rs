@@ -251,28 +251,10 @@ fn change_words(
         (_, true) => Tone::Deleted,
         _ => Tone::Modified,
     };
-    let side = |text: &str, ranges: Vec<(std::ops::Range<usize>, Tone)>| {
-        let mut rows: Vec<Vec<(std::ops::Range<usize>, Tone)>> =
-            vec![Vec::new(); text.split('\n').count()];
-        for (range, tone) in ranges.into_iter().filter(|(r, _)| !r.is_empty()) {
-            for (row, pieces) in weep_git::line_pieces(text, &[range])
-                .into_iter()
-                .enumerate()
-            {
-                rows[row].extend(pieces.into_iter().map(|p| (p, tone)));
-            }
-        }
-        rows
-    };
+    let piece = |change: &weep_git::WordChange, part| (part, tone(change));
     (
-        side(
-            &a,
-            changes.iter().map(|c| (c.old.clone(), tone(c))).collect(),
-        ),
-        side(
-            &b,
-            changes.iter().map(|c| (c.new.clone(), tone(c))).collect(),
-        ),
+        weep_git::words::line_pieces_by(&a, &changes, |c| &c.old, piece),
+        weep_git::words::line_pieces_by(&b, &changes, |c| &c.new, piece),
     )
 }
 
