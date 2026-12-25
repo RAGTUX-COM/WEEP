@@ -1611,10 +1611,20 @@ impl Repo {
     /// A file or group's checkbox stages the rest, or resets every path
     /// already staged. Unchecking a rename must undo the deletion as well.
     pub fn toggle_staging(&self, entries: &[&StatusEntry]) -> Result<()> {
-        let action = if entries.iter().all(|e| e.fully_staged()) {
-            IndexAction::Unstage
-        } else {
+        self.set_staging(entries, !entries.iter().all(|e| e.fully_staged()))
+    }
+
+    /// The file menu offers both Add and Unstage on a partially staged
+    /// row. Keep both paths of a rename under the same checks as a toggle.
+    pub fn set_staging(&self, entries: &[&StatusEntry], staged: bool) -> Result<()> {
+        anyhow::ensure!(
+            entries.iter().all(|e| e.status != Status::Conflict),
+            "Mark conflicts resolved before staging"
+        );
+        let action = if staged {
             IndexAction::Stage
+        } else {
+            IndexAction::Unstage
         };
         self.update_entries(entries, action)
     }
@@ -2506,6 +2516,34 @@ mod tests {
     }
 
     const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+    #[test]
+    fn either_menu_action_can_finish_a_partial_rename_without_touching_other_files() {
+        for add in [false, true] {
+            let Some(t) = TestRepo::new(&[("a", TEN), ("keep", "first\n")]) else {
+                return;
+            };
+            t.git(&["mv", "a", "b"]);
+            t.write("keep", "staged\n");
+            t.git(&["add", "keep"]);
+            t.write("keep", "on disk\n");
+            let changed = format!("{TEN}11\n");
+            t.write("b", &changed);
+            let row = t.entry("b");
+            assert!(row.staged && row.unstaged);
+            t.repo.set_staging(&[&row], add).unwrap();
+            assert_eq!(t.read("b"), changed);
+            assert_eq!(t.index("keep"), "staged\n");
+            assert_eq!(t.read("keep"), "on disk\n");
+            if add {
+                assert_eq!(t.index("b"), changed);
+                assert!(t.git(&["ls-files", "a"]).is_empty());
+            } else {
+                assert_eq!(t.index("a"), TEN);
+                assert!(t.git(&["ls-files", "b"]).is_empty());
+            }
+        }
+    }
 
     #[test]
     fn unchecking_a_rename_unstages_both_paths_and_preserves_the_work_tree() {
