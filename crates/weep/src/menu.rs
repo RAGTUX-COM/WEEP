@@ -326,15 +326,21 @@ fn offset_of(
         .sum()
 }
 
-/// What a query adds to a filter menu's rows (the path chip: the tracked
-/// files that match).
-pub type SearchFn = Rc<dyn Fn(&str) -> Vec<MenuEntry>>;
+/// Search a large list off the UI thread. Only the matching labels cross
+/// back to the menu, where their actions can capture views.
+pub(crate) struct MenuSearch {
+    pub find: std::sync::Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>,
+    pub add: Rc<dyn Fn(&mut Vec<MenuEntry>, String)>,
+}
 
 /// A filter menu's field and every row it filters.
 struct MenuFilter {
     input: Entity<TextInput>,
     all: Vec<MenuEntry>,
-    search: Option<SearchFn>,
+    /// Text and arrows are accepted even before the first read returns.
+    awaiting_rows: bool,
+    search: Option<MenuSearch>,
+    search_task: Option<gpui::Task<()>>,
     /// Whether any row sits in a section (the frame then ends closer).
     sections: bool,
     /// The search row's form (a magnifier, the text, a rule under it; the
@@ -359,6 +365,10 @@ pub enum MenuEvent {
 struct PendingSelection(Option<isize>);
 
 impl PendingSelection {
+    fn for_query(query: &str) -> Self {
+        Self((!query.trim().is_empty()).then_some(0))
+    }
+
     fn step(&mut self, forward: bool) {
         self.0 = Some(if forward {
             self.0.map_or(0, |row| row + 1)
@@ -511,65 +521,56 @@ impl ContextMenu {
         self
     }
 
-    /// A menu that starts with a field whose `placeholder` names what it
-    /// filters ("Branch", "Path", "Author"); `search` adds rows for a query.
-    pub fn with_filter(
-        entries: Vec<MenuEntry>,
+    /// History chips use a boxed field. A submenu (Remote Branches)
+    /// uses Fleet's search row. Both receive keys in their own window.
+    pub(crate) fn with_filter(
+        mut self,
         placeholder: impl Into<SharedString>,
-        search: Option<SearchFn>,
-        position: Point<Pixels>,
-        return_focus: Option<FocusHandle>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::filtered(
-            entries,
-            placeholder,
-            search,
-            false,
-            position,
-            return_focus,
-            cx,
-        )
-    }
-
-    /// A filter menu with its field as a boxed field (`with_filter`) or as
-    /// Fleet's search row (`search_row`).
-    fn filtered(
-        entries: Vec<MenuEntry>,
-        placeholder: impl Into<SharedString>,
-        search: Option<SearchFn>,
-        search_row: bool,
-        position: Point<Pixels>,
-        return_focus: Option<FocusHandle>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
-        let subscription =
-            cx.subscribe(
-                &input,
-                |this: &mut Self, _, event: &InputEvent, cx| match event {
-                    InputEvent::Changed => this.refilter(cx),
-                    InputEvent::Submit { .. } => this.submit_from_field(cx),
-                    InputEvent::Cancel => this.dismiss_from_field(cx),
-                    InputEvent::Tab { .. } => {}
-                },
-            );
-        let sections = entries.iter().any(|e| matches!(e, MenuEntry::Section(_)));
-        let mut menu = ContextMenu::new(
-            entries.iter().map(MenuEntry::clone_entry).collect(),
-            position,
-            return_focus,
-            cx,
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Changed => this.refilter(cx),
+                InputEvent::Submit { .. } => this.submit_from_field(window, cx),
+                InputEvent::Cancel => this.dismiss_from_field(window, cx),
+                InputEvent::Tab { .. } => {}
+            },
         );
-        menu.filter = Some(MenuFilter {
+        self.filter = Some(MenuFilter {
             input,
-            all: entries,
-            search,
-            sections,
-            search_row,
+            all: self.entries.iter().map(MenuEntry::clone_entry).collect(),
+            awaiting_rows: self.loading.is_some(),
+            search: None,
+            search_task: None,
+            sections: self
+                .entries
+                .iter()
+                .any(|e| matches!(e, MenuEntry::Section(_))),
+            search_row: self.parent.is_some(),
             _subscription: subscription,
         });
-        menu
+        self
+    }
+
+    pub(crate) fn finish_filter_loading(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        search: Option<MenuSearch>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(filter) = &mut self.filter else {
+            return;
+        };
+        filter.sections = entries.iter().any(|e| matches!(e, MenuEntry::Section(_)));
+        filter.all = entries;
+        filter.awaiting_rows = false;
+        filter.search = search;
+        // Keep the text and arrow keys entered while the rows were loading.
+        self.apply_filter(cx);
     }
 
     /// Whether the keys are with this menu (its frame or its field).
@@ -587,47 +588,65 @@ impl ContextMenu {
         let Some(filter) = &self.filter else {
             return;
         };
-        let query = filter.input.read(cx).text().to_string();
-        let mut entries = filter_entries(&filter.all, &query);
-        if let Some(search) = &filter.search {
-            if !query.trim().is_empty() {
-                entries.extend(search(&query));
-            }
-        }
+        self.loading = Some(PendingSelection::for_query(filter.input.read(cx).text()));
         self.close_child(cx);
         self.scroll.set_offset(Point::default());
         self.tui_scroll.reset();
-        self.entries = entries;
-        self.selected = if query.trim().is_empty() {
-            None
-        } else {
-            self.selectable_indices().first().copied()
+        self.apply_filter(cx);
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(filter) = &mut self.filter else {
+            return;
         };
+        if filter.awaiting_rows {
+            return;
+        }
+        // Dropping the old task cancels its reply, including when the field
+        // is cleared or the menu closes.
+        filter.search_task = None;
+        let query = filter.input.read(cx).text().trim();
+        let mut entries = filter_entries(&filter.all, query);
+        let Some(search) = filter.search.as_ref().filter(|_| !query.is_empty()) else {
+            self.finish_loading(entries, cx);
+            return;
+        };
+        let query = query.to_owned();
+        let find = search.find.clone();
+        let add = search.add.clone();
+        self.entries = vec![MenuEntry::disabled("Searching…")];
+        self.selected = None;
+        filter.search_task = Some(cx.spawn(async move |menu, cx| {
+            let hits = cx.background_spawn(async move { find(&query) }).await;
+            let _ = menu.update(cx, |menu, cx| {
+                for label in hits {
+                    if !entries
+                        .iter()
+                        .any(|e| e.label().is_some_and(|l| l.as_ref() == label.as_str()))
+                    {
+                        add(&mut entries, label);
+                    }
+                }
+                menu.finish_loading(entries, cx);
+            });
+        }));
         cx.notify();
     }
 
     /// Enter in the field: the selected row, else the first.
-    fn submit_from_field(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self
+    fn submit_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self
             .selected
-            .or_else(|| self.selectable_indices().first().copied())
-        else {
-            return;
-        };
-        let entity = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| {
-                    entity.update(cx, |this, cx| this.activate(ix, window, cx));
-                });
-            }
-        });
+            .or_else(|| self.entries.iter().position(MenuEntry::selectable))
+        {
+            self.activate(ix, window, cx);
+        }
     }
 
     /// Escape in the field closes the menu. A search row with text clears
     /// it first, and a second Escape closes every menu in the chain (Fleet,
     /// remote-03, remote-05).
-    fn dismiss_from_field(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(filter) = self.filter.as_ref().filter(|f| f.search_row) {
             if !filter.input.read(cx).is_empty() {
                 // The row selected stays selected (remote-03).
@@ -647,28 +666,11 @@ impl ContextMenu {
                 return;
             }
             if self.parent.is_some() {
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.restore_focus(window, cx);
-                                cx.emit(MenuEvent::Activated);
-                            });
-                        });
-                    }
-                });
+                self.close_chain(window, cx);
                 return;
             }
         }
-        let entity = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, cx| {
-                    entity.update(cx, |this, cx| this.dismiss(window, cx));
-                });
-            }
-        });
+        self.dismiss(window, cx);
     }
 
     fn selectable_indices(&self) -> Vec<usize> {
@@ -735,7 +737,7 @@ impl ContextMenu {
     /// Row `ix`'s submenu or "⋮" menu open at once, holding the keys with
     /// its first row selected (a filter menu's field takes them instead).
     fn open_into(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_child(ix, cx);
+        self.open_child(ix, window, cx);
         let Some((owner, child, _)) = &self.child else {
             return;
         };
@@ -785,7 +787,7 @@ impl ContextMenu {
             .as_ref()
             .is_some_and(|(_, c, _)| c.read(cx).chain_focused(window, cx));
         if submenu {
-            self.open_child(ix, cx);
+            self.open_child(ix, window, cx);
         } else if open.is_none() {
             return;
         } else {
@@ -853,7 +855,7 @@ impl ContextMenu {
                 }
                 cx.emit(MenuEvent::Activated);
             }
-            Some(MenuEntry::Submenu { .. }) => self.open_child(ix, cx),
+            Some(MenuEntry::Submenu { .. }) => self.open_child(ix, window, cx),
             _ => {}
         }
     }
@@ -874,7 +876,7 @@ impl ContextMenu {
     }
 
     /// Both a chevron and a "⋮" open a child owned by the row.
-    fn open_child(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn open_child(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) {
         if self
             .child
             .as_ref()
@@ -896,7 +898,7 @@ impl ContextMenu {
         };
         let entries = entries.iter().map(MenuEntry::clone_entry).collect();
         self.child.take();
-        self.spawn_child(ix, entries, filter, cx);
+        self.spawn_child(ix, entries, filter, window, cx);
     }
 
     /// A child menu for row `ix` beside it: a plain one, or a filter menu
@@ -907,6 +909,7 @@ impl ContextMenu {
         ix: usize,
         entries: Vec<MenuEntry>,
         filter: Option<SharedString>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         // The tui skin places the submenu once, on cells: its first row
@@ -931,21 +934,13 @@ impl ContextMenu {
         let parent = cx.weak_entity();
         let chord_room = self.chord_room;
         let child = cx.new(|cx| {
-            let mut menu = match filter {
-                Some(placeholder) => ContextMenu::filtered(
-                    entries,
-                    placeholder,
-                    None,
-                    true,
-                    position,
-                    return_focus,
-                    cx,
-                ),
-                None => ContextMenu::new(entries, position, return_focus, cx),
-            };
+            let mut menu = ContextMenu::new(entries, position, return_focus, cx);
             menu.parent = Some((parent, ix));
             menu.chord_room = chord_room;
-            menu
+            match filter {
+                Some(placeholder) => menu.with_filter(placeholder, window, cx),
+                None => menu,
+            }
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
             MenuEvent::Activated => cx.emit(MenuEvent::Activated),
@@ -996,7 +991,7 @@ impl ContextMenu {
     }
 
     /// A filter menu with the boxed field (the History chips' form).
-    fn boxed_filter(&self) -> bool {
+    pub(crate) fn boxed_filter(&self) -> bool {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
@@ -2004,15 +1999,21 @@ mod tests {
     #[test]
     fn arrows_during_loading_match_live_navigation_and_skip_disabled_rows() {
         for rows in [&[][..], &[2][..], &[0, 2, 5][..]] {
-            for keys in ["", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU"] {
-                let mut pending = PendingSelection::default();
-                let mut selected = None;
-                for key in keys.bytes() {
-                    let forward = key == b'D';
-                    pending.step(forward);
-                    selected = crate::list::wrap_among(rows, selected, forward);
+            for query in ["", " ", "main"] {
+                for keys in ["", "U", "D", "UUD", "UD", "DU", "DDDDD", "UUUU"] {
+                    let mut pending = PendingSelection::for_query(query);
+                    let mut selected = rows.first().copied().filter(|_| !query.trim().is_empty());
+                    for key in keys.bytes() {
+                        let forward = key == b'D';
+                        pending.step(forward);
+                        selected = crate::list::wrap_among(rows, selected, forward);
+                    }
+                    assert_eq!(
+                        pending.resolve(rows),
+                        selected,
+                        "{keys} on {rows:?} for {query:?}"
+                    );
                 }
-                assert_eq!(pending.resolve(rows), selected, "{keys} on {rows:?}");
             }
         }
     }
