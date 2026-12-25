@@ -87,9 +87,9 @@ struct DragGhost {
 }
 
 impl Render for DragGhost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_file_tree(window, cx);
         if Skin::current(cx) == Skin::Tui {
             let (glyph, color) = if self.icon == "expui/nodes/folder" {
                 ("▸", theme.icon_secondary)
@@ -99,7 +99,7 @@ impl Render for DragGhost {
             return crate::workspace::tui_ghost(glyph, color, &self.title, false, &theme, &m, cx);
         }
         div()
-            .h(px(m.tree_row_height - 2. * m.tree_row_inset))
+            .h(px(m.tree_row_wash))
             .px(px(m.popup_row_pad_x))
             .flex()
             .items_center()
@@ -1054,7 +1054,12 @@ impl FileTree {
 
     /// Typing in the tree: a printable char extends the search, Backspace
     /// takes one back. Runs only for keys no binding took.
-    fn key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.renaming.is_some() {
             return;
         }
@@ -1063,7 +1068,7 @@ impl FileTree {
         // search; `/` opens it (`list::vim_list_key`).
         if self.query.is_empty() && !self.vim_slash && crate::vim::lists(cx) {
             let g = std::mem::take(&mut self.vim_g);
-            let page = self.visible_rows(cx);
+            let page = self.visible_rows(window, cx);
             if let Some(key) = crate::list::vim_list_key(ks, g, page) {
                 use crate::list::{Move, VimListKey};
                 cx.stop_propagation();
@@ -1127,11 +1132,11 @@ impl FileTree {
     }
 
     /// How many rows the tree shows: a page for PageUp and PageDown.
-    fn visible_rows(&self, cx: &App) -> usize {
+    fn visible_rows(&self, window: &Window, cx: &App) -> usize {
         if Skin::current(cx) == Skin::Tui {
             return self.tui_grid.1.max(1);
         }
-        let m = cx.global::<Metrics>();
+        let m = Metrics::for_file_tree(window, cx);
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
         (f32::from(height) / m.tree_row_height).floor().max(1.) as usize
     }
@@ -1144,21 +1149,21 @@ impl FileTree {
         self.arrow(self.rows.len().saturating_sub(1), cx);
     }
 
-    fn page_up(&mut self, _: &TreePageUp, _: &mut Window, cx: &mut Context<Self>) {
+    fn page_up(&mut self, _: &TreePageUp, window: &mut Window, cx: &mut Context<Self>) {
         let to = page_target(
             self.cursor_row(),
             self.rows.len(),
-            self.visible_rows(cx),
+            self.visible_rows(window, cx),
             false,
         );
         self.arrow(to, cx);
     }
 
-    fn page_down(&mut self, _: &TreePageDown, _: &mut Window, cx: &mut Context<Self>) {
+    fn page_down(&mut self, _: &TreePageDown, window: &mut Window, cx: &mut Context<Self>) {
         let to = page_target(
             self.cursor_row(),
             self.rows.len(),
-            self.visible_rows(cx),
+            self.visible_rows(window, cx),
             true,
         );
         self.arrow(to, cx);
@@ -1665,7 +1670,7 @@ impl FileTree {
             // the fill stays where the wheel left it until another redraw.
             None => div()
                 .id(ElementId::NamedInteger("tree-row-body".into(), ix as u64))
-                .h_full()
+                .h(px(m.tree_row_wash))
                 .w_full()
                 .flex()
                 .items_center()
@@ -1741,8 +1746,10 @@ impl FileTree {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(text_color)
-                                .when(is_root && cfg!(target_os = "windows"), |d| {
-                                    d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(if is_root && cfg!(target_os = "windows") {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    crate::theme::UI_LABEL_WEIGHT
                                 })
                                 .children(marked.into_iter().enumerate().flat_map(|(i, n)| {
                                     let separator = (i > 0).then(|| {
@@ -1769,14 +1776,13 @@ impl FileTree {
                 }))
                 .into_any_element(),
         };
-        // The row keeps the 26 px pitch; the background inside it is 24 tall
-        // (Windows probe), so the hover and selection washes sit 1 px in.
+        // Keep the entire row clickable, including the gap between highlights.
         let lead = self.highlight.or(self.selected) == Some(ix);
         div()
             .id(id)
             .when(lead, |d| d.child(self.menu_anchor.child()))
             .h(px(tui.map_or(m.tree_row_height, |(cell, _, _)| cell.h)))
-            .when(tui.is_none(), |d| d.py(px(m.tree_row_inset)))
+            .when(tui.is_none(), |d| d.pt(px(m.tree_row_inset)))
             .w_full()
             .cursor_pointer()
             .when(not_renaming, |d| {
@@ -2043,9 +2049,7 @@ impl Render for FileTree {
             None
         };
         let theme = cx.global::<Theme>().clone();
-        let mut m = *cx.global::<Metrics>();
-        // The rename row's focus border on this window's device pixels.
-        m.input_focus_border = f32::from(crate::theme::device_line(window, m.input_focus_border));
+        let m = Metrics::for_file_tree(window, cx);
         let focused = self.focus_handle.is_focused(window);
         let count = self.rows.len();
         let entity = cx.entity();

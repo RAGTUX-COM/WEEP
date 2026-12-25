@@ -422,9 +422,9 @@ pub mod metrics {
     pub const BUTTON_RADIUS: f32 = 4.;
     /// The keyboard focus ring: 2 px of `focusOutline` outside a 1 px `border.focused` (batch 2).
     pub const FOCUS_OUTLINE: f32 = 2.;
-    pub const TREE_ROW_HEIGHT: f32 = 26.;
-    /// The selected or hovered row's background is 24 tall inside the 26 px pitch.
+    pub const TREE_ROW_WASH: f32 = 24.;
     pub const TREE_ROW_INSET: f32 = 1.;
+    pub const TREE_ROW_HEIGHT: f32 = TREE_ROW_WASH + 2. * TREE_ROW_INSET;
     pub const TREE_ROW_RADIUS: f32 = 4.;
     pub const TREE_ROOT_PAD_LEFT: f32 = 14.;
     pub const TREE_PAD_LEFT: f32 = 5.;
@@ -2421,6 +2421,7 @@ scaled_metrics!(
     focus_outline = FOCUS_OUTLINE,
     tree_row_height = TREE_ROW_HEIGHT,
     tree_row_inset = TREE_ROW_INSET,
+    tree_row_wash = TREE_ROW_WASH,
     tree_row_radius = TREE_ROW_RADIUS,
     tree_root_pad_left = TREE_ROOT_PAD_LEFT,
     tree_pad_left = TREE_PAD_LEFT,
@@ -3301,6 +3302,36 @@ impl Metrics {
         } else {
             m
         }
+    }
+
+    pub fn for_file_tree(window: &Window, cx: &gpui::App) -> Self {
+        let mut m = Self::for_window(window, cx);
+        if cfg!(target_os = "windows") {
+            m.windows_file_tree(window.scale_factor())
+        } else {
+            m.input_focus_border = f32::from(device_line(window, m.input_focus_border));
+            m
+        }
+    }
+
+    fn windows_file_tree(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        // A 3 px gap has a different leading inset at 130% and 150%.
+        // Snap the highlight, the whole gap and the leading inset separately.
+        self.tree_row_wash = snap(self.tree_row_wash);
+        self.tree_row_height = self.tree_row_wash + snap(2. * self.tree_row_inset);
+        self.tree_row_inset = snap(self.tree_row_inset);
+        // Anchor columns to the panel, independent of the highlight's edge.
+        let root = snap(self.panel_pad_x + self.tree_root_pad_left);
+        let icon = snap(2. * self.panel_pad_x);
+        let name =
+            snap(self.panel_pad_x + self.tree_pad_left + self.icon_size + self.tree_icon_gap);
+        self.panel_pad_x = (self.panel_pad_x * scale).floor() / scale;
+        self.tree_root_pad_left = root - self.panel_pad_x;
+        self.tree_pad_left = icon - self.panel_pad_x;
+        self.icon_size = snap(self.icon_size);
+        self.tree_icon_gap = name - icon - self.icon_size;
+        self
     }
 
     fn windows_menu(mut self, scale: f32) -> Self {
@@ -4961,6 +4992,45 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn windows_tree_highlight_and_navigation_follow_the_measured_rows() {
+        for (zoom, wash, pitch) in [
+            (0.8, 19., 21.),
+            (0.9, 22., 24.),
+            (1., 24., 26.),
+            (1.1, 26., 28.),
+            (1.2, 29., 31.),
+            (1.3, 31., 34.),
+            (1.5, 36., 39.),
+            (1.7, 41., 44.),
+        ] {
+            let m = Metrics::at(zoom).windows_file_tree(1.);
+            assert_eq!(m.tree_row_height, pitch, "pitch at {zoom}");
+            assert_eq!(m.tree_row_wash, wash, "wash at {zoom}");
+            assert_eq!(
+                m.tree_row_height,
+                Metrics::at(zoom).windows_controls(1.).git_row
+            );
+        }
+        assert_eq!(Metrics::at(1.3).windows_file_tree(1.).tree_row_inset, 1.);
+        assert_eq!(Metrics::at(1.5).windows_file_tree(1.).tree_row_inset, 2.);
+    }
+
+    #[test]
+    fn windows_tree_name_column_stays_put_when_the_highlight_grows() {
+        for (zoom, inset, icon, name) in [
+            (0.9, 5., 11., 29.),
+            (1.1, 6., 13., 35.),
+            (1.3, 7., 16., 42.),
+            (1.5, 9., 18., 48.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.).windows_file_tree(1.);
+            assert_eq!(m.panel_pad_x, inset);
+            assert_eq!(inset + m.tree_pad_left, icon);
+            assert_eq!(icon + m.icon_size + m.tree_icon_gap, name);
         }
     }
 
