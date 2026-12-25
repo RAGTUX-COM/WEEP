@@ -1,7 +1,72 @@
 //! The right gutter tracks the index against disk. The surrounding
 //! HEAD-to-document change can also contain lines already staged.
 
+use super::{DiffRow, Metrics};
 use weep_git::{IndexDiff, PatchHunk};
+
+/// Distances from the centre divider. Keep the two columns independent:
+/// only the right column has to make room for a staging checkbox.
+pub(super) struct Columns {
+    pub old_width: f32,
+    pub old_gap: f32,
+    pub arrow_centre: f32,
+    pub new_width: f32,
+    pub new_end: f32,
+    pub text_start: f32,
+}
+
+pub(super) fn digits(rows: &[DiffRow]) -> usize {
+    rows.iter()
+        .filter_map(|row| match row {
+            DiffRow::Pair { old, new, .. } => Some(
+                old.as_ref()
+                    .map_or(0, |s| s.number)
+                    .max(new.as_ref().map_or(0, |s| s.number)),
+            ),
+            DiffRow::Collapsed(_) => None,
+        })
+        .max()
+        .unwrap_or(1)
+        .ilog10() as usize
+        + 1
+}
+
+impl Columns {
+    pub fn new(m: &Metrics, digits: usize, advance: f32, staging: bool) -> Self {
+        let number = (advance * digits as f32).ceil();
+        if cfg!(target_os = "windows") {
+            // Both "1" and "12" start at the same left edge. Keep
+            // the checkbox at its baseline for one- and two-digit files.
+            let old_width = number.max(m.checkbox);
+            let old_gap = (m.diff_old_gutter - old_width).max(m.diff_wash_inset);
+            let new_width = if staging && digits <= 2 {
+                m.checkbox
+            } else {
+                number
+            };
+            let new_end = (4. * m.diff_wash_inset + new_width).max(number + 2. * m.diff_wash_inset);
+            Self {
+                old_width,
+                old_gap,
+                arrow_centre: old_gap + old_width / 2.,
+                new_width: new_width.max(number),
+                new_end,
+                text_start: new_end + m.diff_wash_inset,
+            }
+        } else {
+            let width = m.diff_number_width.max(number);
+            let extra = width - m.diff_number_width;
+            Self {
+                old_width: width,
+                old_gap: m.diff_old_number_right,
+                arrow_centre: m.diff_old_number_right,
+                new_width: width,
+                new_end: m.diff_new_number_right + extra,
+                text_start: m.diff_new_text_x + extra,
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mark {
@@ -65,6 +130,31 @@ impl<'a> Marks<'a> {
 mod tests {
     use super::*;
     use weep_git::parse_patches;
+
+    #[test]
+    fn a_wide_file_or_large_font_never_overlaps_the_code() {
+        let m = Metrics::at(1.);
+        let c = Columns::new(&m, 6, 14., true);
+        assert!(c.old_width >= 84. && c.new_width >= 84.);
+        assert!(c.new_end > c.new_width && c.text_start > c.new_end);
+        assert!(c.old_gap > 0.);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn only_a_working_card_reserves_the_stage_button() {
+        let m = Metrics::at(1.);
+        let live = Columns::new(&m, 1, 9., true);
+        let double = Columns::new(&m, 2, 9., true);
+        let history = Columns::new(&m, 1, 9., false);
+        assert_eq!(live.new_end, 38.);
+        assert_eq!(double.text_start, live.text_start);
+        assert_eq!(history.text_start, live.text_start - (m.checkbox - 9.));
+        assert_eq!(
+            live.old_width + live.old_gap,
+            double.old_width + double.old_gap
+        );
+    }
 
     fn index(headers: &str) -> IndexDiff {
         let patch = format!("diff --git a/x b/x\n{headers}");

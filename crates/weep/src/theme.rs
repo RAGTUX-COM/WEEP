@@ -185,10 +185,8 @@ pub mod metrics {
     /// (estimate: Fleet opens a closed panel by a drag from the window's edge,
     /// user report 2026-12-08; the strip's depth is unmeasured).
     pub const PANEL_EDGE_GRIP: f32 = 4.;
-    /// The window's right margin: 6 on Windows, where the islands and the
-    /// scrollbar end at 1274 in a 1280 window (batches 1 and 3); 8 on macOS,
-    /// where Fleet's end at 1272 like its left margin (fifteenth pass), and on
-    /// Linux (M10 pass, editor probe).
+    /// Windows at 150% display scaling (batches 1 and 3): the right island
+    /// ends at 1274 in a 1280 window. At native DPI both margins match.
     pub const ISLAND_MARGIN_RIGHT: f32 = if cfg!(windows) { 6. } else { 8. };
     pub const ISLAND_RADIUS: f32 = 8.;
     /// Fleet's Files island in a fresh 1280 × 800 window (Windows probe, batch 1).
@@ -1086,6 +1084,9 @@ pub mod metrics {
     pub const DIFF_NEW_NUMBER_RIGHT: f32 = 35.33;
     pub const DIFF_NEW_TEXT_X: f32 = 42.;
     pub const DIFF_NUMBER_WIDTH: f32 = 28.;
+    pub const DIFF_OLD_GUTTER: f32 = 32.;
+    pub const DIFF_MARKER_WIDTH: f32 = 4.;
+    pub const DIFF_DELETION_HEIGHT: f32 = 3.;
     pub const DIFF_COLLAPSED_ROW: f32 = 42.;
     pub const DIFF_CARD_GAP: f32 = 14.;
     pub const DIFF_CARD_RADIUS: f32 = 6.;
@@ -2688,6 +2689,9 @@ scaled_metrics!(
     diff_new_number_right = DIFF_NEW_NUMBER_RIGHT,
     diff_new_text_x = DIFF_NEW_TEXT_X,
     diff_number_width = DIFF_NUMBER_WIDTH,
+    diff_old_gutter = DIFF_OLD_GUTTER,
+    diff_marker_width = DIFF_MARKER_WIDTH,
+    diff_deletion_height = DIFF_DELETION_HEIGHT,
     diff_collapsed_row = DIFF_COLLAPSED_ROW,
     diff_card_gap = DIFF_CARD_GAP,
     diff_card_radius = DIFF_CARD_RADIUS,
@@ -3344,6 +3348,11 @@ impl Metrics {
         self.diff_collapsed_row = snap(self.diff_collapsed_row);
         self.diff_strip = snap(self.diff_strip);
         self.diff_card_gap = snap(self.diff_card_gap);
+        self.diff_wash_inset = snap(self.diff_wash_inset);
+        self.diff_old_gutter = snap(self.diff_old_gutter);
+        if scale == 1. {
+            self.island_margin_right = snap(self.island_margin);
+        }
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
         self.windows_tabs(scale)
@@ -4909,6 +4918,17 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_island_edges_use_the_current_displays_metrics() {
+        let m = Metrics::at(1.1);
+        assert_eq!(m.windows_controls(1.).island_margin_right, 9.);
+        assert_eq!(
+            m.windows_controls(1.5).island_margin_right,
+            m.island_margin_right
+        );
+        assert_eq!(m.windows_controls(1.).island_margin_right, 9.);
+    }
 
     #[test]
     fn windows_controls_follow_fleet_at_each_zoom() {

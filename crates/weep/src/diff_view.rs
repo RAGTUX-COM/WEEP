@@ -44,6 +44,7 @@ use weep_syntax::{Highlighter, Language, Span};
 
 mod amend;
 mod gutter;
+mod line_end;
 mod merge;
 mod worktree;
 pub use merge::MergeAct;
@@ -1060,7 +1061,7 @@ impl DiffView {
                 continue;
             };
             self.merges.remove(&key);
-            let (mut rows, ops) = self.comparison(
+            let (mut rows, changes) = self.comparison(
                 old.as_deref(),
                 new.as_deref(),
                 hunks.as_deref(),
@@ -1091,8 +1092,7 @@ impl DiffView {
                     self.docs.shown.remove(&key);
                 }
             }
-            // The same runs `build_rows` numbers: one change per run.
-            self.changes.insert(key, changes_from_ops(&ops));
+            self.changes.insert(key, changes);
         }
         let merges = &self.merges;
         self.merge_editors.retain(|key, _| merges.contains_key(key));
@@ -1109,7 +1109,7 @@ impl DiffView {
         hunks: Option<&[weep_git::Hunk]>,
         language: Option<Language>,
         cx: &App,
-    ) -> (Vec<DiffRow>, Vec<LineOp>) {
+    ) -> (Vec<DiffRow>, Vec<Change>) {
         let theme = cx.global::<Theme>();
         let mut old_lines = old.map(lines).unwrap_or_default();
         let mut new_lines = new.map(lines).unwrap_or_default();
@@ -1142,10 +1142,17 @@ impl DiffView {
             }
             (None, None) => {}
         }
+        let changes = changes_from_ops(&ops);
+        let final_line = Skin::current(cx) != Skin::Tui
+            && old.is_some_and(|s| s.ends_with('\n'))
+            && new.is_some_and(|s| s.ends_with('\n'));
+        if final_line {
+            line_end::align(&mut ops, &old_lines, &new_lines);
+        }
         let side = |lines: &[Line], spans: &[Span], row: usize| -> Side {
             styled_side(lines, spans, row, theme, cx)
         };
-        let rows = build_rows(&ops, |op| match op {
+        let mut rows = build_rows(&ops, |op| match op {
             LineOp::Keep(o, n) => (
                 Some(side(&old_lines, &old_spans, o)),
                 Some(side(&new_lines, &new_spans, n)),
@@ -1153,7 +1160,10 @@ impl DiffView {
             LineOp::Remove(o) => (Some(side(&old_lines, &old_spans, o)), None),
             LineOp::Add(n) => (None, Some(side(&new_lines, &new_spans, n))),
         });
-        (rows, ops)
+        if final_line {
+            line_end::finish(&mut rows);
+        }
+        (rows, changes)
     }
 
     /// The open documents' texts, by path (the workspace hands every one
@@ -1919,9 +1929,11 @@ impl DiffView {
         // A conflicted file has no checkbox and its icon stands where the
         // box would; while a conflict is left no file has one (merge-03).
         let conflict = Self::is_conflict(source);
-        if let Some(entry) = revision {
+        let bare_icon = conflict || (revision.is_some() && self.amend.is_some());
+        if bare_icon {
+            // The read-only section below pending changes has no status column.
+        } else if let Some(entry) = revision {
             header = header.child(status_mark(entry.status, theme, m).w(px(m.checkbox)));
-        } else if conflict {
         } else if let Some(entry) = source.entry.clone().filter(|_| !merging) {
             let stage = entity.clone();
             let state = CheckState::of([&entry]);
@@ -1945,7 +1957,7 @@ impl DiffView {
         header = header
             .child(
                 div()
-                    .ml(px(if conflict {
+                    .ml(px(if bare_icon {
                         0.
                     } else {
                         m.diff_card_icon_x - m.diff_card_check_x - m.checkbox
@@ -2078,33 +2090,50 @@ impl DiffView {
             .child(header);
         if open {
             card = card.child(div().h(px(m.diff_strip)).flex_shrink_0());
-            let body = match merge_card {
-                Some(merge) => self.merge_body(ix, merge, theme, m, cx),
-                None if display.is_some() && rows.is_none() => self
-                    .read_message(ix, theme)
-                    .px(px(m.diff_card_inset))
-                    .into_any_element(),
-                None => div()
-                    .flex()
-                    .flex_col()
-                    .font_family(theme.mono_font.clone())
-                    .text_size(px(font_size))
-                    .line_height(px(m.diff_row))
-                    .children(
-                        rows.into_iter()
-                            .flatten()
-                            .enumerate()
-                            .map(|(r, row)| self.render_row(ix, r, row, theme, m, cx)),
-                    )
-                    .into_any_element(),
-            };
+            let body =
+                match merge_card {
+                    Some(merge) => self.merge_body(ix, merge, theme, m, cx),
+                    None if display.is_some() && rows.is_none() => self
+                        .read_message(ix, theme)
+                        .px(px(m.diff_card_inset))
+                        .into_any_element(),
+                    None => {
+                        let rows = rows.map(Vec::as_slice).unwrap_or_default();
+                        let columns = gutter::Columns::new(
+                            m,
+                            gutter::digits(rows),
+                            self.advance,
+                            source.entry.is_some() && !merging,
+                        );
+                        div()
+                            .flex()
+                            .flex_col()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(font_size))
+                            .line_height(px(m.diff_row))
+                            .children(rows.iter().enumerate().map(|(r, row)| {
+                                self.render_row((ix, r), row, &columns, theme, m, cx)
+                            }))
+                            .into_any_element()
+                    }
+                };
             card = card.child(if merge_card.is_none() {
+                // The stroke grows inward over the row ends. The space
+                // reserved for it stays one logical pixel on each side.
                 div()
+                    .relative()
                     .rounded(px(m.diff_card_radius))
-                    .border_1()
-                    .border_color(theme.border)
+                    .p(px(crate::theme::metrics::CONTROL_BORDER))
                     .overflow_hidden()
                     .child(body)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(m.diff_card_radius))
+                            .border(px(m.control_border))
+                            .border_color(theme.island_background.blend(theme.border)),
+                    )
                     .into_any_element()
             } else {
                 body
@@ -2116,9 +2145,9 @@ impl DiffView {
     /// One row of the side-by-side diff, or the wavy fold between runs.
     fn render_row(
         &self,
-        card: usize,
-        r: usize,
+        (card, r): (usize, usize),
         row: &DiffRow,
+        columns: &gutter::Columns,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
@@ -2146,7 +2175,7 @@ impl DiffView {
                 hunk,
                 marker,
                 look,
-                ..
+                changed,
             } => {
                 let text_of = new
                     .as_ref()
@@ -2159,12 +2188,12 @@ impl DiffView {
                 let advance = self.advance;
                 let number = |side: &Side| {
                     div()
-                        .w(px(m.diff_number_width))
+                        .w(px(columns.old_width))
                         .flex_shrink_0()
                         .text_color(theme.line_number)
                         .font_family(theme.mono_font.clone())
                         .flex()
-                        .justify_end()
+                        .when(!cfg!(target_os = "windows"), |d| d.justify_end())
                         .child(SharedString::from(side.number.to_string()))
                 };
                 let text = |side: &Side| {
@@ -2178,22 +2207,31 @@ impl DiffView {
                 // the separator and rounded at the change's ends, and its
                 // changed words over it (M10 diff forms, hunk-01).
                 let wash = |outer_left: bool| {
-                    look.as_ref().map(|look| {
-                        let (left, right) = if outer_left {
-                            (m.diff_wash_edge, m.diff_wash_inset)
-                        } else {
-                            (m.diff_wash_inset, m.diff_wash_edge)
-                        };
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(left))
-                            .right(px(right))
-                            .bg(look.tone.wash(theme))
-                            .when(look.first, |d| d.rounded_t(px(m.diff_wash_radius)))
-                            .when(look.last, |d| d.rounded_b(px(m.diff_wash_radius)))
-                    })
+                    look.as_ref()
+                        .filter(|_| {
+                            *changed
+                                || if outer_left {
+                                    old.is_some()
+                                } else {
+                                    new.is_some()
+                                }
+                        })
+                        .map(|look| {
+                            let (left, right) = if outer_left {
+                                (m.diff_wash_edge, m.diff_wash_inset)
+                            } else {
+                                (m.diff_wash_inset, m.diff_wash_edge)
+                            };
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(left))
+                                .right(px(right))
+                                .bg(look.tone.wash(theme))
+                                .when(look.first, |d| d.rounded_t(px(m.diff_wash_radius)))
+                                .when(look.last, |d| d.rounded_b(px(m.diff_wash_radius)))
+                        })
                 };
                 let words =
                     |side: Option<&Side>, words: &[(std::ops::Range<usize>, Tone)], x: f32| {
@@ -2235,7 +2273,7 @@ impl DiffView {
                                 .w(px(m.diff_revert_arrow_width))
                                 .h(px(m.diff_revert_arrow_height))
                                 .mt(px((m.diff_row - m.diff_revert_arrow_height) / 2.))
-                                .mr(px(m.diff_old_number_right - m.diff_revert_arrow_width / 2.))
+                                .mr(px(columns.arrow_centre - m.diff_revert_arrow_width / 2.))
                                 .flex_shrink_0()
                                 .rounded(px(3. * m.zoom))
                                 .flex()
@@ -2273,7 +2311,7 @@ impl DiffView {
                         (None, Some(arrow)) => d.child(div().flex_1()).child(arrow),
                         (Some(side), None) => d
                             .child(text(side))
-                            .child(number(side).mr(px(m.diff_old_number_right))),
+                            .child(number(side).mr(px(columns.old_gap))),
                         (None, None) => d,
                     });
                 // The change's checkbox on its first row, in the new side's
@@ -2308,8 +2346,8 @@ impl DiffView {
                 };
                 let column = || {
                     div()
-                        .ml(px(m.diff_new_number_right - m.diff_number_width))
-                        .w(px(m.diff_number_width))
+                        .ml(px(columns.new_end - columns.new_width))
+                        .w(px(columns.new_width))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
@@ -2317,9 +2355,9 @@ impl DiffView {
                         .h(px(m.diff_row))
                 };
                 let new_text =
-                    |side: &Side| text(side).ml(px(m.diff_new_text_x - m.diff_new_number_right));
+                    |side: &Side| text(side).ml(px(columns.text_start - columns.new_end));
                 let bar = marker.map(|mark| {
-                    let width = px(4. * m.zoom);
+                    let width = px(m.diff_marker_width);
                     let bar = div().absolute().left_0().w(width);
                     match mark {
                         gutter::Mark::Line { added, first, last } => bar
@@ -2333,7 +2371,7 @@ impl DiffView {
                             .when(first, |d| d.rounded_t(width / 2.))
                             .when(last, |d| d.rounded_b(width / 2.)),
                         gutter::Mark::Deletion { after } => bar
-                            .h(px(3. * m.zoom))
+                            .h(px(m.diff_deletion_height))
                             .bg(theme.git_deleted_bg)
                             .when(after, |d| d.bottom_0())
                             .when(!after, |d| d.top_0()),
@@ -2347,7 +2385,7 @@ impl DiffView {
                     .items_start()
                     .children(bar)
                     .children(wash(false))
-                    .children(words(new.as_ref(), new_words, m.diff_new_text_x))
+                    .children(words(new.as_ref(), new_words, columns.text_start))
                     .map(|d| match (new, hunk_box) {
                         (Some(side), Some(b)) => d.child(column().child(b)).child(new_text(side)),
                         (Some(side), None) => d
@@ -2361,7 +2399,10 @@ impl DiffView {
                         (None, None) => d,
                     });
                 // A click on a change makes it the one `git/revert` reverts.
-                let change = look.as_ref().filter(|_| entry.is_some()).map(|l| l.change);
+                let change = look
+                    .as_ref()
+                    .filter(|_| *changed && entry.is_some())
+                    .map(|l| l.change);
                 let focus = self.focus_handle.clone();
                 let current = cx.entity();
                 div()
@@ -2391,7 +2432,7 @@ impl DiffView {
                         div()
                             .w(px(m.diff_separator))
                             .flex_shrink_0()
-                            .bg(theme.separator),
+                            .bg(theme.background_primary),
                     )
                     .child(new_cell)
                     .into_any_element()
@@ -2773,22 +2814,7 @@ impl DiffView {
         // The two sides and the rule between them, in body columns.
         let left = inner.saturating_sub(1) / 2;
         let right = inner.saturating_sub(left + 1);
-        let digits = rows
-            .into_iter()
-            .flatten()
-            .filter_map(|row| match row {
-                DiffRow::Pair { old, new, .. } => Some(
-                    old.as_ref()
-                        .map_or(0, |s| s.number)
-                        .max(new.as_ref().map_or(0, |s| s.number)),
-                ),
-                DiffRow::Collapsed(_) => None,
-            })
-            .max()
-            .unwrap_or(1)
-            .to_string()
-            .len()
-            .max(3);
+        let digits = gutter::digits(rows.map(Vec::as_slice).unwrap_or_default()).max(3);
         // The body, its rows, and the body columns of the rules between panes.
         let (body, body_rows, rules): (gpui::AnyElement, usize, Vec<usize>) = match (open, rows) {
             (true, _) if merge_card.is_some() => match merge_card {
