@@ -546,6 +546,7 @@ impl GitTool {
         ) else {
             return;
         };
+        let previous = self.message.read(cx).text().to_owned();
         self.commit_busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -566,13 +567,17 @@ impl GitTool {
             let _ = this.update(cx, |this, cx| {
                 this.commit_busy = false;
                 match result {
+                    Ok(_) if this.message.read(cx).text() != previous => {
+                        this.error =
+                            Some("Message edited. Reopen Amend Commit to continue.".into());
+                    }
                     Ok((files, message))
                         if this.branch.as_ref() == Some(&branch)
                             && this.commits.first().map(|c| &c.id) == Some(&commit.id)
                             && this.merge_state.is_none() =>
                     {
                         this.options.amend = Some(AmendDraft {
-                            previous: this.message.read(cx).text().to_owned(),
+                            previous,
                             branch,
                             commit,
                             files,
@@ -811,9 +816,13 @@ impl GitTool {
                 this.commit_busy = false;
                 match result {
                     Ok(()) => {
-                        this.options.amend = None;
+                        let amended = this.options.amend.take();
                         if this.message.read(cx).text() == draft {
-                            this.message.update(cx, |m, cx| m.set_text_at_end("", cx));
+                            // Return to the draft that was set aside for Amend.
+                            // Typing while Git ran always wins.
+                            let next = amended.map(|d| d.previous).unwrap_or_default();
+                            this.message
+                                .update(cx, |m, cx| m.set_text_at_end(&next, cx));
                         }
                         this.error = None;
                         cx.emit(GitToolEvent::Changed);
@@ -2435,8 +2444,8 @@ impl HistoryTool {
         authors
     }
 
-    /// Reads the branch and the commits again on the background executor
-    /// (a chip or file chosen meanwhile is read once these have landed).
+    /// Coalesce periodic refreshes without starving a slow file log. Only
+    /// a different repository, branch, path or limit invalidates the reply.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
@@ -2449,10 +2458,11 @@ impl HistoryTool {
         let chosen_branch = self.chosen_branch.clone();
         let file = self.file.clone();
         let limit = self.limit;
+        let root = repo.root.clone();
         // A file's history (`--follow`) is drawn as one lane.
         let graph = file.is_none();
         cx.spawn(async move |this, cx| {
-            let (branch, commits, parents) = cx
+            let (chosen_branch, file, branch, commits, parents) = cx
                 .background_spawn(async move {
                     let branch = repo.branch();
                     let commits = repo
@@ -2463,12 +2473,17 @@ impl HistoryTool {
                     } else {
                         Parents::new()
                     };
-                    (branch, commits, parents)
+                    (chosen_branch, file, branch, commits, parents)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
-                if std::mem::take(&mut this.refresh_again) {
+                let again = std::mem::take(&mut this.refresh_again);
+                if this.chosen_branch != chosen_branch
+                    || this.file != file
+                    || this.limit != limit
+                    || this.repo.as_ref().is_none_or(|r| r.root != root)
+                {
                     this.refresh(cx);
                     return;
                 }
@@ -2484,6 +2499,9 @@ impl HistoryTool {
                 {
                     this.revealed = None;
                     this.details = None;
+                }
+                if again {
+                    this.refresh(cx);
                 }
                 cx.notify();
             });
