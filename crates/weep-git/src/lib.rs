@@ -1083,11 +1083,27 @@ impl IndexDiff {
     /// How much of `change` is staged; None when neither diff has a hunk
     /// there (git paired the rows differently, or the file is binary).
     pub fn staging(&self, change: &Change) -> Option<Staging> {
+        // Git emits disjoint hunks in row order. A checkbox needs only the
+        // first match. Keep both boundaries for empty insertions/deletions.
+        fn touches(
+            patch: Option<&FilePatch>,
+            target: &Range<usize>,
+            rows: impl Fn(&PatchHunk) -> Range<usize>,
+        ) -> bool {
+            let Some(patch) = patch else { return false };
+            let first = patch.hunks.partition_point(|h| rows(h).end < target.start);
+            patch.hunks[first..]
+                .iter()
+                .map(rows)
+                .take_while(|r| r.start <= target.end)
+                .any(|r| ranges_touch(&r, target))
+        }
+
         if self.untracked {
             return Some(Staging::Unstaged);
         }
-        let staged = !self.staged_in(&change.old).is_empty();
-        let unstaged = !self.unstaged_in(&change.new).is_empty();
+        let staged = touches(self.staged.as_ref(), &change.old, PatchHunk::old_rows);
+        let unstaged = touches(self.unstaged.as_ref(), &change.new, PatchHunk::new_rows);
         match (staged, unstaged) {
             (false, false) => None,
             (true, false) => Some(Staging::Staged),
@@ -2376,6 +2392,40 @@ mod tests {
             ..IndexDiff::default()
         };
         assert_eq!(untracked.staging(&changes[0]), Some(Staging::Unstaged));
+    }
+
+    #[test]
+    fn checkbox_matches_patch_selection_at_empty_and_touching_boundaries() {
+        let patch = parse_patches(
+            b"diff --git a/f b/f\n@@ -0,0 +1 @@\n+a\n@@ -3 +4 @@\n-b\n+c\n@@ -6 +6,0 @@\n-d\n",
+        )
+        .pop()
+        .unwrap();
+        assert_eq!(patch.hunks.len(), 3);
+        let diff = IndexDiff {
+            staged: Some(patch.clone()),
+            unstaged: Some(patch),
+            untracked: false,
+        };
+        for start in 0..=8 {
+            for end in start..=8 {
+                let change = Change {
+                    old: start..end,
+                    new: start..end,
+                };
+                let state = diff.staging(&change);
+                assert_eq!(
+                    matches!(state, Some(Staging::Staged | Staging::Partly)),
+                    !diff.staged_in(&change.old).is_empty(),
+                    "{change:?}"
+                );
+                assert_eq!(
+                    matches!(state, Some(Staging::Unstaged | Staging::Partly)),
+                    !diff.unstaged_in(&change.new).is_empty(),
+                    "{change:?}"
+                );
+            }
+        }
     }
 
     #[test]
