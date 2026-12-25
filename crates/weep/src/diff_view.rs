@@ -42,6 +42,7 @@ use weep_git::{
 };
 use weep_syntax::{Highlighter, Language, Span};
 
+mod gutter;
 mod merge;
 mod worktree;
 pub use merge::MergeAct;
@@ -177,6 +178,7 @@ enum DiffRow {
         new: Option<Side>,
         changed: bool,
         hunk: Option<usize>,
+        marker: Option<gutter::Mark>,
         /// A changed row's change, and how it looks.
         look: Option<RowLook>,
     },
@@ -1025,13 +1027,27 @@ impl DiffView {
                 continue;
             };
             self.merges.remove(&key);
-            let (rows, ops) = self.comparison(
+            let (mut rows, ops) = self.comparison(
                 old.as_deref(),
                 new.as_deref(),
                 hunks.as_deref(),
                 language,
                 cx,
             );
+            if let Some(mut marks) = self.loaded_file(&key).ok().and_then(|file| {
+                gutter::Marks::new(
+                    file.index.as_ref().ok()?,
+                    file.new.as_deref(),
+                    new.as_deref(),
+                )
+            }) {
+                let count = rows.len();
+                for (i, row) in rows.iter_mut().enumerate() {
+                    if let DiffRow::Pair { new, marker, .. } = row {
+                        *marker = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
+                    }
+                }
+            }
             self.rows.insert(key.clone(), rows);
             // What a change's "»" reverts against: a tracked file's two texts.
             match (old, new) {
@@ -1494,6 +1510,7 @@ fn build_rows(
                     new: adds.next().flatten(),
                     changed: true,
                     hunk: (r == 0).then_some(hunk),
+                    marker: None,
                     look: Some(RowLook {
                         change: hunk,
                         tone,
@@ -1512,6 +1529,7 @@ fn build_rows(
                 new,
                 changed: false,
                 hunk: None,
+                marker: None,
                 look: None,
             });
             i += 1;
@@ -2113,6 +2131,7 @@ impl DiffView {
                 old,
                 new,
                 hunk,
+                marker,
                 look,
                 ..
             } => {
@@ -2286,12 +2305,34 @@ impl DiffView {
                 };
                 let new_text =
                     |side: &Side| text(side).ml(px(m.diff_new_text_x - m.diff_new_number_right));
+                let bar = marker.map(|mark| {
+                    let width = px(4. * m.zoom);
+                    let bar = div().absolute().left_0().w(width);
+                    match mark {
+                        gutter::Mark::Line { added, first, last } => bar
+                            .top_0()
+                            .bottom_0()
+                            .bg(if added {
+                                theme.git_added_bg
+                            } else {
+                                theme.git_modified_bg
+                            })
+                            .when(first, |d| d.rounded_t(width / 2.))
+                            .when(last, |d| d.rounded_b(width / 2.)),
+                        gutter::Mark::Deletion { after } => bar
+                            .h(px(3. * m.zoom))
+                            .bg(theme.git_deleted_bg)
+                            .when(after, |d| d.bottom_0())
+                            .when(!after, |d| d.top_0()),
+                    }
+                });
                 let new_cell = div()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_start()
+                    .children(bar)
                     .children(wash(false))
                     .children(words(new.as_ref(), new_words, m.diff_new_text_x))
                     .map(|d| match (new, hunk_box) {
