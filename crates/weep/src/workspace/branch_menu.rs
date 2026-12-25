@@ -22,7 +22,13 @@
 
 use super::*;
 use crate::menu::{MenuEntry, MenuIcon, RowExtra};
-use weep_git::BranchRow;
+use weep_git::{BranchRow, RemoteBranch};
+
+#[derive(Clone)]
+enum BranchTarget {
+    Local(String),
+    Remote(RemoteBranch),
+}
 
 impl Workspace {
     /// The menu at `position` (the tag's click, the Git tool's chip,
@@ -48,16 +54,16 @@ impl Workspace {
             Vec::new()
         });
         for row in &rows {
-            let mut entry = MenuEntry::custom(row.name.clone(), self.checkout_fn(&row.name, cx));
+            let target = BranchTarget::Local(row.name.clone());
+            let mut entry = MenuEntry::custom(row.name.clone(), self.checkout_fn(target, cx));
             if let Some(extra) = entry.extra_mut() {
                 *extra = RowExtra {
                     detail: Some(row.counts_text().into()),
                     dot: row.current.then_some(theme.icon_blue),
                     icon_room: true,
-                    color: None,
                     more: Some(Rc::new(self.branch_more_rows(row, cx))),
                     tooltip: (!row.current).then(|| format!("Checkout '{}'", row.name).into()),
-                    title: false,
+                    ..RowExtra::default()
                 };
             }
             entries.push(entry);
@@ -67,11 +73,15 @@ impl Workspace {
         // ↓0" there were all zero).
         let mut remote: Vec<MenuEntry> = Vec::new();
         let weak = cx.weak_entity();
-        remote.push(MenuEntry::custom("Fetch", move |_, cx| {
+        let mut fetch = MenuEntry::custom("Fetch", move |_, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.run_git("Fetch", |repo| repo.fetch_report(), cx)
             });
-        }));
+        });
+        if let Some(extra) = fetch.extra_mut() {
+            extra.hide_on_search = true;
+        }
+        remote.push(fetch);
         let remotes = repo.remote_branch_rows();
         if !remotes.is_empty() {
             remote.push(MenuEntry::Separator);
@@ -79,11 +89,13 @@ impl Workspace {
         for branch in remotes {
             let counts = rows
                 .iter()
-                .find(|r| r.upstream.as_deref() == Some(branch.name.as_str()))
+                .find(|r| r.upstream.as_deref() == Some(branch.resolved_name()))
                 .map(BranchRow::counts_text)
                 .unwrap_or_else(|| "↑0 ↓0".to_string());
-            let local = branch.local_name().to_string();
-            let mut entry = MenuEntry::custom(branch.name.clone(), self.checkout_fn(&local, cx));
+            let mut entry = MenuEntry::custom(
+                branch.name.clone(),
+                self.checkout_fn(BranchTarget::Remote(branch), cx),
+            );
             if let Some(extra) = entry.extra_mut() {
                 extra.detail = Some(counts.into());
             }
@@ -97,25 +109,42 @@ impl Workspace {
         self.open_menu(entries, position, None, cx);
     }
 
-    /// What a branch row's click runs: `git checkout`, then Fleet's toast.
+    /// Keep the exact row the user chose until git runs off the UI thread.
     fn checkout_fn(
         &self,
-        name: &str,
+        target: BranchTarget,
         cx: &mut Context<Self>,
     ) -> impl Fn(&mut Window, &mut App) + 'static {
-        let repo = self.repo.clone();
         let weak = cx.weak_entity();
-        let name = name.to_string();
-        move |_: &mut Window, cx: &mut App| {
-            let Some(repo) = repo.as_ref() else {
-                return;
-            };
-            let result = repo.checkout_report(&name);
-            let name = name.clone();
-            let _ = weak.update(cx, |this, cx| {
+        move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.checkout_branch(target.clone(), cx));
+        }
+    }
+
+    fn checkout_branch(&mut self, target: BranchTarget, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let (name, result) = cx
+                .background_spawn(async move {
+                    match target {
+                        BranchTarget::Local(name) => {
+                            let result = repo.checkout_local(&name);
+                            (name, result)
+                        }
+                        BranchTarget::Remote(branch) => (
+                            branch.local_name().to_owned(),
+                            repo.checkout_remote(&branch),
+                        ),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
                 this.report_checkout(&name, result.map_err(|e| format!("{e:#}")), cx)
             });
-        }
+        })
+        .detach();
     }
 
     /// A branch's "⋮" rows (more-03, more-07, more-10).

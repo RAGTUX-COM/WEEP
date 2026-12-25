@@ -70,6 +70,26 @@ pub struct RowExtra {
     /// Ctrl+Alt+W"): label and chord in `text.secondary`, never selected
     /// (the row is made disabled).
     pub title: bool,
+    /// An action above the results, such as Fetch in Remote Branches.
+    pub hide_on_search: bool,
+    pub matches: Vec<std::ops::Range<usize>>,
+}
+
+impl RowExtra {
+    fn highlights(
+        &self,
+        theme: &Theme,
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, gpui::HighlightStyle)> + '_ {
+        let style = gpui::HighlightStyle {
+            color: Some(theme.search_match_text),
+            background_color: Some(theme.search_match_bg),
+            ..Default::default()
+        };
+        self.matches
+            .iter()
+            .cloned()
+            .map(move |range| (range, style))
+    }
 }
 
 /// A row's icon: an asset (`expui/run/run`) in `color`, 16 px at the row's
@@ -241,26 +261,34 @@ impl MenuEntry {
 /// holds it (ignoring case), a section while a row under it stays, and no
 /// separators or hints once something is typed. An empty query keeps all.
 pub fn filter_entries(all: &[MenuEntry], query: &str) -> Vec<MenuEntry> {
-    let query = query.trim().to_lowercase();
+    let query = query.trim();
     if query.is_empty() {
         return all.iter().map(MenuEntry::clone_entry).collect();
     }
+    let Ok(search) = weep_search::GrepQuery::new(query, Default::default()) else {
+        return Vec::new();
+    };
     let mut out: Vec<MenuEntry> = Vec::new();
     let mut section: Option<&MenuEntry> = None;
     for entry in all {
         match entry {
             MenuEntry::Section(_) => section = Some(entry),
             MenuEntry::Separator | MenuEntry::Hint(_) => {}
+            MenuEntry::Item(item) if item.extra.hide_on_search => {}
             _ => {
-                if entry
-                    .label()
-                    .is_some_and(|l| l.to_lowercase().contains(&query))
-                {
-                    if let Some(head) = section.take() {
-                        out.push(head.clone_entry());
-                    }
-                    out.push(entry.clone_entry());
+                let Some(label) = entry.label() else { continue };
+                let matches = search.find_in_line(label);
+                if matches.is_empty() {
+                    continue;
                 }
+                if let Some(head) = section.take() {
+                    out.push(head.clone_entry());
+                }
+                let mut row = entry.clone_entry();
+                if let Some(extra) = row.extra_mut() {
+                    extra.matches = matches;
+                }
+                out.push(row);
             }
         }
     }
@@ -352,8 +380,6 @@ pub struct ContextMenu {
     parent: Option<(WeakEntity<ContextMenu>, usize)>,
     /// A filter menu's field (`with_filter`).
     filter: Option<MenuFilter>,
-    /// The open child is the row's "⋮" menu, not a submenu row's.
-    child_is_more: bool,
     /// The most the frame grows to (`with_max_width`); a row's detail is
     /// cut with "..." to fit (the workspace menu's recent paths).
     max_width: Option<f32>,
@@ -402,7 +428,6 @@ impl ContextMenu {
             scroll: ScrollHandle::new(),
             parent: None,
             filter: None,
-            child_is_more: false,
             max_width: None,
             width: None,
             from_right: false,
@@ -655,32 +680,23 @@ impl ContextMenu {
     /// Row `ix`'s submenu or "⋮" menu open at once, holding the keys with
     /// its first row selected (a filter menu's field takes them instead).
     fn open_into(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = match self.entries.get(ix) {
-            Some(MenuEntry::Submenu { .. }) => {
-                self.open_child(ix, cx);
-                true
-            }
-            Some(MenuEntry::Item(i)) if i.extra.more.is_some() => {
-                self.open_more(ix, cx);
-                true
-            }
-            _ => false,
+        self.open_child(ix, cx);
+        let Some((owner, child, _)) = &self.child else {
+            return;
         };
-        if opened {
-            if let Some((_, child, _)) = &self.child {
-                child.update(cx, |c, cx| {
-                    if c.filter.is_none() {
-                        c.selected = c.selectable_indices().first().copied();
-                        if let Some(first) = c.selected {
-                            c.scroll.scroll_to_item(first);
-                        }
-                    }
-                    cx.notify();
-                });
-                let handle = child.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
+        if *owner != ix {
+            return;
         }
+        child.update(cx, |c, cx| {
+            if c.filter.is_none() {
+                c.selected = c.selectable_indices().first().copied();
+                if let Some(first) = c.selected {
+                    c.scroll.scroll_to_item(first);
+                }
+            }
+            cx.notify();
+        });
+        child.read(cx).focus_handle(cx).focus(window, cx);
     }
     /// Left closes a submenu and goes back to its parent.
     fn left(&mut self, _: &PopupLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -698,16 +714,15 @@ impl ContextMenu {
     }
 
     /// The pointer on row `ix`: the row is selected and its submenu opens
-    /// at once, or another row's closes (a row's "more" menu stays while the
-    /// pointer crosses other rows). A submenu that held the keys gives them
-    /// back to this menu.
+    /// at once, or another row's closes. Never leave actions for one branch
+    /// visible while another branch is selected.
     fn hover_row(&mut self, ix: usize, submenu: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected != Some(ix) {
             self.selected = Some(ix);
             cx.notify();
         }
         let open = self.child.as_ref().map(|(o, _, _)| *o);
-        if open == Some(ix) && !self.child_is_more {
+        if open == Some(ix) {
             return;
         }
         let focused = self
@@ -716,7 +731,7 @@ impl ContextMenu {
             .is_some_and(|(_, c, _)| c.read(cx).chain_focused(window, cx));
         if submenu {
             self.open_child(ix, cx);
-        } else if self.child_is_more || open.is_none() {
+        } else if open.is_none() {
             return;
         } else {
             self.close_child(cx);
@@ -790,7 +805,6 @@ impl ContextMenu {
 
     fn close_child(&mut self, cx: &mut Context<Self>) {
         if self.child.take().is_some() {
-            self.child_is_more = false;
             cx.notify();
         }
     }
@@ -804,41 +818,29 @@ impl ContextMenu {
         }
     }
 
-    /// Opens row `ix`'s "⋮" menu beside it, as a submenu.
-    fn open_more(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.child_is_more && self.child.as_ref().is_some_and(|(o, _, _)| *o == ix) {
-            return;
-        }
-        let Some(MenuEntry::Item(item)) = self.entries.get(ix) else {
-            return;
-        };
-        let Some(more) = item.extra.more.clone() else {
-            return;
-        };
-        let entries = more.iter().map(MenuEntry::clone_entry).collect();
-        self.child.take();
-        self.spawn_child(ix, entries, None, cx);
-        self.child_is_more = true;
-    }
-
-    /// Opens row `ix`'s submenu beside it (its top at the row's top, its
-    /// left where this menu ends).
+    /// Both a chevron and a "⋮" open a child owned by the row.
     fn open_child(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some((open_ix, _, _)) = &self.child {
-            if *open_ix == ix && !self.child_is_more {
-                return;
-            }
-        }
-        let Some(MenuEntry::Submenu {
-            entries, filter, ..
-        }) = self.entries.get(ix)
-        else {
+        if self
+            .child
+            .as_ref()
+            .is_some_and(|(owner, _, _)| *owner == ix)
+        {
             return;
+        }
+        let (entries, filter) = match self.entries.get(ix) {
+            Some(MenuEntry::Submenu {
+                entries, filter, ..
+            }) => (entries, filter.clone()),
+            Some(MenuEntry::Item(item)) if item.enabled => {
+                let Some(entries) = item.extra.more.as_deref() else {
+                    return;
+                };
+                (entries, None)
+            }
+            _ => return,
         };
-        let entries: Vec<MenuEntry> = entries.iter().map(MenuEntry::clone_entry).collect();
-        let filter = filter.clone();
+        let entries = entries.iter().map(MenuEntry::clone_entry).collect();
         self.child.take();
-        self.child_is_more = false;
         self.spawn_child(ix, entries, filter, cx);
     }
 
@@ -892,7 +894,6 @@ impl ContextMenu {
             MenuEvent::Activated => cx.emit(MenuEvent::Activated),
             MenuEvent::Dismissed => {
                 this.child = None;
-                this.child_is_more = false;
                 cx.notify();
             }
         });
@@ -1302,6 +1303,7 @@ impl Render for ContextMenu {
                         div()
                             .id(ElementId::NamedInteger("menu-more".into(), ix as u64))
                             .flex_shrink_0()
+                            .ml(px(m.menu_more_gap))
                             .size(px(m.menu_more_button))
                             .flex()
                             .items_center()
@@ -1312,9 +1314,9 @@ impl Render for ContextMenu {
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
-                                entity.update(cx, |this, cx| this.open_more(ix, cx));
+                                entity.update(cx, |this, cx| this.open_into(ix, window, cx));
                             })
                             .child(icon(
                                 "expui/general/moreVertical",
@@ -1356,7 +1358,6 @@ impl Render for ContextMenu {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(m.menu_shortcut_gap))
                         .rounded(px(m.popup_row_radius))
                         .whitespace_nowrap()
                         .text_color(text_color)
@@ -1395,12 +1396,16 @@ impl Render for ContextMenu {
                                         // A capped menu cuts the detail, not the name.
                                         .when(capped, |d| d.flex_shrink_0())
                                         .when_some(label_color, |d, c| d.text_color(c))
-                                        .child(crate::label::fitted(label)),
+                                        .child(
+                                            crate::label::fitted(label)
+                                                .highlights(extra.highlights(&theme)),
+                                        ),
                                 )
                                 .children(extra.detail.clone().map(|d| {
                                     div()
                                         .ml(px(m.menu_detail_gap - m.popup_row_icon_gap))
                                         .text_color(theme.text_secondary)
+                                        .when(!capped, |d| d.flex_shrink_0())
                                         .when(capped, |d| {
                                             d.min_w_0().overflow_hidden().text_overflow(
                                                 gpui::TextOverflow::Truncate("...".into()),
@@ -1416,6 +1421,7 @@ impl Render for ContextMenu {
                         .children(shortcut.map(|s| {
                             div()
                                 .flex_shrink_0()
+                                .ml(px(m.menu_shortcut_gap))
                                 .text_color(if enabled || extra.title {
                                     theme.text_secondary
                                 } else {
@@ -1427,7 +1433,10 @@ impl Render for ContextMenu {
                         // `#E0E1E4` ink 4.5 x 9, its right end 19.5 from the
                         // frame's edge, centred on the row; the menu lane).
                         .when(submenu, |d| {
-                            d.child(icon("weep/menu-chevron", m.icon_size, text_color))
+                            d.child(
+                                icon("weep/menu-chevron", m.icon_size, text_color)
+                                    .ml(px(m.menu_shortcut_gap)),
+                            )
                         })
                         .into_any_element()
                 }
@@ -1743,9 +1752,9 @@ impl ContextMenu {
                         .pl(px(cell.w))
                         .when(!selected, |d| d.invisible())
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            entity.update(cx, |this, cx| this.open_more(ix, cx));
+                            entity.update(cx, |this, cx| this.open_into(ix, window, cx));
                         })
                         .child("⋮")
                 });
@@ -1809,9 +1818,10 @@ impl ContextMenu {
                             .flex()
                             .overflow_hidden()
                             .child(
-                                div()
-                                    .when_some(label_color, |d, c| d.text_color(c))
-                                    .child(label),
+                                div().when_some(label_color, |d, c| d.text_color(c)).child(
+                                    gpui::StyledText::new(label)
+                                        .with_highlights(extra.highlights(&theme)),
+                                ),
                             )
                             .children(extra.detail.clone().map(|d| {
                                 div()
@@ -1995,6 +2005,31 @@ mod tests {
         assert!(filter_entries(&all, "zzz").is_empty());
         // A section never takes the selection.
         assert!(!MenuEntry::Section("Recent".into()).selectable());
+    }
+
+    #[test]
+    fn remote_search_never_selects_fetch_and_marks_only_the_matched_text() {
+        let mut fetch = MenuEntry::custom("Fetch", |_, _| {});
+        fetch.extra_mut().unwrap().hide_on_search = true;
+        let rows = [
+            fetch,
+            MenuEntry::Separator,
+            MenuEntry::custom("origin/é.FEature", |_, _| {}),
+            MenuEntry::custom("origin/team/main", |_, _| {}),
+        ];
+        assert_eq!(
+            labels(&filter_entries(&rows, "")),
+            ["Fetch", "-", "origin/é.FEature", "origin/team/main"]
+        );
+        let results = filter_entries(&rows, "fe");
+        assert_eq!(labels(&results), ["origin/é.FEature"]);
+        assert!(results[0].selectable());
+        let MenuEntry::Item(item) = &results[0] else {
+            panic!("branch")
+        };
+        assert_eq!(&item.label[item.extra.matches[0].clone()], "FE");
+        assert!(filter_entries(&rows, "fetch").is_empty());
+        assert_eq!(labels(&filter_entries(&rows, ".")), ["origin/é.FEature"]);
     }
 
     #[test]

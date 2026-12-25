@@ -4,7 +4,7 @@
 //! `origin/HEAD` kept, and a branch row's "⋮" submenu: a new branch from it,
 //! Push, Fetch, Delete (and the toast's Restore).
 
-use crate::{git, git_report, parse_ahead_behind, AheadBehind, Repo};
+use crate::{git, git_command, git_report, AheadBehind, Repo};
 use anyhow::Result;
 
 /// A local branch as the branch menu shows it.
@@ -86,13 +86,27 @@ pub fn order_branches(rows: &mut [BranchRow], recent: &[String]) {
     });
 }
 
-/// Parses `git for-each-ref refs/heads` printed with [`BRANCH_FORMAT`]
-/// (the counts are filled in afterwards).
+/// Git prints an empty track for an up-to-date branch and "gone" for a
+/// missing upstream. The query pins the messages to the C locale.
+fn tracking_counts(track: &str) -> Option<AheadBehind> {
+    let mut counts = AheadBehind::default();
+    for part in track.split(", ").filter(|s| !s.is_empty()) {
+        let (kind, n) = part.split_once(' ')?;
+        match kind {
+            "ahead" => counts.ahead = n.parse().ok()?,
+            "behind" => counts.behind = n.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(counts)
+}
+
+/// Parses `git for-each-ref refs/heads` printed with [`BRANCH_FORMAT`].
 pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\0').collect();
-            let [name, head, upstream, remote, merge, time] = f.as_slice() else {
+            let [name, head, upstream, remote, merge, time, track @ ..] = f.as_slice() else {
                 return None;
             };
             if name.is_empty() {
@@ -105,14 +119,17 @@ pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
                 upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
                 remote: (!remote.is_empty() && !branch.is_empty())
                     .then(|| (remote.to_string(), branch.to_string())),
-                counts: None,
+                counts: track
+                    .first()
+                    .filter(|_| !upstream.is_empty())
+                    .and_then(|s| tracking_counts(s)),
                 time: time.trim().parse().unwrap_or(0),
             })
         })
         .collect()
 }
 
-const BRANCH_FORMAT: &str = "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)";
+const BRANCH_FORMAT: &str = "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:lstrip=2)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)%00%(upstream:track,nobracket)";
 
 /// A remote branch row: `origin/main`, or `origin/HEAD` with the branch it
 /// points at.
@@ -127,11 +144,15 @@ pub struct RemoteBranch {
 }
 
 impl RemoteBranch {
+    pub fn resolved_name(&self) -> &str {
+        self.target.as_deref().unwrap_or(&self.name)
+    }
+
     /// The local branch a click checks out: `feature` for `origin/feature`,
     /// the target's for `origin/HEAD` (estimate: Fleet's click on it was
     /// not tried).
     pub fn local_name(&self) -> &str {
-        let name = self.target.as_deref().unwrap_or(&self.name);
+        let name = self.resolved_name();
         name.split_once('/').map_or(name, |(_, b)| b)
     }
 }
@@ -174,16 +195,16 @@ const REMOTE_FORMAT: &str =
 impl Repo {
     /// The local branches in Fleet's order, each with its upstream counts.
     pub fn branch_rows(&self) -> Result<Vec<BranchRow>> {
-        let out = git(&self.root, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])?;
-        let mut rows = parse_branch_rows(&String::from_utf8_lossy(&out));
-        for row in &mut rows {
-            if row.upstream.is_some() {
-                let both = format!("refs/heads/{0}...refs/heads/{0}@{{u}}", row.name);
-                row.counts = git(&self.root, &["rev-list", "--left-right", "--count", &both])
-                    .ok()
-                    .and_then(|o| parse_ahead_behind(&String::from_utf8_lossy(&o)));
-            }
+        let out = git_command(&self.root, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])
+            .env("LC_ALL", "C")
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git for-each-ref: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
+        let mut rows = parse_branch_rows(&String::from_utf8_lossy(&out.stdout));
         let reflog = git(
             &self.root,
             &["reflog", "show", "--format=%gs", "-n", "1000", "HEAD"],
@@ -205,7 +226,8 @@ impl Repo {
     /// git's report.
     pub fn create_branch_from(&self, name: &str, start: &str) -> Result<String> {
         self.check_branch_name(name)?;
-        git_report(&self.root, &["checkout", "-b", name, start, "--"])
+        let start = format!("refs/heads/{start}");
+        git_report(&self.root, &["checkout", "-b", name, &start, "--"])
             .map(|report| {
                 report
                     .lines()
@@ -393,9 +415,10 @@ mod tests {
 
     #[test]
     fn rows_and_remotes_parse() {
-        let out = "feature\x00 \x00origin/feature\x00origin\x00refs/heads/feature\x00100\n\
-                   main\x00*\x00origin/main\x00origin\x00refs/heads/main\x00200\n\
-                   local\x00 \x00\x00\x00\x00300\n";
+        let out =
+            "feature\x00 \x00origin/feature\x00origin\x00refs/heads/feature\x00100\x00behind 2\n\
+                   main\x00*\x00origin/main\x00origin\x00refs/heads/main\x00200\x00gone\n\
+                   local\x00 \x00\x00\x00\x00300\x00\n";
         let rows = parse_branch_rows(out);
         assert_eq!(rows.len(), 3);
         assert!(rows[1].current);
@@ -404,13 +427,9 @@ mod tests {
             Some(("origin".to_string(), "feature".to_string()))
         );
         assert!(rows[2].upstream.is_none() && rows[2].can_push() && !rows[2].can_fetch());
-        let mut synced = rows[0].clone();
-        synced.counts = Some(AheadBehind {
-            ahead: 0,
-            behind: 2,
-        });
-        assert!(!synced.can_push() && synced.can_fetch());
-        assert_eq!(synced.counts_text(), "↑0 ↓2");
+        assert!(!rows[0].can_push() && rows[0].can_fetch());
+        assert_eq!(rows[0].counts_text(), "↑0 ↓2");
+        assert_eq!(rows[1].counts, None);
         assert_eq!(rows[2].counts_text(), "↑0 ↓0");
 
         let remotes = parse_remote_branches(
@@ -420,6 +439,107 @@ mod tests {
         assert_eq!(names, ["origin/HEAD", "origin/main", "origin/feature"]);
         assert_eq!(remotes[0].local_name(), "main");
         assert_eq!(remotes[2].local_name(), "feature");
+    }
+
+    fn with_branches(test: impl FnOnce(&Repo)) {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let repo = Repo::init(root).unwrap();
+        git(root, &["config", "user.email", "weep@example.com"]).unwrap();
+        git(root, &["config", "user.name", "WEEP Test"]).unwrap();
+        git(root, &["config", "commit.gpgsign", "false"]).unwrap();
+        git(root, &["checkout", "-b", "trunk"]).unwrap();
+        std::fs::write(root.join("note"), "original").unwrap();
+        git(root, &["add", "note"]).unwrap();
+        git(root, &["commit", "-m", "base"]).unwrap();
+        git(root, &["remote", "add", "origin", "."]).unwrap();
+        test(&repo);
+    }
+
+    #[test]
+    fn branch_rows_count_both_sides_of_each_upstream() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/topic", "trunk"]);
+            run(&["branch", "--track", "behind", "origin/topic"]);
+            let current = || repo.branch_rows().unwrap().remove(0);
+            assert_eq!(current().counts, Some(AheadBehind::default()));
+            run(&["commit", "--allow-empty", "-m", "local"]);
+            assert_eq!(current().counts_text(), "↑1 ↓0");
+            assert!(current().can_push());
+            run(&["checkout", "-b", "other", "behind"]);
+            run(&["commit", "--allow-empty", "-m", "remote"]);
+            run(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+            run(&["tag", "trunk"]);
+            let rows = repo.branch_rows().unwrap();
+            let row = |name| rows.iter().find(|r| r.name == name).unwrap();
+            assert_eq!(row("trunk").counts_text(), "↑1 ↓1");
+            assert!(row("trunk").can_push());
+            assert_eq!(row("behind").counts_text(), "↑0 ↓1");
+            assert!(!row("behind").can_push());
+            assert_eq!(row("other").counts, None);
+        });
+    }
+
+    #[test]
+    fn a_missing_branch_never_restores_a_file_or_detaches_at_a_tag() {
+        with_branches(|repo| {
+            let note = repo.root.join("note");
+            std::fs::write(&note, "unsaved").unwrap();
+            assert!(repo.checkout_report("note").is_err());
+            assert!(repo.checkout_local("note").is_err());
+            assert_eq!(std::fs::read_to_string(note).unwrap(), "unsaved");
+            git(&repo.root, &["tag", "missing"]).unwrap();
+            assert!(repo.checkout_report("missing").is_err());
+            assert!(repo.checkout_local("missing").is_err());
+            assert!(repo.create_branch_from("copy", "missing").is_err());
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[test]
+    fn remote_checkout_keeps_the_chosen_remote_and_refuses_a_name_collision() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["remote", "add", "backup", "."]);
+            run(&["update-ref", "refs/remotes/origin/team/topic", "HEAD"]);
+            assert!(repo.checkout_local("team/topic").is_err());
+            run(&["commit", "--allow-empty", "-m", "backup"]);
+            run(&["update-ref", "refs/remotes/backup/team/topic", "HEAD"]);
+            run(&[
+                "symbolic-ref",
+                "refs/remotes/backup/HEAD",
+                "refs/remotes/backup/team/topic",
+            ]);
+            let remotes = repo.remote_branch_rows();
+            let row = |name| remotes.iter().find(|r| r.name == name).unwrap();
+            repo.checkout_remote(row("backup/HEAD")).unwrap();
+            assert_eq!(repo.branch().as_deref(), Some("team/topic"));
+            assert_eq!(repo.upstream().as_deref(), Some("backup/team/topic"));
+            assert_eq!(
+                repo.branch_commit("trunk").unwrap(),
+                repo.branch_commit("team/topic").unwrap()
+            );
+            repo.checkout_local("trunk").unwrap();
+            assert!(repo.checkout_remote(row("origin/team/topic")).is_err());
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+            repo.checkout_remote(row("backup/team/topic")).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("backup/team/topic"));
+            run(&[
+                "symbolic-ref",
+                "refs/remotes/backup/HEAD",
+                "refs/remotes/origin/team/topic",
+            ]);
+            assert!(repo.checkout_remote(row("backup/HEAD")).is_err());
+        });
     }
 
     /// Against the real git: order, push to a new remote branch, fetch,

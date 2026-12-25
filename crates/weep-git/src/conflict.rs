@@ -1588,12 +1588,54 @@ impl Repo {
             .map_err(sentence)
     }
 
-    /// `git checkout <branch>` with git's report ("Switched to branch
-    /// 'feature'"); a remote branch's short name makes its local one.
+    /// A short name may name a unique remote branch. Never let git
+    /// reinterpret a missing branch as a file to restore or a tag to detach at.
     pub fn checkout_report(&self, branch: &str) -> Result<String> {
-        git_report(&self.root, &["checkout", branch])
+        self.check_branch_name(branch)?;
+        git_report(&self.root, &["switch", "--", branch])
             .map(|report| switched(&report))
             .map_err(sentence)
+    }
+
+    /// The local branch selected in the menu must still exist.
+    pub fn checkout_local(&self, branch: &str) -> Result<String> {
+        self.check_branch_name(branch)?;
+        git_report(&self.root, &["switch", "--no-guess", "--", branch])
+            .map(|report| switched(&report))
+            .map_err(sentence)
+    }
+
+    /// Reuse a local branch only if it tracks the selected remote branch.
+    pub fn checkout_remote(&self, remote: &crate::RemoteBranch) -> Result<String> {
+        let name = remote.local_name();
+        let target = format!("refs/remotes/{}", remote.resolved_name());
+        let resolve = |reference: &str| {
+            git(
+                &self.root,
+                &["rev-parse", "--verify", "--symbolic-full-name", reference],
+            )
+            .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+            .map_err(sentence)
+        };
+        if resolve(&format!("refs/remotes/{}", remote.name))? != target {
+            anyhow::bail!("'{}' has changed. Reopen the branch menu.", remote.name);
+        }
+        if self.branch_exists(name) {
+            if resolve(&format!("{name}@{{u}}")).as_deref().ok() != Some(target.as_str()) {
+                anyhow::bail!(
+                    "Local branch '{name}' already exists and does not track '{}'",
+                    remote.resolved_name()
+                );
+            }
+            return self.checkout_local(name);
+        }
+        self.check_branch_name(name)?;
+        git_report(
+            &self.root,
+            &["switch", "-c", name, "--track", "--", &target],
+        )
+        .map(|report| switched(&report))
+        .map_err(sentence)
     }
 
     /// The remote branches' short names (`origin/main`), for the branch
