@@ -776,20 +776,6 @@ impl GitTool {
         self.branch.is_some() && self.upstream.is_none() && self.unsynced == 0
     }
 
-    /// The push dialog's question, as Fleet asks it (M10 git pass): "Do you
-    /// want to push 1 commit from 'main' to 'origin/main'?". The plural and
-    /// the wording without an upstream are estimates.
-    pub fn push_question(&self) -> String {
-        let n = self.unsynced;
-        let from = self.branch.as_deref().unwrap_or("HEAD");
-        let to = match &self.upstream {
-            Some(u) => format!("'{u}'"),
-            None => "a new remote branch".to_string(),
-        };
-        let s = if n == 1 { "" } else { "s" };
-        format!("Do you want to push {n} commit{s} from '{from}' to {to}?")
-    }
-
     /// Shows what a push or pull reported, or failed with.
     pub fn report(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
         self.error = result.err();

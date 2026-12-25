@@ -48,6 +48,7 @@ mod dotnet_tools; // the C# and F# pack's rung 6: NuGet packages checked, EF Cor
 mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod plugins; // the Plugins tab's menus, install and Remove, the packs' notifications
 mod problems; // M12: the Problems tool's side (the common tools)
+mod push;
 mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod repl; // the language consoles: Python's (Fleet's python/console/*) and F# Interactive, the editor's code sent to one

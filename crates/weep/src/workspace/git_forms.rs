@@ -55,7 +55,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_git("Sync", |repo| repo.pull_and_push(), cx);
+        self.start_push(super::push::Push::AfterPull, cx);
     }
 
     /// `git/init` ("Create Git Repository..."): `git init` in the

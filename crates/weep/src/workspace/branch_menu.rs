@@ -288,27 +288,32 @@ impl Workspace {
         rows
     }
 
-    /// A branch's Push: to its upstream at once; without one, Fleet's "Push
-    /// to a New Remote Branch" asks the remote branch's name first (more-05).
+    /// Fleet asks for the remote branch name when there is no upstream.
     fn push_branch_row(&mut self, row: BranchRow, cx: &mut Context<Self>) {
+        use super::push::Push;
+        let name = row.name.clone();
         if row.remote.is_some() {
-            self.run_git("Push", move |repo| repo.push_branch(&row, &row.name), cx);
+            self.start_push(Push::Branch(row, name), cx);
             return;
         }
-        let name = row.name.clone();
+        let action = if Self::settings(cx).git_push_confirm() {
+            "Next"
+        } else {
+            "Push"
+        };
         self.confirm_with_field(
             "Push to a New Remote Branch".into(),
             "Branch name".into(),
             &name,
             vec![
-                DialogButton::primary("Push"),
+                DialogButton::primary(action),
                 DialogButton::secondary("Cancel"),
             ],
             cx,
             move |this, choice, remote_name, cx| {
                 let remote_name = remote_name.trim().to_string();
                 if choice == 0 && !remote_name.is_empty() {
-                    this.run_git("Push", move |repo| repo.push_branch(&row, &remote_name), cx);
+                    this.start_push(Push::Branch(row, remote_name), cx);
                 }
             },
         );

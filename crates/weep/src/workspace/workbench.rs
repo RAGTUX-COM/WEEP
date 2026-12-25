@@ -174,20 +174,9 @@ impl Workspace {
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
                 GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
-                // "Pull & Push" (tool-02): one after the other, off the main thread.
-                GitToolEvent::Pull { then_push: true } => this.run_git(
-                    "Pull & Push",
-                    |repo| {
-                        let pulled = repo.pull()?;
-                        let pushed = repo.push()?;
-                        Ok([pulled, pushed]
-                            .into_iter()
-                            .filter(|r| !r.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n"))
-                    },
-                    cx,
-                ),
+                GitToolEvent::Pull { then_push: true } => {
+                    this.git_pull_and_push(&crate::actions::GitPullAndPush, window, cx)
+                }
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
                 GitToolEvent::OpenFile(path) => this.edit_git_file(path.clone(), cx),
             },
@@ -1293,30 +1282,7 @@ impl Workspace {
         if !self.git_tool.read(cx).can_push() {
             return;
         }
-        if !Self::settings(cx).git_push_confirm() {
-            self.run_git("Push", |repo| repo.push(), cx);
-            return;
-        }
-        // Fleet's dialog (M10 git pass): "Git Push" over the question, Push
-        // as a dangerous button.
-        let question = self.git_tool.read(cx).push_question();
-        self.confirm_checked(
-            "Git Push".into(),
-            Some(question.into()),
-            vec![
-                DialogButton::dangerous("Push"),
-                DialogButton::secondary("Cancel"),
-            ],
-            cx,
-            |this, choice, never_ask, cx| {
-                if choice == 0 {
-                    if never_ask {
-                        crate::settings::set_value("git.push.confirm", false.into(), cx);
-                    }
-                    this.run_git("Push", |repo| repo.push(), cx);
-                }
-            },
-        );
+        self.start_push(super::push::Push::Current, cx);
     }
 
     /// `git/pull`.
@@ -1365,18 +1331,27 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.end_git_command(cx);
-                match &result {
-                    Ok(report) => {
-                        let message = Some(report.clone()).filter(|r| !r.is_empty());
-                        this.notify(Level::Info, what, message, cx);
-                    }
-                    Err(e) => this.notify_error(&format!("{what} failed"), e.clone(), cx),
-                }
-                this.git_tool.update(cx, |t, cx| t.report(result, cx));
-                this.files_changed(cx);
+                this.report_git(what, result, cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn report_git(
+        &mut self,
+        what: &'static str,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match &result {
+            Ok(report) => {
+                let message = Some(report.clone()).filter(|r| !r.is_empty());
+                self.notify(Level::Info, what, message, cx);
+            }
+            Err(e) => self.notify_error(&format!("{what} failed"), e.clone(), cx),
+        }
+        self.git_tool.update(cx, |t, cx| t.report(result, cx));
+        self.files_changed(cx);
     }
 
     /// `git/revert`: the target files' changes, after `git.revert.confirm`'s dialog.
