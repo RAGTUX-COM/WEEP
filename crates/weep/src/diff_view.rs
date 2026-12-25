@@ -262,6 +262,7 @@ fn change_words(
 
 /// A changed file's two texts and git's hunks for it, read on the
 /// background executor (each can take seconds on a network share).
+#[derive(PartialEq, Eq)]
 struct Loaded {
     old: Option<String>,
     new: Option<String>,
@@ -1034,6 +1035,7 @@ impl DiffView {
     }
 
     fn rebuild_card(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.wrapping_add(1);
         let key = self.sources[ix].key.clone();
         let theme = cx.global::<Theme>().clone();
         let language = self.sources[ix]
@@ -1160,8 +1162,7 @@ impl DiffView {
         (rows, changes)
     }
 
-    /// The open documents' texts, by path (the workspace hands every one
-    /// with each git refresh); the open cards follow them.
+    /// Only dirty documents override the working tree, keyed by path.
     pub fn set_documents(&mut self, live: HashMap<PathBuf, String>, cx: &mut Context<Self>) {
         if self.revision.is_none() && live != self.docs.live {
             self.docs.live = live;
@@ -1209,8 +1210,8 @@ impl DiffView {
     /// The old side's "»": change `change` of card `ix` reverted in the
     /// file's document (one undo step, left unsaved), with no dialog
     /// (hunk-05); the workspace opens a document when none is.
-    fn revert_change(&mut self, ix: usize, change: usize, cx: &mut Context<Self>) {
-        if !self.revertable(ix) {
+    fn revert_change(&mut self, ix: usize, change: usize, generation: u64, cx: &mut Context<Self>) {
+        if generation != self.load_generation || !self.revertable(ix) {
             return;
         }
         let source = &self.sources[ix];
@@ -1232,13 +1233,13 @@ impl DiffView {
     fn revert_current(&mut self, _: &GitRevert, _: &mut Window, cx: &mut Context<Self>) {
         if let Some((ix, change)) = self.docs.current {
             if self.cursor == Some(ix) && ix < self.sources.len() {
-                self.revert_change(ix, change, cx);
+                self.revert_change(ix, change, self.load_generation, cx);
             }
         }
     }
 
     /// The two texts of a source and git's hunks: its own texts, or what
-    /// `load_expanded` read of HEAD and the disk (None until it has).
+    /// the last completed read of HEAD and the disk (None while loading).
     #[allow(clippy::type_complexity)]
     fn texts(
         &self,
@@ -2266,6 +2267,7 @@ impl DiffView {
                 // The change's "»" on its first row, in the old numbers'
                 // place, centred on their right edge (hunk-01, -02): it
                 // reverts the change in the document.
+                let generation = self.load_generation;
                 let arrow = match (*hunk, self.revertable(card)) {
                     (Some(h), true) => {
                         let revert = cx.entity();
@@ -2294,7 +2296,9 @@ impl DiffView {
                                 .tooltip(tooltip)
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    revert.update(cx, |this, cx| this.revert_change(card, h, cx));
+                                    revert.update(cx, |this, cx| {
+                                        this.revert_change(card, h, generation, cx)
+                                    });
                                 }),
                         )
                     }
@@ -2327,7 +2331,6 @@ impl DiffView {
                 let hunk_box = match (*hunk, entry.is_some() && !self.merging()) {
                     (Some(h), true) => {
                         let state = self.hunk_state(card, h);
-                        let generation = self.load_generation;
                         Some(
                             crate::checkbox::square(
                                 state.unwrap_or(CheckState::Off),
@@ -2421,6 +2424,9 @@ impl DiffView {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.focus(&focus, cx);
                         current.update(cx, |this, cx| {
+                            if this.load_generation != generation {
+                                return;
+                            }
                             this.pending_expand = None;
                             this.cursor = Some(card);
                             this.docs.current = change.map(|c| (card, c));
@@ -2997,6 +3003,7 @@ impl DiffView {
                     .map_or((&no_words, &no_words), |l| (&l.old_words, &l.new_words));
                 // The change's "»" in place of the old side's number on its
                 // first row: it reverts the change in the document.
+                let generation = self.load_generation;
                 let arrow = match (*hunk, self.revertable(card)) {
                     (Some(h), true) => {
                         let revert = cx.entity();
@@ -3018,7 +3025,7 @@ impl DiffView {
                                         .hover(|s| s.bg(theme.list_bg_hovered))
                                         .on_click(move |_, _, cx| {
                                             revert.update(cx, |this, cx| {
-                                                this.revert_change(card, h, cx)
+                                                this.revert_change(card, h, generation, cx)
                                             })
                                         })
                                         .child("»"),
@@ -3034,7 +3041,6 @@ impl DiffView {
                 let mark = match (*hunk, boxes) {
                     (Some(h), true) => {
                         let state = self.hunk_state(card, h);
-                        let generation = self.load_generation;
                         let label = match state.unwrap_or(CheckState::Off) {
                             CheckState::All => "[x]",
                             CheckState::Some => "[-]",

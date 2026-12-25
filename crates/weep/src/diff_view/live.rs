@@ -66,6 +66,12 @@ impl DiffView {
             return;
         }
 
+        let queued: HashSet<_> = self
+            .reads
+            .pending
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect();
         let requests = self
             .sources
             .iter()
@@ -74,6 +80,7 @@ impl DiffView {
             .filter(|(_, s)| {
                 let read = self.loaded.get(&s.key);
                 read.is_none()
+                    || queued.contains(s.key.as_str())
                     || poll && (s.entry.is_some() || read.is_some_and(Result::is_err))
                     || self
                         .reads
@@ -122,9 +129,12 @@ impl DiffView {
                 } else {
                     this.sources.iter().position(|s| s.key == key)
                 };
-                if let Some(ix) = here.filter(|_| this.expanded.contains(&key)) {
+                // An unchanged status still needs a disk read, but not another
+                // syntax pass, merge editor reconstruction or row layout.
+                if let Some(ix) = here.filter(|_| {
+                    this.expanded.contains(&key) && this.loaded.get(&key) != Some(&loaded)
+                }) {
                     this.loaded.insert(key, loaded);
-                    this.load_generation = this.load_generation.wrapping_add(1);
                     this.rebuild_card(ix, cx);
                     cx.notify();
                 }
