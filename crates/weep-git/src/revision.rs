@@ -3,7 +3,7 @@
 use crate::{git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
 use anyhow::{ensure, Context, Result};
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 // The same large-file threshold as weep-search, per side.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -149,16 +149,20 @@ impl Repo {
         Ok((old, new))
     }
 
-    fn revision_text(&self, id: Option<&str>, path: &Path) -> Result<String> {
+    fn revision_relative<'a>(&self, path: &'a Path) -> Result<&'a Path> {
         let rel = path.strip_prefix(&self.root)?;
         ensure!(
             !rel.as_os_str().is_empty()
                 && rel.components().all(|c| matches!(c, Component::Normal(_))),
             "Invalid repository path"
         );
+        Ok(rel)
+    }
+
+    fn revision_text(&self, id: Option<&str>, path: &Path) -> Result<String> {
         let bytes = match id {
-            Some(id) => self.tree_bytes(id, rel)?,
-            None => self.working_bytes(rel)?,
+            Some(id) => self.tree_bytes(id, self.revision_relative(path)?)?,
+            None => self.working_bytes(path)?,
         };
         ensure!(bytes.len() as u64 <= MAX_BYTES, "File exceeds 4 MiB");
         ensure!(!bytes.contains(&0), "Cannot display a binary file");
@@ -187,7 +191,10 @@ impl Repo {
         self.blob(blob)
     }
 
-    fn working_bytes(&self, rel: &Path) -> Result<Vec<u8>> {
+    /// The pencil opens the checked-out file, never a link or submodule.
+    /// Checking its availability must not read the file's contents.
+    pub fn revision_edit_path(&self, path: &Path) -> Result<PathBuf> {
+        let rel = self.revision_relative(path)?;
         let mut path = self.root.clone();
         let mut parts = rel.iter().peekable();
         while let Some(part) = parts.next() {
@@ -211,13 +218,16 @@ impl Repo {
                 ensure!(meta.is_dir(), "Expected a directory");
             } else {
                 ensure!(meta.is_file(), "Cannot display links or submodules");
-                ensure!(meta.len() <= MAX_BYTES, "File exceeds 4 MiB");
             }
         }
+        Ok(path)
+    }
+
+    fn working_bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let file = std::fs::File::open(self.revision_edit_path(path)?)?;
+        ensure!(file.metadata()?.len() <= MAX_BYTES, "File exceeds 4 MiB");
         let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }
@@ -417,8 +427,10 @@ mod tests {
         t.write("src/a", "changed");
         let diff = t.repo.compare_commit("HEAD", true).unwrap();
         let entry = file(&t, &diff, "src/a");
+        assert_eq!(t.repo.revision_edit_path(&entry.path).unwrap(), entry.path);
         let mut other = entry.clone();
         other.path = t.repo.root.join("src/../src/a");
+        assert!(t.repo.revision_edit_path(&other.path).is_err());
         assert!(t.repo.revision_texts(&diff, &other).is_err());
         let src = t.repo.root.join("src");
         let moved = t.repo.root.join("moved");
@@ -433,6 +445,7 @@ mod tests {
             }
             panic!("{e}");
         }
+        assert!(t.repo.revision_edit_path(&entry.path).is_err());
         assert!(t.repo.revision_texts(&diff, entry).is_err());
     }
 
