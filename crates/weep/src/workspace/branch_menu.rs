@@ -171,6 +171,10 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        if self.has_unsaved_git_edits("Cannot check out branch", cx) || !self.begin_git_command(cx)
+        {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let (name, result) = cx
                 .background_spawn(async move {
@@ -187,6 +191,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
                 this.report_checkout(&name, result.map_err(|e| format!("{e:#}")), cx)
             });
         })

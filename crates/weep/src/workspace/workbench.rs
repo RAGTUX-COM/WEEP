@@ -1304,6 +1304,26 @@ impl Workspace {
         self.run_git("Pull", |repo| repo.pull(), cx);
     }
 
+    /// Branch changes, sync and the file checkboxes share a single writer.
+    pub(super) fn begin_git_command(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .git_tool
+            .update(cx, |tool, cx| tool.begin_exclusive(cx))
+        {
+            return true;
+        }
+        self.notify_error(
+            "Git is busy",
+            "Wait for the current Git operation to finish.".into(),
+            cx,
+        );
+        false
+    }
+
+    pub(super) fn end_git_command(&mut self, cx: &mut Context<Self>) {
+        self.git_tool.update(cx, |tool, cx| tool.end_exclusive(cx));
+    }
+
     /// Runs a git command off the main thread, then shows its report as a
     /// notification and in the Git tool, and reads git again.
     pub(super) fn run_git(
@@ -1315,12 +1335,16 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { op(&repo).map_err(|e| format!("{e:#}")) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
                 match &result {
                     Ok(report) => {
                         let message = Some(report.clone()).filter(|r| !r.is_empty());
@@ -1683,6 +1707,9 @@ impl Workspace {
         {
             return;
         }
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let made = name.clone();
             let result = cx
@@ -1695,11 +1722,14 @@ impl Workspace {
                     .map_err(|e| format!("{e:#}"))
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(report) => this.report_checkout(&name, Ok(report), cx),
-                Err(e) => {
-                    this.notify_error("Cannot create branch", git_sentence(&e), cx);
-                    this.refresh_git(cx);
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match result {
+                    Ok(report) => this.report_checkout(&name, Ok(report), cx),
+                    Err(e) => {
+                        this.notify_error("Cannot create branch", git_sentence(&e), cx);
+                        this.refresh_git(cx);
+                    }
                 }
             });
         })

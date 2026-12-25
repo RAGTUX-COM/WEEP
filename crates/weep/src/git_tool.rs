@@ -289,8 +289,7 @@ pub struct GitTool {
     stops: GitStops,
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
-    commit_busy: bool,
-    index_edits: staging::IndexEdits,
+    writes: staging::GitWrites,
     file_anchor: crate::list::Anchor,
     /// The upstream side of "Unsynced commits" (tool-02).
     sync: SyncState,
@@ -544,8 +543,7 @@ impl GitTool {
             selected_group: FileGroup::Changes,
             stops: GitStops::new(cx),
             options: GitOptions::default(),
-            commit_busy: false,
-            index_edits: Default::default(),
+            writes: Default::default(),
             file_anchor: Default::default(),
             sync: SyncState::default(),
             refreshing: false,
@@ -577,17 +575,17 @@ impl GitTool {
             self.refresh_again = true;
             return;
         }
-        if self.index_edits.busy() {
+        if self.writing() {
             return;
         }
-        let generation = self.index_edits.generation;
+        let generation = self.writes.generation;
         self.refreshing = true;
         cx.spawn(async move |this, cx| {
             let data = cx
                 .background_spawn(async move { GitToolData::load(&repo) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if generation == this.index_edits.generation {
+                if generation == this.writes.generation {
                     this.apply(data, cx);
                 } else {
                     this.refreshing = false;
@@ -616,7 +614,7 @@ impl GitTool {
         if self.options.amend.as_ref().is_some_and(|draft| {
             self.branch.as_ref() != Some(&draft.branch)
                 || self.commits.first().map(|c| &c.id) != Some(&draft.commit.id)
-        }) && !self.commit_busy
+        }) && !self.writing()
         {
             self.error =
                 Some("HEAD changed. Turn Amend Commit off and review the current commit.".into());
@@ -682,8 +680,9 @@ impl GitTool {
             return;
         };
         let previous = self.message.read(cx).text().to_owned();
-        self.commit_busy = true;
-        cx.notify();
+        if !self.begin_exclusive(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let id = commit.id.clone();
             let result = cx
@@ -700,7 +699,7 @@ impl GitTool {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.commit_busy = false;
+                this.end_exclusive(cx);
                 match result {
                     Ok(_) if this.message.read(cx).text() != previous => {
                         this.error =
@@ -832,19 +831,30 @@ impl GitTool {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let message = self.message.read(cx).text().trim().to_string();
-        let result = match step {
-            Step::Continue => repo.continue_operation(&message),
-            Step::Skip => repo.skip_operation(),
-            Step::Abort => repo.abort_operation(),
-        };
-        match result {
-            Ok(_) => {
-                self.error = None;
-                cx.emit(GitToolEvent::Changed);
-            }
-            Err(e) => self.fail(e, cx),
+        if !self.begin_exclusive(cx) {
+            return;
         }
+        let message = self.message.read(cx).text().trim().to_string();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    match step {
+                        Step::Continue => repo.continue_operation(&message),
+                        Step::Skip => repo.skip_operation(),
+                        Step::Abort => repo.abort_operation(),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_exclusive(cx);
+                match result {
+                    Ok(_) => this.error = None,
+                    Err(e) => this.fail(e, cx),
+                }
+                cx.emit(GitToolEvent::Changed);
+            });
+        })
+        .detach();
     }
 
     /// The buttons of a stopped operation with whether each is enabled:
@@ -908,8 +918,9 @@ impl GitTool {
             .amend
             .as_ref()
             .map(|draft| (draft.branch.clone(), draft.commit.id.clone()));
-        self.commit_busy = true;
-        cx.notify();
+        if !self.begin_exclusive(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -920,7 +931,7 @@ impl GitTool {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.commit_busy = false;
+                this.end_exclusive(cx);
                 match result {
                     Ok(()) => {
                         let amended = this.options.amend.take();

@@ -51,15 +51,26 @@ impl IndexEdit {
 }
 
 #[derive(Default)]
-pub(super) struct IndexEdits {
+pub(super) struct GitWrites {
     pending: VecDeque<IndexEdit>,
+    /// Commit, checkout, reset and sync all need a stable branch and index.
+    exclusive: bool,
     /// A snapshot started before an edit cannot replace its result.
     pub(super) generation: u64,
 }
 
-impl IndexEdits {
+impl GitWrites {
     pub(super) fn busy(&self) -> bool {
-        !self.pending.is_empty()
+        self.exclusive || !self.pending.is_empty()
+    }
+
+    fn begin(&mut self) -> bool {
+        if self.busy() {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.exclusive = true;
+        true
     }
 
     fn push(&mut self, edit: IndexEdit) -> bool {
@@ -71,11 +82,24 @@ impl IndexEdits {
 
 impl GitTool {
     pub(crate) fn writing(&self) -> bool {
-        self.commit_busy || self.index_edits.busy()
+        self.writes.busy()
+    }
+
+    pub(crate) fn begin_exclusive(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.writes.begin() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn end_exclusive(&mut self, cx: &mut Context<Self>) {
+        self.writes.exclusive = false;
+        cx.notify();
     }
 
     pub(crate) fn stage(&mut self, edit: IndexEdit, cx: &mut Context<Self>) {
-        if self.commit_busy {
+        if self.writes.exclusive {
             self.report(
                 Err("Wait for the current Git operation to finish.".into()),
                 cx,
@@ -85,7 +109,7 @@ impl GitTool {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        if self.index_edits.push(edit) {
+        if self.writes.push(edit) {
             self.error = None;
             self.write_next(repo, cx);
             cx.notify();
@@ -93,7 +117,7 @@ impl GitTool {
     }
 
     fn write_next(&mut self, repo: Repo, cx: &mut Context<Self>) {
-        let Some(edit) = self.index_edits.pending.front().cloned() else {
+        let Some(edit) = self.writes.pending.front().cloned() else {
             // A card can outlive the snapshot it displayed, including on
             // an error. Read the actual disk and index after the last edit.
             cx.emit(GitToolEvent::Changed);
@@ -108,7 +132,7 @@ impl GitTool {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.index_edits.pending.pop_front();
+                this.writes.pending.pop_front();
                 if let Err(e) = result {
                     this.fail(e, cx);
                 }
@@ -134,8 +158,21 @@ mod tests {
     }
 
     #[test]
+    fn checkout_and_commit_do_not_race_index_edits_or_each_other() {
+        let mut writes = GitWrites::default();
+        writes.push(IndexEdit::toggle(vec![row("a", true, false)]));
+        assert!(!writes.begin());
+        writes.pending.pop_front();
+        let before = writes.generation;
+        assert!(writes.begin());
+        assert_ne!(before, writes.generation);
+        assert!(writes.busy());
+        assert!(!writes.begin());
+    }
+
+    #[test]
     fn fast_clicks_preserve_file_order_and_the_checkbox_intent() {
-        let mut edits = IndexEdits::default();
+        let mut edits = GitWrites::default();
         let initial = edits.generation;
         assert!(edits.push(IndexEdit::toggle(vec![row("add", true, true)])));
         assert!(!edits.push(IndexEdit::toggle(vec![row("remove", true, false)])));
