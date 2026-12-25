@@ -841,7 +841,8 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
                         theme.input_focus_outline,
                     ))
             } else {
-                d.border(px(1.)).border_color(theme.input_border)
+                d.border(px(m.control_border))
+                    .border_color(theme.input_border)
             }
         })
 }
@@ -852,7 +853,7 @@ impl Render for SearchTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let entity = cx.entity();
         let focused = |input: &Entity<TextInput>| input.read(cx).is_focused(window);
         let (query_focused, replace_focused, scope_focused, mask_focused) = (

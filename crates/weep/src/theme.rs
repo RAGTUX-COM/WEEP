@@ -1856,6 +1856,8 @@ pub mod metrics {
     pub const SETTINGS_TREE_LINK_GAP: f32 = 20.5;
     pub const SETTINGS_TREE_LINK_PAD: f32 = 16.;
     pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
+    /// End of the separator, measured from the scope tabs on Windows.
+    pub const SETTINGS_SEPARATOR_OFFSET: f32 = 9.;
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
     pub const SETTINGS_TREE_TOP: f32 = 30.;
     pub const SETTINGS_TREE_ROW: f32 = 34.;
@@ -3355,7 +3357,23 @@ impl Metrics {
         }
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
-        self.windows_tabs(scale)
+        self.windows_tabs(scale).windows_settings(scale)
+    }
+
+    fn windows_settings(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        let edge = self.control_border - metrics::CONTROL_BORDER;
+        self.settings_scope_pad_x = (self.settings_scope_pad_x - edge).max(0.);
+        self.settings_scope_pad_end = (self.settings_scope_pad_end - edge).max(0.);
+        self.settings_separator_gap =
+            (snap(metrics::SETTINGS_SEPARATOR_OFFSET * self.zoom) - self.control_border).max(0.);
+        // Round both insets before adding them to the icon. Rounding the
+        // whole pitch instead drifts by a row in a long settings tree.
+        let inset = snap((self.settings_tree_wash - self.icon_size) / 2.);
+        let gap = snap(self.settings_tree_row - self.settings_tree_wash);
+        self.settings_tree_wash = 2. * inset + snap(self.icon_size);
+        self.settings_tree_row = self.settings_tree_wash + gap;
+        self
     }
 
     // The 40 px header includes the gap above the field. The tab is an
@@ -4963,6 +4981,29 @@ mod tests {
             assert_eq!((m.editor_tab_height, m.editor_tab_border), (height, stroke));
             let header = top + height + m.panel_header_pad_bottom + m.git_field_top;
             assert_eq!(header, (40. * zoom).round());
+        }
+    }
+
+    #[test]
+    fn windows_settings_rows_keep_their_pitch_and_scope_padding() {
+        for (zoom, wash, pitch) in [
+            (0.9, 28., 30.),
+            (1., 32., 34.),
+            (1.1, 36., 38.),
+            (1.2, 39., 41.),
+            (1.3, 41., 44.),
+            (1.5, 48., 51.),
+        ] {
+            let raw = Metrics::at(zoom);
+            let m = raw.windows_controls(1.);
+            assert_eq!((m.settings_tree_wash, m.settings_tree_row), (wash, pitch));
+            assert_eq!(m.control_border, m.input_focus_border);
+            for (inset, before) in [
+                (m.settings_scope_pad_x, raw.settings_scope_pad_x),
+                (m.settings_scope_pad_end, raw.settings_scope_pad_end),
+            ] {
+                assert!((inset + m.control_border - (before + 1.)).abs() < 0.001);
+            }
         }
     }
 

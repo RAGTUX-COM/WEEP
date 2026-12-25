@@ -1763,11 +1763,11 @@ impl SettingsView {
         div()
             .h(px(m.settings_tree_row))
             .flex_shrink_0()
-            .py(px((m.settings_tree_row - m.settings_tree_wash) / 2.))
+            .pt(px((m.settings_tree_row - m.settings_tree_wash) / 2.))
             .child(
                 div()
                     .id(id)
-                    .h_full()
+                    .h(px(m.settings_tree_wash))
                     .relative()
                     .pl(px(
                         m.settings_tree_pad_x + depth as f32 * m.settings_tree_indent
@@ -2411,7 +2411,7 @@ impl SettingsView {
         } else {
             0.
         };
-        // The page starts on the separator's line, 1 px over the row, so a
+        // The page starts at the top of the separator so a
         // card scrolled up shows through the translucent line, as Fleet's
         // (`#414245` over a card, `#363739` over the page, the polish pass);
         // the page's coordinates still start under the line.
@@ -2422,7 +2422,7 @@ impl SettingsView {
                 |_, _, _, _| {},
             )
             .absolute()
-            .top(px(1.))
+            .top(px(m.control_border))
             .left_0()
             .size_0()
         };
@@ -2434,13 +2434,13 @@ impl SettingsView {
             .child(page_top)
             .child(crate::focus_cycle::scrolls(&self.content_scroll))
             .ml(px(-gutter))
-            .mt(px(-1.))
+            .mt(px(-m.control_border))
             .child(
                 div()
                     .id("settings-content")
                     .size_full()
                     .pl(px(gutter))
-                    .pt(px(m.settings_content_top + 1.))
+                    .pt(px(m.settings_content_top + m.control_border))
                     .overflow_y_scroll()
                     .track_scroll(&self.content_scroll)
                     .flex()
@@ -2517,7 +2517,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .rounded(px(m.button_radius))
-            .border_1()
+            .border(px(m.control_border))
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
@@ -3213,7 +3213,7 @@ impl Render for SettingsView {
                             // The separator's place; it is painted below,
                             // over the page.
                             .mt(px(m.settings_separator_gap))
-                            .h(px(1.))
+                            .h(px(m.control_border))
                             .flex_shrink_0(),
                     )
                     .child(
@@ -3258,8 +3258,8 @@ impl Render for SettingsView {
                                     .absolute()
                                     .left_0()
                                     .right_0()
-                                    .top(px(-1.))
-                                    .h(px(1.))
+                                    .top(px(-m.control_border))
+                                    .h(px(m.control_border))
                                     .bg(theme.separator),
                             ),
                     ),

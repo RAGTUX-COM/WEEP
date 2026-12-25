@@ -1852,7 +1852,6 @@ impl Render for GitTool {
                     .px(px(m.panel_pad_x))
                     .child(
                         crate::search_tool::frame(focused, window, &theme, &m)
-                            .when(!focused, |d| d.border(px(m.control_border)))
                             .h_full()
                             .child(
                                 div()
@@ -2652,7 +2651,6 @@ impl Render for HistoryTool {
                     .px(px(m.panel_pad_x))
                     .child(
                         crate::search_tool::frame(focused, window, &theme, &m)
-                            .when(!focused, |d| d.border(px(m.control_border)))
                             .h(px(m.git_field_height))
                             .gap(px(m.popup_row_icon_gap))
                             .child(icon(

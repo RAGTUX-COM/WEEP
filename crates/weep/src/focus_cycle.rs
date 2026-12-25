@@ -278,7 +278,7 @@ fn ring_in<E: Styled + ParentElement>(
                 .top_0()
                 .left_0()
                 .size_full()
-                .border_1()
+                .border(px(m.control_border))
                 .border_color(border)
                 .rounded(px(radius)),
         )
