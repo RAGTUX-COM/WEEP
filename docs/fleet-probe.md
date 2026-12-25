@@ -8591,6 +8591,20 @@ right checkbox at x=863…877. A read-only revision reserves no checkbox
 column. A leading empty line at EOF can put the checkbox on an empty row.
 Align it with the first line containing text. Apply the original full hunk.
 
+Create a branch without an upstream at the same tip. Fleet still shows
+two outgoing commits. With the tip also on a second remote it shows zero
+and still offers both actions. Compare the count with
+`git rev-list --count HEAD --not --remotes`. Selecting a branch only sets
+the upstream. Publishing creates a new ref without moving existing refs.
+
+At 80, 90, 100, 110, 120, 130, 150 and 170% the two-line prompt was 44, 50,
+56, 62, 68, 72, 84 and 96 px tall. Round each 10 px inset and 18 px line
+separately. At 90, 100, 110, 120 and 150% the publication dialog measured
+432×143, 480×160, 528×177, 576×192 and 720×240 px. At 110% the remote
+selector starts at (386, 158), its list at (386, 184) and the primary
+button at (812, 202). The width of the closed `origin` selector differed
+by at most 2 px between Fleet and WEEP across these five zoom levels.
+
 Repeat the following in a disposable clone. Keep the repository used for
 the application source separate from both sides of the test.
 
