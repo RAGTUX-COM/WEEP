@@ -52,8 +52,8 @@ pub enum FileTreeEvent {
     Open { path: PathBuf, preview: bool },
     /// A right click on a row (or `show-context-menu` with the tree focused).
     ContextMenu {
-        is_dir: bool,
-        single_file: Option<PathBuf>,
+        clicked: FileTarget,
+        selected: Vec<FileTarget>,
         position: Point<Pixels>,
     },
     /// A row was dropped on a folder and moved on disk.
@@ -270,9 +270,26 @@ fn read_dir_sorted(dir: &Path, options: &Options) -> (Vec<Node>, Option<DirStamp
     (nodes, Some(stamp))
 }
 
-/// Capture the target before focus moves to the menu and the tree can refresh.
-fn single_menu_file(path: &Path, is_dir: bool, selected: usize) -> Option<PathBuf> {
-    (!is_dir && selected == 1).then(|| path.to_path_buf())
+/// A row as it was when the menu opened. A refresh can reuse its index.
+#[derive(Clone, Debug)]
+pub struct FileTarget {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+impl From<&Row> for FileTarget {
+    fn from(row: &Row) -> Self {
+        Self {
+            path: row.path.clone(),
+            is_dir: row.is_dir,
+        }
+    }
+}
+
+impl FileTarget {
+    pub fn contains(&self, path: &Path) -> bool {
+        path == self.path || (self.is_dir && path.starts_with(&self.path))
+    }
 }
 
 /// One visible row, flattened from the tree for the list.
@@ -588,12 +605,19 @@ impl FileTree {
 
     /// Every selected row's path, in row order.
     pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_targets()
+            .into_iter()
+            .map(|t| t.path)
+            .collect()
+    }
+
+    pub fn selected_targets(&self) -> Vec<FileTarget> {
         let mut ixs = self.selection.clone();
         ixs.sort_unstable();
         ixs.dedup();
         ixs.into_iter()
             .filter_map(|ix| self.rows.get(ix))
-            .map(|r| r.path.clone())
+            .map(FileTarget::from)
             .collect()
     }
 
@@ -946,8 +970,8 @@ impl FileTree {
         }
         if let Some(row) = self.rows.get(row_ix) {
             cx.emit(FileTreeEvent::ContextMenu {
-                is_dir: row.is_dir,
-                single_file: single_menu_file(&row.path, row.is_dir, self.selection.len()),
+                clicked: FileTarget::from(row),
+                selected: self.selected_targets(),
                 position,
             });
         }
@@ -2170,11 +2194,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_single_file_is_a_file_menu_target() {
-        let file = Path::new("src/b.rs");
-        assert_eq!(single_menu_file(file, false, 1).as_deref(), Some(file));
-        assert_eq!(single_menu_file(file, false, 2), None);
-        assert_eq!(single_menu_file(Path::new("src"), true, 1), None);
+    fn only_folder_targets_include_children_after_a_refresh() {
+        let mut target = FileTarget {
+            path: "src".into(),
+            is_dir: false,
+        };
+        assert!(target.contains(Path::new("src")));
+        assert!(!target.contains(Path::new("src/b.rs")));
+        target.is_dir = true;
+        assert!(target.contains(Path::new("src/b.rs")));
+        assert!(!target.contains(Path::new("src-copy/b.rs")));
     }
 
     #[test]

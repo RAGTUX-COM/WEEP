@@ -18,6 +18,7 @@ use crate::dialog::{ConfirmDialog, DialogButton, DialogEvent};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
 use crate::document::DocumentEvent;
 use crate::editor::EditorView;
+use crate::file_tree::FileTarget;
 use crate::git_tool::{CommitAction, GitToolEvent, HistoryToolEvent};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
@@ -538,8 +539,8 @@ impl Workspace {
     /// The Files tree's menu, shared by right click and the keyboard.
     fn file_menu(
         &self,
-        is_dir: bool,
-        single_file: Option<&Path>,
+        clicked: &FileTarget,
+        selected: &[FileTarget],
         cx: &mut Context<Self>,
     ) -> Vec<MenuEntry> {
         let mut entries = Self::entries(
@@ -552,7 +553,7 @@ impl Workspace {
         );
         // A folder's menu has Find in Files and no Open in Split (ninth pass,
         // seen again on Linux in the M10 pass).
-        if is_dir {
+        if clicked.is_dir {
             entries.extend(Self::entries(&["Find in Files...=find-in-path"], cx));
         } else {
             entries.extend(MenuEntry::labelled("Open in Split", "open-in-split", cx));
@@ -572,17 +573,32 @@ impl Workspace {
             let MenuEntry::Item(item) = entry else {
                 continue;
             };
+            let workspace = cx.weak_entity();
+            let path = clicked.path.clone();
             if item.action.partial_eq(&GitToggleBlame) {
-                let Some(path) = single_file.filter(|_| self.repo.is_some()) else {
-                    item.enabled = false;
-                    break;
-                };
-                let workspace = cx.weak_entity();
-                let path = path.to_owned();
+                item.enabled &= self.repo.is_some() && !clicked.is_dir && selected.len() == 1;
                 item.on_select = Some(Rc::new(move |_, cx| {
                     let _ = workspace.update(cx, |ws, cx| ws.toggle_file_blame(&path, cx));
                 }));
-                break;
+            } else if item.action.partial_eq(&GitShowDiff) {
+                item.enabled &= self.repo.is_some();
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace
+                        .update(cx, |ws, cx| ws.open_changed_files(Some(path.clone()), cx));
+                }));
+            } else if item.action.partial_eq(&GitFileHistory) {
+                item.enabled &= self.repo.is_some();
+                item.on_select = Some(Rc::new(move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| {
+                        ws.show_file_history(Some(path.clone()), window, cx)
+                    });
+                }));
+            } else if item.action.partial_eq(&GitRevert) {
+                let targets = self.without_root(selected.to_vec(), cx);
+                item.enabled &= self.repo.is_some() && !targets.is_empty();
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.revert_targets(targets.clone(), cx));
+                }));
             }
         }
         entries.push(MenuEntry::submenu("Git", git));
@@ -1396,13 +1412,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = self.target_files(window, cx);
+        let tree = self.file_tree.read(cx);
+        let targets = if tree.focus_handle(cx).contains_focused(window, cx) {
+            self.without_root(tree.selected_targets(), cx)
+        } else {
+            self.target_file(window, cx)
+                .map(|path| FileTarget {
+                    path,
+                    is_dir: false,
+                })
+                .into_iter()
+                .collect()
+        };
+        self.revert_targets(targets, cx);
+    }
+
+    fn without_root(&self, mut targets: Vec<FileTarget>, cx: &App) -> Vec<FileTarget> {
+        let root = self.file_tree.read(cx).root_path();
+        targets.retain(|t| t.path != root);
+        targets
+    }
+
+    fn revert_targets(&mut self, files: Vec<FileTarget>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
         self.prepare_revert(
             move |repo| {
                 Ok(repo
                     .status_entries()?
                     .into_iter()
-                    .filter(|e| files.iter().any(|f| e.path.starts_with(f)))
+                    .filter(|e| files.iter().any(|f| f.contains(&e.path)))
                     .collect())
             },
             cx,
@@ -1619,7 +1659,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = self.target_file(window, cx);
+        self.show_file_history(self.target_file(window, cx), window, cx);
+    }
+
+    fn show_file_history(
+        &mut self,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.history_tool.update(cx, |t, cx| t.set_file(file, cx));
         self.choose_tool(tool_side(Tool::History), Tool::History, window, cx);
     }
@@ -2378,11 +2426,11 @@ impl Workspace {
     pub(super) fn on_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
             FileTreeEvent::ContextMenu {
-                is_dir,
-                single_file,
+                clicked,
+                selected,
                 position,
             } => {
-                let mut entries = self.file_menu(*is_dir, single_file.as_deref(), cx);
+                let mut entries = self.file_menu(clicked, selected, cx);
                 // Revisit step 13: a table file's import (`workspace/tables.rs`).
                 self.add_import_row(&mut entries, cx);
                 let focus = self.file_tree.read(cx).focus_handle(cx);
