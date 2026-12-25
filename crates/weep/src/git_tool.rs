@@ -2559,6 +2559,16 @@ impl Render for HistoryTool {
                 .id(id)
                 .relative()
                 .h(px(m.history_chip_height))
+                // Reserve the chevron and two ems of each filter. A long
+                // path must not push the branch or author out of the row.
+                .min_w(px(m.history_chip_pad_left
+                    + m.history_chip_pad_right
+                    + m.history_chip_icon_gap
+                    + m.icon_size
+                    + 2. * m.ui_font_size))
+                .when(which == HistoryChip::Scope, |d| {
+                    d.max_w(px(m.history_scope_max_width))
+                })
                 .pl(px(m.history_chip_pad_left))
                 .pr(px(m.history_chip_pad_right))
                 .flex()
@@ -2590,7 +2600,12 @@ impl Render for HistoryTool {
                     .left_0()
                     .size_full(),
                 )
-                .child(div().min_w_0().overflow_hidden().child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(crate::label::fitted(label)),
+                )
                 .child(div().flex_shrink_0().child(icon(
                     if open {
                         "expui/general/chevronUp"
@@ -2659,11 +2674,7 @@ impl Render for HistoryTool {
                     .gap(px(m.history_chip_gap))
                     .ml(px(m.history_chip_x))
                     .child(chip(HistoryChip::Branch, "history-branch", branch_label))
-                    .child(div().max_w(px(m.history_scope_max_width)).child(chip(
-                        HistoryChip::Scope,
-                        "history-scope",
-                        scope,
-                    )))
+                    .child(chip(HistoryChip::Scope, "history-scope", scope))
                     .child(chip(HistoryChip::Author, "history-author", author_label)),
             )
             .child(commits);

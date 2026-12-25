@@ -297,19 +297,25 @@ impl CommitDetails {
             entity.update(cx, |this, cx| this.group_menu(window, cx));
         });
         let metadata = div()
-            .h(px(m.git_header_height))
+            .min_h(px(m.git_header_height))
             .pl(px(m.panel_pad_x))
             .pr(px(m.git_rows_gap))
             .flex()
             .items_center()
             .gap(px(m.git_header_gap))
             .text_color(theme.text_secondary)
-            .child(div().flex_shrink_0().child(self.commit.short_id.clone()))
-            .child(div().flex_1().min_w_0().truncate().child(format!(
-                "{}, {}",
-                self.commit.author,
-                weep_git::format_iso(&self.commit.date)
-            )))
+            .child(
+                crate::label::wrapped(
+                    format!(
+                        "{}   {}, {}",
+                        self.commit.short_id,
+                        self.commit.author,
+                        weep_git::format_iso(&self.commit.date)
+                    ),
+                    Some(2),
+                )
+                .flex_1(),
+            )
             .child(focus_cycle::ring(
                 options,
                 self.options.is_focused(window),

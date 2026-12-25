@@ -185,12 +185,12 @@ impl GitTool {
             )
             .child(
                 div()
-                    .ml(px(m.git_count_gap))
+                    .ml(px(m.panel_pad_x))
                     .flex_shrink_0()
                     .text_color(theme.text_secondary)
                     .child(SharedString::from(format!("↑{ahead} ↓{behind}"))),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(m.history_chip_gap)))
             .child(focus_cycle::stop(
                 button(
                     "git-pull-push",
@@ -321,7 +321,12 @@ impl GitTool {
                         .border(px(m.control_border))
                         .border_color(border)
                         .text_color(text)
-                        .child(crate::label::fitted(name).middle()),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(crate::label::fitted(name).middle()),
+                        ),
                 )
                 .child(
                     div()
@@ -330,7 +335,7 @@ impl GitTool {
                         .text_color(theme.text_secondary)
                         .child(SharedString::from(count.to_string())),
                 )
-                .child(div().flex_1())
+                .child(div().flex_1().min_w(px(m.git_count_gap)))
                 .child(action);
             // The chevron and the chip are one stop: a key opens or closes
             // the branch's commits (Fleet's ring went round the chevron).
