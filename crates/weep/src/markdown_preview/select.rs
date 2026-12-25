@@ -17,15 +17,15 @@
 //! release with no drag, Shift or double press between.
 
 use super::MarkdownPreview;
+use crate::text_rows::{paint_ranges, row_offset};
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, ClipboardItem, Hsla,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, TextAlign,
-    TextLayout, TextRun, Window, WrappedLineLayout,
+    canvas, div, point, prelude::*, px, AnyElement, App, ClipboardItem, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, TextAlign, TextLayout, TextRun,
+    Window,
 };
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 use weep_markdown::select::{self as model, Selection, Spot};
 
 /// How far the pointer moves with the button down before a press is a
@@ -99,7 +99,7 @@ impl Paint {
 
     /// The selection's boxes for a text aligned by `align` (not left),
     /// piece `piece` of block `block`, `len` bytes long, laid out in
-    /// `layout`; painted behind it (see [`selection_boxes`]).
+    /// `layout`, painted behind its glyphs.
     pub(super) fn boxes(
         &self,
         block: usize,
@@ -114,9 +114,7 @@ impl Paint {
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    for b in selection_boxes(&layout, align, &range) {
-                        window.paint_quad(fill(b, color));
-                    }
+                    paint_ranges(&layout, align, &[(range.clone(), color)], px(0.), window);
                 },
             )
             .absolute()
@@ -149,129 +147,6 @@ impl Paint {
 }
 
 /// `runs` split at `range`'s ends, the runs inside it on `color`.
-/// A painted row of a text: one wrapped row of one of its lines.
-struct Row {
-    /// Its top, in window coordinates.
-    top: Pixels,
-    /// Its bytes in the whole text.
-    start: usize,
-    end: usize,
-    /// Where it starts and ends in its line laid out unwrapped.
-    start_x: Pixels,
-    end_x: Pixels,
-    line: Arc<WrappedLineLayout>,
-    /// Where its line starts in the whole text.
-    line_start: usize,
-}
-
-impl Row {
-    /// How far right of the text's left edge gpui paints it, in a text
-    /// `align_width` wide.
-    fn shift(&self, align: TextAlign, align_width: Pixels) -> Pixels {
-        aligned_shift(align, align_width, self.end_x - self.start_x)
-    }
-
-    /// Byte `ix` of the whole text's x from the row's start.
-    fn x(&self, ix: usize) -> Pixels {
-        if ix >= self.end {
-            return self.end_x - self.start_x;
-        }
-        self.line.unwrapped_layout.x_for_index(ix - self.line_start) - self.start_x
-    }
-}
-
-/// The rows of a text laid out in `layout`, top to bottom, as gpui paints
-/// them (`TextLayout::paint_lines`, a line's wrap boundaries).
-fn rows(layout: &TextLayout) -> Vec<Row> {
-    let line_height = layout.line_height();
-    let mut top = layout.bounds().top();
-    let mut line_start = 0;
-    let mut out = Vec::new();
-    for line in layout.line_layouts() {
-        let unwrapped = &line.unwrapped_layout;
-        let mut starts = vec![(0, px(0.))];
-        starts.extend(line.wrap_boundaries.iter().map(|w| {
-            let glyph = &unwrapped.runs[w.run_ix].glyphs[w.glyph_ix];
-            (glyph.index, glyph.position.x)
-        }));
-        for (r, &(start, start_x)) in starts.iter().enumerate() {
-            let (end, end_x) = starts
-                .get(r + 1)
-                .copied()
-                .unwrap_or((line.len(), unwrapped.width));
-            out.push(Row {
-                top: top + line_height * r as f32,
-                start: line_start + start,
-                end: line_start + end,
-                start_x,
-                end_x,
-                line: line.clone(),
-                line_start,
-            });
-        }
-        top += line.size(line_height).height;
-        line_start += line.len() + 1;
-    }
-    out
-}
-
-/// How far right of the text's left edge gpui paints the row at `y` of a
-/// text laid out in `layout` and aligned by `align`: the shift
-/// `index_for_position` leaves out. Each wrapped row is aligned on its own
-/// in the text's width, as gpui's `aligned_origin_x` does.
-fn row_offset(layout: &TextLayout, align: TextAlign, y: Pixels) -> Pixels {
-    if align == TextAlign::Left {
-        return px(0.);
-    }
-    let width = layout.bounds().size.width;
-    let line_height = layout.line_height();
-    rows(layout)
-        .iter()
-        .find(|r| y < r.top + line_height)
-        .map_or(px(0.), |r| r.shift(align, width))
-}
-
-/// The selection's boxes over bytes `range` of a text laid out in
-/// `layout` and aligned by `align`, a box per row. gpui 0.3's run
-/// backgrounds end an aligned row's last run where the row would end
-/// unaligned (`paint_line_background`), so an aligned text's selection is
-/// painted from these instead.
-fn selection_boxes(
-    layout: &TextLayout,
-    align: TextAlign,
-    range: &Range<usize>,
-) -> Vec<Bounds<Pixels>> {
-    let b = layout.bounds();
-    let line_height = layout.line_height();
-    rows(layout)
-        .iter()
-        .filter_map(|row| {
-            let from = range.start.max(row.start);
-            // A row's end takes in the line break after it.
-            let to = range.end.min(row.end + 1);
-            if from >= to || from > row.end {
-                return None;
-            }
-            let (x1, x2) = (row.x(from), row.x(to));
-            let left = b.left() + row.shift(align, b.size.width);
-            Some(Bounds::new(
-                point(left + x1, row.top),
-                size((x2 - x1).max(px(0.)), line_height),
-            ))
-        })
-        .filter(|bounds| bounds.size.width > px(0.))
-        .collect()
-}
-
-/// The shift of a row `width` wide in a text `align_width` wide.
-fn aligned_shift(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {
-    match align {
-        TextAlign::Left => px(0.),
-        TextAlign::Center => (align_width - width) / 2.,
-        TextAlign::Right => align_width - width,
-    }
-}
-
 fn paint_runs(runs: Vec<TextRun>, range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     let mut at = 0;
@@ -483,13 +358,6 @@ mod tests {
             underline: None,
             strikethrough: None,
         }
-    }
-
-    #[test]
-    fn rows_shift_as_gpui_aligns_them() {
-        assert_eq!(aligned_shift(TextAlign::Left, px(100.), px(40.)), px(0.));
-        assert_eq!(aligned_shift(TextAlign::Center, px(100.), px(40.)), px(30.));
-        assert_eq!(aligned_shift(TextAlign::Right, px(100.), px(40.)), px(60.));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::scrollbar;
-use gpui::{LineLayout, ScrollHandle, WrappedLine};
-use std::sync::Arc;
+use crate::text_rows::{line_rows, Row};
+use gpui::{ScrollHandle, WrappedLine};
 
 const MAX_ROWS: usize = 7;
 
@@ -150,21 +150,7 @@ impl TextInput {
     }
 }
 
-// One painted row of a hard line. Only hard breaks take a byte in the message.
-struct Row {
-    bytes: Range<usize>,
-    line_start: usize,
-    line: Arc<LineLayout>,
-    left: Pixels,
-}
-
 impl Row {
-    fn x(&self, at: usize) -> Pixels {
-        self.line
-            .x_for_index(at.min(self.bytes.end) - self.line_start)
-            - self.left
-    }
-
     fn hit(&self, x: Pixels) -> (usize, bool) {
         let x = self.left + x;
         let mut index = self.line.closest_index_for_x(x);
@@ -239,30 +225,10 @@ impl Multiline {
         self.rows.clear();
         let mut offset = 0;
         for line in &lines {
-            self.push_line(line, offset);
+            self.rows.extend(line_rows(line, offset));
             offset += line.len() + 1;
         }
         Some(lines)
-    }
-
-    fn push_line(&mut self, line: &WrappedLine, offset: usize) {
-        let (mut start, mut left) = (0, px(0.));
-        let breaks = line.wrap_boundaries().iter().map(|b| {
-            let glyph = &line.runs()[b.run_ix].glyphs[b.glyph_ix];
-            (glyph.index, glyph.position.x)
-        });
-        for (end, right) in breaks.chain([(line.len(), line.unwrapped_layout.width)]) {
-            if end < start {
-                continue;
-            }
-            self.rows.push(Row {
-                bytes: offset + start..offset + end,
-                line_start: offset,
-                line: line.unwrapped_layout.clone(),
-                left,
-            });
-            (start, left) = (end, right);
-        }
     }
 
     fn row_at(&self, at: usize, upstream: bool) -> usize {
@@ -470,6 +436,8 @@ impl TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::LineLayout;
+    use std::sync::Arc;
 
     fn rows() -> Multiline {
         rows_with_tail("ab")

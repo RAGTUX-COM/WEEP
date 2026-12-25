@@ -2193,7 +2193,6 @@ impl DiffView {
                 let menu = cx.entity();
                 let entry = self.sources[card].entry.as_ref();
                 let stage = cx.entity();
-                let advance = self.advance;
                 let number = |side: &Side| {
                     div()
                         .w(px(columns.old_width))
@@ -2204,12 +2203,38 @@ impl DiffView {
                         .when(!cfg!(target_os = "windows"), |d| d.justify_end())
                         .child(SharedString::from(side.number.to_string()))
                 };
-                let text = |side: &Side| {
+                let text = |side: &Side, words: &[(std::ops::Range<usize>, Tone)]| {
+                    let styled = StyledText::new(side.text.clone()).with_runs(side.runs.clone());
+                    let highlights = (!words.is_empty()).then(|| {
+                        let layout = styled.layout().clone();
+                        let ranges = words
+                            .iter()
+                            .map(|(range, tone)| (range.clone(), tone.word(theme)))
+                            .collect::<Vec<_>>();
+                        let radius = px(m.diff_word_radius);
+                        canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                crate::text_rows::paint_ranges(
+                                    &layout,
+                                    gpui::TextAlign::Left,
+                                    &ranges,
+                                    radius,
+                                    window,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    });
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .text_color(theme.editor_text)
-                        .child(StyledText::new(side.text.clone()).with_runs(side.runs.clone()))
+                        .children(highlights)
+                        .child(styled)
                 };
                 // The change's wash, a rect inset from the card's edge and
                 // the separator and rounded at the change's ends, and its
@@ -2241,25 +2266,6 @@ impl DiffView {
                                 .when(look.last, |d| d.rounded_b(px(m.diff_wash_radius)))
                         })
                 };
-                let words =
-                    |side: Option<&Side>, words: &[(std::ops::Range<usize>, Tone)], x: f32| {
-                        let text = side.map(|s| s.text.clone()).unwrap_or_default();
-                        words
-                            .iter()
-                            .map(|(range, tone)| {
-                                let col = |b: usize| text.get(..b).map_or(0, |t| t.chars().count());
-                                let (start, end) = (col(range.start), col(range.end));
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left(px(x + start as f32 * advance))
-                                    .w(px((end - start) as f32 * advance))
-                                    .rounded(px(m.diff_word_radius))
-                                    .bg(tone.word(theme))
-                            })
-                            .collect::<Vec<_>>()
-                    };
                 let no_words = Vec::new();
                 let (old_words, new_words) = look
                     .as_ref()
@@ -2311,17 +2317,16 @@ impl DiffView {
                     .flex()
                     .items_start()
                     .children(wash(true))
-                    .children(words(old.as_ref(), old_words, m.diff_old_text_x))
                     // The text's inset as a spacer, not padding: padding
                     // would add to the cell's flex basis and set the
                     // separator 3.67 right of the card's middle (seen
                     // against Fleet's `hunks` card).
                     .child(div().w(px(m.diff_old_text_x)).flex_shrink_0())
                     .map(|d| match (old, arrow) {
-                        (Some(side), Some(arrow)) => d.child(text(side)).child(arrow),
+                        (Some(side), Some(arrow)) => d.child(text(side, old_words)).child(arrow),
                         (None, Some(arrow)) => d.child(div().flex_1()).child(arrow),
                         (Some(side), None) => d
-                            .child(text(side))
+                            .child(text(side, old_words))
                             .child(number(side).mr(px(columns.old_gap))),
                         (None, None) => d,
                     });
@@ -2364,8 +2369,9 @@ impl DiffView {
                         .items_center()
                         .h(px(m.diff_row))
                 };
-                let new_text =
-                    |side: &Side| text(side).ml(px(columns.text_start - columns.new_end));
+                let new_text = |side: &Side| {
+                    text(side, new_words).ml(px(columns.text_start - columns.new_end))
+                };
                 let bar = marker.map(|mark| {
                     let width = px(m.diff_marker_width);
                     let bar = div().absolute().left_0().w(width);
@@ -2395,7 +2401,6 @@ impl DiffView {
                     .items_start()
                     .children(bar)
                     .children(wash(false))
-                    .children(words(new.as_ref(), new_words, columns.text_start))
                     .map(|d| match (new, hunk_box) {
                         (Some(side), Some(b)) => d.child(column().child(b)).child(new_text(side)),
                         (Some(side), None) => d

@@ -109,6 +109,7 @@ mod structure_tool; // M12: the Symbols in File tool
 mod switcher; // Ctrl+Tab's "Switch Files": the order of use, the selection, the release (plain)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
+mod text_rows;
 mod theme;
 mod tiling; // the split tree, the drop zones, the panels' halves (plain)
 mod todo_tool; // M12: the TODO tool
