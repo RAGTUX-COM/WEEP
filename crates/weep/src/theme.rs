@@ -1707,7 +1707,8 @@ pub mod metrics {
     /// (estimate from the label's ink, centred at 128, and the field's top
     /// at 144).
     pub const DIALOG_FIELD_GAP: f32 = 8.;
-    pub const DIALOG_CHOICE_GAP: f32 = 5.;
+    pub const DIALOG_CHOICE_GAP: f32 = 4.;
+    pub const DIALOG_FORM_INSET: f32 = 16.;
     pub const DIALOG_CHECK_ROW: f32 = 16.;
     pub const DIALOG_CHECK_GAP: f32 = 8.;
     /// Toasts: the tui skin's box width (360, estimate); 8 apart and shown
@@ -3428,6 +3429,24 @@ impl Metrics {
         self.windows_tabs(scale).windows_settings(scale)
     }
 
+    pub(crate) fn windows_field_dialog(mut self, scale: f32) -> Self {
+        let snap = |value: f32| (value * scale).round() / scale;
+        let inset = snap(metrics::DIALOG_FORM_INSET * self.zoom);
+        self.dialog_pad = (inset - 1.).max(0.); // The frame sits inside the inset.
+        self.dialog_title_gap = inset;
+        self.dialog_buttons_gap = inset;
+        self.dialog_title_line = snap(self.dialog_title_line);
+        self.dialog_message_line = snap(self.dialog_message_line);
+        self.dialog_field_gap = snap(self.dialog_field_gap);
+        self.dialog_choice_gap = snap(self.dialog_choice_gap);
+        self.dialog_button_pad_x = snap(self.button_pad_x);
+        self.dialog_button_gap = snap(self.dialog_button_gap);
+        self.dialog_button_min_width = snap(self.dialog_button_min_width);
+        self.popup_field_height = snap(self.popup_field_height);
+        self.button_height = snap(self.button_height);
+        self
+    }
+
     fn windows_settings(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let edge = self.control_border - metrics::CONTROL_BORDER;
@@ -5111,6 +5130,35 @@ mod tests {
             ] {
                 assert!((inset + m.control_border - (before + 1.)).abs() < 0.001);
             }
+        }
+    }
+
+    #[test]
+    fn field_dialog_keeps_the_input_and_buttons_on_the_measured_rows() {
+        for (zoom, top, button, height) in [
+            (0.9, 71., 107., 143.),
+            (1., 80., 120., 160.),
+            (1.1, 89., 133., 177.),
+            (1.2, 96., 144., 192.),
+            (1.5, 120., 180., 240.),
+        ] {
+            let m = Metrics::at(zoom)
+                .windows_controls(1.)
+                .windows_field_dialog(1.);
+            let inset = m.dialog_pad + 1.;
+            let field_y = inset
+                + m.dialog_title_line
+                + m.dialog_title_gap
+                + m.dialog_message_line
+                + m.dialog_field_gap;
+            let button_y = field_y + m.popup_field_height + m.dialog_buttons_gap;
+            assert_eq!(field_y, top, "field at {zoom}");
+            assert_eq!(button_y, button, "buttons at {zoom}");
+            assert_eq!(
+                button_y + m.button_height + inset,
+                height,
+                "frame at {zoom}"
+            );
         }
     }
 

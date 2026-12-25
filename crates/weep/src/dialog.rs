@@ -12,8 +12,8 @@
 //! Git Revert's (and Push's) carries Fleet's "Do not ask again" check box
 //! between the message and the buttons (M10 forms, `confirm-revert.png`).
 
-mod choice;
-pub(crate) use choice::dropdown_box;
+mod field;
+pub(crate) use field::dropdown_box;
 
 use crate::actions::{PopupBackTab, PopupCancel, PopupConfirm, PopupLeft, PopupRight, PopupTab};
 use crate::input::{InputEvent, TextInput};
@@ -125,8 +125,7 @@ pub struct ConfirmDialog {
     check: Option<(SharedString, bool)>,
     /// A labelled field between the title and the buttons (Fleet's "Push
     /// to a New Remote Branch": "Branch name", M10 branch-menu lane).
-    field: Option<(SharedString, Entity<TextInput>, Subscription)>,
-    choice: Option<choice::FieldChoice>,
+    field: Option<field::Field>,
 }
 
 impl EventEmitter<DialogEvent> for ConfirmDialog {}
@@ -153,7 +152,6 @@ impl ConfirmDialog {
             focus_handle: cx.focus_handle(),
             check: None,
             field: None,
-            choice: None,
         }
     }
 
@@ -164,60 +162,6 @@ impl ConfirmDialog {
             self.focused = ix;
             self.at = Stop::Button(ix);
             cx.notify();
-        }
-    }
-
-    /// Adds the labelled field holding `text`; Enter in it presses the
-    /// focused button, Escape cancels. The caller focuses
-    /// [`ConfirmDialog::field_focus`].
-    pub fn set_field(
-        &mut self,
-        label: impl Into<SharedString>,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new("", cx);
-            input.set_text_at_end(text, cx);
-            input
-        });
-        let subscription =
-            cx.subscribe(
-                &input,
-                |this: &mut Self, _, event: &InputEvent, cx| match event {
-                    InputEvent::Submit { .. } => this.choose(this.focused, cx),
-                    InputEvent::Cancel => cx.emit(DialogEvent::Cancelled),
-                    InputEvent::Changed if this.choice.is_some() => cx.notify(),
-                    InputEvent::Changed | InputEvent::Tab { .. } => {}
-                },
-            );
-        self.field = Some((label.into(), input, subscription));
-        self.choice = None;
-        cx.notify();
-    }
-
-    /// The field's text ("" without one).
-    pub fn field_text(&self, cx: &App) -> String {
-        self.field
-            .as_ref()
-            .map(|(_, input, _)| input.read(cx).text().to_string())
-            .unwrap_or_default()
-    }
-
-    /// The field's focus handle, when there is one.
-    pub fn field_focus(&self, cx: &App) -> Option<FocusHandle> {
-        self.field
-            .as_ref()
-            .map(|(_, input, _)| input.read(cx).focus_handle(cx))
-    }
-
-    /// Paints the field's chars as bullets (a password's field).
-    pub fn mask_field(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, input, _)) = &self.field {
-            input.update(cx, |input, cx| {
-                input.masked = true;
-                cx.notify();
-            });
         }
     }
 
@@ -264,13 +208,7 @@ impl ConfirmDialog {
     }
 
     fn enabled(&self, ix: usize, cx: &App) -> bool {
-        ix != 0
-            || self.choice.is_none()
-            || (self.field_choice().is_some()
-                && self
-                    .field
-                    .as_ref()
-                    .is_some_and(|(_, input, _)| !input.read(cx).text().trim().is_empty()))
+        ix != 0 || self.field_ready(cx)
     }
 
     /// The arrows: from button to button.
@@ -548,7 +486,7 @@ impl ConfirmDialog {
             + 2 * usize::from(self.check.is_some())
             + 1
             + 1;
-        let field_rows = self.field.as_ref().map(|(label, input, _)| {
+        let field_rows = self.field.as_ref().map(|field| {
             div()
                 .flex()
                 .flex_col()
@@ -558,7 +496,7 @@ impl ConfirmDialog {
                         .pl(px(cell.w))
                         .whitespace_nowrap()
                         .text_color(theme.text_secondary)
-                        .child(label.clone()),
+                        .child(field.label.clone()),
                 )
                 .child(
                     div()
@@ -567,7 +505,7 @@ impl ConfirmDialog {
                         .mx(px(cell.w))
                         .gap(px(cell.w))
                         .children(self.choice_trigger(&theme, &m, window, cx))
-                        .child(div().flex_1().min_w_0().child(input.clone())),
+                        .child(div().flex_1().min_w_0().child(field.input.clone())),
                 )
                 .child(div().h(px(cell.h)))
         });
@@ -670,8 +608,7 @@ impl ConfirmDialog {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .child(frame)
-                .children(self.choice_menu()),
+                .child(frame),
         )
         .into_any_element()
     }
@@ -691,7 +628,10 @@ impl Render for ConfirmDialog {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
+        let mut m = Metrics::for_window(window, cx);
+        if cfg!(target_os = "windows") && self.field.is_some() {
+            m = m.windows_field_dialog(window.scale_factor());
+        }
         let entity = cx.entity();
         // Cancel first, the action last: the callers' list reversed.
         let buttons = self.buttons.iter().enumerate().rev().map(|(ix, b)| {
@@ -784,70 +724,20 @@ impl Render for ConfirmDialog {
                                 .h(px(m.dialog_title_line))
                                 .flex()
                                 .items_center()
-                                .pr(px(m.dialog_close_box))
+                                .when(self.field.is_none(), |title| {
+                                    title.pr(px(m.dialog_close_box))
+                                })
                                 .text_size(px(m.dialog_title_font))
                                 .child(self.title.clone()),
                         )
-                        .child(close)
+                        .when(self.field.is_none(), |dialog| dialog.child(close))
                         .children(self.message.clone().map(|message| {
                             div()
                                 .mt(px(m.dialog_title_gap))
                                 .line_height(px(m.dialog_message_line))
                                 .child(message)
                         }))
-                        .children(self.field.as_ref().map(|(label, input, _)| {
-                            // more-05: "Branch name" 11 under the title on a
-                            // 16 px line, the 24 px field 8 under it with the
-                            // focus border and outline of Fleet's fields.
-                            div()
-                                .mt(px(m.dialog_title_gap))
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .line_height(px(m.dialog_message_line))
-                                        .font_weight(crate::theme::UI_LABEL_WEIGHT)
-                                        .child(label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(m.dialog_field_gap))
-                                        .flex()
-                                        .gap(px(m.dialog_choice_gap))
-                                        .children(self.choice_trigger(&theme, &m, window, cx))
-                                        .child(
-                                            div()
-                                                .relative()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h(px(m.popup_field_height))
-                                                .px(px(m.filter_menu_field_pad_x))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(m.input_radius))
-                                                .bg(theme.popup_bg.blend(theme.input_bg))
-                                                .border_1()
-                                                .border_color(theme.input_border)
-                                                .when(input.read(cx).is_focused(window), |d| {
-                                                    d.border_color(theme.input_focus_border).child(
-                                                        focus_ring(
-                                                            px(1.),
-                                                            m.focus_outline,
-                                                            m.input_radius,
-                                                            theme.input_focus_outline,
-                                                        ),
-                                                    )
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .h_full()
-                                                        .child(input.clone()),
-                                                ),
-                                        ),
-                                )
-                        }))
+                        .children(self.render_field(&theme, &m, window, cx))
                         .children(self.check.clone().map(|(label, on)| {
                             let entity = entity.clone();
                             div()
@@ -878,8 +768,7 @@ impl Render for ConfirmDialog {
                                 .gap(px(m.dialog_button_gap))
                                 .children(buttons),
                         ),
-                )
-                .children(self.choice_menu()),
+                ),
         )
         .into_any_element()
     }

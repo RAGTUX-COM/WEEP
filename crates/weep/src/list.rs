@@ -59,6 +59,18 @@ gpui::actions!(
 pub struct Anchor(Rc<Cell<Bounds<Pixels>>>);
 
 impl Anchor {
+    pub(crate) fn bounds(&self) -> Bounds<Pixels> {
+        self.0.get()
+    }
+
+    pub(crate) fn overlay(&self, menu: impl IntoElement, border: Pixels) -> impl IntoElement {
+        let trigger = self.clone();
+        crate::menu_placement::overlay(menu, move |slot, viewport| {
+            trigger.0.set(slot.dilate(border));
+            viewport
+        })
+    }
+
     /// The child that records its row's place.
     pub fn child(&self) -> impl IntoElement {
         crate::focus_cycle::bounds(self.0.clone())

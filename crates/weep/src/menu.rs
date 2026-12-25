@@ -421,6 +421,7 @@ pub struct ContextMenu {
     max_width: Option<f32>,
     /// The frame's width whatever its rows (`with_width`, unzoomed).
     width: Option<f32>,
+    dropdown: Option<crate::list::Anchor>,
     /// The position is the menu's top-right corner (the toolbar gear's
     /// menu, its right edge on the gear's).
     from_right: bool,
@@ -476,6 +477,7 @@ impl ContextMenu {
             filter: None,
             max_width: None,
             width: None,
+            dropdown: None,
             from_right: false,
             chord_room: false,
             options: None,
@@ -530,11 +532,13 @@ impl ContextMenu {
         cx.notify();
     }
 
-    pub(crate) fn with_selection(mut self, index: Option<usize>) -> Self {
+    pub(crate) fn with_dropdown(
+        mut self,
+        trigger: crate::list::Anchor,
+        index: Option<usize>,
+    ) -> Self {
+        self.dropdown = Some(trigger);
         self.selected = index.filter(|i| self.entries.get(*i).is_some_and(MenuEntry::selectable));
-        if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix);
-        }
         self
     }
 
@@ -1102,6 +1106,14 @@ impl ContextMenu {
         m: &Metrics,
         cx: &App,
     ) -> Bounds<Pixels> {
+        if let Some(trigger) = &self.dropdown {
+            return crate::menu_placement::dropdown(
+                trigger.bounds(),
+                desired,
+                crate::menu_placement::inside(viewport, px(m.island_margin)),
+                px(m.settings_options_gap),
+            );
+        }
         let parent = self.parent.as_ref().and_then(|(menu, ix)| {
             let menu = menu.upgrade()?;
             let menu = menu.read(cx);
@@ -1134,6 +1146,10 @@ impl ContextMenu {
     /// Whether `position` falls on this menu or any open submenu.
     pub fn contains(&self, position: Point<Pixels>, cx: &App) -> bool {
         self.laid.contains(&position)
+            || self
+                .dropdown
+                .as_ref()
+                .is_some_and(|trigger| trigger.bounds().contains(&position))
             || self
                 .child
                 .as_ref()
@@ -1252,7 +1268,7 @@ impl Render for ContextMenu {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_menu(window, cx);
+        let mut m = Metrics::for_menu(window, cx);
         let entity = cx.entity();
         let viewport = window.viewport_size();
         self.border = f32::from(crate::theme::popup_border(window));
@@ -1260,6 +1276,15 @@ impl Render for ContextMenu {
         // The pads inside the border, so the rows keep their place from
         // the frame's outer edge (`edge`).
         let inner = self.edge() - self.border;
+        let mut gap = 0.;
+        if let Some(trigger) = &self.dropdown {
+            let snap = |value: f32| (value * self.scale).round() / self.scale;
+            m.menu_min_width = f32::from(trigger.bounds().size.width);
+            m.menu_row_pad_x = snap(m.popup_row_pad_x);
+            m.menu_row_height = snap(m.settings_option_wash);
+            m.popup_pad = snap(m.settings_options_pad) - inner;
+            gap = snap(m.settings_option_gap);
+        }
         let min_width = if self.boxed_filter() {
             m.filter_menu_width
         } else if self.filter.is_some() {
@@ -1274,7 +1299,7 @@ impl Render for ContextMenu {
         if let Some(fixed) = self.width {
             width = px(fixed * m.zoom);
         }
-        let height = self.height(&m);
+        let height = self.height(&m) + px(gap * self.entries.len().saturating_sub(1) as f32);
         let row_height = if self.boxed_filter() {
             m.filter_menu_row_height
         } else {
@@ -1297,7 +1322,13 @@ impl Render for ContextMenu {
                 }
             })
             .collect();
-        self.laid = self.placement(Size { width, height }, viewport, &m, cx);
+        let frame = self.placement(Size { width, height }, viewport, &m, cx);
+        if self.laid.size.height != frame.size.height {
+            if let Some(ix) = self.selected {
+                self.scroll.scroll_to_item(ix);
+            }
+        }
+        self.laid = frame;
         let (separator_line, separator_inset) = (self.separator_line(), self.separator_inset(&m));
         let separator_color = if cfg!(target_os = "linux") {
             theme.popup_border
@@ -1681,6 +1712,7 @@ impl Render for ContextMenu {
                     .w_full()
                     .flex()
                     .flex_col()
+                    .gap(px(gap))
                     .on_scroll(cx.listener(Self::scroll_rows))
                     .children(rows);
                 if self.filter.is_some() {
@@ -1770,17 +1802,33 @@ impl ContextMenu {
         let max_rows = Cell::fit(viewport.height, cell.h).max(3);
         let cols = (inner + 2).min(max_cols);
         let rows = (self.entries.len() + head + 2).min(max_rows);
-        let (width, height) = (cell.cols(cols), cell.rows(rows));
-        let x = if self.from_right && self.parent.is_none() {
-            self.position.x - width
+        let width = cell.cols(cols);
+        let (left, top, rows) = if let Some(trigger) = &self.dropdown {
+            let b = trigger.bounds();
+            let (col, row, count) = crate::menu_placement::dropdown_cells(
+                (
+                    Cell::fit(b.left(), cell.w),
+                    Cell::fit(b.top(), cell.h),
+                    Cell::fit(b.bottom(), cell.h),
+                ),
+                (cols, rows),
+                (max_cols, max_rows),
+            );
+            (cell.cols(col), cell.rows(row), count.max(3))
         } else {
-            self.position.x
+            let x = if self.from_right && self.parent.is_none() {
+                self.position.x - width
+            } else {
+                self.position.x
+            };
+            let y = self.position.y.min(viewport.height - cell.rows(rows));
+            (
+                skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w),
+                skin::floor_to(y.max(px(0.)), cell.h),
+                rows,
+            )
         };
-        let left = skin::floor_to(x.min(viewport.width - width).max(px(0.)), cell.w);
-        let top = skin::floor_to(
-            self.position.y.min(viewport.height - height).max(px(0.)),
-            cell.h,
-        );
+        let height = cell.rows(rows);
         self.laid = Bounds {
             origin: point(left, top),
             size: Size { width, height },
