@@ -218,6 +218,10 @@ impl Repo {
             .unwrap_or_default();
         let reset = || -> Result<()> {
             ensure_current()?;
+            // A build can create ignored files while the stash is being written.
+            if mode == ResetMode::Hard {
+                self.check_keep_paths(&target)?;
+            }
             git_report(
                 &self.root,
                 &["reset", flag, "--no-recurse-submodules", &target, "--"],

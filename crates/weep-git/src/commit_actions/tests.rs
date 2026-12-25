@@ -343,6 +343,44 @@ fn hard_does_not_remove_a_directory_replacing_a_tracked_file() {
 }
 
 #[test]
+fn hard_checks_ignored_obstructions_even_after_saving_the_stash() {
+    history(|repo, first, head| {
+        let root = &repo.root;
+        fs::write(root.join("note"), "save this").unwrap();
+        let hook = root.join(".git/hooks/reference-transaction");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(
+            &hook,
+            r#"#!/bin/sh
+if test "$1" = committed
+then
+    while read before after name
+    do
+        if test "$name" = refs/stash
+        then
+            printf built >cache
+        fi
+    done
+fi
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        git(root, &["config", "core.hooksPath", ".git/hooks"]).unwrap();
+        let err = repo.reset_branch(head, first, ResetMode::Hard).unwrap_err();
+        let id = git(root, &["rev-parse", "refs/stash"]).unwrap();
+        assert!(format!("{err:#}").contains(&std::str::from_utf8(&id).unwrap()[..12]));
+        assert_eq!(fs::read(root.join("cache")).unwrap(), b"built");
+        assert_eq!(fs::read(root.join("note")).unwrap(), b"save this");
+        assert_eq!(&repo.current_branch_head().unwrap(), head);
+    });
+}
+
+#[test]
 fn hard_stops_for_unchecked_files_an_ignored_obstruction_and_a_stale_dialog() {
     history(|repo, first, head| {
         let root = &repo.root;
