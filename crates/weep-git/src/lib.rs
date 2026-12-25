@@ -25,7 +25,7 @@ pub mod refs;
 mod revision;
 pub mod words;
 pub use blame::{age_fade, blame_date, code_author, local_offset, CodeAuthor};
-pub use branches::{BranchRow, RefRow, RemoteBranch};
+pub use branches::{BranchRow, DeletedBranch, RefRow, RemoteBranch};
 pub use commit_actions::{BranchHead, ResetMode};
 pub use conflict::{
     has_markers, mark_plan, marker_blocks, merge3, sanitize_branch_name, Chunk, ChunkKind,
@@ -185,9 +185,10 @@ impl Repo {
     /// HEAD names a branch even before the first commit. A detached HEAD
     /// instead displays its short commit id.
     pub fn branch(&self) -> Option<String> {
-        let out = git(&self.root, &["symbolic-ref", "--short", "-q", "HEAD"])
-            .or_else(|_| git(&self.root, &["rev-parse", "--short", "HEAD"]))
-            .ok()?;
+        let mut out = git(&self.root, &["branch", "--show-current"]).ok()?;
+        if out.trim_ascii().is_empty() {
+            out = git(&self.root, &["rev-parse", "--short", "HEAD"]).ok()?;
+        }
         let name = String::from_utf8_lossy(&out).trim().to_string();
         (!name.is_empty()).then_some(name)
     }
@@ -593,40 +594,15 @@ pub struct Branch {
 impl Repo {
     /// The local branches, the checked-out one marked.
     pub fn branches(&self) -> Result<Vec<Branch>> {
-        let out = git(
-            &self.root,
-            &[
-                "branch",
-                "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)",
-            ],
-        )?;
-        let text = String::from_utf8_lossy(&out);
-        let mut branches = Vec::new();
-        for line in text.lines() {
-            let mut parts = line.split('\0');
-            let (Some(name), Some(head), Some(upstream)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let upstream = if upstream.is_empty() {
-                None
-            } else {
-                let range = format!("{name}...{upstream}");
-                git(&self.root, &["rev-list", "--left-right", "--count", &range])
-                    .ok()
-                    .and_then(|o| parse_ahead_behind(&String::from_utf8_lossy(&o)))
-            };
-            branches.push(Branch {
-                name: name.to_string(),
-                current: head == "*",
-                upstream,
-            });
-        }
-        Ok(branches)
+        Ok(self
+            .local_branch_rows()?
+            .into_iter()
+            .map(|row| Branch {
+                name: row.name,
+                current: row.current,
+                upstream: row.counts,
+            })
+            .collect())
     }
 
     /// Like `checkout_report`, without the success message.
@@ -679,20 +655,6 @@ impl Repo {
         .ok()?;
         let name = String::from_utf8_lossy(&out).trim().to_string();
         (!name.is_empty()).then_some(name)
-    }
-
-    /// `git/push`: to the upstream, or with `--set-upstream origin <branch>`
-    /// when there is none yet (the Git tool's "Push N commits to a new
-    /// remote branch"). Returns what git printed.
-    pub fn push(&self) -> Result<String> {
-        anyhow::ensure!(self.head_id().is_some(), "no commits to push");
-        if self.upstream().is_some() {
-            return git_report(&self.root, &["push"]);
-        }
-        let branch = self
-            .branch()
-            .ok_or_else(|| anyhow::anyhow!("no branch to push"))?;
-        git_report(&self.root, &["push", "--set-upstream", "origin", &branch])
     }
 
     /// `git/pull`. Returns what git printed.

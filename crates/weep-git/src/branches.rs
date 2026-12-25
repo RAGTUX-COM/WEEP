@@ -192,9 +192,16 @@ pub fn parse_remote_branches(out: &str) -> Vec<RemoteBranch> {
 const REMOTE_FORMAT: &str =
     "--format=%(refname:lstrip=2)%00%(symref:lstrip=2)%00%(committerdate:unix)";
 
+/// What Restore needs after `git branch -D` removes the branch's configuration.
+#[derive(Clone, Debug)]
+pub struct DeletedBranch {
+    pub name: String,
+    commit: String,
+    upstream: Option<String>,
+}
+
 impl Repo {
-    /// The local branches in Fleet's order, each with its upstream counts.
-    pub fn branch_rows(&self) -> Result<Vec<BranchRow>> {
+    pub(crate) fn local_branch_rows(&self) -> Result<Vec<BranchRow>> {
         let out = git_command(&self.root, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])
             .env("LC_ALL", "C")
             .output()?;
@@ -204,7 +211,12 @@ impl Repo {
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        let mut rows = parse_branch_rows(&String::from_utf8_lossy(&out.stdout));
+        Ok(parse_branch_rows(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    /// The local branches in Fleet's order, each with its upstream counts.
+    pub fn branch_rows(&self) -> Result<Vec<BranchRow>> {
+        let mut rows = self.local_branch_rows()?;
         let reflog = git(
             &self.root,
             &["reflog", "show", "--format=%gs", "-n", "1000", "HEAD"],
@@ -226,59 +238,124 @@ impl Repo {
     /// git's report.
     pub fn create_branch_from(&self, name: &str, start: &str) -> Result<String> {
         self.check_branch_name(name)?;
+        anyhow::ensure!(self.branch_exists(start), "No local branch '{start}'");
         let start = format!("refs/heads/{start}");
-        git_report(
-            &self.root,
-            &[
-                "checkout",
-                "--no-overwrite-ignore",
-                "-b",
-                name,
-                &start,
-                "--",
-            ],
-        )
-        .map(|report| crate::conflict::switched(&report))
-        .map_err(crate::conflict::sentence)
+        self.switch_branch(&["-c", name, "--no-guess", "--", &start])
     }
 
     /// The commit a local branch points at.
     pub fn branch_commit(&self, name: &str) -> Result<String> {
+        Ok(self.branch_snapshot(name)?.commit)
+    }
+
+    fn branch_snapshot(&self, name: &str) -> Result<DeletedBranch> {
         let full = format!("refs/heads/{name}");
-        let out = git(&self.root, &["rev-parse", "--verify", "--quiet", &full])?;
-        Ok(String::from_utf8_lossy(&out).trim().to_string())
+        let format = "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)";
+        let out = git(&self.root, &["for-each-ref", format, &full])?;
+        let fields: Vec<_> = std::str::from_utf8(&out)?.trim_end().split('\0').collect();
+        let [reference, commit, upstream, ""] = fields.as_slice() else {
+            anyhow::bail!("Missing or symbolic local branch '{name}'");
+        };
+        // A for-each-ref pattern can also match children of a missing branch.
+        anyhow::ensure!(*reference == full, "No local branch '{name}'");
+        Ok(DeletedBranch {
+            name: name.into(),
+            commit: commit.to_string(),
+            upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
+        })
     }
 
     /// The row's Delete: `git branch -D`, merged or not, as Fleet's did
-    /// (more-04: no question, the toast offers Restore). Returns the commit
-    /// it pointed at, which [`Repo::restore_branch`] takes.
-    pub fn delete_branch(&self, name: &str) -> Result<String> {
-        let commit = self.branch_commit(name)?;
-        git_report(&self.root, &["branch", "-D", name]).map_err(crate::conflict::sentence)?;
-        Ok(commit)
+    /// (more-04: no question, the toast offers Restore).
+    pub fn delete_branch(&self, name: &str) -> Result<DeletedBranch> {
+        self.check_branch_name(name)?;
+        let deleted = self.branch_snapshot(name)?;
+        git_report(&self.root, &["branch", "-D", "--", name]).map_err(crate::conflict::sentence)?;
+        Ok(deleted)
     }
 
-    /// The toast's Restore: the branch again at its commit.
-    pub fn restore_branch(&self, name: &str, commit: &str) -> Result<()> {
-        git_report(&self.root, &["branch", name, commit])
-            .map(|_| ())
-            .map_err(crate::conflict::sentence)
+    /// A vanished upstream must not prevent recovery of the local commits.
+    /// Returns a warning if tracking could not be restored.
+    pub fn restore_branch(&self, deleted: &DeletedBranch) -> Result<Option<String>> {
+        let name = &deleted.name;
+        self.check_branch_name(name)?;
+        git_report(
+            &self.root,
+            &["branch", "--no-track", "--", name, &deleted.commit],
+        )
+        .map_err(crate::conflict::sentence)?;
+        let Some(upstream) = &deleted.upstream else {
+            return Ok(None);
+        };
+        let set = format!("--set-upstream-to={upstream}");
+        // Without an exact match, Git could accept a local branch named
+        // "refs/remotes/..." in place of a vanished remote-tracking ref.
+        Ok(git(&self.root, &["show-ref", "--verify", upstream])
+            .and_then(|_| git_report(&self.root, &["branch", &set, "--", name]))
+            .err()
+            .map(|e| format!("Could not restore upstream '{upstream}'. {e}")))
+    }
+
+    /// Push just the current branch. A pruned tracking ref is still a
+    /// configured destination, and a detached HEAD's label is not a branch.
+    pub fn push(&self) -> Result<String> {
+        let format = concat!(
+            "--format=%(if:equals=*)%(HEAD)%(then)%(refname)%00",
+            "%(upstream:remotename)%00%(upstream:remoteref)%00",
+            "%(push:remotename)%00%(push:remoteref)%(end)"
+        );
+        let out = git(&self.root, &["for-each-ref", format, "refs/heads"])?;
+        let fields: Vec<_> = std::str::from_utf8(&out)?.trim().split('\0').collect();
+        let [local, upstream, merge, remote, target] = fields.as_slice() else {
+            anyhow::ensure!(self.head_id().is_some(), "no commits to push");
+            anyhow::bail!("Check out a local branch first");
+        };
+        let remote = match (*remote, *upstream) {
+            ("", "") => "origin",
+            ("", upstream) => upstream,
+            (remote, _) => remote,
+        };
+        let target = if !target.is_empty() {
+            *target
+        } else if remote == *upstream && !merge.is_empty() {
+            *merge
+        } else {
+            *local
+        };
+        self.push_ref(local, remote, target, merge.is_empty())
+    }
+
+    fn push_ref(&self, local: &str, remote: &str, target: &str, track: bool) -> Result<String> {
+        anyhow::ensure!(
+            target.starts_with("refs/heads/"),
+            "Not a branch: '{target}'"
+        );
+        // A missing remote name can otherwise be interpreted as a local path.
+        git(&self.root, &["remote", "get-url", "--push", "--", remote])?;
+        let spec = format!("{local}:{target}");
+        let mut args = vec!["push"];
+        if track {
+            args.push("--set-upstream");
+        }
+        args.extend(["--", remote, &spec]);
+        git_report(&self.root, &args).map_err(crate::conflict::sentence)
     }
 
     /// A row's Push: to its upstream, or, without one, to `remote_name` on
     /// `origin` with the upstream set ("Push to a New Remote Branch").
     pub fn push_branch(&self, row: &BranchRow, remote_name: &str) -> Result<String> {
-        match &row.remote {
-            Some((remote, branch)) => {
-                let spec = format!("refs/heads/{}:refs/heads/{branch}", row.name);
-                git_report(&self.root, &["push", remote, &spec])
-            }
-            None => {
-                let spec = format!("refs/heads/{}:refs/heads/{remote_name}", row.name);
-                git_report(&self.root, &["push", "--set-upstream", "origin", &spec])
-            }
-        }
-        .map_err(crate::conflict::sentence)
+        anyhow::ensure!(
+            self.branch_exists(&row.name),
+            "No local branch '{}'",
+            row.name
+        );
+        let (remote, branch) = row
+            .remote
+            .as_ref()
+            .map_or(("origin", remote_name), |(r, b)| (r.as_str(), b.as_str()));
+        let local = format!("refs/heads/{}", row.name);
+        let target = format!("refs/heads/{branch}");
+        self.push_ref(&local, remote, &target, row.remote.is_none())
     }
 
     /// A row's Fetch: its upstream's branch from its remote (the
@@ -287,7 +364,8 @@ impl Repo {
         let Some((remote, branch)) = &row.remote else {
             anyhow::bail!("'{}' has no upstream", row.name);
         };
-        git_report(&self.root, &["fetch", remote, branch]).map_err(crate::conflict::sentence)
+        let source = format!("refs/heads/{branch}");
+        git_report(&self.root, &["fetch", "--", remote, &source]).map_err(crate::conflict::sentence)
     }
 }
 
@@ -463,7 +541,8 @@ mod tests {
         std::fs::write(root.join("note"), "original").unwrap();
         git(root, &["add", "note"]).unwrap();
         git(root, &["commit", "-m", "base"]).unwrap();
-        git(root, &["remote", "add", "origin", "."]).unwrap();
+        git(root, &["init", "-q", "--bare", "origin.git"]).unwrap();
+        git(root, &["remote", "add", "origin", "./origin.git"]).unwrap();
         test(&repo);
     }
 
@@ -502,10 +581,113 @@ mod tests {
             assert!(repo.checkout_local("note").is_err());
             assert_eq!(std::fs::read_to_string(note).unwrap(), "unsaved");
             git(&repo.root, &["tag", "missing"]).unwrap();
+            git(&repo.root, &["tag", "refs/heads/missing"]).unwrap();
             assert!(repo.checkout_report("missing").is_err());
             assert!(repo.checkout_local("missing").is_err());
             assert!(repo.create_branch_from("copy", "missing").is_err());
+            assert!(repo.branch_commit("missing").is_err());
+            assert!(repo.push_branch(&row("missing", false, 0), "copy").is_err());
             assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[test]
+    fn creating_a_branch_preserves_an_unfinished_merge() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["checkout", "-b", "topic"]);
+            std::fs::write(repo.root.join("note"), "merged").unwrap();
+            run(&["commit", "-am", "topic"]);
+            run(&["checkout", "trunk"]);
+            run(&["merge", "--no-ff", "--no-commit", "topic"]);
+            let pending = run(&["rev-parse", "--verify", "MERGE_HEAD"]);
+            assert!(repo.create_branch("new").is_err());
+            assert!(repo.create_branch_from("copy", "topic").is_err());
+            assert_eq!(run(&["rev-parse", "--verify", "MERGE_HEAD"]), pending);
+            assert_eq!(run(&["show", ":note"]), b"merged");
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_packed_branch_cannot_be_shadowed_by_a_different_case() {
+        with_branches(|repo| {
+            git(&repo.root, &["branch", "Topic"]).unwrap();
+            git(&repo.root, &["branch", "Тема"]).unwrap();
+            assert!(repo.checkout_local("topic").is_err());
+            git(&repo.root, &["pack-refs", "--all"]).unwrap();
+            assert!(repo.create_branch("topic").is_err());
+            assert!(repo.create_branch("тема").is_err());
+            assert!(repo.create_branch_from("topic", "trunk").is_err());
+            assert!(!repo.branch_exists("topic"));
+            repo.checkout_local("Topic").unwrap();
+            assert_eq!(repo.branch().as_deref(), Some("Topic"));
+        });
+    }
+
+    #[test]
+    fn current_push_is_limited_to_the_configured_branch_even_after_pruning() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["branch", "other"]);
+            run(&["push", "-u", "fork", "trunk:review", "other"]);
+            let old = run(&["rev-parse", "HEAD"]);
+            run(&["config", "push.default", "matching"]);
+            run(&["commit", "--allow-empty", "-m", "next"]);
+            run(&["branch", "-f", "other", "HEAD"]);
+            run(&["update-ref", "-d", "refs/remotes/fork/review"]);
+            repo.push().unwrap();
+            let remote = |name| run(&["--git-dir=fork.git", "rev-parse", name]);
+            assert_eq!(remote("refs/heads/review"), run(&["rev-parse", "HEAD"]));
+            run(&["commit", "--allow-empty", "-m", "again"]);
+            repo.push().unwrap();
+            assert_eq!(remote("refs/heads/review"), run(&["rev-parse", "HEAD"]));
+            assert_eq!(remote("refs/heads/other"), old);
+            assert_eq!(repo.upstream().as_deref(), Some("fork/review"));
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+        });
+    }
+
+    #[test]
+    fn push_and_fetch_name_the_branch_even_with_a_matching_tag() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["tag", "trunk"]);
+            assert_eq!(repo.branch().as_deref(), Some("trunk"));
+            assert_eq!(repo.branches().unwrap()[0].name, "trunk");
+            repo.push().unwrap();
+            run(&["push", "origin", "refs/tags/trunk"]);
+            run(&["update-ref", "-d", "refs/remotes/origin/trunk"]);
+            repo.fetch_branch(&repo.branch_rows().unwrap()[0]).unwrap();
+            assert_eq!(repo.upstream().as_deref(), Some("origin/trunk"));
+
+            run(&["switch", "--detach"]);
+            let short = repo.branch().unwrap();
+            run(&["branch", &short]);
+            assert!(repo.push().is_err());
+            assert!(repo.branches().unwrap().iter().all(|b| !b.current));
+        });
+    }
+
+    #[test]
+    fn restore_recovers_tracking_or_warns_and_keeps_the_local_commits() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["branch", "copy"]);
+            run(&["push", "-u", "origin", "copy:review"]);
+            let deleted = repo.delete_branch("copy").unwrap();
+            assert!(repo.restore_branch(&deleted).unwrap().is_none());
+            assert_eq!(run(&["rev-parse", "copy@{u}"]), run(&["rev-parse", "HEAD"]));
+            assert!(repo.restore_branch(&deleted).is_err());
+            let deleted = repo.delete_branch("copy").unwrap();
+            run(&["update-ref", "-d", "refs/remotes/origin/review"]);
+            run(&["branch", "refs/remotes/origin/review"]);
+            assert!(repo.restore_branch(&deleted).unwrap().is_some());
+            assert_eq!(repo.branch_commit("copy").unwrap(), deleted.commit);
+            assert!(git(&repo.root, &["rev-parse", "--verify", "copy@{u}"]).is_err());
         });
     }
 
@@ -612,9 +794,10 @@ mod tests {
         assert!(remotes.contains(&"origin/scratch".to_string()));
 
         // Delete an unmerged branch, then Restore.
-        let commit = repo.delete_branch("unmerged").expect("delete");
+        let commit = repo.branch_commit("unmerged").unwrap();
+        let deleted = repo.delete_branch("unmerged").expect("delete");
         assert!(!repo.branch_exists("unmerged"));
-        repo.restore_branch("unmerged", &commit).expect("restore");
+        assert!(repo.restore_branch(&deleted).expect("restore").is_none());
         assert_eq!(repo.branch_commit("unmerged").unwrap(), commit);
 
         // New Branch from 'unmerged': checked out at its commit.

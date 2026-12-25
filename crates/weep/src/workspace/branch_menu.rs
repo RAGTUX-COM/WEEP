@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::menu::{MenuEntry, MenuIcon, RowExtra};
-use weep_git::{BranchRow, RemoteBranch, Repo};
+use weep_git::{BranchRow, DeletedBranch, RemoteBranch, Repo};
 
 /// Only data crosses from the Git worker. Actions and theme colours belong
 /// to the menu that is still open when the result arrives.
@@ -346,16 +346,20 @@ impl Workspace {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let deleted = name.clone();
+        if !self.begin_git_command(cx) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
+            let source = repo.clone();
             let result = cx
                 .background_spawn(async move {
-                    repo.delete_branch(&deleted).map_err(|e| format!("{e:#}"))
+                    source.delete_branch(&name).map_err(|e| format!("{e:#}"))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
                 match result {
-                    Ok(commit) => this.notify_deleted_branch(name, commit, cx),
+                    Ok(deleted) => this.notify_deleted_branch(repo, deleted, cx),
                     Err(e) => this.notify_error("Cannot delete branch", e, cx),
                 }
                 this.refresh_git(cx);
@@ -364,24 +368,53 @@ impl Workspace {
         .detach();
     }
 
-    fn notify_deleted_branch(&mut self, name: String, commit: String, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let title = format!("Deleted branch '{name}'");
+    fn notify_deleted_branch(
+        &mut self,
+        repo: Repo,
+        deleted: DeletedBranch,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("Deleted branch '{}'", deleted.name);
         let weak = cx.weak_entity();
         let restore: crate::notifications::LinkFn = Rc::new(move |_, cx| {
-            let result = repo.restore_branch(&name, &commit);
             let _ = weak.update(cx, |this, cx| {
-                if let Err(e) = result {
-                    this.notify_error("Cannot restore branch", format!("{e:#}"), cx);
-                }
-                this.refresh_git(cx);
+                this.restore_deleted_branch(repo.clone(), deleted.clone(), cx)
             });
         });
         self.notifications.update(cx, |n, cx| {
             n.push_with_link(Level::Success, title, ("Restore".into(), restore), cx)
         });
+    }
+
+    fn restore_deleted_branch(
+        &mut self,
+        repo: Repo,
+        deleted: DeletedBranch,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.begin_git_command(cx) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { repo.restore_branch(&deleted) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match result {
+                    Ok(None) => {}
+                    Ok(Some(warning)) => this.notify(
+                        Level::Warning,
+                        "Branch restored without upstream",
+                        Some(warning),
+                        cx,
+                    ),
+                    Err(e) => this.notify_error("Cannot restore branch", format!("{e:#}"), cx),
+                }
+                this.refresh_git(cx);
+            });
+        })
+        .detach();
     }
 }
 

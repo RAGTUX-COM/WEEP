@@ -1583,26 +1583,44 @@ impl Repo {
         if out.trim() != name {
             return Err(invalid());
         }
+        // Packed refs can differ by case even on Windows. The next update
+        // writes a loose ref, where the two spellings name the same file.
+        #[cfg(windows)]
+        {
+            let full = format!("refs/heads/{name}");
+            // Git's --ignore-case only folds ASCII.
+            let pattern = if name.is_ascii() { &full } else { "refs/heads" };
+            let refs = git(
+                &self.root,
+                &[
+                    "for-each-ref",
+                    "--ignore-case",
+                    "--format=%(refname:lstrip=2)",
+                    pattern,
+                ],
+            )?;
+            let folded = name.to_lowercase();
+            if let Some(other) = String::from_utf8_lossy(&refs)
+                .lines()
+                .find(|&other| other != name && other.to_lowercase() == folded)
+            {
+                anyhow::bail!("'{name}' differs from local branch '{other}' only by case");
+            }
+        }
         Ok(())
     }
 
     /// Whether a local branch of this name exists.
     pub fn branch_exists(&self, name: &str) -> bool {
-        let full = format!("refs/heads/{name}");
-        git(&self.root, &["show-ref", "--verify", "--quiet", &full]).is_ok()
+        self.branch_commit(name).is_ok()
     }
 
     /// "Create New Branch...": a branch of this name at HEAD, checked out
-    /// (`git checkout -b`), with git's own report ("Switched to a new
+    /// (`git switch -c`), with git's own report ("Switched to a new
     /// branch 'f'"). The name is checked first.
     pub fn create_branch(&self, name: &str) -> Result<String> {
         self.check_branch_name(name)?;
-        git_report(
-            &self.root,
-            &["checkout", "--no-overwrite-ignore", "-b", name, "--"],
-        )
-        .map(|report| switched(&report))
-        .map_err(sentence)
+        self.switch_branch(&["-c", name])
     }
 
     pub(crate) fn switch_branch(&self, args: &[&str]) -> Result<String> {
