@@ -676,7 +676,15 @@ impl Repo {
     /// Whether the repository has a remote (Fleet greys Sync, Pull and
     /// Fetch without one).
     pub fn has_remote(&self) -> bool {
-        git(&self.root, &["remote"]).is_ok_and(|out| !out.trim_ascii().is_empty())
+        self.remote_names().is_ok_and(|names| !names.is_empty())
+    }
+
+    pub fn remote_names(&self) -> Result<Vec<String>> {
+        let out = git(&self.root, &["remote"])?;
+        Ok(std::str::from_utf8(&out)?
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// The upstream branch's short name (`origin/main`), if HEAD has one.

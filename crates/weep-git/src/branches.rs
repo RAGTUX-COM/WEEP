@@ -16,6 +16,7 @@ pub struct BranchRow {
     pub upstream: Option<String>,
     /// The upstream's remote and its branch there (`origin`, `main`).
     pub remote: Option<(String, String)>,
+    pub push_remote: Option<String>,
     /// Ahead of and behind the upstream; None without one.
     pub counts: Option<AheadBehind>,
     /// Upstream counts cannot tell whether a different push target is up to date.
@@ -128,6 +129,10 @@ pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
                 upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
                 remote: (!remote.is_empty() && !branch.is_empty())
                     .then(|| (remote.to_string(), branch.to_string())),
+                push_remote: track
+                    .get(1)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| r.to_string()),
                 counts: track
                     .first()
                     .filter(|_| !upstream.is_empty())
@@ -566,6 +571,7 @@ mod tests {
             current,
             upstream: None,
             remote: None,
+            push_remote: None,
             counts: None,
             push_elsewhere: false,
             time,
@@ -906,6 +912,57 @@ mod tests {
             let refused = repo.push().unwrap_err().to_string();
             assert!(refused.contains("origin/trunk"), "{refused}");
             assert!(!refused.contains("origin.git"), "{refused}");
+        });
+    }
+
+    #[test]
+    fn publication_uses_the_shown_remote_and_rechecks_its_url() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["config", "remote.pushDefault", "origin"]);
+            let row = repo.current_branch_row("trunk").unwrap();
+            assert_eq!(row.push_remote.as_deref(), Some("origin"));
+            assert_eq!(repo.remote_names().unwrap(), ["fork", "origin"]);
+            let plan = repo.prepare_publish(&row, "fork", "review/fruit").unwrap();
+            assert_eq!(plan.remote, "fork");
+            run(&["remote", "set-url", "--push", "fork", "./origin.git"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(repo.upstream().is_none());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
+            run(&["remote", "set-url", "--push", "fork", "./fork.git"]);
+            repo.push_prepared(&plan).unwrap();
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+            assert_eq!(
+                run(&["--git-dir=fork.git", "rev-parse", "refs/heads/review/fruit"]),
+                run(&["rev-parse", "HEAD"])
+            );
+            assert_eq!(repo.upstream().as_deref(), Some("fork/review/fruit"));
+            let tracked = repo.current_branch_row("trunk").unwrap();
+            assert!(repo.prepare_publish(&tracked, "origin", "other").is_err());
+        });
+    }
+
+    #[test]
+    fn publication_never_substitutes_another_remote_or_overrides_its_push_rule() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&[
+                "config",
+                "remote.fork.push",
+                "refs/heads/trunk:refs/heads/restricted",
+            ]);
+            let row = repo.current_branch_row("trunk").unwrap();
+            assert!(repo.prepare_publish(&row, "fork", "other").is_err());
+            assert!(repo.prepare_publish(&row, "not-a-remote", "topic").is_err());
+            let plan = repo.prepare_publish(&row, "origin", "topic").unwrap();
+            run(&["remote", "rename", "origin", "previous"]);
+            assert!(repo.push_prepared(&plan).is_err());
+            assert!(run(&["--git-dir=origin.git", "for-each-ref"]).is_empty());
+            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
         });
     }
 

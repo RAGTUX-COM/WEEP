@@ -516,6 +516,7 @@ mod tests {
             current: name == "main",
             upstream: Some("origin/main".into()),
             remote: None,
+            push_remote: None,
             counts: Some(weep_git::AheadBehind { ahead, behind: 1 }),
             push_elsewhere: false,
             time: 0,

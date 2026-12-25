@@ -7,6 +7,13 @@ use anyhow::Result;
 use std::path::PathBuf;
 
 #[derive(Clone, PartialEq, Eq)]
+struct BranchPush {
+    row: BranchRow,
+    destination: String,
+    remote: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushPlan {
     /// Local and remote branch names, without refs/heads/.
     pub branch: String,
@@ -16,7 +23,7 @@ pub struct PushPlan {
     /// Ahead of the last local observation of the destination, if known.
     pub commits: Option<usize>,
     root: PathBuf,
-    selection: Option<(BranchRow, String)>,
+    selection: Option<BranchPush>,
     endpoint: Vec<u8>,
     tracking_ref: String,
     tracking_tip: Option<String>,
@@ -37,12 +44,6 @@ impl std::fmt::Debug for PushPlan {
 }
 
 impl PushPlan {
-    fn source(&self) -> Option<(&BranchRow, &str)> {
-        self.selection
-            .as_ref()
-            .map(|(row, new)| (row, new.as_str()))
-    }
-
     fn same_route(&self, other: &Self) -> bool {
         self.branch == other.branch
             && self.remote == other.remote
@@ -133,8 +134,29 @@ impl Repo {
     }
 
     /// For a branch without an upstream the prompt supplies a new remote name.
-    pub fn prepare_push_branch(&self, row: &BranchRow, remote_name: &str) -> Result<PushPlan> {
-        self.plan_push(Some((row, remote_name)))
+    pub fn prepare_push_branch(&self, row: &BranchRow, destination: &str) -> Result<PushPlan> {
+        self.plan_push(Some(BranchPush {
+            row: row.clone(),
+            destination: destination.into(),
+            remote: None,
+        }))
+    }
+
+    pub fn prepare_publish(
+        &self,
+        row: &BranchRow,
+        remote: &str,
+        destination: &str,
+    ) -> Result<PushPlan> {
+        anyhow::ensure!(
+            row.remote.is_none() && row.upstream.is_none(),
+            "This branch already tracks an upstream"
+        );
+        self.plan_push(Some(BranchPush {
+            row: row.clone(),
+            destination: destination.into(),
+            remote: Some(remote.into()),
+        }))
     }
 
     pub fn push(&self) -> Result<String> {
@@ -146,7 +168,7 @@ impl Repo {
     }
 
     pub fn push_prepared(&self, plan: &PushPlan) -> Result<String> {
-        let current = self.plan_push(plan.source())?;
+        let current = self.plan_push(plan.selection.clone())?;
         anyhow::ensure!(
             &current == plan,
             "The branch, commit or push destination changed. Review the push again."
@@ -164,14 +186,14 @@ impl Repo {
         self.fetch_for_pull(expected)?.apply_for_push(before)
     }
 
-    fn plan_push(&self, selection: Option<(&BranchRow, &str)>) -> Result<PushPlan> {
+    fn plan_push(&self, selection: Option<BranchPush>) -> Result<PushPlan> {
         let fields = concat!(
             "%(refname:lstrip=2)%00%(objectname)%00%(HEAD)%00",
             "%(upstream:remotename)%00%(upstream:remoteref)%00",
             "%(push:remotename)%00%(push:remoteref)%00%(symref)"
         );
-        let (format, pattern) = match selection {
-            Some((row, _)) => (
+        let (format, pattern) = match &selection {
+            Some(BranchPush { row, .. }) => (
                 format!("--format={fields}"),
                 format!("refs/heads/{}", row.name),
             ),
@@ -180,10 +202,22 @@ impl Repo {
                 "refs/heads".into(),
             ),
         };
-        let out = git(&self.root, &["for-each-ref", &format, &pattern])?;
+        let mut args = Vec::new();
+        let override_remote;
+        if let Some(BranchPush {
+            row,
+            remote: Some(remote),
+            ..
+        }) = &selection
+        {
+            override_remote = format!("branch.{}.pushRemote={remote}", row.name);
+            args.extend(["-c", &override_remote]);
+        }
+        args.extend(["for-each-ref", &format, &pattern]);
+        let out = git(&self.root, &args)?;
         let fields: Vec<_> = std::str::from_utf8(&out)?.trim().split('\0').collect();
         let [name, id, active, upstream, merge, remote, target, ""] = fields.as_slice() else {
-            if let Some((row, _)) = selection {
+            if let Some(BranchPush { row, .. }) = &selection {
                 anyhow::bail!("No local branch '{}'", row.name);
             }
             anyhow::ensure!(self.head_id().is_some(), "no commits to push");
@@ -191,7 +225,18 @@ impl Repo {
         };
         let local = format!("refs/heads/{name}");
         let mut requested = None;
-        if let Some((row, new_name)) = selection {
+        if let Some(BranchPush {
+            row,
+            destination,
+            remote: selected,
+        }) = &selection
+        {
+            if let Some(selected) = selected {
+                anyhow::ensure!(
+                    selected == *remote && !selected.is_empty(),
+                    "Selected remote changed. Review the push again."
+                );
+            }
             let expected = row.remote.as_ref().map(|(r, b)| (r.as_str(), b.as_str()));
             let current = merge.strip_prefix("refs/heads/").map(|b| (*upstream, b));
             anyhow::ensure!(
@@ -199,14 +244,13 @@ impl Repo {
                 "Branch changed. Reopen the branch menu."
             );
             if merge.is_empty() {
-                requested = Some(format!("refs/heads/{new_name}"));
+                requested = Some(format!("refs/heads/{destination}"));
             }
         }
         // Do not let a missing remote name fall back to a local path.
-        let names = git(&self.root, &["remote"])?;
-        let remotes: Vec<_> = std::str::from_utf8(&names)?.lines().collect();
+        let remotes = self.remote_names()?;
         let default_remote = match remotes.as_slice() {
-            [only] => *only,
+            [only] => only.as_str(),
             _ => "origin",
         };
         let remote = match (*remote, *upstream) {
@@ -215,7 +259,7 @@ impl Repo {
             (remote, _) => remote,
         };
         anyhow::ensure!(
-            remotes.contains(&remote),
+            remotes.iter().any(|r| r == remote),
             "No such remote '{remote}'. Set remote.pushDefault before pushing this branch."
         );
         let mode = self.push_default(name, remote, merge, default_remote)?;
@@ -295,7 +339,7 @@ impl Repo {
         );
         Ok(PushPlan {
             root: self.root.clone(),
-            selection: selection.map(|(row, new)| (row.clone(), new.into())),
+            selection,
             branch: name.to_string(),
             id: id.to_string(),
             remote: remote.into(),
@@ -326,7 +370,7 @@ impl Repo {
     }
 
     fn check_push_source(&self, plan: &PushPlan) -> Result<()> {
-        let unchanged = if plan.source().is_some_and(|(row, _)| !row.current) {
+        let unchanged = if plan.selection.as_ref().is_some_and(|s| !s.row.current) {
             self.branch_commit(&plan.branch)? == plan.id
         } else {
             let head = self.current_branch_head()?;
@@ -347,7 +391,10 @@ impl Repo {
             "--no-follow-tags",
             "--recurse-submodules=no",
         ];
-        let new_branch = plan.source().is_some_and(|(row, _)| row.remote.is_none());
+        let new_branch = plan
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.row.remote.is_none());
         let create;
         if new_branch {
             // “Push to a New Remote Branch” must never advance an existing
@@ -371,7 +418,7 @@ impl Repo {
     // Git ignores --set-upstream for a commit ID. Only link the branch after
     // success, and only while both ends still name the confirmed commit.
     fn track_pushed_branch(&self, plan: &PushPlan) -> Result<()> {
-        let current = self.plan_push(plan.source())?;
+        let current = self.plan_push(plan.selection.clone())?;
         anyhow::ensure!(
             current.same_route(plan)
                 && current.id == plan.id
