@@ -239,7 +239,7 @@ impl Workspace {
                 }),
                 action("Pull", "git/pull", true, Self::pull_on),
                 action("Pull & Push", "git/pull-and-push", true, |ws, name, cx| {
-                    ws.start_push_on(Push::AfterPull, name, cx)
+                    ws.fetch_then_apply(name, true, cx)
                 }),
                 action("Fetch", "git/fetch", true, |ws, _, cx| {
                     ws.run_git("Fetch", |repo| repo.fetch_report(), cx)

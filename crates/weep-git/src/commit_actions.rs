@@ -92,9 +92,9 @@ impl Repo {
         })
     }
 
-    // Unlike checkout, reset --keep has no --no-overwrite-ignore. Protect paths
-    // absent from the index that Git would populate from the target tree.
-    fn check_keep_paths(&self, target: &str) -> Result<()> {
+    // Unlike checkout, pull and reset have no --no-overwrite-ignore. Protect
+    // paths absent from the index that Git would populate from the target tree.
+    pub(super) fn check_new_paths(&self, target: &str, action: &str) -> Result<()> {
         let added = git(
             &self.root,
             &[
@@ -109,17 +109,25 @@ impl Repo {
             ],
         )?;
         for name in std::str::from_utf8(&added)?.split_terminator('\0') {
-            crate::check_file_name(name)?;
-            let mut path = self.root.clone();
-            let mut parts = Path::new(name).components().peekable();
-            while let Some(part) = parts.next() {
-                path.push(part);
-                match path.symlink_metadata() {
-                    Err(e) if e.kind() == ErrorKind::NotFound => break,
-                    Err(e) => return Err(e.into()),
-                    Ok(meta) if parts.peek().is_some() && meta.is_dir() && !meta.is_symlink() => {}
-                    Ok(_) => anyhow::bail!("Reset would overwrite '{}'", path.display()),
-                }
+            self.check_absent(name, action)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_absent(&self, name: &str, action: &str) -> Result<()> {
+        crate::check_file_name(name)?;
+        let mut path = self.root.clone();
+        let mut parts = Path::new(name).components().peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+                Ok(meta) if parts.peek().is_some() && meta.is_dir() && !meta.is_symlink() => {}
+                Ok(_) => anyhow::bail!(
+                    "{action} would overwrite '{}'. Move it first.",
+                    self.relative(&path)
+                ),
             }
         }
         Ok(())
@@ -198,7 +206,7 @@ impl Repo {
             ResetMode::Soft => "--soft",
             ResetMode::Mixed => "--mixed",
             ResetMode::Keep => {
-                self.check_keep_paths(&target)?;
+                self.check_new_paths(&target, "Reset")?;
                 "--keep"
             }
             ResetMode::Hard => {
@@ -220,7 +228,7 @@ impl Repo {
             ensure_current()?;
             // A build can create ignored files while the stash is being written.
             if mode == ResetMode::Hard {
-                self.check_keep_paths(&target)?;
+                self.check_new_paths(&target, "Reset")?;
             }
             git_report(
                 &self.root,

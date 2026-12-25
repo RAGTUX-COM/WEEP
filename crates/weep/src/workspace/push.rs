@@ -2,26 +2,11 @@
 //! can change the tip, so only ask after the pull has completed.
 
 use super::*;
-use weep_git::{BranchRow, PushPlan, Repo};
+use weep_git::{BranchRow, PushPlan};
 
 pub(super) enum Push {
     Current,
     Branch(BranchRow, String),
-    AfterPull,
-}
-
-impl Push {
-    fn prepare(self, repo: &Repo, branch: &str) -> anyhow::Result<(Option<String>, PushPlan)> {
-        let plan = match self {
-            Self::Current => repo.prepare_push_on(branch)?,
-            Self::Branch(row, name) => repo.prepare_push_branch(&row, &name)?,
-            Self::AfterPull => {
-                let (report, plan) = repo.pull_for_push_on(branch)?;
-                return Ok((Some(report), plan));
-            }
-        };
-        Ok((None, plan))
-    }
 }
 
 fn question(branch: &str, id: &str, remote: &str, dest: &str, commits: Option<usize>) -> String {
@@ -44,7 +29,64 @@ impl Workspace {
     }
 
     pub(super) fn pull_on(&mut self, branch: String, cx: &mut Context<Self>) {
-        self.run_git("Pull", move |repo| repo.pull_on(&branch), cx);
+        self.fetch_then_apply(branch, false, cx);
+    }
+
+    pub(super) fn fetch_then_apply(&mut self, branch: String, sync: bool, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let what = if sync { "Pull & Push" } else { "Pull" };
+        if self.has_unsaved_git_edits(what, cx) || !self.begin_git_command(cx) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_spawn(async move {
+                    let push = sync.then(|| repo.prepare_push_on(&branch)).transpose()?;
+                    repo.fetch_for_pull(&branch).map(|pull| (pull, push))
+                })
+                .await;
+            let result = match fetched {
+                Err(error) => Err(error),
+                Ok((pull, push)) => {
+                    // The network round trip may outlive edits in an open tab.
+                    let ready = this.update(cx, |this, cx| {
+                        if this.has_unsaved_git_edits(what, cx) {
+                            this.end_git_command(cx);
+                            this.files_changed(cx);
+                            return false;
+                        }
+                        true
+                    });
+                    if !matches!(ready, Ok(true)) {
+                        return;
+                    }
+                    cx.background_spawn(async move {
+                        match push {
+                            Some(before) => pull
+                                .apply_for_push(before)
+                                .map(|(report, plan)| (report, Some(plan))),
+                            None => pull.apply().map(|report| (report, None)),
+                        }
+                    })
+                    .await
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.end_git_command(cx);
+                match result {
+                    Ok((report, push)) => {
+                        this.report_git("Pull", Ok(report), cx);
+                        if let Some(plan) = push {
+                            this.offer_push(plan, cx);
+                        }
+                    }
+                    Err(error) => this.report_git(what, Err(format!("{error:#}")), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn start_push(&mut self, source: Push, cx: &mut Context<Self>) {
@@ -67,24 +109,20 @@ impl Workspace {
         if !self.begin_git_command(cx) {
             return;
         }
-        let sync = matches!(source, Push::AfterPull);
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { source.prepare(&repo, &branch) })
+            let plan = cx
+                .background_spawn(async move {
+                    match source {
+                        Push::Current => repo.prepare_push_on(&branch),
+                        Push::Branch(row, name) => repo.prepare_push_branch(&row, &name),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.end_git_command(cx);
-                match result {
-                    Ok((pull, plan)) => {
-                        if let Some(report) = pull {
-                            this.report_git("Pull", Ok(report), cx);
-                        }
-                        this.offer_push(plan, cx);
-                    }
-                    Err(error) => {
-                        let what = if sync { "Pull & Push" } else { "Push" };
-                        this.report_git(what, Err(format!("{error:#}")), cx);
-                    }
+                match plan {
+                    Ok(plan) => this.offer_push(plan, cx),
+                    Err(error) => this.report_git("Push", Err(format!("{error:#}")), cx),
                 }
             });
         })

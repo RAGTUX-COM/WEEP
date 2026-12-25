@@ -21,6 +21,7 @@ pub mod blame;
 pub mod branches;
 mod commit_actions;
 pub mod conflict;
+mod pull;
 mod push;
 pub mod refs;
 mod revert;
@@ -34,6 +35,7 @@ pub use conflict::{
     ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,
     Region, Resolution, Side, Stages,
 };
+pub use pull::PendingPull;
 pub use push::PushPlan;
 pub use refs::{parse_refs, HistoryRef};
 pub use revert::RevertPlan;
@@ -634,7 +636,11 @@ pub struct AheadBehind {
 impl Repo {
     /// `git fetch` from every remote, quietly; the work of `git.autoFetch`.
     pub fn fetch(&self) -> Result<()> {
-        git(&self.root, &["fetch", "--all", "--quiet"]).map(|_| ())
+        git(
+            &self.root,
+            &["fetch", "--all", "--quiet", "--no-write-fetch-head"],
+        )
+        .map(|_| ())
     }
 
     /// How far HEAD is from its upstream; None without an upstream.
@@ -667,11 +673,6 @@ impl Repo {
         .ok()?;
         let name = String::from_utf8_lossy(&out).trim().to_string();
         (!name.is_empty()).then_some(name)
-    }
-
-    /// `git/pull`. Returns what git printed.
-    pub fn pull(&self) -> Result<String> {
-        git_report(&self.root, &["pull"])
     }
 
     /// The file's text in HEAD, or None when HEAD does not have the path

@@ -2,7 +2,7 @@
 //! this worktree, branch, exact commit and destination, never to "whatever
 //! HEAD means when the dialog closes".
 
-use crate::{git, git_report, BranchRow, Repo};
+use crate::{git, git_report, BranchRow, PendingPull, Repo};
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -51,6 +51,36 @@ impl PushPlan {
     }
 }
 
+impl PendingPull {
+    /// A pull can legitimately advance or rebase the local tip. Offer only
+    /// that tip, on the same push route as before the fetch.
+    pub fn apply_for_push(self, before: PushPlan) -> Result<(String, PushPlan)> {
+        let repo = self.repo.clone();
+        anyhow::ensure!(
+            repo.root == before.root && before.selection.is_none(),
+            "Expected a push of this worktree's current branch"
+        );
+        repo.check_push_source(&before)?;
+        let target = self.target.clone();
+        let report = self.apply()?;
+        repo.check_no_operation()?;
+        anyhow::ensure!(
+            repo.unmerged()?.is_empty(),
+            "Resolve pull conflicts before pushing"
+        );
+        let after = repo.prepare_push()?;
+        anyhow::ensure!(
+            before.same_route(&after),
+            "Pull completed, but the branch or push destination changed. Nothing pushed."
+        );
+        anyhow::ensure!(
+            repo.is_ancestor(&target, &after.id)?,
+            "The fetched commit has not been integrated into the current branch. Nothing pushed."
+        );
+        Ok((report, after))
+    }
+}
+
 impl Repo {
     pub fn prepare_push(&self) -> Result<PushPlan> {
         self.plan_push(None)
@@ -88,40 +118,14 @@ impl Repo {
         self.send_push(&current)
     }
 
-    pub fn pull_on(&self, expected: &str) -> Result<String> {
-        // Unlike a push, a pull can populate a branch without a first commit.
-        let current = git(&self.root, &["branch", "--show-current"])?;
-        anyhow::ensure!(
-            !expected.is_empty() && current.trim_ascii() == expected.as_bytes(),
-            "The current branch changed. Review the pull again."
-        );
-        self.pull()
-    }
-
     pub fn pull_for_push(&self) -> Result<(String, PushPlan)> {
-        self.pull_then_plan(self.prepare_push()?)
+        let before = self.prepare_push()?;
+        self.fetch_for_pull(&before.branch)?.apply_for_push(before)
     }
 
     pub fn pull_for_push_on(&self, expected: &str) -> Result<(String, PushPlan)> {
-        self.pull_then_plan(self.prepare_push_on(expected)?)
-    }
-
-    /// Pull can legitimately advance or rebase the local tip. Only the new
-    /// tip may be offered for confirmation, on the same route as before.
-    fn pull_then_plan(&self, before: PushPlan) -> Result<(String, PushPlan)> {
-        self.check_push_source(&before)?;
-        let report = self.pull()?;
-        self.check_no_operation()?;
-        anyhow::ensure!(
-            self.unmerged()?.is_empty(),
-            "Resolve pull conflicts before pushing"
-        );
-        let after = self.prepare_push()?;
-        anyhow::ensure!(
-            before.same_route(&after),
-            "Pull completed, but the branch or push destination changed. Nothing pushed."
-        );
-        Ok((report, after))
+        let before = self.prepare_push_on(expected)?;
+        self.fetch_for_pull(expected)?.apply_for_push(before)
     }
 
     fn plan_push(&self, selection: Option<(&BranchRow, &str)>) -> Result<PushPlan> {

@@ -11,7 +11,7 @@ use std::path::Path;
 
 impl Repo {
     fn check_hard_paths(&self, target: &str) -> Result<()> {
-        self.check_keep_paths(target)?;
+        self.check_new_paths(target, "Reset")?;
         let index = git(&self.root, &["ls-files", "-v", "--stage", "-z"])?;
         let mut directories = HashSet::new();
         for row in std::str::from_utf8(&index)?.split_terminator('\0') {

@@ -403,6 +403,30 @@ impl Repo {
 }
 
 #[cfg(test)]
+pub(super) fn with_branches(test: impl FnOnce(&Repo)) {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = Repo::init(root).unwrap();
+    git(root, &["config", "user.email", "weep@example.com"]).unwrap();
+    git(root, &["config", "user.name", "WEEP Test"]).unwrap();
+    git(root, &["config", "commit.gpgsign", "false"]).unwrap();
+    git(root, &["checkout", "-b", "trunk"]).unwrap();
+    std::fs::write(root.join("note"), "original").unwrap();
+    git(root, &["add", "note"]).unwrap();
+    git(root, &["commit", "-m", "base"]).unwrap();
+    git(root, &["init", "-q", "--bare", "origin.git"]).unwrap();
+    git(root, &["remote", "add", "origin", "./origin.git"]).unwrap();
+    test(&repo);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -485,29 +509,6 @@ mod tests {
         assert_eq!(names, ["origin/HEAD", "origin/main", "origin/feature"]);
         assert_eq!(remotes[0].local_name(), "main");
         assert_eq!(remotes[2].local_name(), "feature");
-    }
-
-    fn with_branches(test: impl FnOnce(&Repo)) {
-        if std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let repo = Repo::init(root).unwrap();
-        git(root, &["config", "user.email", "weep@example.com"]).unwrap();
-        git(root, &["config", "user.name", "WEEP Test"]).unwrap();
-        git(root, &["config", "commit.gpgsign", "false"]).unwrap();
-        git(root, &["checkout", "-b", "trunk"]).unwrap();
-        std::fs::write(root.join("note"), "original").unwrap();
-        git(root, &["add", "note"]).unwrap();
-        git(root, &["commit", "-m", "base"]).unwrap();
-        git(root, &["init", "-q", "--bare", "origin.git"]).unwrap();
-        git(root, &["remote", "add", "origin", "./origin.git"]).unwrap();
-        test(&repo);
     }
 
     #[test]
@@ -739,55 +740,6 @@ mod tests {
                 String::from_utf8(remote()).unwrap().trim(),
                 format!("refs/heads/incoming {topic}")
             );
-        });
-    }
-
-    #[test]
-    fn sync_prepares_the_post_pull_tip_without_publishing_it() {
-        with_branches(|repo| {
-            let run = |args: &[&str]| git(&repo.root, args).unwrap();
-            run(&["push", "-u", "origin", "trunk"]);
-            run(&["init", "-q", "--bare", "fork.git"]);
-            run(&["remote", "add", "fork", "./fork.git"]);
-            run(&["push", "fork", "trunk"]);
-            run(&["config", "remote.pushDefault", "fork"]);
-            let old = run(&["rev-parse", "HEAD"]);
-            run(&["switch", "-c", "incoming"]);
-            run(&["commit", "--allow-empty", "-m", "incoming"]);
-            let incoming = repo.head_id().unwrap();
-            run(&["push", "origin", "incoming:trunk"]);
-            run(&["switch", "trunk"]);
-            let (_, plan) = repo.pull_for_push().unwrap();
-            assert_eq!(plan.id, incoming);
-            assert_eq!(plan.remote, "fork");
-            assert_eq!(plan.commits, Some(1));
-            let remote = || run(&["--git-dir=fork.git", "rev-parse", "refs/heads/trunk"]);
-            assert_eq!(remote(), old);
-            repo.push_prepared(&plan).unwrap();
-            assert_eq!(remote(), run(&["rev-parse", "HEAD"]));
-        });
-    }
-
-    #[test]
-    fn a_conflicted_pull_cannot_publish_to_the_push_remote() {
-        with_branches(|repo| {
-            let run = |args: &[&str]| git(&repo.root, args).unwrap();
-            run(&["init", "-q", "--bare", "fork.git"]);
-            run(&["remote", "add", "fork", "./fork.git"]);
-            run(&["config", "remote.pushDefault", "fork"]);
-            run(&["config", "pull.rebase", "false"]);
-            run(&["config", "pull.ff", "true"]);
-            run(&["push", "-u", "origin", "trunk"]);
-            run(&["switch", "-c", "incoming"]);
-            std::fs::write(repo.root.join("note"), "incoming").unwrap();
-            run(&["commit", "-am", "incoming"]);
-            run(&["push", "origin", "incoming:trunk"]);
-            run(&["switch", "trunk"]);
-            std::fs::write(repo.root.join("note"), "outgoing").unwrap();
-            run(&["commit", "-am", "outgoing"]);
-            assert!(repo.pull_and_push().is_err());
-            assert_eq!(repo.unmerged().unwrap().len(), 1);
-            assert!(run(&["--git-dir=fork.git", "for-each-ref"]).is_empty());
         });
     }
 
