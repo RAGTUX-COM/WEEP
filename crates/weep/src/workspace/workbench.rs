@@ -533,11 +533,13 @@ impl Workspace {
         )
     }
 
-    /// The Files tree's menu (batch 7): New File..., New Folder..., Find in
-    /// Files..., Open In ›, Rename..., Delete..., Copy Path, Copy Relative
-    /// Path. Fleet's Cut, Copy, Paste and Git › rows wait for the file
-    /// clipboard and M4.
-    fn file_menu(&self, is_dir: bool, cx: &App) -> Vec<MenuEntry> {
+    /// The Files tree's menu, shared by right click and the keyboard.
+    fn file_menu(
+        &self,
+        is_dir: bool,
+        single_file: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuEntry> {
         let mut entries = Self::entries(
             &[
                 "New File...=new-file",
@@ -558,18 +560,34 @@ impl Workspace {
             &["-", "Rename...=files/rename", "Delete...=files/delete", "-"],
             cx,
         ));
-        // Fleet's file clipboard rows (Cut, Copy, Paste) and Git arrive with M4.
         entries.push(MenuEntry::disabled("Cut"));
         entries.push(MenuEntry::disabled("Copy"));
         entries.extend(Self::entries(&["copy-path", "copy-relative-path"], cx));
         entries.push(MenuEntry::disabled("Paste"));
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::submenu("Git", Self::git_menu(cx)));
+        let mut git = Self::git_menu(cx);
+        for entry in &mut git {
+            let MenuEntry::Item(item) = entry else {
+                continue;
+            };
+            if item.action.partial_eq(&GitToggleBlame) {
+                let Some(path) = single_file.filter(|_| self.repo.is_some()) else {
+                    item.enabled = false;
+                    break;
+                };
+                let workspace = cx.weak_entity();
+                let path = path.to_owned();
+                item.on_select = Some(Rc::new(move |_, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.toggle_file_blame(&path, cx));
+                }));
+                break;
+            }
+        }
+        entries.push(MenuEntry::submenu("Git", git));
         entries
     }
 
-    /// The Git submenu of the tree menu and the main menu (its rows are an
-    /// estimate; the ninth pass did not open it).
+    /// The Git submenu shared by Files and the editor.
     fn git_menu(cx: &App) -> Vec<MenuEntry> {
         Self::entries(
             &[
@@ -1234,6 +1252,20 @@ impl Workspace {
         let source = DiffSource::texts(title.clone(), path, clipboard, text);
         let view = cx.new(|cx| DiffView::custom(title, vec![source], cx));
         self.open_diff_tab(view, cx);
+    }
+
+    /// Files targets the clicked path even if opening it fails or focus is
+    /// still moving to a docked tab.
+    fn toggle_file_blame(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.open_path(path.to_owned(), false, cx);
+        let Some(editor) = self.editor_for_path(path, cx) else {
+            return;
+        };
+        if editor.read(cx).document.read(cx).too_big().is_some() {
+            return;
+        }
+        self.focus_later(editor.read(cx).focus_handle(cx), cx);
+        self.toggle_blame(editor, cx);
     }
 
     /// `git/toggle-blame`: the blame column on the active editor.
@@ -2342,8 +2374,12 @@ impl Workspace {
     /// The tree's events beyond opening a file: its menu, and rows moved by drag and drop.
     pub(super) fn on_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
-            FileTreeEvent::ContextMenu { is_dir, position } => {
-                let mut entries = self.file_menu(*is_dir, cx);
+            FileTreeEvent::ContextMenu {
+                is_dir,
+                single_file,
+                position,
+            } => {
+                let mut entries = self.file_menu(*is_dir, single_file.as_deref(), cx);
                 // Revisit step 13: a table file's import (`workspace/tables.rs`).
                 self.add_import_row(&mut entries, cx);
                 let focus = self.file_tree.read(cx).focus_handle(cx);

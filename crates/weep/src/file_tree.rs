@@ -53,6 +53,7 @@ pub enum FileTreeEvent {
     /// A right click on a row (or `show-context-menu` with the tree focused).
     ContextMenu {
         is_dir: bool,
+        single_file: Option<PathBuf>,
         position: Point<Pixels>,
     },
     /// A row was dropped on a folder and moved on disk.
@@ -267,6 +268,11 @@ fn read_dir_sorted(dir: &Path, options: &Options) -> (Vec<Node>, Option<DirStamp
             .then_with(|| a.names[0].to_lowercase().cmp(&b.names[0].to_lowercase()))
     });
     (nodes, Some(stamp))
+}
+
+/// Capture the target before focus moves to the menu and the tree can refresh.
+fn single_menu_file(path: &Path, is_dir: bool, selected: usize) -> Option<PathBuf> {
+    (!is_dir && selected == 1).then(|| path.to_path_buf())
 }
 
 /// One visible row, flattened from the tree for the list.
@@ -931,8 +937,7 @@ impl FileTree {
         cx.notify();
     }
 
-    /// A right click: the row joins the selection if it is not in it, then
-    /// the workspace opens the menu for it.
+    /// Keep a selection that includes this row, otherwise select just this row.
     fn right_click(&mut self, row_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.is_selected(row_ix) {
             self.set_single(row_ix);
@@ -942,6 +947,7 @@ impl FileTree {
         if let Some(row) = self.rows.get(row_ix) {
             cx.emit(FileTreeEvent::ContextMenu {
                 is_dir: row.is_dir,
+                single_file: single_menu_file(&row.path, row.is_dir, self.selection.len()),
                 position,
             });
         }
@@ -2162,6 +2168,14 @@ pub(crate) fn search_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_file_is_a_file_menu_target() {
+        let file = Path::new("src/b.rs");
+        assert_eq!(single_menu_file(file, false, 1).as_deref(), Some(file));
+        assert_eq!(single_menu_file(file, false, 2), None);
+        assert_eq!(single_menu_file(Path::new("src"), true, 1), None);
+    }
 
     #[test]
     fn a_name_follows_the_setting() {

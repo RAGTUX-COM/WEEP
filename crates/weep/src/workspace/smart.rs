@@ -1567,7 +1567,7 @@ impl Workspace {
     }
 
     /// An editor showing `path`, the active one when it does.
-    fn editor_for_path(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
+    pub(super) fn editor_for_path(&self, path: &Path, cx: &App) -> Option<Entity<EditorView>> {
         if let Some(e) = self.active_editor() {
             if e.read(cx).path(cx).as_deref() == Some(path) {
                 return Some(e.clone());
