@@ -242,6 +242,7 @@ pub struct GitTool {
     stops: GitStops,
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
+    commit_busy: bool,
     /// The upstream side of "Unsynced commits" (tool-02).
     sync: SyncState,
     /// A refresh is reading on the background executor; one asked for
@@ -273,12 +274,21 @@ pub struct GitOptions {
     pub group_by_directory: bool,
     /// The folders closed with their chevron, by path from the root.
     folded: std::collections::HashSet<PathBuf>,
-    pub amend: bool,
-    /// What the field held when "Amend Commit" put the last commit's
-    /// message in it, given back when it is turned off (estimate).
-    before_amend: Option<String>,
-    /// The last commit's files, "Changes from HEAD" while amending.
-    head_files: Vec<StatusEntry>,
+    amend: Option<AmendDraft>,
+}
+
+#[derive(Clone, Debug)]
+struct AmendDraft {
+    previous: String,
+    branch: String,
+    commit: Commit,
+    files: Vec<StatusEntry>,
+}
+
+impl GitOptions {
+    pub fn amending(&self) -> bool {
+        self.amend.is_some()
+    }
 }
 
 /// "Unsynced commits" with an upstream (Fleet's tool-02): the commits HEAD
@@ -310,12 +320,10 @@ struct GitToolData {
     behind: usize,
     outgoing: Vec<Commit>,
     incoming: Vec<Commit>,
-    /// The last commit's files, read while amending.
-    head_files: Option<Vec<StatusEntry>>,
 }
 
 impl GitToolData {
-    fn load(repo: &Repo, amend: bool) -> GitToolData {
+    fn load(repo: &Repo) -> GitToolData {
         let upstream = repo.upstream();
         let ahead_behind = repo.ahead_behind();
         let range = |r: &str| {
@@ -328,11 +336,12 @@ impl GitToolData {
         let commits = repo.history(None, HISTORY_LIMIT).unwrap_or_default();
         let parents = parents_of(&commits);
         let mut entries = repo.status_entries().unwrap_or_default();
-        entries.sort_by(|a, b| {
-            a.path
-                .file_name()
-                .cmp(&b.path.file_name())
-                .then(a.path.cmp(&b.path))
+        entries.sort_by_cached_key(|e| {
+            e.path
+                .strip_prefix(&repo.root)
+                .unwrap_or(&e.path)
+                .to_string_lossy()
+                .to_lowercase()
         });
         GitToolData {
             entries,
@@ -346,7 +355,6 @@ impl GitToolData {
             behind: ahead_behind.map_or(0, |ab| ab.behind),
             outgoing,
             incoming,
-            head_files: amend.then(|| repo.head_changes().unwrap_or_default()),
             commits,
             parents,
             state: repo.merge_state(),
@@ -370,7 +378,7 @@ impl GitTool {
         let chord = crate::keymap::chord_text("Ctrl+Enter", "cmd-return");
         let placeholder = format!("Commit message, press {chord} to commit");
         let message = cx.new(|cx| {
-            let mut input = TextInput::new(placeholder, cx);
+            let mut input = TextInput::new(placeholder, cx).multiline();
             input.pass_tab = true;
             input
         });
@@ -380,6 +388,7 @@ impl GitTool {
             }
         })
         .detach();
+        cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let mut tool = GitTool {
             repo,
             message,
@@ -396,6 +405,7 @@ impl GitTool {
             selected_dir: None,
             stops: GitStops::new(cx),
             options: GitOptions::default(),
+            commit_busy: false,
             sync: SyncState::default(),
             refreshing: false,
             refresh_again: false,
@@ -424,10 +434,9 @@ impl GitTool {
             return;
         }
         self.refreshing = true;
-        let amend = self.options.amend;
         cx.spawn(async move |this, cx| {
             let data = cx
-                .background_spawn(async move { GitToolData::load(&repo, amend) })
+                .background_spawn(async move { GitToolData::load(&repo) })
                 .await;
             let _ = this.update(cx, |this, cx| this.apply(data, cx));
         })
@@ -448,8 +457,13 @@ impl GitTool {
         self.sync.behind = data.behind;
         self.sync.outgoing = data.outgoing;
         self.sync.incoming = data.incoming;
-        if let Some(files) = data.head_files {
-            self.options.head_files = files;
+        if self.options.amend.as_ref().is_some_and(|draft| {
+            self.branch.as_ref() != Some(&draft.branch)
+                || self.commits.first().map(|c| &c.id) != Some(&draft.commit.id)
+        }) && !self.commit_busy
+        {
+            self.error =
+                Some("HEAD changed. Turn Amend Commit off and review the current commit.".into());
         }
         // The field takes the subject of the commit merged or replayed
         // when the operation stops (Fleet's "Feature changes", not git's
@@ -485,30 +499,74 @@ impl GitTool {
         cx.notify();
     }
 
-    /// "Amend Commit" (tool-04): the field takes the last commit's message,
-    /// the button reads "Amend Commit" and "Changes from HEAD" lists the
-    /// commit's files; off, the field gets back what it held.
+    pub fn can_toggle_amend(&self) -> bool {
+        !self.commit_busy
+            && (self.options.amending()
+                || (self.merge_state.is_none()
+                    && !self.commits.is_empty()
+                    && self.branch.is_some()))
+    }
+
     pub fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
-        if on == self.options.amend {
+        if on == self.options.amending() || !self.can_toggle_amend() {
             return;
         }
-        self.options.amend = on;
-        if on {
-            let typed = self.message.read(cx).text().to_string();
-            self.options.before_amend = Some(typed);
-            if let Some(repo) = self.repo.clone() {
-                let text = repo.last_commit_message().unwrap_or_default();
-                self.message
-                    .update(cx, |m, cx| m.set_text_at_end(&text, cx));
-            }
-            self.refresh(cx);
-        } else {
-            let text = self.options.before_amend.take().unwrap_or_default();
+        if let Some(draft) = self.options.amend.take() {
             self.message
-                .update(cx, |m, cx| m.set_text_at_end(&text, cx));
-            self.options.head_files.clear();
+                .update(cx, |m, cx| m.set_text_at_end(&draft.previous, cx));
+            self.error = None;
+            cx.notify();
+            return;
         }
+        let (Some(repo), Some(branch), Some(commit)) = (
+            self.repo.clone(),
+            self.branch.clone(),
+            self.commits.first().cloned(),
+        ) else {
+            return;
+        };
+        self.commit_busy = true;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id = commit.id.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let files = repo.commit_diff(&id)?.entries;
+                    let message = repo
+                        .last_commit_message()
+                        .ok_or_else(|| anyhow::anyhow!("Cannot read the last commit message"))?;
+                    anyhow::ensure!(
+                        repo.head_id() == Some(id),
+                        "HEAD changed. Reopen Amend Commit."
+                    );
+                    Ok::<_, anyhow::Error>((files, message))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.commit_busy = false;
+                match result {
+                    Ok((files, message))
+                        if this.branch.as_ref() == Some(&branch)
+                            && this.commits.first().map(|c| &c.id) == Some(&commit.id)
+                            && this.merge_state.is_none() =>
+                    {
+                        this.options.amend = Some(AmendDraft {
+                            previous: this.message.read(cx).text().to_owned(),
+                            branch,
+                            commit,
+                            files,
+                        });
+                        this.message
+                            .update(cx, |m, cx| m.set_text_at_end(&message, cx));
+                        this.error = None;
+                    }
+                    Ok(_) => this.error = Some("HEAD changed. Reopen Amend Commit.".into()),
+                    Err(error) => this.fail(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
@@ -667,13 +725,22 @@ impl GitTool {
     /// The field holds a message and the index a change (amending, the
     /// message alone).
     fn can_commit(&self, cx: &App) -> bool {
-        !self.message.read(cx).text().trim().is_empty()
-            && (self.options.amend || self.entries.iter().any(|e| e.staged))
+        !self.commit_busy
+            && self.merge_state.is_none()
+            && self.conflicts() == 0
+            && !self.message.read(cx).text().trim().is_empty()
+            && match &self.options.amend {
+                Some(draft) => {
+                    self.branch.as_ref() == Some(&draft.branch)
+                        && self.commits.first().map(|c| &c.id) == Some(&draft.commit.id)
+                }
+                None => self.entries.iter().any(|e| e.staged),
+            }
     }
 
     /// The commit button's word.
     fn commit_label(&self) -> &'static str {
-        if self.options.amend {
+        if self.options.amending() {
             "Amend Commit"
         } else {
             "Commit"
@@ -689,34 +756,47 @@ impl GitTool {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let message = self.message.read(cx).text().trim().to_string();
         if !self.can_commit(cx) {
             return;
         }
-        // Amending needs nothing staged: Fleet's took the message alone
-        // (tool-06), then turned "Amend Commit" off and emptied the field.
-        let amend = self.options.amend;
-        let result = if amend {
-            repo.commit_amend(&message)
-        } else {
-            repo.commit(&message)
+        let Some(repo) = self.repo.clone() else {
+            return;
         };
-        match result {
-            Ok(()) => {
-                if amend {
-                    self.options.amend = false;
-                    self.options.before_amend = None;
-                    self.options.head_files.clear();
+        let draft = self.message.read(cx).text().to_owned();
+        let message = draft.trim().to_owned();
+        let amend = self
+            .options
+            .amend
+            .as_ref()
+            .map(|draft| (draft.branch.clone(), draft.commit.id.clone()));
+        self.commit_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    match amend {
+                        Some((branch, id)) => repo.amend_at(&branch, &id, &message),
+                        None => repo.commit(&message),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.commit_busy = false;
+                match result {
+                    Ok(()) => {
+                        this.options.amend = None;
+                        if this.message.read(cx).text() == draft {
+                            this.message.update(cx, |m, cx| m.set_text_at_end("", cx));
+                        }
+                        this.error = None;
+                        cx.emit(GitToolEvent::Changed);
+                    }
+                    Err(e) => this.fail(e, cx),
                 }
-                self.message.update(cx, |m, cx| m.set_text_at_end("", cx));
-                self.error = None;
-                cx.emit(GitToolEvent::Changed);
-            }
-            Err(e) => self.fail(e, cx),
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -749,7 +829,7 @@ fn tui_section(entry: &StatusEntry) -> usize {
 }
 
 /// The glyph and colour Fleet puts before a changed file's name.
-fn status_glyph(status: Status, theme: &Theme) -> (&'static str, gpui::Hsla) {
+pub(crate) fn status_glyph(status: Status, theme: &Theme) -> (&'static str, gpui::Hsla) {
     match status {
         Status::Added => ("+", theme.icon_green),
         Status::Untracked => ("?", theme.icon_green),
@@ -1026,7 +1106,12 @@ impl crate::list::ListKeys for GitTool {
                 }
                 start += n;
             }
-            let visible = self.tui_grid.get().1.saturating_sub(3).div_ceil(2);
+            let visible = self
+                .tui_grid
+                .get()
+                .1
+                .saturating_sub(2 + self.message.read(cx).visible_lines())
+                .div_ceil(2);
             let total = rows.len() + 3;
             self.tui_files.follow(row, total, visible);
         } else {
@@ -1159,7 +1244,12 @@ impl Render for GitTool {
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_window(window, cx);
         let entity = cx.entity();
-        let focused = self.message.read(cx).is_focused(window);
+        let input = self.message.read(cx);
+        let focused = input.is_focused(window);
+        let field_height = m.git_field_height.max(
+            crate::input::multiline_line_height(&m) * input.visible_lines() as f32
+                + 2. * m.control_border,
+        );
         let can_commit = self.can_commit(cx);
         let all = CheckState::of(&self.entries);
         // Keep the header and rows aligned and the whole checkbox clickable
@@ -1448,10 +1538,17 @@ impl Render for GitTool {
         }
         // Amending: "Changes from HEAD" and the last commit's files under
         // the changed ones, without checkboxes (tool-04).
-        if self.options.amend && !merging {
-            let head: Vec<&StatusEntry> = self.options.head_files.iter().collect();
-            rows.push(section("Changes from HEAD", head.len(), false).into_any_element());
-            rows.extend(list(&head, 100_000, false));
+        if let Some(draft) = self.options.amend.as_ref().filter(|_| !merging) {
+            let paths: std::collections::HashSet<_> = shown.iter().map(|e| &e.path).collect();
+            let head: Vec<_> = draft
+                .files
+                .iter()
+                .filter(|e| !paths.contains(&e.path))
+                .collect();
+            if !head.is_empty() {
+                rows.push(section("Changes from HEAD", head.len(), false).into_any_element());
+                rows.extend(list(&head, 100_000, false));
+            }
         }
         let commits: Vec<_> = self
             .commits
@@ -1529,7 +1626,7 @@ impl Render for GitTool {
             .flex_col()
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
-            // The commit field, 24 tall, 6 inside the island.
+            // Grow above the split, leaving the unsynced header in place.
             .child(
                 div()
                     .flex_shrink_0()
@@ -1538,7 +1635,7 @@ impl Render for GitTool {
                     .child(
                         crate::search_tool::frame(focused, window, &theme, &m)
                             .when(!focused, |d| d.border(px(m.control_border)))
-                            .h(px(m.git_field_height))
+                            .h(px(field_height))
                             .child(
                                 div()
                                     .flex_1()
@@ -1675,7 +1772,7 @@ impl Render for GitTool {
                     // Fleet halves the island: the lower block starts with the
                     // upper chrome's height so the two flex shares come out equal.
                     .flex_basis(px(m.git_field_top
-                        + m.git_field_height
+                        + field_height
                         + m.git_button_gap
                         + m.button_height
                         + m.git_header_gap))
@@ -1913,12 +2010,17 @@ impl GitTool {
                 )
             }
             .w(px(m.git_sync_button_width))
+            .flex_shrink_0()
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                act.update(cx, |_, cx| emit(cx))
-            });
-            let action = focus_cycle::stop(action, act_stop, move |_, cx| {
-                act_press.update(cx, |_, cx| emit(cx))
+                if remote || count > 0 {
+                    act.update(cx, |_, cx| emit(cx));
+                }
+            })
+            .when(remote || count > 0, |button| {
+                focus_cycle::stop(button, act_stop, move |_, cx| {
+                    act_press.update(cx, |_, cx| emit(cx))
+                })
             });
             let row_focused = row_stop.is_focused(window);
             let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -3003,15 +3105,19 @@ impl GitTool {
         let st = &self.stops;
         let gap = || div().w(px(cell.w)).flex_shrink_0();
 
-        // The commit message, a row on the input's colour.
-        let message = div().h(px(cell.h)).flex_shrink_0().flex().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(px(cell.h))
-                .bg(theme.input_bg)
-                .child(self.message.clone()),
-        );
+        let message_lines = self.message.read(cx).visible_lines();
+        let message = div()
+            .h(px(cell.h * message_lines as f32))
+            .flex_shrink_0()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(theme.input_bg)
+                    .child(self.message.clone()),
+            );
         let commit = entity.clone();
         let push = entity.clone();
         let options_entity = entity.clone();
@@ -3114,7 +3220,7 @@ impl GitTool {
             .tui_grid
             .get()
             .1
-            .saturating_sub(3 + usize::from(error.is_some()));
+            .saturating_sub(2 + message_lines + usize::from(error.is_some()));
         let files_rows = below.div_ceil(2);
         let commit_rows = below - files_rows;
 

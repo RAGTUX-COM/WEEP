@@ -1602,6 +1602,14 @@ impl Repo {
         git(&self.root, &["commit", "--quiet", "-m", message]).map(|_| ())
     }
 
+    pub fn amend_at(&self, branch: &str, id: &str, message: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.branch().as_deref() == Some(branch) && self.head_id().as_deref() == Some(id),
+            "HEAD changed. Turn Amend Commit off and review the current commit."
+        );
+        self.commit_amend(message)
+    }
+
     /// The Git tool's "Amend Commit": `git commit --amend` with what the
     /// index holds and `message` in place of the last commit's.
     pub fn commit_amend(&self, message: &str) -> Result<()> {
@@ -2766,6 +2774,11 @@ mod tests {
         };
         let repo = &t.repo;
         assert_eq!(repo.last_commit_message().as_deref(), Some("one"));
+        let head = repo.head_id().unwrap();
+        let branch = repo.branch().unwrap();
+        assert!(repo.amend_at("other", &head, "wrong branch").is_err());
+        assert!(repo.amend_at(&branch, "stale", "wrong commit").is_err());
+        assert_eq!(repo.head_id(), Some(head));
         // The root commit's files, for "Changes from HEAD".
         let head = repo.head_changes().unwrap();
         assert_eq!(head.len(), 1);

@@ -1220,6 +1220,9 @@ impl Workspace {
             );
             return;
         }
+        if !self.git_tool.read(cx).can_push() {
+            return;
+        }
         if !Self::settings(cx).git_push_confirm() {
             self.run_git("Push", |repo| repo.push(), cx);
             return;
@@ -1389,7 +1392,7 @@ impl Workspace {
     fn show_git_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let (grouped, amend) = {
             let options = &self.git_tool.read(cx).options;
-            (options.group_by_directory, options.amend)
+            (options.group_by_directory, options.amending())
         };
         let theme = cx.global::<crate::theme::Theme>().clone();
         // A check before a row that is on, the same room left blank when
@@ -1417,11 +1420,14 @@ impl Workspace {
             Box::new(move |cx| tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))),
         );
         let tool = self.git_tool.clone();
-        let amend_row = row(
+        let mut amend_row = row(
             "Amend Commit",
             amend,
             Box::new(move |cx| tool.update(cx, |t, cx| t.set_amend(!amend, cx))),
         );
+        if let MenuEntry::Item(item) = &mut amend_row {
+            item.enabled = self.git_tool.read(cx).can_toggle_amend();
+        }
         let entries = vec![
             MenuEntry::disabled("Group by"),
             group,
