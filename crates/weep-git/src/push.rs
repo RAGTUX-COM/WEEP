@@ -62,6 +62,12 @@ impl PushPlan {
             (refs.split_once(':')?.1 == target).then_some((flag, reason))
         });
         let name = format!("{}/{}", self.remote, self.destination);
+        // A create-only lease rejects a different tip but succeeds at an equal one.
+        if new_branch && matches!(status, Some(("=", _) | ("!", "[rejected] (stale info)"))) {
+            anyhow::bail!(
+                "Branch '{name}' already exists. Choose another name or fetch and select it."
+            );
+        }
         if !output.status.success() {
             if let Some(("!", reason)) = status {
                 anyhow::bail!("Cannot push to '{name}': {reason}");
@@ -72,8 +78,6 @@ impl PushPlan {
             anyhow::ensure!(!message.is_empty(), "Cannot push to '{name}'.");
             return Err(crate::conflict::sentence(anyhow::anyhow!(message)));
         }
-        // An equal tip is a successful no-op even with a lease. Only a
-        // newly created ref should establish tracking in the New Branch flow.
         Ok(match status {
             Some(("*", _)) => format!("Created '{name}'."),
             _ if new_branch => anyhow::bail!(

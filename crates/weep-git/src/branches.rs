@@ -882,11 +882,17 @@ mod tests {
                 "refs/heads/fresh",
                 "refs/heads/trunk",
             ]);
-            assert!(repo.push_prepared(&plan).is_err());
-            assert!(repo.push_branch(&row, "trunk").is_err());
             // Git reports success for an existing branch at the same tip.
             run(&["push", "origin", "topic:already-there"]);
-            assert!(repo.push_branch(&row, "already-there").is_err());
+            for (name, result) in [
+                ("fresh", repo.push_prepared(&plan)),
+                ("trunk", repo.push_branch(&row, "trunk")),
+                ("already-there", repo.push_branch(&row, "already-there")),
+            ] {
+                let error = result.unwrap_err().to_string();
+                let reason = format!("'origin/{name}' already exists");
+                assert!(error.contains(&reason), "{error}");
+            }
             for name in ["refs/heads/fresh", "refs/heads/trunk"] {
                 assert_eq!(run(&["--git-dir=origin.git", "rev-parse", name]), old);
             }
