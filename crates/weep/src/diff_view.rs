@@ -1200,20 +1200,27 @@ impl DiffView {
     }
 }
 
-/// One line of a text as a diff row's half: its number and its text in
-/// the file's syntax colours.
-fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
-    let line = &lines[row];
-    let local: Vec<(std::ops::Range<usize>, &'static str)> = spans
+fn line_spans(line: &Line, spans: &[Span]) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    // Highlighter resolves nested captures to ordered, disjoint spans.
+    // Seek by end so a comment starting on an earlier line is included.
+    let first = spans.partition_point(|s| s.range.end <= line.start);
+    spans[first..]
         .iter()
-        .filter(|s| s.range.start < line.end && s.range.end > line.start)
+        .take_while(|s| s.range.start < line.end)
         .map(|s| {
             (
                 s.range.start.max(line.start) - line.start..s.range.end.min(line.end) - line.start,
                 s.attribute,
             )
         })
-        .collect();
+        .collect()
+}
+
+/// One line of a text as a diff row's half: its number and its text in
+/// the file's syntax colours.
+fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
+    let line = &lines[row];
+    let local = line_spans(line, spans);
     let (text, runs) = styled_line(&line.text, &local, theme, cx);
     Side {
         number: row + 1,
@@ -2985,6 +2992,54 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_spans_clip_multiline_highlights_in_utf8_bytes() {
+        let rows = lines("a\r\nяb\r\ncd!\n");
+        let span = |range, attribute| Span { range, attribute };
+        let spans = [
+            span(0..3, "before"),
+            span(3..5, "letter"),
+            span(5..10, "comment"),
+            span(10..11, "after"),
+        ];
+        assert_eq!(
+            line_spans(&rows[2], &spans),
+            [(0..2, "comment"), (2..3, "after")]
+        );
+        assert_eq!(
+            line_spans(&rows[1], &spans),
+            [(0..2, "letter"), (2..3, "comment")]
+        );
+        assert_eq!(line_spans(&rows[0], &spans), [(0..1, "before")]);
+    }
+
+    #[test]
+    fn nested_and_embedded_highlights_match_a_full_scan() {
+        let mut highlighter = Highlighter::new();
+        for (language, text) in [
+            (
+                Language::Rust,
+                "/* outer\n\n/* inner */ end */\nfn main() {}\n",
+            ),
+            (Language::Markdown, "# **A**\n\n~~~rust\nlet a = 1;\n~~~\n"),
+            (Language::Html, "<script>\nconst a = 'я';\n</script>"),
+        ] {
+            let spans = highlighter.highlight(language, text.as_bytes());
+            assert!(!spans.is_empty());
+            assert!(spans.windows(2).all(|p| p[0].range.end <= p[1].range.start));
+            for line in lines(text) {
+                let expected = spans
+                    .iter()
+                    .filter(|s| s.range.start < line.end && s.range.end > line.start)
+                    .map(|s| s.attribute);
+                assert!(line_spans(&line, &spans)
+                    .iter()
+                    .map(|(_, key)| *key)
+                    .eq(expected));
+            }
+        }
+    }
 
     #[test]
     fn a_revision_keeps_duplicate_names_distinct_without_live_git_actions() {
