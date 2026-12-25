@@ -746,11 +746,7 @@ impl ContextMenu {
     /// other row it runs the row.
     fn confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected {
-            if matches!(self.entries.get(ix), Some(MenuEntry::Submenu { .. })) {
-                self.open_into(ix, window, cx);
-            } else {
-                self.activate(ix, window, cx);
-            }
+            self.activate(ix, window, cx);
         }
     }
     /// Escape closes a root menu; in a submenu it closes every menu in the
@@ -897,7 +893,9 @@ impl ContextMenu {
                 }
                 cx.emit(MenuEvent::Activated);
             }
-            Some(MenuEntry::Submenu { .. }) => self.open_child(ix, window, cx),
+            // Hover only previews a submenu. An explicit click or Enter
+            // hands it the next keystroke, including an initial search.
+            Some(MenuEntry::Submenu { .. }) => self.open_into(ix, window, cx),
             _ => {}
         }
     }
