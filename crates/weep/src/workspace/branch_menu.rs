@@ -12,8 +12,7 @@
 //!   "Fetch", then every remote branch, `origin/HEAD` included.
 //! - A branch's "⋮": "New Branch from 'x'" (the branch prompt, made from
 //!   that branch), "Compare with Current Branch" and "Show Diff with Working
-//!   Tree" (grey: they open Fleet's Compare tool, which WEEP lacks, as the
-//!   main menu's "Compare with Branch..." is grey), Push (a new remote
+//!   Tree", Push (a new remote
 //!   branch asks its name first, Fleet's "Push to a New Remote Branch"),
 //!   Fetch (grey without an upstream), Delete in red (no question; the
 //!   toast's "Restore" brings the branch back).
@@ -169,7 +168,7 @@ impl Workspace {
             .collect();
         }
         let weak = cx.weak_entity();
-        let from = row.name.clone();
+        let from = BranchStart::Branch(row.name.clone());
         let mut rows = vec![MenuEntry::custom(
             format!("New Branch from '{}'", row.name),
             move |window, cx| {
@@ -179,9 +178,10 @@ impl Workspace {
                 });
             },
         )];
-        // Fleet opens its Compare tool for both (more-13); WEEP has none.
-        rows.push(MenuEntry::disabled("Compare with Current Branch"));
-        rows.push(MenuEntry::disabled("Show Diff with Working Tree"));
+        rows.extend(Self::comparison_rows(
+            BranchStart::Branch(row.name.clone()),
+            cx,
+        ));
         rows.push(MenuEntry::Separator);
         let weak = cx.weak_entity();
         let pushed = row.clone();

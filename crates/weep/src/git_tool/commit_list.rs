@@ -1,0 +1,455 @@
+//! Commit rows are shared by History and both sides of Unsynced commits.
+//! Only the object name is captured by a row, never its position in a refreshed list.
+
+use super::*;
+use history_details::{CommitDetails, DetailsEvent};
+use std::path::Path;
+use std::sync::Arc;
+use weep_git::RevisionDiff;
+
+#[derive(Clone, Debug)]
+pub(crate) struct CommitKey {
+    pub id: String,
+    pub short_id: String,
+}
+
+impl From<&Commit> for CommitKey {
+    fn from(commit: &Commit) -> Self {
+        Self {
+            id: commit.id.clone(),
+            short_id: commit.short_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum CommitAction {
+    Open {
+        key: CommitKey,
+        path: Option<PathBuf>,
+        pin: bool,
+    },
+    Menu {
+        key: CommitKey,
+        at: gpui::Point<gpui::Pixels>,
+    },
+    Group(gpui::Point<gpui::Pixels>),
+    Edit(PathBuf),
+}
+
+impl EventEmitter<CommitAction> for GitTool {}
+impl EventEmitter<CommitAction> for HistoryTool {}
+
+pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
+    fn commit_focus(&self) -> &FocusHandle;
+    fn commit_anchor(&self) -> &crate::list::Anchor;
+    fn selected_id(&self) -> Option<&str>;
+    fn select_commit(&mut self, id: String);
+    fn current_key(&self, cx: &App) -> Option<CommitKey>;
+
+    fn open_commit(&mut self, key: CommitKey, pin: bool, cx: &mut Context<Self>) {
+        self.select_commit(key.id.clone());
+        cx.emit(CommitAction::Open {
+            key,
+            path: None,
+            pin,
+        });
+        cx.notify();
+    }
+
+    fn open_selected(&mut self, pin: bool, cx: &mut Context<Self>) {
+        if let Some(key) = self.current_key(cx) {
+            self.open_commit(key, pin, cx);
+        }
+    }
+
+    fn commit_menu(&self, cx: &mut Context<Self>) {
+        if let Some(key) = self.current_key(cx) {
+            let at = self.commit_anchor().at(gpui::point(px(0.), px(0.)));
+            cx.emit(CommitAction::Menu { key, at });
+        }
+    }
+
+    fn hit_area(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        commit: &Commit,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let open = cx.entity();
+        let menu = open.clone();
+        let key = CommitKey::from(commit);
+        let target = key.clone();
+        row.relative()
+            .cursor_pointer()
+            .when(self.selected_id() == Some(&key.id), |d| {
+                d.child(self.commit_anchor().child())
+            })
+            .on_click(move |event, window, cx| {
+                open.update(cx, |this, cx| {
+                    this.commit_focus().focus(window, cx);
+                    this.open_commit(key.clone(), event.click_count() > 1, cx);
+                });
+            })
+            .on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                menu.update(cx, |this, cx| {
+                    this.commit_focus().focus(window, cx);
+                    this.select_commit(target.id.clone());
+                    cx.notify();
+                    cx.emit(CommitAction::Menu {
+                        key: target.clone(),
+                        at: event.position,
+                    });
+                });
+            })
+    }
+}
+
+impl CommitList for GitTool {
+    fn commit_focus(&self) -> &FocusHandle {
+        &self.stops.commits
+    }
+    fn commit_anchor(&self) -> &crate::list::Anchor {
+        &self.commit_anchor
+    }
+    fn selected_id(&self) -> Option<&str> {
+        self.selected_commit.as_deref()
+    }
+    fn select_commit(&mut self, id: String) {
+        self.selected_commit = Some(id);
+    }
+    fn current_key(&self, cx: &App) -> Option<CommitKey> {
+        let commits = self.visible_commits(cx);
+        let commit = commits
+            .iter()
+            .find(|c| Some(c.id.as_str()) == self.selected_id())
+            .or_else(|| commits.first())?;
+        Some(CommitKey::from(*commit))
+    }
+}
+
+impl GitTool {
+    pub(super) fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
+        if Skin::current(cx) == Skin::Tui || self.upstream.is_none() {
+            return self.commits.iter().collect();
+        }
+        let mut commits = Vec::new();
+        if !self.sync.closed_local {
+            commits.extend(self.sync.outgoing.iter());
+        }
+        if self.sync.open_remote {
+            commits.extend(self.sync.incoming.iter());
+        }
+        commits
+    }
+
+    pub(super) fn move_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .visible_commits(cx)
+            .get(ix)
+            .map(|c| CommitKey::from(*c))
+        else {
+            return;
+        };
+        if Skin::current(cx) == Skin::Tui {
+            let below = self.tui_grid.get().1.saturating_sub(
+                2 + self.message.read(cx).visible_lines() + usize::from(self.error.is_some()),
+            );
+            self.tui_commits.follow(
+                ix,
+                self.commits.len(),
+                below.saturating_div(2).saturating_sub(1),
+            );
+        } else if self.upstream.is_some() {
+            let incoming = self.sync.closed_local || ix >= self.sync.outgoing.len();
+            self.sync_scroll
+                .scroll_to_item(1 + ix + usize::from(incoming));
+        } else {
+            self.commits_scroll.scroll_to_item(ix);
+        }
+        self.open_commit(key, false, cx);
+    }
+
+    pub(super) fn open_git_file(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+        if !self.entries.iter().any(|e| e.path == path) {
+            if let Some(amend) = &self.options.amend {
+                if amend.files.iter().any(|e| e.path == path) {
+                    cx.emit(CommitAction::Open {
+                        key: CommitKey::from(&amend.commit),
+                        path: Some(path),
+                        pin: !preview,
+                    });
+                }
+            }
+        } else {
+            cx.emit(GitToolEvent::Diff { path, preview });
+        }
+    }
+}
+
+impl CommitList for HistoryTool {
+    fn commit_focus(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+    fn commit_anchor(&self) -> &crate::list::Anchor {
+        &self.commit_anchor
+    }
+    fn selected_id(&self) -> Option<&str> {
+        self.revealed.as_deref()
+    }
+    fn select_commit(&mut self, id: String) {
+        if self.selected_id() != Some(&id) {
+            self.details = None;
+        }
+        self.revealed = Some(id);
+    }
+    fn current_key(&self, cx: &App) -> Option<CommitKey> {
+        let shown = self.shown(cx);
+        let commit = shown
+            .iter()
+            .find(|c| Some(c.id.as_str()) == self.selected_id())
+            .or_else(|| shown.first())?;
+        Some(CommitKey::from(*commit))
+    }
+}
+
+impl HistoryTool {
+    pub fn is_selected(&self, id: &str, cx: &App) -> bool {
+        self.selected_id() == Some(id) && self.shown(cx).iter().any(|c| c.id == id)
+    }
+
+    pub fn grouped(&self, cx: &App) -> Option<bool> {
+        self.details.as_ref().map(|d| d.read(cx).grouped())
+    }
+
+    pub fn set_grouped(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        self.details_grouped = grouped;
+        if let Some(details) = &self.details {
+            details.update(cx, |d, cx| d.set_grouped(grouped, cx));
+        }
+    }
+
+    pub fn show_details(
+        &mut self,
+        id: &str,
+        diff: Arc<RevisionDiff>,
+        path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_id() != Some(id) || Skin::current(cx) == Skin::Tui {
+            return;
+        }
+        if self.details.as_ref().is_none_or(|d| d.read(cx).id() != id) {
+            let Some(repo) = &self.repo else { return };
+            let Some(commit) = self.commits.iter().find(|c| c.id == id) else {
+                return;
+            };
+            let key = CommitKey::from(commit);
+            let details =
+                cx.new(|cx| CommitDetails::new(commit.clone(), diff, repo.root.clone(), cx));
+            if self.details_grouped {
+                details.update(cx, |d, cx| d.set_grouped(true, cx));
+            }
+            cx.subscribe(&details, move |_, _, event, cx| {
+                cx.emit(match event {
+                    DetailsEvent::Open { path, pin } => CommitAction::Open {
+                        key: key.clone(),
+                        path: Some(path.clone()),
+                        pin: *pin,
+                    },
+                    DetailsEvent::Edit(path) => CommitAction::Edit(path.clone()),
+                    DetailsEvent::Group(at) => CommitAction::Group(*at),
+                });
+            })
+            .detach();
+            self.details = Some(details);
+            self.reveal_pending = true;
+        }
+        if let (Some(details), Some(path)) = (&self.details, path) {
+            details.update(cx, |d, cx| d.select_file(path, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .selected_id()
+            .is_some_and(|id| !self.is_selected(id, cx))
+        {
+            self.revealed = None;
+            self.details = None;
+        }
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.tui_scroll.top = 0;
+        cx.notify();
+    }
+}
+
+pub(super) fn matches(commit: &Commit, query: &str, author: Option<&AuthorFilter>) -> bool {
+    author.is_none_or(|a| commit.author == a.name())
+        && (query.is_empty()
+            || commit.id.starts_with(query)
+            || [&commit.summary, &commit.author, &commit.body]
+                .into_iter()
+                .any(|s| s.to_lowercase().contains(query)))
+}
+
+fn subject(commit: &Commit) -> String {
+    let mut label = commit.summary.clone();
+    if let Some(body) = commit.body.lines().map(str::trim).find(|s| !s.is_empty()) {
+        label.push_str("  ");
+        label.extend(body.chars().take(256));
+    }
+    label
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    History,
+    Local,
+    Outgoing,
+    Incoming,
+}
+
+pub(super) fn commit_row<T: CommitList>(
+    source: &T,
+    lane: Lane,
+    commits: &[&Commit],
+    ix: usize,
+    theme: &Theme,
+    m: &Metrics,
+    window: &Window,
+    cx: &Context<T>,
+) -> gpui::Stateful<gpui::Div> {
+    let commit = commits[ix];
+    let history = lane == Lane::History;
+    let selected = source.selected_id() == Some(&commit.id);
+    let focus = source.commit_focus().is_focused(window);
+    let gap = m.git_rows_gap;
+    let h = m.history_commit_height;
+    let line = m.history_commit_line;
+    let dot = m.history_commit_dot;
+    let x = if history {
+        m.history_dot_x
+    } else {
+        m.git_sync_dot_x + dot / 2.
+    };
+    let text_x = if history {
+        m.history_text_x
+    } else {
+        m.git_sync_text_x
+    };
+    let center = (h - line) / 2.;
+    let color = match lane {
+        Lane::History => theme.icon_secondary,
+        Lane::Incoming => theme.git_branch_tag_remote_border,
+        _ => theme.git_branch_tag_border,
+    };
+    let rail = |top: f32, bottom: f32| {
+        div()
+            .absolute()
+            .left(px(x - m.history_rail / 2.))
+            .top(px(top))
+            .w(px(m.history_rail))
+            .h(px((bottom - top).max(0.)))
+            .bg(color.opacity(0.56))
+    };
+    let merge = commit.parents.len() > 1;
+    let line_view = |s: String, color| {
+        div()
+            .h(px(line))
+            .line_height(px(line))
+            .w_full()
+            .min_w_0()
+            .truncate()
+            .text_color(color)
+            .child(s)
+    };
+    let name = match lane {
+        Lane::History => "history-row",
+        Lane::Local => "git-commit",
+        Lane::Outgoing => "git-out",
+        Lane::Incoming => "git-in",
+    };
+    let row = div()
+        .id(ElementId::NamedInteger(name.into(), ix as u64))
+        .flex_shrink_0()
+        .h(px(h))
+        .mb(px(gap))
+        .pl(px(text_x))
+        .pr(px(m.panel_pad_x))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .rounded(px(m.popup_row_radius))
+        .when(selected, |d| {
+            d.bg(if focus {
+                theme.list_bg_focused
+            } else {
+                theme.list_bg_selected
+            })
+        })
+        .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+        .when(ix > 0, |row| row.child(rail(0., center - dot / 2.)))
+        .when(ix + 1 < commits.len(), |row| {
+            row.child(rail(center + dot / 2., h + gap))
+        })
+        .child(
+            div()
+                .absolute()
+                .left(px(x - dot / 2.))
+                .top(px(center - dot / 2.))
+                .size(px(dot))
+                .rounded_full()
+                .when(!merge, |d| d.bg(color))
+                .when(merge, |d| {
+                    d.border(px(m.history_rail))
+                        .border_color(color)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(dot / 3.)).rounded_full().bg(color))
+                }),
+        )
+        .child(line_view(subject(commit), theme.text_primary))
+        .child(line_view(
+            format!("{}, {}", commit.author, weep_git::format_iso(&commit.date)),
+            theme.text_secondary,
+        ));
+    source.hit_area(row, commit, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Commit {
+        Commit {
+            id: "ab12cd34ef".into(),
+            short_id: "ab12cd3".into(),
+            summary: "Harvest".into(),
+            author: "Mira".into(),
+            date: String::new(),
+            body: "\nCheck fruit.\n\nСверить остатки.".into(),
+            parents: vec![],
+        }
+    }
+
+    #[test]
+    fn search_includes_description_author_and_full_id_respecting_author_filter() {
+        let c = example();
+        assert!(matches(&c, "остатки", None));
+        assert!(matches(&c, "mira", None));
+        assert!(matches(&c, "ab12cd34", None));
+        assert!(!matches(&c, "orange", None));
+        assert!(matches(&c, "harvest", None));
+    }
+
+    #[test]
+    fn list_preview_keeps_the_first_paragraph_only() {
+        let mut c = example();
+        assert_eq!(subject(&c), "Harvest  Check fruit.");
+        c.body.clear();
+        assert_eq!(subject(&c), "Harvest");
+    }
+}

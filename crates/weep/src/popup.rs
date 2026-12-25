@@ -28,6 +28,22 @@ pub const PROMPT_FIELD_HEIGHT: f32 = 28.;
 pub const PROMPT_MAX_ROWS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchStart {
+    Current(String),
+    Branch(String),
+    Commit { id: String, short_id: String },
+}
+
+impl BranchStart {
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::Current(name) | Self::Branch(name) => name,
+            Self::Commit { short_id, .. } => short_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     /// A file name, created under `dir` and opened.
     NewFile { dir: PathBuf },
@@ -41,7 +57,7 @@ pub enum PromptKind {
     PasteHistory,
     /// A branch name, created from the branch `from` and checked out
     /// (`git/new-branch`; Fleet's "Create branch and checkout", branch-04).
-    NewBranch { from: String },
+    NewBranch { from: BranchStart },
     /// M10: the folder of a toolchain of `kind` to add ("Add Rust
     /// Toolchain..."; Fleet opens its file chooser, WEEP has none).
     ToolchainFolder { kind: &'static str },
@@ -316,7 +332,7 @@ impl Prompt {
     fn hint(&self) -> Option<SharedString> {
         match &self.kind {
             PromptKind::NewBranch { from } => {
-                Some(format!("Branch will be created from '{from}'").into())
+                Some(format!("Branch will be created from '{}'", from.label()).into())
             }
             _ => None,
         }

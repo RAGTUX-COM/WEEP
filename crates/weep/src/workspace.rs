@@ -13,7 +13,7 @@ use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
-use crate::popup::{Prompt, PromptEvent, PromptKind};
+use crate::popup::{BranchStart, Prompt, PromptEvent, PromptKind};
 mod authors; // M12: the author as code vision (blame per file, off the main thread)
 mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
@@ -51,6 +51,7 @@ mod problems; // M12: the Problems tool's side (the common tools)
 mod query_history; // the databases pack's revisit, step 11: each connection's statements kept, listed
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod repl; // the language consoles: Python's (Fleet's python/console/*) and F# Interactive, the editor's code sent to one
+mod revisions;
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
 mod smart;
@@ -1234,6 +1235,7 @@ pub struct Workspace {
     search_tool: Entity<SearchTool>,
     git_tool: Entity<GitTool>,
     history_tool: Entity<HistoryTool>,
+    revision_request: u64,
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
     /// What had the focus when Goto opened: it gets it back on Escape and
@@ -1575,6 +1577,7 @@ impl Workspace {
             search_tool,
             git_tool,
             history_tool,
+            revision_request: 0,
             notifications: cx.new(|_| {
                 let mut n = Notifications::new();
                 n.set_muted(muted);
@@ -2019,23 +2022,27 @@ impl Workspace {
             return;
         };
         let editor = self.new_editor(document, cx);
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        let existing_preview = pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx));
-        match (preview, existing_preview) {
-            (true, Some(ix)) => {
-                pane.tabs[ix].view = TabView::Editor(editor);
-                pane.active = Some(ix);
+        self.insert_tab(TabView::Editor(editor), preview, cx);
+    }
+
+    /// The same preview slot is shared by file, Git and history selections.
+    fn insert_tab(&mut self, view: TabView, preview: bool, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[self.active_pane];
+        let replace = preview
+            .then(|| pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx)))
+            .flatten();
+        let tab = Tab { view, preview };
+        let ix = match replace {
+            Some(ix) => {
+                pane.tabs[ix] = tab;
+                ix
             }
-            _ => {
-                pane.tabs.push(Tab {
-                    view: TabView::Editor(editor),
-                    preview,
-                });
-                pane.active = Some(pane.tabs.len() - 1);
+            None => {
+                pane.tabs.push(tab);
+                pane.tabs.len() - 1
             }
-        }
-        let ix = pane.active.unwrap_or(0);
+        };
+        pane.active = Some(ix);
         pane.scroll.scroll_to_item(ix);
         self.prune_documents(cx);
         self.after_activate(cx);
@@ -2059,6 +2066,7 @@ impl Workspace {
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
     fn after_activate(&mut self, cx: &mut Context<Self>) {
+        self.revision_request = self.revision_request.wrapping_add(1);
         self.locations_activated(cx);
         if let Some(path) = self.active_editor().and_then(|e| e.read(cx).path(cx)) {
             self.touch_recent(&path);

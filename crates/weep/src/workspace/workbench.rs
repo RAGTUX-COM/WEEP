@@ -18,7 +18,7 @@ use crate::dialog::{ConfirmDialog, DialogButton, DialogEvent};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
 use crate::document::DocumentEvent;
 use crate::editor::EditorView;
-use crate::git_tool::{GitToolEvent, HistoryToolEvent};
+use crate::git_tool::{CommitAction, GitToolEvent, HistoryToolEvent};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
@@ -160,7 +160,10 @@ impl Workspace {
                     this.refresh_git(cx);
                     this.files_changed(cx);
                 }
-                GitToolEvent::Diff(path) => this.open_changed_files(Some(path.clone()), cx),
+                GitToolEvent::Diff { path, preview } => {
+                    this.show_changed_files(Some(path.clone()), *preview, cx)
+                }
+                GitToolEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
                 GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
@@ -179,10 +182,7 @@ impl Workspace {
                     cx,
                 ),
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
-                GitToolEvent::OpenFile(path) => {
-                    this.open_path(path.clone(), false, cx);
-                    this.focus_active_editor(cx);
-                }
+                GitToolEvent::OpenFile(path) => this.edit_git_file(path.clone(), cx),
             },
         )
         .detach();
@@ -196,6 +196,14 @@ impl Workspace {
                 }
             },
         )
+        .detach();
+        cx.subscribe(&git_tool, |this, _, event: &CommitAction, cx| {
+            this.commit_action(event, false, cx)
+        })
+        .detach();
+        cx.subscribe(&history_tool, |this, _, event: &CommitAction, cx| {
+            this.commit_action(event, true, cx)
+        })
         .detach();
         let notifications = self.notifications.clone();
         cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
@@ -881,6 +889,11 @@ impl Workspace {
     /// `file`'s card open: the Git tool's row, the line-status popup's Diff,
     /// `git/interline-toolbar/show-diff` and `new-diff-tab-tool` all land here.
     pub(super) fn open_changed_files(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.show_changed_files(file, false, cx);
+    }
+
+    fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
+        self.revision_request = self.revision_request.wrapping_add(1);
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
             view.update(cx, |v, cx| {
@@ -893,17 +906,13 @@ impl Workspace {
             return;
         }
         if let Some((p, ix, view)) = self.changed_files_tab(cx) {
-            self.active_pane = p;
-            self.panes[p].active = Some(ix);
-            self.panes[p].scroll.scroll_to_item(ix);
             view.update(cx, |v, cx| {
                 v.refresh(cx);
                 if let Some(file) = file {
                     v.expand(file, cx);
                 }
             });
-            self.focus_later(view.read(cx).focus_handle(cx), cx);
-            self.after_activate(cx);
+            self.activate_diff(p, ix, &view, preview, cx);
             return;
         }
         let repo = self.repo.clone();
@@ -911,21 +920,46 @@ impl Workspace {
         if let Some(file) = file {
             view.update(cx, |v, cx| v.expand(file, cx));
         }
-        self.open_diff_tab(view, cx);
+        self.show_diff_tab(view, preview, cx);
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
     pub(super) fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
+        self.show_diff_tab(view, false, cx);
+    }
+
+    pub(super) fn show_diff_tab(
+        &mut self,
+        view: Entity<DiffView>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.wire_diff_view(&view, cx);
-        let p = self.active_pane;
-        let pane = &mut self.panes[p];
-        pane.tabs.push(Tab {
-            view: TabView::Diff(view.clone()),
-            preview: false,
-        });
-        pane.active = Some(pane.tabs.len() - 1);
-        pane.scroll.scroll_to_item(pane.tabs.len() - 1);
-        self.focus_later(view.read(cx).focus_handle(cx), cx);
+        if !preview {
+            self.focus_later(view.read(cx).focus_handle(cx), cx);
+        }
+        self.insert_tab(
+            TabView::Diff(view),
+            preview && Self::settings(cx).editor_preview_tab(),
+            cx,
+        );
+    }
+
+    pub(super) fn activate_diff(
+        &mut self,
+        p: usize,
+        ix: usize,
+        view: &Entity<DiffView>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_pane = p;
+        self.panes[p].active = Some(ix);
+        self.panes[p].scroll.scroll_to_item(ix);
+        if !preview {
+            self.panes[p].tabs[ix].preview = false;
+            self.focus_later(view.read(cx).focus_handle(cx), cx);
+        }
         self.after_activate(cx);
     }
 
@@ -975,6 +1009,9 @@ impl Workspace {
             DiffViewEvent::Changed => {
                 this.refresh_git(cx);
                 this.files_changed(cx);
+            }
+            DiffViewEvent::Open(path) if view.read(cx).revision_diff().is_some() => {
+                this.edit_git_file(path.clone(), cx);
             }
             DiffViewEvent::Open(path) => {
                 // The pencil had the focus in the diff's tab, which is now
@@ -1389,42 +1426,40 @@ impl Workspace {
     /// -03, -04): a secondary "Group by" header, "Directory" and, under a
     /// separator, "Amend Commit", each with a check while on. Fleet keeps
     /// the menu open after a click; WEEP's menu closes (a gap).
+    pub(super) fn git_option(
+        label: &'static str,
+        on: bool,
+        cx: &App,
+        run: impl Fn(&mut App) + 'static,
+    ) -> MenuEntry {
+        let mut entry = MenuEntry::custom(label, move |_, cx| run(cx));
+        if let MenuEntry::Item(item) = &mut entry {
+            item.icon = Some(crate::menu::MenuIcon {
+                path: "weep/check".into(),
+                color: if on {
+                    cx.global::<crate::theme::Theme>().icon_primary
+                } else {
+                    gpui::transparent_black()
+                },
+                glyph: if on { "✓" } else { " " },
+            });
+        }
+        entry
+    }
+
     fn show_git_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let (grouped, amend) = {
             let options = &self.git_tool.read(cx).options;
             (options.group_by_directory, options.amending())
         };
-        let theme = cx.global::<crate::theme::Theme>().clone();
-        // A check before a row that is on, the same room left blank when
-        // off, so the labels line up (tool-03).
-        let check = |on: bool| crate::menu::MenuIcon {
-            path: "weep/check".into(),
-            color: if on {
-                theme.icon_primary
-            } else {
-                gpui::transparent_black()
-            },
-            glyph: if on { "✓" } else { " " },
-        };
-        let row = |label: &'static str, on: bool, f: Box<dyn Fn(&mut App)>| {
-            let mut entry = MenuEntry::custom(label, move |_, cx| f(cx));
-            if let MenuEntry::Item(item) = &mut entry {
-                item.icon = Some(check(on));
-            }
-            entry
-        };
         let tool = self.git_tool.clone();
-        let group = row(
-            "Directory",
-            grouped,
-            Box::new(move |cx| tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))),
-        );
+        let group = Self::git_option("Directory", grouped, cx, move |cx| {
+            tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))
+        });
         let tool = self.git_tool.clone();
-        let mut amend_row = row(
-            "Amend Commit",
-            amend,
-            Box::new(move |cx| tool.update(cx, |t, cx| t.set_amend(!amend, cx))),
-        );
+        let mut amend_row = Self::git_option("Amend Commit", amend, cx, move |cx| {
+            tool.update(cx, |t, cx| t.set_amend(!amend, cx))
+        });
         if let MenuEntry::Item(item) = &mut amend_row {
             item.enabled = self.git_tool.read(cx).can_toggle_amend();
         }
@@ -1546,7 +1581,7 @@ impl Workspace {
             );
             return;
         };
-        let from = repo.branch().unwrap_or_else(|| "HEAD".to_string());
+        let from = BranchStart::Current(repo.branch().unwrap_or_else(|| "HEAD".to_string()));
         self.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx);
     }
 
@@ -1590,22 +1625,31 @@ impl Workspace {
     /// notification with its sentence. Made from another branch than the
     /// current one ("New Branch from 'x'", M10 branch-menu lane), it starts
     /// at that branch.
-    pub(super) fn create_branch(&mut self, name: String, from: String, cx: &mut Context<Self>) {
+    pub(super) fn create_branch(
+        &mut self,
+        name: String,
+        from: BranchStart,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
         if name.is_empty() {
             return;
         }
-        let other = repo.branch().is_some_and(|b| b != from) && repo.branch_exists(&from);
+        if !matches!(&from, BranchStart::Current(_))
+            && self.has_unsaved_git_edits("Cannot create branch", cx)
+        {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let made = name.clone();
             let result = cx
                 .background_spawn(async move {
-                    if other {
-                        repo.create_branch_from(&made, &from)
-                    } else {
-                        repo.create_branch(&made)
+                    match from {
+                        BranchStart::Current(_) => repo.create_branch(&made),
+                        BranchStart::Branch(name) => repo.create_branch_from(&made, &name),
+                        BranchStart::Commit { id, .. } => repo.create_branch_at(&made, &id),
                     }
                     .map_err(|e| format!("{e:#}"))
                 })

@@ -889,6 +889,9 @@ pub mod metrics {
     pub const GIT_ROWS_GAP: f32 = 2.;
     pub const GIT_ROW: f32 = 26.;
     pub const GIT_GLYPH_X: f32 = 16.67;
+    pub const GIT_STATUS_DOT: f32 = 6.;
+    pub const GIT_ROW_ACTION: f32 = 22.;
+    pub const GIT_STATUS_X: f32 = 14.;
     pub const GIT_ICON_X: f32 = 34.;
     pub const GIT_NAME_X: f32 = 46.67;
     pub const GIT_OLD_NAME_GAP: f32 = 6.67;
@@ -952,6 +955,26 @@ pub mod metrics {
     pub const GIT_COMMIT_DOT: f32 = 6.67;
     pub const GIT_COMMIT_DOT_X: f32 = 12.;
     pub const GIT_COMMIT_TEXT_X: f32 = 30.67;
+    // Dedicated log metrics: the old compact blocks are also used by Packages
+    // and Snapshots. Windows measurements are in docs/fleet-probe.md.
+    pub const HISTORY_COMMIT_HEIGHT: f32 = if cfg!(target_os = "windows") {
+        48.
+    } else {
+        GIT_COMMIT_ROW - GIT_ROWS_GAP
+    };
+    pub const HISTORY_COMMIT_LINE: f32 = if cfg!(target_os = "windows") {
+        18.
+    } else {
+        GIT_COMMIT_LINE
+    };
+    pub const HISTORY_COMMIT_DOT: f32 = if cfg!(target_os = "windows") {
+        8.
+    } else {
+        GIT_COMMIT_DOT
+    };
+    pub const HISTORY_RAIL: f32 = 1.5;
+    pub const HISTORY_DOT_X: f32 = 16.;
+    pub const HISTORY_TEXT_X: f32 = 32.;
     pub const HISTORY_FILTER_GAP: f32 = 6.;
     /// The History tool's chips (M10 git pass, `history-01`, `-02`): a
     /// 19 px box (drawn while its menu is open), the label 4 in, the 16 px
@@ -2560,6 +2583,9 @@ scaled_metrics!(
     git_rows_gap = GIT_ROWS_GAP,
     git_row = GIT_ROW,
     git_glyph_x = GIT_GLYPH_X,
+    git_status_dot = GIT_STATUS_DOT,
+    git_row_action = GIT_ROW_ACTION,
+    git_status_x = GIT_STATUS_X,
     git_icon_x = GIT_ICON_X,
     git_name_x = GIT_NAME_X,
     git_old_name_gap = GIT_OLD_NAME_GAP,
@@ -2582,6 +2608,12 @@ scaled_metrics!(
     git_commit_dot = GIT_COMMIT_DOT,
     git_commit_dot_x = GIT_COMMIT_DOT_X,
     git_commit_text_x = GIT_COMMIT_TEXT_X,
+    history_commit_height = HISTORY_COMMIT_HEIGHT,
+    history_commit_line = HISTORY_COMMIT_LINE,
+    history_commit_dot = HISTORY_COMMIT_DOT,
+    history_rail = HISTORY_RAIL,
+    history_dot_x = HISTORY_DOT_X,
+    history_text_x = HISTORY_TEXT_X,
     history_filter_gap = HISTORY_FILTER_GAP,
     history_chip_gap = HISTORY_CHIP_GAP,
     history_chip_x = HISTORY_CHIP_X,
@@ -3235,6 +3267,16 @@ impl Metrics {
         let space = snap(self.git_row - self.checkbox);
         self.checkbox = snap(self.checkbox);
         self.git_row = self.checkbox + space;
+        self.history_commit_line = snap(self.history_commit_line);
+        self.history_commit_height = 2. * self.history_commit_line + snap(12. * self.zoom);
+        self.history_commit_dot = snap(self.history_commit_dot);
+        self.history_rows_gap = snap(6. * self.zoom);
+        self.git_sync_chip_x = snap(26. * self.zoom);
+        self.git_sync_gap = snap(6. * self.zoom);
+        self.git_sync_right = snap(12. * self.zoom);
+        self.git_sync_row = snap(40. * self.zoom);
+        self.git_unsynced_top = snap(14. * self.zoom);
+        self.git_checkbox_right = snap(6. * self.zoom);
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
         self

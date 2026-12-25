@@ -7,6 +7,11 @@
 //! tool is a "Search commits" field, a filter row of three chips and the
 //! same commit rows. Both read through `weep-git`.
 
+mod commit_list;
+mod file_row;
+use file_row::file_caption;
+pub(crate) use file_row::status_mark;
+mod history_details;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
@@ -14,10 +19,13 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
+use commit_list::{commit_row, CommitList, Lane};
+pub(crate) use commit_list::{CommitAction, CommitKey};
 use gpui::{
     div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, ScrollHandle, SharedString, Window,
 };
+use history_details::CommitDetails;
 use std::path::PathBuf;
 use std::rc::Rc;
 use weep_git::{Commit, MergeState, Repo, Status, StatusEntry};
@@ -26,15 +34,20 @@ use weep_git::{Commit, MergeState, Repo, Status, StatusEntry};
 pub enum GitToolEvent {
     /// Files were staged, unstaged or committed: the workspace re-reads git.
     Changed,
-    /// A row was double-clicked: the Changed Files tab on the file (ninth pass).
-    Diff(PathBuf),
+    Diff {
+        path: PathBuf,
+        preview: bool,
+    },
+    Revert(StatusEntry),
     /// The Push button.
     Push,
     /// The options button, at this window position: the workspace opens
     /// Fleet's menu ("Group by / Directory", "Amend Commit").
     Options(gpui::Point<gpui::Pixels>),
     /// "Pull & Push" and a branch chip's Pull.
-    Pull { then_push: bool },
+    Pull {
+        then_push: bool,
+    },
     /// The branch chip, at this window position: the branches menu.
     Branches(gpui::Point<gpui::Pixels>),
     /// F4 on a row (Fleet's `navigate/edit`): the file itself in the
@@ -62,6 +75,7 @@ struct GitStops {
     pull_push: FocusHandle,
     local: FocusHandle,
     local_push: FocusHandle,
+    commits: FocusHandle,
     remote: FocusHandle,
     remote_pull: FocusHandle,
     push: FocusHandle,
@@ -81,6 +95,7 @@ impl GitStops {
             pull_push: cx.focus_handle(),
             local: cx.focus_handle(),
             local_push: cx.focus_handle(),
+            commits: cx.focus_handle(),
             remote: cx.focus_handle(),
             remote_pull: cx.focus_handle(),
             push: cx.focus_handle(),
@@ -253,6 +268,9 @@ pub struct GitTool {
     scroll: ScrollHandle,
     /// Unsynced commits on a branch without an upstream.
     commits_scroll: ScrollHandle,
+    selected_commit: Option<String>,
+    commit_anchor: crate::list::Anchor,
+    in_commits: bool,
     /// The lower block's Pull & Push form, scrolled (Tab reveals its stops).
     sync_scroll: ScrollHandle,
     /// The tui skin's body in whole cells, as last laid out.
@@ -412,6 +430,9 @@ impl GitTool {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             commits_scroll: ScrollHandle::new(),
+            selected_commit: None,
+            commit_anchor: Default::default(),
+            in_commits: false,
             sync_scroll: ScrollHandle::new(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
@@ -579,6 +600,9 @@ impl GitTool {
     /// A folder row's checkbox: every file under it staged, or unstaged
     /// when all are.
     fn toggle_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.conflicts() > 0 {
+            return;
+        }
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -650,7 +674,10 @@ impl GitTool {
         // A conflict has no checkbox in Fleet; should one be reached, the
         // file's three panes open, where "Mark Resolved" is.
         if entry.status == Status::Conflict {
-            cx.emit(GitToolEvent::Diff(path));
+            self.open_git_file(path, false, cx);
+            return;
+        }
+        if self.conflicts() > 0 {
             return;
         }
         match repo.toggle_staging(&[entry]) {
@@ -880,51 +907,6 @@ impl CheckState {
     }
 }
 
-/// One commit as both tools list it: a dot, the summary, then the author
-/// and date in secondary text (ninth pass: 40 px blocks, "Probe, 18:00 Dec
-/// 31, 2025").
-fn commit_row(ix: usize, commit: &Commit, theme: &Theme, m: &Metrics) -> impl IntoElement {
-    let date = weep_git::format_iso(&commit.date);
-    div()
-        .id(ElementId::NamedInteger("commit".into(), ix as u64))
-        .h(px(m.git_commit_row))
-        .flex_shrink_0()
-        .relative()
-        .pl(px(m.git_commit_text_x))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .child(
-            div()
-                .absolute()
-                .left(px(m.git_commit_dot_x))
-                .top(px((m.git_commit_line - m.git_commit_dot) / 2.))
-                .size(px(m.git_commit_dot))
-                .rounded_full()
-                .bg(theme.text_tertiary),
-        )
-        .child(
-            div()
-                .h(px(m.git_commit_line))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_color(theme.text_primary)
-                .child(SharedString::from(commit.summary.clone())),
-        )
-        .child(
-            div()
-                .h(px(m.git_commit_line))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_color(theme.text_secondary)
-                .child(SharedString::from(format!("{}, {date}", commit.author))),
-        )
-}
-
 impl GitTool {
     /// The repository folder's name, the grouped tree's root row.
     fn root_name(&self) -> String {
@@ -1015,6 +997,9 @@ impl GitTool {
             out.push(st.options.clone());
             out.push(self.focus_handle.clone());
             out.push(st.chip.clone());
+            if !self.commits.is_empty() {
+                out.push(st.commits.clone());
+            }
             return out;
         }
         out.push(st.options.clone());
@@ -1033,6 +1018,9 @@ impl GitTool {
         } else if !rebasing {
             out.push(st.push.clone());
             out.push(st.chip.clone());
+        }
+        if !rebasing && !self.visible_commits(cx).is_empty() {
+            out.push(st.commits.clone());
         }
         out
     }
@@ -1069,14 +1057,32 @@ fn changed_file_item(ix: usize, conflicts: usize) -> usize {
 }
 
 impl crate::list::ListKeys for GitTool {
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(if self.in_commits {
+            self.stops.commits.clone()
+        } else {
+            self.focus_handle.clone()
+        })
+    }
+
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        if self.in_commits {
+            return self.visible_commits(cx).len();
+        }
         self.nav_rows(cx).len()
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        if self.in_commits {
+            let id = self.selected_commit.as_deref()?;
+            return self.visible_commits(cx).iter().position(|c| c.id == id);
+        }
         let rows = self.nav_rows(cx);
         self.nav_cursor(&rows)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return self.move_commit(ix, cx);
+        }
         let rows = self.nav_rows(cx);
         let Some(row) = rows.get(ix) else {
             return;
@@ -1122,6 +1128,9 @@ impl crate::list::ListKeys for GitTool {
     }
     /// Left closes a folder's row, or goes up to its folder.
     fn list_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return;
+        }
         let rows = self.nav_rows(cx);
         let Some(ix) = self.nav_cursor(&rows) else {
             return;
@@ -1145,6 +1154,9 @@ impl crate::list::ListKeys for GitTool {
     }
     /// Right opens a folder's row.
     fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return;
+        }
         if let Some(NavRow::Folder(dir, _)) = self.selected_row(cx) {
             if self.options.folded.contains(&dir) {
                 self.toggle_folder(dir, cx);
@@ -1154,15 +1166,38 @@ impl crate::list::ListKeys for GitTool {
     /// Enter: the Changed Files tab on the file, focused (Fleet's Enter,
     /// `fixes/f23-git-enter.png`); a folder opens or closes.
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return self.open_selected(true, cx);
+        }
         match self.selected_row(cx) {
-            Some(NavRow::File(path)) => cx.emit(GitToolEvent::Diff(path)),
+            Some(NavRow::File(path)) => self.open_git_file(path, false, cx),
             Some(NavRow::Folder(dir, _)) => self.toggle_folder(dir, cx),
             None => {}
+        }
+    }
+    fn list_context_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            self.commit_menu(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+    fn list_open_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_confirm(window, cx);
+    }
+    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            self.open_selected(false, cx);
+        } else {
+            cx.propagate();
         }
     }
     /// Space stages the file or unstages it (the keyboard probe), a
     /// folder's files all at once.
     fn list_toggle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return self.open_selected(false, cx);
+        }
         if self.conflicts() > 0 {
             return;
         }
@@ -1174,6 +1209,9 @@ impl crate::list::ListKeys for GitTool {
     }
     /// F4 opens the file itself, not its diff (the keyboard probe).
     fn list_navigate_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.in_commits {
+            return self.open_selected(true, cx);
+        }
         if let Some(NavRow::File(path)) = self.selected_row(cx) {
             cx.emit(GitToolEvent::OpenFile(path));
         }
@@ -1238,6 +1276,7 @@ fn git_list(
 
 impl Render for GitTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.in_commits = self.stops.commits.is_focused(window);
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(window, cx);
         }
@@ -1272,22 +1311,6 @@ impl Render for GitTool {
         let file_row = |ix: usize, e: &StatusEntry, depth: usize, with_box: bool| {
             {
                 let is_conflict = e.status == Status::Conflict;
-                let name: SharedString = e
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
-                    .into();
-                let old: Option<SharedString> = e.old_path.as_ref().map(|p| {
-                    format!(
-                        "({})",
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    )
-                    .into()
-                });
-                let (glyph, glyph_color) = status_glyph(e.status, &theme);
                 let path = e.path.clone();
                 let toggle_path = e.path.clone();
                 let open = entity.clone();
@@ -1295,6 +1318,7 @@ impl Render for GitTool {
                 let is_selected = selected.as_ref() == Some(&e.path);
                 div()
                     .id(ElementId::NamedInteger("git-row".into(), ix as u64))
+                    .group("git-file")
                     .h(px(m.git_row))
                     .flex_shrink_0()
                     .flex()
@@ -1309,49 +1333,18 @@ impl Render for GitTool {
                             this.selected_dir = None;
                             // M10: the row's tool takes the keys (Enter).
                             this.focus_handle.focus(window, cx);
-                            // A conflict's row opens its card on a click
-                            // (merge-02), any other on two.
-                            if event.click_count() == 2 || is_conflict {
-                                cx.emit(GitToolEvent::Diff(path.clone()));
-                            }
+                            this.open_git_file(
+                                path.clone(),
+                                event.click_count() == 1 && !is_conflict,
+                                cx,
+                            );
                             cx.notify();
                         });
                     })
-                    .child(
-                        div()
-                            .w(px(m.git_glyph_x))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .text_color(glyph_color)
-                            .child(glyph),
-                    )
-                    .child(
-                        div()
-                            .ml(px(m.git_icon_x - m.git_glyph_x - m.icon_size / 2.))
-                            .size(px(m.icon_size))
-                            .flex_shrink_0()
-                            .child(icon(file_icon(&name), m.icon_size, theme.icon_secondary)),
-                    )
-                    .child(
-                        div()
-                            .ml(px(m.git_name_x - m.git_icon_x - m.icon_size / 2.))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(m.git_old_name_gap))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_color(status_text_color(e.status, &theme))
-                            .child(name.clone())
-                            .children(old.map(|o| {
-                                div()
-                                    .text_color(theme.text_secondary)
-                                    .line_through()
-                                    .child(o)
-                            })),
-                    )
+                    .child(file_caption(e, &theme, &m))
+                    .when(!merging && with_box, |d| {
+                        d.child(self.row_actions(ix, e, &theme, &m, cx))
+                    })
                     .when(!merging && with_box, |d| {
                         d.child(
                             div().flex_shrink_0().pr(px(check_right)).child(
@@ -1362,6 +1355,7 @@ impl Render for GitTool {
                                     &m,
                                 )
                                 .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
                                     toggle
                                         .update(cx, |this, cx| this.toggle(toggle_path.clone(), cx))
                                 }),
@@ -1550,12 +1544,14 @@ impl Render for GitTool {
                 rows.extend(list(&head, 100_000, false));
             }
         }
-        let commits: Vec<_> = self
-            .commits
-            .iter()
-            .enumerate()
-            .map(|(ix, c)| commit_row(ix, c, &theme, &m))
-            .collect();
+        let local: Vec<_> = self.commits.iter().collect();
+        let commits: Vec<_> = if self.upstream.is_none() {
+            (0..local.len())
+                .map(|ix| commit_row(self, Lane::Local, &local, ix, &theme, &m, window, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let count = self.entries.len();
         let branch: SharedString = self.branch.clone().unwrap_or_default().into();
         let commit_entity = entity.clone();
@@ -1878,7 +1874,14 @@ impl Render for GitTool {
                         )
                         .child(
                             git_list(
-                                div().id("git-commits").children(commits),
+                                crate::list::keys(
+                                    div()
+                                        .id("git-commits")
+                                        .key_context(crate::list::context("GitCommits"))
+                                        .track_focus(&st.commits)
+                                        .children(commits),
+                                    cx,
+                                ),
                                 "git-commits-bar",
                                 &self.commits_scroll,
                                 &theme,
@@ -1903,7 +1906,7 @@ impl GitTool {
         theme: &Theme,
         m: &Metrics,
         window: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let entity = cx.entity();
         let st = &self.stops;
@@ -1928,7 +1931,7 @@ impl GitTool {
         let header = div()
             .flex_shrink_0()
             .mt(px(m.git_unsynced_top))
-            .pl(px(m.panel_pad_x + m.git_lower_x))
+            .pl(px(m.panel_pad_x + m.git_header_pad_x))
             .pr(px(m.git_sync_right))
             .h(px(m.git_header_height))
             .flex()
@@ -1953,6 +1956,8 @@ impl GitTool {
                     true,
                     st.pull_push.is_focused(window),
                 )
+                .px(px(m.text_button_pad_x + m.zoom - m.control_border))
+                .flex_shrink_0()
                 .on_click(move |_, _, cx| {
                     both.update(cx, |_, cx| cx.emit(GitToolEvent::Pull { then_push: true }))
                 }),
@@ -2039,7 +2044,7 @@ impl GitTool {
                 })
                 .flex_shrink_0()
                 .h(px(m.git_sync_row))
-                .pr(px(m.git_sync_right))
+                .pr(px((m.git_sync_right - m.panel_pad_x).max(0.)))
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -2064,16 +2069,20 @@ impl GitTool {
                     div()
                         .h(px(m.git_chip_height))
                         .px(px(m.git_chip_pad_x))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .flex()
                         .items_center()
                         .rounded(px(m.button_radius))
                         .border_1()
                         .border_color(border)
                         .text_color(text)
-                        .child(SharedString::from(name)),
+                        .child(crate::label::fitted(name).middle()),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .ml(px(m.git_count_gap))
                         .text_color(theme.text_secondary)
                         .child(SharedString::from(count.to_string())),
@@ -2091,25 +2100,34 @@ impl GitTool {
             )
             .into_any_element()
         };
-        let commits = |list: &[Commit], key: usize| {
-            list.iter()
-                .enumerate()
-                .map(|(ix, c)| unsynced_commit_row(key + ix, c, theme, m).into_any_element())
+        let commits = |list: &[Commit], lane| {
+            let refs: Vec<_> = list.iter().collect();
+            (0..refs.len())
+                .map(|ix| {
+                    commit_row(self, lane, &refs, ix, theme, m, window, cx).into_any_element()
+                })
                 .collect::<Vec<_>>()
         };
         let mut body: Vec<gpui::AnyElement> = vec![branch_row(false)];
         if !self.sync.closed_local {
-            body.extend(commits(&self.sync.outgoing, 0));
+            body.extend(commits(&self.sync.outgoing, Lane::Outgoing));
         }
         body.push(branch_row(true));
         if self.sync.open_remote {
-            body.extend(commits(&self.sync.incoming, 10_000));
+            body.extend(commits(&self.sync.incoming, Lane::Incoming));
         }
         vec![
             header.into_any_element(),
             focus_cycle::scrolls(&self.sync_scroll).into_any_element(),
             git_list(
-                div().id("git-sync").children(body),
+                crate::list::keys(
+                    div()
+                        .id("git-sync")
+                        .track_focus(&st.commits)
+                        .key_context(crate::list::context("GitCommits"))
+                        .children(body),
+                    cx,
+                ),
                 "git-sync-bar",
                 &self.sync_scroll,
                 theme,
@@ -2120,45 +2138,6 @@ impl GitTool {
             focus_cycle::scrolls_end().into_any_element(),
         ]
     }
-}
-
-/// An unsynced commit (tool-02): `commit_row`'s two lines with a blue dot.
-fn unsynced_commit_row(ix: usize, commit: &Commit, theme: &Theme, m: &Metrics) -> impl IntoElement {
-    let date = weep_git::format_iso(&commit.date);
-    let line = |text: String, color| {
-        div()
-            .h(px(m.git_commit_line))
-            .flex()
-            .items_center()
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_color(color)
-            .child(SharedString::from(text))
-    };
-    div()
-        .id(ElementId::NamedInteger("sync-commit".into(), ix as u64))
-        .h(px(m.git_commit_row))
-        .flex_shrink_0()
-        .relative()
-        .pl(px(m.git_sync_text_x))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .child(
-            div()
-                .absolute()
-                .left(px(m.git_sync_dot_x))
-                .top(px((m.git_commit_row - 2. * m.git_commit_line) / 2.
-                    + (m.git_commit_line - m.git_commit_dot) / 2.))
-                .size(px(m.git_commit_dot))
-                .rounded_full()
-                .bg(theme.icon_blue),
-        )
-        .child(line(commit.summary.clone(), theme.text_primary))
-        .child(line(
-            format!("{}, {date}", commit.author),
-            theme.text_secondary,
-        ))
 }
 
 // ---- the History tool --------------------------------------------------------
@@ -2274,6 +2253,9 @@ pub struct HistoryTool {
     /// M12: the commit Goto chose, washed, and whether the list has still
     /// to scroll to it; the commits read, at least [`HISTORY_LIMIT`].
     revealed: Option<String>,
+    commit_anchor: crate::list::Anchor,
+    details: Option<Entity<CommitDetails>>,
+    details_grouped: bool,
     reveal_pending: bool,
     /// M12: the next list read reveals its first commit (a branch's tip).
     reveal_tip: bool,
@@ -2297,10 +2279,10 @@ impl HistoryTool {
             input.pass_tab = true;
             input
         });
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if let InputEvent::Changed = event {
-                cx.notify();
-            }
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Changed => this.filter_changed(cx),
+            InputEvent::Submit { .. } => this.open_selected(false, cx),
+            _ => {}
         })
         .detach();
         let mut tool = HistoryTool {
@@ -2323,6 +2305,9 @@ impl HistoryTool {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             revealed: None,
+            commit_anchor: Default::default(),
+            details: None,
+            details_grouped: false,
             reveal_pending: false,
             reveal_tip: false,
             limit: HISTORY_LIMIT,
@@ -2335,8 +2320,7 @@ impl HistoryTool {
     /// M12, Goto's commit rows: the whole repository's history on the
     /// checked-out branch, no search or author, read down to the commit
     /// (`index` is its place in HEAD's log), the commit washed and scrolled
-    /// to. History opens no commit further (neither does Fleet's, as far as
-    /// the probes went), so this is where Goto's Enter lands.
+    /// to. The row can then be opened from History.
     pub fn reveal_commit(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
         self.unfilter(None, cx);
         self.limit = HISTORY_LIMIT.max(index + 1);
@@ -2361,6 +2345,7 @@ impl HistoryTool {
     /// The whole repository on `branch` (None: the checked-out one), no
     /// search and no author.
     fn unfilter(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        self.details = None;
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.author = None;
         self.chosen_branch = branch;
@@ -2391,6 +2376,7 @@ impl HistoryTool {
     pub fn set_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         remember_scope(&mut self.recent_scopes, file.clone());
         self.file = file;
+        self.details = None;
         self.refresh(cx);
     }
 
@@ -2402,13 +2388,14 @@ impl HistoryTool {
     /// The branch chip's choice; None goes back to the checked-out branch.
     pub fn set_branch(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
         self.chosen_branch = branch;
+        self.details = None;
         self.refresh(cx);
     }
 
     /// The author chip's choice; None is every author.
     pub fn set_author(&mut self, author: Option<AuthorFilter>, cx: &mut Context<Self>) {
         self.author = author;
-        cx.notify();
+        self.filter_changed(cx);
     }
 
     /// The chip whose menu is open, or None once it closed.
@@ -2480,15 +2467,23 @@ impl HistoryTool {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                    return;
+                }
                 this.branch = branch;
                 if std::mem::take(&mut this.reveal_tip) {
                     this.revealed = commits.first().map(|c| c.id.clone());
                 }
                 this.commits = commits;
                 this.parents = parents;
-                this.refreshing = false;
-                if std::mem::take(&mut this.refresh_again) {
-                    this.refresh(cx);
+                if this
+                    .selected_id()
+                    .is_some_and(|id| !this.is_selected(id, cx))
+                {
+                    this.revealed = None;
+                    this.details = None;
                 }
                 cx.notify();
             });
@@ -2499,14 +2494,11 @@ impl HistoryTool {
 
 impl HistoryTool {
     /// The commits the search and the author chip leave.
-    fn shown(&self, cx: &App) -> Vec<Commit> {
-        let query = self.search.read(cx).text().to_lowercase();
-        let author = self.author.clone();
+    fn shown(&self, cx: &App) -> Vec<&Commit> {
+        let query = self.search.read(cx).text().trim().to_lowercase();
         self.commits
             .iter()
-            .filter(|c| query.is_empty() || c.summary.to_lowercase().contains(&query))
-            .filter(|c| author.as_ref().is_none_or(|a| c.author == a.name()))
-            .cloned()
+            .filter(|c| commit_list::matches(c, &query, self.author.as_ref()))
             .collect()
     }
 
@@ -2515,6 +2507,9 @@ impl HistoryTool {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
         out.extend(self.chip_focus.iter().cloned());
         out.push(self.focus_handle.clone());
+        if let Some(details) = &self.details {
+            out.extend(details.read(cx).focus_stops());
+        }
         out
     }
 
@@ -2553,9 +2548,21 @@ impl crate::list::ListKeys for HistoryTool {
         let Some(commit) = shown.get(ix) else {
             return;
         };
-        self.revealed = Some(commit.id.clone());
+        let key = CommitKey::from(*commit);
         self.reveal_pending = true;
-        cx.notify();
+        self.open_commit(key, false, cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(true, cx);
+    }
+    fn list_open_in_tab(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(true, cx);
+    }
+    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(false, cx);
+    }
+    fn list_context_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_menu(cx);
     }
 }
 
@@ -2565,29 +2572,24 @@ impl Render for HistoryTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         let entity = cx.entity();
         let focused = self.search.read(cx).is_focused(window);
+        let mut pending = std::mem::take(&mut self.reveal_pending);
         let shown = self.shown(cx);
         // M12: the commit Goto chose, washed as a selected row.
         let (revealed, scroll_to) = Self::reveal_target(
             self.revealed.as_deref(),
-            &mut self.reveal_pending,
+            &mut pending,
             shown.iter().map(|c| c.id.as_str()),
         );
         if let (Some(ix), true) = (revealed, scroll_to) {
             self.scroll.scroll_to_item(ix);
         }
-        let commits: Vec<_> = shown
-            .iter()
-            .enumerate()
-            .map(|(ix, c)| {
-                div()
-                    .rounded(px(m.popup_row_radius))
-                    .when(revealed == Some(ix), |d| d.bg(theme.list_bg_selected))
-                    .child(commit_row(ix, c, &theme, &m))
-            })
+        let commits: Vec<_> = (0..shown.len())
+            .map(|ix| commit_row(self, Lane::History, &shown, ix, &theme, &m, window, cx))
             .collect();
+        self.reveal_pending = pending;
         let scope: SharedString = match &self.file {
             Some(f) => f
                 .file_name()
@@ -2690,6 +2692,7 @@ impl Render for HistoryTool {
             cx,
         );
         let commits = git_list(commits, "history-commits-bar", &self.scroll, &theme, &m)
+            .flex_basis(px(0.))
             .mt(px(m.history_rows_gap));
         div()
             .key_context("HistoryTool")
@@ -2736,6 +2739,20 @@ impl Render for HistoryTool {
                     .child(chip(HistoryChip::Author, "history-author", author_label)),
             )
             .child(commits)
+            .when_some(self.details.clone(), |d, details| {
+                let chrome = m.git_field_top
+                    + m.git_field_height
+                    + m.history_filter_gap
+                    + m.git_header_height
+                    + m.history_rows_gap;
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex_basis(px(chrome))
+                        .child(details),
+                )
+            })
             .into_any_element()
     }
 }
@@ -3282,12 +3299,16 @@ impl GitTool {
                             .id(check_id)
                             .w(cell.cols(3))
                             .flex_shrink_0()
-                            .cursor_pointer()
                             .text_color(theme.text_secondary)
-                            .hover(|s| s.text_color(theme.text_primary))
-                            .on_click(move |_, _, cx| {
-                                let paths = paths.clone();
-                                toggle.update(cx, |this, cx| this.toggle_files(paths, cx))
+                            .when(!merging, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.text_color(theme.text_primary))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        toggle.update(cx, |this, cx| {
+                                            this.toggle_files(paths.clone(), cx)
+                                        })
+                                    })
                             })
                             .child(mark),
                     )
@@ -3375,7 +3396,16 @@ impl GitTool {
             .enumerate()
             .skip(commits_top)
             .take(commit_rows)
-            .map(|(ix, (c, row))| tui_commit_row(ix, c, row, lanes, commit_cols, cell, &theme, m))
+            .map(|(ix, (c, row))| {
+                let row = tui_commit_row(ix, c, row, lanes, commit_cols, cell, &theme, m);
+                let wrapper = div()
+                    .id(ElementId::NamedInteger("git-tui-commit".into(), ix as u64))
+                    .when(self.selected_id() == Some(&c.id), |d| {
+                        d.bg(theme.list_bg_selected)
+                    })
+                    .child(row);
+                self.hit_area(wrapper, c, cx).into_any_element()
+            })
             .collect();
         let files = tui_list(
             "git-rows",
@@ -3430,7 +3460,13 @@ impl GitTool {
             .children(error)
             .child(files)
             .child(unsynced)
-            .child(commits)
+            .child(crate::list::keys(
+                div()
+                    .track_focus(&st.commits)
+                    .key_context(crate::list::context("GitCommits"))
+                    .child(commits),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -3498,9 +3534,7 @@ impl GitTool {
                     this.selected = Some(path.clone());
                     this.selected_dir = None;
                     this.focus_handle.focus(window, cx);
-                    if event.click_count() == 2 {
-                        cx.emit(GitToolEvent::Diff(path.clone()));
-                    }
+                    this.open_git_file(path.clone(), event.click_count() == 1, cx);
                     cx.notify();
                 });
             })
@@ -3510,10 +3544,12 @@ impl GitTool {
                     .w(cell.cols(3))
                     .flex_shrink_0()
                     .text_color(theme.text_secondary)
-                    .hover(|s| s.text_color(theme.text_primary))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        toggle.update(cx, |this, cx| this.toggle(toggle_path.clone(), cx))
+                    .when(self.conflicts() == 0, |d| {
+                        d.hover(|s| s.text_color(theme.text_primary))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                toggle.update(cx, |this, cx| this.toggle(toggle_path.clone(), cx))
+                            })
                     })
                     .child(if self.conflicts() > 0 {
                         "   "
@@ -3573,8 +3609,7 @@ impl HistoryTool {
         let shown: Vec<&Commit> = self
             .commits
             .iter()
-            .filter(|c| query.is_empty() || c.summary.to_lowercase().contains(&query))
-            .filter(|c| author.as_ref().is_none_or(|a| c.author == a.name()))
+            .filter(|c| commit_list::matches(c, query.trim(), author.as_ref()))
             .collect();
         let n = shown.len();
         let (revealed, scroll_to) = Self::reveal_target(
@@ -3602,14 +3637,14 @@ impl HistoryTool {
             .take(visible)
             .map(|(ix, (c, row))| {
                 let row = tui_commit_row(ix, c, row, lanes, commit_cols, cell, &theme, m);
-                if revealed == Some(ix) {
-                    div()
-                        .bg(theme.list_bg_selected)
-                        .child(row)
-                        .into_any_element()
-                } else {
-                    row
-                }
+                let wrapper = div()
+                    .id(ElementId::NamedInteger(
+                        "history-tui-commit".into(),
+                        ix as u64,
+                    ))
+                    .when(revealed == Some(ix), |d| d.bg(theme.list_bg_selected))
+                    .child(row);
+                self.hit_area(wrapper, c, cx).into_any_element()
             })
             .collect();
         let scope = match &self.file {
