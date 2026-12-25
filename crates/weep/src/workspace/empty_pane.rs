@@ -328,6 +328,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .w_full()
                     .max_w(px(m.tiles_width))
+                    .font_weight(crate::theme::UI_LABEL_WEIGHT)
                     .flex()
                     .flex_col()
                     .child(tiles)

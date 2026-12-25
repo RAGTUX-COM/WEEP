@@ -959,7 +959,8 @@ fn fit_title(
 /// `text`'s width on one line in the text style it is laid out in, rounded
 /// up as `label::fitted` lays it out.
 fn text_width(window: &Window, text: &str) -> f32 {
-    let style = window.text_style();
+    let mut style = window.text_style();
+    style.font_weight = crate::theme::UI_LABEL_WEIGHT;
     let font_size = style.font_size.to_pixels(window.rem_size());
     let text: SharedString = text.replace('\n', " ").into();
     let runs = [style.to_run(text.len())];
@@ -1252,6 +1253,7 @@ fn render_fleet(
                     .flex()
                     .items_center()
                     .text_color(name_color)
+                    .font_weight(crate::theme::UI_LABEL_WEIGHT)
                     .child(name_button(&state, theme, m, fit.name))
                     .children(tag),
             )
