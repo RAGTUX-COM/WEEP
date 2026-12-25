@@ -255,7 +255,7 @@ impl Workspace {
         self.revision_request
     }
 
-    fn current_revision(&self, request: u64, repo: &weep_git::Repo) -> bool {
+    pub(super) fn current_revision(&self, request: u64, repo: &weep_git::Repo) -> bool {
         self.revision_request == request && self.repo.as_ref().is_some_and(|r| r.root == repo.root)
     }
 

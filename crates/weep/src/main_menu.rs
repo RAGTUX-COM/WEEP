@@ -83,6 +83,8 @@ pub struct MenuState {
 pub struct GitState {
     /// The workspace is in a repository.
     pub repo: bool,
+    /// The active editor has a text file in this repository.
+    pub comparable_file: bool,
     /// The Git tool has something to push.
     pub can_push: bool,
     /// The repository has a remote.
@@ -474,18 +476,17 @@ fn run(s: &MenuState) -> Vec<Row> {
 fn git(s: &MenuState) -> Vec<Row> {
     let g = s.git;
     let remote = g.repo && g.remote;
-    let mut current_file = vec![
+    let compare = g.repo && g.comparable_file && s.editor_rows();
+    let current_file = vec![
         row("File History", "git/file-history", g.repo),
         row(
             "Toggle Git Blame",
             "git/toggle-blame",
             g.repo && s.editor_rows(),
         ),
+        row("Compare with Branch...", "git/compare-with-branch", compare),
+        row("Compare with Commit...", "git/compare-with-commit", compare),
     ];
-    // Not in WEEP yet: Fleet's `git/compare-with-branch` and
-    // `git/compare-with-commit`.
-    current_file.push(Row::Off("Compare with Branch..."));
-    current_file.push(Row::Off("Compare with Commit..."));
     vec![
         row("Commit...", "git/commit/jump-to-tool", g.repo),
         row("Sync", "git/pull-and-push", remote),
@@ -629,6 +630,7 @@ mod tests {
             soft_wrap: Some(false),
             git: GitState {
                 repo: true,
+                comparable_file: true,
                 can_push: false,
                 remote: false,
             },
@@ -918,6 +920,7 @@ mod tests {
         let pushed = MenuState {
             git: GitState {
                 repo: true,
+                comparable_file: true,
                 can_push: true,
                 remote: true,
             },
@@ -926,6 +929,21 @@ mod tests {
         let git = submenu(&pushed, "Git");
         assert_eq!(git[1..5], ["Sync", "Push", "Pull", "Fetch"]);
         assert_eq!(git[12], "  Toggle Git Blame");
+    }
+
+    #[test]
+    fn compare_current_file_needs_an_editor_file_but_no_remote() {
+        let mut state = editor_focused();
+        let items = |state: &MenuState| submenu(state, "Git")[13..15].to_vec();
+        assert_eq!(
+            items(&state),
+            ["  Compare with Branch...", "  Compare with Commit..."]
+        );
+        state.git.comparable_file = false;
+        assert_eq!(items(&state), items(&files_focused()));
+        state.git.comparable_file = true;
+        state.git.repo = false;
+        assert_eq!(items(&state), items(&files_focused()));
     }
 
     /// Fleet's state (b): the rows that act in an editor grey, New Folder...

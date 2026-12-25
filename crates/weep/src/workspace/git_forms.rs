@@ -16,9 +16,8 @@
 //!   Repository..., Clone.... Sync, Push, Pull and Fetch are grey without a
 //!   remote, Push also with nothing to push, Toggle Git Blame without an
 //!   editor focused and "Create Git Repository..." inside a repository, as
-//!   in Fleet (the menu lanes' probe, 2026-12-18); the two Compare rows and
-//!   Clone... are grey until WEEP has them (`git/compare-with-branch`,
-//!   `git/compare-with-commit`, `git/clone`).
+//!   in Fleet (the menu lanes' probe, 2026-12-18). Current File comparisons
+//!   use the open document (`git_compare.rs`). Clone... is not implemented.
 //! - `git/fetch`, `git/pull-and-push` (Sync) and `git/init` ("Create Git
 //!   Repository...", `git init` in the workspace's folder), plain git
 //!   through `weep-git`.
@@ -38,6 +37,7 @@ impl Workspace {
         let tool = self.git_tool.read(cx);
         crate::main_menu::GitState {
             repo: self.repo.is_some(),
+            comparable_file: self.comparison_file(cx).is_some(),
             can_push: tool.can_push(),
             remote: tool.has_remote(),
         }

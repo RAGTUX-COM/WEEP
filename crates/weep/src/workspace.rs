@@ -32,6 +32,7 @@ mod dotnet_views; // the C# and F# pack's rung 6: IL and decompiled C# (ilspycmd
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
+mod git_compare;
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
@@ -7271,6 +7272,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_in_split))
             .on_action(cx.listener(Self::git_commit_jump_to_tool))
             .on_action(cx.listener(Self::git_file_history))
+            .on_action(cx.listener(Self::git_compare_with_branch))
+            .on_action(cx.listener(Self::git_compare_with_commit))
             .on_action(cx.listener(Self::git_history_jump_to_tool))
             .on_action(cx.listener(Self::git_toggle_blame))
             .on_action(cx.listener(Self::git_fetch))

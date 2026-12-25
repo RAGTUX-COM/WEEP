@@ -227,6 +227,8 @@ action_table! {
     "open-in-split" => OpenInSplit, WORKSPACE;
     "git/commit/jump-to-tool" | "git/commit/new-tool" => GitCommitJumpToTool, WORKSPACE;
     "git/file-history" => GitFileHistory, WORKSPACE;
+    "git/compare-with-branch" => GitCompareWithBranch, WORKSPACE;
+    "git/compare-with-commit" => GitCompareWithCommit, WORKSPACE;
     "git/history/jump-to-tool" | "git/history/new-tool" => GitHistoryJumpToTool, WORKSPACE;
     "git/toggle-blame" => GitToggleBlame, WORKSPACE;
     "git/push" => GitPush, WORKSPACE;
@@ -823,6 +825,8 @@ pub fn action_title(id: &str) -> String {
         "git/history/jump-to-tool" => Some("History"),
         "git/history/new-tool" => Some("New History Tool"),
         "git/file-history" => Some("File History"),
+        "git/compare-with-branch" => Some("Compare with Branch..."),
+        "git/compare-with-commit" => Some("Compare with Commit..."),
         "git/new-branch" => Some("Create New Branch..."),
         "git/branches" => Some("Branches"),
         "git/interline-toolbar/show-diff" => Some("Show Diff"),

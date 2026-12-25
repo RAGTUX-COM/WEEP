@@ -134,6 +134,8 @@ actions!(
         OpenInSplit,
         GitCommitJumpToTool,
         GitFileHistory,
+        GitCompareWithBranch,
+        GitCompareWithCommit,
         GitHistoryJumpToTool,
         GitToggleBlame,
         GitPush,
