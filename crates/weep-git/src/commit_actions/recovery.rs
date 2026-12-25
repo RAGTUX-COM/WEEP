@@ -10,8 +10,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 impl Repo {
-    fn check_hard_paths(&self, target: &str) -> Result<()> {
-        self.check_new_paths(target, "Reset")?;
+    // A hard reset and Git's autostash both restore a tree over local
+    // files. An indexed path can now be an untracked directory on disk.
+    pub(crate) fn check_stash_paths(&self, target: &str, action: &str) -> Result<()> {
+        self.check_new_paths(target, action)?;
         let index = git(&self.root, &["ls-files", "-v", "--stage", "-z"])?;
         let mut directories = HashSet::new();
         for row in std::str::from_utf8(&index)?.split_terminator('\0') {
@@ -33,7 +35,7 @@ impl Repo {
                     Err(e) if e.kind() == ErrorKind::NotFound => true,
                     Err(e) => return Err(e.into()),
                 };
-                ensure!(allowed, "Hard reset would replace '{}'", part.display());
+                ensure!(allowed, "{action} would replace '{}'", part.display());
             }
         }
         let tree = git(&self.root, &["ls-tree", "-r", "-z", target])?;
@@ -41,7 +43,7 @@ impl Repo {
             std::str::from_utf8(&tree)?
                 .split_terminator('\0')
                 .all(|row| row.starts_with("100")),
-            "Hard reset does not support a target with links or submodules"
+            "{action} does not support a target with links or submodules"
         );
         Ok(())
     }
@@ -53,7 +55,7 @@ impl Repo {
         expected: &BranchHead,
         target: &str,
     ) -> Result<Option<String>> {
-        self.check_hard_paths(target)?;
+        self.check_stash_paths(target, "Hard reset")?;
         let root = &self.root;
         let description = format!(
             "WEEP before hard reset of {} at {}",

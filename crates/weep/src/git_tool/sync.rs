@@ -167,6 +167,8 @@ impl GitTool {
         };
         let both = entity.clone();
         let both_press = entity.clone();
+        let click = self.pull_event(true);
+        let key = click.clone();
         let header = div()
             .flex_shrink_0()
             .mt(px(m.git_unsynced_top))
@@ -200,13 +202,9 @@ impl GitTool {
                 )
                 .px(px(m.text_button_pad_x + m.zoom - m.control_border))
                 .flex_shrink_0()
-                .on_click(move |_, _, cx| {
-                    both.update(cx, |_, cx| cx.emit(GitToolEvent::Pull { then_push: true }))
-                }),
+                .on_click(move |_, _, cx| both.update(cx, |_, cx| cx.emit(click.clone()))),
                 &st.pull_push,
-                move |_, cx| {
-                    both_press.update(cx, |_, cx| cx.emit(GitToolEvent::Pull { then_push: true }))
-                },
+                move |_, cx| both_press.update(cx, |_, cx| cx.emit(key.clone())),
             ));
         let branch_row = |remote: bool| {
             let (name, count, open) = if remote {
@@ -239,13 +237,12 @@ impl GitTool {
             } else {
                 (&st.local, &st.local_push)
             };
-            let emit = move |cx: &mut Context<Self>| {
-                cx.emit(if remote {
-                    GitToolEvent::Pull { then_push: false }
-                } else {
-                    GitToolEvent::Push
-                })
+            let click = if remote {
+                self.pull_event(false)
+            } else {
+                GitToolEvent::Push
             };
+            let key = click.clone();
             let enabled = remote || self.can_push();
             let action = if remote {
                 button("git-sync-pull", "Pull", true, act_stop.is_focused(window))
@@ -262,12 +259,12 @@ impl GitTool {
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if enabled {
-                    act.update(cx, |_, cx| emit(cx));
+                    act.update(cx, |_, cx| cx.emit(click.clone()));
                 }
             })
             .when(enabled, |button| {
                 focus_cycle::stop(button, act_stop, move |_, cx| {
-                    act_press.update(cx, |_, cx| emit(cx))
+                    act_press.update(cx, |_, cx| cx.emit(key.clone()))
                 })
             });
             let row_focused = row_stop.is_focused(window);

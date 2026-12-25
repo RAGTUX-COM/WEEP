@@ -1,6 +1,109 @@
 use crate::{branches::with_branches, git};
 
 #[test]
+fn pull_cannot_autostash_over_a_directory_in_place_of_a_file() {
+    for setting in ["pull.autostash", "merge.autostash", "rebase.autostash"] {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["push", "-u", "origin", "trunk"]);
+            run(&["switch", "-c", "incoming"]);
+            std::fs::write(repo.root.join("other"), "incoming").unwrap();
+            run(&["add", "other"]);
+            run(&["commit", "-m", "remote"]);
+            run(&["push", "origin", "incoming:trunk"]);
+            run(&["switch", "trunk"]);
+            run(&["config", setting, "true"]);
+            if setting == "rebase.autostash" {
+                run(&["config", "pull.rebase", "true"]);
+            }
+            let note = repo.root.join("note");
+            std::fs::rename(&note, repo.root.join("old")).unwrap();
+            std::fs::create_dir(&note).unwrap();
+            std::fs::write(note.join("plan.txt"), "only on disk").unwrap();
+            std::fs::write(repo.root.join(".git/info/exclude"), "note/plan.txt\n").unwrap();
+            let before = repo.head_id();
+            let result = repo.pull();
+            assert_eq!(
+                std::fs::read(note.join("plan.txt")).ok().as_deref(),
+                Some(&b"only on disk"[..]),
+                "{setting}: {result:?}"
+            );
+            assert!(result.is_err(), "{setting}");
+            assert_eq!(repo.head_id(), before);
+            assert!(run(&["stash", "list"]).is_empty());
+        });
+    }
+}
+
+#[test]
+fn a_background_fetch_does_not_make_dropped_upstream_commits_local() {
+    with_branches(|repo| {
+        let run = |args: &[&str]| git(&repo.root, args).unwrap();
+        run(&["branch", "old-base"]);
+        std::fs::write(repo.root.join("dropped"), "removed upstream").unwrap();
+        run(&["add", "dropped"]);
+        run(&["commit", "-m", "dropped"]);
+        run(&["push", "-u", "origin", "trunk"]);
+        run(&["commit", "--allow-empty", "-m", "local"]);
+        let local = repo.head_id();
+        run(&["switch", "-c", "rewritten", "old-base"]);
+        std::fs::write(repo.root.join("new"), "new").unwrap();
+        run(&["add", "new"]);
+        run(&["commit", "-m", "new base"]);
+        let target = repo.head_id().unwrap();
+        run(&["push", "origin", "rewritten"]);
+        run(&[
+            "--git-dir=origin.git",
+            "update-ref",
+            "refs/heads/trunk",
+            &target,
+        ]);
+        run(&["switch", "trunk"]);
+        run(&["config", "pull.rebase", "true"]);
+        run(&["fetch", "--no-write-fetch-head", "origin"]);
+        assert!(repo.pull().is_err());
+        assert!(repo.pull_for_push().is_err());
+        assert_eq!(repo.head_id(), local);
+        assert_eq!(
+            std::fs::read(repo.root.join("dropped")).unwrap(),
+            b"removed upstream"
+        );
+    });
+}
+
+#[test]
+fn a_new_upstream_is_not_the_one_seen_when_clicking_pull() {
+    with_branches(|repo| {
+        let run = |args: &[&str]| git(&repo.root, args).unwrap();
+        run(&["push", "-u", "origin", "trunk"]);
+        run(&["switch", "-c", "incoming"]);
+        run(&["commit", "--allow-empty", "-m", "remote"]);
+        run(&["push", "origin", "incoming:topic"]);
+        run(&["switch", "trunk"]);
+        let row = repo.current_branch_row("trunk").unwrap();
+        let before = repo.head_id();
+        run(&["branch", "--set-upstream-to=origin/topic"]);
+        let marker = repo.root.join(".git/FETCH_HEAD");
+        std::fs::write(&marker, "untouched").unwrap();
+        let result = repo
+            .fetch_selected(&row.pull_target())
+            .and_then(|p| p.apply());
+        assert_eq!(std::fs::read(marker).unwrap(), b"untouched");
+        assert!(result.is_err());
+        assert_eq!(repo.head_id(), before);
+        let fresh = repo.current_branch_row("trunk").unwrap();
+        repo.fetch_selected(&fresh.pull_target())
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(
+            run(&["rev-parse", "trunk"]),
+            run(&["rev-parse", "incoming"])
+        );
+    });
+}
+
+#[test]
 fn pull_rechecks_the_branch_tip_and_upstream_after_fetch() {
     with_branches(|repo| {
         let run = |args: &[&str]| git(&repo.root, args).unwrap();

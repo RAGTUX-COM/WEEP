@@ -36,6 +36,7 @@ pub(super) fn read<'a>(config: &'a str, branch: &str) -> Result<(&'a str, &'a st
     let mut squash = false;
     let mut autostash = None;
     let mut rebase_stash = None;
+    let mut merge_stash = None;
     let mut recurse = false;
     for field in config.split_terminator('\0') {
         let (key, value) = field.split_once('\n').unwrap_or((field, "true"));
@@ -63,6 +64,7 @@ pub(super) fn read<'a>(config: &'a str, branch: &str) -> Result<(&'a str, &'a st
             "pull.squash" => squash = boolean(value)?,
             "pull.autostash" => autostash = Some(boolean(value)?),
             "rebase.autostash" => rebase_stash = Some(boolean(value)?),
+            "merge.autostash" => merge_stash = Some(boolean(value)?),
             "submodule.recurse" => recurse = boolean(value)?,
             _ => {}
         }
@@ -85,6 +87,8 @@ pub(super) fn read<'a>(config: &'a str, branch: &str) -> Result<(&'a str, &'a st
     if matches!(rebase, Some(Rebase::On | Rebase::Merges)) {
         ensure!(!squash, "Cannot combine pull.squash with pull.rebase");
         autostash = autostash.or(rebase_stash);
+    } else {
+        autostash = autostash.or(merge_stash);
     }
     Ok((
         remote,
@@ -125,13 +129,13 @@ impl Policy {
             }
             args
         };
-        if let Some(stash) = self.autostash {
-            args.push(if stash {
-                "--autostash"
-            } else {
-                "--no-autostash"
-            });
-        }
+        // Pin the effective choice, including the default. A fast-forward
+        // uses merge even when the pull policy is rebase.
+        args.push(if self.autostash.unwrap_or(false) {
+            "--autostash"
+        } else {
+            "--no-autostash"
+        });
         Ok(args)
     }
 }
@@ -172,7 +176,12 @@ mod tests {
             policy("pull.rebase\nfalse\0branch.Main.rebase\ntrue\0branch.main.pull.rebase\ntrue");
         assert_eq!(
             p.command(true).unwrap(),
-            ["merge", "--no-edit", "--no-overwrite-ignore"]
+            [
+                "merge",
+                "--no-edit",
+                "--no-overwrite-ignore",
+                "--no-autostash"
+            ]
         );
     }
 }

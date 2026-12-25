@@ -2,7 +2,7 @@
 //! can change the tip, so only ask after the pull has completed.
 
 use super::*;
-use weep_git::{BranchRow, PushPlan};
+use weep_git::{BranchRow, PullTarget, PushPlan};
 
 pub(super) enum Push {
     Current,
@@ -28,11 +28,21 @@ impl Workspace {
         branch
     }
 
-    pub(super) fn pull_on(&mut self, branch: String, cx: &mut Context<Self>) {
-        self.fetch_then_apply(branch, false, cx);
+    pub(super) fn pull_current(&mut self, sync: bool, cx: &mut Context<Self>) {
+        let target = self.git_tool.read(cx).pull_target();
+        if target.branch.is_empty() {
+            self.notify_error("Git", "Wait for the current branch to load.".into(), cx);
+            return;
+        }
+        self.fetch_then_apply(target, sync, cx);
     }
 
-    pub(super) fn fetch_then_apply(&mut self, branch: String, sync: bool, cx: &mut Context<Self>) {
+    pub(super) fn fetch_then_apply(
+        &mut self,
+        target: PullTarget,
+        sync: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -43,8 +53,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let fetched = cx
                 .background_spawn(async move {
-                    let push = sync.then(|| repo.prepare_push_on(&branch)).transpose()?;
-                    repo.fetch_for_pull(&branch).map(|pull| (pull, push))
+                    let push = sync
+                        .then(|| repo.prepare_push_on(&target.branch))
+                        .transpose()?;
+                    repo.fetch_selected(&target).map(|pull| (pull, push))
                 })
                 .await;
             let result = match fetched {

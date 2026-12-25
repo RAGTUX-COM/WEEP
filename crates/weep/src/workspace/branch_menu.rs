@@ -217,29 +217,32 @@ impl Workspace {
         let theme = cx.global::<Theme>().clone();
         if row.current {
             use super::push::Push;
-            let action = |label: &str,
-                          id: &str,
-                          enabled: bool,
-                          run: fn(&mut Self, String, &mut Context<Self>)| {
-                let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
-                if let MenuEntry::Item(item) = &mut entry {
-                    item.enabled = enabled;
-                    // Keep the branch the user saw, even if HEAD changed while the menu was open.
-                    let workspace = cx.weak_entity();
-                    let branch = row.name.clone();
-                    item.on_select = Some(Rc::new(move |_, cx| {
-                        let _ = workspace.update(cx, |this, cx| run(this, branch.clone(), cx));
-                    }));
-                }
-                Some(entry)
-            };
+            let action =
+                |label: &str,
+                 id: &str,
+                 enabled: bool,
+                 run: fn(&mut Self, BranchRow, &mut Context<Self>)| {
+                    let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
+                    if let MenuEntry::Item(item) = &mut entry {
+                        item.enabled = enabled;
+                        // Keep the branch the user saw, even if HEAD changed while the menu was open.
+                        let workspace = cx.weak_entity();
+                        let branch = row.clone();
+                        item.on_select = Some(Rc::new(move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| run(this, branch.clone(), cx));
+                        }));
+                    }
+                    Some(entry)
+                };
             return [
-                action("Push", "git/push", row.can_push(), |ws, name, cx| {
-                    ws.start_push_on(Push::Current, name, cx)
+                action("Push", "git/push", row.can_push(), |ws, branch, cx| {
+                    ws.start_push_on(Push::Current, branch.name, cx)
                 }),
-                action("Pull", "git/pull", true, Self::pull_on),
-                action("Pull & Push", "git/pull-and-push", true, |ws, name, cx| {
-                    ws.fetch_then_apply(name, true, cx)
+                action("Pull", "git/pull", true, |ws, row, cx| {
+                    ws.fetch_then_apply(row.pull_target(), false, cx)
+                }),
+                action("Pull & Push", "git/pull-and-push", true, |ws, row, cx| {
+                    ws.fetch_then_apply(row.pull_target(), true, cx)
                 }),
                 action("Fetch", "git/fetch", true, |ws, _, cx| {
                     ws.run_git("Fetch", |repo| repo.fetch_report(), cx)

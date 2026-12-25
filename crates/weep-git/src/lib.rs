@@ -35,7 +35,7 @@ pub use conflict::{
     ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,
     Region, Resolution, Side, Stages,
 };
-pub use pull::PendingPull;
+pub use pull::{PendingPull, PullTarget};
 pub use push::PushPlan;
 pub use refs::{parse_refs, HistoryRef};
 pub use revert::RevertPlan;

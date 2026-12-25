@@ -181,9 +181,8 @@ impl Workspace {
                 }
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
-                GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
-                GitToolEvent::Pull { then_push: true } => {
-                    this.git_pull_and_push(&crate::actions::GitPullAndPush, window, cx)
+                GitToolEvent::Pull { target, then_push } => {
+                    this.fetch_then_apply(target.clone(), *then_push, cx)
                 }
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
                 GitToolEvent::OpenFile(path) => {
@@ -1370,9 +1369,7 @@ impl Workspace {
 
     /// `git/pull`.
     pub(super) fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(branch) = self.sync_branch(cx) {
-            self.pull_on(branch, cx);
-        }
+        self.pull_current(false, cx);
     }
 
     /// Branch changes, sync and the file checkboxes share a single writer.

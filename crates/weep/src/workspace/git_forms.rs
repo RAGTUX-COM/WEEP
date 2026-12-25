@@ -55,9 +55,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(branch) = self.sync_branch(cx) {
-            self.fetch_then_apply(branch, true, cx);
-        }
+        self.pull_current(true, cx);
     }
 
     /// `git/init` ("Create Git Repository..."): `git init` in the

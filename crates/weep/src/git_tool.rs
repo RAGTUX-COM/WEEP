@@ -33,7 +33,7 @@ use history_details::CommitDetails;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use weep_git::{Commit, MergeState, Repo, RevisionDiff, Status, StatusEntry};
+use weep_git::{Commit, MergeState, PullTarget, Repo, RevisionDiff, Status, StatusEntry};
 
 #[derive(Clone, Debug)]
 pub enum GitToolEvent {
@@ -63,6 +63,7 @@ pub enum GitToolEvent {
     Options(gpui::Point<gpui::Pixels>),
     /// "Pull & Push" and a branch chip's Pull.
     Pull {
+        target: PullTarget,
         then_push: bool,
     },
     /// The branch chip, at this window position: the branches menu.
@@ -275,8 +276,9 @@ pub struct GitTool {
     pub message: Entity<TextInput>,
     entries: Vec<StatusEntry>,
     branch: Option<String>,
-    /// The upstream's name, for the Push button's label.
+    /// Display name and configured remote/ref come from the same Git row.
     upstream: Option<String>,
+    remote: Option<(String, String)>,
     /// The repository has a remote.
     has_remote: bool,
     /// Commits not on the upstream (every commit without one).
@@ -516,6 +518,7 @@ struct GitToolData {
     entries: Vec<StatusEntry>,
     branch: Option<String>,
     upstream: Option<String>,
+    remote: Option<(String, String)>,
     push_elsewhere: bool,
     has_remote: bool,
     unsynced: usize,
@@ -549,6 +552,7 @@ impl GitToolData {
         let ahead_behind = row.as_ref().and_then(|r| r.counts);
         let push_elsewhere = row.as_ref().is_some_and(|r| r.push_elsewhere);
         // A missing upstream has a configured name but no tracking counts.
+        let remote = row.as_ref().and_then(|r| r.remote.clone());
         let upstream = row.filter(|r| r.counts.is_some()).and_then(|r| r.upstream);
         let range = |r: &str| {
             upstream
@@ -565,6 +569,7 @@ impl GitToolData {
             entries,
             branch,
             upstream,
+            remote,
             push_elsewhere,
             has_remote: repo.has_remote(),
             unsynced: match ahead_behind {
@@ -614,6 +619,7 @@ impl GitTool {
             entries: Vec::new(),
             branch: None,
             upstream: None,
+            remote: None,
             has_remote: false,
             unsynced: 0,
             commits: Vec::new(),
@@ -687,6 +693,7 @@ impl GitTool {
         cx.background_spawn(async move { drop(old) }).detach();
         self.branch = data.branch;
         self.upstream = data.upstream;
+        self.remote = data.remote;
         self.sync.push_elsewhere = data.push_elsewhere;
         self.has_remote = data.has_remote;
         self.unsynced = data.unsynced;
@@ -2018,6 +2025,20 @@ impl GitTool {
         self.branch.clone()
     }
 
+    pub(crate) fn pull_target(&self) -> PullTarget {
+        PullTarget {
+            branch: self.branch.clone().unwrap_or_default(),
+            remote: self.remote.clone(),
+        }
+    }
+
+    fn pull_event(&self, then_push: bool) -> GitToolEvent {
+        GitToolEvent::Pull {
+            target: self.pull_target(),
+            then_push,
+        }
+    }
+
     /// Upstream counts do not measure outstanding commits on a separate fork.
     pub fn can_push(&self) -> bool {
         self.upstream.is_none()
@@ -3127,6 +3148,8 @@ impl GitTool {
             ))
             // With an upstream, Fleet's Pull beside Push (tool-02).
             .when(self.upstream.is_some() && !self.rebasing(), |d| {
+                let click = self.pull_event(false);
+                let key = click.clone();
                 d.child(gap()).child(stop(
                     skin::button(
                         "git-pull",
@@ -3135,11 +3158,9 @@ impl GitTool {
                         &theme,
                         cell,
                     )
-                    .on_click(move |_, _, cx| {
-                        pull.update(cx, |_, cx| cx.emit(GitToolEvent::Pull { then_push: false }))
-                    }),
+                    .on_click(move |_, _, cx| pull.update(cx, |_, cx| cx.emit(click.clone()))),
                     &st.pull,
-                    Box::new(|_, cx| cx.emit(GitToolEvent::Pull { then_push: false })),
+                    Box::new(move |_, cx| cx.emit(key.clone())),
                 ))
             })
             .child(div().flex_1())
