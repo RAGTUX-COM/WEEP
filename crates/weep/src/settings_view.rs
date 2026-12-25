@@ -10,6 +10,7 @@
 
 use crate::actions::{EditKeymapFile, EditSettingsFile, PopupPageDown, PopupPageUp};
 use crate::assets::icon;
+use crate::dialog::dropdown_box;
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
@@ -2743,72 +2744,6 @@ impl SettingsView {
             .h(px(0.))
             .child(list)
     }
-}
-
-/// A dropdown's box: `text` cut with an ellipsis
-/// `SETTINGS_DROPDOWN_PAD_X` in from its border, the chevron (up while
-/// `open`) 12 before its end, `dropdown.*` colours, and while `focused`
-/// Fleet's ring: the border in `dropdown.focusBorder` and 2 px of
-/// `dropdown.focusOutline` outside it (lane D).
-fn dropdown_box(
-    text: impl IntoElement,
-    open: bool,
-    focused: bool,
-    theme: &Theme,
-    m: &Metrics,
-) -> gpui::Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .h(px(m.settings_control_height))
-        .pl(px(m.settings_dropdown_pad_x))
-        .pr(px(m.settings_chevron_right))
-        .flex()
-        .items_center()
-        .rounded(px(m.button_radius))
-        .map(|d| crate::theme::with_border(d, px(m.control_border)))
-        .border_color(if focused {
-            theme.dropdown_focus_border
-        } else {
-            theme.dropdown_border
-        })
-        .bg(theme.dropdown_bg)
-        .text_color(theme.dropdown_text)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text),
-        )
-        .child(
-            div()
-                .size(px(m.settings_chevron_box))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(
-                    if open {
-                        "expui/general/chevronUp"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.settings_chevron_box,
-                    theme.icon_primary,
-                )),
-        )
-        .when(focused, |d| {
-            d.child(crate::dialog::focus_ring(
-                px(m.control_border),
-                m.focus_outline,
-                m.button_radius,
-                theme.dropdown_focus_outline,
-            ))
-        })
 }
 
 /// A choice's parts in a row of the list or in the closed control: its

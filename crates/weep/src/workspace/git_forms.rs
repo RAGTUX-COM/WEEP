@@ -38,7 +38,7 @@ impl Workspace {
             repo: self.repo.is_some(),
             comparable_file: self.comparison_file(cx).is_some(),
             can_push: tool.can_push(),
-            remote: tool.has_remote(),
+            remote: !tool.remotes().is_empty(),
         }
     }
 

@@ -722,7 +722,8 @@ impl DiffView {
         m: &Metrics,
     ) -> gpui::Stateful<gpui::Div> {
         if !enabled {
-            return super::disabled_button(id, label.into(), theme, m).h(px(m.merge_button));
+            return crate::dialog::disabled_button(id, label.into(), theme, m)
+                .h(px(m.merge_button));
         }
         crate::dialog::button(
             id,

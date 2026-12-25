@@ -23,6 +23,15 @@ use super::*;
 use crate::menu::{MenuEntry, MenuIcon, RowExtra};
 use weep_git::{BranchRow, DeletedBranch, RemoteBranch, Repo};
 
+fn default_remote(names: &[String], preferred: Option<&str>) -> Option<usize> {
+    if preferred.is_none() && names.len() == 1 {
+        return Some(0);
+    }
+    names
+        .iter()
+        .position(|name| name == preferred.unwrap_or("origin"))
+}
+
 pub(super) enum BranchMenu {
     ResolveConflicts,
     Branches {
@@ -213,7 +222,6 @@ impl Workspace {
     fn branch_more_rows(&self, row: &BranchRow, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let theme = cx.global::<Theme>().clone();
         if row.current {
-            use super::push::Push;
             let action =
                 |label: &str,
                  id: &str,
@@ -231,9 +239,7 @@ impl Workspace {
                     Some(entry)
                 };
             return [
-                action("Push", "git/push", row.can_push(), |ws, branch, cx| {
-                    ws.start_push_on(Push::Current, branch.name, cx)
-                }),
+                action("Push", "git/push", row.can_push(), Self::push_branch_row),
                 action("Pull", "git/pull", true, |ws, row, cx| {
                     ws.fetch_then_apply(row.pull_target(), false, cx)
                 }),
@@ -373,32 +379,60 @@ impl Workspace {
 
     pub(super) fn push_branch_row(&mut self, row: BranchRow, cx: &mut Context<Self>) {
         use super::push::Push;
-        let name = row.name.clone();
-        if row.remote.is_some() {
-            self.start_push(Push::Branch(row, name), cx);
+        if row.remote.is_some() || row.upstream.is_some() {
+            self.start_push(Push::Branch(row), cx);
             return;
         }
+        let remotes = self.git_tool.read(cx).remotes().to_vec();
+        if remotes.is_empty() {
+            self.notify_error(
+                "Git Push",
+                "Add a remote before publishing this branch.".into(),
+                cx,
+            );
+            return;
+        }
+        let selected = default_remote(&remotes, row.push_remote.as_deref());
         let action = if Self::settings(cx).git_push_confirm() {
             "Next"
         } else {
             "Push"
         };
-        self.confirm_with_field(
+        let Some(dialog) = self.field_dialog(
             "Push to a New Remote Branch".into(),
             "Branch name".into(),
-            &name,
+            &row.name,
             vec![
                 DialogButton::primary(action),
                 DialogButton::secondary("Cancel"),
             ],
             cx,
-            move |this, choice, remote_name, cx| {
-                let remote_name = remote_name.trim().to_string();
-                if choice == 0 && !remote_name.is_empty() {
-                    this.start_push(Push::Branch(row, remote_name), cx);
-                }
-            },
-        );
+        ) else {
+            return;
+        };
+        dialog.update(cx, |d, cx| {
+            d.set_field_choices(remotes, selected, "Select remote", cx)
+        });
+        self.dialog_callback = Some(Box::new(move |this, ix, cx| {
+            if ix != 0 {
+                return;
+            }
+            let d = dialog.read(cx);
+            let Some(remote) = d.field_choice().map(str::to_owned) else {
+                return;
+            };
+            let destination = d.field_text(cx).trim().to_owned();
+            if !destination.is_empty() {
+                this.start_push(
+                    Push::Publish {
+                        row,
+                        remote,
+                        destination,
+                    },
+                    cx,
+                );
+            }
+        }));
     }
 
     /// `confirm` with a labelled field holding `text`, focused: `on` gets
@@ -413,18 +447,30 @@ impl Workspace {
         cx: &mut Context<Self>,
         on: impl FnOnce(&mut Workspace, usize, String, &mut Context<Workspace>) + 'static,
     ) {
-        self.confirm(title, None, buttons, cx, |_, _, _| {});
-        let Some(dialog) = self.dialog.clone() else {
+        let Some(dialog) = self.field_dialog(title, label, text, buttons, cx) else {
             return;
         };
-        dialog.update(cx, |d, cx| d.set_field(label, text, cx));
-        if let Some(handle) = dialog.read(cx).field_focus(cx) {
-            self.focus_later(handle, cx);
-        }
         self.dialog_callback = Some(Box::new(move |this, ix, cx| {
             let text = dialog.read(cx).field_text(cx);
             on(this, ix, text, cx)
         }));
+    }
+
+    fn field_dialog(
+        &mut self,
+        title: String,
+        label: SharedString,
+        text: &str,
+        buttons: Vec<DialogButton>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ConfirmDialog>> {
+        self.confirm(title, None, buttons, cx, |_, _, _| {});
+        let dialog = self.dialog.clone()?;
+        dialog.update(cx, |d, cx| d.set_field(label, text, cx));
+        if let Some(handle) = dialog.read(cx).field_focus(cx) {
+            self.focus_later(handle, cx);
+        }
+        Some(dialog)
     }
 
     /// A branch's Delete: `git branch -D`, no question (more-04), and the
@@ -508,6 +554,16 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_defaults_to_git_and_requires_a_choice_if_ambiguous() {
+        let names = ["first".into(), "origin".into(), "work".into()];
+        assert_eq!(default_remote(&names, Some("work")), Some(2));
+        assert_eq!(default_remote(&names, None), Some(1));
+        assert_eq!(default_remote(&names, Some("gone")), None);
+        assert_eq!(default_remote(&names[..1], None), Some(0));
+        assert_eq!(default_remote(&["first".into(), "work".into()], None), None);
+    }
 
     #[test]
     fn remote_head_and_its_target_use_the_first_tracking_branch() {

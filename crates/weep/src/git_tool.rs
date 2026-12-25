@@ -280,7 +280,7 @@ pub struct GitTool {
     upstream: Option<String>,
     remote: Option<(String, String)>,
     /// The repository has a remote.
-    has_remote: bool,
+    remotes: Vec<String>,
     /// Commits not on the upstream, or on any known remote before first push.
     unsynced: usize,
     commits: Vec<Commit>,
@@ -518,7 +518,7 @@ struct GitToolData {
     upstream: Option<String>,
     remote: Option<(String, String)>,
     push_elsewhere: bool,
-    has_remote: bool,
+    remotes: Vec<String>,
     unsynced: usize,
     commits: Vec<Commit>,
     /// Each commit's parents, for the tui skin's graph.
@@ -561,9 +561,9 @@ impl GitToolData {
                 .unwrap_or_default()
         };
         let commits = repo.history(None, HISTORY_LIMIT).unwrap_or_default();
-        let has_remote = repo.has_remote();
+        let remotes = repo.remote_names().unwrap_or_default();
         let publish = row.filter(|r| {
-            has_remote && r.upstream.is_none() && r.remote.is_none() && !commits.is_empty()
+            !remotes.is_empty() && r.upstream.is_none() && r.remote.is_none() && !commits.is_empty()
         });
         let (unsynced, outgoing) = if let Some(ab) = ahead_behind {
             (ab.ahead, range("@{upstream}..HEAD"))
@@ -583,7 +583,7 @@ impl GitToolData {
             upstream,
             remote,
             push_elsewhere,
-            has_remote,
+            remotes,
             unsynced,
             behind: ahead_behind.map_or(0, |ab| ab.behind),
             outgoing,
@@ -629,7 +629,7 @@ impl GitTool {
             branch: None,
             upstream: None,
             remote: None,
-            has_remote: false,
+            remotes: Vec::new(),
             unsynced: 0,
             commits: Vec::new(),
             parents: Parents::new(),
@@ -709,7 +709,7 @@ impl GitTool {
         self.upstream = data.upstream;
         self.remote = data.remote;
         self.sync.push_elsewhere = data.push_elsewhere;
-        self.has_remote = data.has_remote;
+        self.remotes = data.remotes;
         self.unsynced = data.unsynced;
         self.commits = data.commits;
         self.parents = data.parents;
@@ -1886,7 +1886,7 @@ impl Render for GitTool {
                         let pad = px(m.text_button_pad_x + m.zoom - m.control_border);
                         if !can_commit {
                             return d.child(
-                                crate::diff_view::disabled_button(
+                                crate::dialog::disabled_button(
                                     "git-commit",
                                     self.commit_label().into(),
                                     &theme,
@@ -1919,7 +1919,7 @@ impl Render for GitTool {
                         let entity = entity.clone();
                         let id = ElementId::Name(format!("git-{}", step.label()).into());
                         if !enabled {
-                            return crate::diff_view::disabled_button(
+                            return crate::dialog::disabled_button(
                                 id,
                                 step.label().into(),
                                 &theme,
@@ -2023,9 +2023,12 @@ impl GitTool {
         self.upstream.is_some() || self.sync.publish.is_some()
     }
 
-    /// Whether the repository has a remote, as last read.
-    pub fn has_remote(&self) -> bool {
-        self.has_remote
+    pub(crate) fn remotes(&self) -> &[String] {
+        &self.remotes
+    }
+
+    pub(crate) fn publish_branch(&self) -> Option<&weep_git::BranchRow> {
+        self.sync.publish.as_ref()
     }
 
     pub(crate) fn sync_branch(&self) -> Option<String> {

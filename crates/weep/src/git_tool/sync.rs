@@ -254,7 +254,7 @@ impl GitTool {
                     m,
                 )
             } else {
-                crate::diff_view::disabled_button(id, label.into(), theme, m)
+                crate::dialog::disabled_button(id, label.into(), theme, m)
             }
             .flex_shrink_0()
             .on_click(move |_, _, cx| {

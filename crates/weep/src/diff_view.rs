@@ -1375,33 +1375,6 @@ fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &A
     }
 }
 
-/// Fleet's disabled secondary button (the Git tool's Continue while a
-/// conflict is left, "Merge Simple Changes" with none): no fill, a 1 px
-/// `button.secondary.border.disabled` border, the label in
-/// `button.secondary.text.disabled`; it takes no click.
-pub(crate) fn disabled_button(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    theme: &Theme,
-    m: &Metrics,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(m.button_height))
-        .px(px(m.text_button_pad_x + m.button_pad_x))
-        .font_weight(crate::theme::UI_LABEL_WEIGHT)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(m.button_radius))
-        .border(px(m.control_border))
-        .border_color(theme.button_secondary_border_disabled)
-        .text_color(theme.button_secondary_text_disabled)
-        .whitespace_nowrap()
-        .child(label)
-}
-
 /// A line of a text with its byte range in it.
 struct Line {
     text: String,

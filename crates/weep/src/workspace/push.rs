@@ -5,8 +5,13 @@ use super::*;
 use weep_git::{BranchRow, PullTarget, PushPlan};
 
 pub(super) enum Push {
-    Current,
-    Branch(BranchRow, String),
+    Current(String),
+    Branch(BranchRow),
+    Publish {
+        row: BranchRow,
+        remote: String,
+        destination: String,
+    },
 }
 
 fn question(branch: &str, id: &str, remote: &str, dest: &str, commits: Option<usize>) -> String {
@@ -102,19 +107,6 @@ impl Workspace {
     }
 
     pub(super) fn start_push(&mut self, source: Push, cx: &mut Context<Self>) {
-        let branch = match &source {
-            Push::Branch(row, _) => row.name.clone(),
-            _ => {
-                let Some(branch) = self.sync_branch(cx) else {
-                    return;
-                };
-                branch
-            }
-        };
-        self.start_push_on(source, branch, cx);
-    }
-
-    pub(super) fn start_push_on(&mut self, source: Push, branch: String, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -125,8 +117,13 @@ impl Workspace {
             let plan = cx
                 .background_spawn(async move {
                     match source {
-                        Push::Current => repo.prepare_push_on(&branch),
-                        Push::Branch(row, name) => repo.prepare_push_branch(&row, &name),
+                        Push::Current(branch) => repo.prepare_push_on(&branch),
+                        Push::Branch(row) => repo.prepare_push_branch(&row, &row.name),
+                        Push::Publish {
+                            row,
+                            remote,
+                            destination,
+                        } => repo.prepare_publish(&row, &remote, &destination),
                     }
                 })
                 .await;

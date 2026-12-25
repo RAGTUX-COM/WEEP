@@ -1363,7 +1363,11 @@ impl Workspace {
         if !self.git_tool.read(cx).can_push() {
             return;
         }
-        self.start_push(super::push::Push::Current, cx);
+        if let Some(row) = self.git_tool.read(cx).publish_branch().cloned() {
+            self.push_branch_row(row, cx);
+        } else if let Some(branch) = self.sync_branch(cx) {
+            self.start_push(super::push::Push::Current(branch), cx);
+        }
     }
 
     /// `git/pull`.

@@ -12,6 +12,9 @@
 //! Git Revert's (and Push's) carries Fleet's "Do not ask again" check box
 //! between the message and the buttons (M10 forms, `confirm-revert.png`).
 
+mod choice;
+pub(crate) use choice::dropdown_box;
+
 use crate::actions::{PopupBackTab, PopupCancel, PopupConfirm, PopupLeft, PopupRight, PopupTab};
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{Metrics, Theme};
@@ -123,6 +126,7 @@ pub struct ConfirmDialog {
     /// A labelled field between the title and the buttons (Fleet's "Push
     /// to a New Remote Branch": "Branch name", M10 branch-menu lane).
     field: Option<(SharedString, Entity<TextInput>, Subscription)>,
+    choice: Option<choice::FieldChoice>,
 }
 
 impl EventEmitter<DialogEvent> for ConfirmDialog {}
@@ -149,6 +153,7 @@ impl ConfirmDialog {
             focus_handle: cx.focus_handle(),
             check: None,
             field: None,
+            choice: None,
         }
     }
 
@@ -182,10 +187,12 @@ impl ConfirmDialog {
                 |this: &mut Self, _, event: &InputEvent, cx| match event {
                     InputEvent::Submit { .. } => this.choose(this.focused, cx),
                     InputEvent::Cancel => cx.emit(DialogEvent::Cancelled),
+                    InputEvent::Changed if this.choice.is_some() => cx.notify(),
                     InputEvent::Changed | InputEvent::Tab { .. } => {}
                 },
             );
         self.field = Some((label.into(), input, subscription));
+        self.choice = None;
         cx.notify();
     }
 
@@ -251,9 +258,19 @@ impl ConfirmDialog {
     }
 
     fn choose(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.buttons.len() {
+        if ix < self.buttons.len() && self.enabled(ix, cx) {
             cx.emit(DialogEvent::Chosen(ix));
         }
+    }
+
+    fn enabled(&self, ix: usize, cx: &App) -> bool {
+        ix != 0
+            || self.choice.is_none()
+            || (self.field_choice().is_some()
+                && self
+                    .field
+                    .as_ref()
+                    .is_some_and(|(_, input, _)| !input.read(cx).text().trim().is_empty()))
     }
 
     /// The arrows: from button to button.
@@ -315,11 +332,15 @@ impl ConfirmDialog {
     fn right(&mut self, _: &PopupRight, _: &mut Window, cx: &mut Context<Self>) {
         self.move_focus(-1, cx);
     }
-    fn tab(&mut self, _: &PopupTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.tab_stop(true, cx);
+    fn tab(&mut self, _: &PopupTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.switch_field_focus(window, cx) {
+            self.tab_stop(true, cx);
+        }
     }
-    fn back_tab(&mut self, _: &PopupBackTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.tab_stop(false, cx);
+    fn back_tab(&mut self, _: &PopupBackTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.switch_field_focus(window, cx) {
+            self.tab_stop(false, cx);
+        }
     }
 
     /// The root's key context: Space presses a stop unless a field has the
@@ -332,6 +353,33 @@ impl ConfirmDialog {
         };
         gpui::KeyContext::parse(&format!("Popup {CONTEXT} {stop}")).unwrap_or_default()
     }
+}
+
+/// Fleet's disabled secondary button (the Git tool's Continue while a
+/// conflict is left, "Merge Simple Changes" with none): no fill, a 1 px
+/// `button.secondary.border.disabled` border, the label in
+/// `button.secondary.text.disabled`; it takes no click.
+pub(crate) fn disabled_button(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(m.button_height))
+        .px(px(m.text_button_pad_x + m.button_pad_x))
+        .font_weight(crate::theme::UI_LABEL_WEIGHT)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.button_radius))
+        .border(px(m.control_border))
+        .border_color(theme.button_secondary_border_disabled)
+        .text_color(theme.button_secondary_text_disabled)
+        .whitespace_nowrap()
+        .child(label)
 }
 
 /// A Fleet button: 24 tall, `button.<kind>.*` colours; holding the keyboard
@@ -512,7 +560,15 @@ impl ConfirmDialog {
                         .text_color(theme.text_secondary)
                         .child(label.clone()),
                 )
-                .child(div().h(px(cell.h)).mx(px(cell.w)).child(input.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .h(px(cell.h))
+                        .mx(px(cell.w))
+                        .gap(px(cell.w))
+                        .children(self.choice_trigger(&theme, &m, window, cx))
+                        .child(div().flex_1().min_w_0().child(input.clone())),
+                )
                 .child(div().h(px(cell.h)))
         });
         let check_focused = self.at == Stop::Check;
@@ -547,6 +603,7 @@ impl ConfirmDialog {
                 &theme,
                 cell,
             )
+            .when(!self.enabled(ix, cx), |d| d.text_color(theme.text_disabled))
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.choose(ix, cx)))
         });
         let body = div()
@@ -613,7 +670,8 @@ impl ConfirmDialog {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .child(frame),
+                .child(frame)
+                .children(self.choice_menu()),
         )
         .into_any_element()
     }
@@ -641,14 +699,12 @@ impl Render for ConfirmDialog {
             // With a field the keys are in it: no button shows the focus
             // (more-05), though Enter presses the action.
             let focused = self.at == Stop::Button(ix) && self.field.is_none();
-            button(
-                ElementId::NamedInteger("dialog-button".into(), ix as u64),
-                b.label.clone(),
-                b.kind,
-                focused,
-                &theme,
-                &m,
-            )
+            let id = ElementId::NamedInteger("dialog-button".into(), ix as u64);
+            if self.enabled(ix, cx) {
+                button(id, b.label.clone(), b.kind, focused, &theme, &m)
+            } else {
+                disabled_button(id, b.label.clone(), &theme, &m)
+            }
             .px(px(m.dialog_button_pad_x))
             .min_w(px(m.dialog_button_min_width))
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.choose(ix, cx)))
@@ -750,17 +806,20 @@ impl Render for ConfirmDialog {
                                 .child(
                                     div()
                                         .line_height(px(m.dialog_message_line))
+                                        .font_weight(crate::theme::UI_LABEL_WEIGHT)
                                         .child(label.clone()),
                                 )
                                 .child(
                                     div()
-                                        .mt(px(m.dialog_field_gap - m.focus_outline))
-                                        .mx(px(-m.focus_outline))
-                                        .p(px(m.focus_outline))
-                                        .rounded(px(m.input_radius + m.focus_outline))
-                                        .bg(theme.input_focus_outline)
+                                        .mt(px(m.dialog_field_gap))
+                                        .flex()
+                                        .gap(px(m.dialog_choice_gap))
+                                        .children(self.choice_trigger(&theme, &m, window, cx))
                                         .child(
                                             div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .h(px(m.popup_field_height))
                                                 .px(px(m.filter_menu_field_pad_x))
                                                 .flex()
@@ -768,7 +827,17 @@ impl Render for ConfirmDialog {
                                                 .rounded(px(m.input_radius))
                                                 .bg(theme.popup_bg.blend(theme.input_bg))
                                                 .border_1()
-                                                .border_color(theme.input_focus_border)
+                                                .border_color(theme.input_border)
+                                                .when(input.read(cx).is_focused(window), |d| {
+                                                    d.border_color(theme.input_focus_border).child(
+                                                        focus_ring(
+                                                            px(1.),
+                                                            m.focus_outline,
+                                                            m.input_radius,
+                                                            theme.input_focus_outline,
+                                                        ),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -809,7 +878,8 @@ impl Render for ConfirmDialog {
                                 .gap(px(m.dialog_button_gap))
                                 .children(buttons),
                         ),
-                ),
+                )
+                .children(self.choice_menu()),
         )
         .into_any_element()
     }

@@ -1707,6 +1707,7 @@ pub mod metrics {
     /// (estimate from the label's ink, centred at 128, and the field's top
     /// at 144).
     pub const DIALOG_FIELD_GAP: f32 = 8.;
+    pub const DIALOG_CHOICE_GAP: f32 = 5.;
     pub const DIALOG_CHECK_ROW: f32 = 16.;
     pub const DIALOG_CHECK_GAP: f32 = 8.;
     /// Toasts: the tui skin's box width (360, estimate); 8 apart and shown
@@ -2998,6 +2999,7 @@ scaled_metrics!(
     dialog_buttons_gap = DIALOG_BUTTONS_GAP,
     dialog_check_top = DIALOG_CHECK_TOP,
     dialog_field_gap = DIALOG_FIELD_GAP,
+    dialog_choice_gap = DIALOG_CHOICE_GAP,
     dialog_check_row = DIALOG_CHECK_ROW,
     dialog_check_gap = DIALOG_CHECK_GAP,
     toast_width = TOAST_WIDTH,

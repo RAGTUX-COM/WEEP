@@ -530,6 +530,14 @@ impl ContextMenu {
         cx.notify();
     }
 
+    pub(crate) fn with_selection(mut self, index: Option<usize>) -> Self {
+        self.selected = index.filter(|i| self.entries.get(*i).is_some_and(MenuEntry::selectable));
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix);
+        }
+        self
+    }
+
     /// The position names the menu's top-right corner, not its top-left.
     pub fn anchored_right(mut self) -> Self {
         self.from_right = true;
