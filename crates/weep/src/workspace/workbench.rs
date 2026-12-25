@@ -1161,16 +1161,17 @@ impl Workspace {
         if editable && same {
             doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(text)));
         }
-        let now = doc.read(cx).buffer.text();
+        let doc = doc.read(cx);
+        let now = doc.is_dirty().then(|| doc.buffer.text());
         let path = path.to_path_buf();
-        view.update(cx, |v, cx| v.set_document(path, Some(now), cx));
+        view.update(cx, |v, cx| v.set_document(path, now, cx));
     }
 
     /// The Changed Files tab follows `doc`'s edits (a card shows the open
     /// document's text, as Fleet's does).
     pub(super) fn diff_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
         cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
-            if !matches!(event, DocumentEvent::Changed) {
+            if !matches!(event, DocumentEvent::Changed | DocumentEvent::Saved) {
                 return;
             }
             let view = match this.changed_files_tab(cx) {
@@ -1183,8 +1184,14 @@ impl Workspace {
             let Some(path) = doc.read(cx).path.clone() else {
                 return;
             };
-            let text = doc.read(cx).buffer.text();
-            view.update(cx, |v, cx| v.set_document(path, Some(text), cx));
+            let doc = doc.read(cx);
+            let text = doc.is_dirty().then(|| doc.buffer.text());
+            view.update(cx, |v, cx| {
+                v.set_document(path, text, cx);
+                if matches!(event, DocumentEvent::Saved) {
+                    v.refresh(cx);
+                }
+            });
         })
         .detach();
     }

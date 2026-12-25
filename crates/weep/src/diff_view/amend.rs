@@ -72,7 +72,7 @@ impl DiffView {
             indices: Vec::new(),
         });
         self.replace_live(live);
-        self.load_expanded(cx);
+        self.schedule_cards(false, cx);
     }
 
     pub(super) fn replace_live(&mut self, mut live: Vec<DiffSource>) {

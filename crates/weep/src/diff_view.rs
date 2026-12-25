@@ -45,6 +45,7 @@ use weep_syntax::{Highlighter, Language, Span};
 mod amend;
 mod gutter;
 mod line_end;
+mod live;
 mod merge;
 mod worktree;
 pub use merge::MergeAct;
@@ -484,10 +485,10 @@ pub struct DiffView {
     /// The merge or rebase that stopped: its sides' names for the Accept
     /// buttons.
     merge_state: Option<weep_git::MergeState>,
-    /// The open cards' texts, by key; cleared by every refresh and read
-    /// again for the cards that are open.
+    /// The last result for each open card and the next reads in display order.
     loaded: HashMap<String, Result<Loaded, String>>,
-    /// A later read or refresh supersedes the entire set of pending cards.
+    reads: live::Reads,
+    /// Ignore clicks dispatched against a previous row layout.
     load_generation: u64,
     /// A refresh is reading the changed files on the background executor;
     /// one asked for meanwhile runs after it.
@@ -588,7 +589,7 @@ impl DiffStops {
 /// (an edit of the document) leaves it at once, unsaved (hunk-05).
 #[derive(Default)]
 struct DocTexts {
-    /// Each open document's text, by path, as the workspace hands them.
+    /// Only dirty documents override the working tree, keyed by path.
     live: HashMap<PathBuf, String>,
     /// The two texts each repository card's rows were built from, by key.
     shown: HashMap<String, (String, String)>,
@@ -597,9 +598,40 @@ struct DocTexts {
     current: Option<(usize, usize)>,
 }
 
-/// Two texts alike but for CRLF (the document holds LF).
-fn same_text(a: &str, b: &str) -> bool {
-    a == b || a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+impl DocTexts {
+    fn forget(&mut self, ix: usize, key: &str) {
+        self.shown.remove(key);
+        if self.current.is_some_and(|(card, _)| card == ix) {
+            self.current = None;
+        }
+    }
+
+    // An ordinal by itself is not a stable identity: typing a line above
+    // a selected change can make Revert point at a different change.
+    fn remember(&mut self, ix: usize, key: &str, texts: (String, String), same_ranges: bool) {
+        if !same_ranges || self.shown.get(key) != Some(&texts) {
+            self.forget(ix, key);
+            self.shown.insert(key.to_owned(), texts);
+        }
+    }
+}
+
+/// Git can ask for a directory from Files. Prefer an exact match, then
+/// the first working file inside it in the same order as the card list.
+fn working_card(sources: &[DiffSource], path: &Path) -> Option<usize> {
+    let mut child = None;
+    for (ix, source) in sources.iter().enumerate() {
+        let Some(file) = source.path.as_deref() else {
+            continue;
+        };
+        if file == path {
+            return Some(ix);
+        }
+        if child.is_none() && source.entry.is_some() && file.starts_with(path) {
+            child = Some(ix);
+        }
+    }
+    child
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -626,6 +658,7 @@ impl DiffView {
             open_documents: None,
             merge_state: None,
             loaded: HashMap::new(),
+            reads: live::Reads::default(),
             load_generation: 0,
             refreshing: false,
             refresh_again: false,
@@ -752,17 +785,30 @@ impl DiffView {
         };
         self.refreshing = true;
         cx.spawn(async move |this, cx| {
-            let (entries, state) = cx
+            let result = cx
                 .background_spawn(async move {
-                    let entries = repo.status_entries().unwrap_or_default();
+                    let entries = repo.status_entries()?;
                     let conflicts = entries.iter().any(|e| e.status == Status::Conflict);
                     let state = conflicts.then(|| repo.merge_state()).flatten();
-                    (entries, state)
+                    Ok::<_, anyhow::Error>((entries, state))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.merge_state = state;
-                this.apply_entries(entries, cx)
+                this.refreshing = false;
+                match result {
+                    Ok((entries, state)) => {
+                        this.merge_state = state;
+                        this.reads.error = None;
+                        this.apply_entries(entries, cx);
+                    }
+                    Err(error) => {
+                        this.reads.error = Some(format!("Cannot refresh changes: {error:#}"));
+                        cx.notify();
+                    }
+                }
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                }
             });
         })
         .detach();
@@ -774,9 +820,23 @@ impl DiffView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        self.refreshing = false;
-        if std::mem::take(&mut self.refresh_again) {
-            self.refresh(cx);
+        // A path may have become a conflict, a rename or a replacement.
+        // Such a read belongs to the old card, even if its key still exists.
+        let prior: HashMap<_, _> = self
+            .sources
+            .iter()
+            .filter_map(|s| {
+                let entry = s.entry.as_ref()?;
+                Some((&entry.path, (entry, &s.key)))
+            })
+            .collect();
+        for entry in &entries {
+            if let Some((old, key)) = prior.get(&entry.path) {
+                if *old != entry {
+                    self.reads.invalidate(key);
+                    self.loaded.remove(*key);
+                }
+            }
         }
         crate::git_tool::sort_changes(&mut entries, &repo.root);
         let sources = entries
@@ -793,7 +853,7 @@ impl DiffView {
             if let Some(ix) = self.card_for_path(&path) {
                 self.select_card(ix);
                 self.expanded.reveal(&self.sources[ix].key);
-            } else if self.refreshing {
+            } else if self.refresh_again {
                 self.pending_expand = Some(path);
             }
         }
@@ -805,20 +865,7 @@ impl DiffView {
         {
             self.expanded.manual = self.sources.iter().map(|s| s.key.clone()).collect();
         }
-        // Only successful reads of immutable, still visible commits survive.
-        if self.amend.is_some() {
-            let committed: HashSet<_> = self
-                .sources
-                .iter()
-                .filter(|s| s.entry.is_none())
-                .map(|s| &s.key)
-                .collect();
-            self.loaded
-                .retain(|key, result| result.is_ok() && committed.contains(key));
-        } else {
-            self.loaded.clear();
-        }
-        self.load_expanded(cx);
+        self.schedule_cards(true, cx);
     }
 
     fn replace_sources(&mut self, sources: Vec<DiffSource>) {
@@ -838,61 +885,11 @@ impl DiffView {
         }
     }
 
-    /// Reads the texts of the open cards that lack them on the background
-    /// executor, then rebuilds the rows (at once when none is missing).
-    fn load_expanded(&mut self, cx: &mut Context<Self>) {
-        self.load_generation = self.load_generation.wrapping_add(1);
-        let missing: Vec<_> = self
-            .sources
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| self.expanded.contains(&s.key) && !self.loaded.contains_key(&s.key))
-            .filter_map(|(ix, s)| {
-                let read = if let Some(entry) = &s.entry {
-                    CardRead::Live(entry.clone())
-                } else {
-                    let cards = self.amend.as_ref()?;
-                    CardRead::Committed(cards.diff.clone(), cards.index(ix)?)
-                };
-                Some((s.key.clone(), read))
-            })
-            .collect();
-        let Some(repo) = self.repo.clone().filter(|_| !missing.is_empty()) else {
-            self.rebuild(cx);
-            return;
-        };
-        let generation = self.load_generation;
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move {
-                    missing
-                        .into_iter()
-                        .map(|(key, read)| {
-                            let file = read
-                                .load(&repo)
-                                .map_err(|e| format!("Cannot display diff: {e:#}"));
-                            (key, file)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.load_generation != generation {
-                    return;
-                }
-                this.loaded.extend(loaded);
-                this.rebuild(cx);
-            });
-        })
-        .detach();
-        self.rebuild(cx);
-    }
-
     /// Compare components (git's slashes against the editor's backslashes).
     fn card_for_path(&self, path: &Path) -> Option<usize> {
-        self.sources.iter().enumerate().position(|(ix, s)| {
-            s.path.as_deref() == Some(path)
-                || self.revision_entry(ix).is_some_and(|e| e.path == path)
+        working_card(&self.sources, path).or_else(|| {
+            (0..self.sources.len())
+                .find(|&ix| self.revision_entry(ix).is_some_and(|e| e.path == path))
         })
     }
 
@@ -916,7 +913,7 @@ impl DiffView {
             let key = &self.sources[ix].key;
             let open = self.expanded.contains(key);
             if self.expanded.reveal(key).is_some() || !open {
-                self.load_expanded(cx);
+                self.schedule_cards(false, cx);
             } else {
                 cx.notify();
             }
@@ -949,7 +946,7 @@ impl DiffView {
         if self.revision.is_some() {
             self.sync_revision_card(key, cx);
         } else {
-            self.load_expanded(cx);
+            self.schedule_cards(false, cx);
         }
     }
 
@@ -1027,87 +1024,75 @@ impl DiffView {
         }
     }
 
-    /// Computes the rows of every open card whose texts have been read.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        // An open card that is being read again keeps its rows meanwhile:
-        // each choice in a conflict, each change staged, reads the file
-        // again, and a card emptied in between moves everything below it
-        // under the pointer.
-        let waiting: Vec<String> = self
-            .sources
-            .iter()
-            .filter(|s| {
-                s.entry.is_some()
-                    && self.expanded.contains(&s.key)
-                    && !self.loaded.contains_key(&s.key)
-            })
-            .map(|s| s.key.clone())
-            .collect();
-        self.rows.retain(|key, _| waiting.contains(key));
-        self.changes.retain(|key, _| waiting.contains(key));
-        self.merges.retain(|key, _| waiting.contains(key));
-        let theme = cx.global::<Theme>().clone();
         for ix in 0..self.sources.len() {
-            let key = self.sources[ix].key.clone();
-            if !self.expanded.contains(&key) {
-                continue;
+            if self.expanded.contains(&self.sources[ix].key) {
+                self.rebuild_card(ix, cx);
             }
-            let language = self.sources[ix]
-                .path
-                .as_deref()
-                .or_else(|| self.revision_entry(ix).map(|e| e.path.as_path()))
-                .and_then(Language::from_path);
-            // A conflict in three panes.
-            if let Some(conflict) = self.loaded_file(&key).ok().and_then(|l| l.conflict.clone()) {
-                // The result so far is the document of these stages.
-                let card = self.merge_card(&key, conflict, language, &theme, cx);
+        }
+        cx.notify();
+    }
+
+    fn rebuild_card(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let key = self.sources[ix].key.clone();
+        let theme = cx.global::<Theme>().clone();
+        let language = self.sources[ix]
+            .path
+            .as_deref()
+            .or_else(|| self.revision_entry(ix).map(|e| e.path.as_path()))
+            .and_then(Language::from_path);
+        // A conflict in three panes.
+        if let Some(conflict) = self.loaded_file(&key).ok().and_then(|l| l.conflict.clone()) {
+            // The result so far is the document of these stages.
+            let card = self.merge_card(&key, conflict, language, &theme, cx);
+            self.rows.remove(&key);
+            self.changes.remove(&key);
+            self.docs.forget(ix, &key);
+            self.merges.insert(key, card);
+            return;
+        }
+        let Some((old, new, hunks)) = self.texts(ix) else {
+            if self.loaded.get(&key).is_some_and(Result::is_err) {
                 self.rows.remove(&key);
                 self.changes.remove(&key);
-                self.merges.insert(key, card);
-                continue;
+                self.merges.remove(&key);
+                self.merge_editors.remove(&key);
+                self.docs.forget(ix, &key);
             }
-            let Some((old, new, hunks)) = self.texts(ix) else {
-                continue;
-            };
-            self.merges.remove(&key);
-            let (mut rows, changes) = self.comparison(
-                old.as_deref(),
+            return;
+        };
+        self.merges.remove(&key);
+        self.merge_editors.remove(&key);
+        let (mut rows, changes) = self.comparison(
+            old.as_deref(),
+            new.as_deref(),
+            hunks.as_deref(),
+            language,
+            cx,
+        );
+        if let Some(mut marks) = self.loaded_file(&key).ok().and_then(|file| {
+            gutter::Marks::new(
+                file.index.as_ref().ok()?,
+                file.new.as_deref(),
                 new.as_deref(),
-                hunks.as_deref(),
-                language,
-                cx,
-            );
-            if let Some(mut marks) = self.loaded_file(&key).ok().and_then(|file| {
-                gutter::Marks::new(
-                    file.index.as_ref().ok()?,
-                    file.new.as_deref(),
-                    new.as_deref(),
-                )
-            }) {
-                let count = rows.len();
-                for (i, row) in rows.iter_mut().enumerate() {
-                    if let DiffRow::Pair { new, marker, .. } = row {
-                        *marker = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
-                    }
+            )
+        }) {
+            let count = rows.len();
+            for (i, row) in rows.iter_mut().enumerate() {
+                if let DiffRow::Pair { new, marker, .. } = row {
+                    *marker = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
                 }
             }
-            self.rows.insert(key.clone(), rows);
-            // What a change's "»" reverts against: a tracked file's two texts.
-            match (old, new) {
-                (Some(old), Some(new)) if self.sources[ix].entry.is_some() => {
-                    self.docs.shown.insert(key.clone(), (old, new));
-                }
-                _ => {
-                    self.docs.shown.remove(&key);
-                }
-            }
-            self.changes.insert(key, changes);
         }
-        let merges = &self.merges;
-        self.merge_editors.retain(|key, _| merges.contains_key(key));
-        let changes = &self.changes;
-        self.docs.shown.retain(|key, _| changes.contains_key(key));
-        cx.notify();
+        self.rows.insert(key.clone(), rows);
+        match (old, new) {
+            (Some(old), Some(new)) if self.sources[ix].entry.is_some() => {
+                let same_ranges = self.changes.get(&key) == Some(&changes);
+                self.docs.remember(ix, &key, (old, new), same_ranges);
+            }
+            _ => self.docs.forget(ix, &key),
+        }
+        self.changes.insert(key, changes);
     }
 
     /// Row layout, highlighting and line pairing shared by all two-way cards.
@@ -1184,7 +1169,7 @@ impl DiffView {
         }
     }
 
-    /// One document's text after an edit (None once it is closed).
+    /// One document's text after an edit (None when clean or closed).
     pub fn set_document(&mut self, path: PathBuf, text: Option<String>, cx: &mut Context<Self>) {
         if self.revision.is_some() || self.docs.live.get(&path) == text.as_ref() {
             return;
@@ -1193,21 +1178,20 @@ impl DiffView {
             Some(text) => self.docs.live.insert(path.clone(), text),
             None => self.docs.live.remove(&path),
         };
-        if self
-            .card_for_path(&path)
-            .is_some_and(|ix| self.expanded.contains(&self.sources[ix].key))
-        {
-            self.rebuild(cx);
+        if let Some(ix) = self.sources.iter().position(|s| {
+            s.entry.is_some() && s.path.as_ref() == Some(&path) && self.expanded.contains(&s.key)
+        }) {
+            self.rebuild_card(ix, cx);
+            cx.notify();
         }
     }
 
-    /// The open document's text in place of the disk's, when it differs.
+    /// Called once per hunk while rendering. Dirty state comes from the
+    /// document, so there is no need to compare entire files per row.
     fn unsaved_text(&self, ix: usize) -> Option<&String> {
         let source = &self.sources[ix];
         source.entry.as_ref()?;
-        let disk = self.loaded_file(&source.key).ok()?.new.as_deref()?;
-        let live = self.docs.live.get(source.path.as_ref()?)?;
-        (!same_text(live, disk)).then_some(live)
+        self.docs.live.get(source.path.as_ref()?)
     }
 
     /// Whether card `ix`'s changes have a "»": a tracked file of the
@@ -1817,7 +1801,11 @@ impl Render for DiffView {
             .collect();
 
         let history = self.revision.is_some();
-        let refresh_error = self.revision.as_ref().and_then(|r| r.refresh_error.clone());
+        let refresh_error = self
+            .revision
+            .as_ref()
+            .and_then(|r| r.refresh_error.clone())
+            .or_else(|| self.reads.error.clone());
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(Self::revert_current))
@@ -3177,6 +3165,44 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_preview_finds_a_changed_child_not_a_similar_prefix() {
+        let path = Path::new("root");
+        let files = ["src2/wrong", "src/first", "src/nested/last"].map(|file| {
+            let path_of_file = path.join(file);
+            let mut s = DiffSource::file(path, &path_of_file);
+            s.path = Some(path_of_file.clone());
+            s.entry = Some(StatusEntry {
+                path: path_of_file,
+                status: Status::Modified,
+                old_path: None,
+                staged: false,
+                unstaged: true,
+            });
+            s
+        });
+        assert_eq!(working_card(&files, &path.join("src")), Some(1));
+        assert_eq!(working_card(&files, &path.join("src/nested")), Some(2));
+        assert_eq!(working_card(&files, &path.join("src/nested/last")), Some(2));
+        assert_eq!(working_card(&files, &path.join("sr")), None);
+    }
+
+    #[test]
+    fn revert_selection_belongs_to_the_displayed_text_and_ranges() {
+        let mut docs = DocTexts::default();
+        let texts = || ("a".into(), "b".into());
+        docs.remember(0, "f", texts(), false);
+        docs.current = Some((0, 0));
+        docs.remember(1, "g", texts(), false);
+        docs.remember(0, "f", texts(), true);
+        assert_eq!(docs.current, Some((0, 0)));
+        docs.remember(0, "f", ("a".into(), "c".into()), true);
+        assert_eq!(docs.current, None);
+        docs.current = Some((0, 0));
+        docs.remember(0, "f", ("a".into(), "c".into()), false);
+        assert_eq!(docs.current, None);
+    }
 
     #[test]
     fn preview_switches_keep_manual_cards_and_survive_a_refresh() {
