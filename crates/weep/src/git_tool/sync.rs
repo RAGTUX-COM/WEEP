@@ -11,10 +11,7 @@ impl GitTool {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let local: Vec<_> = self.commits.iter().collect();
-        let commits: Vec<_> = (0..local.len())
-            .map(|ix| commit_row(self, Lane::Local, &local, ix, theme, m, window, cx))
-            .collect();
+        let commits = commit_rows(self, Lane::Local, self.commits.iter(), theme, m, window, cx);
         let branch: SharedString = self.branch.clone().unwrap_or_default().into();
         let st = &self.stops;
         let chip_focused = st.chip.is_focused(window);
@@ -345,14 +342,8 @@ impl GitTool {
             )
             .into_any_element()
         };
-        let commits = |list: &[Commit], lane| {
-            let refs: Vec<_> = list.iter().collect();
-            (0..refs.len())
-                .map(|ix| {
-                    commit_row(self, lane, &refs, ix, theme, m, window, cx).into_any_element()
-                })
-                .collect::<Vec<_>>()
-        };
+        let commits =
+            |list: &[Commit], lane| commit_rows(self, lane, list.iter(), theme, m, window, cx);
         let mut body: Vec<gpui::AnyElement> = vec![branch_row(false)];
         if !self.sync.closed_local {
             body.extend(commits(&self.sync.outgoing, Lane::Outgoing));

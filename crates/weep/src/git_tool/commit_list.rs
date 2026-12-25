@@ -430,19 +430,17 @@ pub(super) enum Lane {
     Incoming,
 }
 
-pub(super) fn commit_row<T: CommitList>(
+pub(super) fn commit_rows<'a, T: CommitList>(
     source: &T,
     lane: Lane,
-    commits: &[&Commit],
-    ix: usize,
+    commits: impl ExactSizeIterator<Item = &'a Commit>,
     theme: &Theme,
     m: &Metrics,
     window: &Window,
     cx: &Context<T>,
-) -> gpui::Stateful<gpui::Div> {
-    let commit = commits[ix];
+) -> Vec<gpui::AnyElement> {
+    let count = commits.len();
     let history = lane == Lane::History;
-    let selected = source.selected_id() == Some(&commit.id);
     let focus = source.commit_focus().is_focused(window);
     let gap = m.git_rows_gap;
     let h = m.history_commit_height;
@@ -477,7 +475,6 @@ pub(super) fn commit_row<T: CommitList>(
             .h(px((bottom - top).max(0.)))
             .bg(color.opacity(0.56))
     };
-    let merge = commit.parents.len() > 1;
     let line_view = |s: String, color| {
         div()
             .h(px(line))
@@ -494,52 +491,62 @@ pub(super) fn commit_row<T: CommitList>(
         Lane::Outgoing => "git-out",
         Lane::Incoming => "git-in",
     };
-    let row = div()
-        .id(ElementId::NamedInteger(name.into(), ix as u64))
-        .flex_shrink_0()
-        .h(px(h))
-        .when(ix + 1 < commits.len(), |d| d.mb(px(gap)))
-        .pl(px(text_x))
-        .pr(px(m.panel_pad_x))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .rounded(px(m.popup_row_radius))
-        .when(selected, |d| {
-            d.bg(if focus {
-                theme.list_bg_focused
-            } else {
-                theme.list_bg_selected
-            })
+    let current = source.selected_id();
+    commits
+        .enumerate()
+        .map(|(ix, commit)| {
+            let selected = current == Some(&commit.id);
+            let merge = commit.parents.len() > 1;
+            let row = div()
+                .id(ElementId::NamedInteger(name.into(), ix as u64))
+                .flex_shrink_0()
+                .h(px(h))
+                .when(ix + 1 < count, |d| d.mb(px(gap)))
+                .pl(px(text_x))
+                .pr(px(m.panel_pad_x))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .rounded(px(m.popup_row_radius))
+                .when(selected, |d| {
+                    d.bg(if focus {
+                        theme.list_bg_focused
+                    } else {
+                        theme.list_bg_selected
+                    })
+                })
+                .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                .when(ix > 0, |row| row.child(rail(0., center - dot / 2.)))
+                .when(ix + 1 < count, |row| {
+                    row.child(rail(center + dot / 2., h + gap))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(x - dot / 2.))
+                        .top(px(center - dot / 2.))
+                        .size(px(dot))
+                        .rounded_full()
+                        .when(!merge, |d| d.bg(color))
+                        .when(merge, |d| {
+                            d.border(px(m.history_rail))
+                                .border_color(color)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(dot / 3.)).rounded_full().bg(color))
+                        }),
+                )
+                .child(
+                    line_view(subject(commit), theme.text_primary).font_weight(FontWeight::MEDIUM),
+                )
+                .child(line_view(
+                    format!("{}, {}", commit.author, weep_git::format_iso(&commit.date)),
+                    theme.text_secondary,
+                ));
+            source.hit_area(row, commit, cx).into_any_element()
         })
-        .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-        .when(ix > 0, |row| row.child(rail(0., center - dot / 2.)))
-        .when(ix + 1 < commits.len(), |row| {
-            row.child(rail(center + dot / 2., h + gap))
-        })
-        .child(
-            div()
-                .absolute()
-                .left(px(x - dot / 2.))
-                .top(px(center - dot / 2.))
-                .size(px(dot))
-                .rounded_full()
-                .when(!merge, |d| d.bg(color))
-                .when(merge, |d| {
-                    d.border(px(m.history_rail))
-                        .border_color(color)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px(dot / 3.)).rounded_full().bg(color))
-                }),
-        )
-        .child(line_view(subject(commit), theme.text_primary).font_weight(FontWeight::MEDIUM))
-        .child(line_view(
-            format!("{}, {}", commit.author, weep_git::format_iso(&commit.date)),
-            theme.text_secondary,
-        ));
-    source.hit_area(row, commit, cx)
+        .collect()
 }
 
 #[cfg(test)]

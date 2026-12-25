@@ -23,7 +23,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
-use commit_list::{commit_row, CommitList, Lane};
+use commit_list::{commit_rows, CommitList, Lane};
 pub(crate) use commit_list::{CommitAction, CommitKey, GitEdit};
 use gpui::{
     div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
@@ -2545,9 +2545,15 @@ impl Render for HistoryTool {
         if let (Some(ix), true) = (revealed, scroll_to) {
             self.scroll.scroll_to_item(ix);
         }
-        let commits: Vec<_> = (0..shown.len())
-            .map(|ix| commit_row(self, Lane::History, &shown, ix, &theme, &m, window, cx))
-            .collect();
+        let commits = commit_rows(
+            self,
+            Lane::History,
+            shown.into_iter(),
+            &theme,
+            &m,
+            window,
+            cx,
+        );
         self.reveal_pending = pending;
         let scope: SharedString = match &self.file {
             Some(f) => f

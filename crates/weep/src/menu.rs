@@ -326,11 +326,14 @@ fn offset_of(
         .sum()
 }
 
+type MatchLabels = std::sync::Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+type AppendMatch = Rc<dyn Fn(&mut Vec<MenuEntry>, String)>;
+
 /// Search a large list off the UI thread. Only the matching labels cross
 /// back to the menu, where their actions can capture views.
 pub(crate) struct MenuSearch {
-    pub find: std::sync::Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>,
-    pub add: Rc<dyn Fn(&mut Vec<MenuEntry>, String)>,
+    pub find: MatchLabels,
+    pub add: AppendMatch,
 }
 
 /// A filter menu's field and every row it filters.
