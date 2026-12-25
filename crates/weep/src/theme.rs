@@ -884,7 +884,11 @@ pub mod metrics {
     };
     pub const GIT_HEADER_GAP: f32 = 12.;
     pub const GIT_HEADER_HEIGHT: f32 = 24.;
-    pub const GIT_HEADER_PAD_X: f32 = 6.67;
+    pub const GIT_HEADER_PAD_X: f32 = if cfg!(target_os = "windows") {
+        6.
+    } else {
+        6.67
+    };
     pub const GIT_COUNT_GAP: f32 = 8.;
     pub const GIT_ROWS_GAP: f32 = 2.;
     pub const GIT_ROW: f32 = 26.;
@@ -893,7 +897,11 @@ pub mod metrics {
     pub const GIT_ROW_ACTION: f32 = 22.;
     pub const GIT_STATUS_X: f32 = 14.;
     pub const GIT_ICON_X: f32 = 34.;
-    pub const GIT_NAME_X: f32 = 46.67;
+    pub const GIT_NAME_X: f32 = if cfg!(target_os = "windows") {
+        46.
+    } else {
+        46.67
+    };
     pub const GIT_OLD_NAME_GAP: f32 = 6.67;
     /// Shared by Git, diffs, dialogs and Settings. Windows rounds the
     /// control separately from a Git row's remaining vertical space.
@@ -903,9 +911,13 @@ pub mod metrics {
     pub const CHECKBOX_RADIUS: f32 = 2.;
     pub const CHECKBOX_DASH: f32 = 8.;
     pub const CONTROL_BORDER: f32 = 1.;
-    pub const GIT_CHECKBOX_RIGHT: f32 = 6.67;
+    pub const GIT_CHECKBOX_RIGHT: f32 = if cfg!(target_os = "windows") {
+        6.
+    } else {
+        6.67
+    };
     pub const GIT_SPLIT_GAP: f32 = 2.;
-    pub const GIT_UNSYNCED_TOP: f32 = 8.;
+    pub const GIT_UNSYNCED_TOP: f32 = if cfg!(target_os = "windows") { 15. } else { 8. };
     pub const GIT_PUBLISH_INSET: f32 = if cfg!(target_os = "windows") {
         PANEL_PAD_X
     } else {
@@ -941,11 +953,19 @@ pub mod metrics {
     /// chip 5 under the header (the chevron centred 17 in, the chip at 32,
     /// its count after it, Push or Pull 60 wide at the right), the open
     /// chip's commits under it.
-    pub const GIT_SYNC_ROW: f32 = 42.;
-    pub const GIT_SYNC_GAP: f32 = 5.;
+    pub const GIT_SYNC_ROW: f32 = if cfg!(target_os = "windows") {
+        36.
+    } else {
+        42.
+    };
+    pub const GIT_SYNC_GAP: f32 = if cfg!(target_os = "windows") { 8. } else { 5. };
     pub const GIT_SYNC_BUTTON_WIDTH: f32 = 60.;
     pub const GIT_SYNC_RIGHT: f32 = 12.;
-    pub const GIT_SYNC_CHIP_X: f32 = 32.;
+    pub const GIT_SYNC_CHIP_X: f32 = if cfg!(target_os = "windows") {
+        26.
+    } else {
+        32.
+    };
     /// An unsynced commit's blue dot (`icon.background.blue`) centred 24 in
     /// from the panel's padding, its text 33 in (tool-02).
     pub const GIT_SYNC_DOT_X: f32 = 14.67;
@@ -957,13 +977,15 @@ pub mod metrics {
     pub const GIT_COMMIT_TEXT_X: f32 = 30.67;
     // Dedicated log metrics: the old compact blocks are also used by Packages
     // and Snapshots. Windows measurements are in docs/fleet-probe.md.
+    pub const HISTORY_TEXT_HEIGHT: f32 = 12.;
+    pub const HISTORY_INSET: f32 = 6.;
     pub const HISTORY_COMMIT_HEIGHT: f32 = if cfg!(target_os = "windows") {
-        48.
+        2. * (HISTORY_COMMIT_LINE + HISTORY_INSET) - GIT_ROWS_GAP
     } else {
         GIT_COMMIT_ROW - GIT_ROWS_GAP
     };
     pub const HISTORY_COMMIT_LINE: f32 = if cfg!(target_os = "windows") {
-        18.
+        HISTORY_TEXT_HEIGHT + HISTORY_INSET
     } else {
         GIT_COMMIT_LINE
     };
@@ -989,7 +1011,11 @@ pub mod metrics {
     pub const HISTORY_CHIP_ICON_GAP: f32 = 3.;
     pub const HISTORY_CHIP_RADIUS: f32 = 4.;
     pub const HISTORY_SCOPE_MAX_WIDTH: f32 = 192.;
-    pub const HISTORY_ROWS_GAP: f32 = 8.67;
+    pub const HISTORY_ROWS_GAP: f32 = if cfg!(target_os = "windows") {
+        HISTORY_INSET
+    } else {
+        8.67
+    };
     /// The blame column (`git/toggle-blame`; `editor/blame.rs`). Its width
     /// follows its text (M10 git pass, `blame-01`): the dates right-aligned
     /// in a column as wide as the widest, `BLAME_AUTHOR_GAP` to the authors,
@@ -1564,6 +1590,13 @@ pub mod metrics {
     /// kept for WEEP's four is an estimate (Fleet's may follow its rows).
     pub const GEAR_MENU_WIDTH: f32 = 282.;
     pub const MENU_SHORTCUT_GAP: f32 = 40.;
+    /// In the Windows commit menu the submenu chevron sits closer to the
+    /// longest label than a shortcut. See the Windows log measurements.
+    pub const MENU_SUBMENU_GAP: f32 = if cfg!(target_os = "windows") {
+        28.
+    } else {
+        MENU_SHORTCUT_GAP
+    };
     /// The separator on Linux (Fleet 1.48.261 at scale 2, 2026-12-18, the
     /// menu lane's `f-file.png`): one device px of `popup.border` (#414245)
     /// inset 8 from the frame's outer edge at both sides, 6 above it and 6
@@ -2920,6 +2953,7 @@ scaled_metrics!(
     menu_row_pad_x = MENU_ROW_PAD_X,
     menu_min_width = MENU_MIN_WIDTH,
     menu_shortcut_gap = MENU_SHORTCUT_GAP,
+    menu_submenu_gap = MENU_SUBMENU_GAP,
     menu_separator_pad = MENU_SEPARATOR_PAD,
     menu_separator_inset = MENU_SEPARATOR_INSET,
     menu_shadow_y = MENU_SHADOW_Y,
@@ -3262,21 +3296,51 @@ impl Metrics {
         }
     }
 
+    pub fn for_menu(window: &Window, cx: &gpui::App) -> Self {
+        let m = *cx.global::<Metrics>();
+        if cfg!(target_os = "windows") {
+            m.windows_menu(window.scale_factor())
+        } else {
+            m
+        }
+    }
+
+    fn windows_menu(mut self, scale: f32) -> Self {
+        // Use the very same snapped values for painting, clipping and layout.
+        // GPUI rounds each pad individually when laying out the rows.
+        let snap = |length: f32| (length * scale).round() / scale;
+        self.popup_pad = snap(self.popup_pad);
+        self.icon_size = snap(self.icon_size);
+        self.menu_row_pad_x = snap(self.menu_row_pad_x);
+        self.menu_row_height = self.icon_size + 2. * self.popup_pad;
+        self.menu_separator_pad = self.popup_pad;
+        self.menu_submenu_gap = snap(self.menu_submenu_gap);
+        self.menu_shortcut_gap = snap(self.menu_shortcut_gap);
+        self
+    }
+
     fn windows_controls(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let space = snap(self.git_row - self.checkbox);
         self.checkbox = snap(self.checkbox);
         self.git_row = self.checkbox + space;
-        self.history_commit_line = snap(self.history_commit_line);
-        self.history_commit_height = 2. * self.history_commit_line + snap(12. * self.zoom);
+        // Fleet rounds the text, leading and outer space separately. Subtract
+        // the gap from the wash so its margin never changes the row pitch.
+        let inset = snap(metrics::HISTORY_INSET * self.zoom);
+        self.git_rows_gap = snap(self.git_rows_gap);
+        self.history_commit_line = snap(metrics::HISTORY_TEXT_HEIGHT * self.zoom) + inset;
+        self.history_commit_height = 2. * (self.history_commit_line + inset) - self.git_rows_gap;
         self.history_commit_dot = snap(self.history_commit_dot);
-        self.history_rows_gap = snap(6. * self.zoom);
-        self.git_sync_chip_x = snap(26. * self.zoom);
-        self.git_sync_gap = snap(6. * self.zoom);
-        self.git_sync_right = snap(12. * self.zoom);
-        self.git_sync_row = snap(40. * self.zoom);
-        self.git_unsynced_top = snap(14. * self.zoom);
-        self.git_checkbox_right = snap(6. * self.zoom);
+        self.history_rows_gap = snap(self.history_rows_gap);
+        self.history_filter_gap = snap(self.history_filter_gap);
+        self.git_field_height = snap(self.git_field_height);
+        self.git_header_height = snap(self.git_header_height);
+        self.git_sync_chip_x = snap(self.git_sync_chip_x);
+        self.git_sync_gap = snap(self.git_sync_gap);
+        self.git_sync_right = snap(self.git_sync_right);
+        self.git_sync_row = snap(self.git_sync_row);
+        self.git_unsynced_top = snap(self.git_unsynced_top);
+        self.git_checkbox_right = snap(self.git_checkbox_right);
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
         self
@@ -4833,6 +4897,37 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn windows_menu_uses_the_rendered_row_and_separator_heights() {
+        for (zoom, row, height) in [(0.8, 23., 170.), (1., 28., 206.), (1.1, 32., 236.)] {
+            let m = Metrics::at(zoom).windows_menu(1.);
+            assert_eq!(m.menu_row_height, row);
+            // Six commands, two separators, one inset on each side.
+            assert_eq!(
+                6. * m.menu_row_height + 2. * (2. * m.menu_separator_pad + 1.) + 2. * m.popup_pad,
+                height,
+            );
+        }
+    }
+
+    #[test]
+    fn history_row_pitch_matches_fleet_without_accumulating_gaps() {
+        for (zoom, line, pitch) in [
+            (0.8, 15., 40.),
+            (0.9, 16., 42.),
+            (1., 18., 48.),
+            (1.1, 20., 54.),
+            (1.2, 21., 56.),
+            (1.3, 24., 64.),
+            (1.5, 27., 72.),
+            (1.7, 30., 80.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!(m.history_commit_line, line);
+            assert_eq!(m.history_commit_height + m.git_rows_gap, pitch);
         }
     }
 

@@ -3927,56 +3927,61 @@ impl Workspace {
                     }
                 }
                 None => d
-                    .child(
-                        div()
-                            .size(px(m.icon_size))
-                            .flex_shrink_0()
-                            .mr(px(m.editor_tab_icon_gap))
-                            .relative()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .when(close_left, |d| d.group_hover("tab", |s| s.invisible()))
-                                    .children(
-                                        icon_path
-                                            .map(|p| icon(p, m.icon_size, theme.icon_secondary)),
-                                    ),
-                            )
-                            .when(close_left, |d| {
-                                d.child(
+                    .when(icon_path.is_some() || close_left, |d| {
+                        d.child(
+                            div()
+                                .size(px(m.icon_size))
+                                .flex_shrink_0()
+                                .mr(px(m.editor_tab_icon_gap))
+                                .relative()
+                                .child(
                                     div()
-                                        .id("tab-close-left")
-                                        .group("tab-close-left")
                                         .absolute()
                                         .inset_0()
-                                        .invisible()
-                                        .group_hover("tab", |s| s.visible())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click({
-                                            let close = close.clone();
-                                            move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                close.update(cx, |this, cx| {
-                                                    this.close_tab_at(p, ix, window, cx)
-                                                });
-                                            }
+                                        .when(close_left, |d| {
+                                            d.group_hover("tab", |s| s.invisible())
                                         })
-                                        .child(
-                                            icon(
-                                                "expui/general/closeSmall",
-                                                m.icon_size,
-                                                theme.tab_close_icon,
-                                            )
-                                            .group_hover("tab-close-left", move |s| {
-                                                s.text_color(close_hovered)
+                                        .children(
+                                            icon_path.map(|p| {
+                                                icon(p, m.icon_size, theme.icon_secondary)
                                             }),
                                         ),
                                 )
-                            }),
-                    )
+                                .when(close_left, |d| {
+                                    d.child(
+                                        div()
+                                            .id("tab-close-left")
+                                            .group("tab-close-left")
+                                            .absolute()
+                                            .inset_0()
+                                            .invisible()
+                                            .group_hover("tab", |s| s.visible())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_click({
+                                                let close = close.clone();
+                                                move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    close.update(cx, |this, cx| {
+                                                        this.close_tab_at(p, ix, window, cx)
+                                                    });
+                                                }
+                                            })
+                                            .child(
+                                                icon(
+                                                    "expui/general/closeSmall",
+                                                    m.icon_size,
+                                                    theme.tab_close_icon,
+                                                )
+                                                .group_hover("tab-close-left", move |s| {
+                                                    s.text_color(close_hovered)
+                                                }),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         crate::tool_tab::label(title, selected)
                             .when(preview, |d| d.italic())

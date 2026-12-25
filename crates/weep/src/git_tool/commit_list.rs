@@ -376,7 +376,7 @@ pub(super) fn commit_row<T: CommitList>(
         .id(ElementId::NamedInteger(name.into(), ix as u64))
         .flex_shrink_0()
         .h(px(h))
-        .mb(px(gap))
+        .when(ix + 1 < commits.len(), |d| d.mb(px(gap)))
         .pl(px(text_x))
         .pr(px(m.panel_pad_x))
         .flex()
@@ -412,7 +412,7 @@ pub(super) fn commit_row<T: CommitList>(
                         .child(div().size(px(dot / 3.)).rounded_full().bg(color))
                 }),
         )
-        .child(line_view(subject(commit), theme.text_primary))
+        .child(line_view(subject(commit), theme.text_primary).font_weight(FontWeight::MEDIUM))
         .child(line_view(
             format!("{}, {}", commit.author, weep_git::format_iso(&commit.date)),
             theme.text_secondary,

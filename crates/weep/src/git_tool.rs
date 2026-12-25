@@ -1306,6 +1306,11 @@ impl Render for GitTool {
             .git_checkbox_right
             .max(scrollbar::zone(m.scrollbar_thumb, &m) - m.panel_pad_x);
         let selected = self.selected.clone();
+        let selection = if self.focus_handle.is_focused(window) {
+            theme.list_bg_focused
+        } else {
+            theme.list_bg_selected
+        };
         // The conflicted files first, a section of their own.
         let mut shown: Vec<&StatusEntry> = self.entries.iter().collect();
         shown.sort_by_key(|e| e.status != Status::Conflict);
@@ -1334,7 +1339,7 @@ impl Render for GitTool {
                     .items_center()
                     .pl(px(depth as f32 * m.git_tree_indent))
                     .rounded(px(m.popup_row_radius))
-                    .when(is_selected, |d| d.bg(theme.list_bg_selected))
+                    .when(is_selected, |d| d.bg(selection))
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |event, window, cx| {
                         open.update(cx, |this, cx| {
@@ -1397,7 +1402,7 @@ impl Render for GitTool {
                 .items_center()
                 .pl(px(depth as f32 * m.git_tree_indent))
                 .rounded(px(m.popup_row_radius))
-                .when(is_selected, |d| d.bg(theme.list_bg_selected))
+                .when(is_selected, |d| d.bg(selection))
                 .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                 .on_click(move |_, _, cx| {
                     let dir = dir.clone();
@@ -1493,7 +1498,7 @@ impl Render for GitTool {
                 .collect()
         };
         let rows = list(&shown, 0, true);
-        // A section's header: a 24 px washed row; "Resolve conflicts" has
+        // A section's header: a 24 px row; "Resolve conflicts" has
         // Fleet's 12 px red circle with a white "!" before it.
         let section = |title: &'static str, count: usize, alarm: bool| {
             div()
@@ -1613,7 +1618,10 @@ impl Render for GitTool {
             .when(!check_all_focused, |d| {
                 crate::list::keys(d.key_context(crate::list::context("GitChangedFiles")), cx)
             })
-            .child(header.mb(px(m.git_rows_gap)).bg(theme.list_bg_selected))
+            .child(header.mb(px(m.git_rows_gap)).when(
+                check_all_focused || (self.selected.is_none() && self.selected_dir.is_none()),
+                |d| d.bg(theme.list_bg_selected),
+            ))
             .children(rows);
         let rows_list = git_list(rows_list, "git-rows-bar", &self.scroll, &theme, &m)
             .flex_basis(px(0.))
@@ -1768,6 +1776,7 @@ impl Render for GitTool {
             .child(
                 div()
                     .h(px(m.git_split_gap))
+                    .mx(px(m.panel_pad_x))
                     .flex_shrink_0()
                     .bg(theme.background_primary),
             )
@@ -2084,7 +2093,7 @@ impl GitTool {
                         .flex()
                         .items_center()
                         .rounded(px(m.button_radius))
-                        .border_1()
+                        .border(px(m.control_border))
                         .border_color(border)
                         .text_color(text)
                         .child(crate::label::fitted(name).middle()),
@@ -2728,6 +2737,7 @@ impl Render for HistoryTool {
                     .px(px(m.panel_pad_x))
                     .child(
                         crate::search_tool::frame(focused, window, &theme, &m)
+                            .when(!focused, |d| d.border(px(m.control_border)))
                             .h(px(m.git_field_height))
                             .gap(px(m.popup_row_icon_gap))
                             .child(icon(

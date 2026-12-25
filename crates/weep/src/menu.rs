@@ -943,15 +943,10 @@ impl ContextMenu {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
-    /// How far the frame's own edge adds to the pads, from its outer edge
-    /// to the rows: on Linux nothing, Fleet's rows sitting `POPUP_PAD` in
-    /// from the frame's outer edge, its border one device px inside that
-    /// (the gear menu: the first row 6 under the frame's top, the hover
-    /// wash 6 in at each side, 2026-12-14; borders 0.5, 2026-12-18);
-    /// elsewhere the 1 px border outside the pads, as the Windows passes
-    /// left it.
+    /// With the Windows and Linux skins a plain menu's pad starts at the
+    /// outer edge. The border occupies part of it, not another two pixels.
     fn edge(&self) -> f32 {
-        if cfg!(target_os = "linux") {
+        if cfg!(target_os = "linux") || (cfg!(target_os = "windows") && self.filter.is_none()) {
             0.
         } else {
             1.
@@ -1112,7 +1107,7 @@ impl ContextMenu {
                 }
                 MenuEntry::Submenu { label, .. } => {
                     measure(label)
-                        + px(m.menu_shortcut_gap)
+                        + px(m.menu_submenu_gap)
                         + px(m.icon_size)
                         + if room {
                             px(m.menu_dot_slot + m.popup_row_icon_gap)
@@ -1132,17 +1127,20 @@ impl ContextMenu {
         } else {
             0.
         };
-        // The frame's 1 px border is outside the plain menu's pads (a boxed
-        // filter's pads count from the outer edge). Without it the widest row
-        // was 2 px short of its own text and its label ended in "…"
-        // ("Toggle Bottom Pa…" in View). An estimate: Fleet's widest row not
-        // measured (`docs/fleet-probe.md`).
+        // Use the frame's actual inset, including the border only where
+        // it adds to the padding (the boxed field already includes it).
         let border = if self.boxed_filter() {
             0.
         } else {
             2. * self.edge()
         };
-        widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent)
+        let width = widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent);
+        if cfg!(target_os = "windows") {
+            let scale = window.scale_factor();
+            (width * scale).ceil() / scale
+        } else {
+            width
+        }
     }
 }
 
@@ -1152,7 +1150,7 @@ impl Render for ContextMenu {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_menu(window, cx);
         let entity = cx.entity();
         let viewport = window.viewport_size();
         self.border = f32::from(crate::theme::popup_border(window));
@@ -1435,7 +1433,7 @@ impl Render for ContextMenu {
                         .when(submenu, |d| {
                             d.child(
                                 icon("weep/menu-chevron", m.icon_size, text_color)
-                                    .ml(px(m.menu_shortcut_gap)),
+                                    .ml(px(m.menu_submenu_gap)),
                             )
                         })
                         .into_any_element()

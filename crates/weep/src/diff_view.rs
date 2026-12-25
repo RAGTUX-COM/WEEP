@@ -1768,8 +1768,12 @@ impl DiffView {
                     })
             })
             .when(open && revision.is_none(), |d| {
-                d.bg(theme.list_bg_focused)
-                    .rounded_t(px(m.diff_card_radius))
+                d.bg(if self.list_focused && self.cursor == Some(ix) {
+                    theme.list_bg_focused
+                } else {
+                    theme.list_bg_selected
+                })
+                .rounded_t(px(m.diff_card_radius))
             })
             .when(!open && revision.is_none(), |d| {
                 d.border_b_1()
@@ -1875,11 +1879,7 @@ impl DiffView {
                         let path = path.clone();
                         open_entity.update(cx, |_, cx| cx.emit(DiffViewEvent::Open(path)));
                     })
-                    .child(icon(
-                        "expui/general/edit",
-                        m.icon_size,
-                        theme.icon_secondary,
-                    )),
+                    .child(icon("expui/general/edit", m.icon_size, theme.icon_primary)),
                 move |_, cx| cx.emit(DiffViewEvent::Open(press_path.clone())),
                 cx,
             );
