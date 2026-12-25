@@ -109,6 +109,7 @@ impl Render for DragGhost {
             .bg(theme.popup_bg)
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .text_color(theme.list_text)
             .child(icon(self.icon, m.icon_size, theme.icon_secondary))
             .child(self.title.clone())
@@ -1709,6 +1710,9 @@ impl FileTree {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(text_color)
+                                .when(is_root && cfg!(target_os = "windows"), |d| {
+                                    d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
                                 .children(marked.into_iter().enumerate().flat_map(|(i, n)| {
                                     let separator = (i > 0).then(|| {
                                         div()
@@ -2142,6 +2146,7 @@ pub(crate) fn search_field(
             .rounded(px(m.input_radius))
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .text_color(theme.input_text)
             .child(crate::dialog::focus_ring(
                 border,

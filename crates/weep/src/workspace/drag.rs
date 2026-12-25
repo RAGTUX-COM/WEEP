@@ -162,7 +162,11 @@ fn covered_tab(
     let label = |bold: bool| {
         div()
             .whitespace_nowrap()
-            .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if bold {
+                FontWeight::SEMIBOLD
+            } else {
+                crate::theme::UI_LABEL_WEIGHT
+            })
             .shadow(vec![smudge(text.opacity(GHOST_FROST_INK), sigma, inset)])
             .child(tab.title.clone())
     };

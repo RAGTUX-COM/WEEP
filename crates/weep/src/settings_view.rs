@@ -2526,7 +2526,6 @@ impl SettingsView {
                     d.border_color(theme.tab_border_selected_focused)
                         .bg(theme.tab_bg_selected_focused)
                         .text_color(theme.tab_text_selected)
-                        .font_weight(FontWeight::SEMIBOLD)
                 } else {
                     d.border_color(gpui::transparent_black())
                         .text_color(theme.text_primary)
@@ -2537,13 +2536,17 @@ impl SettingsView {
             // ring and caret through a click on a chip.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(label),
-            )
+            .map(|d| match scope {
+                Scope::Global => d.child(crate::tool_tab::label(label, shown)),
+                Scope::Workspace => d.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .when(shown, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(label),
+                ),
+            })
             .children(count.map(|n| {
                 div()
                     .ml(px(m.settings_badge_gap))
@@ -3125,6 +3128,7 @@ impl Render for SettingsView {
             .px(px(m.settings_column_inset))
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .text_color(theme.text_primary)
             .child(
                 div()

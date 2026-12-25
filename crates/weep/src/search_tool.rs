@@ -1089,6 +1089,7 @@ impl Render for SearchTool {
         let width = self.width.clone();
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("SearchTool"))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))

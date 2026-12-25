@@ -1760,6 +1760,7 @@ impl Render for GitTool {
             .flex_col()
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             // Grow above the split, leaving the unsynced header in place.
             .child(
                 div()
@@ -2903,6 +2904,7 @@ impl Render for HistoryTool {
             .flex_col()
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .child(
                 div()
                     .flex_shrink_0()

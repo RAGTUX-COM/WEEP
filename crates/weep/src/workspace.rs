@@ -1006,7 +1006,11 @@ impl Render for TabGhost {
                 &theme,
                 &m,
             )
-            .when(self.selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if self.selected {
+                FontWeight::SEMIBOLD
+            } else {
+                crate::theme::UI_LABEL_WEIGHT
+            })
         };
         div()
             .child(

@@ -14,6 +14,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use weep_theme::Color;
 
+/// Windows Fleet labels have a smaller jump in stroke weight on selection
+/// than Inter Regular to Semibold. This is UI text, not editor content.
+pub const UI_LABEL_WEIGHT: FontWeight = if cfg!(target_os = "windows") {
+    FontWeight::MEDIUM
+} else {
+    FontWeight::NORMAL
+};
+
 /// Fleet's sizes, in logical pixels at zoom 1.0. Measured on Fleet 1.48.261
 /// rendering at 2.76 device pixels per logical pixel (display 1.38 × zoom 2.0)
 /// on KDE, then at 1.5 (display 1.5 × zoom 1.0) on Windows; see

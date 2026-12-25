@@ -4,10 +4,9 @@
 use gpui::{div, prelude::*, Div, FontWeight, SharedString};
 
 /// The label lays out its text semibold in both states, as the selected
-/// tab shows it (Windows probe: 3 px wider than regular). Unselected, that
-/// text is invisible and the regular one is centred over it, so selecting a
-/// tab moves none of its neighbours. Styles set on the returned div
-/// (italic, a strike) reach both.
+/// tab shows it. The unselected label is centred over the same box, so
+/// switching tabs never shifts their neighbours. Both labels inherit
+/// italic and strikethrough.
 pub fn label(text: SharedString, selected: bool) -> Div {
     div()
         .relative()
@@ -27,6 +26,7 @@ pub fn label(text: SharedString, selected: bool) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .font_weight(crate::theme::UI_LABEL_WEIGHT)
                     .child(text),
             )
         })

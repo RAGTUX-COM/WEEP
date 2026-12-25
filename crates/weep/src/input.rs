@@ -1005,15 +1005,20 @@ impl TextInput {
         };
         let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
         let font_size = tui.map(|c| c.font_size).unwrap_or(m.ui_font_size);
+        let mono = self.mono || tui.is_some();
         let font = Font {
-            family: if self.mono || tui.is_some() {
+            family: if mono {
                 theme.mono_font.clone()
             } else {
                 theme.ui_font.clone()
             },
             features: FontFeatures::default(),
             fallbacks: None,
-            weight: FontWeight::NORMAL,
+            weight: if mono {
+                FontWeight::NORMAL
+            } else {
+                crate::theme::UI_LABEL_WEIGHT
+            },
             style: FontStyle::Normal,
         };
         let color = if placeholder {

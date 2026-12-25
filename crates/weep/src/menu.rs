@@ -26,9 +26,9 @@ use std::rc::Rc;
 
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
-    TextRun, WeakEntity, Window,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, Hsla,
+    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Subscription, TextRun,
+    WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -1104,7 +1104,7 @@ impl ContextMenu {
         let font = Font {
             family: theme.ui_font.clone(),
             features: FontFeatures::default(),
-            weight: FontWeight::NORMAL,
+            weight: crate::theme::UI_LABEL_WEIGHT,
             style: FontStyle::Normal,
             fallbacks: None,
         };
@@ -1611,6 +1611,7 @@ impl Render for ContextMenu {
             .bg(theme.popup_bg)
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
+            .font_weight(crate::theme::UI_LABEL_WEIGHT)
             .text_color(theme.popup_text)
             .shadow(vec![BoxShadow {
                 color: theme.shadow_medium,

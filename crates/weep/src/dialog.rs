@@ -388,6 +388,7 @@ pub(crate) fn button_frame(
         .id(id)
         .h(px(m.button_height))
         .px(px(m.text_button_pad_x + m.button_pad_x))
+        .font_weight(crate::theme::UI_LABEL_WEIGHT)
         .flex_shrink_0()
         .flex()
         .items_center()
