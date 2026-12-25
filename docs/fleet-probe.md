@@ -15,7 +15,7 @@ Fleet is closed source, but its distribution is a plain tarball
 | --- | --- | --- |
 | Themes: `dark`, `dark_purple`, `light` | `fleet/themes/*.json` in `lib/app/code-cache/*/fleet.themes-1.48.261.jar` | the file format is WEEP's theme format (`weep-theme`); the values of the keys WEEP paints from are the bundled themes in `crates/weep/assets/themes` |
 | Default keymap | `fleet/keymap/fleet.json` in `fleet.plugins.keymap.frontend-1.48.261.jar` | the file format is WEEP's keymap format (`weep-keymap`); the chords for the actions WEEP has are `crates/weep/assets/keymap/default.json` |
-| Fonts | `lib/app/fonts/Inter`, `lib/app/fonts/JetBrainsMono` (both SIL OFL) | bundled as `crates/weep/assets/fonts` (Inter's static faces come from the Inter release, JetBrains Mono from the Fleet tarball with its OFL.txt) |
+| Fonts | `lib/app/fonts/Inter`, `lib/app/fonts/JetBrainsMono` (both SIL OFL) | bundled in `crates/weep/assets/fonts`. Windows uses [Inter Variable 4.0](https://github.com/rsms/inter/releases/tag/v4.0), other platforms use the static Inter faces. JetBrains Mono comes from the Fleet tarball with its OFL.txt. |
 | Icons | 934 SVGs under `frontend/icons/{dark,light}/...` in `fleet.frontend.resources-1.48.261.jar` | **not copied**: their names and geometry (16 px, 1 px strokes, `#E0E1E4` on dark) told which open-source set to use; WEEP draws from JetBrains' Apache-licensed `expui` set plus its own drawings |
 | The user's settings | `~/.config/JetBrains/Fleet/settings.json` (`"theme"`, `"zoomLevel"`) | WEEP defaults to the theme named there, so it opens looking like the user's Fleet |
 
@@ -8523,6 +8523,11 @@ the rows ran from x=16 to 397. Painting the bottom fade across the whole
 list covered the rounded corners. With the fade limited to the rows,
 the outer margins in both views agreed at all eight zoom levels. The
 partially visible commit at the bottom still faded into the panel.
+
+The two InterVariable TTFs in the 4.0 release match Fleet's Windows files
+byte for byte. After registering them, DirectWrite exposes the family to
+GPUI as `Inter Variable Text`. Requesting `Inter Variable` resolved to Segoe UI
+on the test machine. Check the family before comparing weights.
 
 To compare weight, render the same word against a uniform background in
 the same position, active and inactive. Sum the positive difference from
