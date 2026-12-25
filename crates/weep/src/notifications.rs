@@ -61,9 +61,7 @@ pub struct Notification {
     /// A link under the text ("Restore" after a branch's Delete, M10
     /// branch-menu lane); a click runs it and the notification goes.
     pub link: Option<NotificationLink>,
-    /// The message shown whole in a card, not cut at three lines: words
-    /// whose point is a path at their end (WEEP's own; a toolchain gone
-    /// from the disk and the one found in its place).
+    /// Also show the full message in the toast, e.g. a toolchain's new path.
     pub whole: bool,
 }
 
@@ -75,6 +73,28 @@ pub type LinkFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct NotificationLink {
     pub label: SharedString,
     pub run: LinkFn,
+}
+
+/// GPUI splits on LF. Git and Windows tools can also send CRLF and bare CR.
+fn notification_text(text: impl Into<SharedString>) -> SharedString {
+    let text = text.into();
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text
+    }
+}
+
+/// GPUI's line clamp alone stops wrapping and clips the rest of the last
+/// line. Request ellipsis for previews and let the scrollable cards wrap fully.
+fn wrapped_text(text: SharedString, preview_lines: Option<usize>) -> gpui::Div {
+    div()
+        .min_w_0()
+        .whitespace_normal()
+        .when_some(preview_lines, |d, lines| {
+            d.line_clamp(lines).text_ellipsis()
+        })
+        .child(text)
 }
 
 impl std::fmt::Debug for NotificationLink {
@@ -156,8 +176,8 @@ impl Notifications {
             Notification {
                 id,
                 level,
-                title: title.into(),
-                message: message.map(Into::into),
+                title: notification_text(title),
+                message: message.map(notification_text),
                 read: false,
                 time: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -208,14 +228,14 @@ impl Notifications {
         let id = self.push(level, title, message, cx);
         if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
             n.link = Some(NotificationLink {
-                label: link.0,
+                label: notification_text(link.0),
                 run: link.1,
             });
         }
         id
     }
 
-    /// Shows notification `id`'s message whole in its cards.
+    /// Shows notification `id`'s message whole even in the toast.
     pub fn show_whole(&mut self, id: u64) {
         if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
             n.whole = true;
@@ -358,8 +378,8 @@ impl Notifications {
 
     /// A notification's content as Fleet lays it in a toast and in the
     /// popup's cards (M10 pass): the level's 16 px icon on the first line,
-    /// 8 to the text; the title semibold, at most two lines; the message in
-    /// the same colour, at most three, on a box reaching 4 px left of and
+    /// 8 to the text; the title semibold, at most two lines in a toast; the
+    /// message up to three in a toast, on a box reaching 4 px left of and
     /// above the text and 4 under it, to the content's right edge, that the
     /// pointer washes (`notification.moreButton.background.hovered`). Lines
     /// are 18 apart.
@@ -375,17 +395,18 @@ impl Notifications {
         link_stop: Option<(FocusHandle, bool)>,
     ) -> gpui::Div {
         let hovered = theme.notification_bg_unread;
+        let toast = group == "toast";
         // more-11: "Restore" in `link.text.default` at the title's left,
         // its line 10.5 under the title's.
         let link = n.link.clone().map(|link| {
             let id = n.id;
             let run = link.run.clone();
-            let el = div()
+            let el = wrapped_text(link.label.clone(), None)
                 .id(ElementId::NamedInteger("notification-link".into(), id))
+                .max_w_full()
                 .mt(px(m.notification_link_gap))
                 .text_color(theme.link)
                 .cursor_pointer()
-                .child(link.label.clone())
                 .on_click({
                     let entity = entity.clone();
                     move |_, window, cx| {
@@ -443,21 +464,17 @@ impl Notifications {
                     .flex()
                     .flex_col()
                     .child(
-                        div()
+                        wrapped_text(n.title.clone(), toast.then_some(2))
                             .pr(px(title_reserve))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_clamp(2)
-                            .child(n.title.clone()),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(n.message.clone().map(|msg| {
-                        div()
+                        wrapped_text(msg, (toast && !n.whole).then_some(3))
                             .ml(px(-m.notification_message_pad))
                             .mt(px(-m.notification_message_pad))
                             .p(px(m.notification_message_pad))
                             .rounded(px(m.button_radius))
-                            .when(!n.whole, |d| d.line_clamp(3))
                             .group_hover(group, move |s| s.bg(hovered))
-                            .child(msg)
                     }))
                     .children(link),
             )
@@ -1259,6 +1276,27 @@ impl Render for Notifications {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_output_keeps_blank_lines_and_the_full_command() {
+        let command = r#"git diff -- "C:\Мой проект\src\a-very-long-directory-name\file.rs""#;
+        let output = notification_text(format!("Git\r\n\r\n  {command}\rfailed"));
+        assert_eq!(&*output, format!("Git\n\n  {command}\nfailed"));
+    }
+
+    #[test]
+    fn only_a_limited_preview_ellipsizes_wrapped_text() {
+        for limit in [None, Some(2), Some(3)] {
+            let mut block = wrapped_text("npm install -g @vtsls/language-server".into(), limit);
+            let style = block.text_style();
+            assert_eq!(style.white_space, Some(gpui::WhiteSpace::Normal));
+            assert_eq!(style.line_clamp, limit);
+            assert_eq!(
+                style.text_overflow,
+                limit.map(|_| gpui::TextOverflow::Truncate("…".into()))
+            );
+        }
+    }
 
     #[test]
     fn times_print_as_fleets_cards() {
