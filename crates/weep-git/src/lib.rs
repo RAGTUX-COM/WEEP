@@ -35,11 +35,11 @@ pub use words::{line_pieces, word_diff, WordChange};
 /// What `git status` says about a file, folded to the states Fleet colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// Staged as new (`A`).
+    /// Staged as new or copied (`A`, `C`).
     Added,
     /// Changed in the index or the work tree (`M`, `T`).
     Modified,
-    /// Staged as renamed or copied (`R`, `C`); the new path carries it.
+    /// Staged as renamed (`R`); the new path carries it.
     Renamed,
     /// Deleted in the index or the work tree.
     Deleted,
@@ -58,8 +58,8 @@ impl Status {
             (b'?', b'?') => Status::Untracked,
             (b'!', b'!') => Status::Ignored,
             (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => Status::Conflict,
-            (b'R', _) | (b'C', _) => Status::Renamed,
-            (b'A', _) => Status::Added,
+            (b'R', _) => Status::Renamed,
+            (b'A' | b'C', _) => Status::Added,
             (b'D', _) | (_, b'D') => Status::Deleted,
             (b'M', _) | (b'T', _) | (_, b'M') | (_, b'T') => Status::Modified,
             _ => return None,
@@ -1166,10 +1166,55 @@ impl Repo {
         })
     }
 
+    /// Toggle only the hunks shown in the card. Row numbers can point to
+    /// different edits by the time the background task runs. For an
+    /// untracked file git has no patch, so compare its displayed text.
+    pub fn toggle_hunk(
+        &self,
+        entry: &StatusEntry,
+        change: &Change,
+        shown: &IndexDiff,
+        untracked_text: Option<&str>,
+    ) -> Result<()> {
+        let staging = shown
+            .staging(change)
+            .context("No matching change in the index diff")?;
+        let current = if shown.untracked {
+            let rel = self.relative(&entry.path);
+            let status = git(
+                &self.root,
+                &[
+                    LITERAL,
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    &rel,
+                ],
+            )?;
+            parse_status_entries(&status, &self.root).as_slice() == std::slice::from_ref(entry)
+                && Some(std::fs::read_to_string(&entry.path)?.as_str()) == untracked_text
+        } else {
+            self.index_diff(entry)? == *shown
+        };
+        anyhow::ensure!(
+            current,
+            "The file or index changed. Review the refreshed diff and try again."
+        );
+        match staging {
+            Staging::Staged => self.unstage_from(entry, change, shown),
+            Staging::Partly | Staging::Unstaged => self.stage_from(entry, change, shown),
+        }
+    }
+
     /// Stages the unstaged hunks within `change` (`git apply --cached`); an
     /// untracked file is added whole, as its one change is the file.
     pub fn stage_hunk(&self, entry: &StatusEntry, change: &Change) -> Result<()> {
-        let diff = self.index_diff(entry)?;
+        self.stage_from(entry, change, &self.index_diff(entry)?)
+    }
+
+    fn stage_from(&self, entry: &StatusEntry, change: &Change, diff: &IndexDiff) -> Result<()> {
         if diff.untracked {
             return self.stage(std::slice::from_ref(&entry.path));
         }
@@ -1182,7 +1227,10 @@ impl Repo {
     /// Takes the staged hunks within `change` out of the index (`git apply
     /// --cached --reverse`); the work tree keeps them.
     pub fn unstage_hunk(&self, entry: &StatusEntry, change: &Change) -> Result<()> {
-        let diff = self.index_diff(entry)?;
+        self.unstage_from(entry, change, &self.index_diff(entry)?)
+    }
+
+    fn unstage_from(&self, entry: &StatusEntry, change: &Change, diff: &IndexDiff) -> Result<()> {
         let (Some(patch), keep) = (&diff.staged, diff.staged_in(&change.old)) else {
             return Ok(());
         };
@@ -1485,6 +1533,7 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
         let old_path = if matches!(x, b'R' | b'C') {
             fields
                 .next()
+                .filter(|_| x == b'R')
                 .map(|old| root.join(String::from_utf8_lossy(old).to_string()))
         } else {
             None
@@ -1517,6 +1566,21 @@ impl Repo {
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
         Ok(parse_status_entries(&out, &self.root))
+    }
+
+    /// A file or group's checkbox stages the rest, or resets every path
+    /// already staged. Unchecking a rename must undo the deletion as well.
+    pub fn toggle_staging(&self, entries: &[&StatusEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+        if entries.iter().all(|e| e.fully_staged()) {
+            paths.extend(entries.iter().filter_map(|e| e.old_path.clone()));
+            self.unstage(&paths)
+        } else {
+            self.stage(&paths)
+        }
     }
 
     /// `git add` on the paths (the Git tool's checkboxes).
@@ -2323,6 +2387,113 @@ mod tests {
     }
 
     const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+    #[test]
+    fn unchecking_a_rename_unstages_both_paths_and_preserves_the_work_tree() {
+        let Some(t) = TestRepo::new(&[("old.txt", TEN), ("keep.txt", "a\n")]) else {
+            return;
+        };
+        t.git(&["mv", "old.txt", "new.txt"]);
+        t.write("keep.txt", "b\n");
+        t.git(&["add", "keep.txt"]);
+        let renamed = t.entry("new.txt");
+        t.repo.toggle_staging(&[&renamed]).unwrap();
+        assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "keep.txt\n");
+        assert_eq!(t.index("old.txt"), TEN);
+        assert!(!t.repo.root.join("old.txt").exists());
+        assert_eq!(t.read("new.txt"), TEN);
+    }
+
+    #[test]
+    fn unchecking_a_group_keeps_changes_to_the_source_of_a_copy_staged() {
+        let Some(t) = TestRepo::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]) else {
+            return;
+        };
+        t.git(&["mv", "a.txt", "moved.txt"]);
+        t.write("copy.txt", "b\n");
+        t.write("b.txt", "B\n");
+        t.git(&["add", "b.txt", "copy.txt"]);
+        // A copy's source comes as an extra field, just like a rename's.
+        let group =
+            parse_status_entries(b"C  copy.txt\0b.txt\0R  moved.txt\0a.txt\0", &t.repo.root);
+        assert_eq!(group.len(), 2);
+        t.repo.toggle_staging(&[&group[0], &group[1]]).unwrap();
+        assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "b.txt\n");
+        assert_eq!(t.index("b.txt"), "B\n");
+        assert_eq!(t.read("copy.txt"), "b\n");
+        assert_eq!(t.read("moved.txt"), "a\n");
+    }
+
+    #[test]
+    fn staging_a_stale_hunk_does_not_pick_up_replacement_text() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        t.write("f.txt", &TEN.replace('2', "two").replace('8', "eight"));
+        let (entry, changes) = t.changes("f.txt");
+        assert_eq!(changes.len(), 2);
+        let diff = t.repo.index_diff(&entry).unwrap();
+        t.write(
+            "f.txt",
+            &TEN.replace('2', "different").replace('8', "eight"),
+        );
+        let result = t.repo.toggle_hunk(&entry, &changes[0], &diff, None);
+        assert_eq!(t.index("f.txt"), TEN);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn toggling_one_hunk_rejects_an_old_index_and_keeps_other_hunks_out() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        t.write("f.txt", &TEN.replace('2', "two").replace('8', "eight"));
+        let (entry, changes) = t.changes("f.txt");
+        let before = t.repo.index_diff(&entry).unwrap();
+        let unrelated = Change {
+            old: 4..5,
+            new: 4..5,
+        };
+        assert!(t
+            .repo
+            .toggle_hunk(&entry, &unrelated, &before, None)
+            .is_err());
+        assert_eq!(t.index("f.txt"), TEN);
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &before, None)
+            .unwrap();
+        assert_eq!(t.index("f.txt"), TEN.replace('8', "eight"));
+        assert!(t
+            .repo
+            .toggle_hunk(&entry, &changes[0], &before, None)
+            .is_err());
+        assert_eq!(t.index("f.txt"), TEN.replace('8', "eight"));
+        let now = t.repo.index_diff(&entry).unwrap();
+        t.repo.toggle_hunk(&entry, &changes[1], &now, None).unwrap();
+        assert_eq!(t.index("f.txt"), TEN);
+    }
+
+    #[test]
+    fn toggling_an_untracked_hunk_does_not_overwrite_a_new_index_entry() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        t.write("new.txt", "initial\n");
+        let (entry, changes) = t.changes("new.txt");
+        let before = t.repo.index_diff(&entry).unwrap();
+        let toggle = || {
+            t.repo
+                .toggle_hunk(&entry, &changes[0], &before, Some("initial\n"))
+        };
+        t.write("new.txt", "replaced\n");
+        assert!(toggle().is_err());
+        assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "");
+        t.write("new.txt", "initial\n");
+        toggle().unwrap();
+        t.write("new.txt", "later\n");
+        assert!(toggle().is_err());
+        assert_eq!(t.index("new.txt"), "initial\n");
+    }
 
     #[test]
     fn stages_unstages_and_reverts_one_hunk() {

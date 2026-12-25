@@ -532,13 +532,7 @@ impl GitTool {
         if entries.is_empty() {
             return;
         }
-        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-        let result = if entries.iter().all(|e| e.fully_staged()) {
-            repo.unstage(&paths)
-        } else {
-            repo.stage(&paths)
-        };
-        match result {
+        match repo.toggle_staging(&entries) {
             Ok(()) => cx.emit(GitToolEvent::Changed),
             Err(e) => self.fail(e, cx),
         }
@@ -601,12 +595,7 @@ impl GitTool {
             cx.emit(GitToolEvent::Diff(path));
             return;
         }
-        let result = if entry.fully_staged() {
-            repo.unstage(&[path])
-        } else {
-            repo.stage(&[path])
-        };
-        match result {
+        match repo.toggle_staging(&[entry]) {
             Ok(()) => cx.emit(GitToolEvent::Changed),
             Err(e) => self.fail(e, cx),
         }
@@ -625,14 +614,7 @@ impl GitTool {
         if entries.is_empty() {
             return;
         }
-        let all_staged = entries.iter().all(|e| e.fully_staged());
-        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-        let result = if all_staged {
-            repo.unstage(&paths)
-        } else {
-            repo.stage(&paths)
-        };
-        match result {
+        match repo.toggle_staging(&entries) {
             Ok(()) => cx.emit(GitToolEvent::Changed),
             Err(e) => self.fail(e, cx),
         }
@@ -2991,32 +2973,6 @@ fn tui_chip(
 }
 
 impl GitTool {
-    /// Stages the listed files, or unstages them when all are staged.
-    fn toggle_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let entries: Vec<&StatusEntry> = self
-            .entries
-            .iter()
-            .filter(|e| paths.contains(&e.path) && e.status != Status::Conflict)
-            .collect();
-        if entries.is_empty() {
-            return;
-        }
-        let all_staged = entries.iter().all(|e| e.fully_staged());
-        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-        let result = if all_staged {
-            repo.unstage(&paths)
-        } else {
-            repo.stage(&paths)
-        };
-        match result {
-            Ok(()) => cx.emit(GitToolEvent::Changed),
-            Err(e) => self.fail(e, cx),
-        }
-    }
-
     /// The tool in the tui skin: the commit message on `input_bg`, the
     /// buttons, the changed files in sections (`── [x] Changes 3 ──`,
     /// `── [ ] Unversioned 1 ──`) with `[x] M ◆ name  dir` rows, then the
@@ -3225,7 +3181,7 @@ impl GitTool {
                             .hover(|s| s.text_color(theme.text_primary))
                             .on_click(move |_, _, cx| {
                                 let paths = paths.clone();
-                                toggle.update(cx, |this, cx| this.toggle_paths(paths, cx))
+                                toggle.update(cx, |this, cx| this.toggle_files(paths, cx))
                             })
                             .child(mark),
                     )

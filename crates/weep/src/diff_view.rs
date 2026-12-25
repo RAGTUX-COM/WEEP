@@ -7,7 +7,7 @@
 //! new numbers and text after it, 22 px rows, unchanged runs collapsed to a
 //! wavy separator, added rows washed in `diff.added`, and each change's
 //! first row carrying a checkbox in the new numbers' column that stages or
-//! unstages that change alone (`weep_git::Repo::stage_hunk`). Collapsed
+//! unstages that change alone (`weep_git::Repo::toggle_hunk`). Collapsed
 //! files are 42 px rows. `diff/two-files` and `diff/with-clipboard` show
 //! the same view over two texts of their own. A conflicted file's card
 //! shows Fleet's three panes instead (`diff_view/merge.rs`), whatever
@@ -35,6 +35,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use weep_git::{
     changes_from_ops, diff_lines, ops_from_hunks, Change, IndexDiff, LineOp, Repo, Staging, Status,
     StatusEntry,
@@ -235,7 +236,7 @@ struct Loaded {
     new: Option<String>,
     hunks: Option<Vec<weep_git::Hunk>>,
     /// The staged and unstaged hunks, for each change's checkbox.
-    index: Option<IndexDiff>,
+    index: Result<Arc<IndexDiff>, String>,
     /// An unmerged file's stages merged three ways, when conflicts show
     /// in three panes; the card draws this and none of the above.
     conflict: Option<weep_git::FileConflict>,
@@ -256,7 +257,7 @@ impl Loaded {
                     old: None,
                     new: None,
                     hunks: None,
-                    index: None,
+                    index: Err("Resolve conflicts before staging changes.".into()),
                     conflict: Some(conflict),
                 };
             }
@@ -274,7 +275,10 @@ impl Loaded {
             old,
             new,
             hunks: repo.file_diff(entry).ok(),
-            index: repo.index_diff(entry).ok(),
+            index: repo
+                .index_diff(entry)
+                .map(Arc::new)
+                .map_err(|e| format!("{e:#}")),
             conflict: None,
         }
     }
@@ -899,48 +903,60 @@ impl DiffView {
             }
             return;
         }
-        let result = if entry.fully_staged() {
-            repo.unstage(&[entry.path])
-        } else {
-            repo.stage(&[entry.path])
-        };
+        Self::staging_result(repo.toggle_staging(&[&entry]), cx);
+    }
+
+    fn staging_result(result: anyhow::Result<()>, cx: &mut Context<Self>) {
         if let Err(e) = result {
-            eprintln!("weep: {e:#}");
+            cx.emit(DiffViewEvent::Failed {
+                title: "Git staging failed".into(),
+                message: format!("{e:#}"),
+            });
         }
         cx.emit(DiffViewEvent::Changed);
     }
 
-    /// How much of change `hunk` of card `ix` the index holds, as its
-    /// checkbox shows it; the file's own state when git's diffs against the
-    /// index have no hunk there (an untracked file, a binary one, or rows
-    /// paired differently), where the checkbox stages the file.
-    fn hunk_state(&self, ix: usize, hunk: usize) -> (CheckState, Option<Staging>) {
+    /// Old rows stay visible during refresh, but a change's checkbox can
+    /// never stand in for the whole file's.
+    fn hunk_state(&self, ix: usize, hunk: usize) -> Result<CheckState, &str> {
         let source = &self.sources[ix];
-        // git's index diffs number the disk's rows, not an edited document's.
-        let staging = self
-            .loaded
+        let loaded = self.loaded.get(&source.key).ok_or("Refreshing changes…")?;
+        let diff = loaded.index.as_ref().map_err(String::as_str)?;
+        if self.unsaved_text(ix).is_some() {
+            return Ok(CheckState::of(source.entry.as_ref()));
+        }
+        match self
+            .changes
             .get(&source.key)
-            .filter(|_| self.unsaved_text(ix).is_none())
-            .and_then(|l| l.index.as_ref())
-            .zip(self.changes.get(&source.key).and_then(|c| c.get(hunk)))
-            .and_then(|(diff, change)| diff.staging(change));
-        let state = match staging {
-            Some(Staging::Staged) => CheckState::All,
-            Some(Staging::Partly) => CheckState::Some,
-            Some(Staging::Unstaged) => CheckState::Off,
-            None => CheckState::of(source.entry.as_ref()),
-        };
-        (state, staging)
+            .and_then(|changes| changes.get(hunk))
+            .and_then(|change| diff.staging(change))
+        {
+            Some(Staging::Staged) => Ok(CheckState::All),
+            Some(Staging::Partly) => Ok(CheckState::Some),
+            Some(Staging::Unstaged) => Ok(CheckState::Off),
+            None => Err("No matching change in the index diff"),
+        }
     }
 
-    /// A change's checkbox: stages what of it is not staged, or unstages it
-    /// when all of it is (git runs on the background executor); without
-    /// hunks of git's there, the file's checkbox.
-    fn hunk_toggle(&mut self, ix: usize, hunk: usize, cx: &mut Context<Self>) {
+    fn hunk_toggle(&mut self, ix: usize, hunk: usize, generation: u64, cx: &mut Context<Self>) {
+        if generation != self.load_generation {
+            return;
+        }
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let Some(entry) = self.sources[ix].entry.clone() else {
+        let source = &self.sources[ix];
+        let Some(loaded) = self.loaded.get(&source.key) else {
+            return;
+        };
+        let (Some(entry), Ok(shown), Some(change)) = (
+            source.entry.clone(),
+            loaded.index.as_ref().cloned(),
+            self.changes
+                .get(&source.key)
+                .and_then(|changes| changes.get(hunk))
+                .cloned(),
+        ) else {
             return;
         };
         // The card shows the document's edits (a "»" leaves one unsaved),
@@ -958,40 +974,19 @@ impl DiffView {
                 .and_then(|(find, path)| find(&path, cx));
             if let (Some(document), Some(path)) = (document, path) {
                 let settings = crate::settings::for_path(cx, &path).clone();
-                document.update(cx, |doc, cx| {
-                    if let Err(e) = doc.save(&[], &settings, cx) {
-                        eprintln!("weep: {e:#}");
-                    }
-                });
+                let result = document.update(cx, |doc, cx| doc.save(&[], &settings, cx));
+                Self::staging_result(result, cx);
             }
-            cx.emit(DiffViewEvent::Changed);
             return;
         }
-        let (state, staging) = self.hunk_state(ix, hunk);
-        let change = self
-            .changes
-            .get(&self.sources[ix].key)
-            .and_then(|c| c.get(hunk))
-            .cloned();
-        let (Some(_), Some(change)) = (staging, change) else {
-            self.stage_toggle(entry, cx);
-            return;
-        };
-        let unstage = state == CheckState::All;
+        let untracked_text = shown.untracked.then(|| loaded.new.clone()).flatten();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if unstage {
-                        repo.unstage_hunk(&entry, &change)
-                    } else {
-                        repo.stage_hunk(&entry, &change)
-                    }
+                    repo.toggle_hunk(&entry, &change, &shown, untracked_text.as_deref())
                 })
                 .await;
-            if let Err(e) = result {
-                eprintln!("weep: {e:#}");
-            }
-            let _ = this.update(cx, |_, cx| cx.emit(DiffViewEvent::Changed));
+            let _ = this.update(cx, |_, cx| Self::staging_result(result, cx));
         })
         .detach();
     }
@@ -1010,16 +1005,7 @@ impl DiffView {
         if entries.is_empty() {
             return;
         }
-        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-        let result = if entries.iter().all(|e| e.fully_staged()) {
-            repo.unstage(&paths)
-        } else {
-            repo.stage(&paths)
-        };
-        if let Err(e) = result {
-            eprintln!("weep: {e:#}");
-        }
-        cx.emit(DiffViewEvent::Changed);
+        Self::staging_result(repo.toggle_staging(&entries), cx);
     }
 }
 
@@ -1926,20 +1912,26 @@ impl DiffView {
                 // or unstages that change alone; its tooltip "Add" (hunk-03).
                 let hunk_box = match (*hunk, entry.is_some() && !self.merging()) {
                     (Some(h), true) => {
-                        let (state, _) = self.hunk_state(card, h);
+                        let state = self.hunk_state(card, h);
+                        let generation = self.load_generation;
                         Some(
-                            checkbox(
-                                ElementId::NamedInteger(
-                                    format!("diff-hunk-{card}").into(),
-                                    r as u64,
-                                ),
-                                state,
+                            crate::checkbox::square(
+                                state.unwrap_or(CheckState::Off),
+                                state.is_ok(),
                                 theme,
                                 m,
                             )
-                            .tooltip(Tooltip::text("Add"))
-                            .on_click(move |_, _, cx| {
-                                stage.update(cx, |this, cx| this.hunk_toggle(card, h, cx));
+                            .id(ElementId::NamedInteger(
+                                format!("diff-hunk-{card}").into(),
+                                r as u64,
+                            ))
+                            .tooltip(Tooltip::text(state.err().unwrap_or("Add").to_owned()))
+                            .when(state.is_ok(), |d| {
+                                d.cursor_pointer().on_click(move |_, _, cx| {
+                                    stage.update(cx, |this, cx| {
+                                        this.hunk_toggle(card, h, generation, cx)
+                                    });
+                                })
                             }),
                         )
                     }
@@ -2593,7 +2585,9 @@ impl DiffView {
                 let boxes = self.sources[card].entry.is_some() && !self.merging();
                 let mark = match (*hunk, boxes) {
                     (Some(h), true) => {
-                        let label = match self.hunk_state(card, h).0 {
+                        let state = self.hunk_state(card, h);
+                        let generation = self.load_generation;
+                        let label = match state.unwrap_or(CheckState::Off) {
                             CheckState::All => "[x]",
                             CheckState::Some => "[-]",
                             CheckState::Off => "[ ]",
@@ -2612,13 +2606,19 @@ impl DiffView {
                                             r as u64,
                                         ))
                                         .flex_shrink_0()
-                                        .cursor_pointer()
-                                        .text_color(theme.text_secondary)
-                                        .hover(|s| s.bg(theme.list_bg_hovered))
-                                        .on_click(move |_, _, cx| {
-                                            stage.update(cx, |this, cx| {
-                                                this.hunk_toggle(card, h, cx)
-                                            })
+                                        .map(|d| match state {
+                                            Ok(_) => d
+                                                .cursor_pointer()
+                                                .text_color(theme.text_secondary)
+                                                .hover(|s| s.bg(theme.list_bg_hovered))
+                                                .on_click(move |_, _, cx| {
+                                                    stage.update(cx, |this, cx| {
+                                                        this.hunk_toggle(card, h, generation, cx)
+                                                    })
+                                                }),
+                                            Err(reason) => d
+                                                .text_color(theme.text_disabled)
+                                                .tooltip(Tooltip::text(reason.to_owned())),
                                         })
                                         .child(label),
                                 )
