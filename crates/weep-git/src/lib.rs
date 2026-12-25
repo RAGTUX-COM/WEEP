@@ -12,7 +12,7 @@
 //! and nothing is coloured.
 
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -672,6 +672,9 @@ impl Repo {
     /// without a dialog elsewhere; the trash keeps WEEP's revert recoverable).
     pub fn revert(&self, entry: &StatusEntry) -> Result<()> {
         let rel = self.relative(&entry.path);
+        if entry.status != Status::Ignored {
+            self.check_revert_path(&entry.path, entry.status == Status::Deleted)?;
+        }
         match entry.status {
             Status::Untracked => trash_file(&entry.path),
             Status::Added => {
@@ -685,9 +688,10 @@ impl Repo {
                 let old = entry
                     .old_path
                     .as_ref()
-                    .map(|p| self.relative(p))
                     .ok_or_else(|| anyhow::anyhow!("a rename without its old path"))?;
-                git(&self.root, &[LITERAL, "reset", "--quiet", "--", &old, &rel])?;
+                self.check_revert_path(old, true)?;
+                let old = self.relative(old);
+                self.update_entries(&[entry], IndexAction::Revert)?;
                 git(
                     &self.root,
                     &[LITERAL, "checkout", "--quiet", "HEAD", "--", &old],
@@ -698,7 +702,7 @@ impl Repo {
                 Ok(())
             }
             Status::Modified | Status::Deleted | Status::Conflict => {
-                let _ = git(&self.root, &[LITERAL, "reset", "--quiet", "--", &rel]);
+                self.update_entries(&[entry], IndexAction::Revert)?;
                 git(
                     &self.root,
                     &[LITERAL, "checkout", "--quiet", "HEAD", "--", &rel],
@@ -707,6 +711,22 @@ impl Repo {
             }
             Status::Ignored => Ok(()),
         }
+    }
+
+    fn check_revert_path(&self, path: &Path, must_be_absent: bool) -> Result<()> {
+        check_file_name(&self.relative(path))?;
+        let mut current = self.root.clone();
+        for part in path.strip_prefix(&self.root)?.components() {
+            current.push(part);
+            match current.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+                Ok(meta) if current != path && meta.is_dir() => {}
+                Ok(meta) if current == path && !meta.is_dir() && !must_be_absent => {}
+                Ok(_) => anyhow::bail!("Revert would overwrite '{}'", current.display()),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1558,6 +1578,26 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
     entries
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexAction {
+    Stage,
+    Unstage,
+    Revert,
+}
+
+fn parent_names(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i])
+}
+
+fn check_file_name(path: &str) -> Result<()> {
+    anyhow::ensure!(
+        !Path::new(path).is_absolute() && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
+        "Expected a repository file path, got '{}'",
+        path
+    );
+    Ok(())
+}
+
 impl Repo {
     /// Every changed file with its index state, for the Git tool.
     pub fn status_entries(&self) -> Result<Vec<StatusEntry>> {
@@ -1571,31 +1611,113 @@ impl Repo {
     /// A file or group's checkbox stages the rest, or resets every path
     /// already staged. Unchecking a rename must undo the deletion as well.
     pub fn toggle_staging(&self, entries: &[&StatusEntry]) -> Result<()> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
-        if entries.iter().all(|e| e.fully_staged()) {
-            paths.extend(entries.iter().filter_map(|e| e.old_path.clone()));
-            self.unstage(&paths)
+        let action = if entries.iter().all(|e| e.fully_staged()) {
+            IndexAction::Unstage
         } else {
-            self.stage(&paths)
-        }
+            IndexAction::Stage
+        };
+        self.update_entries(entries, action)
+    }
+
+    fn update_entries(&self, entries: &[&StatusEntry], action: IndexAction) -> Result<()> {
+        let paths: Vec<_> = entries.iter().map(|e| self.relative(&e.path)).collect();
+        let old: Vec<_> = entries
+            .iter()
+            .filter(|e| action != IndexAction::Stage && e.status == Status::Renamed)
+            .filter_map(|e| e.old_path.as_ref())
+            .map(|p| self.relative(p))
+            .collect();
+        self.update_index(&paths, &old, action)
     }
 
     /// `git add` on the paths (the Git tool's checkboxes).
     pub fn stage(&self, paths: &[PathBuf]) -> Result<()> {
-        let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec![LITERAL, "add", "--"];
-        args.extend(rels.iter().map(String::as_str));
-        git(&self.root, &args).map(|_| ())
+        let rels: Vec<_> = paths.iter().map(|p| self.relative(p)).collect();
+        self.update_index(&rels, &[], IndexAction::Stage)
     }
 
     /// `git reset` on the paths.
     pub fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
-        let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec![LITERAL, "reset", "--quiet", "--"];
-        args.extend(rels.iter().map(String::as_str));
+        let rels: Vec<_> = paths.iter().map(|p| self.relative(p)).collect();
+        self.update_index(&rels, &[], IndexAction::Unstage)
+    }
+
+    // Include each top-level path once. Limiting Git to a/b alone would
+    // hide an index entry named a that adding or restoring a/b can evict.
+    fn index_candidates(&self, selected: &HashSet<&str>, action: IndexAction) -> Result<Vec<u8>> {
+        let roots: HashSet<_> = selected
+            .iter()
+            .map(|&p| p.split_once('/').map_or(p, |(root, _)| root))
+            .collect();
+        let mut query = match action {
+            IndexAction::Stage => {
+                let mut args = vec![LITERAL, "ls-files", "-z", "--cached"];
+                if selected.iter().any(|p| self.root.join(p).is_dir()) {
+                    args.extend(["--others", "--exclude-standard"]);
+                }
+                args
+            }
+            IndexAction::Unstage | IndexAction::Revert => vec![
+                LITERAL,
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--ita-visible-in-index",
+                "--name-status",
+                "-z",
+            ],
+        };
+        query.push("--");
+        query.extend(roots);
+        git(&self.root, &query)
+    }
+
+    // Even literal pathspecs recurse into directories. Check the entire
+    // selection, including both sides of renames, before writing the index.
+    fn update_index(&self, paths: &[String], old: &[String], action: IndexAction) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let selected: HashSet<_> = paths.iter().chain(old).map(String::as_str).collect();
+        for path in &selected {
+            check_file_name(path)?;
+        }
+        let parents: HashSet<_> = selected.iter().flat_map(|p| parent_names(p)).collect();
+        let out = self.index_candidates(&selected, action)?;
+        let mut fields = std::str::from_utf8(&out)?.split_terminator('\0');
+        let mut sources: HashSet<_> = old.iter().map(String::as_str).collect();
+        while let Some(field) = fields.next() {
+            let (path, deleted) = match action {
+                IndexAction::Stage => (field, false),
+                IndexAction::Unstage | IndexAction::Revert => {
+                    (fields.next().context("Missing Git path")?, field == "D")
+                }
+            };
+            if deleted {
+                sources.remove(path);
+            }
+            if selected.contains(path) {
+                if deleted && action == IndexAction::Revert {
+                    self.check_revert_path(&self.root.join(path), true)?;
+                }
+                continue;
+            }
+            anyhow::ensure!(
+                (deleted || !parents.contains(path))
+                    && !parent_names(path).any(|p| selected.contains(p)),
+                "This would also change '{}'. Review and select both paths.",
+                path
+            );
+        }
+        if let Some(path) = sources.iter().next() {
+            anyhow::bail!("Rename source '{}' changed. Refresh the file list.", path);
+        }
+        let mut args = match action {
+            IndexAction::Stage => vec![LITERAL, "add", "--"],
+            IndexAction::Unstage | IndexAction::Revert => vec![LITERAL, "reset", "--quiet", "--"],
+        };
+        args.extend(paths.iter().chain(old).map(String::as_str));
         git(&self.root, &args).map(|_| ())
     }
 
@@ -2399,6 +2521,116 @@ mod tests {
         assert_eq!(t.index("old.txt"), TEN);
         assert!(!t.repo.root.join("old.txt").exists());
         assert_eq!(t.read("new.txt"), TEN);
+    }
+
+    #[test]
+    fn a_rename_cannot_unstage_an_unselected_file_below_its_old_name() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.git(&["mv", "a", "b"]);
+        t.write("a/x", "staged\n");
+        t.git(&["add", "a/x"]);
+        t.write("a/x", "working\n");
+        let renamed = t.entry("b");
+        assert_eq!(renamed.status, Status::Renamed);
+        let before = t.git(&["ls-files", "--stage"]);
+        let err = t.repo.toggle_staging(&[&renamed]).unwrap_err();
+        assert!(err.to_string().contains("a/x"));
+        assert!(t.repo.revert(&renamed).is_err());
+        assert_eq!(t.git(&["ls-files", "--stage"]), before);
+        assert_eq!(t.index("a/x"), "staged\n");
+        assert_eq!(t.read("a/x"), "working\n");
+        assert_eq!(t.read("b"), TEN);
+    }
+
+    #[test]
+    fn an_old_rename_row_cannot_unstage_a_reused_source() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.git(&["mv", "a", "b"]);
+        let renamed = t.entry("b");
+        t.write("a", "staged\n");
+        t.git(&["add", "a"]);
+        t.write("a", "working\n");
+        assert!(t.repo.toggle_staging(&[&renamed]).is_err());
+        assert_eq!(t.index("a"), "staged\n");
+        assert_eq!(t.index("b"), TEN);
+        assert_eq!(t.read("a"), "working\n");
+    }
+
+    #[test]
+    fn replacing_a_file_with_a_directory_requires_selecting_both_paths() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.write("a", "staged\n");
+        t.git(&["add", "a"]);
+        std::fs::remove_file(t.repo.root.join("a")).unwrap();
+        t.write("a/x", "child\n");
+        let a = t.entry("a");
+        let child = t.entry("a/x");
+        for entry in [&a, &child] {
+            assert!(t.repo.toggle_staging(&[entry]).is_err());
+            assert_eq!(t.index("a"), "staged\n");
+        }
+        t.repo.toggle_staging(&[&a, &child]).unwrap();
+        assert_eq!(t.index("a/x"), "child\n");
+        let a = t.entry("a");
+        let child = t.entry("a/x");
+        assert!(t.repo.toggle_staging(&[&a]).is_err());
+        t.repo.toggle_staging(&[&a, &child]).unwrap();
+        assert_eq!(t.index("a"), TEN);
+        assert_eq!(t.read("a/x"), "child\n");
+    }
+
+    #[test]
+    fn unstaging_a_child_cannot_drop_its_staged_parent() {
+        let Some(t) = TestRepo::new(&[("a/x", TEN)]) else {
+            return;
+        };
+        t.git(&["rm", "a/x"]);
+        t.write("a", "staged\n");
+        t.git(&["add", "a"]);
+        t.write("a", "working\n");
+        let child = t.entry("a/x");
+        assert!(t.repo.toggle_staging(&[&child]).is_err());
+        assert!(t.repo.unstage(&[t.repo.root.join("a")]).is_err());
+        assert!(t.repo.revert(&child).is_err());
+        assert_eq!(t.index("a"), "staged\n");
+        assert_eq!(t.read("a"), "working\n");
+    }
+
+    #[test]
+    fn reverting_a_staged_deletion_does_not_overwrite_a_recreated_file() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.write("a", "modified\n");
+        let stale = t.entry("a");
+        std::fs::remove_file(t.repo.root.join("a")).unwrap();
+        t.git(&["add", "a"]);
+        let deleted = t.entry("a");
+        t.write("a", "replacement\n");
+        assert!(t.repo.revert(&stale).is_err());
+        assert!(t.repo.revert(&deleted).is_err());
+        assert_eq!(t.git(&["ls-files"]), "");
+        t.repo.toggle_staging(&[&deleted]).unwrap();
+        assert_eq!(t.index("a"), TEN);
+        assert_eq!(t.read("a"), "replacement\n");
+    }
+
+    #[test]
+    fn an_empty_selection_or_repository_root_cannot_reset_the_index() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.write("a", "staged\n");
+        t.git(&["add", "a"]);
+        t.repo.unstage(&[]).unwrap();
+        assert!(t.repo.unstage(&[t.repo.root.join(".")]).is_err());
+        assert_eq!(t.index("a"), "staged\n");
     }
 
     #[test]
