@@ -27,7 +27,7 @@ impl FileAction {
         if entry.staged {
             actions.push(Self::Unstage);
         }
-        if entry.status != Status::Recreated {
+        if entry.revert_blocker().is_none() {
             actions.push(Self::Revert);
         }
         if also_in_head {
@@ -150,8 +150,19 @@ mod tests {
             FileAction::for_entry(&row, true),
             [Add, Unstage, Revert, ShowHead]
         );
-        row.status = Status::Recreated;
-        assert_eq!(FileAction::for_entry(&row, false), [Add, Unstage]);
+        for status in [
+            Status::Recreated,
+            Status::Added,
+            Status::Renamed,
+            Status::Deleted,
+        ] {
+            row.status = status;
+            assert_eq!(
+                FileAction::for_entry(&row, false),
+                [Add, Unstage],
+                "{status:?}"
+            );
+        }
         row.status = Status::Modified;
         row.unstaged = false;
         assert_eq!(FileAction::for_entry(&row, false), [Unstage, Revert]);

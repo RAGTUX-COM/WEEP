@@ -125,12 +125,9 @@ impl DiffSource {
     }
 
     fn revert_entry(&self) -> Option<&StatusEntry> {
-        self.entry.as_ref().filter(|e| {
-            !matches!(
-                e.status,
-                Status::Untracked | Status::Ignored | Status::Conflict | Status::Recreated
-            )
-        })
+        self.entry
+            .as_ref()
+            .filter(|e| crate::git_tool::show_revert(e))
     }
 
     fn file(root: &Path, path: &Path) -> Self {
@@ -1199,9 +1196,14 @@ impl DiffView {
     /// repository on both sides, outside a merge.
     fn revertable(&self, ix: usize) -> bool {
         let source = &self.sources[ix];
-        source.revert_entry().is_some()
-            && source.path.is_some()
-            && !Self::is_conflict(source)
+        // Reverting a hunk edits the document and can be undone. It does
+        // not discard a distinct staged version like whole-file Revert.
+        source.entry.as_ref().is_some_and(|e| {
+            matches!(
+                e.status,
+                Status::Added | Status::Modified | Status::Renamed | Status::Deleted
+            )
+        }) && source.path.is_some()
             && !self.merging()
             && self.loaded_file(&source.key).is_ok()
             && self.docs.shown.contains_key(&source.key)
@@ -3262,6 +3264,12 @@ mod tests {
             assert_eq!(source.revert_entry().is_some(), revert, "{status:?}");
             assert_eq!(source.path.as_ref(), Some(&path));
             assert!(source.entry.is_some());
+            if revert {
+                let entry = source.entry.as_mut().unwrap();
+                entry.staged = true;
+                entry.unstaged = true;
+                assert!(source.revert_entry().is_none(), "{status:?}");
+            }
         }
     }
 

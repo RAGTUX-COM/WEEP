@@ -19,6 +19,22 @@ struct Versions {
     files: Vec<u8>,
 }
 
+impl StatusEntry {
+    /// A reason known from the displayed row alone. A later check still
+    /// validates the actual paths, index and file contents on disk.
+    pub fn revert_blocker(&self) -> Option<&'static str> {
+        match self.status {
+            Status::Conflict => Some("Resolve the conflict first."),
+            Status::Ignored => Some("Ignored files cannot be reverted."),
+            Status::Recreated => Some("Unstage the deletion before reverting the file on disk."),
+            Status::Added | Status::Renamed | Status::Deleted if self.staged && self.unstaged => {
+                Some("Save the staged version before reverting. It differs from the working copy.")
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Repo {
     pub fn prepare_revert(&self, entries: Vec<StatusEntry>) -> Result<RevertPlan> {
         let before = self.revert_versions(&entries)?;
@@ -48,25 +64,13 @@ impl Repo {
                 current.get(path) == Some(entry),
                 "'{name}' changed. Review it and try again."
             );
-            ensure!(
-                entry.status != Status::Conflict,
-                "Resolve the conflict in '{name}' first."
-            );
-            ensure!(
-                entry.status != Status::Recreated,
-                "Unstage the deletion of '{name}' before reverting the file on disk."
-            );
+            if let Some(reason) = entry.revert_blocker() {
+                anyhow::bail!("'{name}': {reason}");
+            }
             self.check_revert_path(path, entry.status == Status::Deleted)?;
             if let Some(old) = &entry.old_path {
                 self.check_revert_path(old, true)?;
                 paths.push(self.relative(old));
-            }
-            if matches!(
-                entry.status,
-                Status::Added | Status::Renamed | Status::Deleted
-            ) {
-                ensure!(!(entry.staged && entry.unstaged),
-                    "'{name}' has a staged version missing from disk. Save that version before reverting.");
             }
             if entry.status != Status::Deleted {
                 ensure!(path.try_exists()?, "'{name}' is no longer on disk.");

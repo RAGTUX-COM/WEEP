@@ -71,6 +71,11 @@ pub(super) fn file_caption(entry: &StatusEntry, theme: &Theme, m: &Metrics) -> g
         }))
 }
 
+// Discarding an untracked file is an explicit context-menu action.
+pub(crate) fn show_revert(entry: &StatusEntry) -> bool {
+    entry.status != Status::Untracked && entry.revert_blocker().is_none()
+}
+
 impl GitTool {
     pub(super) fn row_actions(
         &self,
@@ -97,23 +102,17 @@ impl GitTool {
             .mr(px(m.git_rows_gap))
             .invisible()
             .group_hover("git-file", |s| s.visible())
-            .when(
-                !matches!(
-                    entry.status,
-                    Status::Untracked | Status::Ignored | Status::Recreated
-                ),
-                |d| {
-                    let entry = entry.clone();
-                    d.child(
-                        button("git-revert-file", "weep/revert-change", "Revert").on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(GitToolEvent::Revert(entry.clone()));
-                            }),
-                        ),
-                    )
-                },
-            )
+            .when(show_revert(entry), |d| {
+                let entry = entry.clone();
+                d.child(
+                    button("git-revert-file", "expui/general/undo", "Revert File").on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(GitToolEvent::Revert(entry.clone()));
+                        }),
+                    ),
+                )
+            })
             .when(entry.status != Status::Deleted, |d| {
                 let path = entry.path.clone();
                 d.child(

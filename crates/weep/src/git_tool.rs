@@ -13,7 +13,7 @@ mod file_row;
 mod staging;
 mod sync;
 use file_row::file_caption;
-pub(crate) use file_row::status_mark;
+pub(crate) use file_row::{show_revert, status_mark};
 pub(crate) use staging::IndexEdit;
 mod history_details;
 use crate::assets::{file_icon, icon};
