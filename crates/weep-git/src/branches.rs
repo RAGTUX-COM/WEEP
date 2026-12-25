@@ -18,6 +18,8 @@ pub struct BranchRow {
     pub remote: Option<(String, String)>,
     /// Ahead of and behind the upstream; None without one.
     pub counts: Option<AheadBehind>,
+    /// Upstream counts cannot tell whether a different push target is up to date.
+    pub push_elsewhere: bool,
     /// The commit's committer time (unix seconds): the order of the
     /// branches never checked out.
     pub time: i64,
@@ -37,7 +39,7 @@ impl BranchRow {
     /// (Fleet then asks for the remote branch's name, more-05), else with
     /// commits to push (more-07: grey at ↑0).
     pub fn can_push(&self) -> bool {
-        self.upstream.is_none() || self.counts.is_some_and(|c| c.ahead > 0)
+        self.upstream.is_none() || self.push_elsewhere || self.counts.is_some_and(|c| c.ahead > 0)
     }
 
     /// Whether the row's Fetch does something: only with an upstream
@@ -113,6 +115,13 @@ pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
                 return None;
             }
             let branch = merge.strip_prefix("refs/heads/").unwrap_or(merge);
+            let push_elsewhere = match track {
+                [_, push_remote, push_ref, ..] if !upstream.is_empty() => {
+                    (!push_remote.is_empty() && push_remote != remote)
+                        || (!push_ref.is_empty() && push_ref != merge)
+                }
+                _ => false,
+            };
             Some(BranchRow {
                 name: name.to_string(),
                 current: *head == "*",
@@ -123,13 +132,18 @@ pub fn parse_branch_rows(out: &str) -> Vec<BranchRow> {
                     .first()
                     .filter(|_| !upstream.is_empty())
                     .and_then(|s| tracking_counts(s)),
+                push_elsewhere,
                 time: time.trim().parse().unwrap_or(0),
             })
         })
         .collect()
 }
 
-const BRANCH_FORMAT: &str = "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:lstrip=2)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)%00%(upstream:track,nobracket)";
+const BRANCH_FORMAT: &str = concat!(
+    "--format=%(refname:lstrip=2)%00%(HEAD)%00%(upstream:lstrip=2)%00",
+    "%(upstream:remotename)%00%(upstream:remoteref)%00%(committerdate:unix)%00",
+    "%(upstream:track,nobracket)%00%(push:remotename)%00%(push:remoteref)"
+);
 
 /// A remote branch row: `origin/main`, or `origin/HEAD` with the branch it
 /// points at.
@@ -202,7 +216,18 @@ pub struct DeletedBranch {
 
 impl Repo {
     pub(crate) fn local_branch_rows(&self) -> Result<Vec<BranchRow>> {
-        let out = git_command(&self.root, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])
+        self.branch_rows_for("refs/heads")
+    }
+
+    pub fn current_branch_row(&self, name: &str) -> Option<BranchRow> {
+        self.branch_rows_for(&format!("refs/heads/{name}"))
+            .ok()?
+            .into_iter()
+            .find(|row| row.current && row.name == name)
+    }
+
+    fn branch_rows_for(&self, pattern: &str) -> Result<Vec<BranchRow>> {
+        let out = git_command(&self.root, &["for-each-ref", BRANCH_FORMAT, pattern])
             .env("LC_ALL", "C")
             .output()?;
         if !out.status.success() {
@@ -404,6 +429,7 @@ mod tests {
             upstream: None,
             remote: None,
             counts: None,
+            push_elsewhere: false,
             time,
         }
     }
@@ -482,6 +508,49 @@ mod tests {
         git(root, &["init", "-q", "--bare", "origin.git"]).unwrap();
         git(root, &["remote", "add", "origin", "./origin.git"]).unwrap();
         test(&repo);
+    }
+
+    #[test]
+    fn stale_menu_cannot_sync_the_new_current_branch_even_on_the_same_commit() {
+        with_branches(|repo| {
+            git(&repo.root, &["config", "push.default", "simple"]).unwrap();
+            git(&repo.root, &["switch", "-c", "other"]).unwrap();
+            for err in [
+                repo.prepare_push_on("trunk").unwrap_err(),
+                repo.pull_on("trunk").unwrap_err(),
+                repo.pull_for_push_on("trunk").unwrap_err(),
+            ] {
+                assert!(err.to_string().contains("current branch changed"), "{err}");
+            }
+            assert_eq!(repo.prepare_push_on("other").unwrap().branch, "other");
+        });
+    }
+
+    #[test]
+    fn an_up_to_date_upstream_does_not_disable_publishing_to_a_fork() {
+        with_branches(|repo| {
+            let run = |args: &[&str]| git(&repo.root, args).unwrap();
+            run(&["config", "push.default", "simple"]);
+            run(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+            run(&["branch", "--set-upstream-to=origin/trunk", "trunk"]);
+            let current = || repo.current_branch_row("trunk").unwrap();
+            assert!(!current().can_push());
+            run(&["init", "-q", "--bare", "fork.git"]);
+            run(&["remote", "add", "fork", "./fork.git"]);
+            run(&["config", "remote.pushDefault", "fork"]);
+            let row = current();
+            assert_eq!(row.counts.unwrap().ahead, 0);
+            assert!(row.can_push());
+            assert_eq!(repo.prepare_push_on("trunk").unwrap().remote, "fork");
+            run(&["config", "branch.trunk.pushRemote", "origin"]);
+            assert!(!current().can_push());
+            run(&[
+                "config",
+                "remote.origin.push",
+                "refs/heads/trunk:refs/heads/publish",
+            ]);
+            assert!(current().can_push());
+        });
     }
 
     #[test]

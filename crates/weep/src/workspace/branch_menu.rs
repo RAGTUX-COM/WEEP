@@ -216,25 +216,34 @@ impl Workspace {
     fn branch_more_rows(&self, row: &BranchRow, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let theme = cx.global::<Theme>().clone();
         if row.current {
-            let action = |label: &str, id: &str, enabled: bool| {
+            use super::push::Push;
+            let action = |label: &str,
+                          id: &str,
+                          enabled: bool,
+                          run: fn(&mut Self, String, &mut Context<Self>)| {
                 let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
                 if let MenuEntry::Item(item) = &mut entry {
                     item.enabled = enabled;
-                    // These actions also belong to the workspace, even if
-                    // the view focused before opening the menu has gone.
-                    let workspace = self.focus_handle.clone();
-                    let action = item.action.boxed_clone();
-                    item.on_select = Some(Rc::new(move |window, cx| {
-                        workspace.dispatch_action(action.as_ref(), window, cx);
+                    // Keep the branch the user saw, even if HEAD changed while the menu was open.
+                    let workspace = cx.weak_entity();
+                    let branch = row.name.clone();
+                    item.on_select = Some(Rc::new(move |_, cx| {
+                        let _ = workspace.update(cx, |this, cx| run(this, branch.clone(), cx));
                     }));
                 }
                 Some(entry)
             };
             return [
-                action("Push", "git/push", row.can_push()),
-                action("Pull", "git/pull", true),
-                action("Pull & Push", "git/pull-and-push", true),
-                action("Fetch", "git/fetch", true),
+                action("Push", "git/push", row.can_push(), |ws, name, cx| {
+                    ws.start_push_on(Push::Current, name, cx)
+                }),
+                action("Pull", "git/pull", true, Self::pull_on),
+                action("Pull & Push", "git/pull-and-push", true, |ws, name, cx| {
+                    ws.start_push_on(Push::AfterPull, name, cx)
+                }),
+                action("Fetch", "git/fetch", true, |ws, _, cx| {
+                    ws.run_git("Fetch", |repo| repo.fetch_report(), cx)
+                }),
             ]
             .into_iter()
             .flatten()
@@ -435,6 +444,7 @@ mod tests {
             upstream: Some("origin/main".into()),
             remote: None,
             counts: Some(weep_git::AheadBehind { ahead, behind: 1 }),
+            push_elsewhere: false,
             time: 0,
         };
         let remote = |name: &str| RemoteBranch {

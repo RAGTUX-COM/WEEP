@@ -448,6 +448,7 @@ impl GitOptions {
 #[derive(Clone, Debug, Default)]
 struct SyncState {
     behind: usize,
+    push_elsewhere: bool,
     outgoing: Vec<Commit>,
     incoming: Vec<Commit>,
     /// The upstream's chip open (the local one starts open, it closed).
@@ -461,6 +462,7 @@ struct GitToolData {
     entries: Vec<StatusEntry>,
     branch: Option<String>,
     upstream: Option<String>,
+    push_elsewhere: bool,
     has_remote: bool,
     unsynced: usize,
     commits: Vec<Commit>,
@@ -486,8 +488,14 @@ pub(crate) fn sort_changes(entries: &mut [StatusEntry], root: &std::path::Path) 
 
 impl GitToolData {
     fn load(repo: &Repo) -> GitToolData {
-        let upstream = repo.upstream();
-        let ahead_behind = repo.ahead_behind();
+        let branch = repo.branch();
+        let row = branch
+            .as_deref()
+            .and_then(|name| repo.current_branch_row(name));
+        let ahead_behind = row.as_ref().and_then(|r| r.counts);
+        let push_elsewhere = row.as_ref().is_some_and(|r| r.push_elsewhere);
+        // A missing upstream has a configured name but no tracking counts.
+        let upstream = row.filter(|r| r.counts.is_some()).and_then(|r| r.upstream);
         let range = |r: &str| {
             upstream
                 .as_ref()
@@ -501,8 +509,9 @@ impl GitToolData {
         sort_changes(&mut entries, &repo.root);
         GitToolData {
             entries,
-            branch: repo.branch(),
+            branch,
             upstream,
+            push_elsewhere,
             has_remote: repo.has_remote(),
             unsynced: match ahead_behind {
                 Some(ab) => ab.ahead,
@@ -623,6 +632,7 @@ impl GitTool {
         cx.background_spawn(async move { drop(old) }).detach();
         self.branch = data.branch;
         self.upstream = data.upstream;
+        self.sync.push_elsewhere = data.push_elsewhere;
         self.has_remote = data.has_remote;
         self.unsynced = data.unsynced;
         self.commits = data.commits;
@@ -1122,7 +1132,7 @@ impl GitTool {
         }
         let rebasing = self.rebasing();
         if Skin::current(cx) == Skin::Tui {
-            if self.unsynced > 0 {
+            if self.unsynced > 0 || self.sync.push_elsewhere {
                 out.push(st.push.clone());
             }
             if self.upstream.is_some() && !rebasing {
@@ -1144,7 +1154,7 @@ impl GitTool {
         if !rebasing && self.upstream.is_some() {
             out.push(st.pull_push.clone());
             out.push(st.local.clone());
-            if self.sync.outgoing.len().max(self.unsynced) > 0 {
+            if self.can_push() {
                 out.push(st.local_push.clone());
             }
             out.push(st.remote.clone());
@@ -2159,13 +2169,14 @@ impl GitTool {
                     GitToolEvent::Push
                 })
             };
+            let enabled = remote || self.can_push();
             let action = if remote {
                 button("git-sync-pull", "Pull", true, act_stop.is_focused(window))
             } else {
                 button(
                     "git-sync-push",
                     "Push",
-                    count > 0,
+                    enabled,
                     act_stop.is_focused(window),
                 )
             }
@@ -2173,11 +2184,11 @@ impl GitTool {
             .flex_shrink_0()
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                if remote || count > 0 {
+                if enabled {
                     act.update(cx, |_, cx| emit(cx));
                 }
             })
-            .when(remote || count > 0, |button| {
+            .when(enabled, |button| {
                 focus_cycle::stop(button, act_stop, move |_, cx| {
                     act_press.update(cx, |_, cx| emit(cx))
                 })
@@ -2298,15 +2309,21 @@ impl GitTool {
 // ---- the History tool --------------------------------------------------------
 
 impl GitTool {
-    /// The main menu's Push row is live: there are commits to push, or no
-    /// upstream yet (Fleet greys it with nothing to push, menu-02).
     /// Whether the repository has a remote, as last read.
     pub fn has_remote(&self) -> bool {
         self.has_remote
     }
 
+    pub(crate) fn sync_branch(&self) -> Option<String> {
+        self.branch.clone()
+    }
+
+    /// Upstream counts do not measure outstanding commits on a separate fork.
     pub fn can_push(&self) -> bool {
-        self.upstream.is_none() || self.unsynced > 0
+        self.upstream.is_none()
+            || self.sync.push_elsewhere
+            || self.unsynced > 0
+            || !self.sync.outgoing.is_empty()
     }
 
     /// The repository again (after "Create Git Repository...").
@@ -3355,6 +3372,11 @@ impl GitTool {
             );
         let commit = entity.clone();
         let push = entity.clone();
+        let push_label = if self.sync.push_elsewhere {
+            "Push".to_string()
+        } else {
+            format!("Push ↑{}", self.unsynced)
+        };
         let options_entity = entity.clone();
         let pull = entity.clone();
         let steps = self.steps();
@@ -3398,15 +3420,11 @@ impl GitTool {
             }))
             .child(gap())
             .child(stop(
-                skin::button(
-                    "git-push",
-                    &format!("Push ↑{}", self.unsynced),
-                    false,
-                    &theme,
-                    cell,
-                )
-                .when(self.unsynced == 0, |d| d.text_color(theme.text_disabled))
-                .on_click(move |_, _, cx| push.update(cx, |_, cx| cx.emit(GitToolEvent::Push))),
+                skin::button("git-push", &push_label, false, &theme, cell)
+                    .when(self.unsynced == 0 && !self.sync.push_elsewhere, |d| {
+                        d.text_color(theme.text_disabled)
+                    })
+                    .on_click(move |_, _, cx| push.update(cx, |_, cx| cx.emit(GitToolEvent::Push))),
                 &st.push,
                 Box::new(|_, cx| cx.emit(GitToolEvent::Push)),
             ))

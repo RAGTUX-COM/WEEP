@@ -11,12 +11,12 @@ pub(super) enum Push {
 }
 
 impl Push {
-    fn prepare(self, repo: &Repo) -> anyhow::Result<(Option<String>, PushPlan)> {
+    fn prepare(self, repo: &Repo, branch: &str) -> anyhow::Result<(Option<String>, PushPlan)> {
         let plan = match self {
-            Self::Current => repo.prepare_push()?,
+            Self::Current => repo.prepare_push_on(branch)?,
             Self::Branch(row, name) => repo.prepare_push_branch(&row, &name)?,
             Self::AfterPull => {
-                let (report, plan) = repo.pull_for_push()?;
+                let (report, plan) = repo.pull_for_push_on(branch)?;
                 return Ok((Some(report), plan));
             }
         };
@@ -35,7 +35,32 @@ fn question(branch: &str, id: &str, remote: &str, dest: &str, commits: Option<us
 }
 
 impl Workspace {
+    pub(super) fn sync_branch(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let branch = self.git_tool.read(cx).sync_branch();
+        if branch.is_none() && self.repo.is_some() {
+            self.notify_error("Git", "Wait for the current branch to load.".into(), cx);
+        }
+        branch
+    }
+
+    pub(super) fn pull_on(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.run_git("Pull", move |repo| repo.pull_on(&branch), cx);
+    }
+
     pub(super) fn start_push(&mut self, source: Push, cx: &mut Context<Self>) {
+        let branch = match &source {
+            Push::Branch(row, _) => row.name.clone(),
+            _ => {
+                let Some(branch) = self.sync_branch(cx) else {
+                    return;
+                };
+                branch
+            }
+        };
+        self.start_push_on(source, branch, cx);
+    }
+
+    pub(super) fn start_push_on(&mut self, source: Push, branch: String, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -45,7 +70,7 @@ impl Workspace {
         let sync = matches!(source, Push::AfterPull);
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { source.prepare(&repo) })
+                .background_spawn(async move { source.prepare(&repo, &branch) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.end_git_command(cx);

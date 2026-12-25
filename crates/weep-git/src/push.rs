@@ -56,6 +56,16 @@ impl Repo {
         self.plan_push(None)
     }
 
+    /// The branch shown in a menu may no longer be the checked-out one.
+    pub fn prepare_push_on(&self, expected: &str) -> Result<PushPlan> {
+        let plan = self.prepare_push()?;
+        anyhow::ensure!(
+            plan.branch == expected,
+            "The current branch changed. Review the push again."
+        );
+        Ok(plan)
+    }
+
     /// For a branch without an upstream the prompt supplies a new remote name.
     pub fn prepare_push_branch(&self, row: &BranchRow, remote_name: &str) -> Result<PushPlan> {
         self.plan_push(Some((row, remote_name)))
@@ -78,10 +88,27 @@ impl Repo {
         self.send_push(&current)
     }
 
+    pub fn pull_on(&self, expected: &str) -> Result<String> {
+        // Unlike a push, a pull can populate a branch without a first commit.
+        let current = git(&self.root, &["branch", "--show-current"])?;
+        anyhow::ensure!(
+            !expected.is_empty() && current.trim_ascii() == expected.as_bytes(),
+            "The current branch changed. Review the pull again."
+        );
+        self.pull()
+    }
+
+    pub fn pull_for_push(&self) -> Result<(String, PushPlan)> {
+        self.pull_then_plan(self.prepare_push()?)
+    }
+
+    pub fn pull_for_push_on(&self, expected: &str) -> Result<(String, PushPlan)> {
+        self.pull_then_plan(self.prepare_push_on(expected)?)
+    }
+
     /// Pull can legitimately advance or rebase the local tip. Only the new
     /// tip may be offered for confirmation, on the same route as before.
-    pub fn pull_for_push(&self) -> Result<(String, PushPlan)> {
-        let before = self.prepare_push()?;
+    fn pull_then_plan(&self, before: PushPlan) -> Result<(String, PushPlan)> {
         self.check_push_source(&before)?;
         let report = self.pull()?;
         self.check_no_operation()?;

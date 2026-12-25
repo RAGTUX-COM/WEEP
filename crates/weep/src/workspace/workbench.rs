@@ -1038,7 +1038,8 @@ impl Workspace {
             );
             return;
         }
-        self.git_tool.update(cx, |tool, cx| tool.stage(edit.clone(), cx));
+        self.git_tool
+            .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
     }
 
     /// What a diff tab's view asks of the workspace.
@@ -1356,7 +1357,9 @@ impl Workspace {
 
     /// `git/pull`.
     pub(super) fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Pull", |repo| repo.pull(), cx);
+        if let Some(branch) = self.sync_branch(cx) {
+            self.pull_on(branch, cx);
+        }
     }
 
     /// Branch changes, sync and the file checkboxes share a single writer.
