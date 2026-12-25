@@ -107,7 +107,7 @@ impl Workspace {
                     .into_iter()
                     .map(|r| {
                         let tool = tool.clone();
-                        let name = r.name.clone();
+                        let name = r.history_ref();
                         MenuEntry::custom(r.label(), move |_, cx| {
                             let chosen = Some(name.clone());
                             tool.update(cx, |t, cx| t.set_branch(chosen, cx));

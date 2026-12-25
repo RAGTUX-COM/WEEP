@@ -2341,7 +2341,19 @@ impl AuthorFilter {
 fn remember_scope(recent: &mut Vec<Option<PathBuf>>, scope: Option<PathBuf>) {
     recent.retain(|s| *s != scope);
     recent.insert(0, scope);
-    recent.truncate(10);
+    if recent.len() > 10 {
+        // The root is the only way to clear the path filter.
+        if let Some(oldest) = recent.iter().rposition(Option::is_some) {
+            recent.remove(oldest);
+        }
+    }
+}
+
+fn branch_label(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+        .unwrap_or(reference)
 }
 
 /// The path chip's label for the whole repository: `hunks (git root)`
@@ -2372,7 +2384,7 @@ pub struct HistoryTool {
     /// Where each chip was last laid out (branch, path, author), for
     /// hanging its menu under it.
     chip_bounds: Rc<std::cell::Cell<[gpui::Bounds<gpui::Pixels>; 3]>>,
-    commits: Vec<Commit>,
+    log: weep_git::CommitLog,
     /// The commits' parents, read for the tui skin's graph.
     parents: Parents,
     /// A refresh is reading on the background executor; one asked for
@@ -2432,7 +2444,7 @@ impl HistoryTool {
             open_chip: None,
             recent_scopes: vec![None],
             chip_bounds: Rc::default(),
-            commits: Vec::new(),
+            log: Default::default(),
             parents: Parents::new(),
             refreshing: false,
             refresh_again: false,
@@ -2463,7 +2475,6 @@ impl HistoryTool {
         self.limit = HISTORY_LIMIT.max(index + 1);
         self.revealed = Some(id);
         self.reveal_pending = true;
-        self.reveal_tip = false;
         self.refresh(cx);
     }
 
@@ -2472,17 +2483,25 @@ impl HistoryTool {
     /// Search Everywhere, the live pass of 2026-12-07).
     pub fn reveal_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         self.unfilter(Some(branch), cx);
-        self.limit = HISTORY_LIMIT;
-        self.revealed = None;
         self.reveal_pending = true;
         self.reveal_tip = true;
         self.refresh(cx);
     }
 
+    /// Once the chips change, even Enter during a slow log must not open
+    /// a commit from the previous branch or file.
+    fn reset_log(&mut self, cx: &mut Context<Self>) {
+        self.log = Default::default();
+        self.parents.clear();
+        self.reveal_tip = false;
+        self.limit = HISTORY_LIMIT;
+        self.filter_changed(cx);
+    }
+
     /// The whole repository on `branch` (None: the checked-out one), no
     /// search and no author.
     fn unfilter(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
-        self.details = None;
+        self.reset_log(cx);
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.author = None;
         self.chosen_branch = branch;
@@ -2512,8 +2531,10 @@ impl HistoryTool {
 
     pub fn set_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         remember_scope(&mut self.recent_scopes, file.clone());
-        self.file = file;
-        self.details = None;
+        if self.file != file {
+            self.file = file;
+            self.reset_log(cx);
+        }
         self.refresh(cx);
     }
 
@@ -2524,8 +2545,10 @@ impl HistoryTool {
 
     /// The branch chip's choice; None goes back to the checked-out branch.
     pub fn set_branch(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
-        self.chosen_branch = branch;
-        self.details = None;
+        if self.chosen_branch != branch {
+            self.chosen_branch = branch;
+            self.reset_log(cx);
+        }
         self.refresh(cx);
     }
 
@@ -2545,6 +2568,11 @@ impl HistoryTool {
 
     /// The repository again (after "Create Git Repository...").
     pub fn set_repo(&mut self, repo: Option<Repo>, cx: &mut Context<Self>) {
+        if self.repo.as_ref().map(|r| &r.root) != repo.as_ref().map(|r| &r.root) {
+            self.unfilter(None, cx);
+            self.branch = None;
+            self.recent_scopes = vec![None];
+        }
         self.repo = repo;
         self.refresh(cx);
     }
@@ -2566,7 +2594,7 @@ impl HistoryTool {
 
     /// Every author among the listed commits, for the chip's menu.
     pub fn authors(&self) -> Vec<String> {
-        let mut authors: Vec<String> = self.commits.iter().map(|c| c.author.clone()).collect();
+        let mut authors: Vec<String> = self.log.commits.iter().map(|c| c.author.clone()).collect();
         authors.sort();
         authors.dedup();
         authors
@@ -2590,18 +2618,18 @@ impl HistoryTool {
         // A file's history (`--follow`) is drawn as one lane.
         let graph = file.is_none();
         cx.spawn(async move |this, cx| {
-            let (chosen_branch, file, branch, commits, parents) = cx
+            let (chosen_branch, file, branch, log, parents) = cx
                 .background_spawn(async move {
                     let branch = repo.branch();
-                    let commits = repo
-                        .history_of(chosen_branch.as_deref(), file.as_deref(), limit)
+                    let log = repo
+                        .commit_log(chosen_branch.as_deref(), file.as_deref(), limit)
                         .unwrap_or_default();
                     let parents = if graph {
-                        parents_of(&commits)
+                        parents_of(&log.commits)
                     } else {
                         Parents::new()
                     };
-                    (chosen_branch, file, branch, commits, parents)
+                    (chosen_branch, file, branch, log, parents)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -2617,9 +2645,9 @@ impl HistoryTool {
                 }
                 this.branch = branch;
                 if std::mem::take(&mut this.reveal_tip) {
-                    this.revealed = commits.first().map(|c| c.id.clone());
+                    this.revealed = log.commits.first().map(|c| c.id.clone());
                 }
-                this.commits = commits;
+                this.log = log;
                 this.parents = parents;
                 if this
                     .selected_id()
@@ -2642,7 +2670,8 @@ impl HistoryTool {
     /// The commits the search and the author chip leave.
     fn shown(&self, cx: &App) -> Vec<&Commit> {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        self.commits
+        self.log
+            .commits
             .iter()
             .filter(|c| commit_list::matches(c, &query, self.author.as_ref()))
             .collect()
@@ -2653,10 +2682,34 @@ impl HistoryTool {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
         out.extend(self.chip_focus.iter().cloned());
         out.push(self.focus_handle.clone());
-        if let Some(details) = &self.details {
+        if let Some(details) = self
+            .details
+            .as_ref()
+            .filter(|_| Skin::current(cx) != Skin::Tui)
+        {
             out.extend(details.read(cx).focus_stops());
         }
         out
+    }
+
+    fn branch_text(&self) -> &str {
+        self.chosen_branch
+            .as_deref()
+            .map(branch_label)
+            .or(self.branch.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn search_field(&self, cx: &mut Context<Self>) -> gpui::Div {
+        crate::list::keys(
+            div()
+                .key_context(crate::list::context("HistorySearch"))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.search.clone()),
+            cx,
+        )
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -2703,8 +2756,13 @@ impl crate::list::ListKeys for HistoryTool {
     fn list_open_in_tab(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.open_selected(true, cx);
     }
-    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_selected(false, cx);
+    fn list_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Space belongs to a multi-word query while the search field has focus.
+        if self.search.read(cx).is_focused(window) {
+            cx.propagate();
+        } else {
+            self.open_selected(false, cx);
+        }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_menu(window, cx);
@@ -2816,12 +2874,7 @@ impl Render for HistoryTool {
                 &m,
             )
         };
-        let branch_label: SharedString = self
-            .chosen_branch
-            .clone()
-            .or_else(|| self.branch.clone())
-            .unwrap_or_default()
-            .into();
+        let branch_label: SharedString = self.branch_text().to_owned().into();
         let author_label: SharedString = self
             .author
             .as_ref()
@@ -2863,7 +2916,7 @@ impl Render for HistoryTool {
                                 m.icon_size,
                                 theme.icon_secondary,
                             ))
-                            .child(div().flex_1().min_w_0().h_full().child(self.search.clone())),
+                            .child(self.search_field(cx)),
                     ),
             )
             .child(
@@ -3745,12 +3798,13 @@ impl HistoryTool {
         let cell = Cell::current(cx);
         let cols = self.tui_grid.get().0;
         let entity = cx.entity();
-        let query = self.search.read(cx).text().to_lowercase();
+        let query = self.search.read(cx).text().trim().to_lowercase();
         let author = self.author.clone();
         let shown: Vec<&Commit> = self
+            .log
             .commits
             .iter()
-            .filter(|c| commit_list::matches(c, query.trim(), author.as_ref()))
+            .filter(|c| commit_list::matches(c, &query, author.as_ref()))
             .collect();
         let n = shown.len();
         let (revealed, scroll_to) = Self::reveal_target(
@@ -3799,11 +3853,7 @@ impl HistoryTool {
                 .map(|r| git_root_label(&r.root))
                 .unwrap_or_default(),
         };
-        let branch = self
-            .chosen_branch
-            .clone()
-            .or_else(|| self.branch.clone())
-            .unwrap_or_default();
+        let branch = self.branch_text().to_owned();
         let author_label = self
             .author
             .as_ref()
@@ -3849,14 +3899,11 @@ impl HistoryTool {
             )
         };
         let gap = || div().w(px(cell.w)).flex_shrink_0();
-        let field = div().h(px(cell.h)).flex_shrink_0().flex().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(px(cell.h))
-                .bg(theme.input_bg)
-                .child(self.search.clone()),
-        );
+        let field = div()
+            .h(px(cell.h))
+            .flex_shrink_0()
+            .flex()
+            .child(self.search_field(cx).bg(theme.input_bg));
         let chips = div()
             .h(px(cell.h))
             .flex_shrink_0()
@@ -3868,9 +3915,6 @@ impl HistoryTool {
             .child(chip(HistoryChip::Scope, "history-scope", scope))
             .child(gap())
             .child(chip(HistoryChip::Author, "history-author", author_label));
-        // Up and Down walk the commits from the search field too. The
-        // three filter buttons have their own keys, outside both lists.
-        let field = crate::list::keys(field.key_context(crate::list::context("HistorySearch")), cx);
         let commits = tui_list(
             "history-commits",
             &entity,
@@ -4122,9 +4166,23 @@ mod tests {
             remember_scope(&mut recent, Some(PathBuf::from(format!("{i}.rs"))));
         }
         assert_eq!(recent.len(), 10);
+        assert_eq!(recent.last(), Some(&None));
+        remember_scope(&mut recent, None);
+        assert_eq!(recent[0], None);
+        assert_eq!(recent.len(), 10);
         assert_eq!(
             git_root_label(std::path::Path::new("/w/hunks")),
             "hunks (git root)"
+        );
+    }
+
+    #[test]
+    fn history_uses_short_labels_for_exact_refs() {
+        assert_eq!(branch_label("refs/heads/work/fix"), "work/fix");
+        assert_eq!(branch_label("refs/remotes/origin/work"), "origin/work");
+        assert_eq!(
+            branch_label("refs/heads/refs/heads/trunk"),
+            "refs/heads/trunk"
         );
     }
 

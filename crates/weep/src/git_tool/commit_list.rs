@@ -55,14 +55,14 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
     fn select_commit(&mut self, id: String);
     fn visible_commits(&self, cx: &App) -> Vec<&Commit>;
     fn reveal_commit_row(&mut self, ix: usize, cx: &App);
+    fn preview_path(&self, _: &str) -> Option<PathBuf> {
+        None
+    }
 
     fn open_commit(&mut self, key: CommitKey, pin: bool, cx: &mut Context<Self>) {
         self.select_commit(key.id.clone());
-        cx.emit(CommitAction::Open {
-            key,
-            path: None,
-            pin,
-        });
+        let path = self.preview_path(&key.id);
+        cx.emit(CommitAction::Open { key, path, pin });
         cx.notify();
     }
 
@@ -235,6 +235,9 @@ impl CommitList for HistoryTool {
     fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
         self.shown(cx)
     }
+    fn preview_path(&self, id: &str) -> Option<PathBuf> {
+        self.log.matched_paths.get(id).cloned()
+    }
     fn reveal_commit_row(&mut self, _: usize, _: &App) {
         self.reveal_pending = true;
     }
@@ -268,7 +271,7 @@ impl HistoryTool {
         }
         if self.details.as_ref().is_none_or(|d| d.read(cx).id() != id) {
             let Some(repo) = &self.repo else { return };
-            let Some(commit) = self.commits.iter().find(|c| c.id == id) else {
+            let Some(commit) = self.log.commits.iter().find(|c| c.id == id) else {
                 return;
             };
             let key = CommitKey::from(commit);
@@ -277,14 +280,24 @@ impl HistoryTool {
             if self.details_grouped {
                 details.update(cx, |d, cx| d.set_grouped(true, cx));
             }
-            cx.subscribe(&details, move |_, _, event, cx| {
+            cx.subscribe(&details, move |this, sender, event, cx| {
+                if this.details.as_ref() != Some(&sender) {
+                    return;
+                }
                 cx.emit(match event {
                     DetailsEvent::Open { path, pin } => CommitAction::Open {
                         key: key.clone(),
                         path: Some(path.clone()),
                         pin: *pin,
                     },
-                    DetailsEvent::Edit(path) => CommitAction::Edit(path.clone()),
+                    DetailsEvent::Edit(path) => {
+                        let at_commit = this.preview_path(&key.id);
+                        CommitAction::Edit(edit_path(
+                            path,
+                            at_commit.as_deref(),
+                            this.file.as_deref(),
+                        ))
+                    }
                     DetailsEvent::Group(at) => CommitAction::Group(*at),
                 });
             })
@@ -306,10 +319,22 @@ impl HistoryTool {
             self.revealed = None;
             self.details = None;
         }
+        self.reveal_pending = self.revealed.is_some();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.tui_scroll.top = 0;
         cx.notify();
     }
+}
+
+/// F4 edits the tracked file under its current name, even if the old
+/// name has since been reused. Other files in that commit keep their paths.
+fn edit_path(path: &Path, at_commit: Option<&Path>, scope: Option<&Path>) -> PathBuf {
+    if let Some(file) = scope {
+        if at_commit == Some(path) && !path.starts_with(file) {
+            return file.to_owned();
+        }
+    }
+    path.to_owned()
 }
 
 pub(super) fn matches(commit: &Commit, query: &str, author: Option<&AuthorFilter>) -> bool {
@@ -459,6 +484,17 @@ mod tests {
             body: "\nCheck fruit.\n\nСверить остатки.".into(),
             parents: vec![],
         }
+    }
+
+    #[test]
+    fn editing_a_file_before_a_rename_does_not_redirect_siblings_or_directories() {
+        let old = Path::new("src/old");
+        let now = Path::new("src/new");
+        let sibling = Path::new("src/b");
+        assert_eq!(edit_path(old, Some(old), Some(now)), now);
+        assert_eq!(edit_path(sibling, Some(old), Some(now)), sibling);
+        assert_eq!(edit_path(old, Some(old), Some(Path::new("src"))), old);
+        assert_eq!(edit_path(old, None, None), old);
     }
 
     #[test]

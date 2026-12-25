@@ -438,6 +438,13 @@ pub struct Commit {
     pub parents: Vec<String>,
 }
 
+/// Which path matched a commit depends on the selected file or folder.
+#[derive(Default)]
+pub struct CommitLog {
+    pub commits: Vec<Commit>,
+    pub matched_paths: HashMap<String, PathBuf>,
+}
+
 /// Who last changed one line (`git/toggle-blame`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlameLine {
@@ -459,8 +466,26 @@ pub struct BlameLine {
 /// Seven NUL-ended fields; the date in the machine's zone, as Fleet shows it
 /// (the fixture's `2026-01-01T00:00:00Z` commit reads `18:00 Dec 31, 2025`
 /// in Fleet's rows, ninth pass).
-const LOG_FORMAT: &str = "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%b%x00%P%x00";
+const LOG_FIELDS: &str = "%H%x00%h%x00%an%x00%ad%x00%s%x00%b%x00%P";
 const LOG_DATE: &str = "--date=format-local:%Y-%m-%dT%H:%M:%S";
+
+// A short branch name may also be a tag or a branch in the other namespace.
+fn history_ref(name: &str, remote: bool) -> String {
+    let namespace = if remote { "remotes" } else { "heads" };
+    format!("refs/{namespace}/{name}")
+}
+
+impl HistoryRef {
+    pub fn history_ref(&self) -> String {
+        history_ref(&self.name, self.remote)
+    }
+}
+
+impl RefRow {
+    pub fn history_ref(&self) -> String {
+        history_ref(&self.name, self.remote)
+    }
+}
 
 impl Repo {
     /// The newest `limit` commits of the repository, or of one file.
@@ -476,18 +501,35 @@ impl Repo {
         path: Option<&Path>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
+        Ok(self.commit_log(branch, path, limit)?.commits)
+    }
+
+    /// Keep a file's name at each revision alongside the log, including renames.
+    pub fn commit_log(
+        &self,
+        branch: Option<&str>,
+        path: Option<&Path>,
+        limit: usize,
+    ) -> Result<CommitLog> {
         let limit = format!("-n{limit}");
-        let mut args = vec![LITERAL, "log", LOG_FORMAT, LOG_DATE, &limit];
-        if path.is_some() {
-            args.push("--follow");
+        let rel = path.map(|p| self.relative(p)).filter(|p| !p.is_empty());
+        // An empty field marks each header among the -z paths. Git's --name-only
+        // gives the destination at a rename, then the old name further back.
+        let marker = if rel.is_some() { "%x00" } else { "" };
+        let format = format!("--format={marker}{LOG_FIELDS}");
+        let mut args = vec![LITERAL, "log", "-z", &format, LOG_DATE, &limit];
+        if rel.is_some() {
+            args.extend(["--follow", "--name-only"]);
         }
         args.push("--end-of-options");
         args.extend(branch);
         args.push("--");
-        let rel = path.map(|p| self.relative(p));
         args.extend(rel.as_deref());
         let out = git(&self.root, &args)?;
-        Ok(parse_log(&String::from_utf8_lossy(&out)))
+        Ok(parse_history(
+            &String::from_utf8_lossy(&out),
+            rel.map(|_| self.root.as_path()),
+        ))
     }
 
     /// One entry per line of the file as it is on disk, each commit's
@@ -1460,11 +1502,15 @@ pub fn parse_ahead_behind(out: &str) -> Option<AheadBehind> {
     Some(AheadBehind { ahead, behind })
 }
 
-/// Parses `git log` printed with [`LOG_FORMAT`]: seven NUL-ended fields per
+/// Parses `git log` printed with [`LOG_FIELDS`]: seven NUL-ended fields per
 /// commit, the last the parents separated by spaces.
 pub fn parse_log(out: &str) -> Vec<Commit> {
-    let mut fields = out.split('\0');
-    let mut commits = Vec::new();
+    parse_history(out, None).commits
+}
+
+fn parse_history(out: &str, root: Option<&Path>) -> CommitLog {
+    let mut fields = out.strip_prefix('\0').unwrap_or(out).split('\0');
+    let mut log = CommitLog::default();
     while let [Some(id), Some(short_id), Some(author), Some(date), Some(summary), Some(body), Some(parents)] =
         std::array::from_fn(|_| fields.next())
     {
@@ -1472,7 +1518,15 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
         if id.is_empty() {
             break;
         }
-        commits.push(Commit {
+        if let Some(root) = root {
+            // A directory can have several matches. Consume the entire record.
+            let mut paths = fields.by_ref().take_while(|p| !p.is_empty());
+            if let Some(path) = paths.next().and_then(|p| p.strip_prefix('\n')) {
+                log.matched_paths.insert(id.to_owned(), root.join(path));
+            }
+            paths.for_each(drop);
+        }
+        log.commits.push(Commit {
             id: id.to_string(),
             short_id: short_id.to_string(),
             author: author.to_string(),
@@ -1482,7 +1536,7 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
             parents: parents.split_whitespace().map(str::to_string).collect(),
         });
     }
-    commits
+    log
 }
 
 /// Parses `git blame --line-porcelain`: a header line `<sha> <orig> <final>
@@ -2002,6 +2056,116 @@ mod tests {
             ops_from_hunks(&[], 2, 2),
             Some(vec![LineOp::Keep(0, 0), LineOp::Keep(1, 1)])
         );
+    }
+
+    #[test]
+    fn file_history_reveals_the_name_at_each_revision() {
+        let Some(t) = TestRepo::new(&[("a", "unrelated"), ("src/old", "keep me")]) else {
+            return;
+        };
+        t.git(&["mv", "src/old", "src/new name"]);
+        t.write("a", "also changed");
+        t.git(&["commit", "-qam", "move", "-m", "details\n\nmore"]);
+        t.write("src/new name", "changed");
+        t.git(&["commit", "-qam", "edit"]);
+        let old = t.repo.root.join("src/old");
+        let new = t.repo.root.join("src/new name");
+        let page = t.repo.commit_log(None, Some(&new), 10).unwrap();
+        let log = page.commits;
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[1].body, "details\n\nmore");
+        assert!(log[2].parents.is_empty());
+        for (c, path) in log.iter().zip([&new, &new, &old]) {
+            assert_eq!(page.matched_paths.get(&c.id), Some(path));
+            let diff = t.repo.commit_diff(&c.id).unwrap();
+            assert!(diff.entries.iter().any(|e| e.path == *path));
+        }
+    }
+
+    #[test]
+    fn directory_history_keeps_records_separate_and_excludes_similar_names() {
+        let Some(t) = TestRepo::new(&[("src/a", "a"), ("src/b", "b"), ("src.txt", "c")]) else {
+            return;
+        };
+        t.write("src/a", "one");
+        t.write("src/b", "two");
+        t.git(&["commit", "-qam", "both"]);
+        t.write("src.txt", "only me");
+        t.git(&["commit", "-qam", "outside"]);
+        let history = |name| {
+            t.repo
+                .commit_log(None, Some(&t.repo.root.join(name)), 10)
+                .unwrap()
+        };
+        let dir = history("src");
+        let file = history("src.txt");
+        assert_eq!(dir.commits.len(), 2);
+        assert_eq!(dir.commits[0].summary, "both");
+        assert_eq!(file.commits.len(), 2);
+        assert_eq!(file.commits[0].summary, "outside");
+        assert_eq!(dir.commits[1], file.commits[1]);
+        let id = &dir.commits[1].id;
+        assert_eq!(dir.matched_paths[id], t.repo.root.join("src/a"));
+        assert_eq!(file.matched_paths[id], t.repo.root.join("src.txt"));
+        assert_eq!(history("").commits, t.repo.history(None, 10).unwrap());
+    }
+
+    #[test]
+    fn history_reads_the_chosen_branch_even_with_a_shadowing_tag() {
+        let Some(t) = TestRepo::new(&[("a", "root")]) else {
+            return;
+        };
+        let root = t.repo.head_id().unwrap();
+        t.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        t.git(&["tag", "origin/topic"]);
+        t.write("a", "local");
+        t.git(&["commit", "-qam", "local"]);
+        let local = t.repo.head_id().unwrap();
+        t.git(&["branch", "origin/topic"]);
+        let refs = t.repo.history_refs().unwrap();
+        let goto = t.repo.ref_rows().unwrap();
+        for remote in [false, true] {
+            let name = "origin/topic";
+            let from_chip = refs
+                .iter()
+                .find(|r| r.name == name && r.remote == remote)
+                .unwrap()
+                .history_ref();
+            let from_goto = goto
+                .iter()
+                .find(|r| r.name == name && r.remote == remote)
+                .unwrap()
+                .history_ref();
+            assert_eq!(from_chip, from_goto);
+            let log = t
+                .repo
+                .history_of(Some(&from_chip), Some(Path::new("a")), 1)
+                .unwrap();
+            assert_eq!(&log[0].id, if remote { &root } else { &local });
+        }
+    }
+
+    #[test]
+    fn merge_history_keeps_both_parents_and_the_file_on_its_branch() {
+        let Some(t) = TestRepo::new(&[("a", "one"), ("b", "two")]) else {
+            return;
+        };
+        t.git(&["checkout", "-qb", "side"]);
+        t.write("b", "three");
+        t.git(&["commit", "-qam", "side change"]);
+        let side = t.repo.head_id().unwrap();
+        t.git(&["checkout", "-q", "trunk"]);
+        t.write("a", "four");
+        t.git(&["commit", "-qam", "trunk change"]);
+        let trunk = t.repo.head_id().unwrap();
+        t.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        let log = t.repo.history(None, 10).unwrap();
+        assert_eq!(log[0].parents, [trunk, side.clone()]);
+        let path = t.repo.root.join("b");
+        let page = t.repo.commit_log(None, Some(&path), 10).unwrap();
+        let log = page.commits;
+        assert_eq!(page.matched_paths.get(&side), Some(&path));
+        assert!(log.last().unwrap().parents.is_empty());
     }
 
     #[test]

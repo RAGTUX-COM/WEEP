@@ -304,7 +304,7 @@ impl GotoPanel {
                 if !q.is_empty() {
                     best = best.max(ev::tier(q, &r.name)?);
                 }
-                let mut item = Self::item(r.name.clone(), &m, GotoTarget::Branch(r.name.clone()));
+                let mut item = Self::item(r.name.clone(), &m, GotoTarget::Branch(r.history_ref()));
                 item.icon = Some("weep/git-branch");
                 if r.current {
                     item.right = Some("current".into());

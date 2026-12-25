@@ -17,11 +17,14 @@ pub(super) struct CommitDetails {
     folded: HashSet<PathBuf>,
     rows: Vec<TreeRow>,
     cursor: Option<usize>,
+    /// Moving up to a folder does not change the open diff card.
+    preview: Option<usize>,
     scroll: ScrollHandle,
     files: FocusHandle,
     options: FocusHandle,
     title: FocusHandle,
     anchor: list::Anchor,
+    file_anchor: list::Anchor,
 }
 
 impl EventEmitter<DetailsEvent> for CommitDetails {}
@@ -46,6 +49,7 @@ impl CommitDetails {
             folded: HashSet::new(),
             rows: flat_rows(diff.entries.len()),
             cursor: (!diff.entries.is_empty()).then_some(0),
+            preview: None,
             diff,
             root,
             scroll: ScrollHandle::new(),
@@ -53,6 +57,7 @@ impl CommitDetails {
             options: cx.focus_handle(),
             title: cx.focus_handle(),
             anchor: list::Anchor::default(),
+            file_anchor: list::Anchor::default(),
         }
     }
 
@@ -81,7 +86,7 @@ impl CommitDetails {
         }
         let file = match self.selected() {
             Some(TreeRow::File { ix, .. }) => Some(*ix),
-            Some(TreeRow::Folder { files, .. }) => files.first().copied(),
+            Some(TreeRow::Folder { files, .. }) => folder_file(files, self.preview),
             None => None,
         };
         self.grouped = grouped;
@@ -95,9 +100,7 @@ impl CommitDetails {
         let Some(ix) = self.diff.entries.iter().position(|e| e.path == path) else {
             return;
         };
-        if matches!(self.selected(), Some(TreeRow::File { ix: current, .. }) if *current == ix) {
-            return;
-        }
+        self.preview = Some(ix);
         if !self.folded.is_empty() {
             let relative = path.strip_prefix(&self.root).unwrap_or(path);
             let before = self.folded.len();
@@ -142,6 +145,7 @@ impl CommitDetails {
         match self.selected() {
             Some(TreeRow::File { ix, .. }) => {
                 let path = self.diff.entries[*ix].path.clone();
+                self.preview = Some(*ix);
                 cx.emit(DetailsEvent::Open { path, pin });
             }
             Some(TreeRow::Folder { dir, .. }) => {
@@ -165,6 +169,12 @@ impl CommitDetails {
     fn group_menu(&self, window: &Window, cx: &mut Context<Self>) {
         cx.emit(DetailsEvent::Group(self.anchor.at(window.mouse_position())));
     }
+}
+
+fn folder_file(files: &[usize], preview: Option<usize>) -> Option<usize> {
+    preview
+        .filter(|ix| files.contains(ix))
+        .or_else(|| files.first().copied())
 }
 
 fn flat_rows(count: usize) -> Vec<TreeRow> {
@@ -254,7 +264,18 @@ impl ListKeys for CommitDetails {
     }
 
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.group_menu(window, cx);
+        let Some(ix) = self.cursor else { return };
+        // The options button can be far above the scrolled viewport.
+        self.reveal(cx);
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.cursor == Some(ix) && this.files.is_focused(window) {
+                    cx.emit(DetailsEvent::Group(
+                        this.file_anchor.at(window.mouse_position()),
+                    ));
+                }
+            });
+        });
     }
 }
 
@@ -423,6 +444,9 @@ impl Render for CommitDetails {
                     .flex_shrink_0()
                     .h(px(m.git_row))
                     .pb(px(m.git_rows_gap))
+                    .when(selected, |row| {
+                        row.relative().child(self.file_anchor.child())
+                    })
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             let Some(row) = this.rows.get(ix) else { return };
@@ -470,5 +494,17 @@ impl Render for CommitDetails {
                 &m,
             ))
             .child(focus_cycle::scrolls_end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ungrouping_a_closed_folder_keeps_its_preview() {
+        assert_eq!(folder_file(&[2, 4], Some(4)), Some(4));
+        assert_eq!(folder_file(&[2, 4], Some(1)), Some(2));
+        assert_eq!(folder_file(&[2, 4], None), Some(2));
     }
 }
