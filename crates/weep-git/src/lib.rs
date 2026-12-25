@@ -21,6 +21,7 @@ pub mod blame;
 pub mod branches;
 mod commit_actions;
 pub mod conflict;
+mod push;
 pub mod refs;
 mod revert;
 mod revision;
@@ -33,6 +34,7 @@ pub use conflict::{
     ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,
     Region, Resolution, Side, Stages,
 };
+pub use push::PushPlan;
 pub use refs::{parse_refs, HistoryRef};
 pub use revert::RevertPlan;
 pub use revision::RevisionDiff;

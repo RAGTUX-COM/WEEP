@@ -107,8 +107,8 @@ impl Repo {
     /// `git/pull-and-push` (the main menu's Sync, the Git tool's "Pull &
     /// Push"): a pull, then a push when the pull went through; both reports.
     pub fn pull_and_push(&self) -> Result<String> {
-        let pulled = self.pull()?;
-        let pushed = self.push()?;
+        let (pulled, plan) = self.pull_for_push()?;
+        let pushed = self.push_prepared(&plan)?;
         Ok([pulled, pushed]
             .into_iter()
             .filter(|r| !r.trim().is_empty())
