@@ -214,7 +214,7 @@ pub mod metrics {
     pub const PANEL_COLLAPSE_SIZE: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
-    pub const PANEL_TAB_RADIUS: f32 = 6.;
+    pub const PANEL_TAB_RADIUS: f32 = if cfg!(target_os = "windows") { 4. } else { 6. };
     /// A text panel tab's padding, selected or not: Fleet's tabs keep their
     /// places when another is selected (M10 merged-tree pass, `git-fleet-git-tool`:
     /// Files 14-56 around its label 21-49, the labels at 21, 67, 130.5, 168.5
@@ -223,7 +223,7 @@ pub mod metrics {
     pub const PANEL_TAB_PAD_X: f32 = 6.;
     /// The extra room after a text tab: its box ends 5 before the next one's
     /// (Files 56, Search's box from 61; Git's box 121 after Search's 116).
-    pub const PANEL_TAB_MARGIN_RIGHT: f32 = 3.;
+    pub const PANEL_TAB_MARGIN_RIGHT: f32 = if cfg!(target_os = "windows") { 2. } else { 3. };
     /// A short label's tab is this wide with the label centred (Git: 121-157
     /// around 130.5-147.5).
     pub const PANEL_TAB_MIN_WIDTH: f32 = 36.;
@@ -445,7 +445,7 @@ pub mod metrics {
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
-    pub const EDITOR_TAB_RADIUS: f32 = 6.;
+    pub const EDITOR_TAB_RADIUS: f32 = if cfg!(target_os = "windows") { 4. } else { 6. };
     /// The selected tab's border: 1 px on whole device pixels (`device_line`), which is 2
     /// device px both at 1.5 (the 1.33 logical of the Windows probe) and at 2 (1 logical:
     /// Linux, M10 pass, `editor`, where 1.33 drew 3 device px against Fleet's 2).
@@ -994,6 +994,7 @@ pub mod metrics {
     };
     pub const HISTORY_RAIL: f32 = 1.5;
     pub const HISTORY_DOT_X: f32 = 16.;
+    pub const HISTORY_DOT_Y: f32 = 16.;
     pub const HISTORY_TEXT_X: f32 = 32.;
     pub const HISTORY_FILTER_GAP: f32 = 6.;
     /// The History tool's chips (M10 git pass, `history-01`, `-02`): a
@@ -2632,6 +2633,7 @@ scaled_metrics!(
     history_commit_dot = HISTORY_COMMIT_DOT,
     history_rail = HISTORY_RAIL,
     history_dot_x = HISTORY_DOT_X,
+    history_dot_y = HISTORY_DOT_Y,
     history_text_x = HISTORY_TEXT_X,
     history_filter_gap = HISTORY_FILTER_GAP,
     history_chip_gap = HISTORY_CHIP_GAP,
@@ -3313,8 +3315,12 @@ impl Metrics {
         self.history_commit_line = snap(metrics::HISTORY_TEXT_HEIGHT * self.zoom) + inset;
         self.history_commit_height = 2. * (self.history_commit_line + inset) - self.git_rows_gap;
         self.history_commit_dot = snap(self.history_commit_dot);
-        self.history_rows_gap = snap(self.history_rows_gap);
+        self.history_dot_y = snap(self.history_dot_y);
+        // Share an odd pixel between the two spaces around the filter row.
+        let filter_space = snap(self.history_filter_gap + self.history_rows_gap);
         self.history_filter_gap = snap(self.history_filter_gap);
+        self.history_rows_gap = filter_space - self.history_filter_gap;
+        self.git_field_top = snap(self.git_field_top);
         self.git_field_height = snap(self.git_field_height);
         self.git_header_height = snap(self.git_header_height);
         self.git_sync_chip_x = snap(self.git_sync_chip_x);
@@ -3332,6 +3338,29 @@ impl Metrics {
         self.diff_card_gap = snap(self.diff_card_gap);
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
         self.input_focus_border = self.control_border;
+        self.windows_tabs(scale)
+    }
+
+    // The 40 px header includes the gap above the field. The tab is an
+    // icon with two independently rounded insets. An odd pixel goes above it.
+    fn windows_tabs(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        let bar = snap(self.editor_tab_bar_height);
+        let height = snap(self.icon_size) + 2. * snap(self.panel_tab_pad_x);
+        let top = (((bar - height) * scale).round() / 2.).ceil() / scale;
+        self.editor_tab_bar_height = bar;
+        self.panel_tab_height = height;
+        self.editor_tab_height = height;
+        self.panel_header_pad_top = top;
+        self.panel_header_pad_bottom = bar - height - top - self.git_field_top;
+        let spacing = snap(self.panel_tab_gap + self.panel_tab_margin_right);
+        self.panel_tab_gap = snap(self.panel_tab_gap);
+        self.panel_tab_margin_right = spacing - self.panel_tab_gap;
+        // The stroke grows inwards. Titles and close targets keep their width.
+        let extra = self.control_border - snap(self.editor_tab_border).max(1. / scale);
+        self.editor_tab_border = self.control_border;
+        self.editor_tab_pad_left = (self.editor_tab_pad_left - extra).max(0.);
+        self.editor_tab_pad_right = (self.editor_tab_pad_right - extra).max(0.);
         self
     }
 
@@ -4886,6 +4915,26 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn windows_tab_boxes_match_the_header_at_each_zoom() {
+        for (zoom, top, height, stroke) in [
+            (0.8, 5., 23., 1.),
+            (0.9, 6., 24., 1.),
+            (1., 6., 28., 1.),
+            (1.1, 6., 32., 2.),
+            (1.2, 8., 33., 2.),
+            (1.3, 8., 37., 2.),
+            (1.5, 9., 42., 2.),
+            (1.7, 11., 47., 2.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!((m.panel_header_pad_top, m.panel_tab_height), (top, height));
+            assert_eq!((m.editor_tab_height, m.editor_tab_border), (height, stroke));
+            let header = top + height + m.panel_header_pad_bottom + m.git_field_top;
+            assert_eq!(header, (40. * zoom).round());
         }
     }
 

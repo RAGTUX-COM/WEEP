@@ -391,9 +391,13 @@ pub(super) fn commit_row<T: CommitList>(
     } else {
         m.git_sync_text_x
     };
-    let center = (h - line) / 2.;
+    let center = if history && cfg!(target_os = "windows") {
+        m.history_dot_y
+    } else {
+        (h - line) / 2.
+    };
     let color = match lane {
-        Lane::History => theme.icon_secondary,
+        Lane::History => theme.text_tertiary,
         Lane::Incoming => theme.git_branch_tag_remote_border,
         _ => theme.git_branch_tag_border,
     };

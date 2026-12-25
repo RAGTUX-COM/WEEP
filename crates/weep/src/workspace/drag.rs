@@ -386,8 +386,12 @@ impl Workspace {
     }
 
     /// The islands and their tab rows as last laid out.
-    fn drag_geometry(&self, cx: &App) -> (Vec<tiling::PaneGeometry>, Vec<tiling::HalfGeometry>) {
-        let m = cx.global::<Metrics>();
+    fn drag_geometry(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (Vec<tiling::PaneGeometry>, Vec<tiling::HalfGeometry>) {
+        let m = Metrics::for_window(window, cx);
         let tui = (crate::skin::Skin::current(cx) == crate::skin::Skin::Tui)
             .then(|| crate::skin::Cell::current(cx));
         let show_tabs = Self::settings(cx).editor_show_tabs()
@@ -500,8 +504,8 @@ impl Workspace {
     }
 
     /// The tab rows as last laid out, each with the line its tabs lie on.
-    fn ghost_rows(&self, cx: &App) -> Vec<tiling::GhostRow> {
-        let (panes, halves) = self.drag_geometry(cx);
+    fn ghost_rows(&self, window: &Window, cx: &App) -> Vec<tiling::GhostRow> {
+        let (panes, halves) = self.drag_geometry(window, cx);
         let height = self.drag.as_ref().map_or(0., |d| f32::from(d.height));
         let row = |id, area: Rect, slots: &Slots| {
             let slots = slots.borrow();
@@ -580,12 +584,12 @@ impl Workspace {
     /// it, and follows the pointer freely off the rows (Fleet's: "its row
     /// is the tab's own until the pointer leaves it"); on a row it shows
     /// the row's tabs it covers through it.
-    fn place_ghost(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn place_ghost(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return;
         }
         let m = *cx.global::<Metrics>();
-        let rows = self.ghost_rows(cx);
+        let rows = self.ghost_rows(window, cx);
         let Some(drag) = self.dragging() else {
             return;
         };
@@ -642,9 +646,9 @@ impl Workspace {
             self.retarget_soon(window, cx);
         }
         self.drag_band(at, window, cx);
-        self.retarget(from, at, cx);
+        self.retarget(from, at, window, cx);
         self.show_dragged_row(None, cx);
-        self.place_ghost(at, cx);
+        self.place_ghost(at, window, cx);
         cx.notify();
     }
 
@@ -744,8 +748,14 @@ impl Workspace {
 
     /// The target under the pointer, come from `from`: in the row it was
     /// in the gap follows it (`tiling::follow`).
-    fn retarget(&mut self, from: Point<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (panes, halves) = self.drag_geometry(cx);
+    fn retarget(
+        &mut self,
+        from: Point<Pixels>,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (panes, halves) = self.drag_geometry(window, cx);
         let entered = tiling::target(&panes, &halves, f32::from(at.x), f32::from(at.y));
         let entered = tiling::whole(entered, self.drag_alone());
         let strip = match entered {
@@ -770,10 +780,9 @@ impl Workspace {
         cx.on_next_frame(window, |_, window, cx| {
             cx.on_next_frame(window, |this, window, cx| {
                 if let Some(at) = this.dragging().map(|d| d.pointer) {
-                    let _ = window;
-                    this.retarget(at, at, cx);
+                    this.retarget(at, at, window, cx);
                     this.show_dragged_row(None, cx);
-                    this.place_ghost(at, cx);
+                    this.place_ghost(at, window, cx);
                     cx.notify();
                 }
             });
@@ -806,7 +815,7 @@ impl Workspace {
         let area = rect(self.editor_area.get());
         // Over a tab row the row wins: its ends lie in the left and right
         // bands, a low split's in the bottom one.
-        let (panes, halves) = self.drag_geometry(cx);
+        let (panes, halves) = self.drag_geometry(window, cx);
         let rows: Vec<Rect> = panes
             .iter()
             .map(|p| Rect::new(p.rect.x, p.rect.y, p.rect.w, p.row))

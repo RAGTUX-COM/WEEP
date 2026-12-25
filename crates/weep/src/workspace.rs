@@ -961,7 +961,7 @@ struct TabGhost {
 impl Render for TabGhost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = Metrics::for_window(window, cx);
         if !self.shown {
             return div().into_any_element();
         }
@@ -7205,7 +7205,8 @@ impl Render for Workspace {
         let content: gpui::AnyElement = if tui {
             self.render_tui_area(&theme, &m, window, cx)
         } else {
-            self.render_fleet_area(&theme, &m, window, cx)
+            let tabs = Metrics::for_window(window, cx);
+            self.render_fleet_area(&theme, &tabs, window, cx)
         };
         let chooser: Option<gpui::AnyElement> = if tui {
             self.render_tui_chooser(&theme, &m, cx)
