@@ -1929,38 +1929,38 @@ impl DiffView {
         // A conflicted file has no checkbox and its icon stands where the
         // box would; while a conflict is left no file has one (merge-03).
         let conflict = Self::is_conflict(source);
-        let bare_icon = conflict || (revision.is_some() && self.amend.is_some());
-        if bare_icon {
-            // The read-only section below pending changes has no status column.
-        } else if let Some(entry) = revision {
-            header = header.child(status_mark(entry.status, theme, m).w(px(m.checkbox)));
-        } else if let Some(entry) = source.entry.clone().filter(|_| !merging) {
-            let stage = entity.clone();
-            let state = CheckState::of([&entry]);
-            header = header.child(
-                checkbox(
-                    ElementId::NamedInteger("diff-card-check".into(), ix as u64),
-                    state,
-                    theme,
-                    m,
-                )
-                .on_click(move |_, _, cx| {
-                    // Staging, not the header's open/close.
-                    cx.stop_propagation();
-                    let entry = entry.clone();
-                    stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
-                }),
-            );
-        } else {
-            header = header.child(div().size(px(m.checkbox)));
+        let has_status_column = !conflict && (revision.is_none() || self.amend.is_none());
+        if has_status_column {
+            if let Some(entry) = revision {
+                header = header.child(status_mark(entry.status, theme, m).w(px(m.checkbox)));
+            } else if let Some(entry) = source.entry.as_ref().filter(|_| !merging).cloned() {
+                let stage = entity.clone();
+                let state = CheckState::of([&entry]);
+                header = header.child(
+                    checkbox(
+                        ElementId::NamedInteger("diff-card-check".into(), ix as u64),
+                        state,
+                        theme,
+                        m,
+                    )
+                    .on_click(move |_, _, cx| {
+                        // Staging, not the header's open/close.
+                        cx.stop_propagation();
+                        let entry = entry.clone();
+                        stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
+                    }),
+                );
+            } else {
+                header = header.child(div().size(px(m.checkbox)));
+            }
         }
         header = header
             .child(
                 div()
-                    .ml(px(if bare_icon {
-                        0.
-                    } else {
+                    .ml(px(if has_status_column {
                         m.diff_card_icon_x - m.diff_card_check_x - m.checkbox
+                    } else {
+                        0.
                     }))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
