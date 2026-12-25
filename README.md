@@ -10,7 +10,7 @@
   <img alt="100% Rust" src="docs/img/badges/rust.svg">
   <img alt="Linux, Windows, macOS" src="docs/img/badges/platforms.svg">
   <img alt="MIT licensed" src="docs/img/badges/license.svg">
-  <img alt="v0.7.0" src="docs/img/badges/release.svg">
+  <img alt="v0.8.0" src="docs/img/badges/release.svg">
   <a href="https://discord.gg/TeaYB7ArbJ"><img alt="Join the Discord" src="docs/img/badges/discord.svg"></a>
 </p>
 
@@ -77,7 +77,7 @@ that can be edited, completion from the catalog, and a CSV file as a table
 Windows WEEP builds and passes its tests and M12's tools were looked at on a screen, with
 nothing measured there again since.
 
-> **Keep your work in version control.** WEEP is v0.7.0. It saves
+> **Keep your work in version control.** WEEP is v0.8.0. It saves
 > files in place and autosaves by default, as Fleet does; many sizes on the newest surfaces
 > are still estimates until their probe scenes run against Fleet.
 

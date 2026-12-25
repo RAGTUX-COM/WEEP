@@ -50,7 +50,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.100"
 license = "MIT"
@@ -173,7 +173,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-width = "0.2"
 # A preview image's pixel size from its header (MIT; gpui depends on it already), so the
 # image is drawn at the zoom like the text round it.
-imagesize = "0.13"
+imagesize = "0.15"
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
 # A process tree as one Job Object and a named pipe's client on Windows (MIT/Apache-2.0;
@@ -187,7 +187,7 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 # npm's own cache read for weep-npm (both MIT/Apache-2.0, both in the tree already through
 # gpui): an entry's file is named by a SHA-256, its content by a base64 hash.
 sha2 = "0.11"
-base64 = "0.22"
+base64 = "0.23"
 # Fleet's spellchecker (weep-spell). spellbook (MPL-2.0, used unmodified; the Helix editor's
 # checker) reads Hunspell .aff/.dic files in pure Rust and checks and suggests the way Hunspell
 # does, so Fleet's `spellchecker.dictionaries.hunspell` files load and no native library or
