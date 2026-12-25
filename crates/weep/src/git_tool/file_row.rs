@@ -52,6 +52,14 @@ pub(super) fn file_caption(entry: &StatusEntry, theme: &Theme, m: &Metrics) -> g
                 .text_color(status_text_color(entry.status, theme))
                 .child(crate::label::fitted(name)),
         )
+        .when(entry.status == Status::Recreated, |d| {
+            d.child(
+                div()
+                    .ml(px(m.git_old_name_gap))
+                    .text_color(theme.git_deleted_text)
+                    .child("Deletion staged"),
+            )
+        })
         .children(old.map(|n| {
             div()
                 .ml(px(m.git_old_name_gap))
@@ -90,7 +98,10 @@ impl GitTool {
             .invisible()
             .group_hover("git-file", |s| s.visible())
             .when(
-                !matches!(entry.status, Status::Untracked | Status::Ignored),
+                !matches!(
+                    entry.status,
+                    Status::Untracked | Status::Ignored | Status::Recreated
+                ),
                 |d| {
                     let entry = entry.clone();
                     d.child(

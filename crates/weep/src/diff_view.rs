@@ -127,7 +127,7 @@ impl DiffSource {
         self.entry.as_ref().filter(|e| {
             !matches!(
                 e.status,
-                Status::Untracked | Status::Ignored | Status::Conflict
+                Status::Untracked | Status::Ignored | Status::Conflict | Status::Recreated
             )
         })
     }
@@ -316,6 +316,15 @@ impl Loaded {
             }
         }
         let (old, new) = repo.changed_texts(entry)?;
+        if entry.status == Status::Recreated {
+            return Ok(Loaded {
+                old,
+                new,
+                hunks: None,
+                index: Err("Deletion staged. Use Add or Unstage on the whole file.".into()),
+                conflict: None,
+            });
+        }
         Ok(Loaded {
             old,
             new,
@@ -1977,6 +1986,16 @@ impl DiffView {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(div().text_color(name_color).child(name))
+                    .when(
+                        display.is_some_and(|e| e.status == Status::Recreated),
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_color(theme.git_deleted_text)
+                                    .child("Deletion staged"),
+                            )
+                        },
+                    )
                     .children(old_name.map(|o| {
                         div()
                             .text_color(theme.text_secondary)
@@ -2697,6 +2716,10 @@ impl DiffView {
             }))
             .child(span(format!("{glyph} "), glyph_color))
             .child(span(source.title.clone(), name_color))
+            .when(
+                display.is_some_and(|e| e.status == Status::Recreated),
+                |d| d.child(span(" Deletion staged".into(), theme.git_deleted_text)),
+            )
             .children(old_name.map(|o| span(format!(" {o}"), theme.text_secondary).line_through()))
             .children(
                 source
@@ -3183,6 +3206,7 @@ mod tests {
         let mut source = DiffSource::file(Path::new("root"), Path::new("root/test"));
         for (status, edit, revert) in [
             (Status::Untracked, true, false),
+            (Status::Recreated, true, false),
             (Status::Added, true, true),
             (Status::Deleted, false, true),
             (Status::Renamed, true, true),

@@ -51,6 +51,8 @@ pub enum Status {
     Renamed,
     /// Deleted in the index or the work tree.
     Deleted,
+    /// Removed from the index, with an untracked file at the same path.
+    Recreated,
     /// Not tracked (`??`).
     Untracked,
     /// An unmerged path (`U` on either side, `AA`, `DD`).
@@ -258,6 +260,12 @@ impl Repo {
     /// [`Repo::line_status`], but a rename is followed to its old path so
     /// the diff is of the contents, not a whole file added.
     pub fn file_diff(&self, entry: &StatusEntry) -> Result<Vec<Hunk>> {
+        // Git's diff sees only the staged deletion, not the untracked
+        // replacement. The caller must compare the two texts directly.
+        anyhow::ensure!(
+            entry.status != Status::Recreated,
+            "Compare HEAD and the replacement file directly."
+        );
         let rel = self.relative(&entry.path);
         let mut args = vec![
             LITERAL,
@@ -1142,6 +1150,10 @@ impl Repo {
     /// The file's staged and unstaged hunks. A rename's staged side is
     /// diffed from its old path, as the Changed Files tab shows it.
     pub fn index_diff(&self, entry: &StatusEntry) -> Result<IndexDiff> {
+        anyhow::ensure!(
+            entry.status != Status::Recreated,
+            "This file was removed from the index. Use Add or Unstage on the whole file."
+        );
         if entry.status == Status::Untracked {
             return Ok(IndexDiff {
                 untracked: true,
@@ -1166,6 +1178,12 @@ impl Repo {
         } else {
             staged.into_iter().next()
         };
+        // A replacement may have appeared since the deletion card opened.
+        // Its bytes never appear in either of Git's patches.
+        if staged.as_ref().is_some_and(FilePatch::is_deletion) {
+            self.check_revert_path(&entry.path, true)
+                .context("The staged deletion now has a file on disk. Review the file list.")?;
+        }
         let mut args: Vec<&str> = PATCH_DIFF.to_vec();
         args.extend(["--", &rel]);
         let unstaged = parse_patches(&git(&self.root, &args)?).into_iter().next();
@@ -1541,7 +1559,8 @@ pub fn parse_status(out: &[u8], root: &Path) -> HashMap<PathBuf, Status> {
 
 /// The same, keeping the index column and a rename's old path.
 pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<StatusEntry> = Vec::new();
+    let mut candidates = HashMap::<&[u8], usize>::new();
     let mut fields = out.split(|&b| b == 0);
     while let Some(entry) = fields.next() {
         if entry.len() < 4 {
@@ -1565,6 +1584,19 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
             let staged = !conflict && !matches!(x, b' ' | b'?' | b'!');
             // The work tree column likewise (`?` is an untracked file).
             let unstaged = conflict || !matches!(y, b' ' | b'!');
+            // After `git rm --cached` Git lists the deletion and the
+            // replacement separately, often with other paths in between.
+            if matches!((x, y), (b'D', b' ') | (b'?', b'?') | (b'!', b'!')) {
+                let i = *candidates.entry(&entry[3..]).or_insert(entries.len());
+                if let Some(previous) = entries.get_mut(i) {
+                    if previous.staged != staged {
+                        previous.status = Status::Recreated;
+                        previous.staged = true;
+                        previous.unstaged = true;
+                    }
+                    continue;
+                }
+            }
             entries.push(StatusEntry {
                 path: root.join(path),
                 status,
@@ -1874,6 +1906,20 @@ mod tests {
                 .unwrap()
                 .staged
         );
+    }
+
+    #[test]
+    fn a_recreated_path_is_paired_by_name_in_either_order() {
+        let entries = parse_status_entries(
+            b"D  a\0?? b\0 M other\0D  b\0?? a\0D  missing\0?? new\0",
+            Path::new("/w"),
+        );
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].status, Status::Recreated);
+        assert_eq!(entries[1].status, Status::Recreated);
+        assert_eq!(entries[2].status, Status::Modified);
+        assert_eq!(entries[3].status, Status::Deleted);
+        assert_eq!(entries[4].status, Status::Untracked);
     }
 
     #[test]
@@ -2928,6 +2974,48 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_removal_keeps_the_replacement_and_stages_only_the_whole_file() {
+        let Some(t) = TestRepo::new(&[("f", TEN)]) else {
+            return;
+        };
+        t.git(&["rm", "--cached", "f"]);
+        let entries = t.repo.status_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.status, Status::Recreated);
+        assert!(entry.staged && entry.unstaged && !entry.fully_staged());
+        assert_eq!(t.repo.status().unwrap()[&entry.path], Status::Recreated);
+        assert!(t.changes("f").1.is_empty());
+
+        let text = TEN.replace('2', "two");
+        t.write("f", &text);
+        assert_eq!(
+            t.repo.changed_texts(entry).unwrap(),
+            (Some(TEN.into()), Some(text.clone()))
+        );
+        let (_, changes) = t.changes("f");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].old, 1..2);
+        assert_eq!(changes[0].new, 1..2);
+        assert!(t.repo.revert(entry).is_err());
+        assert!(t.repo.stage_hunk(entry, &changes[0]).is_err());
+        assert!(t.repo.unstage_hunk(entry, &changes[0]).is_err());
+        assert!(t.repo.revert_hunk(entry, &changes[0]).is_err());
+        assert_eq!(t.git(&["ls-files"]), "");
+        assert_eq!(t.read("f"), text);
+
+        t.repo.set_staging(&[entry], false).unwrap();
+        assert_eq!(t.index("f"), TEN);
+        assert_eq!(t.read("f"), text);
+        assert_eq!(t.entry("f").status, Status::Modified);
+        t.git(&["rm", "--cached", "f"]);
+        t.repo.toggle_staging(&[&t.entry("f")]).unwrap();
+        assert_eq!(t.index("f"), text);
+        assert_eq!(t.read("f"), text);
+        assert!(t.entry("f").fully_staged());
+    }
+
+    #[test]
     fn reverting_a_staged_deletion_does_not_overwrite_a_recreated_file() {
         let Some(t) = TestRepo::new(&[("a", TEN)]) else {
             return;
@@ -2936,10 +3024,16 @@ mod tests {
         let stale = t.entry("a");
         std::fs::remove_file(t.repo.root.join("a")).unwrap();
         t.git(&["add", "a"]);
-        let deleted = t.entry("a");
+        let (deleted, changes) = t.changes("a");
+        let shown = t.repo.index_diff(&deleted).unwrap();
         t.write("a", "replacement\n");
         assert!(t.repo.revert(&stale).is_err());
         assert!(t.repo.revert(&deleted).is_err());
+        assert!(t
+            .repo
+            .toggle_hunk(&deleted, &changes[0], &shown, None)
+            .is_err());
+        assert!(t.repo.revert_hunk(&deleted, &changes[0]).is_err());
         assert_eq!(t.git(&["ls-files"]), "");
         t.repo.toggle_staging(&[&deleted]).unwrap();
         assert_eq!(t.index("a"), TEN);

@@ -52,6 +52,10 @@ impl Repo {
                 entry.status != Status::Conflict,
                 "Resolve the conflict in '{name}' first."
             );
+            ensure!(
+                entry.status != Status::Recreated,
+                "Unstage the deletion of '{name}' before reverting the file on disk."
+            );
             self.check_revert_path(path, entry.status == Status::Deleted)?;
             if let Some(old) = &entry.old_path {
                 self.check_revert_path(old, true)?;

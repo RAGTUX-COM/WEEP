@@ -1582,7 +1582,7 @@ impl FileTree {
         // blue; deleted and conflict are the diff colours, an estimate).
         let text_color = match status {
             Some(Status::Added) | Some(Status::Untracked) => theme.git_added_text,
-            Some(Status::Modified) | Some(Status::Renamed) => theme.git_modified_text,
+            Some(Status::Modified | Status::Renamed | Status::Recreated) => theme.git_modified_text,
             Some(Status::Deleted) => theme.git_deleted_text,
             Some(Status::Conflict) => theme.git_conflict_text,
             _ if selected && focused => theme.list_text_focused,
@@ -1609,6 +1609,7 @@ impl FileTree {
                 Status::Untracked => glyph("?", m.tree_badge_font, theme.icon_green),
                 Status::Modified | Status::Renamed => dot(theme.icon_blue),
                 Status::Deleted => dot(theme.icon_red),
+                Status::Recreated => glyph("±", m.tree_badge_font, theme.icon_yellow),
                 Status::Conflict => dot(theme.icon_yellow),
                 Status::Ignored => return None,
             })
@@ -1876,6 +1877,7 @@ impl FileTree {
                 Status::Modified => ("M", theme.icon_blue),
                 Status::Renamed => ("R", theme.icon_blue),
                 Status::Deleted => ("D", theme.icon_red),
+                Status::Recreated => ("±", theme.icon_yellow),
                 Status::Conflict => ("U", theme.icon_yellow),
                 Status::Ignored => return None,
             })

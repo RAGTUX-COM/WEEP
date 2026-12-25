@@ -1009,6 +1009,7 @@ pub(crate) fn status_glyph(status: Status, theme: &Theme) -> (&'static str, gpui
         Status::Untracked => ("?", theme.icon_green),
         Status::Modified | Status::Renamed => ("●", theme.icon_blue),
         Status::Deleted => ("−", theme.icon_red),
+        Status::Recreated => ("±", theme.icon_yellow),
         Status::Conflict => ("!", theme.icon_yellow),
         Status::Ignored => ("", theme.text_secondary),
     }
@@ -1017,7 +1018,7 @@ pub(crate) fn status_glyph(status: Status, theme: &Theme) -> (&'static str, gpui
 pub(crate) fn status_text_color(status: Status, theme: &Theme) -> gpui::Hsla {
     match status {
         Status::Added | Status::Untracked => theme.git_added_text,
-        Status::Modified | Status::Renamed => theme.git_modified_text,
+        Status::Modified | Status::Renamed | Status::Recreated => theme.git_modified_text,
         Status::Deleted => theme.git_deleted_text,
         Status::Conflict => theme.git_conflict_text,
         Status::Ignored => theme.text_secondary,
@@ -3002,6 +3003,7 @@ fn status_letter(status: Status) -> &'static str {
         Status::Modified => "M",
         Status::Renamed => "R",
         Status::Deleted => "D",
+        Status::Recreated => "±",
         Status::Conflict => "U",
         Status::Ignored => "!",
     }
