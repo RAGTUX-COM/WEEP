@@ -34,6 +34,24 @@ impl IndexEdit {
         Self::files(entries, staged)
     }
 
+    /// Unstage only changes the index. Add must not silently take a
+    /// different version from disk than the one the user is editing.
+    pub(crate) fn reads_file(&self, path: &std::path::Path) -> bool {
+        let matches = |e: &StatusEntry| {
+            e.path == path
+                || (cfg!(windows)
+                    && e.path.iter().count() == path.iter().count()
+                    && e.path
+                        .iter()
+                        .zip(path)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        };
+        match self {
+            Self::Files { entries, staged } => *staged && entries.iter().any(matches),
+            Self::Hunk { entry, .. } => matches(entry),
+        }
+    }
+
     fn run(&self, repo: &Repo) -> anyhow::Result<()> {
         match self {
             Self::Files { entries, staged } => {
@@ -155,6 +173,17 @@ mod tests {
             unstaged,
             status: Status::Modified,
         }
+    }
+
+    #[test]
+    fn staging_checks_unsaved_edits_for_the_whole_selection_but_only_its_paths() {
+        let files = vec![row("a", true, false), row("b", false, true)];
+        let add = IndexEdit::toggle(files.clone());
+        assert!(add.reads_file("a".as_ref()));
+        assert!(add.reads_file("b".as_ref()));
+        assert!(!add.reads_file("c".as_ref()));
+        assert!(!IndexEdit::files(files, false).reads_file("a".as_ref()));
+        assert_eq!(add.reads_file("A".as_ref()), cfg!(windows));
     }
 
     #[test]

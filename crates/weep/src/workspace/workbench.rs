@@ -19,7 +19,7 @@ use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
 use crate::document::DocumentEvent;
 use crate::editor::EditorView;
 use crate::file_tree::FileTarget;
-use crate::git_tool::{CommitAction, GitToolEvent, HistoryToolEvent};
+use crate::git_tool::{CommitAction, GitToolEvent, HistoryToolEvent, IndexEdit};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::main_menu::{MenuState as MainMenuState, Row as MainMenuRow};
@@ -157,6 +157,7 @@ impl Workspace {
             &git_tool,
             window,
             |this, _, event: &GitToolEvent, window, cx| match event {
+                GitToolEvent::Stage(edit) => this.stage_git_edit(edit, cx),
                 GitToolEvent::IndexChanged => this.refresh_git(cx),
                 GitToolEvent::Changed => this.files_changed(cx),
                 GitToolEvent::Diff { path, preview } => {
@@ -1021,6 +1022,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Git tool, docked diffs and editor tabs share the same documents.
+    /// A single dirty target stops a bulk edit before any file is staged.
+    fn stage_git_edit(&mut self, edit: &IndexEdit, cx: &mut Context<Self>) {
+        let dirty = self.documents.iter().find_map(|doc| {
+            let d = doc.read(cx);
+            let path = d.path.as_ref()?;
+            (d.is_dirty() && edit.reads_file(path)).then(|| path.display().to_string())
+        });
+        if let Some(path) = dirty {
+            self.notify_error(
+                "Unsaved changes",
+                format!("Save {path} before staging. No changes were staged."),
+                cx,
+            );
+            return;
+        }
+        self.git_tool.update(cx, |tool, cx| tool.stage(edit.clone(), cx));
+    }
+
     /// What a diff tab's view asks of the workspace.
     pub(super) fn wire_diff_view(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let view = view.clone();
@@ -1038,10 +1058,7 @@ impl Workspace {
             }))
         });
         cx.subscribe(&view, |this, view, event: &DiffViewEvent, cx| match event {
-            DiffViewEvent::Stage(edit) => {
-                this.git_tool
-                    .update(cx, |tool, cx| tool.stage(edit.clone(), cx));
-            }
+            DiffViewEvent::Stage(edit) => this.stage_git_edit(edit, cx),
             DiffViewEvent::Changed => this.files_changed(cx),
             DiffViewEvent::Open(path)
                 if view.read(cx).is_changed_files() || view.read(cx).revision_diff().is_some() =>

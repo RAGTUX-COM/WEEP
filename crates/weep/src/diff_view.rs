@@ -1271,16 +1271,6 @@ impl DiffView {
         )));
     }
 
-    fn staging_result(result: anyhow::Result<()>, cx: &mut Context<Self>) {
-        if let Err(e) = result {
-            cx.emit(DiffViewEvent::Failed {
-                title: "Git staging failed".into(),
-                message: format!("{e:#}"),
-            });
-        }
-        cx.emit(DiffViewEvent::Changed);
-    }
-
     /// Old rows stay visible during refresh, but a change's checkbox can
     /// never stand in for the whole file's.
     fn hunk_state(&self, ix: usize, hunk: usize) -> Result<CheckState, &str> {
@@ -1288,7 +1278,7 @@ impl DiffView {
         let loaded = self.loaded_file(&source.key)?;
         let diff = loaded.index.as_ref().map_err(String::as_str)?;
         if self.unsaved_text(ix).is_some() {
-            return Ok(CheckState::of(source.entry.as_ref()));
+            return Err("Save the file before staging this change");
         }
         match self
             .changes
@@ -1321,24 +1311,13 @@ impl DiffView {
         ) else {
             return;
         };
-        // The card shows the document's edits (a "»" leaves one unsaved),
-        // git's hunks number the disk's rows: the click saves the document,
-        // and the next stages the change on what the card shows then.
-        // Without this the click fell through to the file's checkbox and
-        // staged the disk's whole file, the reverted change too (M10
-        // walkthrough).
+        // A checkbox never writes the editor buffer to disk. A pending
+        // unsaved revert and the Git patch may describe different changes.
         if self.unsaved_text(ix).is_some() {
-            let path = self.sources[ix].path.clone();
-            let document = self
-                .open_documents
-                .clone()
-                .zip(path.clone())
-                .and_then(|(find, path)| find(&path, cx));
-            if let (Some(document), Some(path)) = (document, path) {
-                let settings = crate::settings::for_path(cx, &path).clone();
-                let result = document.update(cx, |doc, cx| doc.save(&[], &settings, cx));
-                Self::staging_result(result, cx);
-            }
+            cx.emit(DiffViewEvent::Failed {
+                title: "Unsaved changes".into(),
+                message: "Save the file before staging this change.".into(),
+            });
             return;
         }
         let untracked_text = shown

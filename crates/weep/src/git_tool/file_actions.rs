@@ -108,10 +108,10 @@ impl GitTool {
                     }
                     match action {
                         FileAction::Add | FileAction::Unstage => {
-                            this.stage(
-                                IndexEdit::files(vec![shown.clone()], action == FileAction::Add),
-                                cx,
-                            );
+                            cx.emit(GitToolEvent::Stage(IndexEdit::files(
+                                vec![shown.clone()],
+                                action == FileAction::Add,
+                            )));
                         }
                         FileAction::Revert => cx.emit(GitToolEvent::Revert(shown.clone())),
                         FileAction::ShowHead

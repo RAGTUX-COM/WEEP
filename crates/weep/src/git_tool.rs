@@ -36,6 +36,7 @@ use weep_git::{Commit, MergeState, Repo, RevisionDiff, Status, StatusEntry};
 
 #[derive(Clone, Debug)]
 pub enum GitToolEvent {
+    Stage(IndexEdit),
     /// Only the index changed. No file search or project reindex is needed.
     IndexChanged,
     /// A commit, merge or rebase may also have changed the files on disk.
@@ -777,7 +778,7 @@ impl GitTool {
             .cloned()
             .collect();
         if !entries.is_empty() {
-            self.stage(IndexEdit::toggle(entries), cx);
+            cx.emit(GitToolEvent::Stage(IndexEdit::toggle(entries)));
         }
     }
 
@@ -818,13 +819,13 @@ impl GitTool {
         if entry.status == Status::Conflict {
             self.open_git_file(path, false, cx);
         } else if self.conflicts() == 0 {
-            self.stage(IndexEdit::toggle(vec![entry.clone()]), cx);
+            cx.emit(GitToolEvent::Stage(IndexEdit::toggle(vec![entry.clone()])));
         }
     }
 
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
         if self.conflicts() == 0 && !self.entries.is_empty() {
-            self.stage(IndexEdit::toggle(self.entries.clone()), cx);
+            cx.emit(GitToolEvent::Stage(IndexEdit::toggle(self.entries.clone())));
         }
     }
 
