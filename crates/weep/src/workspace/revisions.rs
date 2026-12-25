@@ -328,9 +328,10 @@ impl Workspace {
         rows.extend(Self::comparison_rows(source, cx));
         rows.push(MenuEntry::Separator);
         let reset = [
-            ("Soft", ResetMode::Soft),
-            ("Mixed", ResetMode::Mixed),
-            ("Keep", ResetMode::Keep),
+            ("Mixed – Keep All Changes", ResetMode::Mixed),
+            ("Keep – Keep Only Uncommitted Changes", ResetMode::Keep),
+            ("Hard – Discard Tracked Changes", ResetMode::Hard),
+            ("Soft – Keep the Index", ResetMode::Soft),
         ]
         .into_iter()
         .map(|(label, mode)| {
@@ -389,10 +390,11 @@ impl Workspace {
                     ResetMode::Soft => "Keep all staged and unstaged changes.",
                     ResetMode::Mixed => "Unstage changes and keep files on disk.",
                     ResetMode::Keep => "Update files and reset the index. Stop if local changes would be overwritten.",
+                    ResetMode::Hard => "Replace tracked files and the index. Local tracked changes will be saved in a Git stash first.",
                 };
                 this.confirm(
                     format!("Reset '{}' to {}?", head.branch, key.short_id),
-                    Some(format!("{mode:?} reset moves the branch from {}. {effect}", head.id.get(..7).unwrap_or(&head.id)).into()),
+                    Some(format!("{mode:?} reset moves the branch from {}. {effect}", &head.id[..7]).into()),
                     vec![DialogButton::dangerous("Reset"), DialogButton::secondary("Cancel")],
                     cx, move |this, choice, cx| {
                         if choice != 0 || this.repo.as_ref().is_none_or(|r| r.root != root)
@@ -402,6 +404,9 @@ impl Workspace {
                         this.run_git("Reset", move |repo| repo.reset_branch(&head, &key.id, mode), cx);
                     },
                 );
+                if let Some(dialog) = &this.dialog {
+                    dialog.update(cx, |d, cx| d.focus_button(1, cx));
+                }
             });
         }).detach();
     }

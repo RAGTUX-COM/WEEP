@@ -270,6 +270,120 @@ fn branch_switches_also_preserve_ignored_files() {
 }
 
 #[test]
+fn staged_modes_are_not_silently_removed_when_the_disk_cannot_represent_them() {
+    history(|repo, first, head| {
+        let run = |args: &[&str]| git(&repo.root, args).unwrap();
+        run(&["config", "core.filemode", "false"]);
+        run(&["update-index", "--chmod=+x", "other"]);
+        let tree = run(&["write-tree"]);
+        for mode in [ResetMode::Mixed, ResetMode::Keep] {
+            assert!(repo.reset_branch(head, first, mode).is_err());
+            assert_eq!(repo.current_branch_head().unwrap(), *head);
+            assert_eq!(run(&["write-tree"]), tree);
+        }
+    });
+}
+
+#[test]
+fn hard_saves_both_versions_on_the_original_base_in_a_regular_git_stash() {
+    history(|repo, first, head| {
+        let root = &repo.root;
+        let run = |args: &[&str]| git(root, args).unwrap();
+        fs::write(root.join("note"), "staged").unwrap();
+        run(&["add", "note"]);
+        fs::write(root.join("note"), "on disk").unwrap();
+        fs::write(root.join("extra"), "untracked").unwrap();
+        let tree = run(&["write-tree"]);
+        let message = repo.reset_branch(head, first, ResetMode::Hard).unwrap();
+        assert_eq!(repo.head_id().as_deref(), Some(first));
+        assert_eq!(run(&["show", ":note"]), b"one");
+        assert_eq!(fs::read(root.join("note")).unwrap(), b"one");
+        assert_eq!(fs::read(root.join("extra")).unwrap(), b"untracked");
+        let stash = String::from_utf8(run(&["rev-parse", "refs/stash"])).unwrap();
+        assert!(message.contains(&stash[..7]));
+        assert_eq!(run(&["rev-parse", "stash^2^{tree}"]), tree);
+        assert_eq!(run(&["show", "stash:note"]), b"on disk");
+        run(&["switch", "-c", "review", "stash^1"]);
+        assert_eq!(repo.head_id().as_ref(), Some(&head.id));
+        run(&["stash", "apply", "--index", stash.trim()]);
+        assert_eq!(run(&["write-tree"]), tree);
+        assert_eq!(fs::read(root.join("note")).unwrap(), b"on disk");
+    });
+}
+
+#[test]
+fn clean_hard_keeps_the_existing_stash_and_its_reflog() {
+    history(|repo, first, head| {
+        let run = |args: &[&str]| git(&repo.root, args).unwrap();
+        fs::write(repo.root.join("note"), "private").unwrap();
+        run(&["stash", "push", "-m", "original"]);
+        let original = run(&["stash", "list", "--format=%H"]);
+        repo.reset_branch(head, first, ResetMode::Hard).unwrap();
+        assert_eq!(run(&["stash", "list", "--format=%H"]), original);
+        assert_eq!(fs::read(repo.root.join("note")).unwrap(), b"one");
+    });
+}
+
+#[test]
+fn hard_does_not_remove_a_directory_replacing_a_tracked_file() {
+    history(|repo, first, head| {
+        let note = repo.root.join("note");
+        fs::remove_file(&note).unwrap();
+        fs::create_dir(&note).unwrap();
+        for path in ["local", "cache"] {
+            fs::write(note.join(path), "important").unwrap();
+        }
+        assert!(repo.reset_branch(head, first, ResetMode::Hard).is_err());
+        assert_eq!(&repo.current_branch_head().unwrap(), head);
+        for path in ["local", "cache"] {
+            assert_eq!(fs::read(note.join(path)).unwrap(), b"important");
+        }
+        assert!(git(&repo.root, &["stash", "list"]).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn hard_stops_for_unchecked_files_an_ignored_obstruction_and_a_stale_dialog() {
+    history(|repo, first, head| {
+        let root = &repo.root;
+        let run = |args: &[&str]| git(root, args).unwrap();
+        fs::write(root.join("note"), "pending").unwrap();
+        let mut stale = head.clone();
+        stale.id = first.into();
+        assert!(repo.reset_branch(&stale, first, ResetMode::Hard).is_err());
+        for (on, off) in [
+            ("--assume-unchanged", "--no-assume-unchanged"),
+            ("--skip-worktree", "--no-skip-worktree"),
+        ] {
+            run(&["update-index", on, "other"]);
+            assert!(repo.reset_branch(head, first, ResetMode::Hard).is_err());
+            run(&["update-index", off, "other"]);
+        }
+        fs::write(root.join("cache"), "ignored").unwrap();
+        assert!(repo.reset_branch(head, first, ResetMode::Hard).is_err());
+        assert_eq!(fs::read(root.join("cache")).unwrap(), b"ignored");
+        assert_eq!(fs::read(root.join("note")).unwrap(), b"pending");
+        assert!(run(&["stash", "list"]).is_empty());
+        assert_eq!(&repo.current_branch_head().unwrap(), head);
+    });
+}
+
+#[test]
+fn an_existing_branch_lock_stops_reset_before_touching_the_worktree() {
+    history(|repo, first, head| {
+        let root = &repo.root;
+        fs::write(root.join(".git/refs/heads/trunk.lock"), "").unwrap();
+        let tree = git(root, &["write-tree"]).unwrap();
+        for mode in [ResetMode::Mixed, ResetMode::Keep, ResetMode::Hard] {
+            assert!(repo.reset_branch(head, first, mode).is_err());
+            assert_eq!(git(root, &["write-tree"]).unwrap(), tree);
+            assert_eq!(fs::read(root.join("note")).unwrap(), b"two");
+            assert_eq!(&repo.current_branch_head().unwrap(), head);
+        }
+    });
+}
+
+#[test]
 fn neither_an_operation_nor_an_unmerged_index_can_be_reset() {
     history(|repo, first, head| {
         let root = &repo.root;

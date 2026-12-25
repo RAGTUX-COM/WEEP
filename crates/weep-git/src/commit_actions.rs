@@ -1,5 +1,7 @@
 //! Actions on a history row. The row supplies an object id, never a revision expression.
 
+mod recovery;
+
 use crate::conflict::{sentence, switched};
 use crate::{git, git_report, parse_status_entries, Repo, Status};
 use anyhow::{ensure, Context, Result};
@@ -18,6 +20,7 @@ pub enum ResetMode {
     Soft,
     Mixed,
     Keep,
+    Hard,
 }
 
 impl Repo {
@@ -106,6 +109,7 @@ impl Repo {
             ],
         )?;
         for name in std::str::from_utf8(&added)?.split_terminator('\0') {
+            crate::check_file_name(name)?;
             let mut path = self.root.clone();
             let mut parts = Path::new(name).components().peekable();
             while let Some(part) = parts.next() {
@@ -113,7 +117,7 @@ impl Repo {
                 match path.symlink_metadata() {
                     Err(e) if e.kind() == ErrorKind::NotFound => break,
                     Err(e) => return Err(e.into()),
-                    Ok(meta) if parts.peek().is_some() && meta.is_dir() => {}
+                    Ok(meta) if parts.peek().is_some() && meta.is_dir() && !meta.is_symlink() => {}
                     Ok(_) => anyhow::bail!("Reset would overwrite '{}'", path.display()),
                 }
             }
@@ -150,6 +154,7 @@ impl Repo {
         // Status hides working tree changes for skip-worktree (S) and
         // assume-unchanged (lowercase) paths. The index may hold the only copy.
         if !staged.is_empty() {
+            self.check_staged_modes()?;
             let flags = git(&self.root, &["ls-files", "-v", "-z"])?;
             for row in flags.split(|&b| b == 0) {
                 if let [b'S' | b'a'..=b'z', b' ', name @ ..] = row {
@@ -167,7 +172,28 @@ impl Repo {
 
     pub fn reset_branch(&self, expected: &BranchHead, id: &str, mode: ResetMode) -> Result<String> {
         let target = self.commit_target(id)?;
-        self.check_reset_index(mode)?;
+        let ensure_current = || -> Result<()> {
+            ensure!(
+                &self.current_branch_head()? == expected,
+                "The current branch or its tip changed. Review the reset again."
+            );
+            self.check_no_operation()
+        };
+        ensure_current()?;
+        // Git can replace files or the index before it discovers a locked ref.
+        let lock = format!("refs/heads/{}.lock", expected.branch);
+        let path = git(&self.root, &["rev-parse", "--git-path", &lock])?;
+        ensure!(
+            !self
+                .root
+                .join(std::str::from_utf8(&path)?.trim_end())
+                .try_exists()?,
+            "The branch is locked by another Git operation."
+        );
+        let mut recovery = None;
+        if mode != ResetMode::Hard {
+            self.check_reset_index(mode)?;
+        }
         let flag = match mode {
             ResetMode::Soft => "--soft",
             ResetMode::Mixed => "--mixed",
@@ -175,17 +201,37 @@ impl Repo {
                 self.check_keep_paths(&target)?;
                 "--keep"
             }
+            ResetMode::Hard => {
+                recovery = self.save_reset_changes(expected, &target)?;
+                "--hard"
+            }
         };
-        ensure!(
-            &self.current_branch_head()? == expected,
-            "The current branch or its tip changed. Review the reset again."
-        );
-        git_report(
-            &self.root,
-            &["reset", flag, "--no-recurse-submodules", &target, "--"],
-        )
-        .map_err(sentence)?;
-        Ok(format!("Reset '{}' to {}", expected.branch, &id[..7]))
+        let report = recovery
+            .as_ref()
+            .map(|id| {
+                format!(
+                    "Tracked changes saved in stash {} on {}.",
+                    &id[..12],
+                    &expected.id[..7]
+                )
+            })
+            .unwrap_or_default();
+        let reset = || -> Result<()> {
+            ensure_current()?;
+            git_report(
+                &self.root,
+                &["reset", flag, "--no-recurse-submodules", &target, "--"],
+            )
+            .map_err(sentence)?;
+            Ok(())
+        };
+        reset().with_context(|| format!("Check branch and file status. {report}"))?;
+        let message = format!("Reset '{}' to {}", expected.branch, &id[..7]);
+        Ok(if report.is_empty() {
+            message
+        } else {
+            format!("{message}. {report}")
+        })
     }
 }
 
