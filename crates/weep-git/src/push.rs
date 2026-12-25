@@ -2,7 +2,7 @@
 //! this worktree, branch, exact commit and destination, never to "whatever
 //! HEAD means when the dialog closes".
 
-use crate::{git, git_report, BranchRow, PendingPull, Repo};
+use crate::{git, git_command, git_report, BranchRow, PendingPull, Repo};
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -48,6 +48,42 @@ impl PushPlan {
             && self.remote == other.remote
             && self.destination == other.destination
             && self.endpoint == other.endpoint
+    }
+
+    fn report(&self, output: &std::process::Output, new_branch: bool) -> Result<String> {
+        // Only the matching porcelain row describes our ref. The preamble can
+        // contain a private URL. Hooks and advice go to a different stream.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let target = format!("refs/heads/{}", self.destination);
+        let status = stdout.lines().find_map(|line| {
+            let (flag, rest) = line.split_once('\t')?;
+            let (refs, reason) = rest.split_once('\t')?;
+            (refs.split_once(':')?.1 == target).then_some((flag, reason))
+        });
+        let name = format!("{}/{}", self.remote, self.destination);
+        if !output.status.success() {
+            if let Some(("!", reason)) = status {
+                anyhow::bail!("Cannot push to '{name}': {reason}");
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let endpoint = std::str::from_utf8(&self.endpoint)?.trim();
+            let message = stderr.trim().replace(endpoint, &self.remote);
+            anyhow::ensure!(!message.is_empty(), "Cannot push to '{name}'.");
+            return Err(crate::conflict::sentence(anyhow::anyhow!(message)));
+        }
+        // An equal tip is a successful no-op even with a lease. Only a
+        // newly created ref should establish tracking in the New Branch flow.
+        Ok(match status {
+            Some(("*", _)) => format!("Created '{name}'."),
+            _ if new_branch => anyhow::bail!(
+                "Branch '{name}' was not created. Check the remote and choose a new name."
+            ),
+            Some(("=", _)) => format!("'{name}' is up to date."),
+            Some((" " | "+", _)) => format!("Pushed {:.7} to '{name}'.", self.id),
+            _ => anyhow::bail!(
+                "Git returned no update for '{name}'. Check the remote before retrying."
+            ),
+        })
     }
 }
 
@@ -305,28 +341,23 @@ impl Repo {
         // A plain hex refspec can be a tag or branch of the same name. Peeling
         // pins the commit even if a local ref moves while Git starts.
         let spec = format!("{}^{{commit}}:refs/heads/{}", plan.id, plan.destination);
-        let mut args = vec!["push", "--no-follow-tags", "--recurse-submodules=no"];
+        let mut args = vec![
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+        ];
         let new_branch = plan.source().is_some_and(|(row, _)| row.remote.is_none());
         let create;
         if new_branch {
             // “Push to a New Remote Branch” must never advance an existing
             // branch, even if it appeared after opening the dialog.
             create = format!("--force-with-lease=refs/heads/{}:", plan.destination);
-            args.extend(["--porcelain", &create]);
+            args.push(&create);
         }
         args.extend(["--", &plan.remote, &spec]);
-        let mut report = git_report(&self.root, &args).map_err(crate::conflict::sentence)?;
-        if new_branch {
-            // An equal tip counts as a successful no-op even with a lease.
-            // Only a new ref ('*') should establish tracking.
-            anyhow::ensure!(
-                report.lines().any(|line| line.starts_with("*\t")),
-                "Branch '{}/{}' was not created. Check the remote and choose a new name.",
-                plan.remote,
-                plan.destination
-            );
-            report = format!("Created '{}/{}'.", plan.remote, plan.destination);
-        }
+        let output = git_command(&self.root, &args).output()?;
+        let mut report = plan.report(&output, new_branch)?;
         if plan.set_upstream {
             if let Err(error) = self.track_pushed_branch(plan) {
                 report.push_str(&format!(

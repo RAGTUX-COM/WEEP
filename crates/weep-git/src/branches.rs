@@ -776,6 +776,27 @@ mod tests {
     }
 
     #[test]
+    fn push_reports_the_branch_and_tip_without_the_url_or_refspec() {
+        with_branches(|repo| {
+            let created = repo.push().unwrap();
+            assert_eq!(created, "Created 'origin/trunk'.");
+            let same = repo.push().unwrap();
+            assert_eq!(same, "'origin/trunk' is up to date.");
+            git(&repo.root, &["commit", "--allow-empty", "-m", "change"]).unwrap();
+            let id = repo.head_id().unwrap();
+            let advanced = repo.push().unwrap();
+            assert_eq!(advanced, format!("Pushed {} to 'origin/trunk'.", &id[..7]));
+            git(&repo.root, &["switch", "-c", "fruit/груши"]).unwrap();
+            assert_eq!(repo.push().unwrap(), "Created 'origin/fruit/груши'.");
+            git(&repo.root, &["branch", "-f", "trunk", "HEAD^"]).unwrap();
+            git(&repo.root, &["switch", "trunk"]).unwrap();
+            let refused = repo.push().unwrap_err().to_string();
+            assert!(refused.contains("origin/trunk"), "{refused}");
+            assert!(!refused.contains("origin.git"), "{refused}");
+        });
+    }
+
+    #[test]
     fn first_push_sets_tracking_but_does_not_guess_between_remotes() {
         with_branches(|repo| {
             let run = |args: &[&str]| git(&repo.root, args).unwrap();
