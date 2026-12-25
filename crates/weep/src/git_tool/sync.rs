@@ -1,6 +1,108 @@
 use super::*;
 
+fn push_subject(count: usize) -> String {
+    match count {
+        0 => "the current branch".into(),
+        1 => "1 commit".into(),
+        n => format!("{n} commits"),
+    }
+}
+
 impl GitTool {
+    fn publish_title(&self, theme: &Theme, m: &Metrics) -> gpui::Div {
+        let (top, height) = if self.sync.publish.is_some() {
+            (m.git_sync_gap + m.git_publish_gap, m.git_publish_line)
+        } else {
+            (m.git_unsynced_top, m.git_header_height)
+        };
+        div()
+            .flex_shrink_0()
+            .mt(px(top))
+            .h(px(height))
+            .flex()
+            .items_center()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.text_primary)
+            .child(format!("Unsynced commits ↑{}", self.unsynced))
+    }
+
+    fn push_label(&self, theme: &Theme) -> gpui::StyledText {
+        let action = format!("Push {}", push_subject(self.unsynced));
+        let accent = gpui::HighlightStyle {
+            color: Some(theme.link),
+            ..Default::default()
+        };
+        gpui::StyledText::new(format!("{action} to a new remote branch"))
+            .with_highlights([(0..action.len(), accent)])
+    }
+
+    fn publish_header(
+        &self,
+        branch: &weep_git::BranchRow,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let select = "Select a remote branch";
+        let push = format!("push {}", push_subject(self.unsynced));
+        let start = select.len() + " or ".len();
+        let ranges = [0..select.len(), start..start + push.len()];
+        let actions = [
+            (
+                &self.stops.remote,
+                GitToolEvent::SelectUpstream(branch.name.clone()),
+            ),
+            (&self.stops.push, GitToolEvent::Publish(branch.clone())),
+        ];
+        let highlights = ranges
+            .iter()
+            .cloned()
+            .zip(&actions)
+            .map(|(range, (stop, _))| {
+                let style = gpui::HighlightStyle {
+                    color: Some(theme.link),
+                    underline: stop.is_focused(window).then_some(gpui::UnderlineStyle {
+                        thickness: px(m.zoom),
+                        color: Some(theme.link),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                };
+                (range, style)
+            });
+        let text = gpui::StyledText::new(format!("{select} or {push} to a new remote branch"))
+            .with_highlights(highlights);
+        let mut card = div()
+            .relative()
+            .min_w_0()
+            .mt(px(m.git_publish_gap))
+            .p(px(m.git_publish_pad))
+            .rounded(px(m.git_publish_radius))
+            .bg(theme.button_secondary_bg)
+            .line_height(px(m.git_publish_line));
+        for (stop, event) in &actions {
+            let entity = cx.entity();
+            let event = event.clone();
+            card = card.child(focus_cycle::stop(div().absolute(), stop, move |_, cx| {
+                entity.update(cx, |_, cx| cx.emit(event.clone()))
+            }));
+        }
+        let events = actions.map(|(_, event)| event);
+        let entity = cx.entity();
+        let links = gpui::InteractiveText::new("git-publish", text)
+            .on_click(ranges.to_vec(), move |ix, _, cx| {
+                entity.update(cx, |_, cx| cx.emit(events[ix].clone()))
+            });
+        div()
+            .flex_shrink_0()
+            .min_w_0()
+            .px(px(m.panel_pad_x + m.git_publish_inset))
+            .text_color(theme.text_primary)
+            .child(self.publish_title(theme, m))
+            .child(card.child(links))
+    }
+
     pub(super) fn render_publish(
         &self,
         theme: &Theme,
@@ -19,19 +121,8 @@ impl GitTool {
         let chip_press = cx.entity();
         git_section("git-commits-section", 0.)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .mt(px(m.git_unsynced_top))
-                    .px(px(m.panel_pad_x + m.git_publish_inset))
-                    .h(px(m.git_header_height))
-                    .flex()
-                    .items_center()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_primary)
-                    .child(SharedString::from(format!(
-                        "Unsynced commits ↑{}",
-                        self.unsynced
-                    ))),
+                self.publish_title(theme, m)
+                    .px(px(m.panel_pad_x + m.git_publish_inset)),
             )
             .child(
                 div()
@@ -145,61 +236,78 @@ impl GitTool {
         let st = &self.stops;
         let ahead = self.sync.outgoing.len().max(self.unsynced);
         let behind = self.sync.incoming.len().max(self.sync.behind);
-        let button = |id: &'static str, label: &'static str, enabled: bool, focused: bool| {
+        let button = |id: &'static str,
+                      label: &'static str,
+                      stop: &FocusHandle,
+                      event: GitToolEvent,
+                      enabled: bool| {
+            let press = entity.clone();
+            let click = entity.clone();
+            let key = event.clone();
             if enabled {
                 crate::dialog::button(
                     id,
                     label.into(),
                     crate::dialog::ButtonKind::Secondary,
-                    focused,
+                    stop.is_focused(window),
                     theme,
                     m,
                 )
             } else {
                 crate::diff_view::disabled_button(id, label.into(), theme, m)
             }
-        };
-        let both = entity.clone();
-        let both_press = entity.clone();
-        let click = self.pull_event(true);
-        let key = click.clone();
-        let header = div()
             .flex_shrink_0()
-            .mt(px(m.git_unsynced_top))
-            .pl(px(m.panel_pad_x + m.git_header_pad_x))
-            .pr(px(m.git_sync_right))
-            .h(px(m.git_header_height))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_primary)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(crate::label::fitted("Unsynced commits")),
-            )
-            .child(
-                div()
-                    .ml(px(m.panel_pad_x))
-                    .flex_shrink_0()
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(format!("↑{ahead} ↓{behind}"))),
-            )
-            .child(div().flex_1().min_w(px(m.history_chip_gap)))
-            .child(focus_cycle::stop(
-                button(
-                    "git-pull-push",
-                    "Pull & Push",
-                    true,
-                    st.pull_push.is_focused(window),
-                )
-                .px(px(m.text_button_pad_x + m.zoom - m.control_border))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    click.update(cx, |_, cx| cx.emit(event.clone()));
+                }
+            })
+            .when(enabled, |button| {
+                focus_cycle::stop(button, stop, move |_, cx| {
+                    press.update(cx, |_, cx| cx.emit(key.clone()))
+                })
+            })
+        };
+        let header = if let Some(branch) = &self.sync.publish {
+            self.publish_header(branch, theme, m, window, cx)
+        } else {
+            div()
                 .flex_shrink_0()
-                .on_click(move |_, _, cx| both.update(cx, |_, cx| cx.emit(click.clone()))),
-                &st.pull_push,
-                move |_, cx| both_press.update(cx, |_, cx| cx.emit(key.clone())),
-            ));
+                .mt(px(m.git_unsynced_top))
+                .pl(px(m.panel_pad_x + m.git_header_pad_x))
+                .pr(px(m.git_sync_right))
+                .h(px(m.git_header_height))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(crate::label::fitted("Unsynced commits")),
+                )
+                .child(
+                    div()
+                        .ml(px(m.panel_pad_x))
+                        .flex_shrink_0()
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!("↑{ahead} ↓{behind}"))),
+                )
+                .child(div().flex_1().min_w(px(m.history_chip_gap)))
+                .child(
+                    button(
+                        "git-pull-push",
+                        "Pull & Push",
+                        &st.pull_push,
+                        self.pull_event(true),
+                        true,
+                    )
+                    .px(px(m.text_button_pad_x + m.zoom - m.control_border)),
+                )
+        };
+        let publishing = self.sync.publish.is_some();
         let branch_row = |remote: bool| {
             let (name, count, open) = if remote {
                 (
@@ -224,43 +332,7 @@ impl GitTool {
             };
             let fold = entity.clone();
             let fold_press = entity.clone();
-            let act = entity.clone();
-            let act_press = entity.clone();
-            let (row_stop, act_stop) = if remote {
-                (&st.remote, &st.remote_pull)
-            } else {
-                (&st.local, &st.local_push)
-            };
-            let click = if remote {
-                self.pull_event(false)
-            } else {
-                GitToolEvent::Push
-            };
-            let key = click.clone();
-            let enabled = remote || self.can_push();
-            let action = if remote {
-                button("git-sync-pull", "Pull", true, act_stop.is_focused(window))
-            } else {
-                button(
-                    "git-sync-push",
-                    "Push",
-                    enabled,
-                    act_stop.is_focused(window),
-                )
-            }
-            .w(px(m.git_sync_button_width))
-            .flex_shrink_0()
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                if enabled {
-                    act.update(cx, |_, cx| cx.emit(click.clone()));
-                }
-            })
-            .when(enabled, |button| {
-                focus_cycle::stop(button, act_stop, move |_, cx| {
-                    act_press.update(cx, |_, cx| cx.emit(key.clone()))
-                })
-            });
+            let row_stop = if remote { &st.remote } else { &st.local };
             let row_focused = row_stop.is_focused(window);
             let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
                 if remote {
@@ -270,6 +342,7 @@ impl GitTool {
                 }
                 cx.notify();
             };
+            let expandable = !publishing || count > 0;
             let row = div()
                 .id(if remote {
                     "git-sync-remote"
@@ -281,8 +354,10 @@ impl GitTool {
                 .pr(px((m.git_sync_right - m.panel_pad_x).max(0.)))
                 .flex()
                 .items_center()
-                .cursor_pointer()
-                .on_click(move |_, _, cx| fold.update(cx, toggle))
+                .when(expandable, |d| {
+                    d.cursor_pointer()
+                        .on_click(move |_, _, cx| fold.update(cx, toggle))
+                })
                 .child(
                     div()
                         .w(px(m.git_sync_chip_x))
@@ -290,7 +365,7 @@ impl GitTool {
                         .flex()
                         .justify_center()
                         .child(icon(
-                            if open {
+                            if open && expandable {
                                 "expui/general/chevronDown"
                             } else {
                                 "expui/general/chevronRight"
@@ -319,15 +394,37 @@ impl GitTool {
                                 .child(crate::label::fitted(name).middle()),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .ml(px(m.git_count_gap))
-                        .text_color(theme.text_secondary)
-                        .child(SharedString::from(count.to_string())),
-                )
-                .child(div().flex_1().min_w(px(m.git_count_gap)))
-                .child(action);
+                .when(!publishing, |row| {
+                    let action = if remote {
+                        button(
+                            "git-sync-pull",
+                            "Pull",
+                            &st.remote_pull,
+                            self.pull_event(false),
+                            true,
+                        )
+                    } else {
+                        button(
+                            "git-sync-push",
+                            "Push",
+                            &st.local_push,
+                            GitToolEvent::Push,
+                            self.can_push(),
+                        )
+                    };
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .ml(px(m.git_count_gap))
+                            .text_color(theme.text_secondary)
+                            .child(SharedString::from(count.to_string())),
+                    )
+                    .child(div().flex_1().min_w(px(m.git_count_gap)))
+                    .child(action.w(px(m.git_sync_button_width)))
+                });
+            if !expandable {
+                return row.into_any_element();
+            }
             // The chevron and the chip are one stop: a key opens or closes
             // the branch's commits (Fleet's ring went round the chevron).
             focus_cycle::ring(
@@ -345,9 +442,11 @@ impl GitTool {
         if !self.sync.closed_local {
             body.extend(commits(&self.sync.outgoing, Lane::Outgoing));
         }
-        body.push(branch_row(true));
-        if self.sync.open_remote {
-            body.extend(commits(&self.sync.incoming, Lane::Incoming));
+        if !publishing {
+            body.push(branch_row(true));
+            if self.sync.open_remote {
+                body.extend(commits(&self.sync.incoming, Lane::Incoming));
+            }
         }
         git_section("git-commits-section", 0.)
             .child(header)

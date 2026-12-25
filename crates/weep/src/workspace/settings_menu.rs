@@ -41,7 +41,7 @@ use gpui::AnyElement;
 
 /// Which setting the open selector writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Selects {
+enum Selects {
     Keymap,
     Theme,
 }
@@ -230,10 +230,7 @@ impl Workspace {
         let first = current.clone();
         let popup =
             cx.new(|cx| SelectorPopup::new(title, placeholder, entries, Some(first), empty, cx));
-        cx.subscribe(&popup, move |this, popup, event: &SelectorEvent, cx| {
-            if this.selector.as_ref().map(|(p, _)| p) != Some(&popup) {
-                return;
-            }
+        self.show_selector(popup, None, cx, move |this, event, cx| {
             let write = |key: &str, cx: &mut Context<Self>| {
                 crate::settings::set_value(selects.key(), serde_json::json!(key), cx)
             };
@@ -243,7 +240,6 @@ impl Workspace {
                     if selects == Selects::Theme {
                         write(key, cx);
                     }
-                    return;
                 }
                 SelectorEvent::Choose(key) => write(key, cx),
                 SelectorEvent::Action => {
@@ -260,21 +256,41 @@ impl Workspace {
                     }
                 }
             }
+        });
+    }
+
+    pub(super) fn show_selector(
+        &mut self,
+        popup: Entity<SelectorPopup>,
+        restore: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+        handle_event: impl Fn(&mut Self, &SelectorEvent, &mut Context<Self>) + 'static,
+    ) {
+        cx.subscribe(&popup, move |this, popup, event: &SelectorEvent, cx| {
+            if this.selector.as_ref() != Some(&popup) {
+                return;
+            }
+            handle_event(this, event, cx);
+            if matches!(event, SelectorEvent::Selected(_)) {
+                return;
+            }
             this.selector = None;
-            this.focus_active_editor(cx);
+            if let Some(handle) = &restore {
+                this.focus_later(handle.clone(), cx);
+            } else {
+                this.focus_active_editor(cx);
+            }
             cx.notify();
         })
         .detach();
         let handle = popup.read(cx).focus_handle(cx);
-        self.selector = Some((popup, selects));
+        self.selector = Some(popup);
         self.focus_later(handle, cx);
         cx.notify();
     }
 
     pub(super) fn selector_overlay(&self) -> Option<AnyElement> {
-        self.selector
-            .as_ref()
-            .map(|(p, _)| p.clone().into_any_element())
+        self.selector.as_ref().map(|p| p.clone().into_any_element())
     }
 }
 

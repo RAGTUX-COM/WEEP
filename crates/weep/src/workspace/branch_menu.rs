@@ -297,7 +297,81 @@ impl Workspace {
     }
 
     /// Fleet asks for the remote branch name when there is no upstream.
-    fn push_branch_row(&mut self, row: BranchRow, cx: &mut Context<Self>) {
+    pub(super) fn select_upstream(&mut self, local: String, cx: &mut Context<Self>) {
+        use crate::selector_popup::{Choice, Entry, SelectorEvent, SelectorPopup};
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let root = repo.root.clone();
+        let popup = cx.new(|cx| {
+            SelectorPopup::new(
+                "GIT: SELECT REMOTE BRANCH",
+                "Search remote branches",
+                Vec::new(),
+                None,
+                "Loading branches…",
+                cx,
+            )
+        });
+        let focus = self.git_tool.read(cx).focus_handle(cx);
+        let branches = std::rc::Rc::new(std::cell::OnceCell::<Vec<RemoteBranch>>::new());
+        let choices = branches.clone();
+        self.show_selector(popup.clone(), Some(focus), cx, move |this, event, cx| {
+            let SelectorEvent::Choose(key) = event else {
+                return;
+            };
+            let Some(branch) = choices
+                .get()
+                .and_then(|rows| rows.iter().find(|row| row.name == *key))
+            else {
+                return;
+            };
+            let branch = branch.clone();
+            let local = local.clone();
+            let root = root.clone();
+            this.run_git(
+                "Set upstream",
+                move |repo| {
+                    anyhow::ensure!(repo.root == root, "The repository changed");
+                    repo.track_remote_branch(&local, &branch)
+                },
+                cx,
+            );
+        });
+        cx.spawn(async move |this, cx| {
+            let (rows, entries) = cx
+                .background_spawn(async move {
+                    let mut rows = repo.remote_branch_rows();
+                    rows.sort_by_key(|r| std::cmp::Reverse(r.time));
+                    let entries = rows
+                        .iter()
+                        .map(|r| {
+                            Entry::Choice(Choice {
+                                key: r.name.clone(),
+                                name: r.name.clone(),
+                            })
+                        })
+                        .collect();
+                    (rows, entries)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.selector.as_ref() != Some(&popup) {
+                    return;
+                }
+                let empty = if rows.is_empty() {
+                    "No remote branches. Fetch first."
+                } else {
+                    "No matching branches"
+                };
+                let _ = branches.set(rows);
+                popup.update(cx, |popup, cx| popup.set_entries(entries, empty, cx));
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn push_branch_row(&mut self, row: BranchRow, cx: &mut Context<Self>) {
         use super::push::Push;
         let name = row.name.clone();
         if row.remote.is_some() {

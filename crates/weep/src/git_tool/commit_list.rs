@@ -170,7 +170,7 @@ impl CommitList for GitTool {
         self.selected_commit = Some(id);
     }
     fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
-        if Skin::current(cx) == Skin::Tui || self.upstream.is_none() {
+        if Skin::current(cx) == Skin::Tui || !self.has_sync_rows() {
             return self.commits.iter().collect();
         }
         let mut commits = Vec::new();
@@ -192,7 +192,7 @@ impl CommitList for GitTool {
                 self.commits.len(),
                 visible,
             );
-        } else if self.upstream.is_some() {
+        } else if self.has_sync_rows() {
             let incoming = self.sync.closed_local || ix >= self.sync.outgoing.len();
             self.sync_scroll
                 .scroll_to_item(1 + ix + usize::from(incoming));

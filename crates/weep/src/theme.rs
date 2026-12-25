@@ -813,6 +813,7 @@ pub mod metrics {
     /// the polish pass, where the Run & Debug popup's 8 put WEEP's rows 4
     /// higher).
     pub const SELECTOR_LIST_GAP: f32 = 12.;
+    pub const SELECTOR_TOP: f32 = 64.;
     pub const RUN_POPUP_ROWS_PAD_RIGHT: f32 = 4.67;
     pub const RUN_POPUP_SEPARATOR_ABOVE: f32 = 6.;
     pub const RUN_POPUP_SEPARATOR_BELOW: f32 = 4.;
@@ -922,6 +923,10 @@ pub mod metrics {
     };
     pub const GIT_SPLIT_GAP: f32 = 2.;
     pub const GIT_UNSYNCED_TOP: f32 = if cfg!(target_os = "windows") { 15. } else { 8. };
+    pub const GIT_PUBLISH_LINE: f32 = 18.;
+    pub const GIT_PUBLISH_PAD: f32 = 10.;
+    pub const GIT_PUBLISH_RADIUS: f32 = 6.;
+    pub const GIT_PUBLISH_GAP: f32 = 6.;
     pub const GIT_PUBLISH_INSET: f32 = if cfg!(target_os = "windows") {
         PANEL_PAD_X
     } else {
@@ -944,7 +949,11 @@ pub mod metrics {
     };
     pub const GIT_CHIP_X: f32 = 26.67;
     pub const GIT_CHIP_HEIGHT: f32 = 21.33;
-    pub const GIT_CHIP_PAD_X: f32 = 6.67;
+    pub const GIT_CHIP_PAD_X: f32 = if cfg!(target_os = "windows") {
+        6.
+    } else {
+        6.67
+    };
     pub const GIT_COMMITS_GAP: f32 = 22.67;
     /// The changed files grouped by directory (M10 diff forms, Fleet's
     /// tool-05): 16 per level; a folder's chevron centred where a file's
@@ -2627,6 +2636,10 @@ scaled_metrics!(
     git_checkbox_right = GIT_CHECKBOX_RIGHT,
     git_split_gap = GIT_SPLIT_GAP,
     git_unsynced_top = GIT_UNSYNCED_TOP,
+    git_publish_line = GIT_PUBLISH_LINE,
+    git_publish_pad = GIT_PUBLISH_PAD,
+    git_publish_radius = GIT_PUBLISH_RADIUS,
+    git_publish_gap = GIT_PUBLISH_GAP,
     git_publish_inset = GIT_PUBLISH_INSET,
     git_push_gap = GIT_PUSH_GAP,
     git_push_height = GIT_PUSH_HEIGHT,
@@ -3314,6 +3327,25 @@ impl Metrics {
         }
     }
 
+    pub fn for_selector(window: &Window, cx: &gpui::App) -> Self {
+        let m = *cx.global::<Metrics>();
+        if cfg!(target_os = "windows") {
+            m.windows_selector(window.scale_factor())
+        } else {
+            m
+        }
+    }
+
+    fn windows_selector(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        let gap = snap(self.goto_row_pitch - self.goto_row_height);
+        self.goto_row_height = snap(self.goto_row_height);
+        self.goto_row_pitch = self.goto_row_height + gap;
+        self.goto_top = snap(metrics::SELECTOR_TOP * self.zoom);
+        self.selector_list_gap = snap(self.selector_list_gap);
+        self
+    }
+
     fn windows_file_tree(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         // A 3 px gap has a different leading inset at 130% and 150%.
@@ -3367,11 +3399,14 @@ impl Metrics {
         self.git_field_top = snap(self.git_field_top);
         self.git_field_height = snap(self.git_field_height);
         self.git_header_height = snap(self.git_header_height);
-        self.git_sync_chip_x = snap(self.git_sync_chip_x);
+        self.git_sync_chip_x = snap(self.panel_pad_x + self.git_sync_chip_x) - self.panel_pad_x;
         self.git_sync_gap = snap(self.git_sync_gap);
         self.git_sync_right = snap(self.git_sync_right);
         self.git_sync_row = snap(self.git_sync_row);
         self.git_unsynced_top = snap(self.git_unsynced_top);
+        self.git_publish_line = snap(self.git_publish_line);
+        self.git_publish_pad = snap(self.git_publish_pad);
+        self.git_publish_gap = snap(self.git_publish_gap);
         self.git_checkbox_right = snap(self.git_checkbox_right);
         // Snap the pitch so closing a long list does not accumulate a
         // fractional row offset. The strip and margins are separate boxes.
@@ -3386,6 +3421,7 @@ impl Metrics {
             self.island_margin_right = snap(self.island_margin);
         }
         self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
+        self.git_chip_pad_x = (snap(self.git_chip_pad_x) - self.control_border).max(0.);
         self.input_focus_border = self.control_border;
         self.windows_tabs(scale).windows_settings(scale)
     }
@@ -5106,6 +5142,28 @@ mod tests {
                 6. * m.menu_row_height + 2. * (2. * m.menu_separator_pad + 1.) + 2. * m.popup_pad,
                 height,
             );
+        }
+    }
+
+    #[test]
+    fn publishing_a_branch_and_filtering_its_upstream_use_distinct_line_heights() {
+        for (zoom, card, pitch) in [
+            (0.8, 44., 21.),
+            (0.9, 50., 24.),
+            (1., 56., 26.),
+            (1.1, 62., 28.),
+            (1.2, 68., 31.),
+            (1.3, 72., 34.),
+            (1.5, 84., 39.),
+            (1.7, 96., 44.),
+        ] {
+            let m = Metrics::at(zoom);
+            let controls = m.windows_controls(1.);
+            assert_eq!(
+                2. * (controls.git_publish_pad + controls.git_publish_line),
+                card
+            );
+            assert_eq!(m.windows_selector(1.).goto_row_pitch, pitch);
         }
     }
 

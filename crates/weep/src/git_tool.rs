@@ -57,6 +57,8 @@ pub enum GitToolEvent {
     },
     /// The Push button.
     Push,
+    Publish(weep_git::BranchRow),
+    SelectUpstream(String),
     /// The options button, at this window position: the workspace opens
     /// Fleet's menu ("Group by / Directory", "Amend Commit").
     Options(gpui::Point<gpui::Pixels>),
@@ -279,7 +281,7 @@ pub struct GitTool {
     remote: Option<(String, String)>,
     /// The repository has a remote.
     has_remote: bool,
-    /// Commits not on the upstream (every commit without one).
+    /// Commits not on the upstream, or on any known remote before first push.
     unsynced: usize,
     commits: Vec<Commit>,
     /// The commits' parents, read for the tui skin's graph.
@@ -497,6 +499,7 @@ impl GitOptions {
 /// it lacks under the upstream's; each chip opens and closes its list.
 #[derive(Clone, Debug, Default)]
 struct SyncState {
+    publish: Option<weep_git::BranchRow>,
     behind: usize,
     push_elsewhere: bool,
     outgoing: Vec<Commit>,
@@ -509,6 +512,7 @@ struct SyncState {
 /// What the Git tool reads through `weep-git`: gathered off the UI thread,
 /// as each `git` call takes seconds on a network share.
 struct GitToolData {
+    publish: Option<weep_git::BranchRow>,
     entries: Vec<StatusEntry>,
     branch: Option<String>,
     upstream: Option<String>,
@@ -546,29 +550,41 @@ impl GitToolData {
         let push_elsewhere = row.as_ref().is_some_and(|r| r.push_elsewhere);
         // A missing upstream has a configured name but no tracking counts.
         let remote = row.as_ref().and_then(|r| r.remote.clone());
-        let upstream = row.filter(|r| r.counts.is_some()).and_then(|r| r.upstream);
+        let upstream = row
+            .as_ref()
+            .filter(|r| r.counts.is_some())
+            .and_then(|r| r.upstream.clone());
         let range = |r: &str| {
             upstream
                 .as_ref()
                 .and_then(|_| repo.history_of(Some(r), None, HISTORY_LIMIT).ok())
                 .unwrap_or_default()
         };
-        let (outgoing, incoming) = (range("@{upstream}..HEAD"), range("HEAD..@{upstream}"));
         let commits = repo.history(None, HISTORY_LIMIT).unwrap_or_default();
+        let has_remote = repo.has_remote();
+        let publish = row.filter(|r| {
+            has_remote && r.upstream.is_none() && r.remote.is_none() && !commits.is_empty()
+        });
+        let (unsynced, outgoing) = if let Some(ab) = ahead_behind {
+            (ab.ahead, range("@{upstream}..HEAD"))
+        } else if publish.is_some() {
+            repo.unpublished_commits(HISTORY_LIMIT).unwrap_or_default()
+        } else {
+            (repo.commit_count(), Vec::new())
+        };
+        let incoming = range("HEAD..@{upstream}");
         let parents = parents_of(&commits);
         let mut entries = repo.status_entries().unwrap_or_default();
         sort_changes(&mut entries, &repo.root);
         GitToolData {
+            publish,
             entries,
             branch,
             upstream,
             remote,
             push_elsewhere,
-            has_remote: repo.has_remote(),
-            unsynced: match ahead_behind {
-                Some(ab) => ab.ahead,
-                None => repo.commit_count(),
-            },
+            has_remote,
+            unsynced,
             behind: ahead_behind.map_or(0, |ab| ab.behind),
             outgoing,
             incoming,
@@ -684,6 +700,11 @@ impl GitTool {
         // untracked build folder they are every file in it.
         let old = std::mem::replace(&mut self.entries, data.entries);
         cx.background_spawn(async move { drop(old) }).detach();
+        if self.branch != data.branch || self.upstream != data.upstream {
+            self.sync.closed_local = false;
+            self.sync.open_remote = false;
+        }
+        self.sync.publish = data.publish;
         self.branch = data.branch;
         self.upstream = data.upstream;
         self.remote = data.remote;
@@ -843,22 +864,8 @@ impl GitTool {
         }
     }
 
-    fn push_label(&self, theme: &Theme) -> gpui::StyledText {
-        let action: SharedString = match self.unsynced {
-            0 => "Push the current branch".into(),
-            1 => "Push 1 commit".into(),
-            n => format!("Push {n} commits").into(),
-        };
-        let accent = gpui::HighlightStyle {
-            color: Some(theme.link),
-            ..Default::default()
-        };
-        gpui::StyledText::new(format!("{action} to a new remote branch"))
-            .with_highlights([(0..action.len(), accent)])
-    }
-
     pub fn needs_first_commit(&self) -> bool {
-        self.branch.is_some() && self.upstream.is_none() && self.unsynced == 0
+        self.branch.is_some() && self.upstream.is_none() && self.commits.is_empty()
     }
 
     /// Shows what a push or pull reported, or failed with.
@@ -1192,7 +1199,7 @@ impl GitTool {
         }
         let rebasing = self.rebasing();
         if Skin::current(cx) == Skin::Tui {
-            if self.unsynced > 0 || self.sync.push_elsewhere {
+            if self.can_push() && !self.needs_first_commit() {
                 out.push(st.push.clone());
             }
             if self.upstream.is_some() && !rebasing {
@@ -1219,6 +1226,12 @@ impl GitTool {
             }
             out.push(st.remote.clone());
             out.push(st.remote_pull.clone());
+        } else if !rebasing && self.sync.publish.is_some() {
+            out.push(st.remote.clone());
+            out.push(st.push.clone());
+            if !self.sync.outgoing.is_empty() {
+                out.push(st.local.clone());
+            }
         } else if !rebasing {
             out.push(st.push.clone());
             out.push(st.chip.clone());
@@ -1994,7 +2007,7 @@ impl Render for GitTool {
                     .flex_shrink_0()
                     .bg(theme.background_primary),
             )
-            .child(if self.upstream.is_some() {
+            .child(if self.has_sync_rows() {
                 self.render_sync(&theme, &m, window, cx)
             } else {
                 self.render_publish(&theme, &m, window, cx)
@@ -2006,6 +2019,10 @@ impl Render for GitTool {
 // ---- the History tool --------------------------------------------------------
 
 impl GitTool {
+    fn has_sync_rows(&self) -> bool {
+        self.upstream.is_some() || self.sync.publish.is_some()
+    }
+
     /// Whether the repository has a remote, as last read.
     pub fn has_remote(&self) -> bool {
         self.has_remote
@@ -3083,11 +3100,12 @@ impl GitTool {
             );
         let commit = entity.clone();
         let push = entity.clone();
-        let push_label = if self.sync.push_elsewhere {
-            "Push".to_string()
-        } else {
-            format!("Push ↑{}", self.unsynced)
-        };
+        let push_label =
+            if self.sync.push_elsewhere || self.sync.publish.is_some() && self.unsynced == 0 {
+                "Push".to_string()
+            } else {
+                format!("Push ↑{}", self.unsynced)
+            };
         let options_entity = entity.clone();
         let pull = entity.clone();
         let steps = self.steps();
@@ -3132,7 +3150,7 @@ impl GitTool {
             .child(gap())
             .child(stop(
                 skin::button("git-push", &push_label, false, &theme, cell)
-                    .when(self.unsynced == 0 && !self.sync.push_elsewhere, |d| {
+                    .when(!self.can_push() || self.needs_first_commit(), |d| {
                         d.text_color(theme.text_disabled)
                     })
                     .on_click(move |_, _, cx| push.update(cx, |_, cx| cx.emit(GitToolEvent::Push))),

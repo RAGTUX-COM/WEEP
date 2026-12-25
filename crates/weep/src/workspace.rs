@@ -1254,11 +1254,7 @@ pub struct Workspace {
     branch_anchor: toolbar::BranchAnchor,
     /// Where the toolbar laid out its gear (the settings menu hangs from it).
     settings_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// The open Keymap or Theme selector (`settings_menu.rs`).
-    selector: Option<(
-        Entity<crate::selector_popup::SelectorPopup>,
-        settings_menu::Selects,
-    )>,
+    selector: Option<Entity<crate::selector_popup::SelectorPopup>>,
     /// The Keymap tab's "Add Shortcut" or "Replace Shortcut" dialog.
     shortcut_dialog: Option<Entity<crate::shortcut_dialog::ShortcutDialog>>,
     /// The workspace's name in the toolbar and its menu (`workspace_menu.rs`).

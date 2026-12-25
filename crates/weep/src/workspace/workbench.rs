@@ -180,6 +180,8 @@ impl Workspace {
                     }
                 }
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
+                GitToolEvent::Publish(row) => this.push_branch_row(row.clone(), cx),
+                GitToolEvent::SelectUpstream(name) => this.select_upstream(name.clone(), cx),
                 GitToolEvent::Options(at) => this.show_git_options(*at, cx),
                 GitToolEvent::Pull { target, then_push } => {
                     this.fetch_then_apply(target.clone(), *then_push, cx)
@@ -3895,7 +3897,7 @@ impl Workspace {
         }
         out.extend(self.smart_overlays(theme, m, self_entity.clone(), window));
         out.extend(self.toolchain_overlays()); // M10: the toolchain list
-        out.extend(self.selector_overlay()); // the Keymap and Theme selectors
+        out.extend(self.selector_overlay());
         out.extend(self.shortcut_dialog_overlay()); // the Keymap tab's shortcut dialog
         out.extend(self.console_overlays()); // a SQL file's connection list
         if let Some(menu) = &self.menu {
