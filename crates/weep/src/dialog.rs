@@ -492,19 +492,19 @@ pub fn tui_button(
     theme: &Theme,
     cell: crate::skin::Cell,
 ) -> gpui::Stateful<gpui::Div> {
-    let b = crate::skin::button(id, label, kind == ButtonKind::Primary, theme, cell);
-    match kind {
-        ButtonKind::Dangerous => {
-            let hovered = theme.button_dangerous_bg_hovered;
-            b.bg(theme.button_dangerous_bg)
-                .text_color(theme.button_dangerous_text)
-                .hover(move |s| s.bg(hovered))
-        }
-        ButtonKind::Secondary if focused => b
-            .bg(theme.list_bg_focused)
-            .text_color(theme.list_text_focused),
-        _ => b,
+    if kind == ButtonKind::Dangerous {
+        return crate::skin::button_frame(id, label, cell)
+            .bg(theme.button_dangerous_bg)
+            .text_color(theme.button_dangerous_text)
+            .hover(|style| style.bg(theme.button_dangerous_bg_hovered));
     }
+    crate::skin::button(id, label, kind == ButtonKind::Primary, theme, cell).when(
+        kind == ButtonKind::Secondary && focused,
+        |b| {
+            b.bg(theme.list_bg_focused)
+                .text_color(theme.list_text_focused)
+        },
+    )
 }
 
 impl ConfirmDialog {
@@ -888,6 +888,17 @@ impl Render for ConfirmDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tui_can_render_a_dangerous_action_in_the_push_confirmation() {
+        let theme = Theme::load(&crate::theme::ThemeSource::Bundled("dark".into())).unwrap();
+        let cell = crate::skin::Cell {
+            w: 10.,
+            h: 25.,
+            font_size: 16.,
+        };
+        let _ = tui_button("push", "Push", ButtonKind::Dangerous, true, &theme, cell);
+    }
 
     #[test]
     fn tab_goes_as_the_probe_saw() {

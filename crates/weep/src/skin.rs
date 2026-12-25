@@ -316,9 +316,19 @@ pub fn paint_scrollbar(
     ));
 }
 
-/// A button in the tui skin: `[ Label ]` in whole cells. A primary button
-/// is a filled block (reverse video in the accent colour); the others are
-/// bracketed text that a hover fills.
+pub(crate) fn button_frame(id: impl Into<ElementId>, label: &str, cell: Cell) -> Stateful<Div> {
+    let text = format!("[ {label} ]");
+    let cols = Cell::text_cols(&text);
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .w(cell.cols(cols))
+        .h(px(cell.h))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(gpui::SharedString::from(text))
+}
+
 pub fn button(
     id: impl Into<ElementId>,
     label: &str,
@@ -326,16 +336,7 @@ pub fn button(
     theme: &Theme,
     cell: Cell,
 ) -> Stateful<Div> {
-    let text = format!("[ {label} ]");
-    let cols = Cell::text_cols(&text);
-    let d = div()
-        .id(id.into())
-        .flex_shrink_0()
-        .w(cell.cols(cols))
-        .h(px(cell.h))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .child(gpui::SharedString::from(text));
+    let d = button_frame(id, label, cell);
     if primary {
         d.bg(theme.button_primary_bg)
             .text_color(theme.button_primary_text)
