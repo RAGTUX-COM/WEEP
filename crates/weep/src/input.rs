@@ -727,7 +727,6 @@ impl TextInput {
 
     fn finish_selection(&mut self, cx: &mut Context<Self>) {
         if self.is_selecting && self.is_multiline() {
-            // Drop the move listener outside the field.
             cx.notify();
         }
         self.is_selecting = false;

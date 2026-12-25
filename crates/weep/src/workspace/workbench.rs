@@ -542,7 +542,6 @@ impl Workspace {
         )
     }
 
-    /// The Files tree's menu, shared by right click and the keyboard.
     fn file_menu(
         &self,
         clicked: &FileTarget,
@@ -611,7 +610,6 @@ impl Workspace {
         entries
     }
 
-    /// The Git submenu shared by Files and the editor.
     fn git_menu(cx: &App) -> Vec<MenuEntry> {
         Self::entries(
             &[
@@ -1201,7 +1199,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Only unsaved documents override the disk side of a live diff.
     fn document_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
         self.documents
             .iter()
@@ -1372,7 +1369,6 @@ impl Workspace {
         self.pull_current(false, cx);
     }
 
-    /// Branch changes, sync and the file checkboxes share a single writer.
     pub(super) fn begin_git_command(&mut self, cx: &mut Context<Self>) -> bool {
         if self
             .git_tool
@@ -1832,7 +1828,6 @@ impl Workspace {
         self.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx);
     }
 
-    /// The keyboard opens the menu at the same place as a click.
     pub(super) fn git_branches(
         &mut self,
         _: &GitBranches,

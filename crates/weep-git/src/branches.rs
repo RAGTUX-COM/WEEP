@@ -756,7 +756,6 @@ mod tests {
             assert_eq!(row.name, "topic");
             assert!(row.remote.is_none());
             let plan = repo.prepare_push_branch(&row, "fresh").unwrap();
-            // The new ref appears on the server after the dialog is drawn.
             run(&[
                 "--git-dir=origin.git",
                 "update-ref",
@@ -845,7 +844,7 @@ mod tests {
             run(&["push", "-u", "origin", "trunk:review"]);
             let old = run(&["rev-parse", "HEAD"]);
             run(&["commit", "--allow-empty", "-m", "next"]);
-            assert!(repo.push().is_err()); // default is simple
+            assert!(repo.push().is_err());
             for mode in ["simple", "nothing"] {
                 run(&["config", "push.default", mode]);
                 assert!(repo.push().is_err());
@@ -903,7 +902,6 @@ mod tests {
                 "remote.origin.push",
                 "refs/heads/topic:refs/heads/patch",
             ]);
-            // Git applies the explicit remote rule before push.default.
             run(&["config", "push.default", "nothing"]);
             repo.push_branch(&row, "topic").unwrap();
             assert_eq!(

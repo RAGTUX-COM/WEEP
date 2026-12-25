@@ -122,7 +122,6 @@ impl RevertPlan {
             .iter()
             .filter(|e| !matches!(e.status, Status::Untracked | Status::Ignored))
             .collect();
-        // Preflight the whole selection before touching the first file.
         repo.update_entries(&tracked, IndexAction::Revert)?;
         for entry in &self.entries {
             let path = &entry.path;

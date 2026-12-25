@@ -23,8 +23,6 @@ use super::*;
 use crate::menu::{MenuEntry, MenuIcon, RowExtra};
 use weep_git::{BranchRow, DeletedBranch, RemoteBranch, Repo};
 
-/// Only data crosses from the Git worker. Actions and theme colours belong
-/// to the menu that is still open when the result arrives.
 pub(super) enum BranchMenu {
     ResolveConflicts,
     Branches {
@@ -155,7 +153,6 @@ impl Workspace {
         entries
     }
 
-    /// Keep the exact row the user chose until git runs off the UI thread.
     fn checkout_fn(
         &self,
         target: BranchTarget,
@@ -225,7 +222,6 @@ impl Workspace {
                     let mut entry = MenuEntry::labelled(label.to_string(), id, cx)?;
                     if let MenuEntry::Item(item) = &mut entry {
                         item.enabled = enabled;
-                        // Keep the branch the user saw, even if HEAD changed while the menu was open.
                         let workspace = cx.weak_entity();
                         let branch = row.clone();
                         item.on_select = Some(Rc::new(move |_, cx| {

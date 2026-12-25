@@ -340,7 +340,6 @@ pub(crate) struct MenuSearch {
 struct MenuFilter {
     input: Entity<TextInput>,
     all: Vec<MenuEntry>,
-    /// Text and arrows are accepted even before the first read returns.
     awaiting_rows: bool,
     search: Option<MenuSearch>,
     search_task: Option<gpui::Task<()>>,
@@ -605,7 +604,6 @@ impl ContextMenu {
         filter.all = entries;
         filter.awaiting_rows = false;
         filter.search = search;
-        // Keep the text and arrow keys entered while the rows were loading.
         self.apply_filter(cx);
     }
 
@@ -915,7 +913,6 @@ impl ContextMenu {
         }
     }
 
-    /// Both a chevron and a "⋮" open a child owned by the row.
     fn open_child(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) {
         if self
             .child

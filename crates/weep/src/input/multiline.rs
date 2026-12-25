@@ -194,7 +194,6 @@ impl Multiline {
             .iter()
             .any(|row| row.bytes.start != row.line_start);
         self.rows.clear();
-        // Keep the frame stable while a long paragraph is being edited.
         let hard = text.split('\n').count();
         self.count = if wrapped && !text.is_empty() {
             self.count.max(hard)

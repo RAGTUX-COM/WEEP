@@ -1483,7 +1483,6 @@ fn parse_history(out: &str, root: Option<&Path>) -> CommitLog {
             break;
         }
         if let Some(root) = root {
-            // A directory can have several matches. Consume the entire record.
             let mut paths = fields.by_ref().take_while(|p| !p.is_empty());
             if let Some(path) = paths.next().and_then(|p| p.strip_prefix('\n')) {
                 log.matched_paths.insert(id.to_owned(), root.join(path));
@@ -2631,7 +2630,6 @@ mod tests {
         );
     }
 
-    /// A temp repository with one commit of `files`.
     pub(super) struct TestRepo {
         _dir: tempfile::TempDir,
         pub(super) repo: Repo,

@@ -1034,7 +1034,6 @@ mod tests {
                 let m = Metrics::for_settings(zoom, &settings);
                 let hit = zone(m.scrollbar_thumb, &m);
                 assert!(near(hit, width * zoom), "{style} at {zoom}");
-                // Both axes measure distance back from the exclusive far edge.
                 assert!(!in_zone(-0.5, hit));
                 assert!(!in_zone(0., hit));
                 assert!(in_zone(0.5, hit));

@@ -1,7 +1,6 @@
 use super::{FileTarget, Row};
 use std::collections::HashMap;
 
-/// Indices are only valid for a single layout of the tree.
 #[derive(Debug)]
 pub(super) struct Selection<T = usize> {
     pub lead: Option<T>,

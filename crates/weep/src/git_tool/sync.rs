@@ -1,6 +1,3 @@
-//! The lower Git pane. Publish a local branch, or inspect both directions
-//! of an existing upstream before pulling and pushing.
-
 use super::*;
 
 impl GitTool {

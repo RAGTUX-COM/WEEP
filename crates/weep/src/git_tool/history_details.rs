@@ -265,7 +265,6 @@ impl ListKeys for CommitDetails {
 
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.cursor else { return };
-        // The options button can be far above the scrolled viewport.
         self.reveal(cx);
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |this, window, cx| {

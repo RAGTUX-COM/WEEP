@@ -1,5 +1,3 @@
-//! Open and compare a commit without ever giving its cards index actions.
-
 use super::*;
 use crate::diff_view::RevisionTitle;
 use crate::git_tool::{CommitAction, CommitKey, GitEdit};
@@ -8,7 +6,6 @@ use std::sync::Arc;
 use weep_git::{ResetMode, RevisionDiff};
 
 fn comparison_title(from: &BranchStart, diff: &RevisionDiff) -> String {
-    // A branch can advance while this tab is pinned.
     let short = |id: &str| id.chars().take(7).collect::<String>();
     let left = match (&from, diff.source_id.as_deref()) {
         (BranchStart::Commit { short_id, .. }, _) => short_id.clone(),
@@ -248,7 +245,6 @@ impl Workspace {
         }
     }
 
-    /// A later selection or tab activation supersedes a pending Git read.
     pub(super) fn begin_revision(&mut self, cx: &mut Context<Self>) -> u64 {
         self.git_tool.update(cx, |tool, _| tool.cancel_head_check());
         self.revision_previews.cancel();

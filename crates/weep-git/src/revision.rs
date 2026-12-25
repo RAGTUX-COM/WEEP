@@ -1,5 +1,3 @@
-//! Git diff text and read-only comparisons for History and the branch menu.
-
 use crate::{git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
 use anyhow::{ensure, Context, Result};
 use std::io::Read;
@@ -291,8 +289,6 @@ impl Repo {
             indexed.strip_suffix(&[0]) == Some(name.as_bytes()),
             "The selected file is no longer tracked or has an unresolved conflict"
         );
-        // The same bounded walk as File History, with the change kind
-        // to distinguish a rename from deletion and recreation.
         let out = git(
             &self.root,
             &[

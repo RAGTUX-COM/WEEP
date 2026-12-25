@@ -905,7 +905,6 @@ impl FileTree {
         let Some(row) = self.rows.get(row_ix).cloned() else {
             return;
         };
-        // The disclosure arrow changes visibility without moving the selection.
         if !on_arrow {
             self.set_single(row_ix);
         }
@@ -931,7 +930,6 @@ impl FileTree {
         cx.notify();
     }
 
-    /// Keep a selection that includes this row, otherwise select just this row.
     fn right_click(&mut self, row_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.is_selected(row_ix) {
             self.set_single(row_ix);
@@ -1751,7 +1749,6 @@ impl FileTree {
                 }))
                 .into_any_element(),
         };
-        // Keep the entire row clickable, including the gap between highlights.
         let lead = self.selection.highlight.or(self.selection.lead) == Some(ix);
         div()
             .id(id)

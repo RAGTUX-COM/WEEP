@@ -129,7 +129,6 @@ mod tests {
             .all(|s| s.entry.is_none() && s.revert_entry().is_none()));
         assert!(sources[1].edit_path().is_some());
         assert!(sources[2].edit_path().is_none());
-        // A disappearing working change reveals the original on refresh.
         let old_key = sources[0].key.clone();
         sources.clear();
         cards.append(root, &mut sources);

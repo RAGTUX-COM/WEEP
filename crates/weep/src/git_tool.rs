@@ -46,7 +46,6 @@ pub enum GitToolEvent {
         path: PathBuf,
         preview: bool,
     },
-    /// Verify that the selected file still belongs to the commit in Amend.
     CheckHead {
         path: PathBuf,
         preview: bool,
@@ -93,7 +92,6 @@ impl NavRow {
         }
     }
 
-    /// Walk up the displayed tree, including compressed directory chains.
     fn parent(&self, before: &[Self]) -> Option<usize> {
         before.iter().rposition(|row| match row {
             Self::Folder(group, dir, files) if *group == self.group() => match self {
@@ -301,7 +299,6 @@ pub struct GitTool {
     stops: GitStops,
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
-    /// Cancel a pending HEAD check when the user opens a different row.
     head_open: Option<gpui::Task<()>>,
     writes: staging::GitWrites,
     file_anchor: crate::list::Anchor,
@@ -353,7 +350,6 @@ struct AmendDraft {
     stale: bool,
 }
 
-/// External Git commands can change HEAD between refreshes.
 fn check_amend_head(repo: &Repo, branch: &str, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         repo.branch().as_deref() == Some(branch)
@@ -421,8 +417,6 @@ impl GitOptions {
         }
     }
 
-    /// A working-tree change takes the row for its path, even if it is
-    /// inside a folded directory. The original is still in the draft.
     fn head_files(&self, changes: &[StatusEntry]) -> Vec<&StatusEntry> {
         let Some(draft) = self.current_amend() else {
             return Vec::new();
@@ -532,7 +526,6 @@ struct GitToolData {
     incoming: Vec<Commit>,
 }
 
-/// The Git list and its diff cards follow the same relative path order.
 pub(crate) fn sort_changes(entries: &mut [StatusEntry], root: &std::path::Path) {
     entries.sort_by_cached_key(|e| {
         let path = e.path.strip_prefix(root).unwrap_or(&e.path);
@@ -850,7 +843,6 @@ impl GitTool {
         }
     }
 
-    /// Only the no-upstream panel uses the single Push button.
     fn push_label(&self, theme: &Theme) -> gpui::StyledText {
         let action: SharedString = match self.unsynced {
             0 => "Push the current branch".into(),
@@ -1022,8 +1014,6 @@ impl GitTool {
                     Ok(()) => {
                         let amended = this.options.amend.take();
                         if this.message.read(cx).text() == draft {
-                            // Return to the draft that was set aside for Amend.
-                            // Typing while Git ran always wins.
                             let next = amended.map(|d| d.previous).unwrap_or_default();
                             this.message
                                 .update(cx, |m, cx| m.set_text_at_end(&next, cx));
@@ -1272,13 +1262,11 @@ fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
     ix + 1 + usize::from(group == FileGroup::Head || (conflicts > 0 && ix >= conflicts))
 }
 
-/// Message, buttons, optional error and a rule above the commits.
 fn tui_list_heights(height: usize, message: usize, error: bool) -> (usize, usize) {
     let rows = height.saturating_sub(2 + message + usize::from(error));
     (rows.div_ceil(2), rows / 2)
 }
 
-/// Each nonempty section contributes one rule to the scrollable rows.
 fn tui_file_item(ix: usize, counts: impl Iterator<Item = usize>) -> (usize, usize) {
     let (mut row, mut total, mut files) = (ix, 0, 0);
     for count in counts.filter(|&n| n != 0) {
@@ -1468,7 +1456,6 @@ fn git_section(id: &'static str, outline: f32) -> gpui::Stateful<gpui::Div> {
         // Let the first field's focus ring extend above the scroll viewport.
         .pt(px(outline))
         .mt(px(-outline))
-        // Only the smallest panes need to scroll past the controls themselves.
         .overflow_y_scroll()
 }
 
@@ -1538,8 +1525,6 @@ impl Render for GitTool {
         );
         let can_commit = self.can_commit(cx);
         let all = CheckState::of(&self.entries);
-        // Keep the header and rows aligned and the whole checkbox clickable
-        // even with the wider thumb's hit area.
         let check_right = m
             .git_checkbox_right
             .max(scrollbar::zone(m.scrollbar_thumb, &m) - m.panel_pad_x);
@@ -2493,7 +2478,6 @@ impl HistoryTool {
     }
 }
 
-/// Moving previews a commit; confirming keeps the tab and focuses it.
 impl crate::list::ListKeys for HistoryTool {
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.shown(cx).len()
@@ -2590,8 +2574,6 @@ impl Render for HistoryTool {
                 .id(id)
                 .relative()
                 .h(px(m.history_chip_height))
-                // Reserve the chevron and two ems of each filter. A long
-                // path must not push the branch or author out of the row.
                 .min_w(px(m.history_chip_pad_left
                     + m.history_chip_pad_right
                     + m.history_chip_icon_gap
@@ -3803,11 +3785,9 @@ mod tests {
         use FileGroup::*;
         assert_eq!(changed_file_item(0, 0, Changes), 1);
         assert_eq!(changed_file_item(43, 0, Changes), 44);
-        // Resolve conflicts, two conflicts, Changed files, the other files.
         assert_eq!(changed_file_item(0, 2, Changes), 1);
         assert_eq!(changed_file_item(1, 2, Changes), 2);
         assert_eq!(changed_file_item(2, 2, Changes), 4);
-        // Even with a clean checkout the first HEAD row follows two headers.
         assert_eq!(changed_file_item(0, 0, Head), 2);
         assert_eq!(changed_file_item(3, 0, Head), 5);
     }

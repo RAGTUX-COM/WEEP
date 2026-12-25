@@ -64,7 +64,6 @@ impl Repo {
         } else {
             git(&self.root, &["remote", "get-url", "--", remote])?
         };
-        // A first pull can populate an unborn branch.
         Ok(Source {
             branch: expected.into(),
             tip: self.head_id(),
@@ -300,7 +299,6 @@ impl PendingPull {
                 repo.check_replay(tip, &revision)?;
             }
         }
-        // No second fetch. Both commands receive an immutable object name.
         args.extend(["--", &revision]);
         repo.check_no_operation()?;
         let still_current = if let Some(tip) = local {

@@ -2047,7 +2047,6 @@ impl Workspace {
         self.insert_tab(TabView::Editor(editor), preview, cx);
     }
 
-    /// The same preview slot is shared by file, Git and history selections.
     fn insert_tab(&mut self, view: TabView, preview: bool, cx: &mut Context<Self>) {
         let pane = &mut self.panes[self.active_pane];
         let replace = preview

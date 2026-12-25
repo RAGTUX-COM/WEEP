@@ -27,7 +27,6 @@ use crate::actions::{GitFetch, GitInit, GitPullAndPush};
 use crate::git_tool::{AuthorFilter, HistoryChip};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuSearch};
 
-/// The most file matches the path chip's search lists.
 const PATH_RESULTS: usize = 50;
 
 impl Workspace {
@@ -87,8 +86,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Show the field immediately. Git never has to finish before the
-    /// user can type, press Escape or choose another chip.
     pub(super) fn show_history_chip(
         &mut self,
         which: HistoryChip,
@@ -284,8 +281,6 @@ impl TrackedPaths {
         if query.is_empty() {
             return Vec::new();
         }
-        // An exact directory is selectable, with or without its final
-        // slash. It doesn't displace any of the 50 ordinary file matches.
         let prefix = format!("{}/", query.trim_end_matches('/'));
         let mut folder = None;
         let mut hits = Vec::new();

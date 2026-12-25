@@ -3321,7 +3321,6 @@ impl Metrics {
         self.tree_row_wash = snap(self.tree_row_wash);
         self.tree_row_height = self.tree_row_wash + snap(2. * self.tree_row_inset);
         self.tree_row_inset = snap(self.tree_row_inset);
-        // Anchor columns to the panel, independent of the highlight's edge.
         let root = snap(self.panel_pad_x + self.tree_root_pad_left);
         let icon = snap(2. * self.panel_pad_x);
         let name =
@@ -5103,7 +5102,6 @@ mod tests {
         for (zoom, row, height) in [(0.8, 23., 170.), (1., 28., 206.), (1.1, 32., 236.)] {
             let m = Metrics::at(zoom).windows_menu(1.);
             assert_eq!(m.menu_row_height, row);
-            // Six commands, two separators, one inset on each side.
             assert_eq!(
                 6. * m.menu_row_height + 2. * (2. * m.menu_separator_pad + 1.) + 2. * m.popup_pad,
                 height,

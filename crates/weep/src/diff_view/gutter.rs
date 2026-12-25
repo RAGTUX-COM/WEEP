@@ -94,7 +94,6 @@ impl<'a> Marks<'a> {
         shown: Option<&str>,
     ) -> Option<Self> {
         let hunks = &index.unstaged.as_ref()?.hunks;
-        // An unsaved document can have different line breaks and offsets.
         (shown == disk && !hunks.is_empty()).then_some(Self { hunks, next: 0 })
     }
 

@@ -143,7 +143,6 @@ mod tests {
 
     #[test]
     fn word_across_a_wrap_uses_glyph_offsets_on_each_row() {
-        // A wide glyph is two cells, and the next line starts after it.
         let text = "a果bc";
         let line = Arc::new(LineLayout {
             len: text.len(),

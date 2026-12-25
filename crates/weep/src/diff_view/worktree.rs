@@ -1,5 +1,3 @@
-//! A comparison with the working tree pins its left side and follows saves on disk.
-
 use super::*;
 
 #[derive(PartialEq, Eq)]
@@ -22,7 +20,6 @@ fn stamps(repo: &Repo, diff: &RevisionDiff) -> Vec<Option<Stamp>> {
 }
 
 impl DiffView {
-    /// Once for the pencil buttons on a commit, periodically for a disk comparison.
     pub(super) fn scan_revision(&mut self, initial: bool, cx: &mut Context<Self>) {
         let Some(cards) = &self.revision else { return };
         let previous = cards.diff.clone();

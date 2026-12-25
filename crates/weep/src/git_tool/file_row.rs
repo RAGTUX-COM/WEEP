@@ -1,4 +1,3 @@
-//! Status, name and rename are shared by Changed files and the commit inspector.
 use super::*;
 
 pub(crate) fn status_mark(status: Status, theme: &Theme, m: &Metrics) -> gpui::Div {

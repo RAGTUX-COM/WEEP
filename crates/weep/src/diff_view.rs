@@ -483,7 +483,6 @@ pub struct DiffView {
     /// The merge or rebase that stopped: its sides' names for the Accept
     /// buttons.
     merge_state: Option<weep_git::MergeState>,
-    /// The last result for each open card and the next reads in display order.
     loaded: HashMap<String, Result<Loaded, String>>,
     reads: live::Reads,
     /// Ignore clicks dispatched against a previous row layout.
@@ -587,7 +586,6 @@ impl DiffStops {
 /// (an edit of the document) leaves it at once, unsaved (hunk-05).
 #[derive(Default)]
 struct DocTexts {
-    /// Only dirty documents override the working tree, keyed by path.
     live: HashMap<PathBuf, String>,
     /// The two texts each repository card's rows were built from, by key.
     shown: HashMap<String, (String, String)>,
@@ -614,8 +612,6 @@ impl DocTexts {
     }
 }
 
-/// Git can ask for a directory from Files. Prefer an exact match, then
-/// the first working file inside it in the same order as the card list.
 fn working_card(sources: &[DiffSource], path: &Path) -> Option<usize> {
     let mut child = None;
     for (ix, source) in sources.iter().enumerate() {
@@ -883,7 +879,6 @@ impl DiffView {
         }
     }
 
-    /// Compare components (git's slashes against the editor's backslashes).
     fn card_for_path(&self, path: &Path) -> Option<usize> {
         working_card(&self.sources, path).or_else(|| {
             (0..self.sources.len())
@@ -1094,7 +1089,6 @@ impl DiffView {
         self.changes.insert(key, changes);
     }
 
-    /// Row layout, highlighting and line pairing shared by all two-way cards.
     fn comparison(
         &mut self,
         old: Option<&str>,
@@ -1184,8 +1178,6 @@ impl DiffView {
         }
     }
 
-    /// Called once per hunk while rendering. Dirty state comes from the
-    /// document, so there is no need to compare entire files per row.
     fn unsaved_text(&self, ix: usize) -> Option<&String> {
         let source = &self.sources[ix];
         source.entry.as_ref()?;
@@ -1839,7 +1831,6 @@ impl Render for DiffView {
                         .flex()
                         .flex_col()
                         .children(cards)
-                        // Like an editor, allow even the last card at the top.
                         .when(
                             self.custom_title.is_none() && !self.expanded.is_empty(),
                             |d| d.child(div().flex_shrink_0().h_full().mt(-px(m.diff_card_header))),

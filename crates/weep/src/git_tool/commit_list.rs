@@ -1,6 +1,3 @@
-//! Commit rows are shared by History and both sides of Unsynced commits.
-//! Only the object name is captured by a row, never its position in a refreshed list.
-
 use super::*;
 use history_details::{CommitDetails, DetailsEvent};
 use std::path::Path;
@@ -265,7 +262,6 @@ impl GitTool {
                     this.fail(e, cx);
                     this.refresh(cx);
                 } else if this.contains_file(FileGroup::Changes, &path) {
-                    // A working card owns the path. Open the original separately.
                     cx.emit(CommitAction::Open {
                         key: CommitKey::from(&amend.commit),
                         path: Some(path),

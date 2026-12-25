@@ -19,8 +19,6 @@ impl Reads {
         }
     }
 
-    /// Remap existing work by key before adding this poll's files. Repeated
-    /// polls must not keep the last card waiting behind the first one.
     fn queue(&mut self, requests: Vec<(usize, String)>, first: Option<usize>) {
         let mut open: HashMap<_, _> = requests.iter().map(|(i, k)| (k.as_str(), *i)).collect();
         if let Some((key, _)) = &self.running {
