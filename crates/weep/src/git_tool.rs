@@ -55,12 +55,36 @@ pub enum GitToolEvent {
     OpenFile(PathBuf),
 }
 
-/// A row of the changed files as the keys walk them: a file, or a folder
-/// (grouped by directory) with the files under it.
+/// The same directory (including the root) can appear in both trees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileGroup {
+    Changes,
+    Head,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum NavRow {
-    File(PathBuf),
-    Folder(PathBuf, Vec<PathBuf>),
+    File(FileGroup, PathBuf),
+    Folder(FileGroup, PathBuf, Vec<PathBuf>),
+}
+
+impl NavRow {
+    fn group(&self) -> FileGroup {
+        match self {
+            Self::File(group, _) | Self::Folder(group, ..) => *group,
+        }
+    }
+
+    /// Walk up the displayed tree, including compressed directory chains.
+    fn parent(&self, before: &[Self]) -> Option<usize> {
+        before.iter().rposition(|row| match row {
+            Self::Folder(group, dir, files) if *group == self.group() => match self {
+                Self::File(_, path) => files.contains(path),
+                Self::Folder(_, child, _) => child.starts_with(dir),
+            },
+            _ => false,
+        })
+    }
 }
 
 /// The Git tool's stops besides the field and the list (`focus_cycle.rs`),
@@ -254,6 +278,7 @@ pub struct GitTool {
     selected: Option<PathBuf>,
     /// A folder's row the keys selected instead (grouped by directory).
     selected_dir: Option<PathBuf>,
+    selected_group: FileGroup,
     stops: GitStops,
     /// The options menu's state (M10 diff forms: Fleet's tool-01, -03..-06).
     pub options: GitOptions,
@@ -291,7 +316,7 @@ impl EventEmitter<GitToolEvent> for GitTool {}
 pub struct GitOptions {
     pub group_by_directory: bool,
     /// The folders closed with their chevron, by path from the root.
-    folded: std::collections::HashSet<PathBuf>,
+    folded: [std::collections::HashSet<PathBuf>; 2],
     amend: Option<AmendDraft>,
 }
 
@@ -306,6 +331,87 @@ struct AmendDraft {
 impl GitOptions {
     pub fn amending(&self) -> bool {
         self.amend.is_some()
+    }
+
+    /// A working-tree change takes the row for its path, even if it is
+    /// inside a folded directory. The original is still in the draft.
+    fn head_files(&self, changes: &[StatusEntry]) -> Vec<&StatusEntry> {
+        let Some(draft) = &self.amend else {
+            return Vec::new();
+        };
+        if changes.iter().any(|e| e.status == Status::Conflict) {
+            return Vec::new();
+        }
+        let paths: std::collections::HashSet<_> = changes.iter().map(|e| &e.path).collect();
+        draft
+            .files
+            .iter()
+            .filter(|e| !paths.contains(&e.path))
+            .collect()
+    }
+
+    fn tui_sections<'a>(
+        &'a self,
+        changes: &'a [StatusEntry],
+    ) -> [(FileGroup, Vec<&'a StatusEntry>); 4] {
+        let mut sections = [
+            (FileGroup::Changes, Vec::new()),
+            (FileGroup::Changes, Vec::new()),
+            (FileGroup::Changes, Vec::new()),
+            (FileGroup::Head, self.head_files(changes)),
+        ];
+        for entry in changes {
+            sections[tui_section(entry)].1.push(entry);
+        }
+        sections
+    }
+
+    /// The keys visit the same sections as the skin, without their headers.
+    fn navigation(
+        &self,
+        changes: &[StatusEntry],
+        root: &std::path::Path,
+        skin: Skin,
+    ) -> Vec<NavRow> {
+        if skin == Skin::Tui {
+            return self
+                .tui_sections(changes)
+                .into_iter()
+                .flat_map(|(group, entries)| {
+                    entries
+                        .into_iter()
+                        .map(move |e| NavRow::File(group, e.path.clone()))
+                })
+                .collect();
+        }
+        let mut shown: Vec<_> = changes.iter().collect();
+        shown.sort_by_key(|e| e.status != Status::Conflict);
+        let grouped =
+            self.group_by_directory && !shown.first().is_some_and(|e| e.status == Status::Conflict);
+        let mut rows = Vec::new();
+        for (group, entries) in [
+            (FileGroup::Changes, shown),
+            (FileGroup::Head, self.head_files(changes)),
+        ] {
+            if !grouped {
+                rows.extend(entries.iter().map(|e| NavRow::File(group, e.path.clone())));
+                continue;
+            }
+            let folded = &self.folded[group as usize];
+            rows.extend(
+                tree_rows(&entries, root, "", folded)
+                    .into_iter()
+                    .map(|row| match row {
+                        TreeRow::Folder { dir, files, .. } => NavRow::Folder(
+                            group,
+                            dir,
+                            files.into_iter().map(|i| entries[i].path.clone()).collect(),
+                        ),
+                        TreeRow::File { ix, .. } => NavRow::File(group, entries[ix].path.clone()),
+                    }),
+            );
+        }
+        rows
     }
 }
 
@@ -421,6 +527,7 @@ impl GitTool {
             merge_state: None,
             selected: None,
             selected_dir: None,
+            selected_group: FileGroup::Changes,
             stops: GitStops::new(cx),
             options: GitOptions::default(),
             commit_busy: false,
@@ -503,7 +610,7 @@ impl GitTool {
         if self
             .selected
             .as_ref()
-            .is_some_and(|s| !self.entries.iter().any(|e| &e.path == s))
+            .is_some_and(|s| !self.contains_file(self.selected_group, s))
         {
             self.selected = None;
         }
@@ -595,9 +702,10 @@ impl GitTool {
         .detach();
     }
 
-    fn toggle_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        if !self.options.folded.remove(&dir) {
-            self.options.folded.insert(dir);
+    fn toggle_folder(&mut self, group: FileGroup, dir: PathBuf, cx: &mut Context<Self>) {
+        let folded = &mut self.options.folded[group as usize];
+        if !folded.remove(&dir) {
+            folded.insert(dir);
         }
         cx.notify();
     }
@@ -926,39 +1034,25 @@ impl GitTool {
             .unwrap_or_default()
     }
 
-    /// The changed files' rows in the order the skin lists them: the
-    /// conflicts first, then the rest, grouped when the option is on; the
-    /// tui skin's sections (conflicts, changes, unversioned).
+    fn contains_file(&self, group: FileGroup, path: &std::path::Path) -> bool {
+        match group {
+            FileGroup::Changes => self.entries.iter().any(|e| e.path == path),
+            FileGroup::Head => self
+                .options
+                .head_files(&self.entries)
+                .iter()
+                .any(|e| e.path == path),
+        }
+    }
+
     fn nav_rows(&self, cx: &App) -> Vec<NavRow> {
-        if Skin::current(cx) == Skin::Tui {
-            return (0..3)
-                .flat_map(|section| {
-                    self.entries
-                        .iter()
-                        .filter(move |e| tui_section(e) == section)
-                        .map(|e| NavRow::File(e.path.clone()))
-                })
-                .collect();
-        }
-        let mut shown: Vec<&StatusEntry> = self.entries.iter().collect();
-        shown.sort_by_key(|e| e.status != Status::Conflict);
-        if !self.options.group_by_directory || self.conflicts() > 0 {
-            return shown.iter().map(|e| NavRow::File(e.path.clone())).collect();
-        }
         let root = self
             .repo
             .as_ref()
-            .map(|r| r.root.clone())
-            .unwrap_or_default();
-        tree_rows(&shown, &root, &self.root_name(), &self.options.folded)
-            .into_iter()
-            .map(|row| match row {
-                TreeRow::Folder { dir, files, .. } => {
-                    NavRow::Folder(dir, files.iter().map(|&i| shown[i].path.clone()).collect())
-                }
-                TreeRow::File { ix, .. } => NavRow::File(shown[ix].path.clone()),
-            })
-            .collect()
+            .map(|r| r.root.as_path())
+            .unwrap_or_else(|| std::path::Path::new(""));
+        self.options
+            .navigation(&self.entries, root, Skin::current(cx))
     }
 
     fn selected_row(&self, cx: &App) -> Option<NavRow> {
@@ -968,10 +1062,21 @@ impl GitTool {
     }
 
     fn nav_cursor(&self, rows: &[NavRow]) -> Option<usize> {
-        rows.iter().position(|r| match r {
-            NavRow::File(p) => self.selected.as_ref() == Some(p),
-            NavRow::Folder(d, _) => self.selected_dir.as_ref() == Some(d),
+        rows.iter().position(|r| {
+            r.group() == self.selected_group
+                && match r {
+                    NavRow::File(_, p) => self.selected.as_ref() == Some(p),
+                    NavRow::Folder(_, d, _) => self.selected_dir.as_ref() == Some(d),
+                }
         })
+    }
+
+    fn tui_heights(&self, cx: &App) -> (usize, usize) {
+        tui_list_heights(
+            self.tui_grid.get().1,
+            self.message.read(cx).visible_lines(),
+            self.error.is_some(),
+        )
     }
 
     /// The stops Tab walks, in Fleet's order (the keyboard probe's
@@ -1059,10 +1164,26 @@ impl GitTool {
     }
 }
 
-/// Navigation counts files and folders. The scroll handle also counts
-/// the first header and, during a merge, the one after the conflicts.
-fn changed_file_item(ix: usize, conflicts: usize) -> usize {
-    ix + 1 + usize::from(conflicts > 0 && ix >= conflicts)
+/// There is always a first header, even when only HEAD has files.
+fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
+    ix + 1 + usize::from(group == FileGroup::Head || (conflicts > 0 && ix >= conflicts))
+}
+
+/// Message, buttons, optional error and a rule above the commits.
+fn tui_list_heights(height: usize, message: usize, error: bool) -> (usize, usize) {
+    let rows = height.saturating_sub(2 + message + usize::from(error));
+    (rows.div_ceil(2), rows / 2)
+}
+
+/// Each nonempty section contributes one rule to the scrollable rows.
+fn tui_file_item(ix: usize, counts: impl Iterator<Item = usize>) -> (usize, usize) {
+    let (mut row, mut total, mut files) = (ix, 0, 0);
+    for count in counts.filter(|&n| n != 0) {
+        row += usize::from(files <= ix);
+        total += count + 1;
+        files += count;
+    }
+    (row, total)
 }
 
 impl crate::list::ListKeys for GitTool {
@@ -1096,42 +1217,25 @@ impl crate::list::ListKeys for GitTool {
         let Some(row) = rows.get(ix) else {
             return;
         };
+        self.selected_group = row.group();
         match row {
-            NavRow::File(p) => {
+            NavRow::File(_, p) => {
                 self.selected = Some(p.clone());
                 self.selected_dir = None;
             }
-            NavRow::Folder(d, _) => {
+            NavRow::Folder(_, d, _) => {
                 self.selected = None;
                 self.selected_dir = Some(d.clone());
             }
         }
         if Skin::current(cx) == Skin::Tui {
-            // Each non-empty section's rule is a row above its files.
-            let mut row = ix;
-            let mut start = 0;
-            for section in 0..3 {
-                let n = self
-                    .entries
-                    .iter()
-                    .filter(|e| tui_section(e) == section)
-                    .count();
-                if n > 0 && start <= ix {
-                    row += 1;
-                }
-                start += n;
-            }
-            let visible = self
-                .tui_grid
-                .get()
-                .1
-                .saturating_sub(2 + self.message.read(cx).visible_lines())
-                .div_ceil(2);
-            let total = rows.len() + 3;
-            self.tui_files.follow(row, total, visible);
+            let sections = self.options.tui_sections(&self.entries);
+            let (row, total) = tui_file_item(ix, sections.iter().map(|(_, files)| files.len()));
+            let (visible, _) = self.tui_heights(cx);
+            crate::file_tree::reveal_rows(&mut self.tui_files, Some(row), total, visible);
         } else {
             self.scroll
-                .scroll_to_item(changed_file_item(ix, self.conflicts()));
+                .scroll_to_item(changed_file_item(ix, self.conflicts(), row.group()));
         }
         cx.notify();
     }
@@ -1144,20 +1248,13 @@ impl crate::list::ListKeys for GitTool {
         let Some(ix) = self.nav_cursor(&rows) else {
             return;
         };
-        if let NavRow::Folder(dir, _) = &rows[ix] {
-            if !self.options.folded.contains(dir) {
-                self.toggle_folder(dir.clone(), cx);
+        if let NavRow::Folder(group, dir, _) = &rows[ix] {
+            if !self.options.folded[*group as usize].contains(dir) {
+                self.toggle_folder(*group, dir.clone(), cx);
                 return;
             }
         }
-        let inside = |row: &NavRow, dir: &std::path::Path| match row {
-            NavRow::File(p) => p.parent().is_some_and(|parent| parent.ends_with(dir)),
-            NavRow::Folder(d, _) => d.parent().is_some_and(|parent| parent == dir),
-        };
-        let parent = rows[..ix]
-            .iter()
-            .rposition(|r| matches!(r, NavRow::Folder(d, _) if inside(&rows[ix], d)));
-        if let Some(at) = parent {
+        if let Some(at) = rows[ix].parent(&rows[..ix]) {
             self.list_set_cursor(at, window, cx);
         }
     }
@@ -1166,9 +1263,9 @@ impl crate::list::ListKeys for GitTool {
         if self.in_commits {
             return;
         }
-        if let Some(NavRow::Folder(dir, _)) = self.selected_row(cx) {
-            if self.options.folded.contains(&dir) {
-                self.toggle_folder(dir, cx);
+        if let Some(NavRow::Folder(group, dir, _)) = self.selected_row(cx) {
+            if self.options.folded[group as usize].contains(&dir) {
+                self.toggle_folder(group, dir, cx);
             }
         }
     }
@@ -1179,14 +1276,15 @@ impl crate::list::ListKeys for GitTool {
             return self.open_selected(true, cx);
         }
         match self.selected_row(cx) {
-            Some(NavRow::File(path)) => self.open_git_file(path, false, cx),
-            Some(NavRow::Folder(dir, _)) => self.toggle_folder(dir, cx),
+            Some(NavRow::File(FileGroup::Head, path)) => self.open_head_file(path, false, cx),
+            Some(NavRow::File(FileGroup::Changes, path)) => self.open_git_file(path, false, cx),
+            Some(NavRow::Folder(group, dir, _)) => self.toggle_folder(group, dir, cx),
             None => {}
         }
     }
-    fn list_context_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_commits {
-            self.commit_menu(cx);
+            self.commit_menu(window, cx);
         } else {
             cx.propagate();
         }
@@ -1211,9 +1309,9 @@ impl crate::list::ListKeys for GitTool {
             return;
         }
         match self.selected_row(cx) {
-            Some(NavRow::File(path)) => self.toggle(path, cx),
-            Some(NavRow::Folder(_, paths)) => self.toggle_files(paths, cx),
-            None => {}
+            Some(NavRow::File(FileGroup::Changes, path)) => self.toggle(path, cx),
+            Some(NavRow::Folder(FileGroup::Changes, _, paths)) => self.toggle_files(paths, cx),
+            _ => {}
         }
     }
     /// F4 opens the file itself, not its diff (the keyboard probe).
@@ -1221,8 +1319,11 @@ impl crate::list::ListKeys for GitTool {
         if self.in_commits {
             return self.open_selected(true, cx);
         }
-        if let Some(NavRow::File(path)) = self.selected_row(cx) {
-            cx.emit(GitToolEvent::OpenFile(path));
+        if let Some(NavRow::File(group, path)) = self.selected_row(cx) {
+            match group {
+                FileGroup::Changes => cx.emit(GitToolEvent::OpenFile(path)),
+                FileGroup::Head => cx.emit(CommitAction::Edit(path)),
+            }
         }
     }
 }
@@ -1322,14 +1423,16 @@ impl Render for GitTool {
         let steps = self.steps();
         // One changed file's row, `depth` folders in when grouped; the
         // last commit's files ("Changes from HEAD") have no checkbox.
-        let file_row = |ix: usize, e: &StatusEntry, depth: usize, with_box: bool| {
+        let file_row = |ix: usize, e: &StatusEntry, depth: usize, group: FileGroup| {
             {
+                let with_box = group == FileGroup::Changes;
                 let is_conflict = e.status == Status::Conflict;
                 let path = e.path.clone();
                 let toggle_path = e.path.clone();
                 let open = entity.clone();
                 let toggle = entity.clone();
-                let is_selected = selected.as_ref() == Some(&e.path);
+                let is_selected =
+                    self.selected_group == group && selected.as_ref() == Some(&e.path);
                 div()
                     .id(ElementId::NamedInteger("git-row".into(), ix as u64))
                     .group("git-file")
@@ -1343,6 +1446,7 @@ impl Render for GitTool {
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |event, window, cx| {
                         open.update(cx, |this, cx| {
+                            this.selected_group = group;
                             this.selected = Some(path.clone());
                             this.selected_dir = None;
                             // M10: the row's tool takes the keys (Enter).
@@ -1387,9 +1491,11 @@ impl Render for GitTool {
                           label: String,
                           depth: usize,
                           files: Vec<&StatusEntry>,
-                          with_box: bool| {
-            let open = !self.options.folded.contains(&dir);
-            let is_selected = self.selected_dir.as_ref() == Some(&dir);
+                          group: FileGroup| {
+            let with_box = group == FileGroup::Changes;
+            let open = !self.options.folded[group as usize].contains(&dir);
+            let is_selected =
+                self.selected_group == group && self.selected_dir.as_ref() == Some(&dir);
             let fold = entity.clone();
             let stage = entity.clone();
             let paths: Vec<PathBuf> = files.iter().map(|e| e.path.clone()).collect();
@@ -1404,9 +1510,14 @@ impl Render for GitTool {
                 .rounded(px(m.popup_row_radius))
                 .when(is_selected, |d| d.bg(selection))
                 .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .on_click(move |_, _, cx| {
-                    let dir = dir.clone();
-                    fold.update(cx, |this, cx| this.toggle_folder(dir, cx));
+                .on_click(move |_, window, cx| {
+                    fold.update(cx, |this, cx| {
+                        this.selected_group = group;
+                        this.selected = None;
+                        this.selected_dir = Some(dir.clone());
+                        this.focus_handle.focus(window, cx);
+                        this.toggle_folder(group, dir.clone(), cx);
+                    });
                 })
                 .child(
                     div()
@@ -1459,20 +1570,15 @@ impl Render for GitTool {
                 })
                 .into_any_element()
         };
-        let root_name = self
-            .repo
-            .as_ref()
-            .and_then(|r| r.root.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let root_name = self.root_name();
         // A list of files as rows: grouped when the option is on (not
         // while a conflict is left: those stay a flat section of their own).
-        let list = |entries: &[&StatusEntry], key: usize, with_box: bool| {
+        let list = |entries: &[&StatusEntry], key: usize, group: FileGroup| {
             if !self.options.group_by_directory || merging {
                 return entries
                     .iter()
                     .enumerate()
-                    .map(|(ix, e)| file_row(key + ix, e, 0, with_box))
+                    .map(|(ix, e)| file_row(key + ix, e, 0, group))
                     .collect::<Vec<_>>();
             }
             let root = self
@@ -1480,24 +1586,29 @@ impl Render for GitTool {
                 .as_ref()
                 .map(|r| r.root.clone())
                 .unwrap_or_default();
-            tree_rows(entries, &root, &root_name, &self.options.folded)
-                .into_iter()
-                .enumerate()
-                .map(|(r, row)| match row {
-                    TreeRow::Folder {
-                        dir,
-                        label,
-                        depth,
-                        files,
-                    } => {
-                        let files = files.iter().map(|&i| entries[i]).collect();
-                        folder_row(key + r, dir, label, depth, files, with_box)
-                    }
-                    TreeRow::File { ix, depth } => file_row(key + ix, entries[ix], depth, with_box),
-                })
-                .collect()
+            tree_rows(
+                entries,
+                &root,
+                &root_name,
+                &self.options.folded[group as usize],
+            )
+            .into_iter()
+            .enumerate()
+            .map(|(r, row)| match row {
+                TreeRow::Folder {
+                    dir,
+                    label,
+                    depth,
+                    files,
+                } => {
+                    let files = files.iter().map(|&i| entries[i]).collect();
+                    folder_row(key + r, dir, label, depth, files, group)
+                }
+                TreeRow::File { ix, depth } => file_row(key + ix, entries[ix], depth, group),
+            })
+            .collect()
         };
-        let rows = list(&shown, 0, true);
+        let rows = list(&shown, 0, FileGroup::Changes);
         // A section's header: a 24 px row; "Resolve conflicts" has
         // Fleet's 12 px red circle with a white "!" before it.
         let section = |title: &'static str, count: usize, alarm: bool| {
@@ -1546,17 +1657,10 @@ impl Render for GitTool {
         }
         // Amending: "Changes from HEAD" and the last commit's files under
         // the changed ones, without checkboxes (tool-04).
-        if let Some(draft) = self.options.amend.as_ref().filter(|_| !merging) {
-            let paths: std::collections::HashSet<_> = shown.iter().map(|e| &e.path).collect();
-            let head: Vec<_> = draft
-                .files
-                .iter()
-                .filter(|e| !paths.contains(&e.path))
-                .collect();
-            if !head.is_empty() {
-                rows.push(section("Changes from HEAD", head.len(), false).into_any_element());
-                rows.extend(list(&head, 100_000, false));
-            }
+        let head = self.options.head_files(&self.entries);
+        if !head.is_empty() {
+            rows.push(section("Changes from HEAD", head.len(), false).into_any_element());
+            rows.extend(list(&head, rows.len().max(shown.len()), FileGroup::Head));
         }
         let local: Vec<_> = self.commits.iter().collect();
         let commits: Vec<_> = if self.upstream.is_none() {
@@ -2560,8 +2664,7 @@ impl HistoryTool {
     }
 }
 
-/// The commits walk with the keys: the selection is the washed row Goto's
-/// commits use; the tool opens no commit further (neither does Fleet's).
+/// Moving previews a commit; confirming keeps the tab and focuses it.
 impl crate::list::ListKeys for HistoryTool {
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.shown(cx).len()
@@ -2588,8 +2691,8 @@ impl crate::list::ListKeys for HistoryTool {
     fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.open_selected(false, cx);
     }
-    fn list_context_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.commit_menu(cx);
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_menu(window, cx);
     }
 }
 
@@ -3261,29 +3364,12 @@ impl GitTool {
 
         // The rows below the buttons, in whole cells: the files list takes
         // the upper half, the unsynced commits the lower, under their rule.
-        let below = self
-            .tui_grid
-            .get()
-            .1
-            .saturating_sub(2 + message_lines + usize::from(error.is_some()));
-        let files_rows = below.div_ceil(2);
-        let commit_rows = below - files_rows;
-
-        // The two sections and their rows, in one list scrolled by rows.
-        let sections = [
-            ("Resolve conflicts", 0usize, "git-check-conflicts"),
-            ("Changes", 1, "git-check-changes"),
-            ("Unversioned", 2, "git-check-unversioned"),
-        ];
+        let (files_rows, commit_rows) = self.tui_heights(cx);
+        let sections = self.options.tui_sections(&self.entries);
         let files_total = sections
             .iter()
-            .map(|(_, section, _)| {
-                let mut n = self.entries.iter().filter(|e| tui_section(e) == *section);
-                match n.next() {
-                    None => 0,
-                    Some(_) => 2 + n.count(),
-                }
-            })
+            .filter(|(_, files)| !files.is_empty())
+            .map(|(_, files)| files.len() + 1)
             .sum::<usize>()
             .max(1);
         self.tui_files.top = self
@@ -3297,20 +3383,28 @@ impl GitTool {
         // and with none selected the first file as the keyboard's cursor
         // (where Down goes), filled as hovered.
         let list_focused = self.focus_handle.is_focused(window);
-        let cursor = (list_focused && self.nav_cursor(&self.nav_rows(cx)).is_none()).then_some(0);
+        let cursor = (list_focused
+            && !sections.iter().any(|(group, entries)| {
+                self.selected_group == *group
+                    && entries
+                        .iter()
+                        .any(|e| self.selected.as_ref() == Some(&e.path))
+            }))
+        .then_some(0);
 
         let mut ix = 0;
-        for (title, section, check_id) in sections {
-            let entries: Vec<&StatusEntry> = self
-                .entries
-                .iter()
-                .filter(|e| tui_section(e) == section)
-                .collect();
+        let labels = [
+            ("Resolve conflicts", "git-check-conflicts"),
+            ("Changes", "git-check-changes"),
+            ("Unversioned", "git-check-unversioned"),
+            ("Changes from HEAD", "git-head"),
+        ];
+        for ((group, entries), (title, check_id)) in sections.into_iter().zip(labels) {
             if entries.is_empty() {
                 continue;
             }
-            // No mark while a conflict is left (Fleet shows no checkbox then).
-            let mark = if merging {
+            let readonly = merging || group == FileGroup::Head;
+            let mark = if readonly {
                 "   "
             } else {
                 CheckState::of(entries.iter().copied()).mark()
@@ -3328,7 +3422,7 @@ impl GitTool {
                             .w(cell.cols(3))
                             .flex_shrink_0()
                             .text_color(theme.text_secondary)
-                            .when(!merging, |d| {
+                            .when(!readonly, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.text_color(theme.text_primary))
                                     .on_click(move |_, _, cx| {
@@ -3355,7 +3449,7 @@ impl GitTool {
                     .into_any_element(),
             );
             for e in entries {
-                list.push(self.tui_file_row(ix, e, list_focused, cursor, cell, &theme, cx));
+                list.push(self.tui_file_row(ix, e, group, list_focused, cursor, cell, &theme, cx));
                 ix += 1;
             }
         }
@@ -3505,6 +3599,7 @@ impl GitTool {
         &self,
         ix: usize,
         e: &StatusEntry,
+        group: FileGroup,
         focused: bool,
         cursor: Option<usize>,
         cell: Cell,
@@ -3533,7 +3628,8 @@ impl GitTool {
         });
         let (glyph, glyph_color) = skin::file_glyph(&name, theme);
         let color = status_text_color(e.status, theme);
-        let selected = self.selected.as_ref() == Some(&e.path);
+        let selected = self.selected_group == group && self.selected.as_ref() == Some(&e.path);
+        let readonly = group == FileGroup::Head || self.conflicts() > 0;
         let path = e.path.clone();
         let toggle_path = e.path.clone();
         let open = cx.entity();
@@ -3559,6 +3655,7 @@ impl GitTool {
             .when(cursor == Some(ix), |d| d.bg(theme.list_bg_hovered))
             .on_click(move |event, window, cx| {
                 open.update(cx, |this, cx| {
+                    this.selected_group = group;
                     this.selected = Some(path.clone());
                     this.selected_dir = None;
                     this.focus_handle.focus(window, cx);
@@ -3572,14 +3669,14 @@ impl GitTool {
                     .w(cell.cols(3))
                     .flex_shrink_0()
                     .text_color(theme.text_secondary)
-                    .when(self.conflicts() == 0, |d| {
+                    .when(!readonly, |d| {
                         d.hover(|s| s.text_color(theme.text_primary))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 toggle.update(cx, |this, cx| this.toggle(toggle_path.clone(), cx))
                             })
                     })
-                    .child(if self.conflicts() > 0 {
+                    .child(if readonly {
                         "   "
                     } else {
                         CheckState::of([e]).mark()
@@ -3755,11 +3852,25 @@ impl HistoryTool {
             .child(chip(HistoryChip::Scope, "history-scope", scope))
             .child(gap())
             .child(chip(HistoryChip::Author, "history-author", author_label));
-        // The field is inside the list's context here: a field keeps its
-        // own Left, Right, Home, End and Enter, Up and Down walk the commits.
-        crate::list::keys(div(), cx)
-            .key_context(crate::list::context("HistoryTool"))
-            .track_focus(&self.focus_handle)
+        // Up and Down walk the commits from the search field too. The
+        // three filter buttons have their own keys, outside both lists.
+        let field = crate::list::keys(field.key_context(crate::list::context("HistorySearch")), cx);
+        let commits = tui_list(
+            "history-commits",
+            &entity,
+            |this: &mut HistoryTool| &mut this.tui_scroll,
+            top,
+            n,
+            cols,
+            visible,
+            div().flex().flex_col().children(commits).into_any_element(),
+            cell,
+            &self.tui_bars,
+        )
+        .key_context(crate::list::context("HistoryCommits"))
+        .track_focus(&self.focus_handle);
+        div()
+            .key_context("HistoryTool")
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .size_full()
@@ -3783,18 +3894,7 @@ impl HistoryTool {
                 theme.island_background,
                 m,
             ))
-            .child(tui_list(
-                "history-commits",
-                &entity,
-                |this: &mut HistoryTool| &mut this.tui_scroll,
-                top,
-                n,
-                cols,
-                visible,
-                div().flex().flex_col().children(commits).into_any_element(),
-                cell,
-                &self.tui_bars,
-            ))
+            .child(crate::list::keys(commits, cx))
             .into_any_element()
     }
 }
@@ -3874,12 +3974,40 @@ mod tests {
 
     #[test]
     fn arrow_navigation_skips_the_scrolling_git_headers() {
-        assert_eq!(changed_file_item(0, 0), 1);
-        assert_eq!(changed_file_item(43, 0), 44);
+        use FileGroup::*;
+        assert_eq!(changed_file_item(0, 0, Changes), 1);
+        assert_eq!(changed_file_item(43, 0, Changes), 44);
         // Resolve conflicts, two conflicts, Changed files, the other files.
-        assert_eq!(changed_file_item(0, 2), 1);
-        assert_eq!(changed_file_item(1, 2), 2);
-        assert_eq!(changed_file_item(2, 2), 4);
+        assert_eq!(changed_file_item(0, 2, Changes), 1);
+        assert_eq!(changed_file_item(1, 2, Changes), 2);
+        assert_eq!(changed_file_item(2, 2, Changes), 4);
+        // Even with a clean checkout the first HEAD row follows two headers.
+        assert_eq!(changed_file_item(0, 0, Head), 2);
+        assert_eq!(changed_file_item(3, 0, Head), 5);
+    }
+
+    #[test]
+    fn tui_scroll_counts_only_visible_rules_and_preserves_a_one_row_commit_list() {
+        assert_eq!(tui_list_heights(5, 1, false), (1, 1));
+        assert_eq!(tui_list_heights(9, 3, true), (2, 1));
+        assert_eq!(tui_list_heights(4, 4, true), (0, 0));
+        let counts = [0, 2, 0, 1];
+        assert_eq!(tui_file_item(1, counts.into_iter()), (2, 5));
+        assert_eq!(tui_file_item(2, counts.into_iter()), (4, 5));
+    }
+
+    #[test]
+    fn left_follows_compressed_folders_in_the_selected_tree_only() {
+        use FileGroup::*;
+        let rows = [
+            NavRow::Folder(Changes, PathBuf::new(), Vec::new()),
+            NavRow::Folder(Head, PathBuf::new(), Vec::new()),
+            NavRow::Folder(Head, "src/deep".into(), vec!["/w/src/deep/a".into()]),
+            NavRow::File(Head, "/w/src/deep/a".into()),
+        ];
+        assert_eq!(rows[1].parent(&rows[..1]), None);
+        assert_eq!(rows[2].parent(&rows[..2]), Some(1));
+        assert_eq!(rows[3].parent(&rows[..3]), Some(2));
     }
 
     fn entry(staged: bool, unstaged: bool) -> StatusEntry {

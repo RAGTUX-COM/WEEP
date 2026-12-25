@@ -40,12 +40,21 @@ pub(crate) enum CommitAction {
 impl EventEmitter<CommitAction> for GitTool {}
 impl EventEmitter<CommitAction> for HistoryTool {}
 
+fn commit_at_cursor(commits: &[&Commit], selected: Option<&str>) -> Option<(usize, CommitKey)> {
+    let ix = commits
+        .iter()
+        .position(|c| Some(c.id.as_str()) == selected)
+        .unwrap_or(0);
+    Some((ix, CommitKey::from(*commits.get(ix)?)))
+}
+
 pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
     fn commit_focus(&self) -> &FocusHandle;
     fn commit_anchor(&self) -> &crate::list::Anchor;
     fn selected_id(&self) -> Option<&str>;
     fn select_commit(&mut self, id: String);
-    fn current_key(&self, cx: &App) -> Option<CommitKey>;
+    fn visible_commits(&self, cx: &App) -> Vec<&Commit>;
+    fn reveal_commit_row(&mut self, ix: usize, cx: &App);
 
     fn open_commit(&mut self, key: CommitKey, pin: bool, cx: &mut Context<Self>) {
         self.select_commit(key.id.clone());
@@ -58,16 +67,36 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
     }
 
     fn open_selected(&mut self, pin: bool, cx: &mut Context<Self>) {
-        if let Some(key) = self.current_key(cx) {
+        if let Some((ix, key)) = commit_at_cursor(&self.visible_commits(cx), self.selected_id()) {
+            self.reveal_commit_row(ix, cx);
             self.open_commit(key, pin, cx);
         }
     }
 
-    fn commit_menu(&self, cx: &mut Context<Self>) {
-        if let Some(key) = self.current_key(cx) {
-            let at = self.commit_anchor().at(gpui::point(px(0.), px(0.)));
-            cx.emit(CommitAction::Menu { key, at });
-        }
+    fn commit_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, key)) = commit_at_cursor(&self.visible_commits(cx), self.selected_id())
+        else {
+            return;
+        };
+        self.commit_focus().focus(window, cx);
+        self.select_commit(key.id.clone());
+        self.reveal_commit_row(ix, cx);
+        cx.notify();
+        // Frame callbacks run before layout. Let the selected row scroll
+        // into view and record its anchor before positioning the menu.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |this, window, cx| {
+                if this.commit_focus().is_focused(window)
+                    && this.selected_id() == Some(key.id.as_str())
+                    && this.visible_commits(cx).iter().any(|c| c.id == key.id)
+                {
+                    let at = this.commit_anchor().at(Default::default());
+                    if at.y > px(0.) {
+                        cx.emit(CommitAction::Menu { key, at });
+                    }
+                }
+            });
+        });
     }
 
     fn hit_area(
@@ -119,18 +148,7 @@ impl CommitList for GitTool {
     fn select_commit(&mut self, id: String) {
         self.selected_commit = Some(id);
     }
-    fn current_key(&self, cx: &App) -> Option<CommitKey> {
-        let commits = self.visible_commits(cx);
-        let commit = commits
-            .iter()
-            .find(|c| Some(c.id.as_str()) == self.selected_id())
-            .or_else(|| commits.first())?;
-        Some(CommitKey::from(*commit))
-    }
-}
-
-impl GitTool {
-    pub(super) fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
+    fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
         if Skin::current(cx) == Skin::Tui || self.upstream.is_none() {
             return self.commits.iter().collect();
         }
@@ -144,22 +162,14 @@ impl GitTool {
         commits
     }
 
-    pub(super) fn move_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .visible_commits(cx)
-            .get(ix)
-            .map(|c| CommitKey::from(*c))
-        else {
-            return;
-        };
+    fn reveal_commit_row(&mut self, ix: usize, cx: &App) {
         if Skin::current(cx) == Skin::Tui {
-            let below = self.tui_grid.get().1.saturating_sub(
-                2 + self.message.read(cx).visible_lines() + usize::from(self.error.is_some()),
-            );
-            self.tui_commits.follow(
-                ix,
+            let (_, visible) = self.tui_heights(cx);
+            crate::file_tree::reveal_rows(
+                &mut self.tui_commits,
+                Some(ix),
                 self.commits.len(),
-                below.saturating_div(2).saturating_sub(1),
+                visible,
             );
         } else if self.upstream.is_some() {
             let incoming = self.sync.closed_local || ix >= self.sync.outgoing.len();
@@ -168,22 +178,40 @@ impl GitTool {
         } else {
             self.commits_scroll.scroll_to_item(ix);
         }
+    }
+}
+
+impl GitTool {
+    pub(super) fn move_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .visible_commits(cx)
+            .get(ix)
+            .map(|c| CommitKey::from(*c))
+        else {
+            return;
+        };
+        self.reveal_commit_row(ix, cx);
         self.open_commit(key, false, cx);
     }
 
     pub(super) fn open_git_file(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
-        if !self.entries.iter().any(|e| e.path == path) {
-            if let Some(amend) = &self.options.amend {
-                if amend.files.iter().any(|e| e.path == path) {
-                    cx.emit(CommitAction::Open {
-                        key: CommitKey::from(&amend.commit),
-                        path: Some(path),
-                        pin: !preview,
-                    });
-                }
-            }
-        } else {
+        if self.contains_file(FileGroup::Changes, &path) {
             cx.emit(GitToolEvent::Diff { path, preview });
+        } else {
+            self.open_head_file(path, preview, cx);
+        }
+    }
+
+    pub(super) fn open_head_file(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+        let Some(amend) = &self.options.amend else {
+            return;
+        };
+        if amend.files.iter().any(|e| e.path == path) {
+            cx.emit(CommitAction::Open {
+                key: CommitKey::from(&amend.commit),
+                path: Some(path),
+                pin: !preview,
+            });
         }
     }
 }
@@ -204,13 +232,11 @@ impl CommitList for HistoryTool {
         }
         self.revealed = Some(id);
     }
-    fn current_key(&self, cx: &App) -> Option<CommitKey> {
-        let shown = self.shown(cx);
-        let commit = shown
-            .iter()
-            .find(|c| Some(c.id.as_str()) == self.selected_id())
-            .or_else(|| shown.first())?;
-        Some(CommitKey::from(*commit))
+    fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
+        self.shown(cx)
+    }
+    fn reveal_commit_row(&mut self, _: usize, _: &App) {
+        self.reveal_pending = true;
     }
 }
 
@@ -433,6 +459,67 @@ mod tests {
             body: "\nCheck fruit.\n\nСверить остатки.".into(),
             parents: vec![],
         }
+    }
+
+    #[test]
+    fn keyboard_menu_defaults_to_a_visible_commit_after_filtering() {
+        let first = example();
+        let mut second = first.clone();
+        second.id = "ce122c01ab".into();
+        let commits = [&first, &second];
+        assert_eq!(commit_at_cursor(&commits, None).unwrap().1.id, first.id);
+        assert_eq!(commit_at_cursor(&commits, Some(&second.id)).unwrap().0, 1);
+        assert_eq!(
+            commit_at_cursor(&commits[..1], Some(&second.id))
+                .unwrap()
+                .1
+                .id,
+            first.id
+        );
+        assert!(commit_at_cursor(&[], None).is_none());
+    }
+
+    #[test]
+    fn amend_excludes_working_files_before_grouping_and_suppresses_head_during_conflicts() {
+        let file = |path: &str| StatusEntry {
+            path: path.into(),
+            old_path: None,
+            staged: false,
+            unstaged: true,
+            status: Status::Modified,
+        };
+        let mut opts = GitOptions {
+            amend: Some(AmendDraft {
+                previous: String::new(),
+                branch: "main".into(),
+                commit: example(),
+                files: vec![file("/w/src/a"), file("/w/src/b")],
+            }),
+            ..GitOptions::default()
+        };
+        let root = Path::new("/w");
+        let mut live = [file("/w/src/a")];
+        for skin in [Skin::Fleet, Skin::Tui] {
+            assert_eq!(
+                opts.navigation(&live, root, skin),
+                [
+                    NavRow::File(FileGroup::Changes, live[0].path.clone()),
+                    NavRow::File(FileGroup::Head, "/w/src/b".into()),
+                ]
+            );
+        }
+        opts.group_by_directory = true;
+        opts.folded[FileGroup::Changes as usize].insert("src".into());
+        let rows = opts.navigation(&live, root, Skin::Fleet);
+        assert_eq!(rows.len(), 5);
+        assert!(matches!(rows[1], NavRow::Folder(FileGroup::Changes, ..)));
+        assert!(matches!(rows[2], NavRow::Folder(FileGroup::Head, ..)));
+        assert_eq!(rows[4], NavRow::File(FileGroup::Head, "/w/src/b".into()));
+        live[0].status = Status::Conflict;
+        assert_eq!(
+            opts.navigation(&live, root, Skin::Fleet),
+            [NavRow::File(FileGroup::Changes, live[0].path.clone())]
+        );
     }
 
     #[test]
