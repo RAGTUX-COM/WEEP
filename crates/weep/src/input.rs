@@ -243,6 +243,13 @@ fn utf16_offset(text: &str, offset: usize) -> usize {
     bytes
 }
 
+// The IME describes its selection in the original UTF-16 text. Each CRLF
+// becomes one byte in either kind of field, before the next character.
+fn marked_offset(text: &str, units: usize) -> usize {
+    let prefix = &text[..utf16_offset(text, units)];
+    prefix.len() - prefix.matches("\r\n").count()
+}
+
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         TextInput {
@@ -702,6 +709,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        self.ensure_rows(window, cx);
         self.is_selecting = true;
         if self.is_multiline() && event.click_count == 2 {
             let at = self.index_for_mouse_position(event.position).0;
@@ -713,14 +721,33 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_selection(cx);
+    }
+
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        if self.is_selecting && self.is_multiline() {
+            // Drop the move listener outside the field.
+            cx.notify();
+        }
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
-            self.move_to_point(event.position, true, cx);
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_selecting {
+            return;
         }
+        // The release may have happened outside the window.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.finish_selection(cx);
+        }
+        self.ensure_rows(window, cx);
+        self.move_to_point(event.position, true, cx);
     }
 
     fn move_to_point(&mut self, position: Point<Pixels>, select: bool, cx: &mut Context<Self>) {
@@ -810,7 +837,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let marked = self.replace(range_utf16, new_text);
-        let at = |i| marked.start + utf16_offset(&self.content[marked.clone()], i);
+        let at = |i| marked.start + marked_offset(new_text, i);
         self.selected_range = new_selected_range_utf16
             .map(|r| at(r.start)..at(r.end))
             .unwrap_or(marked.end..marked.end);
@@ -823,9 +850,10 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        self.ensure_rows(window, cx);
         let range = self.range_from_utf16(&range_utf16);
         if let Some(state) = self.multiline.as_deref().filter(|_| !self.masked) {
             return state.bounds_for_range(range);
@@ -846,10 +874,11 @@ impl EntityInputHandler for TextInput {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
         if self.is_multiline() {
+            self.ensure_rows(window, cx);
             return Some(self.offset_to_utf16(self.index_for_mouse_position(point).0));
         }
         let bounds = self.last_bounds?;
@@ -1378,6 +1407,17 @@ mod tests {
         assert_eq!(content, "ЯOK!");
         assert_eq!(replace_content(&mut content, 2..2, "\n", true), 2..3);
         assert_eq!(content, "Я\nOK!");
+    }
+
+    #[test]
+    fn ime_selection_uses_utf16_positions_before_crlf_normalization() {
+        let text = "Я\r\n🙂\r\nZ";
+        let normalized = field_text(text, true);
+        let offsets = |a, b| marked_offset(text, a)..marked_offset(text, b);
+        assert_eq!(&normalized[offsets(3, 5)], "🙂");
+        assert_eq!(&normalized[offsets(5, 7)], "\n");
+        assert_eq!(&normalized[offsets(7, 8)], "Z");
+        assert_eq!(marked_offset(text, usize::MAX), normalized.len());
     }
 
     #[test]

@@ -78,7 +78,28 @@ impl TextInput {
         }
     }
 
-    pub(super) fn move_row(&mut self, motion: &MoveRow, _: &mut Window, cx: &mut Context<Self>) {
+    // Typing invalidates the rows immediately. A click or another key can
+    // arrive before paint, so resolve it against the new text at the same width.
+    pub(super) fn ensure_rows(&mut self, window: &Window, cx: &App) {
+        if self.masked
+            || self.content.is_empty()
+            || self.multiline.as_ref().is_none_or(|s| !s.rows.is_empty())
+        {
+            return;
+        }
+        let (text, run, font_size, _) = self.display(cx);
+        let state = self.multiline.as_mut().unwrap();
+        let width = (state.width > px(0.)).then_some(state.width);
+        let _ = state.shape(text, run, font_size, width, window);
+    }
+
+    pub(super) fn move_row(
+        &mut self,
+        motion: &MoveRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_rows(window, cx);
         let Some(state) = self.multiline.as_ref() else {
             return;
         };
@@ -145,8 +166,18 @@ impl Row {
     }
 
     fn hit(&self, x: Pixels) -> (usize, bool) {
-        let at = self.line_start + self.line.closest_index_for_x(self.left + x);
-        let at = at.clamp(self.bytes.start, self.bytes.end);
+        let x = self.left + x;
+        let mut index = self.line.closest_index_for_x(x);
+        // GPUI 0.3 compares the final glyph with the line end only for
+        // one-byte lines. Use the same midpoint rule as for inner glyphs.
+        if index == self.line.len && x < self.line.width {
+            if let Some(last) = self.line.runs.iter().rev().find_map(|r| r.glyphs.last()) {
+                if x - last.position.x <= self.line.width - x {
+                    index = last.index;
+                }
+            }
+        }
+        let at = (self.line_start + index).clamp(self.bytes.start, self.bytes.end);
         (at, at == self.bytes.end)
     }
 }
@@ -157,6 +188,7 @@ pub(super) struct Multiline {
     count: usize,
     rows: Vec<Row>,
     origin: Point<Pixels>,
+    width: Pixels,
     height: Pixels,
     extent: Pixels,
     preferred_x: Option<Pixels>,
@@ -192,6 +224,27 @@ impl Multiline {
         self.reveal = true;
     }
 
+    fn shape(
+        &mut self,
+        text: SharedString,
+        run: TextRun,
+        font_size: f32,
+        width: Option<Pixels>,
+        window: &Window,
+    ) -> Option<impl IntoIterator<Item = WrappedLine>> {
+        let lines = window
+            .text_system()
+            .shape_text(text, px(font_size), &[run], width, None)
+            .ok()?;
+        self.rows.clear();
+        let mut offset = 0;
+        for line in &lines {
+            self.push_line(line, offset);
+            offset += line.len() + 1;
+        }
+        Some(lines)
+    }
+
     fn push_line(&mut self, line: &WrappedLine, offset: usize) {
         let (mut start, mut left) = (0, px(0.));
         let breaks = line.wrap_boundaries().iter().map(|b| {
@@ -212,12 +265,12 @@ impl Multiline {
         }
     }
 
-    fn row_at(&self, at: usize) -> usize {
+    fn row_at(&self, at: usize, upstream: bool) -> usize {
         let row = self
             .rows
             .partition_point(|r| r.bytes.start <= at)
             .saturating_sub(1);
-        if self.upstream && row > 0 && self.rows[row - 1].bytes.end == at {
+        if upstream && row > 0 && self.rows[row - 1].bytes.end == at {
             row - 1
         } else {
             row
@@ -226,7 +279,7 @@ impl Multiline {
 
     fn destination(&self, at: usize, to: Destination) -> Option<(usize, bool, Option<Pixels>)> {
         use Destination::*;
-        let i = self.row_at(at);
+        let i = self.row_at(at, self.upstream);
         let row = self.rows.get(i)?;
         Some(match to {
             Start => (row.bytes.start, false, None),
@@ -263,8 +316,28 @@ impl Multiline {
         )
     }
 
+    fn selection_rect(
+        &self,
+        i: usize,
+        selection: &Range<usize>,
+        newline: Pixels,
+    ) -> Option<Bounds<Pixels>> {
+        let row = &self.rows[i];
+        let hard = row.bytes.end == row.line_start + row.line.len;
+        let start = selection.start.max(row.bytes.start);
+        let end = selection.end.min(row.bytes.end + usize::from(hard));
+        if start >= end {
+            return None;
+        }
+        let mut rect = self.rect(i, start, end);
+        if end > row.bytes.end {
+            rect.size.width += newline;
+        }
+        Some(rect)
+    }
+
     pub(super) fn bounds_for_range(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
-        let i = self.row_at(range.start);
+        let i = self.row_at(range.start, self.upstream && range.is_empty());
         self.rows.get(i)?;
         Some(self.rect(i, range.start, range.end))
     }
@@ -291,6 +364,16 @@ impl TextInput {
         let focused = self.focus_handle.is_focused(window);
         let state = self.multiline.as_mut().unwrap();
         let viewport = state.scroll.bounds();
+        if self.is_selecting {
+            // The input div only receives moves inside it. Keep selecting
+            // past the viewport edge so revealing the caret scrolls the field.
+            let input = cx.entity();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && !viewport.contains(&event.position) {
+                    input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
+                }
+            });
+        }
         window.handle_input(
             &self.focus_handle,
             ElementInputHandler::new(viewport, cx.entity()),
@@ -303,21 +386,10 @@ impl TextInput {
             px(0.)
         };
         let width = (bounds.size.width - gutter - caret).max(px(1.));
-        let Ok(lines) = window.text_system().shape_text(
-            text,
-            px(font_size),
-            &[run],
-            (!hint).then_some(width),
-            None,
-        ) else {
+        let Some(lines) = state.shape(text, run, font_size, (!hint).then_some(width), window)
+        else {
             return;
         };
-        state.rows.clear();
-        let mut offset = 0;
-        for line in &lines {
-            state.push_line(line, offset);
-            offset += line.len() + 1;
-        }
         let count = state.rows.len();
         if hint {
             // End and Down must never place a caret inside the placeholder.
@@ -325,19 +397,22 @@ impl TextInput {
                 row.bytes = 0..0;
             }
         }
-        let resized =
-            state.count != count || state.height != h || state.extent != viewport.size.height;
+        let resized = state.count != count
+            || state.width != width
+            || state.height != h
+            || state.extent != viewport.size.height;
         state.origin = bounds.origin
             + point(
                 px(0.),
                 ((bounds.size.height - h * count as f32) / 2.).max(px(0.)),
             );
         state.count = count;
+        state.width = width;
         state.height = h;
         state.extent = viewport.size.height;
         let mut redraw = resized;
         if state.reveal || resized {
-            let at = state.row_at(head);
+            let at = state.row_at(head, state.upstream);
             let current = state.scroll.offset();
             let y = reveal_offset(current.y, at, h, viewport.size.height);
             state.reveal = false;
@@ -357,17 +432,12 @@ impl TextInput {
             if !self.selected_range.is_empty() {
                 let first = ((viewport.top() - state.origin.y) / h) as usize;
                 let visible = (viewport.size.height / h).ceil() as usize + 1;
-                for (i, row) in state.rows.iter().enumerate().skip(first).take(visible) {
-                    let start = self.selected_range.start.max(row.bytes.start);
-                    let end = self.selected_range.end.min(row.bytes.end + 1);
-                    if start >= end {
-                        continue;
+                for i in first..(first + visible).min(state.rows.len()) {
+                    if let Some(rect) =
+                        state.selection_rect(i, &self.selected_range, px(font_size * 0.4))
+                    {
+                        window.paint_quad(fill(rect, theme.input_selection));
                     }
-                    let mut rect = state.rect(i, start, end);
-                    if end > row.bytes.end && row.bytes.end == row.line_start + row.line.len {
-                        rect.size.width += px(font_size * 0.4);
-                    }
-                    window.paint_quad(fill(rect, theme.input_selection));
                 }
             }
             let mut at = state.origin;
@@ -402,6 +472,10 @@ mod tests {
     use super::*;
 
     fn rows() -> Multiline {
+        rows_with_tail("ab")
+    }
+
+    fn rows_with_tail(tail: &str) -> Multiline {
         let line = |text: &str| {
             Arc::new(LineLayout {
                 len: text.len(),
@@ -445,9 +519,9 @@ mod tests {
                     left: px(0.),
                 },
                 Row {
-                    bytes: 10..12,
+                    bytes: 10..10 + tail.len(),
                     line_start: 10,
-                    line: line("ab"),
+                    line: line(tail),
                     left: px(0.),
                 },
             ],
@@ -473,11 +547,47 @@ mod tests {
             state.bounds_for_range(5..5).unwrap().origin,
             point(px(27.), px(-18.))
         );
-        assert_eq!(state.row_at(9), 2);
-        assert_eq!(state.row_at(10), 3);
+        assert_eq!(state.row_at(9, true), 2);
+        assert_eq!(state.row_at(10, true), 3);
         state.invalidate("");
         assert_eq!(state.count, 1);
         assert_eq!(state.hit(point(px(48.), px(22.))), None);
+    }
+
+    #[test]
+    fn the_final_glyph_has_a_left_and_right_half_even_when_multibyte() {
+        let state = rows_with_tail("🙂");
+        let wrapped = &state.rows[1];
+        assert_eq!(wrapped.hit(px(11.)), (7, false));
+        assert_eq!(wrapped.hit(px(16.)), (8, true));
+        let single = &state.rows[3];
+        assert_eq!(single.hit(px(3.)), (10, false));
+        assert_eq!(single.hit(px(7.)), (14, true));
+    }
+
+    #[test]
+    fn a_selection_at_a_wrap_belongs_to_the_next_row_but_a_caret_can_stay_above() {
+        let mut state = rows();
+        state.upstream = true;
+        let caret = state.bounds_for_range(5..5).unwrap();
+        let selection = state.bounds_for_range(5..7).unwrap();
+        assert_eq!(caret.origin, point(px(27.), px(-18.)));
+        assert_eq!(selection.origin, point(px(7.), px(0.)));
+        assert_eq!(selection.size.width, px(10.));
+        assert_eq!(state.destination(5, Destination::Start).unwrap().0, 0);
+        state.upstream = false;
+        assert_eq!(state.destination(5, Destination::End).unwrap().0, 8);
+    }
+
+    #[test]
+    fn only_a_selected_hard_break_paints_extra_width() {
+        let state = rows();
+        let rect = |row, range| state.selection_rect(row, &range, px(6.));
+        assert!(rect(0, 5..7).is_none());
+        assert_eq!(rect(0, 1..7).unwrap().size.width, px(10.));
+        assert_eq!(rect(1, 7..9).unwrap().size.width, px(16.));
+        assert_eq!(rect(2, 9..10).unwrap().size.width, px(6.));
+        assert!(rect(3, 9..10).is_none());
     }
 
     #[test]
