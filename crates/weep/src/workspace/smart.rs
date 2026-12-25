@@ -882,16 +882,13 @@ impl Workspace {
                                                 font_weight: Some(FontWeight::SEMIBOLD),
                                                 ..Default::default()
                                             };
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .line_height(px(m.smart_popup_line))
-                                                .line_clamp(CARD_ERROR_LINES)
-                                                .text_ellipsis()
-                                                .child(
-                                                    gpui::StyledText::new(SharedString::from(line))
-                                                        .with_highlights([(0..lead, bold)]),
-                                                )
+                                            crate::label::wrapped(
+                                                gpui::StyledText::new(SharedString::from(line))
+                                                    .with_highlights([(0..lead, bold)]),
+                                                Some(CARD_ERROR_LINES),
+                                            )
+                                            .flex_1()
+                                            .line_height(px(m.smart_popup_line))
                                         })
                                         .children(e.retry.clone().map(|(id, root)| {
                                             let ws = retry.clone();

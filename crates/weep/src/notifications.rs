@@ -85,18 +85,6 @@ fn notification_text(text: impl Into<SharedString>) -> SharedString {
     }
 }
 
-/// GPUI's line clamp alone stops wrapping and clips the rest of the last
-/// line. Request ellipsis for previews and let the scrollable cards wrap fully.
-fn wrapped_text(text: SharedString, preview_lines: Option<usize>) -> gpui::Div {
-    div()
-        .min_w_0()
-        .whitespace_normal()
-        .when_some(preview_lines, |d, lines| {
-            d.line_clamp(lines).text_ellipsis()
-        })
-        .child(text)
-}
-
 impl std::fmt::Debug for NotificationLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("NotificationLink")
@@ -401,7 +389,7 @@ impl Notifications {
         let link = n.link.clone().map(|link| {
             let id = n.id;
             let run = link.run.clone();
-            let el = wrapped_text(link.label.clone(), None)
+            let el = crate::label::wrapped(link.label.clone(), None)
                 .id(ElementId::NamedInteger("notification-link".into(), id))
                 .max_w_full()
                 .mt(px(m.notification_link_gap))
@@ -464,12 +452,12 @@ impl Notifications {
                     .flex()
                     .flex_col()
                     .child(
-                        wrapped_text(n.title.clone(), toast.then_some(2))
+                        crate::label::wrapped(n.title.clone(), toast.then_some(2))
                             .pr(px(title_reserve))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(n.message.clone().map(|msg| {
-                        wrapped_text(msg, (toast && !n.whole).then_some(3))
+                        crate::label::wrapped(msg, (toast && !n.whole).then_some(3))
                             .ml(px(-m.notification_message_pad))
                             .mt(px(-m.notification_message_pad))
                             .p(px(m.notification_message_pad))
@@ -1282,20 +1270,6 @@ mod tests {
         let command = r#"git diff -- "C:\Мой проект\src\a-very-long-directory-name\file.rs""#;
         let output = notification_text(format!("Git\r\n\r\n  {command}\rfailed"));
         assert_eq!(&*output, format!("Git\n\n  {command}\nfailed"));
-    }
-
-    #[test]
-    fn only_a_limited_preview_ellipsizes_wrapped_text() {
-        for limit in [None, Some(2), Some(3)] {
-            let mut block = wrapped_text("npm install -g @vtsls/language-server".into(), limit);
-            let style = block.text_style();
-            assert_eq!(style.white_space, Some(gpui::WhiteSpace::Normal));
-            assert_eq!(style.line_clamp, limit);
-            assert_eq!(
-                style.text_overflow,
-                limit.map(|_| gpui::TextOverflow::Truncate("…".into()))
-            );
-        }
     }
 
     #[test]

@@ -1,5 +1,4 @@
-//! A one-line label that ends in an ellipsis only when its box is narrower
-//! than its text.
+//! Labels for fitted single lines and wrapped messages.
 //!
 //! gpui's own `truncate()` decides by adding up single glyph advances
 //! (`LineWrapper::truncate_line`), while a text's box is sized by the shaped
@@ -19,6 +18,19 @@ use gpui::{
     TextStyle, TruncateFrom, Window,
 };
 use std::ops::Range;
+
+/// GPUI's line clamp alone stops wrapping and clips the rest of the last
+/// line. Request ellipsis for previews and let the scrollable cards wrap fully.
+pub(crate) fn wrapped(text: impl gpui::IntoElement, preview_lines: Option<usize>) -> gpui::Div {
+    use gpui::prelude::*;
+    gpui::div()
+        .min_w_0()
+        .whitespace_normal()
+        .when_some(preview_lines, |d, lines| {
+            d.line_clamp(lines).text_ellipsis()
+        })
+        .child(text)
+}
 
 /// What a box may lack of its text's width before the text counts as cut:
 /// layout rounds a box's edges to device pixels.
@@ -302,6 +314,21 @@ impl Element for Fitted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_limited_preview_ellipsizes_wrapped_text() {
+        use gpui::Styled;
+        for limit in [None, Some(2), Some(3)] {
+            let mut block = wrapped("npm install -g @vtsls/language-server", limit);
+            let style = block.text_style();
+            assert_eq!(style.white_space, Some(gpui::WhiteSpace::Normal));
+            assert_eq!(style.line_clamp, limit);
+            assert_eq!(
+                style.text_overflow,
+                limit.map(|_| gpui::TextOverflow::Truncate("…".into()))
+            );
+        }
+    }
 
     #[test]
     fn runs_cover_the_text_once() {
