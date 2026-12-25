@@ -45,6 +45,9 @@ use weep_git::Status;
 use weep_search::watch::DirStamp;
 use weep_settings::{ClickMode, KeyboardNavigation};
 
+mod selection;
+use selection::{Folded, Selection};
+
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
     /// Show this file: in a preview tab when `preview` (a single click with
@@ -311,14 +314,8 @@ struct Row {
 pub struct FileTree {
     root: Node,
     rows: Vec<Row>,
-    /// The lead selection (the row the arrows move), and every selected row.
-    selected: Option<usize>,
-    selection: Vec<usize>,
-    /// Where a Shift+click range starts.
-    anchor: Option<usize>,
-    /// `files.keyboardNavigation` highlight: the cursor row when it is not
-    /// the selection.
-    highlight: Option<usize>,
+    selection: Selection,
+    folded: Option<Folded>,
     options: Options,
     renaming: Option<Renaming>,
     /// The press being dispatched began on a folder's arrow (`folder_arrow`);
@@ -501,7 +498,7 @@ fn click_toggles_folder(mode: ClickMode, count: usize, on_arrow: bool) -> bool {
 }
 
 /// Makes `arrow` a folder's arrow. It only notes the press: the event goes on
-/// to the row, which takes the focus, selects, toggles and starts drags.
+/// to the row, which can then toggle the folder without selecting it.
 fn folder_arrow(arrow: gpui::Div, entity: &Entity<FileTree>) -> gpui::Div {
     let entity = entity.clone();
     arrow.on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -555,11 +552,9 @@ impl FileTree {
         let mut tree = FileTree {
             root: root_node,
             rows: Vec::new(),
-            selected: Some(0),
-            selection: vec![0],
-            anchor: None,
+            selection: Selection::root(),
+            folded: None,
             menu_anchor: Default::default(),
-            highlight: None,
             options,
             renaming: None,
             arrow_pressed: false,
@@ -598,7 +593,8 @@ impl FileTree {
 
     /// The selected row's path (the root's for the root row).
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.selected
+        self.selection
+            .lead
             .and_then(|ix| self.rows.get(ix))
             .map(|r| r.path.clone())
     }
@@ -612,7 +608,7 @@ impl FileTree {
     }
 
     pub fn selected_targets(&self) -> Vec<FileTarget> {
-        let mut ixs = self.selection.clone();
+        let mut ixs = self.selection.members.clone();
         ixs.sort_unstable();
         ixs.dedup();
         ixs.into_iter()
@@ -624,7 +620,7 @@ impl FileTree {
     /// The folder the selection stands in: the row itself when it is a folder,
     /// else its parent.
     pub fn selected_dir(&self) -> Option<PathBuf> {
-        let row = self.selected.and_then(|ix| self.rows.get(ix))?;
+        let row = self.selection.lead.and_then(|ix| self.rows.get(ix))?;
         if row.is_dir {
             Some(row.path.clone())
         } else {
@@ -647,18 +643,12 @@ impl FileTree {
             .filter(|r| r.is_dir && r.expanded && !r.index.is_empty())
             .map(|r| r.path.clone())
             .collect();
-        let selected = self.selected_path();
         self.root.children = None;
         self.root.load(&self.options);
         for path in expanded {
             self.expand_to(&path);
         }
         self.rebuild_rows();
-        if let Some(path) = selected {
-            if let Some(ix) = self.rows.iter().position(|r| r.path == path) {
-                self.set_single(ix);
-            }
-        }
         cx.notify();
     }
 
@@ -720,7 +710,7 @@ impl FileTree {
             options.compact != self.options.compact || options.exclude != self.options.exclude;
         self.options = options;
         if self.options.navigation == KeyboardNavigation::Select {
-            self.highlight = None;
+            self.selection.highlight = None;
         }
         if reload {
             let selected = self.selected_path();
@@ -777,19 +767,8 @@ impl FileTree {
             }
         }
         walk(&self.root, 1, &mut Vec::new(), &mut Vec::new(), &mut rows);
+        self.selection.rebind(&self.rows, &rows, &mut self.folded);
         self.rows = rows;
-        let last = self.rows.len().saturating_sub(1);
-        if let Some(s) = self.selected {
-            if s > last {
-                self.set_single(last);
-            }
-        }
-        self.selection.retain(|ix| *ix <= last);
-        if let Some(h) = self.highlight {
-            if h > last {
-                self.highlight = Some(last);
-            }
-        }
     }
 
     fn node_mut(&mut self, index: &[usize]) -> &mut Node {
@@ -808,70 +787,58 @@ impl FileTree {
         if self.cursor_row() != ix {
             self.segment = None;
         }
+        self.folded = None;
     }
 
     /// One selected row, the anchor and the highlight on it.
     fn set_single(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        self.selected = Some(ix);
-        self.selection = vec![ix];
-        self.anchor = Some(ix);
-        self.highlight = Some(ix);
+        self.selection.lead = Some(ix);
+        self.selection.members = vec![ix];
+        self.selection.anchor = Some(ix);
+        self.selection.highlight = Some(ix);
     }
 
     /// Ctrl+click: the row joins or leaves the selection.
     fn toggle_in_selection(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        if let Some(pos) = self.selection.iter().position(|s| *s == ix) {
-            if self.selection.len() > 1 {
-                self.selection.remove(pos);
-                if self.selected == Some(ix) {
-                    self.selected = self.selection.last().copied();
+        if let Some(pos) = self.selection.members.iter().position(|s| *s == ix) {
+            if self.selection.members.len() > 1 {
+                self.selection.members.remove(pos);
+                if self.selection.lead == Some(ix) {
+                    self.selection.lead = self.selection.members.last().copied();
                 }
             }
         } else {
-            self.selection.push(ix);
-            self.selected = Some(ix);
+            self.selection.members.push(ix);
+            self.selection.lead = Some(ix);
         }
-        self.anchor = Some(ix);
-        self.highlight = Some(ix);
+        self.selection.anchor = Some(ix);
+        self.selection.highlight = Some(ix);
     }
 
     /// Shift+click or Shift+arrow: everything from the anchor to `ix`.
     fn select_range_to(&mut self, ix: usize) {
         self.leave_row_for(ix);
-        let anchor = self.anchor.or(self.selected).unwrap_or(ix);
+        let anchor = self.selection.anchor.or(self.selection.lead).unwrap_or(ix);
         let (a, b) = if anchor <= ix {
             (anchor, ix)
         } else {
             (ix, anchor)
         };
-        self.selection = (a..=b).collect();
-        self.selected = Some(ix);
-        self.anchor = Some(anchor);
-        self.highlight = Some(ix);
+        self.selection.members = (a..=b).collect();
+        self.selection.lead = Some(ix);
+        self.selection.anchor = Some(anchor);
+        self.selection.highlight = Some(ix);
     }
 
     fn is_selected(&self, ix: usize) -> bool {
-        self.selection.contains(&ix)
+        self.selection.members.contains(&ix)
     }
 
     fn toggle(&mut self, row_ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(row_ix).cloned() else {
-            return;
-        };
-        if row.index.is_empty() {
-            return;
-        }
-        let options = self.options.clone();
-        let node = self.node_mut(&row.index);
-        if node.is_dir {
-            if !node.expanded {
-                node.load(&options);
-            }
-            node.expanded = !node.expanded;
-            self.rebuild_rows();
-            cx.notify();
+        if let Some(row) = self.rows.get(row_ix) {
+            self.set_expanded(row_ix, !row.expanded, cx);
         }
     }
 
@@ -935,10 +902,13 @@ impl FileTree {
             cx.notify();
             return;
         }
-        self.set_single(row_ix);
         let Some(row) = self.rows.get(row_ix).cloned() else {
             return;
         };
+        // The disclosure arrow changes visibility without moving the selection.
+        if !on_arrow {
+            self.set_single(row_ix);
+        }
         if row.is_dir {
             if click_toggles_folder(self.options.toggle_mode, count, on_arrow) {
                 self.toggle(row_ix, cx);
@@ -966,7 +936,8 @@ impl FileTree {
         if !self.is_selected(row_ix) {
             self.set_single(row_ix);
         } else {
-            self.selected = Some(row_ix);
+            self.folded = None;
+            self.selection.lead = Some(row_ix);
         }
         if let Some(row) = self.rows.get(row_ix) {
             cx.emit(FileTreeEvent::ContextMenu {
@@ -982,7 +953,7 @@ impl FileTree {
     /// the row (the keyboard probe, §6: by the row, nothing highlighted),
     /// at `position` before the row was ever laid out.
     pub fn request_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(ix) = self.highlight.or(self.selected) {
+        if let Some(ix) = self.selection.highlight.or(self.selection.lead) {
             let at = self.menu_anchor.at(position);
             self.right_click(ix, at, cx);
         }
@@ -999,7 +970,7 @@ impl FileTree {
         let ix = ix.min(self.rows.len() - 1);
         match self.options.navigation {
             KeyboardNavigation::Select => {
-                let moved = self.selected != Some(ix) || self.selection.len() > 1;
+                let moved = self.selection.lead != Some(ix) || self.selection.members.len() > 1;
                 self.set_single(ix);
                 if moved {
                     self.preview(ix, cx);
@@ -1007,7 +978,7 @@ impl FileTree {
             }
             KeyboardNavigation::Highlight => {
                 self.leave_row_for(ix);
-                self.highlight = Some(ix);
+                self.selection.highlight = Some(ix);
             }
         }
         self.scroll_to(ix);
@@ -1220,7 +1191,7 @@ impl FileTree {
     /// What `files/rename` renames with the tree focused: the selected
     /// row's path, or for a compact chain the underlined name's folder.
     pub fn rename_target(&self) -> Option<PathBuf> {
-        let ix = self.selected?;
+        let ix = self.selection.lead?;
         let row = self.rows.get(ix)?;
         match self.segment_of(ix).filter(|_| ix == self.cursor_row()) {
             Some(s) => Some(segment_path(&row.path, row.names.len(), s)),
@@ -1230,7 +1201,11 @@ impl FileTree {
 
     /// The row the keyboard stands on: the highlight, else the lead selection.
     fn cursor_row(&self) -> usize {
-        self.highlight.or(self.selected).unwrap_or(0)
+        self.selection
+            .highlight
+            .or(self.selection.lead)
+            .or_else(|| self.folded.as_ref().map(|f| f.parent))
+            .unwrap_or(0)
     }
 
     /// `files.selectOpenedFile`: the editor's file becomes the selected row,
@@ -1539,7 +1514,7 @@ impl FileTree {
         let selected = self.is_selected(ix);
         let highlighted = focused
             && self.options.navigation == KeyboardNavigation::Highlight
-            && self.highlight == Some(ix);
+            && self.selection.highlight == Some(ix);
         let is_root = row.index.is_empty();
         let indent = if is_root {
             m.tree_root_pad_left
@@ -1777,7 +1752,7 @@ impl FileTree {
                 .into_any_element(),
         };
         // Keep the entire row clickable, including the gap between highlights.
-        let lead = self.highlight.or(self.selected) == Some(ix);
+        let lead = self.selection.highlight.or(self.selection.lead) == Some(ix);
         div()
             .id(id)
             .when(lead, |d| d.child(self.menu_anchor.child()))
