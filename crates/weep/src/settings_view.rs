@@ -3066,11 +3066,17 @@ impl Render for SettingsView {
             .px(px(m.settings_column_inset))
             .map(|d| theme.ui_text(d))
             .text_color(theme.text_primary)
+            // Fleet puts the odd pixel on the left. The spacer shrinks to zero
+            // before the column gives up any of its width.
+            .when(cfg!(windows) && window.scale_factor() == 1., |d| {
+                d.child(div().w(px(1.)).min_w_0())
+            })
             .child(
                 div()
                     .w_full()
                     .max_w(px(m.settings_column_width))
                     .min_w_0()
+                    .flex_shrink_0()
                     .h_full()
                     .flex()
                     .flex_col()
