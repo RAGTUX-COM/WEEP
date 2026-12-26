@@ -3412,6 +3412,10 @@ impl Metrics {
         self
     }
 
+    pub(crate) fn windows_control_border(&self, scale: f32) -> f32 {
+        (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale
+    }
+
     fn windows_controls(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let space = snap(self.git_row - self.checkbox);
@@ -3453,7 +3457,7 @@ impl Metrics {
         if scale == 1. {
             self.island_margin_right = snap(self.island_margin);
         }
-        self.control_border = (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale;
+        self.control_border = self.windows_control_border(scale);
         self.git_chip_pad_x = (snap(self.git_chip_pad_x) - self.control_border).max(0.);
         self.input_focus_border = self.control_border;
         self.windows_tabs(scale).windows_settings(scale)

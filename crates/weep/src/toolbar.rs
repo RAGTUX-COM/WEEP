@@ -500,6 +500,7 @@ fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
     use crate::theme::metrics::{CAPTION_BUTTON_WIDTH, CAPTION_GLYPH};
     let snap = |value: f32| (value * scale).round() / scale;
     let pitch = snap(m.toolbar_button + m.toolbar_gap);
+    m.control_border = m.windows_control_border(scale);
     m.caption_button_width = snap(CAPTION_BUTTON_WIDTH);
     m.caption_glyph = snap(CAPTION_GLYPH);
     m.toolbar_gap = snap(m.toolbar_gap);
