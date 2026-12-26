@@ -44,7 +44,7 @@ fn tab_text(text: SharedString, selected: bool, reserve: Option<gpui::Pixels>) -
                     .inset_0()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .text_center()
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -52,7 +52,7 @@ fn tab_text(text: SharedString, selected: bool, reserve: Option<gpui::Pixels>) -
                     })
                     .child(
                         div()
-                            .min_w_0()
+                            .w_full()
                             .overflow_hidden()
                             .child(crate::label::fitted(text)),
                     ),

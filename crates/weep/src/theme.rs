@@ -3508,7 +3508,7 @@ impl Metrics {
             let pad = (snap(8. * self.zoom) - self.control_border).max(0.);
             self.settings_scope_pad_x = pad;
             self.settings_scope_pad_end = pad;
-            self.settings_scope_label_size = 13.33 * self.zoom;
+            self.settings_scope_label_size = 13.28 * self.zoom;
             self.settings_scope_chip_gap = snap(self.settings_scope_chip_gap);
             self.settings_column_width = snap(self.settings_column_width);
             self.settings_column_inset = snap(self.settings_column_inset);

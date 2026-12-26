@@ -245,8 +245,13 @@ impl Element for Fitted {
     ) {
         let room = bounds.size.width;
         if layout.line.width <= room + px(SLACK) {
+            let mut origin = bounds.origin;
+            if layout.style.text_align == TextAlign::Center {
+                let offset = (room - layout.line.width).max(px(0.)) / 2.;
+                origin.x = px(crate::skin::snap(window, (origin.x + offset).into()));
+            }
             let _ = layout.line.paint(
-                bounds.origin,
+                origin,
                 layout.line_height,
                 TextAlign::Left,
                 None,
