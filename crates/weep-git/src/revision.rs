@@ -44,6 +44,14 @@ pub struct RevisionDiff {
 }
 
 impl RevisionDiff {
+    pub fn rename_source(&self, destination: &Path) -> Option<&Path> {
+        self.entries
+            .iter()
+            .find(|e| e.path == destination && e.status == Status::Renamed)?
+            .old_path
+            .as_deref()
+    }
+
     /// A path-limited log can report the source as deleted even when the
     /// full commit pairs it with its destination.
     pub fn path_after_rename<'a>(&'a self, path: &'a Path) -> &'a Path {
@@ -330,7 +338,52 @@ impl Repo {
     ) -> Result<PathBuf> {
         ensure!(full_id(id), "Invalid commit ID");
         self.revision_relative(at_commit)?;
-        self.revision_edit_metadata(current)?;
+        if let Err(error) = self.revision_edit_metadata(current) {
+            let missing = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if !missing || at_commit != current {
+                return Err(error);
+            }
+            // A rename on another branch can still have its source in this
+            // checkout. Trace the parent's last change, not just the spelling.
+            let diff = self.commit_diff(id)?;
+            let Some(old) = diff.rename_source(at_commit) else {
+                return Err(error);
+            };
+            let indexed = git(
+                &self.root,
+                &[LITERAL, "ls-files", "-z", "--", &self.relative(current)],
+            )?;
+            ensure!(
+                indexed.is_empty(),
+                "The file is missing from this working tree"
+            );
+            let parent = diff.source_id.as_deref().context("Missing rename parent")?;
+            let log = self.commit_log(Some(parent), Some(old), 1)?;
+            let change = log
+                .commits
+                .first()
+                .context("Cannot trace the rename source")?;
+            ensure!(
+                log.matched_paths
+                    .get(&change.id)
+                    .is_some_and(|path| path == old),
+                "The rename source changed"
+            );
+            return self.traced_edit_path(&change.id, old, old, limit);
+        }
+        self.traced_edit_path(id, at_commit, current, limit)
+    }
+
+    fn traced_edit_path(
+        &self,
+        id: &str,
+        at_commit: &Path,
+        current: &Path,
+        limit: usize,
+    ) -> Result<PathBuf> {
+        self.revision_relative(current)?;
         let name = self.relative(current);
         let indexed = git(&self.root, &[LITERAL, "ls-files", "-z", "--", &name])?;
         ensure!(
@@ -480,6 +533,44 @@ mod tests {
         assert!(edit(&t.repo.root.join("other/old")).is_err());
         t.git(&["rm", "--cached", "-q", "src/new name"]);
         assert!(edit(&now).is_err());
+    }
+
+    #[test]
+    fn a_rename_on_another_branch_opens_only_its_traced_source() {
+        let Some(t) = TestRepo::new(&[("src/old", "fruit"), ("info", "one")]) else {
+            return;
+        };
+        let old = t.repo.root.join("src/old");
+        let new = t.repo.root.join("src/new");
+        t.git(&["switch", "-qc", "feature"]);
+        t.write("info", "two");
+        t.git(&["commit", "-qam", "unrelated"]);
+        t.git(&["mv", "src/old", "src/new"]);
+        t.git(&["commit", "-qm", "rename"]);
+        let id = t.repo.head_id().unwrap();
+        let edit = || t.repo.history_edit_path(&id, &new, &new, 10);
+        assert_eq!(edit().unwrap(), new);
+        std::fs::remove_file(&new).unwrap();
+        assert!(edit().is_err());
+        t.git(&["restore", "src/new"]);
+        t.git(&["switch", "-q", "trunk"]);
+        t.write("src/old", "local edits");
+        assert_eq!(edit().unwrap(), old);
+        t.write("src/new", "untracked");
+        assert!(edit().is_err());
+        std::fs::remove_file(&new).unwrap();
+        t.git(&["commit", "-qam", "edit locally"]);
+        assert_eq!(edit().unwrap(), old);
+        t.git(&["rm", "-q", "src/old"]);
+        t.git(&["commit", "-qm", "delete"]);
+        t.write("src/old", "unrelated");
+        t.git(&["add", "src/old"]);
+        t.git(&["commit", "-qm", "reuse"]);
+        assert!(edit().is_err());
+        t.write("src/new", "other occupant");
+        t.git(&["add", "src/new"]);
+        t.git(&["commit", "-qm", "occupy"]);
+        assert!(edit().is_err());
     }
 
     #[test]

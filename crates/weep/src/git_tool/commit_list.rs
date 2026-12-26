@@ -32,6 +32,19 @@ pub(crate) enum GitEdit {
 }
 
 impl GitEdit {
+    pub(crate) fn for_commit(
+        diff: &RevisionDiff,
+        path: &Path,
+        alias: Option<&Path>,
+    ) -> Option<Self> {
+        let current = alias.or_else(|| diff.rename_source(path).map(|_| path))?;
+        Some(Self::History {
+            id: diff.target_id.clone()?,
+            path: path.to_owned(),
+            current: current.to_owned(),
+        })
+    }
+
     pub(crate) fn checked_path(self, repo: &Repo) -> anyhow::Result<PathBuf> {
         match self {
             Self::Working(path) => repo.revision_edit_path(&path),
@@ -363,14 +376,14 @@ impl HistoryTool {
                         pin: *pin,
                     },
                     DetailsEvent::Edit(path) => {
-                        CommitAction::Edit(match this.history_file(&key.id, &diff) {
-                            Some((then, now)) if path == then || path == now => GitEdit::History {
-                                id: key.id.clone(),
-                                path: path.clone(),
-                                current: now.to_owned(),
-                            },
-                            _ => GitEdit::Working(path.clone()),
-                        })
+                        let alias = this
+                            .history_file(&key.id, &diff)
+                            .filter(|(then, now)| path == *then || path == *now)
+                            .map(|(_, now)| now);
+                        CommitAction::Edit(
+                            GitEdit::for_commit(&diff, path, alias)
+                                .unwrap_or_else(|| GitEdit::Working(path.clone())),
+                        )
                     }
                     DetailsEvent::Group(at) => CommitAction::Group(*at),
                 });

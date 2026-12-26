@@ -409,11 +409,14 @@ impl RevisionCards {
     }
 
     fn history_edit(&self, path: &Path) -> Option<GitEdit> {
-        Some(GitEdit::History {
-            current: self.history_files.get(path)?.clone(),
-            id: self.diff.target_id.clone()?,
-            path: path.to_owned(),
-        })
+        if !matches!(self.title, RevisionTitle::Commit(_)) {
+            return None;
+        }
+        GitEdit::for_commit(
+            &self.diff,
+            path,
+            self.history_files.get(path).map(PathBuf::as_path),
+        )
     }
 }
 
@@ -3385,6 +3388,28 @@ mod tests {
         assert_eq!(revision.index_of(Path::new("src/sub/label.js")), Some(0));
         assert_eq!(revision.index_of(&root.join("label.js")), Some(1));
         assert_eq!(revision.index_of(Path::new("labels.js")), None);
+        let name = root.join("label.js");
+        let mut diff = (*revision.diff).clone();
+        diff.target_id = Some("target".into());
+        let commit = RevisionCards::new(
+            revision.repo.clone(),
+            Arc::new(diff.clone()),
+            RevisionTitle::Commit("target".into()),
+        );
+        assert_eq!(
+            commit.history_edit(&name),
+            Some(GitEdit::History {
+                id: "target".into(),
+                path: name.clone(),
+                current: name.clone(),
+            })
+        );
+        let compare = RevisionCards::new(
+            revision.repo.clone(),
+            Arc::new(diff),
+            RevisionTitle::Comparison("target".into()),
+        );
+        assert_eq!(compare.history_edit(&name), None);
         assert!(cards
             .iter()
             .all(|s| s.old.is_none() && s.new.is_none() && s.entry.is_none()));
