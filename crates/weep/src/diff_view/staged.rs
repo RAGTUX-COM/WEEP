@@ -1,0 +1,406 @@
+use super::gutter::{Mark, Marker};
+use super::{
+    highlights, CardColumns, CardRows, DiffRow, DiffView, Metrics, Side, SplitRows, Theme, Tone,
+};
+use crate::editor::expanded_text;
+use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, MouseButton, SharedString};
+use weep_git::FilePatch;
+
+pub(super) struct Preview {
+    edit: usize,
+    pub before: usize,
+    lines: Vec<Side>,
+}
+
+impl SplitRows {
+    pub(super) fn digits(&self) -> usize {
+        let n = self
+            .previews
+            .last()
+            .and_then(|p| p.lines.last())
+            .map_or(1, |s| s.number);
+        super::gutter::digits(&self.paired).max(n.ilog10() as usize + 1)
+    }
+    fn toggle_preview(&mut self, edit: usize, patch: &FilePatch) -> bool {
+        let pos = match self.previews.binary_search_by_key(&edit, |p| p.edit) {
+            Ok(pos) => {
+                self.previews.remove(pos);
+                return true;
+            }
+            Err(pos) => pos,
+        };
+        let Some(hunk) = patch.hunks.get(edit) else {
+            return false;
+        };
+        let before = self.paired.iter().enumerate().find_map(|(i, row)| {
+            let DiffRow::Pair {
+                marker: Some(m),
+                new,
+                ..
+            } = row
+            else {
+                return None;
+            };
+            if m.edit != edit {
+                return None;
+            }
+            match m.style {
+                Mark::Deletion { after } => Some(i + usize::from(after)),
+                Mark::Line { added: false, .. } if new.is_none() => Some(i),
+                Mark::Line {
+                    added: false,
+                    last: true,
+                    ..
+                } => Some(i + 1),
+                _ => None,
+            }
+        });
+        let Some(before) = before else { return false };
+        let Ok(text) = hunk.removed_lines() else {
+            return false;
+        };
+        let lines = text
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| Side {
+                number: hunk.old_start + i,
+                text: line.to_owned().into(),
+                spans: Vec::new(),
+            })
+            .collect();
+        self.previews.insert(
+            pos,
+            Preview {
+                edit,
+                before,
+                lines,
+            },
+        );
+        true
+    }
+}
+
+impl DiffView {
+    pub(super) fn index_bar(
+        &self,
+        card: usize,
+        row: usize,
+        marker: Marker,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let width = px(m.diff_marker_width);
+        let bar = div().absolute().left_0().w(width);
+        let bar = match marker.style {
+            Mark::Line { added, first, last } => bar
+                .top_0()
+                .bottom_0()
+                .bg(if added {
+                    theme.git_added_bg
+                } else {
+                    theme.git_modified_bg
+                })
+                .when(first, |d| d.rounded_t(width / 2.))
+                .when(last, |d| d.rounded_b(width / 2.)),
+            Mark::Deletion { after } => bar
+                .h(px(m.diff_deletion_height))
+                .bg(theme.git_deleted_bg)
+                .when(after, |d| d.bottom_0())
+                .when(!after, |d| d.top_0()),
+        };
+        if !marker.opens() {
+            return bar.into_any_element();
+        }
+        let edit = marker.edit;
+        let generation = self.load_generation;
+        div()
+            .id(ElementId::NamedInteger(
+                format!("diff-marker-{card}").into(),
+                row as u64,
+            ))
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(m.diff_wash_inset))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if generation != this.load_generation {
+                    return;
+                }
+                let Some(source) = this.sources.get(card) else {
+                    return;
+                };
+                let key = &source.key;
+                let Some(Ok(file)) = this.loaded.get(key) else {
+                    return;
+                };
+                let Some(patch) = file.index.as_ref().ok().and_then(|d| d.unstaged.as_ref()) else {
+                    return;
+                };
+                let Some(CardRows::Split(rows)) = this.rows.get_mut(key) else {
+                    return;
+                };
+                if !rows.toggle_preview(edit, patch) {
+                    return;
+                }
+                this.focus_handle.focus(window, cx);
+                this.cursor = Some(card);
+                this.pending_expand = None;
+                this.docs.current = None;
+                cx.notify();
+            }))
+            .child(bar)
+            .into_any_element()
+    }
+
+    fn preview_wash(
+        &self,
+        card: usize,
+        preview: &Preview,
+        columns: &CardColumns,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> Option<gpui::Div> {
+        let CardRows::Split(rows) = self.rows.get(&self.sources[card].key)? else {
+            return None;
+        };
+        let above = rows.paired.get(preview.before.checked_sub(1)?)?;
+        let DiffRow::Pair {
+            look: Some(look),
+            marker: Some(mark),
+            ..
+        } = above
+        else {
+            return None;
+        };
+        if mark.edit != preview.edit {
+            return None;
+        }
+        let inset = if look.last_old {
+            columns.gutter.old_width + columns.gutter.old_gap
+        } else {
+            m.diff_wash_inset
+        };
+        let wash = columns
+            .old
+            .continuation(look.change, m)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(m.diff_wash_edge))
+            .right(px(inset + m.diff_separator / 2.))
+            .overflow_hidden()
+            .bg(look.tone.wash(theme));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(gpui::relative(0.5))
+                .child(wash),
+        )
+    }
+
+    pub(super) fn preview_lines(
+        &self,
+        card: usize,
+        preview: &Preview,
+        layout: &CardColumns,
+        m: Metrics,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let columns = layout.gutter;
+        let edit = preview.edit;
+        let body = div().relative().flex_shrink_0().children(self.preview_wash(
+            card,
+            preview,
+            layout,
+            cx.global::<Theme>(),
+            &m,
+        ));
+        let id = ElementId::NamedInteger(format!("diff-staged-{card}").into(), edit as u64);
+        body.child(self.visible_lines(
+            id,
+            card,
+            preview.lines.len(),
+            m.diff_row,
+            cx,
+            move |this, rows, visible, cx| {
+                let CardRows::Split(rows) = rows else {
+                    return None;
+                };
+                let pos = rows.previews.binary_search_by_key(&edit, |p| p.edit).ok()?;
+                let lines = &rows.previews[pos].lines;
+                let theme = cx.global::<Theme>();
+                let column = highlights::Column::default();
+                let rows = visible
+                    .map(|i| {
+                        let side = &lines[i];
+                        let first = i == 0;
+                        let last = i + 1 == lines.len();
+                        let text = column.cell(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(theme.editor_text),
+                            side.styled(theme, &this.options),
+                            edit,
+                            &[(0..expanded_text(&side.text).len(), Tone::Modified)],
+                            theme,
+                            &m,
+                        );
+                        let r = rows.paired.len() + side.number;
+                        let mark = Marker {
+                            edit,
+                            style: Mark::Line {
+                                added: false,
+                                first: false,
+                                last,
+                            },
+                        };
+                        let right = div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(m.diff_wash_inset))
+                                    .right(px(m.diff_wash_edge))
+                                    .bg(theme.ghost_hovered)
+                                    .when(first, |d| d.rounded_t(px(m.diff_wash_radius)))
+                                    .when(last, |d| d.rounded_b(px(m.diff_wash_radius))),
+                            )
+                            .child(
+                                div()
+                                    .w(px(columns.new_end))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(theme.line_number)
+                                    .child(SharedString::from(side.number.to_string())),
+                            )
+                            .child(text.ml(px(columns.text_start - columns.new_end)))
+                            .child(this.index_bar(card, r, mark, theme, &m, cx));
+                        this.text_row(card, r, Some(side), None, &m, cx)
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .w(px(m.diff_separator))
+                                    .flex_shrink_0()
+                                    .bg(theme.background_primary),
+                            )
+                            .child(right)
+                            .into_any_element()
+                    })
+                    .collect();
+                Some(rows)
+            },
+        ))
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{gutter, Skin};
+    use super::*;
+    use weep_git::{parse_patches, IndexDiff};
+
+    fn patch(text: &str) -> FilePatch {
+        parse_patches(format!("diff --git a/x b/x\n{text}").as_bytes())
+            .pop()
+            .unwrap()
+    }
+
+    #[test]
+    fn deleted_index_lines_remain_available_between_distant_edits() {
+        let head = "first\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nend";
+        let disk = "other\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nend";
+        let diff = IndexDiff {
+            staged: Some(patch("@@ -7,0 +8 @@\n+hidden\n")),
+            unstaged: Some(patch(
+                "@@ -1 +1 @@\n-first\n+other\n@@ -8 +7,0 @@\n-hidden\n",
+            )),
+            ..IndexDiff::default()
+        };
+        let hunks = diff.combined_hunks(head, disk).unwrap();
+        let (mut rows, changes) = DiffView::split_rows(
+            Some(head),
+            Some(disk),
+            Some(&hunks),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        gutter::mark_rows(&mut rows, &changes, &diff, Some(disk), Some(disk));
+        let patch = diff.unstaged.as_ref().unwrap();
+        assert!(rows.toggle_preview(1, patch));
+        let preview = &rows.previews[0];
+        let DiffRow::Pair {
+            new: Some(after), ..
+        } = &rows.paired[preview.before]
+        else {
+            panic!()
+        };
+        assert_eq!(after.number, 8);
+        assert_eq!(preview.lines[0].text.as_str(), "hidden");
+        assert!(rows.paired.iter().any(|r| matches!(r, DiffRow::Fold(_))));
+        let (mut dirty, changes) = DiffView::split_rows(
+            Some(head),
+            Some(disk),
+            Some(&hunks),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        gutter::mark_rows(&mut dirty, &changes, &diff, Some(disk), Some("not saved"));
+        assert!(!dirty.toggle_preview(1, patch));
+    }
+
+    #[test]
+    fn inserted_rows_are_index_text_not_actions_or_working_lines() {
+        let head = "pear\npair\nadd\nsky\nbright\nlast\n";
+        let disk = "pear\nfine\nlast\n";
+        let diff = IndexDiff {
+            staged: Some(patch("@@ -2 +1,0 @@\n-pair\n")),
+            unstaged: Some(patch("@@ -2,3 +2 @@\n-add\n-sky\n-bright\n+fine\n")),
+            ..IndexDiff::default()
+        };
+        let hunks = diff.combined_hunks(head, disk).unwrap();
+        let (mut rows, changes) = DiffView::split_rows(
+            Some(head),
+            Some(disk),
+            Some(&hunks),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        gutter::mark_rows(&mut rows, &changes, &diff, Some(disk), Some(disk));
+        let n = rows.paired.len();
+        let patch = diff.unstaged.as_ref().unwrap();
+        assert!(rows.toggle_preview(0, patch));
+        let preview = &rows.previews[0];
+        assert_eq!(preview.before, 2);
+        let text = preview
+            .lines
+            .iter()
+            .map(|line| (line.number, line.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(text, [(2, "add"), (3, "sky"), (4, "bright")]);
+        assert_eq!(rows.paired.len(), n);
+        assert!(rows.toggle_preview(0, patch));
+        assert!(rows.previews.is_empty());
+        assert!(!rows.toggle_preview(1, patch));
+    }
+}

@@ -2,7 +2,8 @@ use super::{Metrics, Theme, Tone};
 use crate::editor::selection_shape::{between, Piece, Span};
 use crate::{editor, skin, text_rows};
 use gpui::{
-    canvas, fill, point, prelude::*, px, Bounds, Corners, Div, Hsla, StyledText, TextAlign, Window,
+    canvas, div, fill, point, prelude::*, px, Bounds, Corners, Div, Hsla, StyledText, TextAlign,
+    Window,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
@@ -11,6 +12,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 #[derive(Default)]
 pub(super) struct Column(Rc<RefCell<Vec<Vec<Word>>>>);
 
+#[derive(Clone, Copy)]
 struct Word {
     change: usize,
     tone: Tone,
@@ -27,6 +29,44 @@ struct Radii {
 }
 
 impl Column {
+    pub(super) fn continuation(&self, change: usize, m: &Metrics) -> Div {
+        let radii = Radii {
+            outer: m.diff_word_corner,
+            inner: m.diff_word_radius,
+        };
+        let measure = self.0.clone();
+        let paint = self.0.clone();
+        let index = measure.borrow().len();
+        measure.borrow_mut().push(Vec::new());
+        div().child(
+            canvas(
+                move |bounds, window, _| {
+                    let mut lines = measure.borrow_mut();
+                    let (above, current) = lines.split_at_mut(index);
+                    let top = skin::snap(window, f32::from(bounds.top()));
+                    let bottom = skin::snap(window, f32::from(bounds.bottom()));
+                    current[0].clear();
+                    if let Some(prior) = above.last() {
+                        current[0].extend(
+                            prior
+                                .iter()
+                                .filter(|w| w.change == change && w.bottom == top)
+                                .map(|w| Word { top, bottom, ..*w }),
+                        );
+                    }
+                },
+                move |_, _, window, _| {
+                    let lines = paint.borrow();
+                    for word in &lines[index] {
+                        word.paint(word.piece(&lines, index, radii), window);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
     pub(super) fn cell(
         &self,
         cell: Div,

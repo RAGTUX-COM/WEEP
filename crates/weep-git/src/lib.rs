@@ -811,6 +811,26 @@ impl PatchHunk {
         zero_based(self.old_start, self.old_len)
     }
 
+    /// For an index-to-worktree patch these are the lines in the index.
+    pub fn removed_lines(&self) -> Result<Vec<&str>> {
+        let mut lines = Vec::new();
+        for (i, line) in self.lines.iter().enumerate() {
+            let Some(text) = line.strip_prefix(b"-") else {
+                continue;
+            };
+            let text = std::str::from_utf8(text)?;
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            let final_line = self.lines.get(i + 1).is_some_and(|s| s.starts_with(b"\\ "));
+            lines.push(if final_line {
+                text
+            } else {
+                text.strip_suffix('\r').unwrap_or(text)
+            });
+        }
+        anyhow::ensure!(lines.len() == self.old_len, "Missing lines in Git patch");
+        Ok(lines)
+    }
+
     /// The rows of the new side, zero-based.
     pub fn new_rows(&self) -> Range<usize> {
         zero_based(self.new_start, self.new_len)
@@ -2352,6 +2372,18 @@ mod tests {
     /// git's `-U0` output for a file with a space and an `é` in its name:
     /// two hunks, the second at the end with no final newline, and a CRLF line.
     const TWO_HUNKS: &[u8] = b"diff --git \"a/sp ace \\303\\251.txt\" \"b/sp ace \\303\\251.txt\"\nindex 422c2b7..36ef1ba 100644\n--- \"a/sp ace \\303\\251.txt\"\t\n+++ \"b/sp ace \\303\\251.txt\"\t\n@@ -2 +2 @@ a\n-b\r\n+B\r\n@@ -5,0 +6,2 @@ d\n+x\n+y\n@@ -9,2 +11 @@ g\n-h\n-i\n\\ No newline at end of file\n+I\n\\ No newline at end of file\n";
+
+    #[test]
+    fn reads_index_lines_with_git_prefixes_and_missing_terminators() {
+        let patch = "diff --git a/x b/x\n@@ -5,4 +5 @@\n--- a/x\r\n-\r\n-\tгруша\r\n-last\r\n\\ No newline at end of file\n+different";
+        let file = parse_patches(patch.as_bytes()).pop().unwrap();
+        assert_eq!(
+            file.hunks[0].removed_lines().unwrap(),
+            ["-- a/x", "", "\tгруша", "last\r"]
+        );
+        let broken = parse_patches(b"diff --git a/x b/x\n@@ -1 +1 @@\n-\xff\n+new\n");
+        assert!(broken[0].hunks[0].removed_lines().is_err());
+    }
 
     #[test]
     fn parses_patches() {

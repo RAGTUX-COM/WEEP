@@ -1,4 +1,4 @@
-use super::{gutter, CardRows, DiffRow, DiffView, Line, Side, Span, SplitRows};
+use super::{CardRows, DiffRow, DiffView, Line, Side, Span, SplitRows};
 use gpui::{canvas, div, point, prelude::*, px, AnyElement, AvailableSpace, Context, ElementId};
 use std::ops::Range;
 
@@ -44,6 +44,15 @@ pub(super) struct ContextLines {
     pub new: Snapshot,
 }
 
+impl ContextLines {
+    fn row(&self, old: usize, new: usize) -> DiffRow {
+        DiffRow::context((
+            Some(Side::new(&self.old.line(old), &self.old.spans, old)),
+            Some(Side::new(&self.new.line(new), &self.new.spans, new)),
+        ))
+    }
+}
+
 impl DiffRow {
     pub(super) fn context((old, new): (Option<Side>, Option<Side>)) -> Self {
         Self::Pair {
@@ -68,10 +77,55 @@ pub(super) fn height(rows: &[DiffRow]) -> usize {
 }
 
 impl SplitRows {
+    // A staged insertion deleted again on disk has no HEAD-to-disk row.
+    // Keep an anchor outside the fold so its index text remains reachable.
+    pub(super) fn expose_deletions(&mut self, hunks: &[weep_git::PatchHunk]) {
+        let Some(lines) = self.context.as_deref() else {
+            return;
+        };
+        let mut anchors = hunks
+            .iter()
+            .filter(|h| h.new_len == 0)
+            .map(|h| h.new_start)
+            .peekable();
+        if anchors.peek().is_none() {
+            return;
+        }
+        let mut paired = Vec::with_capacity(self.paired.len());
+        for row in self.paired.drain(..) {
+            let DiffRow::Fold(mut fold) = row else {
+                paired.push(row);
+                continue;
+            };
+            let end = fold.new + fold.len;
+            if fold.len == 0 {
+                paired.push(DiffRow::Fold(fold));
+                continue;
+            }
+            while let Some(at) = anchors.next_if(|&n| n < end) {
+                if at < fold.new {
+                    continue;
+                }
+                let skip = at - fold.new;
+                if skip != 0 {
+                    paired.push(DiffRow::Fold(Fold { len: skip, ..fold }));
+                }
+                paired.push(lines.row(fold.old + skip, at));
+                fold.new = at + 1;
+                fold.old += skip + 1;
+                fold.len -= skip + 1;
+            }
+            if fold.len != 0 {
+                paired.push(DiffRow::Fold(fold));
+            }
+        }
+        self.paired = paired;
+    }
+
     pub(super) fn keep_open(&mut self, prior: &Self) {
         for (now, before) in self.paired.iter_mut().zip(&prior.paired) {
             if let (DiffRow::Fold(fold), DiffRow::Fold(old)) = (now, before) {
-                fold.open =
+                fold.open |=
                     old.open && (fold.old, fold.new, fold.len) == (old.old, old.new, old.len);
             }
         }
@@ -137,27 +191,10 @@ impl DiffView {
                 return None;
             };
             let lines = rows.context.as_deref()?;
-            let key = &this.sources[card].key;
-            let mut marks = this.loaded.get(key).and_then(|loaded| {
-                let file = loaded.as_ref().ok()?;
-                let (_, shown) = this.docs.shown.get(key)?;
-                gutter::Marks::new(file.index.as_ref().ok()?, file.new.as_deref(), Some(shown))
-            });
-            let side = |source: &Snapshot, row| Side::new(&source.line(row), &source.spans, row);
             Some(
                 visible
                     .map(|i| {
-                        let old = side(&lines.old, fold.old + i);
-                        let new = side(&lines.new, fold.new + i);
-                        let marker = marks.as_mut().and_then(|m| m.at(Some(new.number), false));
-                        let row = DiffRow::Pair {
-                            old: Some(old),
-                            new: Some(new),
-                            hunk: None,
-                            changed: false,
-                            marker,
-                            look: None,
-                        };
+                        let row = lines.row(fold.old + i, fold.new + i);
                         render(this, i, &row, cx)
                     })
                     .collect(),
@@ -236,6 +273,22 @@ mod tests {
     use weep_git::LineOp::{Add, Keep, Remove};
 
     #[test]
+    fn unchanged_files_keep_all_lines_without_building_each_row() {
+        let text = "kiwi\n".repeat(150_000);
+        let (rows, changes) = DiffView::split_rows(
+            Some(&text),
+            Some(&text),
+            Some(&[]),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        assert!(changes.is_empty());
+        assert_eq!(height(&rows.paired), 150_001);
+        assert!(rows.paired.len() <= 3);
+    }
+
+    #[test]
     fn the_first_line_has_its_own_separator_beyond_the_leading_context() {
         for (prefix, hidden) in [
             (0, None),
@@ -271,6 +324,7 @@ mod tests {
         ops.push(Remove(31));
         ops.extend((32..46).map(|i| Keep(i, i)));
         let build = || SplitRows {
+            previews: Vec::new(),
             paired: build_rows(&ops, Skin::Fleet, |_| (None, None)),
             context: None,
         };

@@ -1,7 +1,7 @@
 //! The right gutter tracks the index against disk. The surrounding
 //! HEAD-to-document change can also contain lines already staged.
 
-use super::{DiffRow, Metrics};
+use super::{DiffRow, Metrics, SplitRows};
 use weep_git::{Change, IndexDiff, PatchHunk, Staging};
 
 /// Distances from the centre divider. Keep the two columns independent:
@@ -82,8 +82,20 @@ pub(super) enum Mark {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Marker {
+    pub edit: usize,
+    pub style: Mark,
+}
+
+impl Marker {
+    pub fn opens(self) -> bool {
+        !matches!(self.style, Mark::Line { added: true, .. })
+    }
+}
+
 pub(super) fn mark_rows(
-    rows: &mut [DiffRow],
+    rows: &mut SplitRows,
     changes: &[Change],
     index: &IndexDiff,
     disk: Option<&str>,
@@ -92,31 +104,67 @@ pub(super) fn mark_rows(
     let Some(mut marks) = Marks::new(index, disk, shown) else {
         return;
     };
-    let count = rows.len();
+    rows.expose_deletions(marks.hunks);
+    let count = rows.paired.len();
     let mut partial = false;
-    for (i, row) in rows.iter_mut().enumerate() {
-        if let DiffRow::Pair {
+    for i in 0..count {
+        let (before, current) = rows.paired.split_at_mut(i);
+        let DiffRow::Pair {
             new,
             hunk,
             marker,
             look,
             ..
-        } = row
-        {
-            if let Some(h) = *hunk {
-                partial = changes.get(h).and_then(|c| index.staging(c)) == Some(Staging::Partly);
-            }
-            let mark = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
-            // A staged edit undone on disk can have no HEAD-to-disk checkbox.
-            *marker = mark.filter(|_| partial || look.is_none());
+        } = &mut current[0]
+        else {
+            continue;
+        };
+        if let Some(h) = *hunk {
+            partial = changes.get(h).and_then(|c| index.staging(c)) == Some(Staging::Partly);
+        }
+        let mark = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
+        *marker = mark.filter(|_| partial || look.is_none());
+        if partial && hunk.is_none() && new.is_none() && marker.is_none() && look.is_some() {
+            *marker = before.last_mut().and_then(continue_marker);
         }
     }
+}
+
+fn continue_marker(above: &mut DiffRow) -> Option<Marker> {
+    let DiffRow::Pair {
+        marker: Some(m),
+        look: Some(look),
+        new,
+        ..
+    } = above
+    else {
+        return None;
+    };
+    let Mark::Line {
+        added: false, last, ..
+    } = &mut m.style
+    else {
+        return None;
+    };
+    if new.is_some() {
+        look.last_new = true;
+    }
+    *last = false;
+    Some(Marker {
+        edit: m.edit,
+        style: Mark::Line {
+            added: false,
+            first: false,
+            last: true,
+        },
+    })
 }
 
 /// Both the patch and the visible right-hand line numbers are in order.
 /// A fold may skip whole hunks. An empty cell consumes no disk line.
 pub(super) struct Marks<'a> {
     hunks: &'a [PatchHunk],
+    total: usize,
     next: usize,
 }
 
@@ -127,32 +175,45 @@ impl<'a> Marks<'a> {
         shown: Option<&str>,
     ) -> Option<Self> {
         let hunks = &index.unstaged.as_ref()?.hunks;
-        (shown == disk && !hunks.is_empty()).then_some(Self { hunks, next: 0 })
+        (shown == disk && !hunks.is_empty()).then_some(Self {
+            hunks,
+            total: hunks.len(),
+            next: 0,
+        })
     }
 
-    pub(super) fn at(&mut self, number: Option<usize>, final_row: bool) -> Option<Mark> {
+    pub(super) fn at(&mut self, number: Option<usize>, final_row: bool) -> Option<Marker> {
         let row = number.map_or(self.next, |n| n - 1);
         self.next = number.unwrap_or(row);
         while let Some((hunk, rest)) = self.hunks.split_first() {
+            let edit = self.total - self.hunks.len();
             let range = hunk.new_rows();
             if range.is_empty() && range.start == row {
                 self.hunks = rest;
-                return Some(Mark::Deletion { after: false });
+                return Some(Marker {
+                    edit,
+                    style: Mark::Deletion { after: false },
+                });
             }
             if range.end <= row {
                 self.hunks = rest;
                 continue;
             }
             if number.is_some() && range.contains(&row) {
-                return Some(Mark::Line {
-                    added: hunk.old_len == 0,
-                    first: row == range.start,
-                    last: row + 1 == range.end,
+                return Some(Marker {
+                    edit,
+                    style: Mark::Line {
+                        added: hunk.old_len == 0,
+                        first: row == range.start,
+                        last: row + 1 == range.end,
+                    },
                 });
             }
             // A deletion after the last line may have no following cell.
-            return (final_row && range.is_empty() && range.start == self.next)
-                .then_some(Mark::Deletion { after: true });
+            return (final_row && range.is_empty() && range.start == self.next).then_some(Marker {
+                edit,
+                style: Mark::Deletion { after: true },
+            });
         }
         None
     }
@@ -209,6 +270,41 @@ mod tests {
     }
 
     #[test]
+    fn one_mixed_marker_covers_the_missing_rows_of_a_replacement() {
+        use super::super::{DiffView, Skin};
+        let head = "pear\npair\nadd\nsky\nbright\nlast\n";
+        let disk = "pear\nfine\nlast\n";
+        let mut diff = index("@@ -2,3 +2 @@\n-add\n-sky\n-bright\n+fine\n");
+        diff.staged = index("@@ -2 +1,0 @@\n-pair\n").unstaged;
+        let hunks = diff.combined_hunks(head, disk).unwrap();
+        let (mut rows, changes) = DiffView::split_rows(
+            Some(head),
+            Some(disk),
+            Some(&hunks),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        mark_rows(&mut rows, &changes, &diff, Some(disk), Some(disk));
+        let marked: Vec<_> = rows
+            .paired
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                matches!(
+                    row,
+                    DiffRow::Pair {
+                        marker: Some(_),
+                        ..
+                    }
+                )
+                .then_some(i)
+            })
+            .collect();
+        assert_eq!(marked, [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn separate_changes_do_not_duplicate_the_checkbox_in_the_gutter() {
         use super::super::{DiffView, Skin};
         let disk = Some("A\nB\nc\nD");
@@ -216,7 +312,7 @@ mod tests {
             DiffView::split_rows(Some("a\nb\nc\nd"), disk, None, vec![], vec![], Skin::Fleet);
         let mut diff = index("@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n+D\n");
         diff.staged = index("@@ -1 +1 @@\n-a\n+A\n").unstaged;
-        mark_rows(&mut rows.paired, &changes, &diff, disk, disk);
+        mark_rows(&mut rows, &changes, &diff, disk, disk);
         let marked: Vec<_> = rows
             .paired
             .iter()
@@ -239,7 +335,7 @@ mod tests {
         let (mut rows, changes) =
             DiffView::split_rows(Some("a\nb\nc\nd"), disk, None, vec![], vec![], Skin::Fleet);
         let diff = index("@@ -0,0 +1 @@\n+new\n@@ -3 +3,0 @@\n-c\n");
-        mark_rows(&mut rows.paired, &changes, &diff, disk, disk);
+        mark_rows(&mut rows, &changes, &diff, disk, disk);
         assert!(rows.paired.iter().all(|row| !matches!(
             row,
             DiffRow::Pair {
@@ -255,16 +351,16 @@ mod tests {
         diff.staged = index("@@ -1 +1 @@").unstaged;
         let disk = Some("apple = 9;\r\npear = 7;\r\n");
         let mut marks = Marks::new(&diff, disk, disk).unwrap();
-        assert_eq!(marks.at(Some(1), false), None);
+        assert_eq!(marks.at(Some(1), false).map(|m| m.style), None);
         assert_eq!(
-            marks.at(Some(2), false),
+            marks.at(Some(2), false).map(|m| m.style),
             Some(Mark::Line {
                 added: false,
                 first: true,
                 last: true
             })
         );
-        assert_eq!(marks.at(Some(3), true), None);
+        assert_eq!(marks.at(Some(3), true).map(|m| m.style), None);
         assert!(Marks::new(&diff, disk, Some("unsaved")).is_none());
         diff.unstaged = None;
         assert!(Marks::new(&diff, disk, disk).is_none());
@@ -274,11 +370,11 @@ mod tests {
     fn folds_skip_hidden_hunks_and_an_insertion_marks_only_real_lines() {
         let diff = index("@@ -5 +5 @@\n@@ -12,0 +13,2 @@");
         let mut marks = Marks::new(&diff, Some(""), Some("")).unwrap();
-        assert_eq!(marks.at(Some(1), false), None);
-        assert_eq!(marks.at(Some(12), false), None);
-        assert_eq!(marks.at(None, false), None);
+        assert_eq!(marks.at(Some(1), false).map(|m| m.style), None);
+        assert_eq!(marks.at(Some(12), false).map(|m| m.style), None);
+        assert_eq!(marks.at(None, false).map(|m| m.style), None);
         assert_eq!(
-            marks.at(Some(13), false),
+            marks.at(Some(13), false).map(|m| m.style),
             Some(Mark::Line {
                 added: true,
                 first: true,
@@ -286,7 +382,7 @@ mod tests {
             })
         );
         assert_eq!(
-            marks.at(Some(14), true),
+            marks.at(Some(14), true).map(|m| m.style),
             Some(Mark::Line {
                 added: true,
                 first: false,
@@ -299,11 +395,14 @@ mod tests {
     fn a_deletion_is_a_single_boundary_even_with_several_empty_cells() {
         let diff = index("@@ -1,2 +0,0 @@\n@@ -5 +2,0 @@");
         let mut marks = Marks::new(&diff, Some("a\nb"), Some("a\nb")).unwrap();
-        assert_eq!(marks.at(None, false), Some(Mark::Deletion { after: false }));
-        assert_eq!(marks.at(None, false), None);
-        assert_eq!(marks.at(Some(1), false), None);
         assert_eq!(
-            marks.at(Some(2), true),
+            marks.at(None, false).map(|m| m.style),
+            Some(Mark::Deletion { after: false })
+        );
+        assert_eq!(marks.at(None, false).map(|m| m.style), None);
+        assert_eq!(marks.at(Some(1), false).map(|m| m.style), None);
+        assert_eq!(
+            marks.at(Some(2), true).map(|m| m.style),
             Some(Mark::Deletion { after: true })
         );
     }

@@ -51,6 +51,7 @@ mod line_end;
 mod live;
 mod merge;
 mod single;
+mod staged;
 mod worktree;
 pub use merge::MergeAct;
 use merge::{MergeCard, MergeEditor};
@@ -197,7 +198,7 @@ enum DiffRow {
         new: Option<Side>,
         changed: bool,
         hunk: Option<usize>,
-        marker: Option<gutter::Mark>,
+        marker: Option<gutter::Marker>,
         /// A changed row's change, and how it looks.
         look: Option<RowLook>,
     },
@@ -234,6 +235,7 @@ enum CardRows {
 
 struct SplitRows {
     paired: Vec<DiffRow>,
+    previews: Vec<staged::Preview>,
     context: Option<Box<fold::ContextLines>>,
 }
 
@@ -1125,6 +1127,14 @@ impl DiffView {
             cx,
         );
         if let CardRows::Split(current) = &mut rows {
+            if let Ok(Loaded {
+                index: Ok(index),
+                new: disk,
+                ..
+            }) = self.loaded_file(&key)
+            {
+                gutter::mark_rows(current, &changes, index, disk.as_deref(), new.as_deref());
+            }
             if self
                 .docs
                 .shown
@@ -1134,20 +1144,6 @@ impl DiffView {
                 if let Some(CardRows::Split(prior)) = self.rows.get(&key) {
                     current.keep_open(prior);
                 }
-            }
-            if let Ok(Loaded {
-                index: Ok(index),
-                new: disk,
-                ..
-            }) = self.loaded_file(&key)
-            {
-                gutter::mark_rows(
-                    &mut current.paired,
-                    &changes,
-                    index,
-                    disk.as_deref(),
-                    new.as_deref(),
-                );
             }
         }
         self.rows.insert(key.clone(), rows);
@@ -1258,6 +1254,7 @@ impl DiffView {
         (
             SplitRows {
                 paired: rows,
+                previews: Vec::new(),
                 context,
             },
             changes,
@@ -1551,7 +1548,10 @@ fn build_rows(
         .collect();
     let first_change = changed.iter().position(|c| *c);
     let visible = |i: usize| -> bool {
-        if first_change.is_none() || i == 0 || i + 1 == n {
+        if i == 0
+            || i + 1 == n
+            || (first_change.is_none() && n <= DIFF_CONTEXT_AFTER + DIFF_CONTEXT_LINES)
+        {
             return true;
         }
         let after = (i.saturating_sub(DIFF_CONTEXT_AFTER)..i).any(|j| changed[j]);
@@ -1639,7 +1639,7 @@ fn build_rows(
                     old,
                     new,
                     len: 1,
-                    open: false,
+                    open: first_change.is_none(),
                 }));
             }
             i += 1;
@@ -2277,18 +2277,22 @@ impl DiffView {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let body = div().flex().flex_col();
+        let mut body = div().flex().flex_col();
         let columns = CardColumns {
-            gutter: gutter::Columns::new(m, gutter::digits(&rows.paired), self.advance, staging),
+            gutter: gutter::Columns::new(m, rows.digits(), self.advance, staging),
             old: Default::default(),
             new: Default::default(),
         };
-        body.children(
-            rows.paired
-                .iter()
-                .enumerate()
-                .map(|(r, row)| self.render_row((card, r), row, &columns, theme, m, cx)),
-        )
+        let mut previews = rows.previews.iter().peekable();
+        for r in 0..=rows.paired.len() {
+            while let Some(p) = previews.next_if(|p| p.before == r) {
+                body = body.child(self.preview_lines(card, p, &columns, *m, cx));
+            }
+            if let Some(row) = rows.paired.get(r) {
+                body = body.child(self.render_row((card, r), row, &columns, theme, m, cx));
+            }
+        }
+        body
     }
 
     fn text_row(
@@ -2436,6 +2440,13 @@ impl DiffView {
                 let wash = |outer_left: bool| {
                     look.as_ref()
                         .filter(|look| {
+                            if !outer_left
+                                && new.is_none()
+                                && marker.is_some()
+                                && look.tone == Tone::Modified
+                            {
+                                return false;
+                            }
                             *changed
                                 || if outer_left {
                                     old.is_some() && look.tone != Tone::Added
@@ -2578,35 +2589,15 @@ impl DiffView {
                 let new_text = |side: &Side| {
                     text(side, &layout.new, new_words).ml(px(columns.text_start - columns.new_end))
                 };
-                let bar = marker.map(|mark| {
-                    let width = px(m.diff_marker_width);
-                    let bar = div().absolute().left_0().w(width);
-                    match mark {
-                        gutter::Mark::Line { added, first, last } => bar
-                            .top_0()
-                            .bottom_0()
-                            .bg(if added {
-                                theme.git_added_bg
-                            } else {
-                                theme.git_modified_bg
-                            })
-                            .when(first, |d| d.rounded_t(width / 2.))
-                            .when(last, |d| d.rounded_b(width / 2.)),
-                        gutter::Mark::Deletion { after } => bar
-                            .h(px(m.diff_deletion_height))
-                            .bg(theme.git_deleted_bg)
-                            .when(after, |d| d.bottom_0())
-                            .when(!after, |d| d.top_0()),
-                    }
-                });
+                let bar = marker.map(|mark| self.index_bar(card, r, mark, theme, m, cx));
                 let new_cell = div()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_start()
-                    .children(bar)
                     .children(wash(false))
+                    .children(bar)
                     .map(|d| match (new, hunk_box) {
                         (Some(side), Some(b)) => d.child(column().child(b)).child(new_text(side)),
                         (Some(side), None) => d
