@@ -8730,3 +8730,62 @@ WEEP can detect an earlier upstream rewrite when a fork point remains
 in the tracking reflog. Expired reflogs, external writers racing Git itself
 and remote authentication were outside these checks. Repeat the UI probes
 on other operating systems and display scales before applying the same rules.
+
+## Windows Git and History follow-up (2026-12-26)
+
+Fleet Dark, Windows display scale 100%, 1264 × 791 client pixels. Zoom
+steps below are 80, 90, 100, 110, 120, 130, 150 and 170%. The coordinates
+are relative to the client area. Other display scales have layout tests only.
+
+### Toolbar and Git
+
+At 110% open the main menu. The button occupies y=4…34 in a 39 px bar.
+The three panel icons start at y=12. Measure the button and its icon
+separately. The inferred pitch is 32 units, the gap before Settings twice
+the usual gap. Change the window height one pixel at a time around 790 px
+and check that the text stays in place inside each control.
+
+On a branch named `main` with no outgoing or incoming commits, collapse
+both groups. At 110% the first chip starts at (44,481), the second at
+(44,520). Measure the ink inside the outer bounds, including the stroke.
+
+| Label | Width × height | Pixels above / below |
+| --- | ---: | ---: |
+| main | 48 × 23 | 5 / 6 |
+| origin/main | 92 × 23 | 5 / 4 |
+| Pull & Push | 95 × 26 | 7 / 8 |
+| Push (disabled) | 66 × 26 | 8 / 8 |
+| Pull | 66 × 26 | 7 / 8 |
+
+Estimates in logical units are 21 for the chip height, 16 above the
+sync controls, 18 from the list inset to the outgoing rail and 4 before
+the previous file name. Panel interiors measure `#18191B`, the gaps
+`#090909` and the selected file `#363739`. The current branch dot has
+an 8 × 8 px footprint. Commit menu separators use `#414245`, inset 8 px.
+In History check x=33…34 at the row joins. In Git check x=35…36 between
+the first two outgoing commits. The rail should have no missing scanline.
+
+### Reading changes
+
+With a 272 px History list, Page Down from commit 1 selects commit 6.
+The inferred margin is two rows in lists at least four rows tall. Repeat
+while files are still loading. In Unsynced commits, Up from the first
+outgoing commit wraps to the last outgoing commit. Tab past the remote
+branch and Pull to move to incoming commits. Each group keeps its selection.
+
+Delete a tracked file containing `Deep blue.` and one LF. The single-column
+frame measures 40, 46, 52, 54, 60, 64, 76 and 86 px high. At 110% text
+starts at x=473. Estimates are 11 units after the number, a 4-unit outer
+radius and a stroke opacity of 27/33 to reproduce `#303133` on dark panels.
+Open a long file, click the wave between changes and scroll. The header
+stays visible until the next file pushes it out.
+
+Stage an edit, restore its original text on disk and edit a distant line.
+Click the blue strip between columns to inspect the staged text. Check
+`git write-tree` before and after. Only the checkbox changes the index.
+WEEP keeps the next common line aligned when the preview spans several rows.
+
+For `let x = bar();` compared with `let x=bar();`, Fleet marks two spaces
+and two separate points. WEEP groups the spacing around the operator as in
+VS Code. The two fragments are ` = ` and `=`. A zero-length mark uses the
+same fill as an edit on that side and stays on the edited line.
