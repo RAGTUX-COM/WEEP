@@ -8554,11 +8554,19 @@ pixels). At that zoom Orchard, feature/apples and Commit measured 55×12,
 100×14 and 53×12 px in both windows at 15% coverage. The project and branch
 are separated by the icon and a gap of about 8 logical px on either side.
 
-For Settings, measure the selected scope, divider and category list
-independently. The first five category pitches at 90, 100, 110, 120 and
-130% are 30, 34, 38, 41 and 44 px. At 150% in this viewport WEEP hides
-the list to leave space for controls. Fleet kept it and clipped the value
-of some dropdowns. The existing minimum content width in WEEP is intentional.
+At 110% narrow the window to 1000, 960 and 916 px. In Fleet the branch
+reads `feat…pples`, `fea…les` and `fe…s`. Open the branch menu. The
+background covers the name and leaves the branch icon outside it. At
+1264 px and 150% the title reads `Orchard` and `fea…ples`. At 170% it
+reads `Orc…` and `…s`. Include the rounded stroke in the width budget.
+
+Switch between Global and Orchard in Settings at 110%. The active buttons
+measure 64 and 76 px with 10 px on either side of the ink. At a window
+width of 928 px Fleet's Theme field shrinks to about 51 px. Its menu
+still opens 124 px wide against the right edge. The category pitches at
+90, 100, 110, 120 and 130% are 30, 34, 38, 41 and 44 px. In the 1264 px
+window at 170% Fleet clips some dropdown values. WEEP narrows the tree
+to leave the arrows and values accessible.
 
 ### Files
 
@@ -8581,8 +8589,8 @@ all eight zoom levels.
 Snap the 24 px background, 2 px gap and 1 px leading inset separately.
 At 130% and 150% the gap is 3 px but the leading inset differs. At 110%
 the seventh row's README.md was centred at y=263 in both programs, down
-from y=270 in WEEP. At 100% the WEEP label was still wider (77 vs 73 px)
-and about 2 px higher. The label weight is shared across scales.
+from y=270 in WEEP. At 100% with Inter Variable the label measured 73×9 px
+at (41, 239) in both views. The label weight is shared across scales.
 
 Click the arrow beside a closed folder. The original selection stays
 put. Select a child and collapse the folder via its arrow. The hidden
@@ -8607,6 +8615,20 @@ x=421…1247 with a 2 px border. The centre rule was at x=833…834, the
 right checkbox at x=863…877. A read-only revision reserves no checkbox
 column. A leading empty line at EOF can put the checkbox on an empty row.
 Align it with the first line containing text. Apply the original full hunk.
+
+Change `8` to `9` in `export const apple = 8;` and `5` to `7` in
+`export const pear = 5;` on the next line. Use 15 px IoskeleyMono Nerd
+Font and automatic line spacing. At 110% the left highlights start at
+x=637 and 627. They touch diagonally at y=221. The outer and inner
+radii estimated from the blue coverage are 3 and 4 px. Across the eight
+zooms above, round 2.5 × zoom (ties to even) and 4 × zoom (ties up) to
+approximate the two radii. Use a 2000 px window above 120% to
+avoid wrapping. Only join words in the same change on the same side.
+
+In the editor, drag from the middle of `apple` into the same column
+on the next row. The corners meet. Stop one column earlier and they
+separate. At 100, 110 and 120% the line pitch in both views is 26, 28
+and 31 px. The estimated multiplier is 1.7 before rounding.
 
 Create a branch without an upstream at the same tip. Fleet still shows
 two outgoing commits. With the tip also on a second remote it shows zero
