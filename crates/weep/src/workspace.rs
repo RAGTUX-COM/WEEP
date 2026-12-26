@@ -7191,6 +7191,8 @@ impl Render for Workspace {
                 },
                 branch: self.branch.clone(),
                 branch_anchor: self.branch_anchor.clone(),
+                branch_menu_open: self.menu.is_some()
+                    && self.menu_button == Some(toolbar::Button::Branch),
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
                 right_open: self.panels[2].open,

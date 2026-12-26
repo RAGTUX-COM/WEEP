@@ -210,6 +210,7 @@ pub struct ToolbarState {
     pub name_menu: NameMenu,
     pub branch: Option<SharedString>,
     pub branch_anchor: BranchAnchor,
+    pub branch_menu_open: bool,
     pub left_open: bool,
     pub bottom_open: bool,
     pub right_open: bool,
@@ -507,6 +508,8 @@ fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
     m.toolbar_button = pitch - m.toolbar_gap;
     m.toolbar_separator_margin = snap(m.toolbar_separator_margin);
     m.toolbar_pad_x = snap(m.toolbar_pad_x);
+    m.workspace_name_pad = snap(m.workspace_name_pad);
+    m.icon_size = snap(m.icon_size);
     m.title_branch_icon_gap = snap(m.title_branch_icon_gap);
     m.title_branch_gap = m.title_branch_icon_gap;
     m
@@ -956,16 +959,22 @@ struct TitleFit {
 fn windows_title_area(width: f32, m: &Metrics) -> (f32, f32) {
     let pitch = m.toolbar_button + m.toolbar_gap;
     let controls = caption_width(Caption::Windows, m);
-    let offset = 2. * pitch - controls / 2.;
+    let offset = (2. * pitch - controls / 2.).ceil();
     let reserve = 9. * pitch + (m.toolbar_gap - m.control_border) / 2.;
     (offset, (width - controls - 2. * reserve).max(0.))
 }
 
 fn windows_branch_title(room: f32, name: f32, branch: f32, m: &Metrics) -> Option<TitleFit> {
     let slot = room / 2.;
-    let label = (slot - m.icon_size - m.title_branch_icon_gap).max(0.);
+    let width = (slot - m.title_branch_gap + m.control_border / 2.).max(0.);
+    let button = (slot - m.icon_size + m.control_border)
+        .floor()
+        .max(m.toolbar_button + m.toolbar_gap);
+    let label = (button - 2. * m.workspace_name_pad)
+        .min(width - m.icon_size)
+        .max(0.);
     (room > 0.).then(|| TitleFit {
-        name: name.min((slot - m.title_branch_gap).max(0.)),
+        name: name.min(width),
         branch: Some(branch.min(label)),
     })
 }
@@ -1041,29 +1050,41 @@ fn text_widths(window: &Window, font: &gpui::Font, text: &str) -> (f32, f32) {
 fn branch_tag(
     branch: SharedString,
     label_width: f32,
-    anchor: &BranchAnchor,
+    state: &ToolbarState,
     theme: &Theme,
     m: &Metrics,
     on_branch: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let pad = metrics_name_pad(m);
+    let separate = state.caption == Caption::Windows && label_width > 0.;
+    let open = state.branch_menu_open;
+    let label = div()
+        .relative()
+        .max_w(px(label_width))
+        .min_w_0()
+        .overflow_hidden()
+        .when(label_width > 0., |d| {
+            let text = crate::label::fitted(branch.clone());
+            d.child(if separate { text.branch() } else { text })
+        })
+        .child(state.branch_anchor.marker(pad));
     div()
         .id("branch-tag")
+        .group("branch-tag")
         // Above the toolbar's drag area, as the buttons are.
         .occlude()
         .flex()
         .items_center()
-        // The name button's form: the hovered background
-        // hangs outside the tag, which stays where it was
-        // measured (the owner's ask, 2026-12-08; Fleet's
-        // hovered tag not measured: an estimate).
         .h(px(m.toolbar_button))
         .ml(px(m.title_branch_gap - pad))
         .mr(px(-pad))
         .px(px(pad))
         .rounded(px(4. * m.zoom))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.ghost_hovered))
+        .when(!separate, |d| {
+            d.when(open, |d| d.bg(theme.ghost_hovered))
+                .hover(|s| s.bg(theme.ghost_hovered))
+        })
         .tooltip(Tooltip::text(format!("Current Branch: {branch}")))
         .on_click(move |_, window, cx| {
             if may_open(Button::Branch, cx) {
@@ -1073,20 +1094,22 @@ fn branch_tag(
         .child(icon("weep/switch-branch", m.icon_size, theme.icon_primary))
         .child(
             div()
-                .relative()
                 .ml(px(m.title_branch_icon_gap))
-                .max_w(px(label_width))
-                .min_w_0()
-                .overflow_hidden()
-                .when(label_width > 0., |d| {
-                    let label = crate::label::fitted(branch);
-                    d.child(if cfg!(target_os = "windows") {
-                        label.branch()
-                    } else {
-                        label
-                    })
+                .when(separate, |d| {
+                    let minimum = m.toolbar_button + m.toolbar_gap;
+                    let outset = pad.max((minimum - label_width) / 2.);
+                    d.h_full()
+                        .flex()
+                        .items_center()
+                        .min_w(px(minimum))
+                        .ml(px(m.title_branch_icon_gap - outset))
+                        .mr(px(-outset))
+                        .px(px(pad))
+                        .rounded(px(4. * m.zoom))
+                        .when(open, |d| d.bg(theme.ghost_hovered))
+                        .group_hover("branch-tag", |s| s.bg(theme.ghost_hovered))
                 })
-                .child(anchor.marker(pad)),
+                .child(label),
         )
 }
 
@@ -1286,16 +1309,7 @@ fn render_fleet(
         .branch
         .clone()
         .zip(fit.and_then(|f| f.branch))
-        .map(|(branch, label_width)| {
-            branch_tag(
-                branch,
-                label_width,
-                &state.branch_anchor,
-                theme,
-                m,
-                on_branch,
-            )
-        });
+        .map(|(branch, label_width)| branch_tag(branch, label_width, &state, theme, m, on_branch));
     let title = fit.map(|fit| {
         div()
             .absolute()
@@ -2242,6 +2256,10 @@ mod tests {
         let short = fit(960.).unwrap();
         assert_eq!(short.name, 56.);
         assert!((56. ..68.).contains(&short.branch.unwrap()));
+        for (window, button) in [(916., 55.), (960., 77.), (1000., 97.)] {
+            let label = fit(window).unwrap().branch.unwrap();
+            assert_eq!(label + 2. * m.workspace_name_pad, button);
+        }
         assert!((24. ..31.).contains(&fit(850.).unwrap().name));
         assert_eq!(
             fit(780.),

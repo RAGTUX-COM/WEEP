@@ -116,28 +116,6 @@ fn middle_cut(
     half: f32,
     cut: Cut,
 ) -> (usize, usize) {
-    if cut == Cut::Branch {
-        let (mut head, mut tail) = (0, text.len());
-        while head < tail {
-            let mut chars = text[head..tail].chars();
-            let left = head + chars.next().unwrap().len_utf8();
-            let right = tail - text[..tail].chars().next_back().unwrap().len_utf8();
-            if left <= right && x(left) + total - x(right) <= 2. * half {
-                head = left;
-                tail = right;
-                continue;
-            }
-            let prefix = x(left) + total - x(tail);
-            let suffix = x(head) + total - x(right);
-            if suffix <= 2. * half && (prefix > 2. * half || suffix >= prefix) {
-                tail = right;
-            } else if prefix <= 2. * half {
-                head = left;
-            }
-            break;
-        }
-        return (head, tail);
-    }
     let mut head = 0;
     for (ix, c) in text.char_indices() {
         let end = ix + c.len_utf8();
@@ -146,9 +124,13 @@ fn middle_cut(
         }
         head = end;
     }
+    let remaining = match cut {
+        Cut::Branch => 2. * half - x(head),
+        _ => half,
+    };
     let mut tail = text.len();
     for (ix, _) in text.char_indices().rev() {
-        if ix < head || total - x(ix) > half {
+        if ix < head || total - x(ix) > remaining {
             break;
         }
         tail = ix;
@@ -295,8 +277,7 @@ impl Element for Fitted {
                     None,
                 )
                 .width;
-            let slack = if self.cut == Cut::Branch { SLACK } else { 0. };
-            let half = (f32::from(room) + slack - f32::from(ellipsis)) / 2.;
+            let half = f32::from(room - ellipsis) / 2.;
             let line = &layout.line;
             let (head, tail) = middle_cut(
                 &self.text,
@@ -427,6 +408,23 @@ mod tests {
             let (head, tail) = middle_cut(text, x, x(text.len()), room / 2., Cut::Branch);
             assert_eq!((&text[..head], &text[tail..]), (start, end));
         }
+    }
+
+    #[test]
+    fn a_narrow_branch_prefix_leaves_room_for_the_last_wide_letter() {
+        let text = "ii/main/W";
+        let x = |ix| {
+            text[..ix]
+                .chars()
+                .map(|c| match c {
+                    'i' => 3.,
+                    'W' => 12.,
+                    _ => 8.,
+                })
+                .sum::<f32>()
+        };
+        let (head, tail) = middle_cut(text, x, x(text.len()), 9., Cut::Branch);
+        assert_eq!((&text[..head], &text[tail..]), ("ii", "W"));
     }
 
     #[test]
