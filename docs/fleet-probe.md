@@ -8560,9 +8560,14 @@ background covers the name and leaves the branch icon outside it. At
 1264 px and 150% the title reads `Orchard` and `fea…ples`. At 170% it
 reads `Orc…` and `…s`. Include the rounded stroke in the width budget.
 
-Switch between Global and Orchard in Settings at 110%. The active buttons
-measure 64 and 76 px with 10 px on either side of the ink. At a window
-width of 928 px Fleet's Theme field shrinks to about 51 px. Its menu
+At the same eight zoom levels Global measures 45, 51, 58, 64, 70, 74,
+86 and 98 px across. WEEP estimates the reserved label size at 13.28
+times zoom and centres the actual glyphs within it. Switch between
+Global and Orchard at 110%. The active buttons measure 64 and 76 px
+with 10 px on either side of the ink. In a 1264 px window the 792 px
+column leaves 25 px on the left and 24 on the right.
+
+At a window width of 928 px Fleet's Theme field shrinks to about 51 px. Its menu
 still opens 124 px wide against the right edge. The category pitches at
 90, 100, 110, 120 and 130% are 30, 34, 38, 41 and 44 px. In the 1264 px
 window at 170% Fleet clips some dropdown values. WEEP narrows the tree
