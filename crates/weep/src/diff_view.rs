@@ -1123,19 +1123,19 @@ impl DiffView {
                     current.keep_open(prior);
                 }
             }
-            if let Some(mut marks) = self.loaded_file(&key).ok().and_then(|file| {
-                gutter::Marks::new(
-                    file.index.as_ref().ok()?,
-                    file.new.as_deref(),
+            if let Ok(Loaded {
+                index: Ok(index),
+                new: disk,
+                ..
+            }) = self.loaded_file(&key)
+            {
+                gutter::mark_rows(
+                    &mut current.paired,
+                    &changes,
+                    index,
+                    disk.as_deref(),
                     new.as_deref(),
-                )
-            }) {
-                let count = current.paired.len();
-                for (i, row) in current.paired.iter_mut().enumerate() {
-                    if let DiffRow::Pair { new, marker, .. } = row {
-                        *marker = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
-                    }
-                }
+                );
             }
         }
         self.rows.insert(key.clone(), rows);

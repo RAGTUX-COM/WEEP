@@ -2,7 +2,7 @@
 //! HEAD-to-document change can also contain lines already staged.
 
 use super::{DiffRow, Metrics};
-use weep_git::{IndexDiff, PatchHunk};
+use weep_git::{Change, IndexDiff, PatchHunk, Staging};
 
 /// Distances from the centre divider. Keep the two columns independent:
 /// only the right column has to make room for a staging checkbox.
@@ -80,6 +80,37 @@ pub(super) enum Mark {
     Deletion {
         after: bool,
     },
+}
+
+pub(super) fn mark_rows(
+    rows: &mut [DiffRow],
+    changes: &[Change],
+    index: &IndexDiff,
+    disk: Option<&str>,
+    shown: Option<&str>,
+) {
+    let Some(mut marks) = Marks::new(index, disk, shown) else {
+        return;
+    };
+    let count = rows.len();
+    let mut partial = false;
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let DiffRow::Pair {
+            new,
+            hunk,
+            marker,
+            look,
+            ..
+        } = row
+        {
+            if let Some(h) = *hunk {
+                partial = changes.get(h).and_then(|c| index.staging(c)) == Some(Staging::Partly);
+            }
+            let mark = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
+            // A staged edit undone on disk can have no HEAD-to-disk checkbox.
+            *marker = mark.filter(|_| partial || look.is_none());
+        }
+    }
 }
 
 /// Both the patch and the visible right-hand line numbers are in order.
@@ -175,6 +206,47 @@ mod tests {
             unstaged: parse_patches(patch.as_bytes()).pop(),
             ..IndexDiff::default()
         }
+    }
+
+    #[test]
+    fn separate_changes_do_not_duplicate_the_checkbox_in_the_gutter() {
+        use super::super::{DiffView, Skin};
+        let disk = Some("A\nB\nc\nD");
+        let (mut rows, changes) =
+            DiffView::split_rows(Some("a\nb\nc\nd"), disk, None, vec![], vec![], Skin::Fleet);
+        let mut diff = index("@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n+D\n");
+        diff.staged = index("@@ -1 +1 @@\n-a\n+A\n").unstaged;
+        mark_rows(&mut rows.paired, &changes, &diff, disk, disk);
+        let marked: Vec<_> = rows
+            .paired
+            .iter()
+            .filter_map(|row| match row {
+                DiffRow::Pair {
+                    new: Some(line),
+                    marker: Some(_),
+                    ..
+                } => Some(line.number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marked, [2]);
+    }
+
+    #[test]
+    fn unstaged_insertions_and_deletions_need_only_their_own_checkbox() {
+        use super::super::{DiffView, Skin};
+        let disk = Some("new\na\nb\nd");
+        let (mut rows, changes) =
+            DiffView::split_rows(Some("a\nb\nc\nd"), disk, None, vec![], vec![], Skin::Fleet);
+        let diff = index("@@ -0,0 +1 @@\n+new\n@@ -3 +3,0 @@\n-c\n");
+        mark_rows(&mut rows.paired, &changes, &diff, disk, disk);
+        assert!(rows.paired.iter().all(|row| !matches!(
+            row,
+            DiffRow::Pair {
+                marker: Some(_),
+                ..
+            }
+        )));
     }
 
     #[test]
