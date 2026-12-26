@@ -15,6 +15,12 @@ pub(super) struct Columns {
     pub text_start: f32,
 }
 
+pub(super) fn file_number_width(m: &Metrics, lines: usize, advance: f32) -> f32 {
+    let digits = lines.max(1).ilog10() + 1;
+    (m.diff_new_number_right - crate::theme::metrics::CONTROL_BORDER)
+        .max((advance * digits as f32).ceil() + m.diff_wash_inset)
+}
+
 pub(super) fn digits(rows: &[DiffRow]) -> usize {
     rows.iter()
         .filter_map(|row| match row {
@@ -137,6 +143,8 @@ mod tests {
         assert!(c.old_width >= 84. && c.new_width >= 84.);
         assert!(c.new_end > c.new_width && c.text_start > c.new_end);
         assert!(c.old_gap > 0.);
+        assert!(file_number_width(&m, 100_000, 14.) > 84.);
+        assert_eq!(file_number_width(&m, 1, 9.), file_number_width(&m, 99, 9.));
     }
 
     #[test]

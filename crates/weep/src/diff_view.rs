@@ -171,6 +171,12 @@ struct Side {
     runs: Vec<TextRun>,
 }
 
+impl Side {
+    fn styled(&self) -> StyledText {
+        StyledText::new(self.text.clone()).with_runs(self.runs.clone())
+    }
+}
+
 enum DiffRow {
     /// A line on either side; `changed` washes the row. The first row of
     /// each change carries its index (`hunk`), where its checkbox sits.
@@ -207,6 +213,23 @@ struct RowLook {
     last: bool,
     old_words: Vec<(std::ops::Range<usize>, Tone)>,
     new_words: Vec<(std::ops::Range<usize>, Tone)>,
+}
+
+struct CardRows {
+    paired: Vec<DiffRow>,
+    whole: Option<(Tone, usize)>,
+}
+
+impl CardRows {
+    fn new(paired: Vec<DiffRow>, old: Option<&str>, new: Option<&str>) -> Self {
+        let visible = |text: &str| paired.len() + usize::from(has_final_line(text));
+        let whole = match (old, new) {
+            (None, Some(text)) => Some((Tone::Added, visible(text))),
+            (Some(text), None) => Some((Tone::Deleted, visible(text))),
+            _ => None,
+        };
+        Self { paired, whole }
+    }
 }
 
 struct CardColumns {
@@ -479,7 +502,7 @@ pub struct DiffView {
     custom_title: Option<String>,
     sources: Vec<DiffSource>,
     expanded: OpenCards,
-    rows: HashMap<String, Vec<DiffRow>>,
+    rows: HashMap<String, CardRows>,
     /// The open cards' changes, by key, in the order of the rows' `hunk`.
     changes: HashMap<String, Vec<Change>>,
     /// The open cards of conflicted files shown in three panes, by key.
@@ -1083,8 +1106,8 @@ impl DiffView {
                 new.as_deref(),
             )
         }) {
-            let count = rows.len();
-            for (i, row) in rows.iter_mut().enumerate() {
+            let count = rows.paired.len();
+            for (i, row) in rows.paired.iter_mut().enumerate() {
                 if let DiffRow::Pair { new, marker, .. } = row {
                     *marker = marks.at(new.as_ref().map(|side| side.number), i + 1 == count);
                 }
@@ -1108,7 +1131,7 @@ impl DiffView {
         hunks: Option<&[weep_git::Hunk]>,
         language: Option<Language>,
         cx: &App,
-    ) -> (Vec<DiffRow>, Vec<Change>) {
+    ) -> (CardRows, Vec<Change>) {
         let theme = cx.global::<Theme>();
         let mut old_lines = old.map(lines).unwrap_or_default();
         let mut new_lines = new.map(lines).unwrap_or_default();
@@ -1162,7 +1185,7 @@ impl DiffView {
         if final_line {
             line_end::finish(&mut rows);
         }
-        (rows, changes)
+        (CardRows::new(rows, old, new), changes)
     }
 
     /// Only dirty documents override the working tree, keyed by path.
@@ -1417,21 +1440,21 @@ fn lines(text: &str) -> Vec<Line> {
     out
 }
 
+fn has_final_line(text: &str) -> bool {
+    text.ends_with('\n') || text.is_empty()
+}
+
 /// The empty last line an editor shows after a final newline; appended
 /// after the diff so that both texts' phantoms pair as context (Fleet's
 /// shot numbers the row after an added last line, no checkbox).
 fn phantom(text: &str) -> Option<Line> {
-    (text.ends_with('\n') || text.is_empty()).then(|| Line {
+    has_final_line(text).then(|| Line {
         text: String::new(),
         start: text.len(),
         end: text.len(),
     })
 }
 
-/// Both texts' phantoms, when both texts are there. A new or deleted file
-/// has one side only: its phantom would be a change of its own, a row
-/// with a checkbox and one line too many in the count (seen on a screen:
-/// an untracked one-line file showed "+2" and an empty added row 2).
 fn phantoms(old: Option<&str>, new: Option<&str>) -> (Option<Line>, Option<Line>) {
     match (old, new) {
         (Some(old), Some(new)) => (phantom(old), phantom(new)),
@@ -2092,37 +2115,19 @@ impl DiffView {
             .child(header);
         if open {
             card = card.child(div().h(px(m.diff_strip)).flex_shrink_0());
-            let body =
-                match merge_card {
-                    Some(merge) => self.merge_body(ix, merge, theme, m, cx),
-                    None if display.is_some() && rows.is_none() => self
-                        .read_message(ix, theme)
-                        .px(px(m.diff_card_inset))
-                        .into_any_element(),
-                    None => {
-                        let rows = rows.map(Vec::as_slice).unwrap_or_default();
-                        let columns = CardColumns {
-                            gutter: gutter::Columns::new(
-                                m,
-                                gutter::digits(rows),
-                                self.advance,
-                                source.entry.is_some() && !merging,
-                            ),
-                            old: Default::default(),
-                            new: Default::default(),
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .font(gpui::font(theme.mono_font.clone()))
-                            .text_size(px(font_size))
-                            .line_height(px(m.diff_row))
-                            .children(rows.iter().enumerate().map(|(r, row)| {
-                                self.render_row((ix, r), row, &columns, theme, m, cx)
-                            }))
-                            .into_any_element()
-                    }
-                };
+            let body = match merge_card {
+                Some(merge) => self.merge_body(ix, merge, theme, m, cx),
+                None if display.is_some() && rows.is_none() => self
+                    .read_message(ix, theme)
+                    .px(px(m.diff_card_inset))
+                    .into_any_element(),
+                None => self
+                    .render_lines(ix, rows, source.entry.is_some() && !merging, theme, m, cx)
+                    .font(gpui::font(theme.mono_font.clone()))
+                    .text_size(px(font_size))
+                    .line_height(px(m.diff_row))
+                    .into_any_element(),
+            };
             card = card.child(if merge_card.is_none() {
                 // The stroke grows inward over the row ends. The space
                 // reserved for it stays one logical pixel on each side.
@@ -2148,6 +2153,103 @@ impl DiffView {
         card.into_any_element()
     }
 
+    fn render_lines(
+        &self,
+        card: usize,
+        rows: Option<&CardRows>,
+        staging: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let body = div().flex().flex_col();
+        let Some(rows) = rows else { return body };
+        if let Some((tone, count)) = rows.whole {
+            let width = gutter::file_number_width(m, count, self.advance);
+            return body.bg(tone.wash(theme)).children((0..count).map(|r| {
+                let side = match rows.paired.get(r) {
+                    Some(DiffRow::Pair { old, new, .. }) => old.as_ref().or(new.as_ref()),
+                    _ => None,
+                };
+                self.text_row(card, r, side, None, m, cx)
+                    .child(
+                        div()
+                            .w(px(width))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .text_color(theme.line_number)
+                            .child(SharedString::from((r + 1).to_string())),
+                    )
+                    .child(
+                        div()
+                            .ml(px(m.diff_file_number_gap))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(theme.editor_text)
+                            .children(side.map(Side::styled)),
+                    )
+            }));
+        }
+        let columns = CardColumns {
+            gutter: gutter::Columns::new(m, gutter::digits(&rows.paired), self.advance, staging),
+            old: Default::default(),
+            new: Default::default(),
+        };
+        body.children(
+            rows.paired
+                .iter()
+                .enumerate()
+                .map(|(r, row)| self.render_row((card, r), row, &columns, theme, m, cx)),
+        )
+    }
+
+    fn text_row(
+        &self,
+        card: usize,
+        row: usize,
+        side: Option<&Side>,
+        change: Option<usize>,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let generation = self.load_generation;
+        let focus = self.focus_handle.clone();
+        let current = cx.entity();
+        let menu = cx.entity();
+        let text = side.map(|s| s.text.clone()).unwrap_or_default();
+        div()
+            .id(ElementId::NamedInteger(
+                format!("diff-row-{card}").into(),
+                row as u64,
+            ))
+            .min_h(px(m.diff_row))
+            .flex_shrink_0()
+            .flex()
+            .items_stretch()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus, cx);
+                current.update(cx, |this, cx| {
+                    if this.load_generation != generation {
+                        return;
+                    }
+                    this.pending_expand = None;
+                    this.cursor = Some(card);
+                    this.docs.current = change.map(|c| (card, c));
+                    cx.notify();
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                menu.update(cx, |_, cx| {
+                    cx.emit(DiffViewEvent::ContextMenu {
+                        position: event.position,
+                        text: text.to_string(),
+                    })
+                });
+            })
+    }
+
     /// One row of the side-by-side diff, or the wavy fold between runs.
     fn render_row(
         &self,
@@ -2158,13 +2260,15 @@ impl DiffView {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let id = ElementId::NamedInteger(format!("diff-row-{card}").into(), r as u64);
         let columns = &layout.gutter;
         match row {
             DiffRow::Collapsed(_) => {
                 let color = theme.separator;
                 div()
-                    .id(id)
+                    .id(ElementId::NamedInteger(
+                        format!("diff-row-{card}").into(),
+                        r as u64,
+                    ))
                     .h(px(m.diff_row))
                     .flex_shrink_0()
                     .child(
@@ -2184,12 +2288,6 @@ impl DiffView {
                 look,
                 changed,
             } => {
-                let text_of = new
-                    .as_ref()
-                    .or(old.as_ref())
-                    .map(|s| s.text.to_string())
-                    .unwrap_or_default();
-                let menu = cx.entity();
                 let entry = self.sources[card].entry.as_ref();
                 let stage = cx.entity();
                 let number = |side: &Side| {
@@ -2205,7 +2303,7 @@ impl DiffView {
                 let text = |side: &Side,
                             column: &highlights::Column,
                             words: &[(std::ops::Range<usize>, Tone)]| {
-                    let styled = StyledText::new(side.text.clone()).with_runs(side.runs.clone());
+                    let styled = side.styled();
                     let cell = div()
                         .relative()
                         .flex_1()
@@ -2403,33 +2501,7 @@ impl DiffView {
                     .as_ref()
                     .filter(|_| *changed && entry.is_some())
                     .map(|l| l.change);
-                let focus = self.focus_handle.clone();
-                let current = cx.entity();
-                div()
-                    .id(id)
-                    .min_h(px(m.diff_row))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_stretch()
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        current.update(cx, |this, cx| {
-                            if this.load_generation != generation {
-                                return;
-                            }
-                            this.pending_expand = None;
-                            this.cursor = Some(card);
-                            this.docs.current = change.map(|c| (card, c));
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                        let position = event.position;
-                        let text = text_of.clone();
-                        menu.update(cx, |_, cx| {
-                            cx.emit(DiffViewEvent::ContextMenu { position, text })
-                        });
-                    })
+                self.text_row(card, r, new.as_ref().or(old.as_ref()), change, m, cx)
                     .child(old_cell)
                     .child(
                         div()
@@ -2562,7 +2634,7 @@ impl DiffView {
                 break;
             };
             let open = self.expanded.contains(&source.key);
-            let rows = self.rows.get(&source.key);
+            let rows = self.rows.get(&source.key).map(|r| &r.paired);
             let end = start + self.tui_len(source);
             if end <= top || start > top + visible {
                 continue;
@@ -2620,7 +2692,7 @@ impl DiffView {
         let open = self.expanded.contains(&source.key);
         match self.merges.get(&source.key) {
             Some(card) if open => 2 + card.rows_len() + 1,
-            _ => tui_box_rows(open, self.rows.get(&source.key)),
+            _ => tui_box_rows(open, self.rows.get(&source.key).map(|r| &r.paired)),
         }
     }
 
@@ -3460,7 +3532,42 @@ mod tests {
     }
 
     #[test]
-    fn a_file_on_one_side_only_has_no_phantom_row() {
+    fn a_single_file_numbers_the_last_line_without_staging_it() {
+        for (text, visible, changes) in [
+            ("", 1, 0),
+            ("one", 1, 1),
+            ("one\n", 2, 1),
+            ("one\r\ntwo\r\n", 3, 2),
+            ("\n\n", 3, 2),
+        ] {
+            for added in [true, false] {
+                let old = (!added).then_some(text);
+                let new = added.then_some(text);
+                let ops = (0..lines(text).len())
+                    .map(|i| {
+                        if added {
+                            LineOp::Add(i)
+                        } else {
+                            LineOp::Remove(i)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let rows = CardRows::new(build_rows(&ops, |_| (None, None)), old, new);
+                let tone = if added { Tone::Added } else { Tone::Deleted };
+                assert_eq!(rows.whole, Some((tone, visible)), "{text:?}");
+                assert_eq!(rows.paired.len(), changes);
+            }
+        }
+        assert!(CardRows::new(vec![], Some(""), Some("one\n"))
+            .whole
+            .is_none());
+        assert!(CardRows::new(vec![], Some("one\n"), Some(""))
+            .whole
+            .is_none());
+    }
+
+    #[test]
+    fn phantom_rows_are_paired_only_for_a_two_sided_diff() {
         let both = |old, new| {
             let (o, n) = phantoms(old, new);
             (o.is_some(), n.is_some())

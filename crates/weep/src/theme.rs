@@ -1100,6 +1100,7 @@ pub mod metrics {
     pub const DIFF_OLD_NUMBER_RIGHT: f32 = 22.;
     pub const DIFF_SEPARATOR: f32 = 2.;
     pub const DIFF_NEW_NUMBER_RIGHT: f32 = 35.33;
+    pub const DIFF_FILE_NUMBER_GAP: f32 = 11.;
     pub const DIFF_NEW_TEXT_X: f32 = 42.;
     pub const DIFF_NUMBER_WIDTH: f32 = 28.;
     pub const DIFF_OLD_GUTTER: f32 = 32.;
@@ -2718,6 +2719,7 @@ scaled_metrics!(
     diff_old_number_right = DIFF_OLD_NUMBER_RIGHT,
     diff_separator = DIFF_SEPARATOR,
     diff_new_number_right = DIFF_NEW_NUMBER_RIGHT,
+    diff_file_number_gap = DIFF_FILE_NUMBER_GAP,
     diff_new_text_x = DIFF_NEW_TEXT_X,
     diff_number_width = DIFF_NUMBER_WIDTH,
     diff_old_gutter = DIFF_OLD_GUTTER,
