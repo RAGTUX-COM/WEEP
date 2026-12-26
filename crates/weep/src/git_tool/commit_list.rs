@@ -79,19 +79,37 @@ fn commit_at_cursor(commits: &[&Commit], selected: Option<&str>) -> Option<(usiz
     Some((ix, CommitKey::from(*commits.get(ix)?)))
 }
 
+pub(super) struct CommitCursor {
+    pub(super) focus: FocusHandle,
+    pub(super) id: Option<String>,
+    anchor: crate::list::Anchor,
+}
+
+impl CommitCursor {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            id: None,
+            anchor: Default::default(),
+        }
+    }
+}
+
 pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
-    fn commit_focus(&self) -> &FocusHandle;
-    fn commit_anchor(&self) -> &crate::list::Anchor;
-    fn selected_id(&self) -> Option<&str>;
-    fn select_commit(&mut self, id: String);
+    fn active_lane(&self) -> Lane;
+    fn cursor(&self, lane: Lane) -> &CommitCursor;
+    fn select_commit(&mut self, lane: Lane, id: String);
+    fn selected_id(&self) -> Option<&str> {
+        self.cursor(self.active_lane()).id.as_deref()
+    }
     fn visible_commits(&self, cx: &App) -> Vec<&Commit>;
     fn reveal_commit_row(&mut self, ix: usize, cx: &App);
     fn preview_path(&self, _: &str) -> Option<PathBuf> {
         None
     }
 
-    fn open_commit(&mut self, key: CommitKey, pin: bool, cx: &mut Context<Self>) {
-        self.select_commit(key.id.clone());
+    fn open_commit(&mut self, lane: Lane, key: CommitKey, pin: bool, cx: &mut Context<Self>) {
+        self.select_commit(lane, key.id.clone());
         let path = self.preview_path(&key.id);
         cx.emit(CommitAction::Open { key, path, pin });
         cx.notify();
@@ -106,13 +124,13 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
             return;
         };
         self.reveal_commit_row(ix, cx);
-        self.open_commit(key, false, cx);
+        self.open_commit(self.active_lane(), key, false, cx);
     }
 
     fn open_selected(&mut self, pin: bool, cx: &mut Context<Self>) {
         if let Some((ix, key)) = commit_at_cursor(&self.visible_commits(cx), self.selected_id()) {
             self.reveal_commit_row(ix, cx);
-            self.open_commit(key, pin, cx);
+            self.open_commit(self.active_lane(), key, pin, cx);
         }
     }
 
@@ -121,19 +139,20 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
         else {
             return;
         };
-        self.commit_focus().focus(window, cx);
-        self.select_commit(key.id.clone());
+        let lane = self.active_lane();
+        self.cursor(lane).focus.focus(window, cx);
+        self.select_commit(lane, key.id.clone());
         self.reveal_commit_row(ix, cx);
         cx.notify();
         // Frame callbacks run before layout. Let the selected row scroll
         // into view and record its anchor before positioning the menu.
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |this, window, cx| {
-                if this.commit_focus().is_focused(window)
+                if this.cursor(lane).focus.is_focused(window)
                     && this.selected_id() == Some(key.id.as_str())
                     && this.visible_commits(cx).iter().any(|c| c.id == key.id)
                 {
-                    let at = this.commit_anchor().at(Default::default());
+                    let at = this.cursor(lane).anchor.at(Default::default());
                     if at.y > px(0.) {
                         cx.emit(CommitAction::Menu { key, at });
                     }
@@ -144,6 +163,7 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
 
     fn hit_area(
         &self,
+        lane: Lane,
         row: gpui::Stateful<gpui::Div>,
         commit: &Commit,
         cx: &Context<Self>,
@@ -154,19 +174,19 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
         let target = key.clone();
         row.relative()
             .cursor_pointer()
-            .when(self.selected_id() == Some(&key.id), |d| {
-                d.child(self.commit_anchor().child())
+            .when(self.cursor(lane).id.as_ref() == Some(&key.id), |d| {
+                d.child(self.cursor(lane).anchor.child())
             })
             .on_click(move |event, window, cx| {
                 open.update(cx, |this, cx| {
-                    this.commit_focus().focus(window, cx);
-                    this.open_commit(key.clone(), event.click_count() > 1, cx);
+                    this.cursor(lane).focus.focus(window, cx);
+                    this.open_commit(lane, key.clone(), event.click_count() > 1, cx);
                 });
             })
             .on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
                 menu.update(cx, |this, cx| {
-                    this.commit_focus().focus(window, cx);
+                    this.cursor(lane).focus.focus(window, cx);
                     cx.emit(CommitAction::Menu {
                         key: target.clone(),
                         at: event.position,
@@ -177,31 +197,31 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
 }
 
 impl CommitList for GitTool {
-    fn commit_focus(&self) -> &FocusHandle {
-        &self.stops.commits
+    fn active_lane(&self) -> Lane {
+        self.focused_commits.unwrap_or(Lane::Local)
     }
-    fn commit_anchor(&self) -> &crate::list::Anchor {
-        &self.commit_anchor
+    fn cursor(&self, lane: Lane) -> &CommitCursor {
+        if lane == Lane::Incoming {
+            &self.incoming_cursor
+        } else {
+            &self.local_cursor
+        }
     }
-    fn selected_id(&self) -> Option<&str> {
-        self.selected_commit.as_deref()
-    }
-    fn select_commit(&mut self, id: String) {
+    fn select_commit(&mut self, lane: Lane, id: String) {
         self.head_open = None;
-        self.selected_commit = Some(id);
+        if lane == Lane::Incoming {
+            self.incoming_cursor.id = Some(id);
+        } else {
+            self.local_cursor.id = Some(id);
+        }
     }
-    fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
-        if Skin::current(cx) == Skin::Tui || !self.has_sync_rows() {
-            return self.commits.iter().collect();
+    fn visible_commits(&self, _: &App) -> Vec<&Commit> {
+        match self.active_lane() {
+            Lane::Incoming | Lane::Outgoing => self.sync.visible(self.active_lane()),
+            _ => &self.commits,
         }
-        let mut commits = Vec::new();
-        if !self.sync.closed_local {
-            commits.extend(self.sync.outgoing.iter());
-        }
-        if self.sync.open_remote {
-            commits.extend(self.sync.incoming.iter());
-        }
-        commits
+        .iter()
+        .collect()
     }
 
     fn reveal_commit_row(&mut self, ix: usize, cx: &App) {
@@ -214,8 +234,7 @@ impl CommitList for GitTool {
                 visible,
             );
         } else if self.has_sync_rows() {
-            let incoming = self.sync.closed_local || ix >= self.sync.outgoing.len();
-            reveal_git_row(&self.sync_scroll, 1 + ix + usize::from(incoming));
+            reveal_git_row(&self.sync_scroll, self.sync.row(self.active_lane(), ix));
         } else {
             reveal_git_row(&self.commits_scroll, ix);
         }
@@ -296,20 +315,17 @@ impl GitTool {
 }
 
 impl CommitList for HistoryTool {
-    fn commit_focus(&self) -> &FocusHandle {
-        &self.focus_handle
+    fn active_lane(&self) -> Lane {
+        Lane::History
     }
-    fn commit_anchor(&self) -> &crate::list::Anchor {
-        &self.commit_anchor
+    fn cursor(&self, _: Lane) -> &CommitCursor {
+        &self.cursor
     }
-    fn selected_id(&self) -> Option<&str> {
-        self.revealed.as_deref()
-    }
-    fn select_commit(&mut self, id: String) {
+    fn select_commit(&mut self, _: Lane, id: String) {
         if self.selected_id() != Some(&id) {
             self.details = None;
         }
-        self.revealed = Some(id);
+        self.cursor.id = Some(id);
     }
     fn visible_commits(&self, cx: &App) -> Vec<&Commit> {
         self.shown(cx)
@@ -414,10 +430,10 @@ impl HistoryTool {
             .selected_id()
             .is_some_and(|id| !self.is_selected(id, cx))
         {
-            self.revealed = None;
+            self.cursor.id = None;
             self.details = None;
         }
-        self.reveal_pending = self.revealed.is_some();
+        self.reveal_pending = self.cursor.id.is_some();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.tui_scroll.top = 0;
         cx.notify();
@@ -463,10 +479,35 @@ pub(super) enum Lane {
     Incoming,
 }
 
+impl Lane {
+    fn is_grouped(self) -> bool {
+        matches!(self, Self::Outgoing | Self::Incoming)
+    }
+
+    pub(super) fn step(
+        self,
+        selected: Option<usize>,
+        len: usize,
+        mv: crate::list::Move,
+        page: usize,
+    ) -> Option<usize> {
+        use crate::list::{wrap, Move};
+        if self.is_grouped() {
+            match mv {
+                Move::Down | Move::Up => return wrap(selected, len, mv == Move::Down),
+                Move::PageDown => return len.checked_sub(1),
+                Move::PageUp => return (len > 0).then_some(0),
+                _ => {}
+            }
+        }
+        crate::list::step(selected, len, mv, page)
+    }
+}
+
 pub(super) fn commit_rows<'a, T: CommitList>(
     source: &T,
     lane: Lane,
-    commits: impl ExactSizeIterator<Item = &'a Commit>,
+    commits: impl ExactSizeIterator<Item = &'a Commit> + Clone,
     theme: &Theme,
     m: &Metrics,
     window: &Window,
@@ -474,7 +515,8 @@ pub(super) fn commit_rows<'a, T: CommitList>(
 ) -> Vec<gpui::AnyElement> {
     let count = commits.len();
     let history = lane == Lane::History;
-    let focus = source.commit_focus().is_focused(window);
+    let cursor = source.cursor(lane);
+    let focus = cursor.focus.is_focused(window);
     let gap = m.git_rows_gap;
     let h = m.history_commit_height;
     let line = m.history_commit_line;
@@ -524,7 +566,12 @@ pub(super) fn commit_rows<'a, T: CommitList>(
         Lane::Outgoing => "git-out",
         Lane::Incoming => "git-in",
     };
-    let current = source.selected_id();
+    let current = cursor.id.as_deref();
+    let stop = lane.is_grouped().then(|| {
+        current
+            .and_then(|id| commits.clone().position(|c| c.id == id))
+            .unwrap_or(0)
+    });
     commits
         .enumerate()
         .map(|(ix, commit)| {
@@ -541,6 +588,15 @@ pub(super) fn commit_rows<'a, T: CommitList>(
                 .flex_col()
                 .justify_center()
                 .rounded(px(m.popup_row_radius))
+                .when(stop == Some(ix), |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .track_focus(&cursor.focus)
+                            .child(focus_cycle::reveal(&cursor.focus)),
+                    )
+                })
                 .when(selected, |d| {
                     d.bg(if focus {
                         theme.list_bg_focused
@@ -577,7 +633,7 @@ pub(super) fn commit_rows<'a, T: CommitList>(
                     format!("{}, {}", commit.author, weep_git::format_iso(&commit.date)),
                     theme.text_secondary,
                 ));
-            source.hit_area(row, commit, cx).into_any_element()
+            source.hit_area(lane, row, commit, cx).into_any_element()
         })
         .collect()
 }
@@ -596,6 +652,39 @@ mod tests {
             body: "\nCheck fruit.\n\nСверить остатки.".into(),
             parents: vec![],
         }
+    }
+
+    #[test]
+    fn folded_branches_have_no_commit_stop_or_extra_scroll_rows() {
+        let mut sync = SyncState {
+            outgoing: vec![example(), example()],
+            incoming: vec![example()],
+            ..Default::default()
+        };
+        assert_eq!(sync.visible(Lane::Outgoing).len(), 2);
+        assert!(sync.visible(Lane::Incoming).is_empty());
+        assert_eq!(sync.row(Lane::Outgoing, 1), 2);
+        sync.open_remote = true;
+        assert_eq!(sync.visible(Lane::Incoming).len(), 1);
+        assert_eq!(sync.row(Lane::Incoming, 0), 4);
+        sync.closed_local = true;
+        assert!(sync.visible(Lane::Outgoing).is_empty());
+        assert_eq!(sync.row(Lane::Incoming, 0), 2);
+    }
+
+    #[test]
+    fn unsynced_arrows_and_pages_stay_in_the_focused_branch() {
+        use crate::list::Move::*;
+        for (lane, count) in [(Lane::Outgoing, 46), (Lane::Incoming, 13)] {
+            let last = count - 1;
+            assert_eq!(lane.step(Some(1), count, PageDown, 5), Some(last));
+            assert_eq!(lane.step(Some(last), count, PageUp, 5), Some(0));
+            assert_eq!(lane.step(Some(0), count, Up, 5), Some(last));
+            assert_eq!(lane.step(Some(last), count, Down, 5), Some(0));
+            assert_eq!(lane.step(None, count, Down, 5), Some(0));
+            assert_eq!(lane.step(None, 0, Up, 5), None);
+        }
+        assert_eq!(Lane::Local.step(Some(1), 46, PageDown, 5), Some(6));
     }
 
     #[test]

@@ -1,5 +1,23 @@
 use super::*;
 
+impl SyncState {
+    pub(super) fn visible(&self, lane: Lane) -> &[Commit] {
+        match lane {
+            Lane::Outgoing if !self.closed_local => &self.outgoing,
+            Lane::Incoming if self.open_remote && self.publish.is_none() => &self.incoming,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn row(&self, lane: Lane, ix: usize) -> usize {
+        if lane == Lane::Incoming {
+            2 + self.visible(Lane::Outgoing).len() + ix
+        } else {
+            1 + ix
+        }
+    }
+}
+
 fn push_subject(count: usize) -> String {
     match count {
         0 => "the current branch".into(),
@@ -206,7 +224,7 @@ impl GitTool {
                         div()
                             .id("git-commits")
                             .key_context(crate::list::context("GitCommits"))
-                            .track_focus(&st.commits)
+                            .track_focus(&self.local_cursor.focus)
                             .children(commits),
                         cx,
                     ),
@@ -444,17 +462,22 @@ impl GitTool {
             )
             .into_any_element()
         };
-        let commits =
-            |list: &[Commit], lane| commit_rows(self, lane, list.iter(), theme, m, window, cx);
+        let commits = |lane| {
+            commit_rows(
+                self,
+                lane,
+                self.sync.visible(lane).iter(),
+                theme,
+                m,
+                window,
+                cx,
+            )
+        };
         let mut body: Vec<gpui::AnyElement> = vec![branch_row(false)];
-        if !self.sync.closed_local {
-            body.extend(commits(&self.sync.outgoing, Lane::Outgoing));
-        }
+        body.extend(commits(Lane::Outgoing));
         if !publishing {
             body.push(branch_row(true));
-            if self.sync.open_remote {
-                body.extend(commits(&self.sync.incoming, Lane::Incoming));
-            }
+            body.extend(commits(Lane::Incoming));
         }
         git_section("git-commits-section", 0.)
             .child(header)
@@ -464,7 +487,6 @@ impl GitTool {
                     crate::list::keys(
                         div()
                             .id("git-sync")
-                            .track_focus(&st.commits)
                             .key_context(crate::list::context("GitCommits"))
                             .children(body),
                         cx,

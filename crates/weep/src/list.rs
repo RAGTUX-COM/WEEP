@@ -279,6 +279,9 @@ pub trait ListKeys: Sized + 'static {
     fn list_page(&self, _: &Window, _: &App) -> usize {
         PAGE
     }
+    fn list_step(&self, at: Option<usize>, len: usize, mv: Move, page: usize) -> Option<usize> {
+        step(at, len, mv, page)
+    }
     /// The list's own focus, for a list whose element holds other things
     /// that take keys (an embedded editor, a grid): the list's keys act
     /// only while this handle itself is focused and pass on otherwise, so
@@ -425,7 +428,7 @@ fn moved<T: ListKeys>(
         _ => PAGE,
     };
     // Moving the cursor can open a preview. Visit only the final row.
-    if let Some(to) = (0..times).fold(at, |at, _| step(at, len, mv, page)) {
+    if let Some(to) = (0..times).fold(at, |at, _| this.list_step(at, len, mv, page)) {
         this.list_set_cursor(to, window, cx);
     }
 }

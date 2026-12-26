@@ -23,7 +23,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
-use commit_list::{commit_rows, CommitList, Lane};
+use commit_list::{commit_rows, CommitCursor, CommitList, Lane};
 pub(crate) use commit_list::{CommitAction, CommitKey, GitEdit};
 use gpui::{
     div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
@@ -131,7 +131,6 @@ struct GitStops {
     pull_push: FocusHandle,
     local: FocusHandle,
     local_push: FocusHandle,
-    commits: FocusHandle,
     remote: FocusHandle,
     remote_pull: FocusHandle,
     push: FocusHandle,
@@ -151,7 +150,6 @@ impl GitStops {
             pull_push: cx.focus_handle(),
             local: cx.focus_handle(),
             local_push: cx.focus_handle(),
-            commits: cx.focus_handle(),
             remote: cx.focus_handle(),
             remote_pull: cx.focus_handle(),
             push: cx.focus_handle(),
@@ -328,9 +326,9 @@ pub struct GitTool {
     scroll: ScrollHandle,
     /// Unsynced commits on a branch without an upstream.
     commits_scroll: ScrollHandle,
-    selected_commit: Option<String>,
-    commit_anchor: crate::list::Anchor,
-    in_commits: bool,
+    local_cursor: CommitCursor,
+    incoming_cursor: CommitCursor,
+    focused_commits: Option<Lane>,
     /// The lower block's Pull & Push form, scrolled (Tab reveals its stops).
     sync_scroll: ScrollHandle,
     /// The tui skin's body in whole cells, as last laid out.
@@ -661,9 +659,9 @@ impl GitTool {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             commits_scroll: ScrollHandle::new(),
-            selected_commit: None,
-            commit_anchor: Default::default(),
-            in_commits: false,
+            local_cursor: CommitCursor::new(cx),
+            incoming_cursor: CommitCursor::new(cx),
+            focused_commits: None,
             sync_scroll: ScrollHandle::new(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
@@ -713,6 +711,8 @@ impl GitTool {
         let old = std::mem::replace(&mut self.entries, data.entries);
         cx.background_spawn(async move { drop(old) }).detach();
         if self.branch != data.branch || self.upstream != data.upstream {
+            self.local_cursor.id = None;
+            self.incoming_cursor.id = None;
             self.sync.closed_local = false;
             self.sync.open_remote = false;
         }
@@ -1222,7 +1222,7 @@ impl GitTool {
             out.push(self.focus_handle.clone());
             out.push(st.chip.clone());
             if !self.commits.is_empty() {
-                out.push(st.commits.clone());
+                out.push(self.local_cursor.focus.clone());
             }
             return out;
         }
@@ -1239,22 +1239,31 @@ impl GitTool {
             if self.can_push() {
                 out.push(st.local_push.clone());
             }
+            if !self.sync.visible(Lane::Outgoing).is_empty() {
+                out.push(self.local_cursor.focus.clone());
+            }
             if !self.sync.incoming.is_empty() {
                 out.push(st.remote.clone());
             }
             out.push(st.remote_pull.clone());
+            if !self.sync.visible(Lane::Incoming).is_empty() {
+                out.push(self.incoming_cursor.focus.clone());
+            }
         } else if !rebasing && self.sync.publish.is_some() {
             out.push(st.remote.clone());
             out.push(st.push.clone());
             if !self.sync.outgoing.is_empty() {
                 out.push(st.local.clone());
             }
+            if !self.sync.visible(Lane::Outgoing).is_empty() {
+                out.push(self.local_cursor.focus.clone());
+            }
         } else if !rebasing {
             out.push(st.push.clone());
             out.push(st.chip.clone());
-        }
-        if !rebasing && !self.visible_commits(cx).is_empty() {
-            out.push(st.commits.clone());
+            if !self.commits.is_empty() {
+                out.push(self.local_cursor.focus.clone());
+            }
         }
         out
     }
@@ -1338,15 +1347,24 @@ fn tui_file_item(ix: usize, counts: impl Iterator<Item = usize>) -> (usize, usiz
 
 impl crate::list::ListKeys for GitTool {
     fn list_focus(&self) -> Option<FocusHandle> {
-        Some(if self.in_commits {
-            self.stops.commits.clone()
-        } else {
-            self.focus_handle.clone()
+        Some(match self.focused_commits {
+            Some(lane) => self.cursor(lane).focus.clone(),
+            None => self.focus_handle.clone(),
         })
     }
 
+    fn list_step(
+        &self,
+        at: Option<usize>,
+        len: usize,
+        mv: crate::list::Move,
+        page: usize,
+    ) -> Option<usize> {
+        self.active_lane().step(at, len, mv, page)
+    }
+
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return self.visible_commits(cx).len();
         }
         self.nav_rows(cx).len()
@@ -1354,10 +1372,15 @@ impl crate::list::ListKeys for GitTool {
     fn list_page(&self, window: &Window, cx: &App) -> usize {
         if Skin::current(cx) == Skin::Tui {
             let (files, commits) = self.tui_heights(cx);
-            return if self.in_commits { commits } else { files }.max(1);
+            return if self.focused_commits.is_some() {
+                commits
+            } else {
+                files
+            }
+            .max(1);
         }
         let m = Metrics::for_window(window, cx);
-        if !self.in_commits {
+        if self.focused_commits.is_none() {
             return git_page(self.scroll.bounds().size.height, file_height(&m));
         }
         let scroll = if self.has_sync_rows() {
@@ -1368,15 +1391,15 @@ impl crate::list::ListKeys for GitTool {
         git_page(scroll.bounds().size.height, m.history_commit_height)
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        if self.in_commits {
-            let id = self.selected_commit.as_deref()?;
+        if self.focused_commits.is_some() {
+            let id = self.selected_id()?;
             return self.visible_commits(cx).iter().position(|c| c.id == id);
         }
         let rows = self.nav_rows(cx);
         self.nav_cursor(&rows)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return self.move_commit(ix, cx);
         }
         let rows = self.nav_rows(cx);
@@ -1415,7 +1438,7 @@ impl crate::list::ListKeys for GitTool {
     }
     /// Left closes a folder's row, or goes up to its folder.
     fn list_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return;
         }
         let rows = self.nav_rows(cx);
@@ -1434,7 +1457,7 @@ impl crate::list::ListKeys for GitTool {
     }
     /// Right opens a folder's row.
     fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return;
         }
         if let Some(NavRow::Folder(group, dir, _)) = self.selected_row(cx) {
@@ -1446,7 +1469,7 @@ impl crate::list::ListKeys for GitTool {
     /// Enter: the Changed Files tab on the file, focused (Fleet's Enter,
     /// `fixes/f23-git-enter.png`); a folder opens or closes.
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return self.open_selected(true, cx);
         }
         match self.selected_row(cx) {
@@ -1456,7 +1479,7 @@ impl crate::list::ListKeys for GitTool {
         }
     }
     fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             self.commit_menu(window, cx);
         } else if let Some(NavRow::File(FileGroup::Changes, path)) = self.selected_row(cx) {
             self.keyboard_file_menu(path, window, cx);
@@ -1468,7 +1491,7 @@ impl crate::list::ListKeys for GitTool {
         self.list_confirm(window, cx);
     }
     fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             self.open_selected(false, cx);
         } else {
             cx.propagate();
@@ -1477,7 +1500,7 @@ impl crate::list::ListKeys for GitTool {
     /// Space stages the file or unstages it (the keyboard probe), a
     /// folder's files all at once.
     fn list_toggle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return self.open_selected(false, cx);
         }
         if self.conflicts() > 0 {
@@ -1491,7 +1514,7 @@ impl crate::list::ListKeys for GitTool {
     }
     /// F4 opens the file itself, not its diff (the keyboard probe).
     fn list_navigate_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.in_commits {
+        if self.focused_commits.is_some() {
             return self.open_selected(true, cx);
         }
         if let Some(NavRow::File(group, path)) = self.selected_row(cx) {
@@ -1590,8 +1613,19 @@ fn git_list(
 
 impl Render for GitTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.in_commits = self.stops.commits.is_focused(window);
-        if Skin::current(cx) == Skin::Tui {
+        let tui = Skin::current(cx) == Skin::Tui;
+        self.focused_commits = if self.local_cursor.focus.is_focused(window) {
+            Some(if !tui && self.has_sync_rows() {
+                Lane::Outgoing
+            } else {
+                Lane::Local
+            })
+        } else if self.incoming_cursor.focus.is_focused(window) && !tui {
+            Some(Lane::Incoming)
+        } else {
+            None
+        };
+        if tui {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
@@ -2224,7 +2258,7 @@ pub struct HistoryTool {
     /// meanwhile runs after it.
     refreshing: bool,
     refresh_again: bool,
-    focus_handle: FocusHandle,
+    cursor: CommitCursor,
     scroll: ScrollHandle,
     /// The tui skin's body in whole cells, as last laid out.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
@@ -2232,10 +2266,6 @@ pub struct HistoryTool {
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first visible commit (rule 6: whole rows).
     tui_scroll: RowScroll,
-    /// M12: the commit Goto chose, washed, and whether the list has still
-    /// to scroll to it; the commits read, at least [`HISTORY_LIMIT`].
-    revealed: Option<String>,
-    commit_anchor: crate::list::Anchor,
     details: Option<Entity<CommitDetails>>,
     details_grouped: bool,
     reveal_pending: bool,
@@ -2281,13 +2311,11 @@ impl HistoryTool {
             parents: Parents::new(),
             refreshing: false,
             refresh_again: false,
-            focus_handle: cx.focus_handle(),
+            cursor: CommitCursor::new(cx),
             scroll: ScrollHandle::new(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
-            revealed: None,
-            commit_anchor: Default::default(),
             details: None,
             details_grouped: false,
             reveal_pending: false,
@@ -2306,7 +2334,7 @@ impl HistoryTool {
     pub fn reveal_commit(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
         self.unfilter(None, cx);
         self.limit = HISTORY_LIMIT.max(index + 1);
-        self.revealed = Some(id);
+        self.cursor.id = Some(id);
         self.reveal_pending = true;
         self.refresh(cx);
     }
@@ -2482,7 +2510,7 @@ impl HistoryTool {
                 }
                 this.branch = branch;
                 if std::mem::take(&mut this.reveal_tip) {
-                    this.revealed = log.commits.first().map(|c| c.id.clone());
+                    this.cursor.id = log.commits.first().map(|c| c.id.clone());
                 }
                 this.log = log;
                 this.parents = parents;
@@ -2490,7 +2518,7 @@ impl HistoryTool {
                     .selected_id()
                     .is_some_and(|id| !this.is_selected(id, cx))
                 {
-                    this.revealed = None;
+                    this.cursor.id = None;
                     this.details = None;
                 }
                 if again {
@@ -2518,7 +2546,7 @@ impl HistoryTool {
     fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let mut out = vec![self.search.read(cx).focus_handle(cx)];
         out.extend(self.chip_focus.iter().cloned());
-        out.push(self.focus_handle.clone());
+        out.push(self.cursor.focus.clone());
         if let Some(details) = self
             .details
             .as_ref()
@@ -2583,7 +2611,7 @@ impl crate::list::ListKeys for HistoryTool {
         )
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        let id = self.revealed.as_deref()?;
+        let id = self.cursor.id.as_deref()?;
         self.shown(cx).iter().position(|c| c.id == id)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
@@ -2621,7 +2649,7 @@ impl Render for HistoryTool {
         let shown = self.shown(cx);
         // M12: the commit Goto chose, washed as a selected row.
         let (revealed, scroll_to) = Self::reveal_target(
-            self.revealed.as_deref(),
+            self.cursor.id.as_deref(),
             &mut pending,
             shown.iter().map(|c| c.id.as_str()),
         );
@@ -2743,7 +2771,7 @@ impl Render for HistoryTool {
             div()
                 .id("history-commits")
                 .key_context(crate::list::context("HistoryCommits"))
-                .track_focus(&self.focus_handle)
+                .track_focus(&self.cursor.focus)
                 .children(commits),
             cx,
         );
@@ -3437,7 +3465,8 @@ impl GitTool {
                         d.bg(theme.list_bg_selected)
                     })
                     .child(row);
-                self.hit_area(wrapper, c, cx).into_any_element()
+                self.hit_area(Lane::Local, wrapper, c, cx)
+                    .into_any_element()
             })
             .collect();
         let files = tui_list(
@@ -3495,7 +3524,7 @@ impl GitTool {
             .child(unsynced)
             .child(crate::list::keys(
                 div()
-                    .track_focus(&st.commits)
+                    .track_focus(&self.local_cursor.focus)
                     .key_context(crate::list::context("GitCommits"))
                     .child(commits),
                 cx,
@@ -3656,7 +3685,7 @@ impl HistoryTool {
             .collect();
         let n = shown.len();
         let (revealed, scroll_to) = Self::reveal_target(
-            self.revealed.as_deref(),
+            self.cursor.id.as_deref(),
             &mut self.reveal_pending,
             shown.iter().map(|c| c.id.as_str()),
         );
@@ -3686,7 +3715,8 @@ impl HistoryTool {
                     ))
                     .when(revealed == Some(ix), |d| d.bg(theme.list_bg_selected))
                     .child(row);
-                self.hit_area(wrapper, c, cx).into_any_element()
+                self.hit_area(Lane::History, wrapper, c, cx)
+                    .into_any_element()
             })
             .collect();
         let scope = match &self.file {
@@ -3775,7 +3805,7 @@ impl HistoryTool {
             &self.tui_bars,
         )
         .key_context(crate::list::context("HistoryCommits"))
-        .track_focus(&self.focus_handle);
+        .track_focus(&self.cursor.focus);
         div()
             .key_context("HistoryTool")
             .on_action(cx.listener(Self::focus_next))
