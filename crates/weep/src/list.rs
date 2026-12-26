@@ -276,7 +276,7 @@ pub trait ListKeys: Sized + 'static {
     /// Selects row `ix` (and scrolls it into view).
     fn list_set_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>);
     /// The rows a page moves.
-    fn list_page(&self) -> usize {
+    fn list_page(&self, _: &Window, _: &App) -> usize {
         PAGE
     }
     /// The list's own focus, for a list whose element holds other things
@@ -396,7 +396,7 @@ fn vim_key<T: ListKeys>(
     }
     let id = cx.entity_id();
     let pending = G_PENDING.with(|g| g.take()) == Some(id);
-    let Some(key) = vim_list_key(&event.keystroke, pending, this.list_page()) else {
+    let Some(key) = vim_list_key(&event.keystroke, pending, this.list_page(window, cx)) else {
         return;
     };
     match key {
@@ -418,7 +418,11 @@ fn vim_key<T: ListKeys>(
 fn moved<T: ListKeys>(this: &mut T, mv: Move, window: &mut Window, cx: &mut Context<T>) {
     let len = this.list_len(cx);
     let at = this.list_cursor(cx);
-    if let Some(to) = step(at, len, mv, this.list_page()) {
+    let page = match mv {
+        Move::PageUp | Move::PageDown => this.list_page(window, cx),
+        _ => PAGE,
+    };
+    if let Some(to) = step(at, len, mv, page) {
         this.list_set_cursor(to, window, cx);
     }
 }

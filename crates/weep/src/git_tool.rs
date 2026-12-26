@@ -1277,6 +1277,14 @@ fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
     ix + 1 + usize::from(group == FileGroup::Head || (conflicts > 0 && ix >= conflicts))
 }
 
+fn git_page(height: gpui::Pixels, pitch: f32) -> usize {
+    (f32::from(height) / pitch.max(1.)).floor().max(1.) as usize
+}
+
+fn commit_page(height: gpui::Pixels, m: &Metrics) -> usize {
+    git_page(height, m.history_commit_height + m.git_rows_gap)
+}
+
 fn tui_list_heights(height: usize, message: usize, error: bool) -> (usize, usize) {
     let rows = height.saturating_sub(2 + message + usize::from(error));
     (rows.div_ceil(2), rows / 2)
@@ -1306,6 +1314,22 @@ impl crate::list::ListKeys for GitTool {
             return self.visible_commits(cx).len();
         }
         self.nav_rows(cx).len()
+    }
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            let (files, commits) = self.tui_heights(cx);
+            return if self.in_commits { commits } else { files }.max(1);
+        }
+        let m = Metrics::for_window(window, cx);
+        if !self.in_commits {
+            return git_page(self.scroll.bounds().size.height, m.git_row);
+        }
+        let scroll = if self.has_sync_rows() {
+            &self.sync_scroll
+        } else {
+            &self.commits_scroll
+        };
+        commit_page(scroll.bounds().size.height, &m)
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         if self.in_commits {
@@ -2504,6 +2528,15 @@ impl crate::list::ListKeys for HistoryTool {
     fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
         self.shown(cx).len()
     }
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        if Skin::current(cx) == Skin::Tui {
+            return self.tui_visible_commits().max(1);
+        }
+        commit_page(
+            self.scroll.bounds().size.height,
+            &Metrics::for_window(window, cx),
+        )
+    }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         let id = self.revealed.as_deref()?;
         self.shown(cx).iter().position(|c| c.id == id)
@@ -3554,6 +3587,11 @@ impl GitTool {
 }
 
 impl HistoryTool {
+    fn tui_visible_commits(&self) -> usize {
+        // The field, the chips and the rule above the commits.
+        self.tui_grid.get().1.saturating_sub(3)
+    }
+
     /// The History tool in the tui skin: the search field as a row, the
     /// chips as `[ label ▾ ]` segments, a rule with the count set in, then
     /// the commits with their graph.
@@ -3587,8 +3625,7 @@ impl HistoryTool {
         let filtered = !query.is_empty() || author.is_some();
         let none = Parents::new();
         let (graph, lanes) = graph_rows(&shown, if filtered { &none } else { &self.parents });
-        // The field, the chips and the rule above the commits.
-        let visible = self.tui_grid.get().1.saturating_sub(3);
+        let visible = self.tui_visible_commits();
         if let (Some(ix), true) = (revealed, scroll_to) {
             crate::file_tree::reveal_rows(&mut self.tui_scroll, Some(ix), n, visible.max(1));
         }
@@ -3801,6 +3838,26 @@ mod tests {
         assert_eq!(wheel(0., -15.), None);
         let pixels = ScrollDelta::Pixels(point(px(0.), px(-3.)));
         assert_eq!(git_wheel_offset(&pixels, 0., 100.), None);
+    }
+
+    #[test]
+    fn git_pages_move_by_whole_rows_in_the_active_viewport() {
+        use crate::list::{step, Move::*};
+        let m = Metrics {
+            history_commit_height: 52.,
+            git_rows_gap: 2.,
+            git_row: 28.,
+            ..Metrics::at(1.1)
+        };
+        for (height, to) in [(272., 5), (203., 3), (269., 4), (20., 1)] {
+            let page = commit_page(px(height), &m);
+            assert_eq!(step(Some(0), 16, PageDown, page), Some(to));
+            assert_eq!(step(Some(10), 16, PageUp, page), Some(10 - to));
+        }
+        let files = git_page(px(272.), m.git_row);
+        assert_eq!(step(Some(0), 16, PageDown, files), Some(9));
+        assert_eq!(step(Some(9), 16, PageDown, files), Some(15));
+        assert_eq!(step(Some(3), 16, PageUp, files), Some(0));
     }
 
     #[test]

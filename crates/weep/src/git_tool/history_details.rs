@@ -192,13 +192,11 @@ impl ListKeys for CommitDetails {
         self.cursor
     }
 
-    fn list_page(&self) -> usize {
-        let Some(row) = self.scroll.bounds_for_item(1) else {
-            return 1;
-        };
-        let height: f32 = self.scroll.bounds().size.height.into();
-        let pitch: f32 = row.size.height.into();
-        (height / pitch.max(1.)).floor().max(1.) as usize
+    fn list_page(&self, window: &Window, cx: &App) -> usize {
+        git_page(
+            self.scroll.bounds().size.height,
+            Metrics::for_window(window, cx).git_row,
+        )
     }
 
     fn list_focus(&self) -> Option<FocusHandle> {
