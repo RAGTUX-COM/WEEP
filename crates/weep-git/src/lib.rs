@@ -547,7 +547,11 @@ impl Repo {
         limit: usize,
     ) -> Result<CommitLog> {
         let limit = format!("-n{limit}");
-        let rel = path.map(|p| self.relative(p)).filter(|p| !p.is_empty());
+        let rel = match (branch, path) {
+            (None, Some(path)) => Some(self.relative(&self.index_path_at_head(path)?)),
+            _ => path.map(|p| self.relative(p)),
+        }
+        .filter(|p| !p.is_empty());
         // An empty field marks each header among the -z paths. Git's --name-only
         // gives the destination at a rename, then the old name further back.
         let marker = if rel.is_some() { "%x00" } else { "" };
@@ -2126,6 +2130,49 @@ mod tests {
             let diff = t.repo.commit_diff(&c.id).unwrap();
             assert!(diff.entries.iter().any(|e| e.path == *path));
         }
+    }
+
+    #[test]
+    fn file_history_follows_a_staged_rename_only_in_this_checkout() {
+        let Some(t) = TestRepo::new(&[("src/first.js", "fruit"), ("test/index.js", "test")]) else {
+            return;
+        };
+        t.git(&["mv", "src/first.js", "src/index.js"]);
+        t.git(&["commit", "-qm", "move"]);
+        t.write("src/index.js", "apples");
+        t.git(&["commit", "-qam", "edit"]);
+        t.git(&["branch", "other"]);
+        t.git(&["mv", "test/index.js", "test/new name.js"]);
+        t.git(&["mv", "src/index.js", "src/new name.js"]);
+        t.write("src/new name.js", "pears");
+        t.write("src/index.js", "unrelated");
+
+        let path = t.repo.root.join("src/new name.js");
+        let log = t.repo.commit_log(None, Some(&path), 10).unwrap();
+        assert_eq!(log.commits.len(), 3);
+        let old = t.repo.index_path_at_head(&path).unwrap();
+        let id = t.repo.head_id().unwrap();
+        assert_eq!(t.repo.compare_file_text(&id, &old).unwrap().1, "apples");
+        for (c, name) in log
+            .commits
+            .iter()
+            .zip(["src/index.js", "src/index.js", "src/first.js"])
+        {
+            assert_eq!(log.matched_paths[&c.id], t.repo.root.join(name));
+        }
+        assert_eq!(
+            t.repo
+                .history(Some(Path::new("src/new name.js")), 1)
+                .unwrap(),
+            log.commits[..1]
+        );
+        assert!(t
+            .repo
+            .history_of(Some("refs/heads/other"), Some(&path), 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(t.index("src/new name.js"), "apples");
+        assert_eq!(t.read("src/new name.js"), "pears");
     }
 
     #[test]

@@ -270,6 +270,37 @@ impl Repo {
         Ok(path.to_owned())
     }
 
+    /// A pathspec on the destination alone hides the other half of a staged rename.
+    pub fn index_path_at_head(&self, path: &Path) -> Result<PathBuf> {
+        let current = self.root.join(path);
+        if current == self.root {
+            return Ok(current);
+        }
+        let out = git(
+            &self.root,
+            &[
+                "--no-optional-locks",
+                "diff",
+                "--cached",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "--diff-filter=R",
+                "--name-status",
+                "-z",
+                "--",
+            ],
+        )?;
+        for entry in revision_entries(&out, &self.root)? {
+            if entry.path == current && entry.status == Status::Renamed {
+                let old = entry.old_path.context("Missing rename source")?;
+                self.revision_relative(&old)?;
+                return Ok(old);
+            }
+        }
+        Ok(current)
+    }
+
     /// File History may come from another branch or a tab pinned before a
     /// checkout. Only follow the selected name's current lifetime, never a
     /// previous occupant of the same name or a copy's source.
@@ -289,6 +320,7 @@ impl Repo {
             indexed.strip_suffix(&[0]) == Some(name.as_bytes()),
             "The selected file is no longer tracked or has an unresolved conflict"
         );
+        let mut expected = self.index_path_at_head(current)?;
         let out = git(
             &self.root,
             &[
@@ -300,13 +332,12 @@ impl Repo {
                 "--format=%x00%H",
                 &format!("-n{limit}"),
                 "--",
-                &name,
+                &self.relative(&expected),
             ],
         )?;
         let records = std::str::from_utf8(&out)?
             .strip_prefix('\0')
             .unwrap_or_default();
-        let mut expected = current.to_owned();
         for record in records.split("\0\0") {
             let Some((commit, changes)) = record.split_once("\0\n") else {
                 break;
@@ -418,6 +449,27 @@ mod tests {
         assert!(edit(&t.repo.root.join("other/old")).is_err());
         t.git(&["rm", "--cached", "-q", "src/new name"]);
         assert!(edit(&now).is_err());
+    }
+
+    #[test]
+    fn file_history_edits_a_staged_rename_but_not_a_copy_or_reused_name() {
+        let Some(t) = TestRepo::new(&[("a", "fruit"), ("b", "old occupant")]) else {
+            return;
+        };
+        let id = t.repo.head_id().unwrap();
+        let a = t.repo.root.join("a");
+        let b = t.repo.root.join("b");
+        let edit = |then: &Path| t.repo.history_edit_path(&id, then, &b, 10);
+        t.git(&["rm", "-q", "b"]);
+        t.git(&["commit", "-qm", "remove"]);
+        t.git(&["mv", "a", "b"]);
+        t.write("b", "edited on disk");
+        assert_eq!(edit(&a).unwrap(), b);
+        assert!(edit(&b).is_err());
+        t.write("a", "fruit");
+        t.git(&["add", "a"]);
+        assert!(edit(&a).is_err());
+        assert!(edit(&b).is_err());
     }
 
     #[test]

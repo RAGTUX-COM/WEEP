@@ -99,7 +99,8 @@ impl Comparison {
             Picker::Branch => repo.history_refs()?.into_iter().map(Choice::from).collect(),
             Picker::Commit => {
                 let id = head.tip.as_deref().context("No commits on this branch")?;
-                commit_choices(repo.commit_log(Some(id), Some(&file.path), HISTORY_LIMIT + 1)?)
+                let path = repo.index_path_at_head(&file.path)?;
+                commit_choices(repo.commit_log(Some(id), Some(&path), HISTORY_LIMIT + 1)?)
             }
         };
         Ok((
