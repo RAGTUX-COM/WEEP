@@ -8630,6 +8630,14 @@ zooms above, round 2.5 × zoom (ties to even) and 4 × zoom (ties up) to
 approximate the two radii. Use a 2000 px window above 120% to
 avoid wrapping. Only join words in the same change on the same side.
 
+The right column has no card border between the number and the text.
+At 100 and 110% both gaps after the checkbox measure 7 px. Estimate
+the gap by rounding the 6 + 7 px of space together and subtracting the
+rounded 6 px inset. At 80 through 170% the start of the right-hand
+highlight differed by at most 1 px (1264 px wide through 120%, then
+2000 px). At 70 and 200% use a 2254 px window. The left and right
+highlights start at x=405 and 1419, then x=1156 and 1965.
+
 In the editor, drag from the middle of `apple` into the same column
 on the next row. The corners meet. Stop one column earlier and they
 separate. At 100, 110 and 120% the line pitch in both views is 26, 28

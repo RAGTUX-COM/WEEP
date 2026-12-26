@@ -2740,6 +2740,7 @@ scaled_metrics!(
     git_sync_dot_x = GIT_SYNC_DOT_X,
     git_sync_text_x = GIT_SYNC_TEXT_X,
     diff_wash_inset = DIFF_WASH_INSET,
+    diff_number_gap = DIFF_WASH_EDGE,
     diff_wash_edge = DIFF_WASH_EDGE,
     diff_wash_radius = DIFF_WASH_RADIUS,
     diff_word_radius = DIFF_WORD_RADIUS,
@@ -3457,7 +3458,9 @@ impl Metrics {
         self.diff_collapsed_row = snap(self.diff_collapsed_row);
         self.diff_strip = snap(self.diff_strip);
         self.diff_card_gap = snap(self.diff_card_gap);
+        let gutter_space = snap(self.diff_wash_inset + self.diff_number_gap);
         self.diff_wash_inset = snap(self.diff_wash_inset);
+        self.diff_number_gap = gutter_space - self.diff_wash_inset;
         self.diff_wash_edge = (snap(self.diff_wash_edge) - metrics::CONTROL_BORDER).max(0.);
         self.diff_old_text_x = self.diff_wash_edge;
         self.diff_word_radius = snap(self.diff_word_radius);
@@ -5343,6 +5346,22 @@ mod tests {
             assert_eq!(m.diff_wash_edge + metrics::CONTROL_BORDER, inset);
             assert_eq!(m.diff_old_text_x, m.diff_wash_edge);
             assert_eq!((m.diff_word_corner, m.diff_word_radius), (outer, inner));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_diff_number_gap_does_not_include_the_card_border() {
+        for (zoom, gap) in [
+            (0.9, 7.),
+            (1., 7.),
+            (1.1, 7.),
+            (1.3, 9.),
+            (1.7, 12.),
+            (2., 14.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!(m.diff_number_gap, gap, "at {zoom}");
         }
     }
 

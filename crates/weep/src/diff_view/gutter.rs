@@ -51,7 +51,7 @@ impl Columns {
                 arrow_centre: old_gap + old_width / 2.,
                 new_width: new_width.max(number),
                 new_end,
-                text_start: new_end + m.diff_wash_edge,
+                text_start: new_end + m.diff_number_gap,
             }
         } else {
             let width = m.diff_number_width.max(number);
@@ -142,11 +142,13 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn only_a_working_card_reserves_the_stage_button() {
-        let m = Metrics::at(1.);
+        let mut m = Metrics::at(1.);
+        m.diff_wash_edge -= m.control_border;
         let live = Columns::new(&m, 1, 9., true);
         let double = Columns::new(&m, 2, 9., true);
         let history = Columns::new(&m, 1, 9., false);
         assert_eq!(live.new_end, 38.);
+        assert_eq!(live.text_start, 45.);
         assert_eq!(double.text_start, live.text_start);
         assert_eq!(history.text_start, live.text_start - (m.checkbox - 9.));
         assert_eq!(
