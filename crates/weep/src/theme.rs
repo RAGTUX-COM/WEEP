@@ -3561,10 +3561,10 @@ impl Metrics {
         self.panel_tab_gap = snap(self.panel_tab_gap);
         self.panel_tab_margin_right = spacing - self.panel_tab_gap;
         if scale == 1. {
-            self.panel_tab_label_size = 13.125 * self.zoom;
+            self.panel_tab_label_size = 13.36 * self.zoom;
             self.panel_tab_pad_x = snap(self.panel_tab_pad_x);
             self.panel_tab_margin_right = self.panel_tab_gap;
-            self.panel_tab_min_width = snap(self.panel_tab_min_width);
+            self.panel_tab_min_width = 2. * snap(self.panel_tab_min_width / 2.);
         }
         // The stroke grows inwards. Titles and close targets keep their width.
         let extra = self.control_border - snap(self.editor_tab_border).max(1. / scale);
@@ -5253,6 +5253,55 @@ mod tests {
             assert_eq!((m.editor_tab_height, m.editor_tab_border), (height, stroke));
             let header = top + height + m.panel_header_pad_bottom + m.git_field_top;
             assert_eq!(header, (40. * zoom).round());
+        }
+    }
+
+    #[test]
+    fn windows_short_panel_tabs_keep_their_centres_on_whole_pixels() {
+        for (zoom, width) in [
+            (0.7, 26.),
+            (0.8, 28.),
+            (0.9, 32.),
+            (1., 36.),
+            (1.1, 40.),
+            (1.2, 44.),
+            (1.3, 46.),
+            (1.5, 54.),
+            (1.7, 62.),
+            (2., 72.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!(m.panel_tab_min_width, width, "Git at {zoom}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_tool_tab_reservations_follow_the_bundled_ui_face() {
+        let platform = gpui_platform::current_platform(false);
+        let text = platform.text_system();
+        text.add_fonts(assets::fonts()).unwrap();
+        let font_id = text.font_id(&ui_font()).unwrap();
+        for (zoom, expected) in [
+            (0.8, [34., 46., 47.]),
+            (0.9, [37., 51., 52.]),
+            (1., [42., 57., 59.]),
+            (1.1, [47., 64., 65.]),
+            (1.2, [50., 68., 70.]),
+            (1.3, [55., 75., 76.]),
+            (1.5, [63., 86., 88.]),
+            (1.7, [71., 97., 99.]),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            let widths = ["Files", "Search", "History"].map(|label| {
+                let run = gpui::FontRun {
+                    len: label.len(),
+                    font_id,
+                };
+                let line = text.layout_line(label, px(m.panel_tab_label_size), &[run]);
+                f32::from(line.width.ceil()) + 2. * m.panel_tab_pad_x
+            });
+            assert_eq!(widths, expected, "zoom {zoom}");
         }
     }
 

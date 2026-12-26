@@ -8492,21 +8492,29 @@ an empty line and two paragraphs, the last in Cyrillic.
 
 ### Tabs, controls and type
 
-Select History and read the outer edge of the selected tab. Measure the
-distance between the centres of consecutive dots at the start of the log,
-away from a merge. All values in this table are physical pixels. Positions
-are relative to the captured client area.
+Select Files, Git and History in turn. Read each selected tab's outer
+edges in Fleet. Infer the width of Search from the space between Files
+and Git, subtracting two gaps the size of the Git–History gap. For commit
+pitch, measure consecutive dots near the start of the log, away from a
+merge. All values are physical pixels relative to the captured client area.
 
-| UI zoom | Tab top | Tab height | Stroke | Commit pitch | Left edge in Fleet | Left edge in WEEP |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 80% | 33 | 23 | 1 | 40 | 131 | 129 |
-| 90% | 37 | 24 | 1 | 42 | 145 | 143 |
-| 100% | 41 | 28 | 1 | 48 | 161 | 161 |
-| 110% | 45 | 32 | 2 | 54 | 178 | 178 |
-| 120% | 50 | 33 | 2 | 56 | 191 | 193 |
-| 130% | 54 | 37 | 2 | 64 | 212 | 209 |
-| 150% | 62 | 42 | 2 | 72 | 242 | 240 |
-| 170% | 71 | 47 | 2 | 80 | 272 | 272 |
+| UI zoom | Tab top | Height | Stroke | Commit pitch | Files | Search | Git | History | History left |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 80% | 33 | 23 | 1 | 40 | 34 | 46 | 28 | 47 | 131 |
+| 90% | 37 | 24 | 1 | 42 | 37 | 51 | 32 | 52 | 145 |
+| 100% | 41 | 28 | 1 | 48 | 42 | 57 | 36 | 59 | 161 |
+| 110% | 45 | 32 | 2 | 54 | 47 | 64 | 40 | 65 | 178 |
+| 120% | 50 | 33 | 2 | 56 | 50 | 68 | 44 | 70 | 191 |
+| 130% | 54 | 37 | 2 | 64 | 55 | 75 | 46 | 76 | 212 |
+| 150% | 62 | 42 | 2 | 72 | 63 | 86 | 54 | 88 | 242 |
+| 170% | 71 | 47 | 2 | 80 | 71 | 97 | 62 | 99 | 272 |
+
+Git also measured 26 px at 70% and 72 px at 200%. Rounding each half
+of its minimum width separately fits all ten measurements. For longer
+labels WEEP estimates the reserved width using Inter Variable Medium
+at 13.36 px times zoom. The selected face at the actual UI size can
+require more room. Type twelve exclamation marks into Search and switch
+to Files and back. Count the marks and check that Git stays put.
 
 On this display, rounding the 12 px text box and each 6 px inset separately
 gives the observed pitch of two lines. At 110% this gives 54 px instead of

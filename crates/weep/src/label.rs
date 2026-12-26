@@ -51,16 +51,18 @@ enum Cut {
     Branch,
 }
 
-/// `text` on one line in the text style it is laid out in.
-pub fn fitted(text: impl Into<SharedString>) -> Fitted {
-    let text: SharedString = text.into();
-    let text = if text.contains('\n') {
+pub(crate) fn single_line(text: SharedString) -> SharedString {
+    if text.contains('\n') {
         text.replace('\n', " ").into()
     } else {
         text
-    };
+    }
+}
+
+/// `text` on one line in the text style it is laid out in.
+pub fn fitted(text: impl Into<SharedString>) -> Fitted {
     Fitted {
-        text,
+        text: single_line(text.into()),
         highlights: Vec::new(),
         ellipsis: "…",
         vanishing: false,

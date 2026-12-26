@@ -4681,7 +4681,9 @@ impl Workspace {
                     },
                 )
                 // Semibold when selected, at the same width either way.
-                .child(crate::tool_tab::panel_label(label, selected, m))
+                .child(crate::tool_tab::panel_label(
+                    label, selected, theme, m, window,
+                ))
                 // A docked editor tab with unsaved edits keeps its dot, as
                 // in the editor's row (`tab_body`).
                 .when(docked_dirty, |d| {
