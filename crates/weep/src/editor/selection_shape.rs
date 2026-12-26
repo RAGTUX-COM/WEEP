@@ -57,18 +57,18 @@ pub fn pieces(
             if row.right <= row.left {
                 return None;
             }
-            let overlap = |n: &Span| n.left < row.right && row.left < n.right;
+            let touches = |n: &Span| n.left <= row.right + EPSILON && row.left <= n.right + EPSILON;
             let above = if i == 0 {
                 open.0.then_some(row)
             } else if joins[i] {
-                rows[i - 1].filter(overlap)
+                rows[i - 1].filter(touches)
             } else {
                 None
             };
             let below = if i + 1 == rows.len() {
                 open.1.then_some(row)
             } else if joins[i + 1] {
-                rows[i + 1].filter(overlap)
+                rows[i + 1].filter(touches)
             } else {
                 None
             };
@@ -332,10 +332,17 @@ mod tests {
     }
 
     #[test]
-    fn rows_that_do_not_overlap_are_separate_shapes() {
-        let rows = [span(200., 300.), span(0., 100.)];
+    fn a_gap_between_selection_ends_keeps_both_corners() {
+        let rows = [span(101., 200.), span(0., 100.)];
         assert_eq!(piece(&rows, 0).convex, [R; 4]);
         assert_eq!(piece(&rows, 1).convex, [R; 4]);
+    }
+
+    #[test]
+    fn a_selection_ending_at_its_start_column_turns_at_the_shared_edge() {
+        let rows = [span(100., 160.), span(0., 100.)];
+        assert_eq!(piece(&rows, 0).concave, [0., 0., 0., R]);
+        assert_eq!(piece(&rows, 1).concave, [0., R, 0., 0.]);
     }
 
     #[test]

@@ -545,6 +545,7 @@ pub mod metrics {
     pub const EDITOR_FONT_SIZE: f32 = 13.;
     /// 33 device px at 1.5 (Windows probe); 60 at 2.76 (KDE probe) agrees with 22.
     pub const EDITOR_LINE_HEIGHT: f32 = 22.;
+    pub const WINDOWS_EDITOR_LINE_SPACING: f32 = 1.7;
     /// Lines of empty space the editor scrolls past its end: Fleet's thumb for a
     /// 38-line file in a 696 px view was 523 px, which fits 4 lines (Windows probe).
     pub const EDITOR_OVERSCROLL_LINES: f32 = 4.;
@@ -3579,10 +3580,11 @@ impl Metrics {
     pub fn editor_text_at(&self, settings: &weep_settings::Settings, zoom: f32) -> (f32, f32) {
         let font_size = settings.editor_font_size() * self.zoom * zoom;
         let line_height = match settings.editor_line_spacing() {
-            Some(spacing) => (font_size * spacing).round(),
-            None => (font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE).round(),
+            Some(spacing) => font_size * spacing,
+            None if cfg!(target_os = "windows") => font_size * metrics::WINDOWS_EDITOR_LINE_SPACING,
+            None => font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE,
         };
-        (font_size, line_height)
+        (font_size, line_height.round())
     }
 
     /// The terminal's text metrics: `terminal.fontSize` times the zoom, and
@@ -5118,6 +5120,39 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn editor_baselines_follow_the_font_before_rounding() {
+        let settings = weep_settings::Settings::parse(r#"{"editor.fontSize":15}"#).unwrap();
+        for (zoom, height) in [
+            (0.8, 20.),
+            (0.9, 23.),
+            (1., 26.),
+            (1.1, 28.),
+            (1.2, 31.),
+            (1.3, 33.),
+            (1.5, 38.),
+            (1.7, 43.),
+        ] {
+            assert_eq!(Metrics::at(zoom).editor_text(&settings).1, height, "{zoom}");
+            assert_eq!(
+                Metrics::at(1.).editor_text_at(&settings, zoom).1,
+                height,
+                "{zoom}"
+            );
+        }
+        let custom =
+            weep_settings::Settings::parse(r#"{"editor.fontSize":15,"editor.lineSpacing":1.2}"#)
+                .unwrap();
+        assert_eq!(Metrics::at(1.).editor_text(&custom).1, 18.);
+        assert_eq!(
+            Metrics::at(1.)
+                .editor_text(&weep_settings::Settings::default())
+                .1,
+            22.
+        );
+    }
 
     #[test]
     fn windows_text_uses_the_current_monitor_without_resizing_rows() {
