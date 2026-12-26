@@ -53,7 +53,7 @@ pub struct MenuItem {
 pub struct RowExtra {
     /// Text after the label in `text.secondary` (a branch's "↑0 ↓0").
     pub detail: Option<SharedString>,
-    /// A dot in the icon's place (the current branch, 4.67 px), or, with
+    /// A dot in the icon's place (the current branch), or, with
     /// `icon_room`, an empty icon place keeping the labels in a column.
     pub dot: Option<Hsla>,
     pub icon_room: bool,
@@ -1112,11 +1112,9 @@ impl ContextMenu {
         }
     }
 
-    /// The separator's ends in from the rows' column: on Linux
-    /// `MENU_SEPARATOR_INSET` from the frame's outer edge; elsewhere none.
     fn separator_inset(&self, m: &Metrics) -> f32 {
-        if cfg!(target_os = "linux") {
-            m.menu_separator_inset - m.popup_pad - self.edge()
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
+            (m.menu_separator_inset - m.popup_pad - self.edge()).max(0.)
         } else {
             0.
         }
@@ -1371,7 +1369,7 @@ impl Render for ContextMenu {
         }
         self.laid = frame;
         let (separator_line, separator_inset) = (self.separator_line(), self.separator_inset(&m));
-        let separator_color = if cfg!(target_os = "linux") {
+        let separator_color = if cfg!(any(target_os = "linux", target_os = "windows")) {
             theme.popup_border
         } else {
             theme.popup_separator
@@ -1504,10 +1502,15 @@ impl Render for ContextMenu {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .children(extra.dot.map(|color| {
-                                    div().size(px(m.menu_dot)).rounded_full().bg(color)
-                                }))
+                                .when_some(extra.dot, |slot, color| {
+                                    if cfg!(target_os = "windows") {
+                                        slot.child(icon("weep/git-dot", m.icon_size, color))
+                                    } else {
+                                        slot.justify_center().child(
+                                            div().size(px(m.menu_dot)).rounded_full().bg(color),
+                                        )
+                                    }
+                                })
                         });
                     let label_color = extra
                         .color

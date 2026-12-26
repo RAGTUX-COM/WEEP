@@ -989,9 +989,8 @@ pub mod metrics {
     } else {
         32.
     };
-    /// An unsynced commit's blue dot (`icon.background.blue`) centred 24 in
-    /// from the panel's padding, its text 33 in (tool-02).
-    pub const GIT_SYNC_DOT_X: f32 = 14.67;
+    /// Centres are measured from the list's padded edge.
+    pub const GIT_SYNC_DOT_X: f32 = 18.;
     pub const GIT_SYNC_TEXT_X: f32 = 33.;
     pub const GIT_COMMIT_ROW: f32 = 40.;
     pub const GIT_COMMIT_LINE: f32 = 19.;
@@ -1621,10 +1620,7 @@ pub mod metrics {
     /// menu lane's `f-file.png`): one device px of `popup.border` (#414245)
     /// inset 8 from the frame's outer edge at both sides, 6 above it and 6
     /// below, a block of 12.5 (WEEP's 12 put every row under a separator
-    /// 0.5 higher); the gear menu's separator reads the same (6 from the
-    /// row above, 6.5 to the row below). Elsewhere batch 7's 1 px
-    /// `popup.separator` across the rows with 5.5 above and below (Windows,
-    /// 1.5x).
+    /// 0.5 higher). Windows shares the inset and uses the popup padding.
     pub const MENU_SEPARATOR_PAD: f32 = if cfg!(target_os = "linux") { 6. } else { 5.5 };
     pub const MENU_SEPARATOR_INSET: f32 = 8.;
     /// A menu's shadow (Linux, the menu lane, `f-menu.png`): Fleet's fades
@@ -1671,8 +1667,7 @@ pub mod metrics {
     /// row's top and 8 (the row's padding) from its right end, the 16 px
     /// `moreVertical` centred in it, washed `ghostButton.off.background.
     /// hovered` under the pointer; its radius is an estimate. The current
-    /// branch's dot is 4.67 across (git probe, branch-02), centred 8 into
-    /// the rows' icon place; the branch names (and "Remote Branches ›") start
+    /// branch's dot aligns with the "+" on Windows. The branch names start
     /// 4 further right than "Create New Branch..." after its 16 px "+", so
     /// the dot's place is 20 wide (remote-01, more-09). A row's detail ("↑0
     /// ↓0", `text.secondary`) starts 6 after the label's ink (remote-01): 4
@@ -3469,6 +3464,7 @@ impl Metrics {
         self.menu_row_pad_x = snap(self.menu_row_pad_x);
         self.menu_row_height = self.icon_size + 2. * self.popup_pad;
         self.menu_separator_pad = self.popup_pad;
+        self.menu_separator_inset = snap(self.menu_separator_inset);
         self.menu_submenu_gap = snap(self.menu_submenu_gap);
         self.menu_shortcut_gap = snap(self.menu_shortcut_gap);
         self
@@ -3476,6 +3472,18 @@ impl Metrics {
 
     pub(crate) fn windows_control_border(&self, scale: f32) -> f32 {
         (metrics::CONTROL_BORDER * self.zoom * scale).ceil() / scale
+    }
+
+    pub(crate) fn windows_commit_dot_top(&self, history: bool, scale: f32) -> f32 {
+        let twice_center = if history {
+            2. * self.history_dot_y
+        } else {
+            self.history_commit_height + self.git_rows_gap - self.history_commit_line
+        };
+        // GPUI rounds an origin and a height separately. Share a whole pixel
+        // edge with the rail so neither loses half a pixel at the next row.
+        let space = ((twice_center - self.history_commit_dot) * scale).round();
+        (space / 2.).floor() / scale
     }
 
     fn windows_controls(mut self, scale: f32) -> Self {
@@ -3490,6 +3498,7 @@ impl Metrics {
         self.history_commit_line = snap(metrics::HISTORY_TEXT_HEIGHT * self.zoom) + inset;
         self.history_commit_height = 2. * (self.history_commit_line + inset) - self.git_rows_gap;
         self.history_commit_dot = snap(self.history_commit_dot);
+        self.history_rail = snap(self.history_rail);
         self.history_dot_y = snap(self.history_dot_y);
         // Share an odd pixel between the two spaces around the filter row.
         let filter_space = snap(self.history_filter_gap + self.history_rows_gap);
@@ -5576,6 +5585,7 @@ mod tests {
         for (zoom, row, height) in [(0.8, 23., 170.), (1., 28., 206.), (1.1, 32., 236.)] {
             let m = Metrics::at(zoom).windows_menu(1.);
             assert_eq!(m.menu_row_height, row);
+            assert_eq!(m.menu_separator_inset, (8. * zoom).round());
             assert_eq!(
                 6. * m.menu_row_height + 2. * (2. * m.menu_separator_pad + 1.) + 2. * m.popup_pad,
                 height,
@@ -5602,6 +5612,21 @@ mod tests {
                 card
             );
             assert_eq!(m.windows_selector(1.).goto_row_pitch, pitch);
+        }
+    }
+
+    #[test]
+    fn the_lower_rail_reaches_the_next_row_even_with_an_odd_dot() {
+        for zoom in [0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.5, 1.7] {
+            for scale in [1., 1.25, 1.5, 2.] {
+                let m = Metrics::at(zoom).windows_controls(scale);
+                let pitch = m.history_commit_height + m.git_rows_gap;
+                let pixel = |v: f32| (v * scale - 0.5).ceil();
+                for history in [true, false] {
+                    let start = m.windows_commit_dot_top(history, scale) + m.history_commit_dot;
+                    assert_eq!(pixel(start) + pixel(pitch - start), pixel(pitch));
+                }
+            }
         }
     }
 

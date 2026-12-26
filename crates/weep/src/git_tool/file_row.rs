@@ -9,6 +9,9 @@ pub(crate) fn status_mark(status: Status, theme: &Theme, m: &Metrics) -> gpui::D
         .items_center()
         .text_color(color)
         .map(|d| match status {
+            Status::Modified | Status::Renamed if cfg!(target_os = "windows") => {
+                d.child(icon("weep/git-dot", m.icon_size, color))
+            }
             Status::Modified | Status::Renamed => {
                 d.child(div().size(px(m.git_status_dot)).rounded_full().bg(color))
             }

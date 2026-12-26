@@ -471,17 +471,17 @@ pub(super) fn commit_rows<'a, T: CommitList>(
     let x = if history {
         m.history_dot_x
     } else {
-        m.git_sync_dot_x + dot / 2.
+        m.git_sync_dot_x
     };
     let text_x = if history {
         m.history_text_x
     } else {
         m.git_sync_text_x
     };
-    let center = if history && cfg!(target_os = "windows") {
-        m.history_dot_y
+    let dot_top = if cfg!(target_os = "windows") {
+        m.windows_commit_dot_top(history, window.scale_factor())
     } else {
-        (h - line) / 2.
+        (h - line - dot) / 2.
     };
     let color = match lane {
         Lane::History => theme.text_tertiary,
@@ -495,7 +495,7 @@ pub(super) fn commit_rows<'a, T: CommitList>(
             .top(px(top))
             .w(px(m.history_rail))
             .h(px((bottom - top).max(0.)))
-            .bg(color.opacity(0.56))
+            .bg(color.opacity(0.55))
     };
     let line_view = |s: String, color| {
         div()
@@ -538,15 +538,15 @@ pub(super) fn commit_rows<'a, T: CommitList>(
                     })
                 })
                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .when(ix > 0, |row| row.child(rail(0., center - dot / 2.)))
+                .when(ix > 0, |row| row.child(rail(0., dot_top)))
                 .when(ix + 1 < count, |row| {
-                    row.child(rail(center + dot / 2., h + gap))
+                    row.child(rail(dot_top + dot, h + gap))
                 })
                 .child(
                     div()
                         .absolute()
                         .left(px(x - dot / 2.))
-                        .top(px(center - dot / 2.))
+                        .top(px(dot_top))
                         .size(px(dot))
                         .rounded_full()
                         .when(!merge, |d| d.bg(color))
@@ -574,6 +574,7 @@ pub(super) fn commit_rows<'a, T: CommitList>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     fn example() -> Commit {
         Commit {
             id: "ab12cd34ef".into(),

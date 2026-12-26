@@ -48,6 +48,7 @@ bundle!(
     "icons/weep/terminal.svg",
     "icons/weep/user-add.svg",
     "icons/weep/git-branch.svg",
+    "icons/weep/git-dot.svg",
     "icons/weep/switch-branch.svg",
     "icons/weep/caption-minimize.svg",
     "icons/weep/caption-maximize.svg",
