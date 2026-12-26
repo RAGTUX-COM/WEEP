@@ -1562,6 +1562,31 @@ fn git_section(id: &'static str, outline: f32) -> gpui::Stateful<gpui::Div> {
         .overflow_y_scroll()
 }
 
+pub(crate) fn with_git_wheel(list: gpui::Div, handle: &ScrollHandle) -> gpui::Div {
+    list.when(cfg!(target_os = "windows"), |list| {
+        // A sibling hears the wheel before the built-in scroll handler.
+        let scroll = handle.clone();
+        list.child(
+            div()
+                .absolute()
+                .inset_0()
+                .on_scroll(move |event, window, cx| {
+                    let mut offset = scroll.offset();
+                    if let Some(y) = git_wheel_offset(
+                        &event.delta,
+                        offset.y.into(),
+                        scroll.max_offset().y.into(),
+                    ) {
+                        offset.y = px(y);
+                        scroll.set_offset(offset);
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                }),
+        )
+    })
+}
+
 /// The fade and thumb stay over the viewport, outside the rows that
 /// keyboard navigation indexes and scrolls into view.
 fn git_list(
@@ -1574,28 +1599,7 @@ fn git_list(
     let rows = list.flex_1().px(px(m.panel_pad_x)).flex().flex_col();
     scrollbar::scrolling_list(rows, handle)
         .flex_1()
-        .when(cfg!(target_os = "windows"), |list| {
-            // A sibling hears the wheel before the built-in scroll handler.
-            let scroll = handle.clone();
-            list.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .on_scroll(move |event, window, cx| {
-                        let mut offset = scroll.offset();
-                        if let Some(y) = git_wheel_offset(
-                            &event.delta,
-                            offset.y.into(),
-                            scroll.max_offset().y.into(),
-                        ) {
-                            offset.y = px(y);
-                            scroll.set_offset(offset);
-                            window.refresh();
-                            cx.stop_propagation();
-                        }
-                    }),
-            )
-        })
+        .map(|list| with_git_wheel(list, handle))
         .child(scrollbar::list_fades(
             handle,
             theme,

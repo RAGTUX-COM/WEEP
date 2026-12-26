@@ -45,6 +45,7 @@ use weep_syntax::{Highlighter, Language, Span};
 mod amend;
 mod fold;
 mod gutter;
+mod header;
 mod highlights;
 mod line_end;
 mod live;
@@ -1885,6 +1886,9 @@ impl Render for DiffView {
                     &self.scroll,
                 )
                 .flex_1()
+                .when(!merging, |d| {
+                    crate::git_tool::with_git_wheel(d, &self.scroll)
+                })
                 .child(crate::scrollbar::scrollbar(
                     "diff-scroll",
                     &self.scroll,
@@ -2126,62 +2130,59 @@ impl DiffView {
             );
         }
 
-        let mut card = div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .mb(px(if open {
-                m.diff_card_gap
-            } else {
-                m.diff_collapsed_row - m.diff_card_header
-            }))
-            .child(header);
-        if open {
-            card = card.child(
-                div()
-                    .h(px(m.diff_strip))
-                    .flex_shrink_0()
-                    .bg(theme.background_secondary),
-            );
-            let body = match merge_card {
-                Some(merge) => self.merge_body(ix, merge, theme, m, cx),
-                None if display.is_some() && rows.is_none() => self
-                    .read_message(ix, theme)
-                    .px(px(m.diff_card_inset))
-                    .into_any_element(),
-                None => self
-                    .render_lines(ix, rows, source.entry.is_some() && !merging, theme, m, cx)
-                    .font(gpui::font(theme.mono_font.clone()))
-                    .text_size(px(font_size))
-                    .line_height(px(m.diff_row))
-                    .into_any_element(),
-            };
-            card = card.child(if merge_card.is_none() {
-                // The stroke rounds up, the space it occupies rounds to nearest.
-                div()
-                    .relative()
-                    .rounded(px(m.diff_card_radius))
-                    .p(px(m.diff_card_padding))
-                    .overflow_hidden()
-                    .child(body)
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(m.diff_card_radius))
-                            .border(px(m.control_border))
-                            .border_color(
-                                theme
-                                    .border
-                                    .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                body
-            });
+        let card = div().flex_shrink_0().flex().flex_col().mb(px(if open {
+            m.diff_card_gap
+        } else {
+            m.diff_collapsed_row - m.diff_card_header
+        }));
+        if !open {
+            return card.child(header).into_any_element();
         }
-        card.into_any_element()
+        if let Some(merge) = merge_card {
+            return card
+                .child(header)
+                .child(
+                    div()
+                        .h(px(m.diff_strip))
+                        .flex_shrink_0()
+                        .bg(theme.background_secondary),
+                )
+                .child(self.merge_body(ix, merge, theme, m, cx))
+                .into_any_element();
+        }
+        let body = if display.is_some() && rows.is_none() {
+            self.read_message(ix, theme)
+                .px(px(m.diff_card_inset))
+                .into_any_element()
+        } else {
+            self.render_lines(ix, rows, source.entry.is_some() && !merging, theme, m, cx)
+                .font(gpui::font(theme.mono_font.clone()))
+                .text_size(px(font_size))
+                .line_height(px(m.diff_row))
+                .into_any_element()
+        };
+        let card = card.child(
+            // The stroke rounds up, the space it occupies rounds to nearest.
+            div()
+                .relative()
+                .rounded(px(m.diff_card_radius))
+                .p(px(m.diff_card_padding))
+                .overflow_hidden()
+                .child(body)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(m.diff_card_radius))
+                        .border(px(m.control_border))
+                        .border_color(
+                            theme
+                                .border
+                                .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY),
+                        ),
+                ),
+        );
+        header::pinned(card, header, theme, m).into_any_element()
     }
 
     fn render_lines(
