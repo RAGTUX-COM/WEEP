@@ -68,10 +68,7 @@ impl Workspace {
             CommitAction::Open { key, path, pin } => {
                 self.open_revision(key.clone(), path.clone(), *pin, history, cx);
             }
-            CommitAction::Menu { key, at } => {
-                self.begin_revision(cx);
-                self.commit_menu(key, *at, cx);
-            }
+            CommitAction::Menu { key, at } => self.commit_menu(key, *at, cx),
             CommitAction::Group(at) => {
                 if self.history_tool.read(cx).grouped(cx).is_none() {
                     return;
@@ -143,6 +140,11 @@ impl Workspace {
             return;
         };
         self.begin_revision(cx);
+        if history {
+            // Keep the list at its page height while Git reads the files.
+            self.history_tool
+                .update(cx, |t, cx| t.show_commit(&key.id, cx));
+        }
         if let Some((id, view, diff)) = self.docked.iter().find_map(|(_, tab)| {
             let TabView::Diff(view) = &tab.view else {
                 return None;
@@ -247,7 +249,7 @@ impl Workspace {
                 if let Some((then, now)) = t.history_file(&key.id, &diff) {
                     view.update(cx, |v, cx| v.bind_history_file(then, now, cx));
                 }
-                t.show_details(&key.id, diff.clone(), path, cx)
+                t.show_commit_files(&key.id, diff.clone(), path, cx)
             });
         }
         if let Some(path) = path {

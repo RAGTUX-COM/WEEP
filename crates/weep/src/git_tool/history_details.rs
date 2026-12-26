@@ -4,13 +4,13 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 
 pub(super) enum DetailsEvent {
     Open { path: PathBuf, pin: bool },
-    Edit(PathBuf),
+    Edit(PathBuf, Arc<RevisionDiff>),
     Group(gpui::Point<gpui::Pixels>),
 }
 
 pub(super) struct CommitDetails {
     commit: Commit,
-    diff: Arc<weep_git::RevisionDiff>,
+    diff: Option<Arc<RevisionDiff>>,
     root: PathBuf,
     expanded: bool,
     grouped: bool,
@@ -38,19 +38,19 @@ impl Focusable for CommitDetails {
 impl CommitDetails {
     pub(super) fn new(
         commit: Commit,
-        diff: Arc<weep_git::RevisionDiff>,
         root: PathBuf,
+        grouped: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             commit,
             expanded: false,
-            grouped: false,
+            grouped,
             folded: HashSet::new(),
-            rows: flat_rows(diff.entries.len()),
-            cursor: (!diff.entries.is_empty()).then_some(0),
+            rows: Vec::new(),
+            cursor: None,
             preview: None,
-            diff,
+            diff: None,
             root,
             scroll: ScrollHandle::new(),
             files: cx.focus_handle(),
@@ -63,6 +63,27 @@ impl CommitDetails {
 
     pub(super) fn id(&self) -> &str {
         &self.commit.id
+    }
+
+    fn entries(&self) -> &[StatusEntry] {
+        self.diff.as_ref().map_or(&[], |d| &d.entries)
+    }
+
+    pub(super) fn show_files(
+        &mut self,
+        diff: Arc<RevisionDiff>,
+        path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff.is_none() {
+            self.diff = Some(diff);
+            self.rebuild();
+            self.cursor = self.file_row(0);
+            cx.notify();
+        }
+        if let Some(path) = path {
+            self.select_file(path, cx);
+        }
     }
 
     pub(super) fn focus_stops(&self) -> Vec<FocusHandle> {
@@ -96,8 +117,8 @@ impl CommitDetails {
         self.reveal(cx);
     }
 
-    pub(super) fn select_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(ix) = self.diff.entries.iter().position(|e| e.path == path) else {
+    fn select_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(ix) = self.entries().iter().position(|e| e.path == path) else {
             return;
         };
         self.preview = Some(ix);
@@ -115,11 +136,11 @@ impl CommitDetails {
 
     fn rebuild(&mut self) {
         self.rows = if self.grouped {
-            let entries: Vec<_> = self.diff.entries.iter().collect();
+            let entries: Vec<_> = self.entries().iter().collect();
             let name = self.root.file_name().unwrap_or_default().to_string_lossy();
             tree_rows(&entries, &self.root, &name, &self.folded)
         } else {
-            flat_rows(self.diff.entries.len())
+            flat_rows(self.entries().len())
         };
     }
 
@@ -144,7 +165,7 @@ impl CommitDetails {
     fn activate(&mut self, pin: bool, cx: &mut Context<Self>) {
         match self.selected() {
             Some(TreeRow::File { ix, .. }) => {
-                let path = self.diff.entries[*ix].path.clone();
+                let path = self.entries()[*ix].path.clone();
                 self.preview = Some(*ix);
                 cx.emit(DetailsEvent::Open { path, pin });
             }
@@ -255,9 +276,11 @@ impl ListKeys for CommitDetails {
     }
 
     fn list_navigate_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(TreeRow::File { ix, .. }) = self.selected() {
-            let entry = &self.diff.entries[*ix];
-            cx.emit(DetailsEvent::Edit(entry.path.clone()));
+        if let (Some(TreeRow::File { ix, .. }), Some(diff)) = (self.selected(), &self.diff) {
+            cx.emit(DetailsEvent::Edit(
+                diff.entries[*ix].path.clone(),
+                diff.clone(),
+            ));
         }
     }
 
@@ -388,7 +411,7 @@ impl CommitDetails {
         match row {
             TreeRow::File { ix, depth } => content
                 .pl(px(*depth as f32 * m.git_tree_indent))
-                .child(file_caption(&self.diff.entries[*ix], theme, m)),
+                .child(file_caption(&self.entries()[*ix], theme, m)),
             TreeRow::Folder {
                 dir,
                 label,

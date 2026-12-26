@@ -155,8 +155,6 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
                 cx.stop_propagation();
                 menu.update(cx, |this, cx| {
                     this.commit_focus().focus(window, cx);
-                    this.select_commit(target.id.clone());
-                    cx.notify();
                     cx.emit(CommitAction::Menu {
                         key: target.clone(),
                         at: event.position,
@@ -354,13 +352,7 @@ impl HistoryTool {
         cx.notify();
     }
 
-    pub fn show_details(
-        &mut self,
-        id: &str,
-        diff: Arc<RevisionDiff>,
-        path: Option<&Path>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn show_commit(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.selected_id() != Some(id) || Skin::current(cx) == Skin::Tui {
             return;
         }
@@ -370,11 +362,9 @@ impl HistoryTool {
                 return;
             };
             let key = CommitKey::from(commit);
-            let details = cx
-                .new(|cx| CommitDetails::new(commit.clone(), diff.clone(), repo.root.clone(), cx));
-            if self.details_grouped {
-                details.update(cx, |d, cx| d.set_grouped(true, cx));
-            }
+            let details = cx.new(|cx| {
+                CommitDetails::new(commit.clone(), repo.root.clone(), self.details_grouped, cx)
+            });
             cx.subscribe(&details, move |this, sender, event, cx| {
                 if this.details.as_ref() != Some(&sender) {
                     return;
@@ -385,13 +375,13 @@ impl HistoryTool {
                         path: Some(path.clone()),
                         pin: *pin,
                     },
-                    DetailsEvent::Edit(path) => {
+                    DetailsEvent::Edit(path, diff) => {
                         let alias = this
-                            .history_file(&key.id, &diff)
+                            .history_file(&key.id, diff)
                             .filter(|(then, now)| path == *then || path == *now)
                             .map(|(_, now)| now);
                         CommitAction::Edit(
-                            GitEdit::for_commit(&diff, path, alias)
+                            GitEdit::for_commit(diff, path, alias)
                                 .unwrap_or_else(|| GitEdit::Working(path.clone())),
                         )
                     }
@@ -401,11 +391,20 @@ impl HistoryTool {
             .detach();
             self.details = Some(details);
             self.reveal_pending = true;
+            cx.notify();
         }
-        if let (Some(details), Some(path)) = (&self.details, path) {
-            details.update(cx, |d, cx| d.select_file(path, cx));
+    }
+
+    pub fn show_commit_files(
+        &mut self,
+        id: &str,
+        diff: Arc<RevisionDiff>,
+        path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(details) = self.details.as_ref().filter(|d| d.read(cx).id() == id) {
+            details.update(cx, |d, cx| d.show_files(diff, path, cx));
         }
-        cx.notify();
     }
 
     pub(super) fn filter_changed(&mut self, cx: &mut Context<Self>) {
