@@ -964,17 +964,29 @@ fn windows_title_area(width: f32, m: &Metrics) -> (f32, f32) {
     (offset, (width - controls - 2. * reserve).max(0.))
 }
 
-fn windows_branch_title(room: f32, name: f32, branch: f32, m: &Metrics) -> Option<TitleFit> {
+fn windows_branch_title(
+    room: f32,
+    (name, least): (f32, f32),
+    branch: f32,
+    ellipsis: f32,
+    m: &Metrics,
+) -> Option<TitleFit> {
     let slot = room / 2.;
     let width = (slot - m.title_branch_gap + m.control_border / 2.).max(0.);
     let button = (slot - m.icon_size + m.control_border)
         .floor()
         .max(m.toolbar_button + m.toolbar_gap);
-    let label = (button - 2. * m.workspace_name_pad)
-        .min(width - m.icon_size)
-        .max(0.);
+    let label = if width >= ellipsis {
+        (button - 2. * m.workspace_name_pad).min((width - m.icon_size).max(ellipsis))
+    } else {
+        0.
+    };
     (room > 0.).then(|| TitleFit {
-        name: name.min(width),
+        name: if width >= least.min(name) {
+            name.min(width)
+        } else {
+            0.
+        },
         branch: Some(branch.min(label)),
     })
 }
@@ -1301,7 +1313,13 @@ fn render_fleet(
         let (full, least) = widths(&state.workspace_name);
         let name = full.min(m.title_name_max_width);
         match (state.caption, label) {
-            (Caption::Windows, Some((branch, _))) => windows_branch_title(room, name, branch, m),
+            (Caption::Windows, Some((branch, _))) => windows_branch_title(
+                room,
+                (name, least),
+                branch,
+                text_width(window, &theme.ui_font, "…"),
+                m,
+            ),
             _ => fit_title(room, (name, least), label, tag_rest),
         }
     };
@@ -2245,7 +2263,9 @@ mod tests {
     #[test]
     fn windows_branch_truncates_before_the_workspace_and_keeps_its_icon() {
         let m = windows_toolbar(Metrics::at(1.1), 1.);
-        let fit = |width| windows_branch_title(windows_title_area(width, &m).1, 56., 100., &m);
+        let fit = |width| {
+            windows_branch_title(windows_title_area(width, &m).1, (56., 25.), 100., 13., &m)
+        };
         assert_eq!(
             fit(1264.),
             Some(TitleFit {
@@ -2262,6 +2282,21 @@ mod tests {
         }
         assert!((24. ..31.).contains(&fit(850.).unwrap().name));
         assert_eq!(
+            fit(830.),
+            Some(TitleFit {
+                name: 0.,
+                branch: Some(13.)
+            })
+        );
+        for width in 770..916 {
+            if let Some(title) = fit(width as f32) {
+                assert!(title.name == 0. || title.name >= 25.);
+                assert!(title
+                    .branch
+                    .is_some_and(|label| label == 0. || label >= 13.));
+            }
+        }
+        assert_eq!(
             fit(780.),
             Some(TitleFit {
                 name: 0.,
@@ -2272,7 +2307,7 @@ mod tests {
         for (z, least_name, least_branch) in [(1.5, 76., 87.), (1.7, 59., 31.)] {
             let m = windows_toolbar(Metrics::at(z), 1.);
             let room = windows_title_area(1264., &m).1;
-            let fit = windows_branch_title(room, 100., 160., &m).unwrap();
+            let fit = windows_branch_title(room, (100., 35.), 160., 22., &m).unwrap();
             assert!(fit.name >= least_name && fit.branch.unwrap() >= least_branch);
         }
     }
