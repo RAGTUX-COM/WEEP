@@ -354,7 +354,7 @@ pub struct Search {
 
 /// The `editor.*` settings the view paints by, read once per frame.
 #[derive(Clone, Debug, PartialEq)]
-struct ViewOptions {
+pub(crate) struct ViewOptions {
     active_line: bool,
     /// WEEP's own `weep.editor.currentLineHighlight` `row`: the wash on the
     /// caret's display row alone, not on every row of a soft-wrapped line.
@@ -6456,6 +6456,31 @@ fn editor_font(weight: FontWeight, italic: bool, theme: &Theme, options: &ViewOp
     }
 }
 
+pub(crate) fn expanded_text(source: &str) -> String {
+    if source.contains('\t') {
+        DisplayLine::new(source).text
+    } else {
+        source.to_owned()
+    }
+}
+
+impl ViewOptions {
+    pub(crate) fn current(cx: &App) -> Self {
+        Self::from(&cx.global::<AppSettings>().settings)
+    }
+
+    pub(crate) fn styled_line(
+        &self,
+        source: &str,
+        spans: &[(Range<usize>, &'static str)],
+        theme: &Theme,
+    ) -> (String, Vec<TextRun>) {
+        let line = DisplayLine::new(source);
+        let runs = line_runs(&line, spans, theme, self);
+        (line.text, runs)
+    }
+}
+
 /// A source line as a view outside the editor element draws it (the Changed
 /// Files tab): tabs expanded, with the highlight runs for `spans` (in source
 /// bytes relative to the line's start).
@@ -6465,10 +6490,7 @@ pub fn styled_line(
     theme: &Theme,
     cx: &App,
 ) -> (String, Vec<TextRun>) {
-    let options = ViewOptions::from(&cx.global::<AppSettings>().settings);
-    let line = DisplayLine::new(source);
-    let runs = line_runs(&line, spans, theme, &options);
-    (line.text, runs)
+    ViewOptions::current(cx).styled_line(source, spans, theme)
 }
 
 /// Shapes one display line. `spans` are the highlight spans that overlap

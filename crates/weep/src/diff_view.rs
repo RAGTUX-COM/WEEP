@@ -17,7 +17,7 @@
 use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
 use crate::checkbox::{checkbox, CheckState};
-use crate::editor::{styled_line, TextMetrics};
+use crate::editor::{expanded_text, TextMetrics, ViewOptions};
 use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::git_tool::{status_glyph, status_mark, status_text_color, tui_list, GitEdit};
 use crate::keymap::hint_for;
@@ -170,12 +170,21 @@ impl DiffSource {
 struct Side {
     number: usize,
     text: SharedString,
-    runs: Vec<TextRun>,
+    spans: Vec<(std::ops::Range<usize>, &'static str)>,
 }
 
 impl Side {
-    fn styled(&self) -> StyledText {
-        StyledText::new(self.text.clone()).with_runs(self.runs.clone())
+    fn new(line: &Line, spans: &[Span], row: usize) -> Self {
+        Self {
+            number: row + 1,
+            text: line.text.to_owned().into(),
+            spans: line_spans(line, spans),
+        }
+    }
+
+    fn styled(&self, theme: &Theme, options: &ViewOptions) -> StyledText {
+        let (text, runs) = options.styled_line(&self.text, &self.spans, theme);
+        StyledText::new(text).with_runs(runs)
     }
 }
 
@@ -534,6 +543,7 @@ pub struct DiffView {
     /// `expand` asked for a file the pending refresh has not listed yet.
     pending_expand: Option<PathBuf>,
     highlighter: Highlighter,
+    options: ViewOptions,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     zoom: f32,
@@ -699,6 +709,7 @@ impl DiffView {
             refresh_again: false,
             pending_expand: None,
             highlighter: Highlighter::new(),
+            options: ViewOptions::current(cx),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             zoom: 0.,
@@ -1071,7 +1082,6 @@ impl DiffView {
     fn rebuild_card(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let key = self.sources[ix].key.clone();
-        let theme = cx.global::<Theme>().clone();
         let language = self.sources[ix]
             .path
             .as_deref()
@@ -1080,7 +1090,7 @@ impl DiffView {
         // A conflict in three panes.
         if let Some(conflict) = self.loaded_file(&key).ok().and_then(|l| l.conflict.clone()) {
             // The result so far is the document of these stages.
-            let card = self.merge_card(&key, conflict, language, &theme, cx);
+            let card = self.merge_card(&key, conflict, language, cx);
             self.rows.remove(&key);
             self.changes.remove(&key);
             self.docs.forget(ix, &key);
@@ -1149,7 +1159,6 @@ impl DiffView {
         language: Option<Language>,
         cx: &App,
     ) -> (CardRows, Vec<Change>) {
-        let theme = cx.global::<Theme>();
         let mut old_lines = old.map(lines).unwrap_or_default();
         let mut new_lines = new.map(lines).unwrap_or_default();
         let old_spans = old
@@ -1189,7 +1198,7 @@ impl DiffView {
             line_end::align(&mut ops, &old_lines, &new_lines);
         }
         let side = |lines: &[Line], spans: &[Span], row: usize| -> Side {
-            styled_side(&lines[row], spans, row, theme, cx)
+            Side::new(&lines[row], spans, row)
         };
         let mut rows = build_rows(&ops, |op| match op {
             LineOp::Keep(o, n) => (
@@ -1421,18 +1430,6 @@ fn line_spans(line: &Line, spans: &[Span]) -> Vec<(std::ops::Range<usize>, &'sta
         .collect()
 }
 
-/// One line of a text as a diff row's half: its number and its text in
-/// the file's syntax colours.
-fn styled_side(line: &Line, spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
-    let local = line_spans(line, spans);
-    let (text, runs) = styled_line(line.text, &local, theme, cx);
-    Side {
-        number: row + 1,
-        text: text.into(),
-        runs,
-    }
-}
-
 /// A line of a text with its byte range in it.
 struct Line<'a> {
     text: &'a str,
@@ -1471,7 +1468,7 @@ fn has_final_line(text: &str) -> bool {
 /// after the diff so that both texts' phantoms pair as context (Fleet's
 /// shot numbers the row after an added last line, no checkbox).
 fn phantom(text: &str) -> Option<Line<'_>> {
-    has_final_line(text).then(|| Line {
+    has_final_line(text).then_some(Line {
         text: "",
         start: text.len(),
         end: text.len(),
@@ -1536,7 +1533,11 @@ fn build_rows(
             let texts = |sides: &[Option<Side>]| -> Vec<String> {
                 sides
                     .iter()
-                    .map(|s| s.as_ref().map(|s| s.text.to_string()).unwrap_or_default())
+                    .map(|s| {
+                        s.as_ref()
+                            .map(|s| expanded_text(&s.text))
+                            .unwrap_or_default()
+                    })
                     .collect()
             };
             let (old_texts, new_texts) = (texts(&removes), texts(&adds));
@@ -1765,6 +1766,7 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.options = ViewOptions::current(cx);
         if self.cursor.is_some_and(|ix| ix >= self.sources.len()) {
             self.cursor = self.sources.len().checked_sub(1);
         }
@@ -2220,7 +2222,7 @@ impl DiffView {
                             .min_w_0()
                             .overflow_hidden()
                             .text_color(theme.editor_text)
-                            .children(side.map(Side::styled)),
+                            .children(side.map(|s| s.styled(theme, &self.options))),
                     )
             }));
         }
@@ -2362,7 +2364,7 @@ impl DiffView {
                 let text = |side: &Side,
                             column: &highlights::Column,
                             words: &[(std::ops::Range<usize>, Tone)]| {
-                    let styled = side.styled();
+                    let styled = side.styled(theme, &self.options);
                     let cell = div()
                         .relative()
                         .flex_1()
@@ -3134,11 +3136,13 @@ impl DiffView {
                         .flex()
                         .child(column)
                         .when_some(side, |d, side| {
-                            let runs = word_runs(&side.runs, words, theme);
+                            let (text, runs) =
+                                self.options.styled_line(&side.text, &side.spans, theme);
+                            let runs = word_runs(runs, words, theme);
                             d.child(div().w(px(cell.w)).flex_shrink_0()).child(
                                 div()
                                     .text_color(theme.editor_text)
-                                    .child(StyledText::new(side.text.clone()).with_runs(runs)),
+                                    .child(StyledText::new(text).with_runs(runs)),
                             )
                         })
                         .into_any_element()
@@ -3267,12 +3271,12 @@ impl DiffView {
 /// A side's text runs with the changed words' background (the tui skin,
 /// where a word is a run of whole cells): each run split at the words' ends.
 fn word_runs(
-    runs: &[TextRun],
+    runs: Vec<TextRun>,
     words: &[(std::ops::Range<usize>, Tone)],
     theme: &Theme,
 ) -> Vec<TextRun> {
     if words.is_empty() {
-        return runs.to_vec();
+        return runs;
     }
     let mut out = Vec::new();
     let mut at = 0;
@@ -3667,6 +3671,29 @@ mod tests {
     /// Fleet's hunk-01: `3;` against `333; // changed`, both modified words;
     /// a change on one side only has no words.
     #[test]
+    fn tabbed_words_use_display_offsets_but_copy_the_original_text() {
+        let old = lines("\tлес 1");
+        let new = lines("    лес 2");
+        let rows = build_rows(&[LineOp::Remove(0), LineOp::Add(0)], |op| match op {
+            LineOp::Remove(i) => (Some(Side::new(&old[i], &[], i)), None),
+            LineOp::Add(i) => (None, Some(Side::new(&new[i], &[], i))),
+            _ => unreachable!(),
+        });
+        let DiffRow::Pair {
+            old: Some(side),
+            look: Some(look),
+            ..
+        } = &rows[0]
+        else {
+            panic!("expected a changed pair")
+        };
+        assert_eq!(&*side.text, "\tлес 1");
+        let offset = "    лес ".len();
+        assert_eq!(look.old_words, [(offset..offset + 1, Tone::Modified)]);
+        assert_eq!(look.new_words, look.old_words);
+    }
+
+    #[test]
     fn a_changes_words_by_row() {
         let (old, new) = change_words(&["    let v3 = 3;"], &["    let v3 = 333; // changed"]);
         assert_eq!(old, vec![vec![(13..15, Tone::Modified)]]);
@@ -3716,7 +3743,7 @@ mod tests {
             Some(Side {
                 number: n + 1,
                 text: SharedString::default(),
-                runs: Vec::new(),
+                spans: Vec::new(),
             })
         };
         let rows = build_rows(&ops, |op| match op {

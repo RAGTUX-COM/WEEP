@@ -1,4 +1,4 @@
-use super::{gutter, styled_side, CardRows, DiffRow, DiffView, Line, Side, Span, Theme};
+use super::{gutter, CardRows, DiffRow, DiffView, Line, Side, Span};
 use gpui::{canvas, div, point, prelude::*, px, AnyElement, AvailableSpace, Context, ElementId};
 use std::ops::Range;
 
@@ -163,15 +163,8 @@ impl DiffView {
                             Some(shown),
                         )
                     });
-                    let side = |source: &Snapshot, row| {
-                        styled_side(
-                            &source.line(row),
-                            &source.spans,
-                            row,
-                            cx.global::<Theme>(),
-                            cx,
-                        )
-                    };
+                    let side =
+                        |source: &Snapshot, row| Side::new(&source.line(row), &source.spans, row);
                     let children = visible.map(|i| {
                         let old = side(&lines.old, fold.old + i);
                         let new = side(&lines.new, fold.new + i);

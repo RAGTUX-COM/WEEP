@@ -33,7 +33,7 @@
 //! result's rows that differ from the base carry a 3 px bar at the pane's
 //! left edge (the result editor's line status, merge-25, merge-27).
 
-use super::{lines, styled_side, DiffStop, DiffView, DiffViewEvent, Side};
+use super::{lines, DiffStop, DiffView, DiffViewEvent, Side};
 use crate::assets::icon;
 use crate::document::{Document, DocumentEvent};
 use crate::editor::{EditorEvent, EditorView, Embed, TextMetrics};
@@ -41,7 +41,7 @@ use crate::skin::Cell;
 use crate::theme::{Metrics, Theme};
 use gpui::{
     canvas, div, prelude::*, px, App, Bounds, Context, ElementId, Entity, Global, Hsla,
-    MouseButton, Pixels, SharedString, StyledText, Subscription,
+    MouseButton, Pixels, SharedString, Subscription,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -334,19 +334,14 @@ pub(super) struct MergeCard {
     changed: Vec<bool>,
 }
 
-fn styled(
-    text: &str,
-    language: Option<Language>,
-    highlighter: &mut Highlighter,
-    theme: &Theme,
-    cx: &App,
-) -> Vec<Side> {
+fn sides(text: &str, language: Option<Language>, highlighter: &mut Highlighter) -> Vec<Side> {
     let spans = language
         .map(|l| highlighter.highlight(l, text.as_bytes()))
         .unwrap_or_default();
-    let all = lines(text);
-    (0..all.len())
-        .map(|r| styled_side(&all[r], &spans, r, theme, cx))
+    lines(text)
+        .iter()
+        .enumerate()
+        .map(|(r, line)| Side::new(line, &spans, r))
         .collect()
 }
 
@@ -355,13 +350,11 @@ impl MergeCard {
         conflict: FileConflict,
         language: Option<Language>,
         highlighter: &mut Highlighter,
-        theme: &Theme,
-        cx: &App,
     ) -> MergeCard {
         let merge = &conflict.merge;
-        let ours = styled(&merge.ours.concat(), language, highlighter, theme, cx);
-        let theirs = styled(&merge.theirs.concat(), language, highlighter, theme, cx);
-        let result = styled(&merge.work.concat(), language, highlighter, theme, cx);
+        let ours = sides(&merge.ours.concat(), language, highlighter);
+        let theirs = sides(&merge.theirs.concat(), language, highlighter);
+        let result = sides(&merge.work.concat(), language, highlighter);
         MergeCard {
             plan: plan(merge),
             changed: merge.changed_rows(),
@@ -374,10 +367,10 @@ impl MergeCard {
     }
 
     /// The result became `text` (an edit of its document).
-    fn set_result(&mut self, text: &str, highlighter: &mut Highlighter, theme: &Theme, cx: &App) {
+    fn set_result(&mut self, text: &str, highlighter: &mut Highlighter) {
         self.conflict = with_result(&self.conflict, text);
         let merge = &self.conflict.merge;
-        self.result = styled(&merge.work.concat(), self.language, highlighter, theme, cx);
+        self.result = sides(&merge.work.concat(), self.language, highlighter);
         self.plan = plan(merge);
         self.changed = merge.changed_rows();
     }
@@ -438,7 +431,6 @@ impl DiffView {
         key: &str,
         conflict: FileConflict,
         language: Option<Language>,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> MergeCard {
         let conflict = if conflict.binary {
@@ -452,7 +444,7 @@ impl DiffView {
                 with_result(&conflict, &text)
             }
         };
-        let card = MergeCard::build(conflict, language, &mut self.highlighter, theme, cx);
+        let card = MergeCard::build(conflict, language, &mut self.highlighter);
         self.embed_merge_editor(key, &card, cx);
         card
     }
@@ -558,9 +550,8 @@ impl DiffView {
             })
             .detach();
         }
-        let theme = cx.global::<Theme>().clone();
         if let Some(card) = self.merges.get_mut(key) {
-            card.set_result(&text, &mut self.highlighter, &theme, cx);
+            card.set_result(&text, &mut self.highlighter);
         }
         if let Some(card) = self.merges.get(key) {
             self.embed_merge_editor(key, card, cx);
@@ -1062,7 +1053,7 @@ impl DiffView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_color(theme.editor_text)
-                .child(StyledText::new(side.text.clone()).with_runs(side.runs.clone()))
+                .child(side.styled(theme, &self.options))
         });
         let wash = look.wash[pane].filter(|(_, rows)| row.k < *rows);
         let line = look
@@ -1287,9 +1278,7 @@ impl DiffView {
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.editor_text)
-                    .children(side.map(|side| {
-                        StyledText::new(side.text.clone()).with_runs(side.runs.clone())
-                    }));
+                    .children(side.map(|side| side.styled(theme, &self.options)));
                 let wash = look.wash[p]
                     .filter(|(_, rows)| row.k < *rows)
                     .map(|(tone, _)| tone_bg(tone, theme));
