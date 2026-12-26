@@ -1,11 +1,8 @@
-//! The empty line below a terminal newline belongs to the editor.
-//! It can carry the end of a wash, but cannot own a Git action.
+//! Align the editor's last empty line without changing the Git ranges.
 
 use super::{DiffRow, Line, LineOp, RowLook, Tone};
 
-/// A blank followed by more text at EOF lines up with the other
-/// editor's final empty line. Keep the original hunk for Git and
-/// change only the operations used to paint it.
+/// A blank at the start of the change lines up with the other file's final line.
 pub(super) fn align(ops: &mut [LineOp], old: &[Line], new: &[Line]) {
     use LineOp::*;
     let Some((last, rest)) = ops.split_last_mut() else {
@@ -16,7 +13,7 @@ pub(super) fn align(ops: &mut [LineOp], old: &[Line], new: &[Line]) {
         return;
     };
     let tail = &mut rest[prefix + 1..];
-    if tail.len() < 2 {
+    if tail.is_empty() {
         return;
     }
     match tail[0] {
@@ -36,27 +33,24 @@ pub(super) fn finish(rows: &mut [DiffRow]) {
     let Some((DiffRow::Pair { look, changed, .. }, rest)) = rows.split_last_mut() else {
         return;
     };
-    // A one-sided tail after alignment already ends in a wash.
-    if look.is_some() {
-        *changed = false;
-        return;
-    }
-    if let Some(DiffRow::Pair {
+    let Some(DiffRow::Pair {
         look: Some(prev), ..
     }) = rest.last_mut()
-    {
-        if prev.tone == Tone::Modified {
-            prev.last = false;
-            *look = Some(RowLook {
-                tone: prev.tone,
-                change: prev.change,
-                first: false,
-                last: true,
-                old_words: Vec::new(),
-                new_words: Vec::new(),
-            });
-        }
-    }
+    else {
+        return;
+    };
+    prev.last_old = prev.tone == Tone::Added;
+    prev.last_new = prev.tone == Tone::Deleted;
+    *changed = false;
+    *look = Some(RowLook {
+        tone: prev.tone,
+        change: prev.change,
+        first: false,
+        last_old: true,
+        last_new: true,
+        old_words: Vec::new(),
+        new_words: Vec::new(),
+    });
 }
 
 #[cfg(test)]
@@ -113,24 +107,52 @@ mod tests {
     }
 
     #[test]
-    fn a_single_blank_still_has_a_real_hunk() {
-        let rows = display(vec![Keep(0, 0), Add(1)], "a\n", "a\n\n");
-        assert!(matches!(
-            rows[1],
-            DiffRow::Pair {
+    fn a_single_blank_keeps_its_action_on_the_unpaired_line() {
+        for rows in [
+            display(vec![Keep(0, 0), Add(1)], "a\n", "a\n\n"),
+            display(vec![Keep(0, 0), Remove(1)], "a\n\n", "a\n"),
+        ] {
+            assert!(matches!(
+                rows[1],
+                DiffRow::Pair {
+                    hunk: None,
+                    changed: false,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                rows[2],
+                DiffRow::Pair {
+                    hunk: Some(0),
+                    changed: true,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn the_final_wash_does_not_add_a_second_action() {
+        for (ops, old, new, tone) in [
+            (vec![Keep(0, 0), Add(1)], "a\n", "a\nb\n", Tone::Added),
+            (vec![Keep(0, 0), Remove(1)], "a\nb\n", "a\n", Tone::Deleted),
+        ] {
+            let rows = display(ops, old, new);
+            let DiffRow::Pair {
                 hunk: Some(0),
                 changed: true,
+                look: Some(first),
                 ..
-            }
-        ));
-        assert!(matches!(
-            rows[2],
-            DiffRow::Pair {
-                look: None,
-                changed: false,
-                ..
-            }
-        ));
+            } = &rows[1]
+            else {
+                panic!("missing change");
+            };
+            assert_eq!(first.last_old, tone == Tone::Added);
+            assert_eq!(first.last_new, tone == Tone::Deleted);
+            assert!(matches!(&rows[2], DiffRow::Pair {
+                hunk: None, changed: false, look: Some(last), ..
+            } if last.tone == tone));
+        }
     }
 
     #[test]
@@ -141,13 +163,21 @@ mod tests {
             [
                 DiffRow::Pair {
                     hunk: Some(0),
-                    look: Some(RowLook { last: false, .. }),
+                    look: Some(RowLook {
+                        last_old: false,
+                        last_new: false,
+                        ..
+                    }),
                     ..
                 },
                 DiffRow::Pair {
                     hunk: None,
                     changed: false,
-                    look: Some(RowLook { last: true, .. }),
+                    look: Some(RowLook {
+                        last_old: true,
+                        last_new: true,
+                        ..
+                    }),
                     ..
                 }
             ]

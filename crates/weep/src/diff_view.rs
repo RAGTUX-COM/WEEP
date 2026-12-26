@@ -210,7 +210,8 @@ struct RowLook {
     change: usize,
     tone: Tone,
     first: bool,
-    last: bool,
+    last_old: bool,
+    last_new: bool,
     old_words: Vec<(std::ops::Range<usize>, Tone)>,
     new_words: Vec<(std::ops::Range<usize>, Tone)>,
 }
@@ -1534,7 +1535,8 @@ fn build_rows(
                         change: hunk,
                         tone,
                         first: r == 0,
-                        last: r + 1 == count,
+                        last_old: r + 1 == count,
+                        last_new: r + 1 == count,
                         old_words: take(&mut old_words),
                         new_words: take(&mut new_words),
                     }),
@@ -2330,19 +2332,19 @@ impl DiffView {
                 // changed words over it (M10 diff forms, hunk-01).
                 let wash = |outer_left: bool| {
                     look.as_ref()
-                        .filter(|_| {
+                        .filter(|look| {
                             *changed
-                                || if outer_left {
-                                    old.is_some()
-                                } else {
-                                    new.is_some()
+                                || match look.tone {
+                                    Tone::Deleted => outer_left,
+                                    Tone::Added => !outer_left,
+                                    Tone::Modified => true,
                                 }
                         })
                         .map(|look| {
-                            let (left, right) = if outer_left {
-                                (m.diff_wash_edge, m.diff_wash_inset)
+                            let (left, right, last) = if outer_left {
+                                (m.diff_wash_edge, m.diff_wash_inset, look.last_old)
                             } else {
-                                (m.diff_wash_inset, m.diff_wash_edge)
+                                (m.diff_wash_inset, m.diff_wash_edge, look.last_new)
                             };
                             div()
                                 .absolute()
@@ -2352,7 +2354,7 @@ impl DiffView {
                                 .right(px(right))
                                 .bg(look.tone.wash(theme))
                                 .when(look.first, |d| d.rounded_t(px(m.diff_wash_radius)))
-                                .when(look.last, |d| d.rounded_b(px(m.diff_wash_radius)))
+                                .when(last, |d| d.rounded_b(px(m.diff_wash_radius)))
                         })
                 };
                 let no_words = Vec::new();
