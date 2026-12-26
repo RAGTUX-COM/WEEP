@@ -81,6 +81,7 @@ impl Column {
             inner: m.diff_word_radius,
         };
         let layout = text.layout().clone();
+        let point_width = px(m.diff_marker_width);
         let ranges = words
             .iter()
             .map(|(range, tone)| (range.clone(), (*tone, tone.word(theme))))
@@ -115,6 +116,7 @@ impl Column {
                     &layout,
                     TextAlign::Left,
                     &ranges,
+                    point_width,
                     |rect, &(tone, color)| {
                         let left = snap(rect.left());
                         let right = snap(rect.right());

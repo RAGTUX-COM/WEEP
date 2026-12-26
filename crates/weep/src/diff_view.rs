@@ -295,9 +295,7 @@ fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
     for group in groups {
         let (first, last) = (&group[0], &group[group.len() - 1]);
         let (before, after) = match group {
-            [c] if c.old.is_empty() => (Added, Added),
-            [c] if c.new.is_empty() => (Deleted, Deleted),
-            [_] => (Modified, Modified),
+            [c] if !c.old.is_empty() && !c.new.is_empty() => (Modified, Modified),
             _ => (Deleted, Added),
         };
         left.push((first.old.start..last.old.end, before));
@@ -1599,6 +1597,12 @@ fn build_rows(
                     .collect()
             }
             let (mut old_words, mut new_words) = change_words(&texts(&removes), &texts(&adds));
+            let last_old = if removes.is_empty() {
+                count
+            } else {
+                removes.len()
+            };
+            let last_new = if adds.is_empty() { count } else { adds.len() };
             let mut removes = removes.into_iter();
             let mut adds = adds.into_iter();
             for r in 0..count {
@@ -1615,8 +1619,8 @@ fn build_rows(
                         change: hunk,
                         tone,
                         first: r == 0,
-                        last_old: r + 1 == count,
-                        last_new: r + 1 == count,
+                        last_old: r + 1 == last_old,
+                        last_new: r + 1 == last_new,
                         old_words: take(&mut old_words),
                         new_words: take(&mut new_words),
                     }),
@@ -2445,18 +2449,18 @@ impl DiffView {
                 let wash = |outer_left: bool| {
                     look.as_ref()
                         .filter(|look| {
-                            if !outer_left
-                                && new.is_none()
-                                && marker.is_some()
-                                && look.tone == Tone::Modified
-                            {
-                                return false;
-                            }
-                            *changed
-                                || if outer_left {
-                                    old.is_some() && look.tone != Tone::Added
+                            if !*changed {
+                                return if outer_left {
+                                    look.last_old
                                 } else {
-                                    new.is_some() && look.tone != Tone::Deleted
+                                    look.last_new
+                                };
+                            }
+                            look.tone != Tone::Modified
+                                || if outer_left {
+                                    old.is_some()
+                                } else {
+                                    new.is_some()
                                 }
                         })
                         .map(|look| {
@@ -3748,11 +3752,11 @@ mod tests {
             ("# June", "## June", 1, "#"),
         ] {
             let (left, right) = change_words(&[old], &[new]);
-            assert_eq!(left[0], [(at..at, Added)], "{old} -> {new}");
+            assert_eq!(left[0], [(at..at, Deleted)], "{old} -> {new}");
             assert_eq!(right[0], [(at..at + part.len(), Added)], "{old} -> {new}");
             let (left, right) = change_words(&[new], &[old]);
             assert_eq!(left[0], [(at..at + part.len(), Deleted)]);
-            assert_eq!(right[0], [(at..at, Deleted)]);
+            assert_eq!(right[0], [(at..at, Added)]);
         }
     }
 
@@ -3772,14 +3776,14 @@ mod tests {
         assert_eq!(old[0], [(1..4, Deleted), (5..8, Deleted)]);
         assert_eq!(new[0], [(1..2, Added), (3..4, Added)]);
         let (old, new) = change_words(&["xx a b"], &["xx  a  b"]);
-        assert_eq!(old[0], [(2..2, Added), (4..4, Added)]);
+        assert_eq!(old[0], [(2..2, Deleted), (4..4, Deleted)]);
         assert_eq!(new[0], [(2..3, Added), (5..6, Added)]);
     }
 
     #[test]
     fn inline_edits_keep_their_source_tabs_until_display() {
         let (left, right) = change_words(&["\tкиви", "a\tb"], &["\tновый киви", "a    b"]);
-        assert_eq!(left[0], [(4..4, Tone::Added)]);
+        assert_eq!(left[0], [(4..4, Tone::Deleted)]);
         assert_eq!(right[0], [(4..15, Tone::Added)]);
         assert_eq!(left[1], [(1..4, Tone::Modified)]);
         assert_eq!(right[1], [(1..5, Tone::Modified)]);

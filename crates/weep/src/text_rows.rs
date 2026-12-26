@@ -95,22 +95,50 @@ pub(crate) fn paint_ranges(
     radius: Pixels,
     window: &mut Window,
 ) {
-    highlight_boxes(layout, align, ranges, |rect, color| {
+    highlight_boxes(layout, align, ranges, px(0.), |rect, color| {
         window.paint_quad(fill(rect, *color).corner_radii(radius));
     });
 }
 
-/// Split byte ranges at soft wraps, using the same glyph positions as the text.
+fn insertion(rows: &[Row], at: usize) -> Option<(usize, Pixels)> {
+    let i = rows
+        .partition_point(|r| r.bytes.start <= at)
+        .checked_sub(1)?;
+    let row = &rows[i];
+    (at <= row.bytes.end).then(|| (i, row.x(at)))
+}
+
+/// Empty ranges can mark insertions. At a soft wrap the point follows the next glyph.
 pub(crate) fn highlight_boxes<T>(
     layout: &TextLayout,
     align: TextAlign,
     ranges: &[(Range<usize>, T)],
+    point_width: Pixels,
     mut emit: impl FnMut(Bounds<Pixels>, &T),
 ) {
     let bounds = layout.bounds();
     let height = layout.line_height();
     let rows = rows(layout);
     for (range, value) in ranges {
+        let mut paint = |i: usize, x: Range<Pixels>| {
+            let mut left = bounds.left() + x.start;
+            if align != TextAlign::Left {
+                left += aligned_shift(align, bounds.size.width, rows[i].width());
+            }
+            let top = bounds.top() + height * i as f32;
+            emit(
+                Bounds::new(point(left, top), size(x.end - x.start, height)),
+                value,
+            );
+        };
+        if range.is_empty() {
+            if point_width > px(0.) {
+                if let Some((i, x)) = insertion(&rows, range.start) {
+                    paint(i, x..x + point_width);
+                }
+            }
+            continue;
+        }
         let from = rows.partition_point(|r| r.bytes.end <= range.start);
         for (i, row) in rows
             .iter()
@@ -121,13 +149,7 @@ pub(crate) fn highlight_boxes<T>(
             let Some(x) = row.highlight(range) else {
                 continue;
             };
-            let mut left = bounds.left() + x.start;
-            if align != TextAlign::Left {
-                left += aligned_shift(align, bounds.size.width, row.width());
-            }
-            let top = bounds.top() + height * i as f32;
-            let rect = Bounds::new(point(left, top), size(x.end - x.start, height));
-            emit(rect, value);
+            paint(i, x);
         }
     }
 }
@@ -189,5 +211,10 @@ mod tests {
         assert_eq!(rows[0].highlight(&(9..11)), None);
         assert_eq!(rows[1].highlight(&(6..9)), None);
         assert_eq!(rows[1].highlight(&(10..11)), Some(px(10.)..px(19.)));
+        assert_eq!(insertion(&rows, 5), Some((0, px(0.))));
+        assert_eq!(insertion(&rows, 6), Some((0, px(10.))));
+        assert_eq!(insertion(&rows, 9), Some((1, px(0.))));
+        assert_eq!(insertion(&rows, 11), Some((1, px(19.))));
+        assert_eq!(insertion(&rows, 12), None);
     }
 }

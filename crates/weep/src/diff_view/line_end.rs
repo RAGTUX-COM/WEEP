@@ -70,17 +70,19 @@ pub(super) fn finish(rows: &mut [DiffRow]) {
     else {
         return;
     };
-    prev.last_old = old.is_none() || prev.tone == Tone::Added;
-    prev.last_new = new.is_none() || prev.tone == Tone::Deleted;
-    if prev.last_old && prev.last_new {
+    let last_old = prev.last_old && old.is_some() && prev.tone != Tone::Added;
+    let last_new = prev.last_new && new.is_some() && prev.tone != Tone::Deleted;
+    if !last_old && !last_new {
         return;
     }
+    prev.last_old &= !last_old;
+    prev.last_new &= !last_new;
     *look = Some(RowLook {
         tone: prev.tone,
         change: prev.change,
         first: false,
-        last_old: true,
-        last_new: true,
+        last_old,
+        last_new,
         old_words: Vec::new(),
         new_words: Vec::new(),
     });
@@ -124,6 +126,44 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_prefix_is_marked_on_its_own_line() {
+        for (old, new) in [("abc\nmap", "abc\nnew map"), ("abc\nnew map", "abc\nmap")] {
+            let rows = display(old, new, "");
+            assert!(matches!(&rows[0], DiffRow::Pair { look: None, .. }));
+            let DiffRow::Pair {
+                look: Some(look), ..
+            } = &rows[1]
+            else {
+                panic!("missing prefix")
+            };
+            let (left, right) = if old.len() < new.len() {
+                (0..0, 0..4)
+            } else {
+                (0..4, 0..0)
+            };
+            assert_eq!(look.old_words, [(left, Tone::Deleted)]);
+            assert_eq!(look.new_words, [(right, Tone::Added)]);
+        }
+    }
+
+    #[test]
+    fn shorter_column_stops_at_its_last_replacement() {
+        for (old, new, last_old, last_new) in [
+            ("red\nblue\ngreen\nsame", "violet\nsame", false, true),
+            ("violet\nsame", "red\nblue\ngreen\nsame", true, false),
+        ] {
+            let rows = display(old, new, "");
+            let DiffRow::Pair {
+                look: Some(look), ..
+            } = &rows[0]
+            else {
+                panic!("missing replacement")
+            };
+            assert_eq!((look.last_old, look.last_new), (last_old, last_new));
+        }
     }
 
     #[test]
@@ -344,6 +384,23 @@ mod tests {
             assert!(matches!(&rows[2], DiffRow::Pair {
                 hunk: None, changed: false, look: Some(last), ..
             } if last.tone == tone));
+        }
+    }
+
+    #[test]
+    fn terminal_fill_cannot_resume_after_a_gap() {
+        for (old, new, left, right) in [
+            ("a\nb\n", "c\n", true, false),
+            ("a\n", "b\nc\n", false, true),
+        ] {
+            let rows = display(old, new, "");
+            let Some(DiffRow::Pair {
+                look: Some(tail), ..
+            }) = rows.last()
+            else {
+                panic!("missing terminator")
+            };
+            assert_eq!((tail.last_old, tail.last_new), (left, right));
         }
     }
 
