@@ -503,6 +503,7 @@ pub struct DiffView {
     highlighter: Highlighter,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    zoom: f32,
     /// The tui skin's body in whole cells, as last laid out.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -667,6 +668,7 @@ impl DiffView {
             highlighter: Highlighter::new(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            zoom: 0.,
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
@@ -1691,6 +1693,21 @@ impl crate::list::ListKeys for DiffView {
 }
 
 impl DiffView {
+    fn keep_card_at_top(&mut self, zoom: f32) {
+        if self.zoom == zoom {
+            return;
+        }
+        self.zoom = zoom;
+        let Some(ix) = self.cursor else { return };
+        let Some(card) = self.scroll.bounds_for_item(ix) else {
+            return;
+        };
+        let top = card.top() + self.scroll.offset().y - self.scroll.bounds().top();
+        if top.abs() < px(1.) {
+            self.scroll.scroll_to_top_of_item(ix);
+        }
+    }
+
     fn cursor_key(&self) -> Option<String> {
         self.cursor
             .and_then(|ix| self.sources.get(ix))
@@ -1710,6 +1727,7 @@ impl Render for DiffView {
         }
         let theme = cx.global::<Theme>().clone();
         let mut m = Metrics::for_window(window, cx);
+        self.keep_card_at_top(m.zoom);
         let text = TextMetrics::current(cx);
         let font_size = text.font_size;
         m.diff_row = text.line_height;
