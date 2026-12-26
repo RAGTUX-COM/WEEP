@@ -236,24 +236,10 @@ impl Repo {
     /// The file's changed lines against HEAD (index and work tree together,
     /// as Fleet's gutter marks them); an untracked file has none.
     pub fn line_status(&self, path: &Path) -> Result<Vec<Hunk>> {
-        let rel = path
-            .strip_prefix(&self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let out = git(
-            &self.root,
-            &[
-                LITERAL,
-                "diff",
-                "-U0",
-                "--no-color",
-                "--no-ext-diff",
-                "HEAD",
-                "--",
-                &rel,
-            ],
-        )?;
+        let rel = self.relative(path);
+        let mut args = PATCH_DIFF.to_vec();
+        args.extend(["HEAD", "--", &rel]);
+        let out = git(&self.root, &args)?;
         Ok(parse_hunks(&String::from_utf8_lossy(&out)))
     }
 }
@@ -270,17 +256,8 @@ impl Repo {
             "Compare HEAD and the replacement file directly."
         );
         let rel = self.relative(&entry.path);
-        let mut args = vec![
-            LITERAL,
-            "diff",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "-M",
-            "HEAD",
-            "--",
-            &rel,
-        ];
+        let mut args = PATCH_DIFF.to_vec();
+        args.extend(["-M", "HEAD", "--", &rel]);
         let old;
         if let Some(old_path) = &entry.old_path {
             old = self.relative(old_path);
@@ -930,6 +907,10 @@ impl FilePatch {
     /// the work tree, `/`-separated), so a rename's or a mode change's hunk
     /// applies as a change of content alone.
     pub fn subset(&self, keep: &[usize], path: &str) -> Vec<u8> {
+        self.subset_for_apply(keep, path, false)
+    }
+
+    fn subset_for_apply(&self, keep: &[usize], path: &str, reverse: bool) -> Vec<u8> {
         let mut out = Vec::new();
         if self.is_creation() || self.is_deletion() {
             for line in &self.header {
@@ -940,21 +921,25 @@ impl FilePatch {
             let b = quote_path(&format!("b/{path}"));
             out.extend_from_slice(format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n").as_bytes());
         }
-        let mut delta: isize = 0;
+        let (mut skipped_old, mut skipped_new) = (0, 0);
         for (ix, hunk) in self.hunks.iter().enumerate() {
             if !keep.contains(&ix) {
+                skipped_old += hunk.old_len;
+                skipped_new += hunk.new_len;
                 continue;
             }
-            let before = if hunk.old_len == 0 {
-                hunk.old_start
+            // Only renumber the output side. With --reverse Git reads the
+            // new side from the index, including all the skipped edits.
+            let (mut old_start, mut new_start) = (hunk.old_start, hunk.new_start);
+            if reverse {
+                old_start = old_start - skipped_old + skipped_new;
             } else {
-                hunk.old_start - 1
-            };
-            let new_start = (before as isize + delta) as usize + usize::from(hunk.new_len > 0);
+                new_start = new_start - skipped_new + skipped_old;
+            }
             out.extend_from_slice(
                 format!(
                     "@@ -{},{} +{},{} @@\n",
-                    hunk.old_start, hunk.old_len, new_start, hunk.new_len
+                    old_start, hunk.old_len, new_start, hunk.new_len
                 )
                 .as_bytes(),
             );
@@ -965,7 +950,6 @@ impl FilePatch {
                 // The diff's last line came without one; `git apply` wants it.
                 out.push(b'\n');
             }
-            delta += hunk.new_len as isize - hunk.old_len as isize;
         }
         out
     }
@@ -1169,10 +1153,11 @@ fn hunks_touching(patch: Option<&FilePatch>, touch: impl Fn(&PatchHunk) -> bool)
 /// `git diff` for patches to apply: no colour, no external or textconv
 /// driver, git's own `a/` `b/` prefixes whatever the user's config says,
 /// paths taken literally.
-const PATCH_DIFF: [&str; 8] = [
+const PATCH_DIFF: [&str; 9] = [
     LITERAL,
     "diff",
     "-U0",
+    "--inter-hunk-context=0",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
@@ -1324,7 +1309,11 @@ impl Repo {
         if keep.is_empty() {
             return Ok(());
         }
-        let bytes = patch.subset(keep, &self.relative(&entry.path));
+        let bytes = patch.subset_for_apply(
+            keep,
+            &self.relative(&entry.path),
+            flags.contains(&"--reverse"),
+        );
         let mut args = vec!["apply", "--unidiff-zero", "--whitespace=nowarn"];
         args.extend_from_slice(flags);
         args.push("-");
@@ -3345,6 +3334,74 @@ mod tests {
         assert_eq!(t.read("f.txt"), "1\n2\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n");
         assert_eq!(t.index("f.txt"), TEN);
         assert_eq!(t.staging("f.txt"), vec![Some(Staging::Unstaged)]);
+    }
+
+    #[test]
+    fn unstaging_a_deletion_after_other_insertions_preserves_the_original_position() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        let disk = format!("pear\nplum\n{}", TEN.replace("5\n", ""));
+        t.write("fruit", &disk);
+        t.git(&["add", "fruit"]);
+        let (entry, changes) = t.changes("fruit");
+        let diff = t.repo.index_diff(&entry).unwrap();
+        assert_eq!(changes.len(), 2);
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .unwrap();
+        assert_eq!(t.index("fruit"), format!("pear\nplum\n{TEN}"));
+        assert_eq!(t.read("fruit"), disk);
+    }
+
+    #[test]
+    fn unchecking_a_repeated_line_uses_index_coordinates() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        let disk = format!("pear\nplum\n{}", TEN.replace("5\n", "3\n"));
+        t.write("fruit", &disk);
+        t.git(&["add", "fruit"]);
+        let (entry, changes) = t.changes("fruit");
+        assert_eq!(changes.len(), 2);
+        t.repo.unstage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("fruit"), format!("pear\nplum\n{TEN}"));
+        assert_eq!(t.read("fruit"), disk);
+    }
+
+    #[test]
+    fn unstaging_multiple_hunks_leaves_the_skipped_deletion_in_place() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        let disk = "one\n2\n4\n5\n6\n6a\n7\n9\n10\n";
+        t.write("fruit", disk);
+        t.git(&["add", "fruit"]);
+        let entry = t.entry("fruit");
+        let diff = t.repo.index_diff(&entry).unwrap();
+        let change = Change {
+            old: 4..9,
+            new: 3..8,
+        };
+        t.repo.toggle_hunk(&entry, &change, &diff, None).unwrap();
+        assert_eq!(t.index("fruit"), "one\n2\n4\n5\n6\n7\n8\n9\n10\n");
+        assert_eq!(t.read("fruit"), disk);
+    }
+
+    #[test]
+    fn user_diff_context_cannot_merge_two_stageable_edits() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        t.git(&["config", "diff.interHunkContext", "10"]);
+        t.write("fruit", &TEN.replace('2', "pear").replace('8', "plum"));
+        let (entry, changes) = t.changes("fruit");
+        assert_eq!(changes.len(), 2);
+        let diff = t.repo.index_diff(&entry).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .unwrap();
+        assert_eq!(t.index("fruit"), TEN.replace('8', "plum"));
     }
 
     #[test]
