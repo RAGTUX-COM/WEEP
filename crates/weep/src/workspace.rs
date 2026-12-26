@@ -2121,7 +2121,7 @@ impl Workspace {
     fn active_focus_handle(&self, cx: &App) -> FocusHandle {
         let pane = self.panes.get(self.active_pane);
         let tab = pane.and_then(Pane::active_tab);
-        match focus_rest(tab.is_some(), self.file_tree_shown()) {
+        match focus_rest(tab.is_some(), self.panel_showing(Tool::Files).is_some()) {
             FocusRest::Tab => tab.map(|tab| tab.focus_handle(cx)),
             FocusRest::Tree => None,
             FocusRest::Pane => pane.map(|pane| pane.focus_handle.clone()),
@@ -2129,16 +2129,12 @@ impl Workspace {
         .unwrap_or_else(|| self.file_tree.read(cx).focus_handle(cx))
     }
 
-    /// Whether the file tree is on screen: Files is the tab shown in an
-    /// open panel (or in one of its halves).
-    fn file_tree_shown(&self) -> bool {
-        self.panels.iter().any(|panel| {
-            panel.open
-                && panel
-                    .halves
-                    .iter()
-                    .any(|half| half.tools.get(half.active).map(|t| t.tool) == Some(Tool::Files))
-        })
+    fn panel_showing(&self, tool: Tool) -> Option<&Half> {
+        self.panels
+            .iter()
+            .filter(|panel| panel.open)
+            .flat_map(|panel| &panel.halves)
+            .find(|half| half.tools.get(half.active).is_some_and(|t| t.tool == tool))
     }
 
     fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {

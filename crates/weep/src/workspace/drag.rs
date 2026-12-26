@@ -1483,24 +1483,27 @@ impl Workspace {
 
     /// Shows a docked editor tab in its panel, with the keyboard focus.
     pub(super) fn reveal_docked(&mut self, id: EntityId, cx: &mut Context<Self>) -> bool {
-        self.show_docked(id, true, cx)
+        self.show_docked(id, None, cx)
     }
 
     /// Previewing a diff from a list keeps the arrows in that list.
     pub(super) fn show_docked(
         &mut self,
         id: EntityId,
-        focus: bool,
+        preview_from: Option<Tool>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((side, h, ix)) = self.docked_place(id) else {
             return false;
         };
+        if !self.can_show_diff(preview_from, self.panel(side).halves[h].id) {
+            return false;
+        }
         let panel = self.panel_mut(side);
         panel.open = true;
         panel.current = h;
         panel.active = ix;
-        if focus {
+        if preview_from.is_none() {
             if let Some(tab) = self.every_tab().find(|tab| tab.id() == id) {
                 let handle = tab.focus_handle(cx);
                 self.focus_later(handle, cx);

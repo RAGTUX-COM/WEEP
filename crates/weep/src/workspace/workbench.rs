@@ -166,7 +166,7 @@ impl Workspace {
                 GitToolEvent::CheckHead { path, preview } => {
                     this.begin_revision(cx);
                     this.git_tool.update(cx, |tool, cx| {
-                        tool.check_head_file(path.clone(), *preview, cx);
+                        tool.check_head_file(path.clone(), *preview, window, cx);
                     });
                 }
                 GitToolEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
@@ -933,38 +933,50 @@ impl Workspace {
 
     fn show_changed_files(&mut self, file: Option<PathBuf>, preview: bool, cx: &mut Context<Self>) {
         self.begin_revision(cx);
+        let preview_from = preview.then_some(Tool::Git);
         // The tab dropped on a panel is shown there: there is one.
         if let Some((id, view)) = self.docked_changed_files(cx) {
-            view.update(cx, |v, cx| {
-                v.refresh(cx);
-                if let Some(file) = file {
-                    v.expand(file, cx);
-                }
-            });
-            self.show_docked(id, !preview, cx);
-            return;
+            if self.show_docked(id, preview_from, cx) {
+                Self::refresh_changed_files(view, file, cx);
+            }
+        } else if let Some((p, ix, view)) = self.changed_files_tab(cx) {
+            if self.activate_diff(p, ix, &view, preview_from, cx) {
+                Self::refresh_changed_files(view, file, cx);
+            }
+        } else if self.can_show_diff(preview_from, self.panes[self.active_pane].id) {
+            let repo = self.repo.clone();
+            let view = cx.new(|cx| DiffView::changed_files(repo, cx));
+            if let Some(file) = file {
+                view.update(cx, |v, cx| v.expand(file, cx));
+            }
+            self.show_diff_tab(view, preview, cx);
         }
-        if let Some((p, ix, view)) = self.changed_files_tab(cx) {
-            view.update(cx, |v, cx| {
-                v.refresh(cx);
-                if let Some(file) = file {
-                    v.expand(file, cx);
-                }
-            });
-            self.activate_diff(p, ix, &view, preview, cx);
-            return;
-        }
-        let repo = self.repo.clone();
-        let view = cx.new(|cx| DiffView::changed_files(repo, cx));
-        if let Some(file) = file {
-            view.update(cx, |v, cx| v.expand(file, cx));
-        }
-        self.show_diff_tab(view, preview, cx);
+    }
+
+    fn refresh_changed_files(view: Entity<DiffView>, file: Option<PathBuf>, cx: &mut App) {
+        view.update(cx, |v, cx| {
+            v.refresh(cx);
+            if let Some(file) = file {
+                v.expand(file, cx);
+            }
+        });
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
     pub(super) fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
         self.show_diff_tab(view, false, cx);
+    }
+
+    // A preview must leave its list visible. Enter can replace the list.
+    pub(super) fn can_show_diff(&self, preview_from: Option<Tool>, target: usize) -> bool {
+        let Some(tool) = preview_from else {
+            return true;
+        };
+        if let Some(half) = self.panel_showing(tool) {
+            return half.id != target;
+        }
+        self.hosted_tool(|t| t.tool == tool)
+            .is_some_and(|(p, ix)| self.panes[p].active == Some(ix) && self.panes[p].id != target)
     }
 
     pub(super) fn show_diff_tab(
@@ -989,17 +1001,21 @@ impl Workspace {
         p: usize,
         ix: usize,
         view: &Entity<DiffView>,
-        preview: bool,
+        preview_from: Option<Tool>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if !self.can_show_diff(preview_from, self.panes[p].id) {
+            return false;
+        }
         self.active_pane = p;
         self.panes[p].active = Some(ix);
         self.panes[p].scroll.scroll_to_item(ix);
-        if !preview {
+        if preview_from.is_none() {
             self.panes[p].tabs[ix].preview = false;
             self.focus_later(view.read(cx).focus_handle(cx), cx);
         }
         self.after_activate(cx);
+        true
     }
 
     /// M10: a diff view in place of tab `ix` of split `p` (a snapshot's tab

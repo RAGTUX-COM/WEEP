@@ -28,6 +28,10 @@ struct Preview {
     history: bool,
 }
 
+fn preview_source(pin: bool, history: bool) -> Option<Tool> {
+    (!pin).then_some(if history { Tool::History } else { Tool::Git })
+}
+
 /// Holding Down in a large history should not start a git process per row.
 /// There is one read in flight. Its answer can serve another click on the
 /// same commit, including a different file or a double click to pin it.
@@ -147,7 +151,7 @@ impl Workspace {
             Some((tab.id(), view.clone(), diff))
         }) {
             self.reveal_revision(&view, &key, diff, path, history, cx);
-            self.show_docked(id, pin, cx);
+            self.show_docked(id, preview_source(pin, history), cx);
             return;
         }
         for (p, pane) in self.panes.iter().enumerate() {
@@ -160,7 +164,7 @@ impl Workspace {
                 };
                 let view = view.clone();
                 self.reveal_revision(&view, &key, diff, path, history, cx);
-                self.activate_diff(p, ix, &view, !pin, cx);
+                self.activate_diff(p, ix, &view, preview_source(pin, history), cx);
                 return;
             }
         }
@@ -214,7 +218,12 @@ impl Workspace {
                             )
                         });
                         this.reveal_revision(&view, &key, diff, path, history, cx);
-                        this.show_diff_tab(view, !pin, cx);
+                        if this.can_show_diff(
+                            preview_source(pin, history),
+                            this.panes[this.active_pane].id,
+                        ) {
+                            this.show_diff_tab(view, !pin, cx);
+                        }
                     }
                     Err(e) => this.notify_error("Cannot show commit", format!("{e:#}"), cx),
                 }

@@ -247,7 +247,13 @@ impl GitTool {
         cx.emit(GitToolEvent::CheckHead { path, preview });
     }
 
-    pub(crate) fn check_head_file(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+    pub(crate) fn check_head_file(
+        &mut self,
+        path: PathBuf,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(repo), Some(amend)) = (self.repo.clone(), self.options.current_amend()) else {
             return;
         };
@@ -258,7 +264,13 @@ impl GitTool {
         let branch = amend.branch.clone();
         let id = amend.commit.id.clone();
         let diff = amend.diff.clone();
+        let blur = preview.then(|| {
+            cx.on_blur(&self.focus_handle, window, |this, _, _| {
+                this.cancel_head_check()
+            })
+        });
         self.head_open = Some(cx.spawn(async move |this, cx| {
+            let _blur = blur;
             let result = cx
                 .background_spawn(async move { check_amend_head(&repo, &branch, &id) })
                 .await;
