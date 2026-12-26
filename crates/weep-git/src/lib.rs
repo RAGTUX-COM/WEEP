@@ -21,6 +21,7 @@ pub mod blame;
 pub mod branches;
 mod commit_actions;
 pub mod conflict;
+mod index_hunks;
 mod pull;
 mod push;
 pub mod refs;
@@ -2783,6 +2784,11 @@ mod tests {
                 _ => repo.head_text(&entry.path),
             };
             let new = std::fs::read_to_string(&entry.path).ok();
+            let hunks = old
+                .as_deref()
+                .zip(new.as_deref())
+                .and_then(|(head, disk)| repo.index_diff(&entry).ok()?.combined_hunks(head, disk))
+                .or_else(|| repo.file_diff(&entry).ok());
             let lines = |t: Option<String>| -> Vec<String> {
                 t.unwrap_or_default()
                     .split_inclusive('\n')
@@ -2790,9 +2796,7 @@ mod tests {
                     .collect()
             };
             let (old, new) = (lines(old), lines(new));
-            let ops = repo
-                .file_diff(&entry)
-                .ok()
+            let ops = hunks
                 .and_then(|h| ops_from_hunks(&h, old.len(), new.len()))
                 .unwrap_or_else(|| diff_lines(&old, &new));
             (entry, changes_from_ops(&ops))
@@ -3144,6 +3148,76 @@ mod tests {
         assert_eq!(t.index("b.txt"), "B\n");
         assert_eq!(t.read("copy.txt"), "b\n");
         assert_eq!(t.read("moved.txt"), "a\n");
+    }
+
+    #[test]
+    fn a_staged_edit_undone_on_disk_still_has_a_checkbox() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        let staged = TEN.replace('2', "two");
+        t.write("fruit", &staged);
+        t.git(&["add", "fruit"]);
+        let disk = TEN.replace('8', "eight");
+        t.write("fruit", &disk);
+        let (entry, changes) = t.changes("fruit");
+        let diff = t.repo.index_diff(&entry).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            changes[0],
+            Change {
+                old: 1..2,
+                new: 1..2
+            }
+        );
+        assert_eq!(diff.staging(&changes[0]), Some(Staging::Partly));
+        assert_eq!(diff.staging(&changes[1]), Some(Staging::Unstaged));
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .unwrap();
+        assert_eq!(t.index("fruit"), staged.replace('8', "eight"));
+        let refreshed = t.repo.index_diff(&entry).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &changes[0], &refreshed, None)
+            .unwrap();
+        assert_eq!(t.index("fruit"), disk);
+        assert_eq!(t.read("fruit"), disk);
+    }
+
+    #[test]
+    fn a_restored_line_after_an_insertion_uses_the_shifted_index_row() {
+        let Some(t) = TestRepo::new(&[("fruit", TEN)]) else {
+            return;
+        };
+        t.write("fruit", &format!("pear\n{}", TEN.replace('5', "five")));
+        t.git(&["add", "fruit"]);
+        let disk = format!("pear\nplum\n{}", TEN.replace('9', "nine"));
+        t.write("fruit", &disk);
+        let (entry, changes) = t.changes("fruit");
+        let diff = t.repo.index_diff(&entry).unwrap();
+        assert_eq!(
+            changes,
+            [
+                Change {
+                    old: 0..0,
+                    new: 0..2
+                },
+                Change {
+                    old: 4..5,
+                    new: 6..7
+                },
+                Change {
+                    old: 8..9,
+                    new: 10..11
+                },
+            ]
+        );
+        assert_eq!(diff.staging(&changes[0]), Some(Staging::Partly));
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .unwrap();
+        assert_eq!(t.index("fruit"), format!("pear\n{TEN}"));
+        assert_eq!(t.read("fruit"), disk);
     }
 
     #[test]

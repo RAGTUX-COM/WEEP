@@ -127,6 +127,24 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_change_undone_on_the_last_line_keeps_its_action() {
+        for text in ["last", "last\n", "last\r\n"] {
+            let rows = display(text, text, "@@ -1 +1 @@\n-last\n+last\n");
+            let DiffRow::Pair {
+                hunk: Some(0),
+                look: Some(look),
+                ..
+            } = &rows[0]
+            else {
+                panic!("missing staged change")
+            };
+            assert_eq!(look.tone, Tone::Modified);
+            assert_eq!(look.old_words, [(0..4, Tone::Modified)]);
+            assert_eq!(look.new_words, look.old_words);
+        }
+    }
+
+    #[test]
     fn small_edits_keep_their_actions_and_order() {
         let cases = [
             "",

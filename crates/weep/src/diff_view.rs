@@ -278,6 +278,13 @@ fn change_words(
     if old.is_empty() || new.is_empty() {
         return (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
     }
+    if old == new {
+        let rows: Vec<_> = old
+            .iter()
+            .map(|line| vec![(0..line.len(), Tone::Modified)])
+            .collect();
+        return (rows.clone(), rows);
+    }
     let (a, b) = (old.join("\n"), new.join("\n"));
     let changes = weep_git::word_diff(&a, &b);
     let tone = |c: &weep_git::WordChange| match (c.old.is_empty(), c.new.is_empty()) {
@@ -359,18 +366,23 @@ impl Loaded {
                 conflict: None,
             });
         }
+        let index = repo
+            .index_diff(entry)
+            .map(Arc::new)
+            .map_err(|e| format!("{e:#}"));
+        let hunks = if entry.status == Status::Untracked {
+            None
+        } else {
+            old.as_deref()
+                .zip(new.as_deref())
+                .and_then(|(head, disk)| index.as_ref().ok()?.combined_hunks(head, disk))
+                .or_else(|| repo.file_diff(entry).ok())
+        };
         Ok(Loaded {
             old,
             new,
-            hunks: if entry.status == Status::Untracked {
-                None
-            } else {
-                repo.file_diff(entry).ok()
-            },
-            index: repo
-                .index_diff(entry)
-                .map(Arc::new)
-                .map_err(|e| format!("{e:#}")),
+            hunks,
+            index,
             conflict: None,
         })
     }
@@ -1316,6 +1328,9 @@ impl DiffView {
             return;
         };
         let text = weep_git::revert_change(old, new, change);
+        if text == *new || (new.contains("\r\n") && text == new.replace("\r\n", "\n")) {
+            return;
+        }
         let shown = new.clone();
         self.docs.current = None;
         cx.emit(DiffViewEvent::RevertChange { path, shown, text });
@@ -2528,7 +2543,17 @@ impl DiffView {
                                 format!("diff-hunk-{card}").into(),
                                 r as u64,
                             ))
-                            .tooltip(Tooltip::text(state.err().unwrap_or("Add").to_owned()))
+                            .tooltip(Tooltip::text(
+                                match state {
+                                    Ok(CheckState::All) => "Unstage",
+                                    Ok(CheckState::Some) => {
+                                        "Replace staged changes with the working copy"
+                                    }
+                                    Ok(CheckState::Off) => "Add",
+                                    Err(reason) => reason,
+                                }
+                                .to_owned(),
+                            ))
                             .when(state.is_ok(), |d| {
                                 d.cursor_pointer().on_click(move |_, _, cx| {
                                     stage.update(cx, |this, cx| {
