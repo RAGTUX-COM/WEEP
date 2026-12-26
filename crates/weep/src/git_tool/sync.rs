@@ -342,7 +342,11 @@ impl GitTool {
                 }
                 cx.notify();
             };
-            let expandable = !publishing || count > 0;
+            let expandable = if remote {
+                !self.sync.incoming.is_empty()
+            } else {
+                !self.sync.outgoing.is_empty()
+            };
             let row = div()
                 .id(if remote {
                     "git-sync-remote"
@@ -371,7 +375,11 @@ impl GitTool {
                                 "expui/general/chevronRight"
                             },
                             m.icon_size,
-                            theme.icon_secondary,
+                            if expandable {
+                                theme.icon_primary
+                            } else {
+                                theme.text_disabled
+                            },
                         )),
                 )
                 .child(

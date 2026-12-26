@@ -1678,7 +1678,7 @@ impl FileTree {
                                     };
                                     d.h_full()
                                         .when(not_renaming, |d| folder_arrow(d, entity))
-                                        .child(icon(chevron, m.icon_size, theme.icon_secondary))
+                                        .child(icon(chevron, m.icon_size, theme.icon_primary))
                                 } else {
                                     d.child(icon(
                                         file_icon(&first),

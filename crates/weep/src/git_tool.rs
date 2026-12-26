@@ -1218,11 +1218,15 @@ impl GitTool {
         }
         if !rebasing && self.upstream.is_some() {
             out.push(st.pull_push.clone());
-            out.push(st.local.clone());
+            if !self.sync.outgoing.is_empty() {
+                out.push(st.local.clone());
+            }
             if self.can_push() {
                 out.push(st.local_push.clone());
             }
-            out.push(st.remote.clone());
+            if !self.sync.incoming.is_empty() {
+                out.push(st.remote.clone());
+            }
             out.push(st.remote_pull.clone());
         } else if !rebasing && self.sync.publish.is_some() {
             out.push(st.remote.clone());
@@ -1667,7 +1671,7 @@ impl Render for GitTool {
                                 "expui/general/chevronRight"
                             },
                             m.icon_size,
-                            theme.icon_secondary,
+                            theme.icon_primary,
                         )),
                 )
                 .child(

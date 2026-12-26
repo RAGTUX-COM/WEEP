@@ -410,7 +410,7 @@ impl CommitDetails {
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
-                            .child(icon(chevron, m.icon_size, theme.icon_secondary)),
+                            .child(icon(chevron, m.icon_size, theme.icon_primary)),
                     )
                     .child(div().ml(px(m.git_folder_name_gap)).child(label.clone()))
                     .child(
