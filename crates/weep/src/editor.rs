@@ -782,7 +782,7 @@ struct DisplayMap {
     /// wraps were made with.
     hidden: link_fold::Hidden,
     wrapped_hidden: link_fold::Hidden,
-    rows: Vec<RowInfo>,
+    rows: Rc<Vec<RowInfo>>,
     /// Counts the rebuilds: what is kept per layout of the rows (the find
     /// matches' scrollbar marks) is kept per generation.
     generation: u64,
@@ -966,7 +966,7 @@ impl DisplayMap {
             None
         };
         let mut wide_cols = 0;
-        let mut old_rows = std::mem::take(&mut self.rows);
+        let mut old_rows = Rc::unwrap_or_clone(std::mem::take(&mut self.rows));
         let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let old_hidden = std::mem::take(&mut self.wrapped_hidden);
         let mut rows = Vec::with_capacity(line_count);
@@ -1080,7 +1080,7 @@ impl DisplayMap {
             let info = rows.last().expect("pushed");
             next += info.segments.len() + info.block;
         }
-        self.rows = rows;
+        self.rows = Rc::new(rows);
         self.lens_rows = lens_rows;
         self.total = next;
         self.generation += 1;
@@ -1169,6 +1169,21 @@ impl DisplayMap {
         } else {
             self.lh
         })
+    }
+
+    fn visible_rows(
+        &self,
+        scroll: Pixels,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> Range<usize> {
+        if !bounds.intersects(&clip) {
+            return 0..0;
+        }
+        let top = bounds.top().max(clip.top()) - bounds.top();
+        let bottom = bounds.bottom().min(clip.bottom()) - bounds.top();
+        self.row_at(scroll + top).min(self.total)
+            ..(self.row_at(scroll + bottom) + 1).min(self.total)
     }
 
     /// The display row under `y` (from the top of the first); rows past the
@@ -1333,6 +1348,7 @@ pub struct EditorView {
     scroll_x: Pixels,
     /// The bounds the text area last painted into, for page sizes and hit tests.
     last_bounds: Bounds<Pixels>,
+    page_height: Pixels,
     /// The sizes the last frame painted with (zoom and settings).
     tm: TextMetrics,
     /// The split's own zoom of the text (`zoom.rs`), 1 for none: the font
@@ -1597,6 +1613,7 @@ impl EditorView {
             scroll_y: px(0.),
             scroll_x: px(0.),
             last_bounds: Bounds::default(),
+            page_height: px(0.),
             tm: TextMetrics::current(cx),
             text_zoom: 1.,
             options,
@@ -2715,10 +2732,7 @@ impl EditorView {
     }
 
     fn rows_per_page(&self) -> usize {
-        page_rows(
-            f32::from(self.last_bounds.size.height),
-            f32::from(self.line_height()),
-        )
+        page_rows(self.page_height.into(), self.line_height().into())
     }
 
     // ---- folds and the map ----------------------------------------------------
@@ -7046,6 +7060,11 @@ impl Element for EditorElement {
             options.coverage = false;
         }
         let embed = self.editor.read(cx).embed.clone();
+        let viewport = if embed.is_some() {
+            window.content_mask().bounds
+        } else {
+            bounds
+        };
         if embed.is_some() {
             embed::embed_options(&mut options);
         }
@@ -7201,6 +7220,7 @@ impl Element for EditorElement {
                 }
             }
             editor.last_bounds = bounds;
+            editor.page_height = bounds.size.height.min(viewport.size.height);
             if editor.center_pending && bounds.size.height > px(0.) {
                 editor.center_pending = false;
                 editor.center_cursor_always(cx);
@@ -7404,8 +7424,9 @@ impl Element for EditorElement {
             // A parse of a changed (or new) text starts off the main thread.
             doc.schedule_parse(cx);
             let line_count = doc.buffer.line_count();
-            let first_display = map.row_at(scroll_y);
-            let last_display = (map.row_at(scroll_y + bounds.size.height) + 1).min(total_rows);
+            let visible = map.visible_rows(scroll_y, bounds, viewport);
+            let first_display = visible.start;
+            let last_display = visible.end;
             let (first_row, _) = map.at(first_display);
             let doc_folds: Vec<Fold> = doc.folds().to_vec();
             // Spans are sorted by start; walk them once for the visible window.

@@ -122,6 +122,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hosted_editor_only_lays_out_rows_in_the_scrolling_parent() {
+        let map = DisplayMap {
+            total: 150_001,
+            lh: 28.,
+            lens_h: 28.,
+            ..Default::default()
+        };
+        let frame = |y, h| Bounds::new(point(px(0.), px(y)), size(px(800.), px(h)));
+        let page = frame(140., 620.);
+        let file = |y| frame(y, 28. * map.total as f32);
+        assert_eq!(map.visible_rows(px(0.), file(194.), page), 0..21);
+        assert_eq!(map.visible_rows(px(0.), file(-8260.), page), 300..323);
+        let end = map.visible_rows(px(0.), file(140. - 28. * 149_998.), page);
+        assert_eq!(end, 149_998..150_001);
+        assert!(map.visible_rows(px(0.), file(900.), page).is_empty());
+        assert!(map.visible_rows(px(0.), file(-5_000_000.), page).is_empty());
+        assert_eq!(map.visible_rows(px(280.), page, page), 10..33);
+    }
+
+    #[test]
     fn fillers_join_the_interline_blocks() {
         assert_eq!(
             with_fillers(vec![(4, 2)], &[(1, 1), (4, 1), (7, 0)]),
