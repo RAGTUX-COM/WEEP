@@ -232,8 +232,36 @@ impl DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff_view::{build_rows, lines};
+    use crate::diff_view::{build_rows, lines, Skin};
     use weep_git::LineOp::{Add, Keep, Remove};
+
+    #[test]
+    fn the_first_line_has_its_own_separator_beyond_the_leading_context() {
+        for (prefix, hidden) in [
+            (0, None),
+            (3, None),
+            (4, Some(0)),
+            (5, Some(1)),
+            (6, Some(2)),
+        ] {
+            let text = "a\n".repeat(prefix);
+            let added = format!("{text}b");
+            let (mut rows, _) =
+                DiffView::split_rows(Some(&text), Some(&added), None, vec![], vec![], Skin::Fleet);
+            let fold = rows.paired.iter().find_map(|r| match r {
+                DiffRow::Fold(f) => Some(*f),
+                _ => None,
+            });
+            assert_eq!(fold.map(|f| f.len), hidden, "prefix {prefix}");
+            if let Some(f) = fold {
+                assert_eq!((f.old, f.new), (1, 1));
+                assert_eq!(height(&rows.paired), 7);
+                assert!(rows.reveal(1, f));
+                assert_eq!(height(&rows.paired), prefix + 2);
+            }
+            assert_eq!(rows.context.is_some(), hidden.is_some_and(|n| n > 0));
+        }
+    }
 
     #[test]
     fn opening_the_middle_fold_keeps_both_changes_and_the_other_folds() {
@@ -243,7 +271,7 @@ mod tests {
         ops.push(Remove(31));
         ops.extend((32..46).map(|i| Keep(i, i)));
         let build = || SplitRows {
-            paired: build_rows(&ops, |_| (None, None)),
+            paired: build_rows(&ops, Skin::Fleet, |_| (None, None)),
             context: None,
         };
         let folds = |r: &SplitRows| {

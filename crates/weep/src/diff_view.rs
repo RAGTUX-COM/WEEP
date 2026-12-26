@@ -1229,17 +1229,20 @@ impl DiffView {
             LineOp::Remove(o) => (Some(side(&old_lines, &old_spans, o)), None),
             LineOp::Add(n) => (None, Some(side(&new_lines, &new_spans, n))),
         };
-        let mut rows = build_rows(&ops, make);
+        let mut rows = build_rows(&ops, skin, make);
         if let Some(end) = end {
             rows.push(DiffRow::context(make(end)));
             line_end::finish(&mut rows);
         }
-        let context = rows.iter().any(|r| matches!(r, DiffRow::Fold(_))).then(|| {
-            Box::new(fold::ContextLines {
-                old: fold::Snapshot::new(old.unwrap_or_default(), &old_lines, old_spans),
-                new: fold::Snapshot::new(new.unwrap_or_default(), &new_lines, new_spans),
-            })
-        });
+        let context = rows
+            .iter()
+            .any(|r| matches!(r, DiffRow::Fold(f) if f.len != 0))
+            .then(|| {
+                Box::new(fold::ContextLines {
+                    old: fold::Snapshot::new(old.unwrap_or_default(), &old_lines, old_spans),
+                    new: fold::Snapshot::new(new.unwrap_or_default(), &new_lines, new_spans),
+                })
+            });
         (
             SplitRows {
                 paired: rows,
@@ -1523,6 +1526,7 @@ fn phantoms<'a>(
 /// row 28 after the fold), the rest folding into one row.
 fn build_rows(
     ops: &[LineOp],
+    skin: Skin,
     mut make: impl FnMut(LineOp) -> (Option<Side>, Option<Side>),
 ) -> Vec<DiffRow> {
     let n = ops.len();
@@ -1530,9 +1534,9 @@ fn build_rows(
         .iter()
         .map(|op| !matches!(op, LineOp::Keep(..)))
         .collect();
-    let any_change = changed.iter().any(|c| *c);
+    let first_change = changed.iter().position(|c| *c);
     let visible = |i: usize| -> bool {
-        if !any_change || i == 0 || i + 1 == n {
+        if first_change.is_none() || i == 0 || i + 1 == n {
             return true;
         }
         let after = (i.saturating_sub(DIFF_CONTEXT_AFTER)..i).any(|j| changed[j]);
@@ -1602,6 +1606,17 @@ fn build_rows(
         } else if let LineOp::Keep(old, new) = ops[i] {
             if visible(i) {
                 rows.push(DiffRow::context(make(ops[i])));
+                if i == 0
+                    && skin == Skin::Fleet
+                    && first_change.is_some_and(|c| c > DIFF_CONTEXT_LINES)
+                {
+                    rows.push(DiffRow::Fold(fold::Fold {
+                        old: old + 1,
+                        new: new + 1,
+                        len: 0,
+                        open: false,
+                    }));
+                }
             } else if let Some(DiffRow::Fold(fold)) = rows.last_mut() {
                 fold.len += 1;
             } else {
@@ -3674,11 +3689,15 @@ mod tests {
     fn tabbed_words_use_display_offsets_but_copy_the_original_text() {
         let old = lines("\tлес 1");
         let new = lines("    лес 2");
-        let rows = build_rows(&[LineOp::Remove(0), LineOp::Add(0)], |op| match op {
-            LineOp::Remove(i) => (Some(Side::new(&old[i], &[], i)), None),
-            LineOp::Add(i) => (None, Some(Side::new(&new[i], &[], i))),
-            _ => unreachable!(),
-        });
+        let rows = build_rows(
+            &[LineOp::Remove(0), LineOp::Add(0)],
+            Skin::Fleet,
+            |op| match op {
+                LineOp::Remove(i) => (Some(Side::new(&old[i], &[], i)), None),
+                LineOp::Add(i) => (None, Some(Side::new(&new[i], &[], i))),
+                _ => unreachable!(),
+            },
+        );
         let DiffRow::Pair {
             old: Some(side),
             look: Some(look),
@@ -3710,7 +3729,7 @@ mod tests {
         // 30 rows, row 9 changed.
         let mut ops: Vec<LineOp> = (0..30).map(|i| LineOp::Keep(i, i)).collect();
         ops[9] = LineOp::Remove(9);
-        let rows = build_rows(&ops, |_| (None, None));
+        let rows = build_rows(&ops, Skin::Fleet, |_| (None, None));
         let kinds: Vec<&str> = rows
             .iter()
             .map(|r| match r {
@@ -3746,7 +3765,7 @@ mod tests {
                 spans: Vec::new(),
             })
         };
-        let rows = build_rows(&ops, |op| match op {
+        let rows = build_rows(&ops, Skin::Fleet, |op| match op {
             LineOp::Keep(o, n) => (side(o), side(n)),
             LineOp::Remove(o) => (side(o), None),
             LineOp::Add(n) => (None, side(n)),
