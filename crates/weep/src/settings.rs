@@ -132,7 +132,7 @@ pub fn init(overrides: Overrides, cx: &mut App) {
         save_error: None,
         workspaces: HashMap::new(),
     };
-    let theme = load_theme(&app.theme_source());
+    let theme = load_theme(&app.theme_source(), &app.settings);
     let theme_name = app.theme_source_name();
     cx.set_global(Metrics::for_settings(app.zoom(), &app.settings));
     cx.set_global(app.skin());
@@ -148,14 +148,23 @@ impl AppSettings {
     }
 }
 
-fn load_theme(source: &ThemeSource) -> Theme {
-    match Theme::load(source) {
+fn editor_family(settings: &Settings) -> gpui::SharedString {
+    settings
+        .editor_font_family()
+        .map(|name| name.to_owned().into())
+        .unwrap_or_else(|| crate::assets::MONO_FONT.into())
+}
+
+fn load_theme(source: &ThemeSource, settings: &Settings) -> Theme {
+    let mut theme = match Theme::load(source) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("weep: {e:#}; using the bundled dark theme");
             Theme::load(&ThemeSource::Bundled("dark".into())).expect("bundled dark theme")
         }
-    }
+    };
+    theme.mono_font = editor_family(settings);
+    theme
 }
 
 /// Re-reads the files and applies what changed: the theme, the zoom, the
@@ -255,25 +264,18 @@ pub fn apply(cx: &mut App) {
     relayer(cx.global_mut::<AppSettings>(), false);
     let dark = system_dark(cx);
     cx.global_mut::<AppSettings>().dark = dark;
-    let (source, name, zoom, font) = {
-        let app = cx.global::<AppSettings>();
-        (
-            app.theme_source(),
-            app.theme_source_name(),
-            app.zoom(),
-            app.settings.editor_font_family().map(str::to_string),
-        )
-    };
-    if cx.global::<AppSettings>().theme_name != name {
-        let theme = load_theme(&source);
+    let app = cx.global::<AppSettings>();
+    let name = app.theme_source_name();
+    let zoom = app.zoom();
+    if app.theme_name != name {
+        let theme = load_theme(&app.theme_source(), &app.settings);
         cx.set_global(theme);
         cx.global_mut::<AppSettings>().theme_name = name;
-    }
-    let mono: gpui::SharedString = font
-        .map(Into::into)
-        .unwrap_or_else(|| crate::assets::MONO_FONT.into());
-    if cx.global::<Theme>().mono_font != mono {
-        cx.global_mut::<Theme>().mono_font = mono;
+    } else {
+        let mono = editor_family(&app.settings);
+        if cx.global::<Theme>().mono_font != mono {
+            cx.global_mut::<Theme>().mono_font = mono;
+        }
     }
     let metrics = Metrics::for_settings(zoom, &cx.global::<AppSettings>().settings);
     if *cx.global::<Metrics>() != metrics {
@@ -479,6 +481,18 @@ pub fn keymap_file() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_theme_starts_with_the_configured_editor_font() {
+        let source = ThemeSource::Bundled("dark".into());
+        let mut settings = Settings::default();
+        let family = |s: &Settings| load_theme(&source, s).mono_font;
+        assert_eq!(family(&settings).as_ref(), crate::assets::MONO_FONT);
+        settings.set("editor.fontFamily", "Fira Code".into());
+        assert_eq!(family(&settings).as_ref(), "Fira Code");
+        settings.set("editor.fontFamily", "".into());
+        assert_eq!(family(&settings).as_ref(), crate::assets::MONO_FONT);
+    }
 
     #[test]
     fn window_shortcuts_follow_zoom_presets_in_both_directions() {
