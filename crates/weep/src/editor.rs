@@ -6480,6 +6480,16 @@ fn editor_font(weight: FontWeight, italic: bool, theme: &Theme, options: &ViewOp
     }
 }
 
+pub(crate) fn expand_ranges<'a>(source: &str, ranges: impl Iterator<Item = &'a mut Range<usize>>) {
+    if source.contains('\t') {
+        let line = DisplayLine::new(source);
+        for r in ranges {
+            *r = line.display_byte_for_source_byte(r.start)
+                ..line.display_byte_for_source_byte(r.end);
+        }
+    }
+}
+
 pub(crate) fn expanded_text(source: &str) -> String {
     if source.contains('\t') {
         DisplayLine::new(source).text

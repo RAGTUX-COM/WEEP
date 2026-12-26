@@ -14,8 +14,6 @@ use std::ops::Range;
 enum Kind {
     /// A run of letters, digits and `_`.
     Word,
-    /// A run of whitespace, newlines included.
-    Space,
     /// Any other char, one token each.
     Punct,
 }
@@ -29,8 +27,6 @@ struct Token {
 fn kind_of(c: char) -> Kind {
     if c.is_alphanumeric() || c == '_' {
         Kind::Word
-    } else if c.is_whitespace() {
-        Kind::Space
     } else {
         Kind::Punct
     }
@@ -39,10 +35,15 @@ fn kind_of(c: char) -> Kind {
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
     for (i, c) in text.char_indices() {
+        if c.is_whitespace() {
+            continue;
+        }
         let kind = kind_of(c);
         let end = i + c.len_utf8();
         match out.last_mut() {
-            Some(last) if last.kind == kind && kind != Kind::Punct => last.range.end = end,
+            Some(last) if last.kind == kind && kind == Kind::Word && last.range.end == i => {
+                last.range.end = end
+            }
             _ => out.push(Token {
                 range: i..end,
                 kind,
@@ -63,81 +64,104 @@ pub struct WordChange {
 /// The changed pieces of two texts (a change's old lines and its new ones,
 /// joined with `\n`), in order.
 pub fn word_diff(old: &str, new: &str) -> Vec<WordChange> {
-    let (a, b) = (tokens(old), tokens(new));
-    let words = |text: &str, toks: &[Token]| -> (Vec<usize>, Vec<String>) {
-        let ix: Vec<usize> = (0..toks.len())
-            .filter(|&i| toks[i].kind == Kind::Word)
-            .collect();
-        let s = ix
-            .iter()
-            .map(|&i| text[toks[i].range.clone()].to_string())
-            .collect();
-        (ix, s)
+    let trim = |text: &str, r: Range<usize>| {
+        let part = &text[r.clone()];
+        let body = part.trim();
+        let start = if body.is_empty() {
+            r.start
+        } else {
+            r.end - part.trim_start().len()
+        };
+        start..start + body.len()
     };
+    gaps(old, new, |a, b| WordChange {
+        old: trim(old, a),
+        new: trim(new, b),
+    })
+}
+
+/// Retain changed whitespace, including a zero-width insertion point on
+/// the opposite side. Equal trailing space stays with the following word.
+pub fn inline_diff(old: &str, new: &str) -> Vec<WordChange> {
+    gaps(old, new, |mut a, mut b| {
+        for (x, y) in old[a.clone()]
+            .chars()
+            .rev()
+            .zip(new[b.clone()].chars().rev())
+        {
+            if x != y || !x.is_whitespace() {
+                break;
+            }
+            a.end -= x.len_utf8();
+            b.end -= y.len_utf8();
+        }
+        for (x, y) in old[a.clone()].chars().zip(new[b.clone()].chars()) {
+            if x != y || !x.is_whitespace() {
+                break;
+            }
+            a.start += x.len_utf8();
+            b.start += y.len_utf8();
+        }
+        WordChange { old: a, new: b }
+    })
+}
+
+fn gaps(
+    old: &str,
+    new: &str,
+    fragment: impl Fn(Range<usize>, Range<usize>) -> WordChange,
+) -> Vec<WordChange> {
+    let (a, b) = (tokens(old), tokens(new));
+    fn words<'a>(text: &'a str, tokens: &[Token]) -> (Vec<usize>, Vec<&'a str>) {
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| token.kind == Kind::Word)
+            .map(|(i, token)| (i, &text[token.range.clone()]))
+            .unzip()
+    }
     let (a_ix, a_words) = words(old, &a);
     let (b_ix, b_words) = words(new, &b);
-    // The matched words, as token indices, between a start and an end.
-    let mut anchors: Vec<(Option<usize>, Option<usize>)> = vec![(None, None)];
-    for op in diff_lines(&a_words, &b_words) {
-        if let LineOp::Keep(i, j) = op {
-            anchors.push((Some(a_ix[i]), Some(b_ix[j])));
-        }
-    }
-    anchors.push((None, None));
+    let anchors = diff_lines(&a_words, &b_words)
+        .into_iter()
+        .filter_map(|op| match op {
+            LineOp::Keep(i, j) => Some((a_ix[i], b_ix[j])),
+            _ => None,
+        });
     let mut out = Vec::new();
-    for pair in anchors.windows(2) {
-        let (lo, hi) = (pair[0], pair[1]);
-        let ga = lo.0.map_or(0, |i| i + 1)..hi.0.unwrap_or(a.len());
-        let gb = lo.1.map_or(0, |i| i + 1)..hi.1.unwrap_or(b.len());
-        // The gap's tokens without whitespace, which never counts.
-        let solid = |toks: &[Token], r: Range<usize>| -> Vec<usize> {
-            r.filter(|&i| toks[i].kind != Kind::Space).collect()
-        };
-        let (sa, sb) = (solid(&a, ga.clone()), solid(&b, gb.clone()));
-        if sa.is_empty() && sb.is_empty() {
-            continue;
+    let (mut x, mut y) = (0, 0);
+    let mut keep = |i: usize, j: usize| {
+        let p = a.get(i).map_or(old.len()..old.len(), |t| t.range.clone());
+        let q = b.get(j).map_or(new.len()..new.len(), |t| t.range.clone());
+        if p.start > x || q.start > y {
+            let change = fragment(x..p.start, y..q.start);
+            if !change.old.is_empty() || !change.new.is_empty() {
+                out.push(change);
+            }
         }
-        let same = |i: usize, j: usize| {
-            a[i].kind == Kind::Punct
-                && b[j].kind == Kind::Punct
-                && old[a[i].range.clone()] == new[b[j].range.clone()]
+        (x, y) = (p.end, q.end);
+    };
+
+    let (mut start_a, mut start_b) = (0, 0);
+    for (i, j) in anchors.chain([(a.len(), b.len())]) {
+        let same = |l: usize, r: usize| {
+            a[l].kind == Kind::Punct
+                && b[r].kind == Kind::Punct
+                && old[a[l].range.clone()] == new[b[r].range.clone()]
         };
-        // Punctuation equal on both sides next to the gap's ends.
-        let mut prefix = 0;
-        while prefix < sa.len() && prefix < sb.len() && same(sa[prefix], sb[prefix]) {
-            prefix += 1;
+        while start_a < i && start_b < j && same(start_a, start_b) {
+            keep(start_a, start_b);
+            start_a += 1;
+            start_b += 1;
         }
         let mut suffix = 0;
-        while suffix < sa.len() - prefix
-            && suffix < sb.len() - prefix
-            && same(sa[sa.len() - 1 - suffix], sb[sb.len() - 1 - suffix])
-        {
+        while suffix < i - start_a && suffix < j - start_b && same(i - 1 - suffix, j - 1 - suffix) {
             suffix += 1;
         }
-        let rest_a = &sa[prefix..sa.len() - suffix];
-        let rest_b = &sb[prefix..sb.len() - suffix];
-        if rest_a.is_empty() && rest_b.is_empty() {
-            continue;
+        for k in (0..=suffix).rev() {
+            keep(i - k, j - k);
         }
-        // An empty side sits after the prefix, or after the gap's anchor.
-        let range = |toks: &[Token], rest: &[usize], solid: &[usize], gap: &Range<usize>| match (
-            rest.first(),
-            rest.last(),
-        ) {
-            (Some(&f), Some(&l)) => toks[f].range.start..toks[l].range.end,
-            _ => {
-                let p = match prefix.checked_sub(1) {
-                    Some(p) => toks[solid[p]].range.end,
-                    None if gap.start > 0 => toks[gap.start - 1].range.end,
-                    None => 0,
-                };
-                p..p
-            }
-        };
-        out.push(WordChange {
-            old: range(&a, rest_a, &sa, &ga),
-            new: range(&b, rest_b, &sb, &gb),
-        });
+        (start_a, start_b) = (i + 1, j + 1);
     }
     out
 }
@@ -155,9 +179,27 @@ pub fn line_pieces(text: &str, ranges: &[Range<usize>]) -> Vec<Vec<Range<usize>>
 /// in arbitrary order, in which case output still follows their order.
 pub fn line_pieces_by<T, U>(
     text: &str,
-    mut changes: &[T],
+    changes: &[T],
     range: impl Fn(&T) -> &Range<usize>,
     piece: impl Fn(&T, Range<usize>) -> U,
+) -> Vec<Vec<U>> {
+    line_segments(text, changes, range, |change, line, r| {
+        let part = &line[r.clone()];
+        let body = part.trim();
+        if body.is_empty() {
+            return None;
+        }
+        let start = r.end - part.trim_start().len();
+        Some(piece(change, start..start + body.len()))
+    })
+}
+
+/// Includes changed spaces and the insertion point on the shorter side.
+pub fn line_segments<T, U>(
+    text: &str,
+    mut changes: &[T],
+    range: impl Fn(&T) -> &Range<usize>,
+    piece: impl Fn(&T, &str, Range<usize>) -> Option<U>,
 ) -> Vec<Vec<U>> {
     let ordered = changes
         .windows(2)
@@ -167,23 +209,17 @@ pub fn line_pieces_by<T, U>(
     for line in text.split('\n') {
         let end = start + line.len();
         let mut pieces = Vec::new();
-        while changes.first().is_some_and(|c| range(c).end <= start) {
+        while changes.first().is_some_and(|c| range(c).end < start) {
             changes = &changes[1..];
         }
         for change in changes {
             let r = range(change);
-            if ordered && r.start >= end {
+            if ordered && r.start > end {
                 break;
             }
             let (s, e) = (r.start.max(start), r.end.min(end));
-            if s >= e {
-                continue;
-            }
-            let part = &text[s..e];
-            let lead = part.len() - part.trim_start().len();
-            let trail = part.len() - part.trim_end().len();
-            if lead + trail < part.len() {
-                pieces.push(piece(change, s + lead - start..e - trail - start));
+            if s < e || (s == e && (r.is_empty() || r.end > end)) {
+                pieces.extend(piece(change, line, s - start..e - start));
             }
         }
         out.push(pieces);
@@ -195,6 +231,52 @@ pub fn line_pieces_by<T, U>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_ranges_rebuild_the_new_text_in_order() {
+        let cases = [
+            "",
+            " ",
+            "\n",
+            "a\tb",
+            "a. (#a)",
+            "y\na\nb",
+            " a b  ",
+            "файл\t🙂!",
+            "ё .()",
+        ];
+        for a in cases {
+            for b in cases {
+                let changes = inline_diff(a, b);
+                assert_eq!(changes.is_empty(), a == b);
+                let mut copy = a.to_owned();
+                for c in changes.iter().rev() {
+                    copy.replace_range(c.old.clone(), &b[c.new.clone()]);
+                }
+                assert_eq!(copy, b, "{a:?} -> {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn touching_words_separated_by_whitespace_are_distinct() {
+        let change = inline_diff("a = b", "a=b");
+        assert_eq!(
+            change,
+            [
+                WordChange {
+                    old: 1..2,
+                    new: 1..1
+                },
+                WordChange {
+                    old: 3..4,
+                    new: 2..2
+                }
+            ]
+        );
+        assert_eq!(pieces("a a", "a b"), vec![pair("a", "b")]);
+        assert!(word_diff("a = b", "a=b").is_empty());
+    }
 
     fn pieces(old: &str, new: &str) -> Vec<(String, String)> {
         word_diff(old, new)

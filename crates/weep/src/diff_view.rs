@@ -263,42 +263,55 @@ impl Tone {
     }
 }
 
-/// The changed words of one change: its old rows' texts and its new rows'
-/// (display texts), each row's word ranges with their tone. A piece with
-/// nothing on the other side is an insertion (`diff.added.word`) or a
-/// deletion; one with both is `diff.modified.word` (estimate: Fleet's shot
-/// has only the modified kind). A change on one side only has none: its
-/// rows are all new or all gone.
-#[allow(clippy::type_complexity)]
-fn change_words(
-    old: &[&str],
-    new: &[&str],
-) -> (
-    Vec<Vec<(std::ops::Range<usize>, Tone)>>,
-    Vec<Vec<(std::ops::Range<usize>, Tone)>>,
-) {
+type InlineWords = Vec<Vec<(std::ops::Range<usize>, Tone)>>;
+
+fn change_words(old: &[&str], new: &[&str]) -> (InlineWords, InlineWords) {
     if old.is_empty() || new.is_empty() {
         return (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
     }
     if old == new {
         let rows: Vec<_> = old
             .iter()
-            .map(|line| vec![(0..line.len(), Tone::Modified)])
+            .map(|line| vec![(0..expanded_text(line).len(), Tone::Modified)])
             .collect();
         return (rows.clone(), rows);
     }
     let (a, b) = (old.join("\n"), new.join("\n"));
-    let changes = weep_git::word_diff(&a, &b);
-    let tone = |c: &weep_git::WordChange| match (c.old.is_empty(), c.new.is_empty()) {
-        (true, _) => Tone::Added,
-        (_, true) => Tone::Deleted,
-        _ => Tone::Modified,
-    };
-    let piece = |change: &weep_git::WordChange, part| (part, tone(change));
-    (
-        weep_git::words::line_pieces_by(&a, &changes, |c| &c.old, piece),
-        weep_git::words::line_pieces_by(&b, &changes, |c| &c.new, piece),
-    )
+    use weep_git::WordChange;
+    use Tone::*;
+    let changes = weep_git::words::inline_diff(&a, &b);
+    let horizontal = |s: &str| s.bytes().all(|c| matches!(c, b' ' | b'\t'));
+    let spacing = |c: &WordChange| horizontal(&a[c.old.clone()]) && horizontal(&b[c.new.clone()]);
+    let groups = changes.chunk_by(|first, last| {
+        let between = &a[first.old.end..last.old.start];
+        let op = between.trim_matches([' ', '\t']);
+        !op.is_empty()
+            && op.bytes().all(|c| c.is_ascii_punctuation() && c != b'_')
+            && spacing(first)
+            && spacing(last)
+    });
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for group in groups {
+        let (first, last) = (&group[0], &group[group.len() - 1]);
+        let (before, after) = match group {
+            [c] if c.old.is_empty() => (Added, Added),
+            [c] if c.new.is_empty() => (Deleted, Deleted),
+            [_] => (Modified, Modified),
+            _ => (Deleted, Added),
+        };
+        left.push((first.old.start..last.old.end, before));
+        right.push((first.new.start..last.new.end, after));
+    }
+    fn split(text: &str, lines: &[&str], ranges: &[(std::ops::Range<usize>, Tone)]) -> InlineWords {
+        let mut rows =
+            weep_git::words::line_segments(text, ranges, |w| &w.0, |w, _, part| Some((part, w.1)));
+        for (line, words) in lines.iter().zip(&mut rows) {
+            crate::editor::expand_ranges(line, words.iter_mut().map(|(r, _)| r));
+        }
+        rows
+    }
+    (split(&a, old, &left), split(&b, new, &right))
 }
 
 /// A changed file's two texts and git's hunks for it, read on the
@@ -1579,21 +1592,13 @@ fn build_rows(
                 (_, true) => Tone::Deleted,
                 _ => Tone::Modified,
             };
-            let texts = |sides: &[Option<Side>]| -> Vec<String> {
+            fn texts(sides: &[Option<Side>]) -> Vec<&str> {
                 sides
                     .iter()
-                    .map(|s| {
-                        s.as_ref()
-                            .map(|s| expanded_text(&s.text))
-                            .unwrap_or_default()
-                    })
+                    .map(|s| s.as_ref().map_or("", |s| s.text.as_ref()))
                     .collect()
-            };
-            let (old_texts, new_texts) = (texts(&removes), texts(&adds));
-            let (mut old_words, mut new_words) = change_words(
-                &old_texts.iter().map(String::as_str).collect::<Vec<_>>(),
-                &new_texts.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
+            }
+            let (mut old_words, mut new_words) = change_words(&texts(&removes), &texts(&adds));
             let mut removes = removes.into_iter();
             let mut adds = adds.into_iter();
             for r in 0..count {
@@ -3699,8 +3704,6 @@ mod tests {
         assert_eq!(both(Some("old\n"), None), (false, false));
     }
 
-    /// Fleet's hunk-01: `3;` against `333; // changed`, both modified words;
-    /// a change on one side only has no words.
     #[test]
     fn tabbed_words_use_display_offsets_but_copy_the_original_text() {
         let old = lines("\tлес 1");
@@ -3724,8 +3727,62 @@ mod tests {
         };
         assert_eq!(&*side.text, "\tлес 1");
         let offset = "    лес ".len();
-        assert_eq!(look.old_words, [(offset..offset + 1, Tone::Modified)]);
+        assert_eq!(
+            look.old_words,
+            [(0..4, Tone::Modified), (offset..offset + 1, Tone::Modified)]
+        );
         assert_eq!(look.new_words, look.old_words);
+    }
+
+    #[test]
+    fn inline_edits_keep_their_spaces_and_opposite_edge() {
+        use Tone::{Added, Deleted};
+        for (old, new, at, part) in [
+            ("This apple", "This blue apple", 4, " blue"),
+            ("map", "new map", 0, "new "),
+            ("one two", "one  two", 3, " "),
+            ("café", "café soupe", 5, " soupe"),
+            ("  rice", "   new rice", 1, "  new"),
+            ("Sort red, green.", "Sort red, gold, green.", 9, " gold,"),
+            ("bar()", "bar(apple)", 4, "apple"),
+            ("# June", "## June", 1, "#"),
+        ] {
+            let (left, right) = change_words(&[old], &[new]);
+            assert_eq!(left[0], [(at..at, Added)], "{old} -> {new}");
+            assert_eq!(right[0], [(at..at + part.len(), Added)], "{old} -> {new}");
+            let (left, right) = change_words(&[new], &[old]);
+            assert_eq!(left[0], [(at..at + part.len(), Deleted)]);
+            assert_eq!(right[0], [(at..at, Deleted)]);
+        }
+    }
+
+    #[test]
+    fn spacing_around_one_operator_is_one_highlight_on_each_side() {
+        use Tone::{Added, Deleted};
+        for op in ["=", "==", "=>", "<=", "!==", "+", "&&", "::"] {
+            let from = format!("let x {op} bar();");
+            let to = format!("let x{op}bar();");
+            for (a, b) in [(&from, &to), (&to, &from)] {
+                let (old, new) = change_words(&[a], &[b]);
+                assert_eq!(old[0], [(5..a.find("bar").unwrap(), Deleted)], "{a}");
+                assert_eq!(new[0], [(5..b.find("bar").unwrap(), Added)], "{b}");
+            }
+        }
+        let (old, new) = change_words(&["x = y + z"], &["x=y+z"]);
+        assert_eq!(old[0], [(1..4, Deleted), (5..8, Deleted)]);
+        assert_eq!(new[0], [(1..2, Added), (3..4, Added)]);
+        let (old, new) = change_words(&["xx a b"], &["xx  a  b"]);
+        assert_eq!(old[0], [(2..2, Added), (4..4, Added)]);
+        assert_eq!(new[0], [(2..3, Added), (5..6, Added)]);
+    }
+
+    #[test]
+    fn inline_edits_keep_their_source_tabs_until_display() {
+        let (left, right) = change_words(&["\tкиви", "a\tb"], &["\tновый киви", "a    b"]);
+        assert_eq!(left[0], [(4..4, Tone::Added)]);
+        assert_eq!(right[0], [(4..15, Tone::Added)]);
+        assert_eq!(left[1], [(1..4, Tone::Modified)]);
+        assert_eq!(right[1], [(1..5, Tone::Modified)]);
     }
 
     #[test]
