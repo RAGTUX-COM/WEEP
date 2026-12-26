@@ -8658,7 +8658,10 @@ the application source separate from both sides of the test.
    again. The file menu offers Add and Unstage. Discarding the entire file
    would lose the staged version, so Revert stays hidden. Use Enter for a
    line break and Ctrl+Enter for the commit. Compare `git write-tree`
-   before with `HEAD^{tree}` after.
+   before with `HEAD^{tree}` after. Include a fully staged file above the
+   partial one. Open the partial file at the top of Changed Files. Its
+   header should stay there when the earlier file leaves the list or
+   returns. Scroll away and repeat to check that the view stays put.
 2. Enter a draft, enable Amend Commit, inspect a file also changed since
    HEAD, then turn Amend off. The draft returns. The change in HEAD and the
    local change have separate rows, sources and keyboard targets. A read-only

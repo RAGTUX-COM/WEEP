@@ -872,16 +872,16 @@ impl DiffView {
     }
 
     fn replace_sources(&mut self, sources: Vec<DiffSource>) {
-        let selected = self.cursor_key();
-        let previous = self.cursor;
-        self.sources = sources;
-        self.cursor = selected
-            .as_ref()
-            .and_then(|key| self.sources.iter().position(|s| s.key == *key))
-            .or_else(|| (!self.sources.is_empty()).then_some(0));
-        if self.cursor != previous || self.cursor_key() != selected {
+        let retained = self
+            .cursor
+            .and_then(|ix| self.sources.get(ix))
+            .and_then(|old| sources.iter().position(|s| s.key == old.key));
+        if self.cursor != retained || retained.is_none() {
             self.docs.current = None;
+            self.keep_card_at_top(retained);
         }
+        self.cursor = retained.or_else(|| (!sources.is_empty()).then_some(0));
+        self.sources = sources;
         if !self.expanded.is_empty() {
             self.expanded
                 .retain(&self.sources.iter().map(|s| s.key.as_str()).collect());
@@ -1693,18 +1693,16 @@ impl crate::list::ListKeys for DiffView {
 }
 
 impl DiffView {
-    fn keep_card_at_top(&mut self, zoom: f32) {
-        if self.zoom == zoom {
+    fn keep_card_at_top(&self, next: Option<usize>) {
+        let Some((ix, next)) = self.cursor.zip(next) else {
             return;
-        }
-        self.zoom = zoom;
-        let Some(ix) = self.cursor else { return };
+        };
         let Some(card) = self.scroll.bounds_for_item(ix) else {
             return;
         };
         let top = card.top() + self.scroll.offset().y - self.scroll.bounds().top();
         if top.abs() < px(1.) {
-            self.scroll.scroll_to_top_of_item(ix);
+            self.scroll.scroll_to_top_of_item(next);
         }
     }
 
@@ -1727,7 +1725,10 @@ impl Render for DiffView {
         }
         let theme = cx.global::<Theme>().clone();
         let mut m = Metrics::for_window(window, cx);
-        self.keep_card_at_top(m.zoom);
+        if self.zoom != m.zoom {
+            self.zoom = m.zoom;
+            self.keep_card_at_top(self.cursor);
+        }
         let text = TextMetrics::current(cx);
         let font_size = text.font_size;
         m.diff_row = text.line_height;
