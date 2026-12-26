@@ -28,7 +28,7 @@ mod md_table; // a Markdown table's keys, handles and toolbar (`weep/markdown/..
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
-mod selection_shape; // a selection's outline over its rows, as Fleet's
+pub(crate) mod selection_shape;
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
@@ -10111,8 +10111,6 @@ fn selection_pieces(
     out
 }
 
-/// One row's piece of a selection, from `y` for `lh`: a single path, so the
-/// row's rectangle and the fillets beside it leave no seam between them.
 /// The dashes of a dashed guide inside one row's band, as (top, height) from
 /// the row's top: `dash` on and `gap` off, counted from the block's top
 /// `from_top` above the row, a dash cut where the band ends.
@@ -10135,7 +10133,7 @@ fn guide_dashes(from_top: Pixels, row: Pixels, dash: Pixels, gap: Pixels) -> Vec
     out
 }
 
-fn paint_selection_piece(
+pub(crate) fn paint_selection_piece(
     piece: &selection_shape::Piece,
     y: Pixels,
     lh: Pixels,

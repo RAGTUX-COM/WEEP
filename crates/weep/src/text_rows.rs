@@ -88,8 +88,6 @@ pub(crate) fn row_offset(layout: &TextLayout, align: TextAlign, y: Pixels) -> Pi
         })
 }
 
-/// Paint behind the shaped glyphs, splitting each highlight at soft wraps.
-/// The same measured rows serve every range in this layout.
 pub(crate) fn paint_ranges(
     layout: &TextLayout,
     align: TextAlign,
@@ -97,10 +95,22 @@ pub(crate) fn paint_ranges(
     radius: Pixels,
     window: &mut Window,
 ) {
+    highlight_boxes(layout, align, ranges, |rect, color| {
+        window.paint_quad(fill(rect, *color).corner_radii(radius));
+    });
+}
+
+/// Split byte ranges at soft wraps, using the same glyph positions as the text.
+pub(crate) fn highlight_boxes<T>(
+    layout: &TextLayout,
+    align: TextAlign,
+    ranges: &[(Range<usize>, T)],
+    mut emit: impl FnMut(Bounds<Pixels>, &T),
+) {
     let bounds = layout.bounds();
     let height = layout.line_height();
     let rows = rows(layout);
-    for (range, color) in ranges {
+    for (range, value) in ranges {
         let from = rows.partition_point(|r| r.bytes.end <= range.start);
         for (i, row) in rows
             .iter()
@@ -117,7 +127,7 @@ pub(crate) fn paint_ranges(
             }
             let top = bounds.top() + height * i as f32;
             let rect = Bounds::new(point(left, top), size(x.end - x.start, height));
-            window.paint_quad(fill(rect, *color).corner_radii(radius));
+            emit(rect, value);
         }
     }
 }

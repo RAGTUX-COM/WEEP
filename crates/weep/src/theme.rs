@@ -1112,12 +1112,16 @@ pub mod metrics {
     /// a rect over the change's rows, 6 from the separator and 7 from the
     /// card's outer edge (6 inside Fleet's 1 px border), rounded at the
     /// change's first and last rows; the changed words inside it are
-    /// full-row rects too. Both radii about 4, read off the corner pixels
-    /// (8 device px).
+    /// full-row rects too.
     pub const DIFF_WASH_INSET: f32 = 6.;
     pub const DIFF_WASH_EDGE: f32 = 7.;
     pub const DIFF_WASH_RADIUS: f32 = 4.;
     pub const DIFF_WORD_RADIUS: f32 = 4.;
+    pub const DIFF_WORD_CORNER: f32 = if cfg!(target_os = "windows") {
+        2.5
+    } else {
+        DIFF_WORD_RADIUS
+    };
     /// The old side's "»" that reverts a change: a 15 x 16 hover square
     /// centred on the old numbers' right edge (hunk-02).
     pub const DIFF_REVERT_ARROW_WIDTH: f32 = 15.;
@@ -2738,6 +2742,7 @@ scaled_metrics!(
     diff_wash_edge = DIFF_WASH_EDGE,
     diff_wash_radius = DIFF_WASH_RADIUS,
     diff_word_radius = DIFF_WORD_RADIUS,
+    diff_word_corner = DIFF_WORD_CORNER,
     diff_revert_arrow_width = DIFF_REVERT_ARROW_WIDTH,
     diff_revert_arrow_height = DIFF_REVERT_ARROW_HEIGHT,
     merge_pane_header = MERGE_PANE_HEADER,
@@ -3452,6 +3457,8 @@ impl Metrics {
         self.diff_strip = snap(self.diff_strip);
         self.diff_card_gap = snap(self.diff_card_gap);
         self.diff_wash_inset = snap(self.diff_wash_inset);
+        self.diff_word_radius = snap(self.diff_word_radius);
+        self.diff_word_corner = (self.diff_word_corner * scale).round_ties_even() / scale;
         self.diff_old_gutter = snap(self.diff_old_gutter);
         if scale == 1. {
             self.island_margin_right = snap(self.island_margin);

@@ -51,77 +51,61 @@ pub fn pieces(
     radius: f32,
     height: f32,
 ) -> Vec<Option<Piece>> {
-    let radius = radius.min(height / 2.).max(0.);
-    let neighbour = |i: usize, other: Option<usize>, open: bool| -> Neighbour {
-        let row = rows[i].expect("a row with a span");
-        match other {
-            None if open => Neighbour::Same,
-            None => Neighbour::None,
-            Some(j) => match rows[j] {
-                // Rows that do not overlap are separate shapes.
-                Some(n) if n.left < row.right && row.left < n.right => Neighbour::Span(n),
-                _ => Neighbour::None,
-            },
-        }
-    };
     (0..rows.len())
         .map(|i| {
             let row = rows[i]?;
             if row.right <= row.left {
                 return None;
             }
-            let last = rows.len() - 1;
+            let overlap = |n: &Span| n.left < row.right && row.left < n.right;
             let above = if i == 0 {
-                neighbour(i, None, open.0)
+                open.0.then_some(row)
             } else if joins[i] {
-                neighbour(i, Some(i - 1), false)
+                rows[i - 1].filter(overlap)
             } else {
-                Neighbour::None
+                None
             };
-            let below = if i == last {
-                neighbour(i, None, open.1)
+            let below = if i + 1 == rows.len() {
+                open.1.then_some(row)
             } else if joins[i + 1] {
-                neighbour(i, Some(i + 1), false)
+                rows[i + 1].filter(overlap)
             } else {
-                Neighbour::None
+                None
             };
-            let mut piece = Piece {
-                left: row.left,
-                right: row.right,
-                convex: [0.; 4],
-                concave: [0.; 4],
-            };
-            side(row, above, radius, &mut piece, TL, TR);
-            side(row, below, radius, &mut piece, BL, BR);
-            // A narrow row (an empty line's stub) cannot hold two full corners
-            // on one edge.
-            let half = (row.right - row.left) / 2.;
-            for r in &mut piece.convex {
-                *r = r.min(half);
-            }
-            Some(piece)
+            Some(between(row, above, below, radius, height))
         })
         .collect()
 }
 
-enum Neighbour {
-    /// Nothing joins this edge: both corners are convex.
-    None,
-    /// The selection goes on past the view: both corners square.
-    Same,
-    Span(Span),
+pub(crate) fn between(
+    row: Span,
+    above: Option<Span>,
+    below: Option<Span>,
+    radius: f32,
+    height: f32,
+) -> Piece {
+    let radius = radius.min(height / 2.).max(0.);
+    let mut piece = Piece {
+        left: row.left,
+        right: row.right,
+        convex: [0.; 4],
+        concave: [0.; 4],
+    };
+    side(row, above, radius, &mut piece, TL, TR);
+    side(row, below, radius, &mut piece, BL, BR);
+    let half = (row.right - row.left) / 2.;
+    for r in &mut piece.convex {
+        *r = r.min(half);
+    }
+    piece
 }
 
 /// The two corners of one edge of `row` against the row on that side.
-fn side(row: Span, other: Neighbour, radius: f32, piece: &mut Piece, left: usize, right: usize) {
-    let n = match other {
-        Neighbour::None => {
-            piece.convex[left] = radius;
-            piece.convex[right] = radius;
-            return;
-        }
-        Neighbour::Same => return,
-        Neighbour::Span(n) => n,
+fn side(row: Span, other: Option<Span>, radius: f32, piece: &mut Piece, left: usize, right: usize) {
+    let Some(n) = other else {
+        piece.convex[left] = radius;
+        piece.convex[right] = radius;
+        return;
     };
     // The step on the left: positive when the neighbour sticks out further.
     let step = row.left - n.left;
