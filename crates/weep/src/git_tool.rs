@@ -2307,6 +2307,10 @@ impl HistoryTool {
         &self.recent_scopes
     }
 
+    pub fn chosen_branch(&self) -> Option<&str> {
+        self.chosen_branch.as_deref()
+    }
+
     /// The branch chip's choice; None goes back to the checked-out branch.
     pub fn set_branch(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
         if self.chosen_branch != branch {

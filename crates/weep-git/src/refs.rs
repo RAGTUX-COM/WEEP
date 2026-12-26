@@ -88,10 +88,15 @@ impl Repo {
         (!name.is_empty()).then_some(name)
     }
 
-    /// The tracked files, relative to the root with `/` between parts (the
-    /// path chip's field searches them).
-    pub fn tracked_files(&self) -> Result<Vec<String>> {
-        let out = git(&self.root, &["ls-files", "-z"])?;
+    /// History searches the index unless the user picked a branch.
+    pub fn tracked_files(&self, branch: Option<&str>) -> Result<Vec<String>> {
+        let out = match branch {
+            Some(branch) => {
+                let id = self.branch_tip(branch)?;
+                git(&self.root, &["ls-tree", "-rz", "--name-only", &id, "--"])?
+            }
+            None => git(&self.root, &["ls-files", "-z"])?,
+        };
         Ok(String::from_utf8_lossy(&out)
             .split('\0')
             .filter(|p| !p.is_empty())
@@ -150,6 +155,26 @@ mod tests {
         assert!(parse_refs("", head).is_empty());
     }
 
+    #[test]
+    fn history_paths_follow_the_chosen_branch_without_checking_it_out() {
+        let Some(t) = crate::tests::TestRepo::new(&[("src/labels.js", "fruit")]) else {
+            return;
+        };
+        t.git(&["update-ref", "refs/remotes/origin/fruit", "HEAD"]);
+        t.git(&["mv", "src/labels.js", "src/label.js"]);
+        t.git(&["commit", "-qm", "rename"]);
+        t.git(&["branch", "origin/fruit"]);
+        t.git(&["tag", "origin/fruit"]);
+        t.git(&["mv", "src/label.js", "src/new name.js"]);
+        let before = t.git(&["status", "--porcelain", "--branch"]);
+        let paths = |branch| t.repo.tracked_files(branch).unwrap();
+        assert_eq!(paths(Some("refs/remotes/origin/fruit")), ["src/labels.js"]);
+        assert_eq!(paths(Some("refs/heads/origin/fruit")), ["src/label.js"]);
+        assert_eq!(paths(None), ["src/new name.js"]);
+        assert!(t.repo.tracked_files(Some("refs/heads/missing")).is_err());
+        assert_eq!(t.git(&["status", "--porcelain", "--branch"]), before);
+    }
+
     /// Against the real git, when there is one: init, refs with a local
     /// bare repository as the remote, the user's name.
     #[test]
@@ -195,7 +220,7 @@ mod tests {
             .collect();
         assert_eq!(labels, ["* main", "feature", "origin/main"]);
         assert_eq!(repo.user_name().as_deref(), Some("WEEP Test"));
-        assert_eq!(repo.tracked_files().unwrap(), ["a.txt", "b.txt"]);
+        assert_eq!(repo.tracked_files(None).unwrap(), ["a.txt", "b.txt"]);
         // Sync: nothing to pull, one commit pushed. (A newer git's pull may
         // also set `origin/HEAD`, which then points at HEAD's commit too.)
         repo.pull_and_push().expect("sync");

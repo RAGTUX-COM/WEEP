@@ -62,7 +62,7 @@ impl Repo {
         self.compare_to_current(self.branch_tip(name)?, working_tree)
     }
 
-    fn branch_tip(&self, name: &str) -> Result<String> {
+    pub(super) fn branch_tip(&self, name: &str) -> Result<String> {
         let lookup = |full: &str| git(&self.root, &["show-ref", "--hash", "--verify", full]);
         let out = if full_branch_ref(name) {
             lookup(name)

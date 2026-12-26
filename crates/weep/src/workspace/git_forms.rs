@@ -127,21 +127,30 @@ impl Workspace {
         .detach();
         let id = menu.entity_id();
         self.show_menu(menu, cx);
+        let branch = self
+            .history_tool
+            .read(cx)
+            .chosen_branch()
+            .map(str::to_owned);
         cx.spawn(async move |this, cx| {
-            let (root, loaded) = cx
+            let (root, branch, loaded) = cx
                 .background_spawn(async move {
-                    let loaded = ChipRows::load(&repo, which);
-                    (repo.root, loaded)
+                    let loaded = ChipRows::load(&repo, which, branch.as_deref());
+                    (repo.root, branch, loaded)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(menu) = this.menu.as_ref().filter(|m| m.entity_id() == id) else {
                     return;
                 };
-                let result = if this.repo.as_ref().is_some_and(|repo| repo.root == root) {
-                    loaded.map(|rows| rows.entries(root, &this.history_tool, cx))
-                } else {
+                let result = if this.repo.as_ref().is_none_or(|repo| repo.root != root) {
                     Err("Repository changed")
+                } else if which == HistoryChip::Scope
+                    && this.history_tool.read(cx).chosen_branch() != branch.as_deref()
+                {
+                    Err("Branch changed")
+                } else {
+                    loaded.map(|rows| rows.entries(root, &this.history_tool, cx))
                 };
                 menu.update(cx, |menu, cx| match result {
                     Ok((entries, search)) => menu.finish_filter_loading(entries, search, cx),
@@ -160,14 +169,18 @@ enum ChipRows {
 }
 
 impl ChipRows {
-    fn load(repo: &weep_git::Repo, which: HistoryChip) -> Result<Self, &'static str> {
+    fn load(
+        repo: &weep_git::Repo,
+        which: HistoryChip,
+        branch: Option<&str>,
+    ) -> Result<Self, &'static str> {
         match which {
             HistoryChip::Branch => repo
                 .history_refs()
                 .map(Self::Branches)
                 .map_err(|_| "Cannot load branches"),
             HistoryChip::Scope => repo
-                .tracked_files()
+                .tracked_files(branch)
                 .map(|files| Self::Paths(TrackedPaths::new(files)))
                 .map_err(|_| "Cannot list tracked files"),
             HistoryChip::Author => Ok(Self::Author(repo.user_name())),
