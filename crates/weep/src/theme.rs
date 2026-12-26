@@ -45,6 +45,7 @@ pub mod metrics {
     pub const TOOLBAR_HEIGHT: f32 = if cfg!(target_os = "macos") { 37. } else { 36. };
     pub const TOOLBAR_BUTTON: f32 = 28.;
     pub const TOOLBAR_GAP: f32 = 4.;
+    pub const TOOLBAR_SETTINGS_GAP: f32 = 2. * TOOLBAR_GAP;
     /// Window edge to the logo's button-sized box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
     /// The least room between the toolbar's left and right groups (box to
@@ -2343,6 +2344,7 @@ macro_rules! scaled_metrics {
             /// Resolved separately from lengths that scale linearly.
             pub control_border: f32,
             pub diff_card_padding: f32,
+            pub toolbar_separator_width: f32,
             $(pub $field: f32,)*
         }
 
@@ -2352,6 +2354,7 @@ macro_rules! scaled_metrics {
                     zoom,
                     control_border: metrics::CONTROL_BORDER,
                     diff_card_padding: metrics::CONTROL_BORDER,
+                    toolbar_separator_width: metrics::CONTROL_BORDER,
                     $($field: metrics::$konst * zoom,)*
                 }
             }
@@ -2363,6 +2366,7 @@ scaled_metrics!(
     toolbar_height = TOOLBAR_HEIGHT,
     toolbar_button = TOOLBAR_BUTTON,
     toolbar_gap = TOOLBAR_GAP,
+    toolbar_settings_gap = TOOLBAR_SETTINGS_GAP,
     toolbar_groups_gap = TOOLBAR_GROUPS_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,

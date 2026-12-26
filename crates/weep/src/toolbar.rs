@@ -16,7 +16,7 @@ use crate::actions::{
 };
 use crate::assets::icon;
 use crate::skin::{self, Skin};
-use crate::theme::{Metrics, Theme};
+use crate::theme::{center_remainder, Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla,
@@ -194,7 +194,7 @@ fn logo_image(pixels: u32, cx: &mut App) -> Option<std::sync::Arc<gpui::RenderIm
 
 pub fn separator(theme: &Theme, m: &Metrics) -> Div {
     div()
-        .w(px(1.))
+        .w(px(m.toolbar_separator_width))
         .h(px(m.toolbar_separator_height))
         .flex_shrink_0()
         .mx(px(m.toolbar_separator_margin))
@@ -492,13 +492,15 @@ fn caption_group(caption: Caption, m: &Metrics) -> Div {
 fn caption_lead(caption: Caption, m: &Metrics) -> f32 {
     if caption == Caption::Linux {
         crate::theme::metrics::LINUX_CAPTION_LEAD * m.zoom - 2. * m.toolbar_gap
+    } else if caption == Caption::Windows {
+        m.toolbar_settings_gap - 1.5 * m.toolbar_gap
     } else {
         m.toolbar_gap / 2.
     }
 }
 
 fn windows_button_layout(m: &Metrics, scale: f32) -> (f32, f32, f32) {
-    use crate::theme::{center_remainder, metrics::TOOLBAR_BUTTON};
+    use crate::theme::metrics::TOOLBAR_BUTTON;
     let height = (TOOLBAR_BUTTON * m.zoom * scale).round() / scale;
     (
         height,
@@ -507,19 +509,35 @@ fn windows_button_layout(m: &Metrics, scale: f32) -> (f32, f32, f32) {
     )
 }
 
+fn windows_separator_margins(m: &Metrics, scale: f32) -> (f32, f32) {
+    let total = (2. * m.toolbar_separator_margin * scale).round();
+    let left = (total / 2.).floor();
+    (left / scale, (total - left) / scale)
+}
+
 fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
     use crate::theme::metrics::{CAPTION_BUTTON_WIDTH, CAPTION_GLYPH};
     let snap = |value: f32| (value * scale).round() / scale;
     let pitch = snap(m.toolbar_button + m.toolbar_gap);
+    let logo_left =
+        snap(m.toolbar_pad_x + (m.toolbar_button - m.logo_size - m.logo_inset_right) / 2.);
+    let separator_inset = snap(m.toolbar_separator_margin + m.toolbar_gap / 2.);
     m.control_border = m.windows_control_border(scale);
     m.caption_button_width = snap(CAPTION_BUTTON_WIDTH);
     m.caption_glyph = snap(CAPTION_GLYPH);
     m.toolbar_gap = snap(m.toolbar_gap);
     m.toolbar_button = pitch - m.toolbar_gap;
-    m.toolbar_separator_margin = snap(m.toolbar_separator_margin);
-    m.toolbar_pad_x = snap(m.toolbar_pad_x);
+    m.toolbar_settings_gap = snap(m.toolbar_settings_gap);
+    m.toolbar_separator_margin = separator_inset - m.toolbar_gap / 2.;
+    m.toolbar_separator_height = snap(m.toolbar_separator_height);
+    m.toolbar_separator_width = snap(m.toolbar_separator_width * m.zoom).max(1. / scale);
     m.workspace_name_pad = snap(m.workspace_name_pad);
     m.icon_size = snap(m.icon_size);
+    m.logo_size = snap(m.logo_size);
+    let shift = (m.logo_inset_right * scale / 2.).ceil() / scale;
+    let inset = ((m.toolbar_button - m.icon_size) * scale).round() / 2.;
+    m.toolbar_pad_x = logo_left + shift - inset.ceil() / scale;
+    m.logo_inset_right = m.toolbar_button - m.logo_size - 2. * (logo_left - m.toolbar_pad_x);
     m.title_branch_icon_gap = snap(m.title_branch_icon_gap);
     m.title_branch_gap = m.title_branch_icon_gap;
     m
@@ -812,7 +830,7 @@ fn left_group_end(m: &Metrics, mac: bool, traffic_lights: bool) -> f32 {
         m.toolbar_pad_x
     };
     let buttons = if mac { 5. } else { 7. };
-    let separator = 1. + 2. * m.toolbar_separator_margin;
+    let separator = m.toolbar_separator_width + 2. * m.toolbar_separator_margin;
     // Each of the buttons and the separator but the last is followed by a gap.
     pad + buttons * m.toolbar_button + separator + buttons * m.toolbar_gap
 }
@@ -936,8 +954,10 @@ fn least_width(m: &Metrics, caption: Caption) -> f32 {
 /// between each two, then the bar's right pad, or on Windows a gap, the
 /// pad's spacer, a gap and the three caption buttons.
 fn right_group_width(m: &Metrics, caption: Caption) -> f32 {
-    let gaps = if caption == Caption::Windows { 5. } else { 4. };
-    let buttons = 5. * m.toolbar_button + gaps * m.toolbar_gap;
+    let mut buttons = 5. * m.toolbar_button + 4. * m.toolbar_gap;
+    if caption == Caption::Windows {
+        buttons += m.toolbar_settings_gap - m.toolbar_gap;
+    }
     let end = if caption.shown() {
         2. * m.toolbar_gap + caption_lead(caption, m) + caption_width(caption, m)
     } else {
@@ -1148,11 +1168,14 @@ fn render_fleet(
     on_branch: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let layout = (state.caption == Caption::Windows)
-        .then(|| windows_button_layout(m, window.scale_factor()));
+    let scale = window.scale_factor();
+    let layout = (state.caption == Caption::Windows).then(|| windows_button_layout(m, scale));
     let place = |b: Stateful<Div>| {
         b.when_some(layout, |b, (height, margin, pad)| {
-            b.h(px(height)).mt(px(margin)).pt(px(pad))
+            b.h(px(height))
+                .mt(px(margin))
+                .pt(px(pad))
+                .pl(px(center_remainder(m.toolbar_button, m.icon_size, scale)))
         })
     };
     let button = |id: &'static str, path: &str| place(icon_button(id, path, theme, m));
@@ -1189,7 +1212,7 @@ fn render_fleet(
     // The left group: the logo and the main menu (not on macOS), the panel
     // toggles, the separator, Tools and Collaborate; it gives way from its
     // end when the window is too narrow (`left_fit`).
-    let separator_w = 1. + 2. * m.toolbar_separator_margin;
+    let separator_w = m.toolbar_separator_width + 2. * m.toolbar_separator_margin;
     let mut left: Vec<(LeftItem, AnyElement)> = Vec::new();
     if !mac {
         left.push((LeftItem::Button, logo(m, window, cx).into_any_element()));
@@ -1218,7 +1241,15 @@ fn render_fleet(
         LeftItem::Button,
         toggle(2, "weep/panel-right", "Toggle Right Panel").into_any_element(),
     ));
-    left.push((LeftItem::Separator, separator(theme, m).into_any_element()));
+    let divider = separator(theme, m).when(state.caption == Caption::Windows, |d| {
+        let (left, right) = windows_separator_margins(m, scale);
+        d.ml(px(left)).mr(px(right)).mt(px(center_remainder(
+            m.toolbar_height,
+            m.toolbar_separator_height,
+            scale,
+        )))
+    });
+    left.push((LeftItem::Separator, divider.into_any_element()));
     left.push((
         LeftItem::Button,
         button("tools", "weep/grid")
@@ -1515,7 +1546,7 @@ fn render_fleet(
             let bounds = state.settings_bounds.clone();
             button("settings", "expui/general/settings")
                 .when(state.caption == Caption::Windows, |b| {
-                    b.ml(px(m.toolbar_gap))
+                    b.ml(px(m.toolbar_settings_gap - m.toolbar_gap))
                 })
                 .when(!state.settings_menu_open, |b| {
                     b.tooltip(Tooltip::text("Settings"))
@@ -2281,6 +2312,68 @@ mod tests {
             assert_eq!(y + inset, top, "{zoom}");
             assert_eq!(y.fract(), 0.);
             assert_eq!(inset.fract(), 0.);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_toolbar_lines_up_both_sides_of_the_separator() {
+        for (zoom, menu, divider, tools, search) in [
+            (0.8, 34., 136., 149., 1043.),
+            (0.9, 38., 151., 165., 1034.),
+            (1., 42., 168., 183., 1023.),
+            (1.1, 47., 185., 202., 1013.),
+            (1.2, 51., 200., 218., 1004.),
+            (1.3, 56., 221., 241., 993.),
+            (1.5, 64., 253., 276., 973.),
+            (1.7, 71., 283., 309., 954.),
+        ] {
+            let m = windows_toolbar(Metrics::at(zoom), 1.);
+            let pitch = m.toolbar_button + m.toolbar_gap;
+            let inset = ((m.toolbar_button - m.icon_size) / 2.).ceil();
+            let x = m.toolbar_pad_x + pitch + inset;
+            assert_eq!(x, menu, "menu at {zoom}");
+            let line = m.toolbar_pad_x + 5. * pitch + m.toolbar_separator_margin;
+            assert_eq!(line.floor(), divider, "divider at {zoom}");
+            let last = left_group_end(&m, false, false) - m.toolbar_button + inset;
+            assert_eq!(last - pitch, tools, "tools at {zoom}");
+            let right = right_group_width(&m, Caption::Windows).floor();
+            assert_eq!(
+                1264. - right + 2. * pitch + inset,
+                search,
+                "search at {zoom}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_toolbar_keeps_the_same_pitch_across_display_scales() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for percent in 70..=300 {
+                let zoom = percent as f32 / 100.;
+                let base = Metrics::at(zoom);
+                let m = windows_toolbar(base, scale);
+                let pixels = |width: f32| (width * scale).round();
+                let pitch = pixels(base.toolbar_button + base.toolbar_gap);
+                assert_eq!(pixels(m.toolbar_button) + pixels(m.toolbar_gap), pitch);
+                let logo = pixels(
+                    base.toolbar_pad_x
+                        + (base.toolbar_button - base.logo_size - base.logo_inset_right) / 2.,
+                );
+                let space = pixels(m.toolbar_button) - pixels(m.icon_size);
+                let icon = pixels(m.toolbar_pad_x) + (space / 2.).ceil();
+                let shift = (base.logo_inset_right * scale / 2.).ceil();
+                assert_eq!(icon, logo + shift, "{percent}% at {scale}");
+                let (left, right) = windows_separator_margins(&m, scale);
+                let insets = pixels(left) + pixels(right) + pixels(m.toolbar_gap);
+                assert_eq!(
+                    insets,
+                    2. * pixels(base.toolbar_separator_margin + base.toolbar_gap / 2.),
+                    "divider at {percent}% and {scale}"
+                );
+                assert!(caption_lead(Caption::Windows, &m) >= 0.);
+            }
         }
     }
 
