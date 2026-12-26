@@ -2114,7 +2114,12 @@ impl DiffView {
             }))
             .child(header);
         if open {
-            card = card.child(div().h(px(m.diff_strip)).flex_shrink_0());
+            card = card.child(
+                div()
+                    .h(px(m.diff_strip))
+                    .flex_shrink_0()
+                    .bg(theme.background_secondary),
+            );
             let body = match merge_card {
                 Some(merge) => self.merge_body(ix, merge, theme, m, cx),
                 None if display.is_some() && rows.is_none() => self
@@ -2129,12 +2134,11 @@ impl DiffView {
                     .into_any_element(),
             };
             card = card.child(if merge_card.is_none() {
-                // The stroke grows inward over the row ends. The space
-                // reserved for it stays one logical pixel on each side.
+                // The stroke rounds up, the space it occupies rounds to nearest.
                 div()
                     .relative()
                     .rounded(px(m.diff_card_radius))
-                    .p(px(crate::theme::metrics::CONTROL_BORDER))
+                    .p(px(m.diff_card_padding))
                     .overflow_hidden()
                     .child(body)
                     .child(
@@ -2143,7 +2147,11 @@ impl DiffView {
                             .inset_0()
                             .rounded(px(m.diff_card_radius))
                             .border(px(m.control_border))
-                            .border_color(theme.border),
+                            .border_color(
+                                theme
+                                    .border
+                                    .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY),
+                            ),
                     )
                     .into_any_element()
             } else {

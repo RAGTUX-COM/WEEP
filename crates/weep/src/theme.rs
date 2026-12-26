@@ -1116,7 +1116,12 @@ pub mod metrics {
     pub const DIFF_DELETION_HEIGHT: f32 = 3.;
     pub const DIFF_COLLAPSED_ROW: f32 = 42.;
     pub const DIFF_CARD_GAP: f32 = 14.;
-    pub const DIFF_CARD_RADIUS: f32 = 6.;
+    pub const DIFF_CARD_RADIUS: f32 = if cfg!(target_os = "windows") { 4. } else { 6. };
+    pub const DIFF_FRAME_OPACITY: f32 = if cfg!(target_os = "windows") {
+        27. / 33.
+    } else {
+        1.
+    };
     /// A change's wash (M10 diff forms, the git probe's hunk-01 at scale 2):
     /// a rect over the change's rows, 6 from the separator and 7 from the
     /// card's outer edge (6 inside Fleet's 1 px border), rounded at the
@@ -2337,12 +2342,18 @@ macro_rules! scaled_metrics {
             pub zoom: f32,
             /// Resolved separately from lengths that scale linearly.
             pub control_border: f32,
+            pub diff_card_padding: f32,
             $(pub $field: f32,)*
         }
 
         impl Metrics {
             pub fn at(zoom: f32) -> Metrics {
-                Metrics { zoom, control_border: metrics::CONTROL_BORDER, $($field: metrics::$konst * zoom,)* }
+                Metrics {
+                    zoom,
+                    control_border: metrics::CONTROL_BORDER,
+                    diff_card_padding: metrics::CONTROL_BORDER,
+                    $($field: metrics::$konst * zoom,)*
+                }
             }
         }
     };
@@ -3562,11 +3573,12 @@ impl Metrics {
         self.diff_card_header = snap(self.diff_card_header);
         self.diff_collapsed_row = snap(self.diff_collapsed_row);
         self.diff_strip = snap(self.diff_strip);
+        self.diff_card_padding = snap(metrics::CONTROL_BORDER * self.zoom);
         self.diff_card_gap = snap(self.diff_card_gap);
         let gutter_space = snap(self.diff_wash_inset + self.diff_number_gap);
         self.diff_wash_inset = snap(self.diff_wash_inset);
         self.diff_number_gap = gutter_space - self.diff_wash_inset;
-        self.diff_wash_edge = (snap(self.diff_wash_edge) - metrics::CONTROL_BORDER).max(0.);
+        self.diff_wash_edge = (snap(self.diff_wash_edge) - self.diff_card_padding).max(0.);
         self.diff_old_text_x = self.diff_wash_edge;
         self.diff_word_radius = snap(self.diff_word_radius);
         self.diff_word_corner = (self.diff_word_corner * scale).round_ties_even() / scale;
@@ -5602,9 +5614,28 @@ mod tests {
             (1.7, 12., 4., 7.),
         ] {
             let m = Metrics::at(zoom).windows_controls(1.);
-            assert_eq!(m.diff_wash_edge + metrics::CONTROL_BORDER, inset);
+            assert_eq!(m.diff_wash_edge + m.diff_card_padding, inset);
             assert_eq!(m.diff_old_text_x, m.diff_wash_edge);
             assert_eq!((m.diff_word_corner, m.diff_word_radius), (outer, inner));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_diff_frame_overlaps_the_rows_only_at_intermediate_zooms() {
+        for (zoom, line, fill) in [
+            (0.8, 20., 40.),
+            (0.9, 23., 46.),
+            (1., 26., 52.),
+            (1.1, 28., 54.),
+            (1.2, 31., 60.),
+            (1.3, 33., 64.),
+            (1.5, 38., 76.),
+            (1.7, 43., 86.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            let height = 2. * (line + m.diff_card_padding);
+            assert_eq!(height - 2. * m.control_border, fill, "at {zoom}");
         }
     }
 

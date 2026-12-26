@@ -17,7 +17,7 @@ pub(super) struct Columns {
 
 pub(super) fn file_number_width(m: &Metrics, lines: usize, advance: f32) -> f32 {
     let digits = lines.max(1).ilog10() + 1;
-    (m.diff_new_number_right - crate::theme::metrics::CONTROL_BORDER)
+    (m.diff_new_number_right - m.diff_card_padding)
         .max((advance * digits as f32).ceil() + m.diff_wash_inset)
 }
 
