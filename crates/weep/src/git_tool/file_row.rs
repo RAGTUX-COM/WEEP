@@ -9,6 +9,12 @@ pub(crate) fn status_mark(status: Status, theme: &Theme, m: &Metrics) -> gpui::D
         .items_center()
         .text_color(color)
         .map(|d| match status {
+            Status::Added if cfg!(target_os = "windows") => {
+                d.child(icon("weep/git-plus", m.icon_size, color))
+            }
+            Status::Deleted if cfg!(target_os = "windows") => {
+                d.child(icon("weep/git-minus", m.icon_size, color))
+            }
             Status::Modified | Status::Renamed if cfg!(target_os = "windows") => {
                 d.child(icon("weep/git-dot", m.icon_size, color))
             }
@@ -43,7 +49,7 @@ pub(super) fn file_caption(entry: &StatusEntry, theme: &Theme, m: &Metrics) -> g
                 .w(px(m.icon_size)),
         )
         .child(
-            icon(file_icon(&name), m.icon_size, theme.icon_secondary)
+            icon(file_icon(&name), m.icon_size, theme.icon_primary)
                 .ml(px(m.git_icon_x - m.git_status_x - m.icon_size)),
         )
         .child(
@@ -51,7 +57,7 @@ pub(super) fn file_caption(entry: &StatusEntry, theme: &Theme, m: &Metrics) -> g
                 .ml(px(m.git_name_x - m.git_icon_x - m.icon_size / 2.))
                 .min_w_0()
                 .overflow_hidden()
-                .text_color(status_text_color(entry.status, theme))
+                .text_color(status_text_color(entry.status, theme, Skin::Fleet))
                 .child(crate::label::fitted(name)),
         )
         .when(entry.status == Status::Recreated, |d| {

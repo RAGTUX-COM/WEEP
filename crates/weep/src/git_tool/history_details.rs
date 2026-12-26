@@ -454,7 +454,7 @@ impl CommitDetails {
 impl Render for CommitDetails {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
+        let m = Metrics::for_git(window, cx);
         let focused = self.files.is_focused(window);
         let selection = if focused {
             theme.list_bg_focused

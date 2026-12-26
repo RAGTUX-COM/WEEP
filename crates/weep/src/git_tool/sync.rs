@@ -304,7 +304,7 @@ impl GitTool {
                         self.pull_event(true),
                         true,
                     )
-                    .px(px(m.text_button_pad_x + m.zoom - m.control_border)),
+                    .px(px(m.text_button_pad_x)),
                 )
         };
         let publishing = self.sync.publish.is_some();

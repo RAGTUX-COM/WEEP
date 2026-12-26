@@ -1895,7 +1895,7 @@ impl DiffView {
         let revision = self.revision_entry(ix);
         let display = revision.or(source.entry.as_ref());
         let name_color = display
-            .map(|e| status_text_color(e.status, theme))
+            .map(|e| status_text_color(e.status, theme, Skin::Fleet))
             .unwrap_or(theme.text_primary);
         let old_name: Option<SharedString> = display.and_then(|e| e.old_path.as_ref()).map(|p| {
             format!(
@@ -1979,7 +1979,7 @@ impl DiffView {
                     }))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
-                    .child(icon(file_icon(&name), m.icon_size, theme.icon_secondary)),
+                    .child(icon(file_icon(&name), m.icon_size, theme.icon_primary)),
             )
             .child(
                 div()
@@ -2715,7 +2715,7 @@ impl DiffView {
         let revision = self.revision_entry(ix);
         let display = revision.or(source.entry.as_ref());
         let name_color = display
-            .map(|e| status_text_color(e.status, theme))
+            .map(|e| status_text_color(e.status, theme, Skin::Tui))
             .unwrap_or(theme.text_primary);
         let (glyph, glyph_color) = skin::file_glyph(&source.title, theme);
         let merge_card = self.merges.get(&source.key).filter(|_| open);

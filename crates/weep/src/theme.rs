@@ -917,7 +917,11 @@ pub mod metrics {
     } else {
         46.67
     };
-    pub const GIT_OLD_NAME_GAP: f32 = 6.67;
+    pub const GIT_OLD_NAME_GAP: f32 = if cfg!(target_os = "windows") {
+        4.
+    } else {
+        6.67
+    };
     /// Shared by Git, diffs, dialogs and Settings. Windows rounds the
     /// control separately from a Git row's remaining vertical space.
     pub const CHECKBOX: f32 = 14.;
@@ -958,9 +962,13 @@ pub mod metrics {
         24.
     };
     pub const GIT_CHIP_X: f32 = 26.67;
-    pub const GIT_CHIP_HEIGHT: f32 = 21.33;
+    pub const GIT_CHIP_HEIGHT: f32 = if cfg!(target_os = "windows") {
+        20.
+    } else {
+        21.33
+    };
     pub const GIT_CHIP_PAD_X: f32 = if cfg!(target_os = "windows") {
-        6.
+        5.
     } else {
         6.67
     };
@@ -3377,11 +3385,45 @@ impl Metrics {
         }
     }
 
+    pub fn for_git(window: &Window, cx: &gpui::App) -> Self {
+        let m = Self::for_window(window, cx);
+        if cfg!(target_os = "windows") {
+            m.windows_git(window.scale_factor())
+        } else {
+            m
+        }
+    }
+
+    fn windows_panel_field(&mut self, scale: f32) {
+        let snap = |length: f32| (length * scale).round() / scale;
+        self.icon_size = snap(self.icon_size);
+        self.panel_pad_x = snap(self.panel_pad_x);
+        self.find_bar_pad_left = (snap(self.find_bar_pad_left) - self.control_border).max(0.);
+    }
+
+    fn windows_git(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        self.windows_panel_field(scale);
+        let row_left = snap(self.island_margin) + self.panel_pad_x;
+        let column = |offset| {
+            snap((metrics::ISLAND_MARGIN + metrics::PANEL_PAD_X + offset) * self.zoom) - row_left
+        };
+        let center = |x| column(x - metrics::ICON_SIZE / 2.) + self.icon_size / 2.;
+        self.git_header_pad_x = column(metrics::GIT_HEADER_PAD_X);
+        self.git_status_x = center(metrics::GIT_STATUS_X);
+        self.git_icon_x = center(metrics::GIT_ICON_X);
+        self.git_name_x = column(metrics::GIT_NAME_X);
+        self.text_button_pad_x = (snap(self.text_button_pad_x) - self.control_border).max(0.);
+        self
+    }
+
     fn windows_search(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let inset = snap(metrics::SEARCH_TOOL_BUTTON_INSET * self.zoom);
         let icon_pitch = snap(self.search_tool_button_width);
-        self.icon_size = snap(self.icon_size);
+        let left = self.island_margin + self.panel_pad_x;
+        let chevron = snap(left + self.panel_pad_x);
+        self.windows_panel_field(scale);
         self.find_bar_toggle = snap(self.find_bar_toggle);
         self.find_bar_toggle_gap = snap(metrics::SEARCH_TOOL_BUTTON_GAP * self.zoom);
         self.search_tool_button_width = icon_pitch.max(self.icon_size + 2. * inset);
@@ -3389,13 +3431,9 @@ impl Metrics {
         self.search_tool_top = snap(self.search_tool_top);
         self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
         self.search_tool_field_x = 2. * self.search_tool_chevron_x + self.search_tool_button_width;
-        self.find_bar_pad_left = (snap(self.find_bar_pad_left) - self.control_border).max(0.);
         self.search_query_pad_right = (inset - self.control_border).max(0.);
 
-        let left = self.island_margin + self.panel_pad_x;
-        let chevron = snap(left + self.panel_pad_x);
         let line = snap(left + self.search_result_line_x + self.search_result_line_indent);
-        self.panel_pad_x = snap(self.panel_pad_x);
         let row_left = snap(self.island_margin) + self.panel_pad_x;
         self.search_result_chevron_x = chevron - row_left;
         self.tree_icon_gap = icon_pitch - self.icon_size;
@@ -5285,6 +5323,31 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn git_labels_and_fields_share_their_outer_insets() {
+        for zoom in [0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.5, 1.7] {
+            for scale in [1., 1.25, 1.5, 2.] {
+                let m = Metrics::at(zoom).windows_controls(scale).windows_git(scale);
+                let pixel = |x: f32| (x * scale).round();
+                let start = pixel(m.island_margin) + pixel(m.panel_pad_x);
+                let at = |relative| start + pixel(relative);
+                assert_eq!(at(m.git_header_pad_x), pixel(20. * zoom));
+                assert_eq!(at(m.git_status_x - m.icon_size / 2.), pixel(20. * zoom));
+                assert_eq!(at(m.git_icon_x - m.icon_size / 2.), pixel(40. * zoom));
+                assert_eq!(at(m.git_name_x), pixel(60. * zoom));
+                assert_eq!(
+                    pixel(m.control_border + m.find_bar_pad_left),
+                    pixel(6. * zoom)
+                );
+                assert_eq!(
+                    pixel(m.control_border + m.text_button_pad_x),
+                    pixel(8. * zoom)
+                );
+            }
         }
     }
 

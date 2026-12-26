@@ -1093,10 +1093,11 @@ pub(crate) fn status_glyph(status: Status, theme: &Theme) -> (&'static str, gpui
     }
 }
 
-pub(crate) fn status_text_color(status: Status, theme: &Theme) -> gpui::Hsla {
+pub(crate) fn status_text_color(status: Status, theme: &Theme, skin: Skin) -> gpui::Hsla {
     match status {
         Status::Added | Status::Untracked => theme.git_added_text,
         Status::Modified | Status::Renamed | Status::Recreated => theme.git_modified_text,
+        Status::Deleted if skin == Skin::Fleet => theme.text_primary,
         Status::Deleted => theme.git_deleted_text,
         Status::Conflict => theme.git_conflict_text,
         Status::Ignored => theme.text_secondary,
@@ -1594,7 +1595,7 @@ impl Render for GitTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
+        let m = Metrics::for_git(window, cx);
         let entity = cx.entity();
         let input = self.message.read(cx);
         let focused = input.is_focused(window);
@@ -1949,7 +1950,7 @@ impl Render for GitTool {
                     .gap(px(m.git_button_gap))
                     .when(steps.is_empty(), |d| {
                         // Keep both states the same width when the stroke grows.
-                        let pad = px(m.text_button_pad_x + m.zoom - m.control_border);
+                        let pad = px(m.text_button_pad_x);
                         if !can_commit {
                             return d.child(
                                 crate::dialog::disabled_button(
@@ -2613,7 +2614,7 @@ impl Render for HistoryTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
+        let m = Metrics::for_git(window, cx);
         let entity = cx.entity();
         let focused = self.search.read(cx).is_focused(window);
         let mut pending = std::mem::take(&mut self.reveal_pending);
@@ -3537,7 +3538,7 @@ impl GitTool {
             .into()
         });
         let (glyph, glyph_color) = skin::file_glyph(&name, theme);
-        let color = status_text_color(e.status, theme);
+        let color = status_text_color(e.status, theme, Skin::Tui);
         let selected = self.selected_group == group && self.selected.as_ref() == Some(&e.path);
         let readonly = group == FileGroup::Head || self.conflicts() > 0;
         let path = e.path.clone();
