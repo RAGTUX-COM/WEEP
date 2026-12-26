@@ -41,21 +41,16 @@ impl Columns {
     pub fn new(m: &Metrics, digits: usize, advance: f32, staging: bool) -> Self {
         let number = (advance * digits as f32).ceil();
         if cfg!(target_os = "windows") {
-            // Both "1" and "12" start at the same left edge. Keep
-            // the checkbox at its baseline for one- and two-digit files.
+            let extra = (number - m.diff_number_width).max(0.);
+            let old_start = m.diff_old_gutter + extra;
             let old_width = number.max(m.checkbox);
-            let old_gap = (m.diff_old_gutter - old_width).max(m.diff_wash_inset);
-            let new_width = if staging && digits <= 2 {
-                m.checkbox
-            } else {
-                number
-            };
-            let new_end = (4. * m.diff_wash_inset + new_width).max(number + 2. * m.diff_wash_inset);
+            let insets = if staging { 4. } else { 3. };
+            let new_end = insets * m.diff_wash_inset + m.checkbox + extra;
             Self {
                 old_width,
-                old_gap,
-                arrow_centre: old_gap + old_width / 2.,
-                new_width: new_width.max(number),
+                old_gap: old_start - old_width,
+                arrow_centre: old_start - m.checkbox / 2.,
+                new_width: old_width,
                 new_end,
                 text_start: new_end + m.diff_number_gap,
             }
@@ -149,20 +144,28 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn only_a_working_card_reserves_the_stage_button() {
-        let mut m = Metrics::at(1.);
-        m.diff_wash_edge -= m.control_border;
-        let live = Columns::new(&m, 1, 9., true);
-        let double = Columns::new(&m, 2, 9., true);
-        let history = Columns::new(&m, 1, 9., false);
-        assert_eq!(live.new_end, 38.);
-        assert_eq!(live.text_start, 45.);
-        assert_eq!(double.text_start, live.text_start);
-        assert_eq!(history.text_start, live.text_start - (m.checkbox - 9.));
-        assert_eq!(
-            live.old_width + live.old_gap,
-            double.old_width + double.old_gap
-        );
+    fn line_numbers_grow_into_the_gutter_before_moving_the_text() {
+        let m = Metrics::at(1.);
+        for staging in [false, true] {
+            let first = Columns::new(&m, 1, 9., staging);
+            assert_eq!(first.text_start, if staging { 45. } else { 39. });
+            for digits in [2, 3] {
+                let wider = Columns::new(&m, digits, 9., staging);
+                assert_eq!(wider.text_start, first.text_start);
+                assert_eq!(wider.arrow_centre, first.arrow_centre);
+                assert_eq!(
+                    wider.old_width + wider.old_gap,
+                    first.old_width + first.old_gap
+                );
+                assert!(wider.new_width >= digits as f32 * 9.);
+            }
+            let wide = Columns::new(&m, 4, 9., staging);
+            assert!(wide.text_start > first.text_start);
+            assert_eq!(
+                wide.text_start - first.text_start,
+                wide.arrow_centre - first.arrow_centre
+            );
+        }
     }
 
     fn index(headers: &str) -> IndexDiff {
