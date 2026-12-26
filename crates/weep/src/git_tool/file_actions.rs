@@ -1,4 +1,3 @@
-//! A partially staged file has two menu choices and one checkbox.
 //! Keep the action bound to the row that was clicked, even if a refresh
 //! reorders the list while the menu is open.
 

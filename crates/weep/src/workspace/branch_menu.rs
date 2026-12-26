@@ -302,7 +302,6 @@ impl Workspace {
         rows
     }
 
-    /// Fleet asks for the remote branch name when there is no upstream.
     pub(super) fn select_upstream(&mut self, local: String, cx: &mut Context<Self>) {
         use crate::selector_popup::{Choice, Entry, SelectorEvent, SelectorPopup};
         let Some(repo) = self.repo.clone() else {

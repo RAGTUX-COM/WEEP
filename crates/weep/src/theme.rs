@@ -3382,7 +3382,6 @@ impl Metrics {
     fn windows_file_tree(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         // A 3 px gap has a different leading inset at 130% and 150%.
-        // Snap the highlight, the whole gap and the leading inset separately.
         self.tree_row_wash = snap(self.tree_row_wash);
         self.tree_row_height = self.tree_row_wash + snap(2. * self.tree_row_inset);
         self.tree_row_inset = snap(self.tree_row_inset);
@@ -3399,7 +3398,6 @@ impl Metrics {
     }
 
     fn windows_menu(mut self, scale: f32) -> Self {
-        // Use the very same snapped values for painting, clipping and layout.
         // GPUI rounds each pad individually when laying out the rows.
         let snap = |length: f32| (length * scale).round() / scale;
         self.popup_pad = snap(self.popup_pad);

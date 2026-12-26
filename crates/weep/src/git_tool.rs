@@ -339,7 +339,6 @@ pub struct GitOptions {
     /// The folders closed with their chevron, by path from the root.
     folded: [std::collections::HashSet<PathBuf>; 2],
     amend: Option<AmendDraft>,
-    /// Keep the field's contents separate from the stopped operation's message.
     before_operation: Option<String>,
 }
 
@@ -445,7 +444,6 @@ impl GitOptions {
         sections
     }
 
-    /// The keys visit the same sections as the skin, without their headers.
     fn navigation(
         &self,
         changes: &[StatusEntry],
@@ -1852,8 +1850,6 @@ impl Render for GitTool {
         let changes = git_section("git-changes-section", m.focus_outline)
             .child(
                 div()
-                    // Shrink the viewport before hiding Commit or the file list.
-                    // The field's own scroller still follows the caret.
                     .h(px(field_height))
                     .min_h(px(m.git_field_height))
                     .mt(px(m.git_field_top))

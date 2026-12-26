@@ -71,7 +71,6 @@ impl IndexEdit {
 #[derive(Default)]
 pub(super) struct GitWrites {
     pending: VecDeque<IndexEdit>,
-    /// Commit, checkout, reset and sync all need a stable branch and index.
     exclusive: bool,
     /// A snapshot started before an edit cannot replace its result.
     pub(super) generation: u64,
