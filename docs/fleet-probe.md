@@ -8492,11 +8492,10 @@ an empty line and two paragraphs, the last in Cyrillic.
 
 ### Tabs, controls and type
 
-Select Files, Git and History in turn. Read each selected tab's outer
-edges in Fleet. Infer the width of Search from the space between Files
-and Git, subtracting two gaps the size of the Git–History gap. For commit
-pitch, measure consecutive dots near the start of the log, away from a
-merge. All values are physical pixels relative to the captured client area.
+Select Files, Search, Git and History in turn and measure the outer edges
+of each active tab. Leave the search query empty. For commit pitch, measure
+consecutive dots near the start of the log, away from a merge. All values
+are physical pixels relative to the captured client area.
 
 | UI zoom | Tab top | Height | Stroke | Commit pitch | Files | Search | Git | History | History left |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -8515,6 +8514,23 @@ labels WEEP estimates the reserved width using Inter Variable Medium
 at 13.36 px times zoom. The selected face at the actual UI size can
 require more room. Type twelve exclamation marks into Search and switch
 to Files and back. Count the marks and check that Git stays put.
+
+With Aa, W and .* on, measure the three blue fills. In table order their
+widths are 17, 18, 20, 22, 24, 27, 30 and 34 px. The height is 20 px times
+zoom, the gap 4 and the right inset 2, each rounded separately. At 110%
+the fills start at x=322, 348 and 374. The empty field names the active
+modes. Type `apple`, click W, then type `s` without refocusing the field.
+In Orchard the match count goes from three to two to one.
+
+With folder grouping off, the left edges of the file and match text boxes
+are about 60 and 44 px times zoom. The first selected row starts 40 px
+times zoom below the field. Its fill and pitch match those in Files.
+
+The Search fill left open in the M10 probe matches
+`editor.interline.match.background` in three themes. At 110% the solid
+part of the fill is 17 px tall, with rows 28 px apart. The samples were
+`#6C4B18` in dark, `#F5DEC2` in light and `#5E4019` in dark purple
+(`#9F680C80` over `#1C1827`). The theme key is inferred from those samples.
 
 On this display, rounding the 12 px text box and each 6 px inset separately
 gives the observed pitch of two lines. At 110% this gives 54 px instead of

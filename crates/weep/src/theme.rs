@@ -1795,7 +1795,9 @@ pub mod metrics {
     /// the hovered wash 22.5-51 x 161-191, the island's edge at 13, the
     /// field's border at 60). It was a 16 px box 2 from the edge.
     pub const SEARCH_TOOL_CHEVRON_X: f32 = 6.;
-    pub const SEARCH_TOOL_CHEVRON_BOX: f32 = 20.;
+    pub const SEARCH_TOOL_BUTTON_WIDTH: f32 = 20.;
+    pub const SEARCH_TOOL_BUTTON_INSET: f32 = 2.;
+    pub const SEARCH_TOOL_BUTTON_GAP: f32 = 4.;
     pub const SEARCH_TOOL_FIELD_X: f32 = 32.;
     pub const SEARCH_QUERY_HEIGHT: f32 = 24.;
     pub const SEARCH_FILTER_HEIGHT: f32 = 28.;
@@ -3047,9 +3049,10 @@ scaled_metrics!(
     search_indent = SEARCH_INDENT,
     search_tool_top = SEARCH_TOOL_TOP,
     search_tool_chevron_x = SEARCH_TOOL_CHEVRON_X,
-    search_tool_chevron_box = SEARCH_TOOL_CHEVRON_BOX,
+    search_tool_button_width = SEARCH_TOOL_BUTTON_WIDTH,
     search_tool_field_x = SEARCH_TOOL_FIELD_X,
     search_query_height = SEARCH_QUERY_HEIGHT,
+    search_query_pad_right = FIND_BAR_PAD_RIGHT,
     search_filter_height = SEARCH_FILTER_HEIGHT,
     search_field_gap = SEARCH_FIELD_GAP,
     search_replace_all_gap = SEARCH_REPLACE_ALL_GAP,
@@ -3366,6 +3369,59 @@ impl Metrics {
             m.input_focus_border = f32::from(device_line(window, m.input_focus_border));
             m
         }
+    }
+
+    pub fn for_search(window: &Window, cx: &gpui::App) -> Self {
+        let m = Self::for_window(window, cx);
+        if cfg!(target_os = "windows") {
+            m.windows_search(window.scale_factor())
+        } else {
+            m
+        }
+    }
+
+    fn windows_search(mut self, scale: f32) -> Self {
+        let snap = |length: f32| (length * scale).round() / scale;
+        let inset = snap(metrics::SEARCH_TOOL_BUTTON_INSET * self.zoom);
+        let icon_pitch = snap(self.search_tool_button_width);
+        self.icon_size = snap(self.icon_size);
+        self.find_bar_toggle = snap(self.find_bar_toggle);
+        self.find_bar_toggle_gap = snap(metrics::SEARCH_TOOL_BUTTON_GAP * self.zoom);
+        self.search_tool_button_width = icon_pitch.max(self.icon_size + 2. * inset);
+        self.search_query_height = self.search_tool_button_width + self.find_bar_toggle_gap;
+        self.search_tool_top = snap(self.search_tool_top);
+        self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
+        self.search_tool_field_x = 2. * self.search_tool_chevron_x + self.search_tool_button_width;
+        self.find_bar_pad_left = (snap(self.find_bar_pad_left) - self.control_border).max(0.);
+        self.search_query_pad_right = (inset - self.control_border).max(0.);
+
+        let left = self.island_margin + self.panel_pad_x;
+        let chevron = snap(left + self.panel_pad_x);
+        let line = snap(left + self.search_result_line_x + self.search_result_line_indent);
+        self.panel_pad_x = snap(self.panel_pad_x);
+        let row_left = snap(self.island_margin) + self.panel_pad_x;
+        self.search_result_chevron_x = chevron - row_left;
+        self.tree_icon_gap = icon_pitch - self.icon_size;
+        self.search_result_line_indent = snap(self.search_result_line_indent);
+        self.search_result_line_x = line - row_left - self.search_result_line_indent;
+
+        let first = snap(
+            self.search_counter_top
+                + self.search_counter_row
+                + self.search_results_top
+                + self.search_result_fill_inset,
+        );
+        self.search_counter_top = snap(self.search_counter_top);
+        self.search_counter_row = snap(self.search_counter_row);
+        self.search_result_fill_inset = snap(self.search_result_fill_inset);
+        self.search_results_top = first
+            - self.search_counter_top
+            - self.search_counter_row
+            - self.search_result_fill_inset;
+        let gap = snap(self.search_result_row - self.search_row_height);
+        self.search_row_height = snap(self.search_row_height);
+        self.search_result_row = self.search_row_height + gap;
+        self
     }
 
     pub fn for_selector(window: &Window, cx: &gpui::App) -> Self {
@@ -3742,6 +3798,10 @@ pub struct Theme {
     pub ghost_pressed: Hsla,
     // ghostButton.off.focusBorder
     pub ghost_focus_border: Hsla,
+    pub ghost_on_bg: Hsla,
+    pub ghost_on_hovered: Hsla,
+    pub ghost_on_pressed: Hsla,
+    pub ghost_on_text: Hsla,
     // tab.*
     pub tab_bg_hovered: Hsla,
     pub tab_bg_selected: Hsla,
@@ -4406,6 +4466,26 @@ impl Theme {
                 text_primary.with_alpha(0x21),
             ),
             ghost_focus_border: c("ghostButton.off.focusBorder", Color::rgb(0x2A, 0x7D, 0xEB)),
+            ghost_on_bg: c(
+                "ghostButton.on.background.default",
+                Color::rgb(0x08, 0x70, 0xE4).with_alpha(if dark { 0x66 } else { 0x26 }),
+            ),
+            ghost_on_hovered: c(
+                "ghostButton.on.background.hovered",
+                Color::rgb(0x08, 0x70, 0xE4).with_alpha(if dark { 0x4D } else { 0x33 }),
+            ),
+            ghost_on_pressed: c(
+                "ghostButton.on.background.pressed",
+                Color::rgb(0x08, 0x70, 0xE4).with_alpha(if dark { 0x40 } else { 0x4D }),
+            ),
+            ghost_on_text: c(
+                "ghostButton.on.text.default",
+                if dark {
+                    Color::rgb(0x71, 0xA3, 0xEF)
+                } else {
+                    Color::rgb(0x2A, 0x7D, 0xEB)
+                },
+            ),
             tab_bg_hovered: c("tab.background.hovered", text_primary.with_alpha(0x14)),
             tab_bg_selected: c("tab.background.selected", text_primary.with_alpha(0x14)),
             tab_bg_selected_focused: c(
@@ -5194,6 +5274,62 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    fn windows_search_query_keeps_its_insets_and_button_spacing() {
+        for (zoom, panel, left, height, first, step, end) in [
+            (0.8, 288., 27., 20., 224., 20., 7.),
+            (0.9, 324., 28., 22., 255., 22., 7.),
+            (1., 360., 32., 24., 284., 24., 8.),
+            (1.1, 396., 36., 26., 313., 26., 9.),
+            (1.2, 432., 38., 29., 341., 29., 9.),
+            (1.3, 468., 43., 32., 366., 32., 11.),
+            (1.5, 540., 48., 36., 426., 36., 12.),
+            (1.7, 612., 54., 41., 483., 41., 13.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.).windows_search(1.);
+            let trailing = m.panel_pad_x + m.control_border + m.search_query_pad_right;
+            let pitch = m.search_tool_button_width + m.find_bar_toggle_gap;
+            let start = panel - trailing - m.search_tool_button_width - 2. * pitch;
+            assert_eq!(
+                (m.search_tool_field_x, m.search_query_height),
+                (left, height)
+            );
+            assert_eq!((start, pitch, trailing), (first, step, end), "{zoom}");
+            assert_eq!(m.control_border + m.find_bar_pad_left, m.panel_pad_x);
+            assert_eq!(m.find_bar_pad_right, Metrics::at(zoom).find_bar_pad_right);
+        }
+    }
+
+    #[test]
+    fn windows_search_result_rows_align_with_the_file_text() {
+        for (zoom, fill, pitch, x) in [
+            (0.8, 19., 21., 35.),
+            (0.9, 22., 24., 40.),
+            (1., 24., 26., 44.),
+            (1.1, 26., 28., 48.),
+            (1.2, 29., 31., 53.),
+            (1.3, 31., 34., 57.),
+            (1.5, 36., 39., 66.),
+            (1.7, 41., 44., 75.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.).windows_search(1.);
+            let left = m.island_margin.round() + m.panel_pad_x;
+            let text = left + m.search_result_line_x + m.search_result_line_indent;
+            let name = left + m.search_result_chevron_x + 2. * (m.icon_size + m.tree_icon_gap);
+            let top = m.search_counter_top
+                + m.search_counter_row
+                + m.search_results_top
+                + m.search_result_fill_inset;
+            assert_eq!(name, (60. * zoom).round(), "file at {zoom}");
+            assert_eq!(top, (40. * zoom).round(), "first row at {zoom}");
+            assert_eq!(
+                (m.search_row_height, m.search_result_row, text),
+                (fill, pitch, x),
+                "{zoom}"
+            );
         }
     }
 

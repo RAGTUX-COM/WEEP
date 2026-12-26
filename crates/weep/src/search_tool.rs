@@ -427,7 +427,17 @@ impl SearchTool {
             Toggle::Word => self.whole_word = !self.whole_word,
             Toggle::Regex => self.regex = !self.regex,
         }
-        self.generation += 1;
+        let hint = match (self.case_sensitive, self.whole_word, self.regex) {
+            (false, false, false) => PLACEHOLDER,
+            (true, false, false) => "Match case",
+            (false, true, false) => "Match words",
+            (false, false, true) => "Use regex",
+            (true, true, false) => "Match case and words",
+            (true, false, true) => "Match case and regex",
+            (false, true, true) => "Match words and regex",
+            (true, true, true) => "Match case, words, and regex",
+        };
+        self.query.update(cx, |q, cx| q.set_placeholder(hint, cx));
         self.search_now(cx);
     }
 
@@ -771,6 +781,19 @@ impl SearchTool {
     }
 }
 
+fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(m.find_bar_toggle))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.button_radius))
+        .cursor_pointer()
+        .group(id)
+}
+
 /// A 20 px toggle button, as the find bar's, holding a 16 px glyph: Fleet's
 /// Aa, W and .* are drawings on the icon grid with 1 px strokes, not text
 /// (the A 9 wide where Inter's is 8 at the same height; seventeenth pass),
@@ -787,18 +810,8 @@ pub fn toggle_button(
     } else {
         (theme.toggle_off_text, theme.toggle_off_text_hovered)
     };
-    div()
-        .id(id)
-        .w(px(m.find_bar_toggle))
-        .h(px(m.find_bar_toggle))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(m.button_radius))
-        .cursor_pointer()
+    toggle_box(id, m)
         .border_1()
-        .group(id)
         .map(|d| {
             if on {
                 d.bg(theme.toggle_on_bg)
@@ -853,7 +866,7 @@ impl Render for SearchTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = Metrics::for_window(window, cx);
+        let m = Metrics::for_search(window, cx);
         let entity = cx.entity();
         let focused = |input: &Entity<TextInput>| input.read(cx).is_focused(window);
         let (query_focused, replace_focused, scope_focused, mask_focused) = (
@@ -867,14 +880,31 @@ impl Render for SearchTool {
             let entity = entity.clone();
             let press = entity.clone();
             let handle = &toggle_focus[which as usize];
+            let button = toggle_box(id, &m)
+                .w(px(m.search_tool_button_width))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)));
+            let button = if on {
+                button
+                    .bg(theme.ghost_on_bg)
+                    .hover(|s| s.bg(theme.ghost_on_hovered))
+                    .active(|s| s.bg(theme.ghost_on_pressed))
+                    .child(icon(label, m.icon_size, theme.ghost_on_text))
+            } else {
+                button
+                    .hover(|s| s.bg(theme.ghost_hovered))
+                    .active(|s| s.bg(theme.ghost_pressed))
+                    .child(
+                        icon(label, m.icon_size, theme.ghost_text)
+                            .group_hover(id, |s| s.text_color(theme.ghost_text_hovered)),
+                    )
+            };
             crate::focus_cycle::ring(
-                crate::focus_cycle::stop(
-                    toggle_button(id, label, on, &theme, &m).on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.toggle(which, cx))
-                    }),
-                    handle,
-                    move |_, cx| press.update(cx, |this, cx| this.toggle(which, cx)),
-                ),
+                crate::focus_cycle::stop(button, handle, move |_, cx| {
+                    press.update(cx, |this, cx| this.toggle(which, cx))
+                }),
                 handle.is_focused(window),
                 m.button_radius,
                 &theme,
@@ -888,7 +918,8 @@ impl Render for SearchTool {
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()
                 })
-                .size(px(m.search_tool_chevron_box))
+                .w(px(m.search_tool_button_width))
+                .h(px(m.find_bar_toggle))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -922,6 +953,7 @@ impl Render for SearchTool {
         let query_row = field_row(Some(chevron.into_any_element())).child(
             frame(query_focused, window, &theme, &m)
                 .h(px(m.search_query_height))
+                .pr(px(m.search_query_pad_right))
                 .child(div().flex_1().min_w_0().h_full().child(self.query.clone()))
                 .child(div().w(px(m.find_bar_separator_gap_left)).flex_shrink_0())
                 .child(toggle(
@@ -1125,6 +1157,13 @@ impl Render for SearchTool {
             .child(
                 div()
                     .id("search-results")
+                    .when(cfg!(windows), |d| {
+                        let text = window.text_system();
+                        let font = text.resolve_font(&theme.ui_font);
+                        let size = window.rem_size();
+                        let height = text.ascent(font, size) + text.descent(font, size).abs();
+                        d.line_height(px(skin::snap(window, height.into())))
+                    })
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1658,12 +1697,13 @@ impl ResultList<'_> {
         let outer = div()
             .id(ElementId::NamedInteger(self.id.into(), ix as u64))
             .h(px(m.search_result_row))
-            .py(px(m.search_result_fill_inset))
+            .pt(px(m.search_result_fill_inset))
             .flex_shrink_0()
             .cursor_pointer()
             .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx));
         let inner = div()
-            .size_full()
+            .w_full()
+            .h(px(m.search_row_height))
             .flex()
             .items_center()
             .rounded(px(m.tree_row_radius))
@@ -1711,9 +1751,9 @@ impl ResultList<'_> {
                         "expui/general/chevronDown"
                     },
                     m.icon_size,
-                    theme.icon_secondary,
+                    theme.icon_primary,
                 ))
-                .child(icon(glyph, m.icon_size, theme.icon_secondary))
+                .child(icon(glyph, m.icon_size, theme.icon_primary))
                 // A long name is cut off with no ellipsis, as Fleet's.
                 .child(
                     div()
@@ -1767,7 +1807,12 @@ impl ResultList<'_> {
             r.start.saturating_sub(skip_bytes),
             r.end.saturating_sub(skip_bytes).min(shown.len()),
         );
-        let highlights = match_highlight(&shown, start..end, theme);
+        let highlights = match_highlight(
+            &shown,
+            start..end,
+            theme.interline_match_text,
+            theme.interline_match_bg,
+        );
         outer.child(
             inner.pl(px(x)).child(
                 div()
@@ -1832,7 +1877,12 @@ impl ResultList<'_> {
                 r.start.saturating_sub(trimmed_start),
                 r.end.saturating_sub(trimmed_start).min(text.len()),
             );
-            let highlights = match_highlight(&text, start..end, theme);
+            let highlights = match_highlight(
+                &text,
+                start..end,
+                theme.search_match_text,
+                theme.search_match_bg,
+            );
             let digits = self
                 .files
                 .iter()
@@ -1919,12 +1969,11 @@ impl ResultList<'_> {
     }
 }
 
-/// The match's fill in a row's text: `search.match.*`, when the range is
-/// a non-empty one on character boundaries.
 fn match_highlight(
     text: &str,
     range: Range<usize>,
-    theme: &Theme,
+    color: gpui::Hsla,
+    background: gpui::Hsla,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let ok = range.start < range.end
         && text.is_char_boundary(range.start)
@@ -1933,8 +1982,8 @@ fn match_highlight(
         (
             range,
             HighlightStyle {
-                color: Some(theme.search_match_text),
-                background_color: Some(theme.search_match_bg),
+                color: Some(color),
+                background_color: Some(background),
                 ..Default::default()
             },
         )
