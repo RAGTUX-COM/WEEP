@@ -3458,6 +3458,8 @@ impl Metrics {
         self.diff_strip = snap(self.diff_strip);
         self.diff_card_gap = snap(self.diff_card_gap);
         self.diff_wash_inset = snap(self.diff_wash_inset);
+        self.diff_wash_edge = (snap(self.diff_wash_edge) - metrics::CONTROL_BORDER).max(0.);
+        self.diff_old_text_x = self.diff_wash_edge;
         self.diff_word_radius = snap(self.diff_word_radius);
         self.diff_word_corner = (self.diff_word_corner * scale).round_ties_even() / scale;
         self.diff_old_gutter = snap(self.diff_old_gutter);
@@ -5321,6 +5323,26 @@ mod tests {
                 height,
                 "frame at {zoom}"
             );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_diff_text_starts_at_the_wash_inside_the_frame() {
+        for (zoom, inset, outer, inner) in [
+            (0.8, 6., 2., 3.),
+            (0.9, 6., 2., 4.),
+            (1., 7., 2., 4.),
+            (1.1, 8., 3., 4.),
+            (1.2, 8., 3., 5.),
+            (1.3, 9., 3., 5.),
+            (1.5, 11., 4., 6.),
+            (1.7, 12., 4., 7.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert_eq!(m.diff_wash_edge + metrics::CONTROL_BORDER, inset);
+            assert_eq!(m.diff_old_text_x, m.diff_wash_edge);
+            assert_eq!((m.diff_word_corner, m.diff_word_radius), (outer, inner));
         }
     }
 

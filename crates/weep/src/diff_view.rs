@@ -2116,7 +2116,7 @@ impl DiffView {
                             .inset_0()
                             .rounded(px(m.diff_card_radius))
                             .border(px(m.control_border))
-                            .border_color(theme.island_background.blend(theme.border)),
+                            .border_color(theme.border),
                     )
                     .into_any_element()
             } else {

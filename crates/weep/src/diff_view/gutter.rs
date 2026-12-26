@@ -51,7 +51,7 @@ impl Columns {
                 arrow_centre: old_gap + old_width / 2.,
                 new_width: new_width.max(number),
                 new_end,
-                text_start: new_end + m.diff_wash_inset,
+                text_start: new_end + m.diff_wash_edge,
             }
         } else {
             let width = m.diff_number_width.max(number);
