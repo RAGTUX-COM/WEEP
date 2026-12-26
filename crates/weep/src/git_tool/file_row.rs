@@ -83,6 +83,7 @@ impl GitTool {
         &self,
         ix: usize,
         entry: &StatusEntry,
+        selected: bool,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
@@ -102,8 +103,9 @@ impl GitTool {
             .flex()
             .items_center()
             .mr(px(m.git_rows_gap))
-            .invisible()
-            .group_hover("git-file", |s| s.visible())
+            .when(!selected, |d| {
+                d.invisible().group_hover("git-file", |s| s.visible())
+            })
             .when(show_revert(entry), |d| {
                 let entry = entry.clone();
                 d.child(

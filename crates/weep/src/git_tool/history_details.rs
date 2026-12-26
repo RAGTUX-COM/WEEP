@@ -19,6 +19,7 @@ pub(super) struct CommitDetails {
     cursor: Option<usize>,
     /// Moving up to a folder does not change the open diff card.
     preview: Option<usize>,
+    message_scroll: ScrollHandle,
     scroll: ScrollHandle,
     files: FocusHandle,
     options: FocusHandle,
@@ -52,6 +53,7 @@ impl CommitDetails {
             preview: None,
             diff: None,
             root,
+            message_scroll: ScrollHandle::new(),
             scroll: ScrollHandle::new(),
             files: cx.focus_handle(),
             options: cx.focus_handle(),
@@ -156,8 +158,7 @@ impl CommitDetails {
 
     fn reveal(&self, cx: &mut Context<Self>) {
         if let Some(ix) = self.cursor {
-            // The whole message occupies the first scroll item even when expanded.
-            self.scroll.scroll_to_item(ix + 1);
+            self.scroll.scroll_to_item(ix);
         }
         cx.notify();
     }
@@ -183,8 +184,8 @@ impl CommitDetails {
 
     fn toggle_message(&mut self, cx: &mut Context<Self>) {
         self.expanded = !self.expanded;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        cx.notify();
+        self.message_scroll.set_offset(Default::default());
+        self.reveal(cx);
     }
 
     fn group_menu(&self, window: &Window, cx: &mut Context<Self>) {
@@ -216,7 +217,7 @@ impl ListKeys for CommitDetails {
     fn list_page(&self, window: &Window, cx: &App) -> usize {
         git_page(
             self.scroll.bounds().size.height,
-            Metrics::for_window(window, cx).git_row,
+            file_height(&Metrics::for_window(window, cx)),
         )
     }
 
@@ -230,7 +231,8 @@ impl ListKeys for CommitDetails {
         }
         let changed = self.cursor != Some(ix);
         self.cursor = Some(ix);
-        self.reveal(cx);
+        reveal_git_row(&self.scroll, ix);
+        cx.notify();
         if changed && matches!(self.selected(), Some(TreeRow::File { .. })) {
             self.activate(false, cx);
         }
@@ -348,7 +350,11 @@ impl CommitDetails {
         let title = div()
             .id("history-message")
             .relative()
-            .mt(px(m.panel_pad_x))
+            .mt(px(if expandable {
+                m.panel_pad_x
+            } else {
+                m.git_rows_gap
+            }))
             .min_h(px(m.git_header_height))
             .px(px(m.panel_pad_x))
             .flex()
@@ -459,7 +465,6 @@ impl Render for CommitDetails {
             .id("history-detail-files")
             .key_context(list::context("HistoryDetailFiles"))
             .track_focus(&self.files)
-            .child(self.message(&theme, &m, window, cx))
             .children(self.rows.iter().enumerate().map(|(ix, row)| {
                 let selected = self.cursor == Some(ix);
                 div()
@@ -468,8 +473,8 @@ impl Render for CommitDetails {
                         ix as u64,
                     ))
                     .flex_shrink_0()
-                    .h(px(m.git_row))
-                    .pb(px(m.git_rows_gap))
+                    .h(px(file_height(&m)))
+                    .mb(px(m.git_rows_gap))
                     .when(selected, |row| {
                         row.relative().child(self.file_anchor.child())
                     })
@@ -485,16 +490,12 @@ impl Render for CommitDetails {
                             cx.notify();
                         }),
                     )
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .rounded(px(m.popup_row_radius))
-                            .when(selected, |d| d.bg(selection))
-                            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .child(self.row_content(row, &theme, &m)),
-                    )
+                    .flex()
+                    .items_center()
+                    .rounded(px(m.popup_row_radius))
+                    .when(selected, |d| d.bg(selection))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                    .child(self.row_content(row, &theme, &m))
             }));
         div()
             .size_full()
@@ -510,14 +511,35 @@ impl Render for CommitDetails {
                     .flex_shrink_0()
                     .bg(theme.background_primary),
             )
+            .child(focus_cycle::scrolls(&self.message_scroll))
+            .child(
+                git_list(
+                    div()
+                        .id("history-message-scroll")
+                        .child(self.message(&theme, &m, window, cx)),
+                    "history-message-bar",
+                    &self.message_scroll,
+                    &theme,
+                    &m,
+                )
+                .flex_initial()
+                .max_h(px(m.git_unsynced_top
+                    + 2. * m.git_header_height
+                    + m.panel_pad_x
+                    + 8. * m.history_commit_line)),
+            )
+            .child(focus_cycle::scrolls_end())
             .child(focus_cycle::scrolls(&self.scroll))
-            .child(git_list(
-                list::keys(list, cx),
-                "history-detail-bar",
-                &self.scroll,
-                &theme,
-                &m,
-            ))
+            .child(
+                git_list(
+                    list::keys(list, cx),
+                    "history-detail-bar",
+                    &self.scroll,
+                    &theme,
+                    &m,
+                )
+                .min_h(px(m.git_row)),
+            )
             .child(focus_cycle::scrolls_end())
     }
 }

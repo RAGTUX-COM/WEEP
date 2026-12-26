@@ -1295,13 +1295,29 @@ fn git_page(height: gpui::Pixels, row: f32) -> usize {
     (f32::from(height) / row.max(1.)).floor().max(1.) as usize
 }
 
-fn commit_page(height: gpui::Pixels, m: &Metrics) -> usize {
-    git_page(height, m.history_commit_height)
+fn file_height(m: &Metrics) -> f32 {
+    m.git_row - m.git_rows_gap
 }
 
-fn history_shift(top: f32, row: f32, height: f32) -> f32 {
+fn git_row_shift(top: f32, row: f32, height: f32) -> f32 {
     let margin = if height >= 4. * row { 2. * row } else { 0. };
     focus_cycle::reveal_shift(top - margin, top + row + margin, 0., height)
+}
+
+fn reveal_git_row(scroll: &ScrollHandle, ix: usize) {
+    if let Some(row) = scroll.bounds_for_item(ix) {
+        let viewport = scroll.bounds();
+        let mut offset = scroll.offset();
+        let top = row.top() + offset.y - viewport.top();
+        let shift = git_row_shift(
+            top.into(),
+            row.size.height.into(),
+            viewport.size.height.into(),
+        );
+        offset.y = (offset.y + px(shift)).clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(offset);
+    }
+    scroll.scroll_to_item(ix);
 }
 
 fn tui_list_heights(height: usize, message: usize, error: bool) -> (usize, usize) {
@@ -1341,14 +1357,14 @@ impl crate::list::ListKeys for GitTool {
         }
         let m = Metrics::for_window(window, cx);
         if !self.in_commits {
-            return git_page(self.scroll.bounds().size.height, m.git_row);
+            return git_page(self.scroll.bounds().size.height, file_height(&m));
         }
         let scroll = if self.has_sync_rows() {
             &self.sync_scroll
         } else {
             &self.commits_scroll
         };
-        commit_page(scroll.bounds().size.height, &m)
+        git_page(scroll.bounds().size.height, m.history_commit_height)
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         if self.in_commits {
@@ -1389,8 +1405,10 @@ impl crate::list::ListKeys for GitTool {
             let (visible, _) = self.tui_heights(cx);
             crate::file_tree::reveal_rows(&mut self.tui_files, Some(row), total, visible);
         } else {
-            self.scroll
-                .scroll_to_item(changed_file_item(ix, self.conflicts(), row.group()));
+            reveal_git_row(
+                &self.scroll,
+                changed_file_item(ix, self.conflicts(), row.group()),
+            );
         }
         cx.notify();
     }
@@ -1622,7 +1640,8 @@ impl Render for GitTool {
                     .when(!merging && with_box, |row| {
                         self.with_file_menu(row, e, is_selected, cx)
                     })
-                    .h(px(m.git_row))
+                    .h(px(file_height(&m)))
+                    .mb(px(m.git_rows_gap))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1648,7 +1667,7 @@ impl Render for GitTool {
                     })
                     .child(file_caption(e, &theme, &m))
                     .when(!merging && with_box, |d| {
-                        d.child(self.row_actions(ix, e, &theme, &m, cx))
+                        d.child(self.row_actions(ix, e, is_selected, &theme, &m, cx))
                     })
                     .when(!merging && with_box, |d| {
                         d.child(
@@ -1689,7 +1708,8 @@ impl Render for GitTool {
             let state = CheckState::of(files.iter().copied());
             div()
                 .id(ElementId::NamedInteger("git-folder".into(), key as u64))
-                .h(px(m.git_row))
+                .h(px(file_height(&m)))
+                .mb(px(m.git_rows_gap))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -2556,9 +2576,9 @@ impl crate::list::ListKeys for HistoryTool {
         if Skin::current(cx) == Skin::Tui {
             return self.tui_visible_commits().max(1);
         }
-        commit_page(
+        git_page(
             self.scroll.bounds().size.height,
-            &Metrics::for_window(window, cx),
+            Metrics::for_window(window, cx).history_commit_height,
         )
     }
     fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
@@ -2566,27 +2586,7 @@ impl crate::list::ListKeys for HistoryTool {
         self.shown(cx).iter().position(|c| c.id == id)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.shown(cx);
-        let Some(commit) = shown.get(ix) else {
-            return;
-        };
-        let key = CommitKey::from(*commit);
-        if Skin::current(cx) != Skin::Tui {
-            if let Some(row) = self.scroll.bounds_for_item(ix) {
-                let viewport = self.scroll.bounds();
-                let mut offset = self.scroll.offset();
-                let top = row.top() + offset.y - viewport.top();
-                let shift = history_shift(
-                    top.into(),
-                    row.size.height.into(),
-                    viewport.size.height.into(),
-                );
-                offset.y = (offset.y + px(shift)).clamp(-self.scroll.max_offset().y, px(0.));
-                self.scroll.set_offset(offset);
-            }
-        }
-        self.reveal_pending = true;
-        self.open_commit(key, false, cx);
+        self.move_commit(ix, cx);
     }
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.open_selected(true, cx);
@@ -3879,7 +3879,7 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_two_rows_of_context_when_the_list_is_tall_enough() {
+    fn git_lists_keep_two_rows_of_context_when_the_list_is_tall_enough() {
         for (height, top, expected) in [
             (272., 270., 116.),
             (272., -154., 104.),
@@ -3891,8 +3891,10 @@ mod tests {
             (203., -11., 0.),
             (23., 54., 0.),
         ] {
-            assert_eq!(top + history_shift(top, 52., height), expected);
+            assert_eq!(top + git_row_shift(top, 52., height), expected);
         }
+        assert_eq!(308. + git_row_shift(308., 26., 263.), 185.);
+        assert_eq!(-28. + git_row_shift(-28., 26., 261.), 52.);
     }
 
     #[test]
@@ -3913,14 +3915,15 @@ mod tests {
             (203., 3),
             (20., 1),
         ] {
-            let page = commit_page(px(height), &m);
+            let page = git_page(px(height), m.history_commit_height);
             assert_eq!(step(Some(0), 16, PageDown, page), Some(to));
             assert_eq!(step(Some(10), 16, PageUp, page), Some(10 - to));
         }
-        let files = git_page(px(272.), m.git_row);
-        assert_eq!(step(Some(0), 16, PageDown, files), Some(9));
+        let files = git_page(px(263.), file_height(&m));
+        assert_eq!(step(Some(0), 40, PageDown, files), Some(10));
         assert_eq!(step(Some(9), 16, PageDown, files), Some(15));
         assert_eq!(step(Some(3), 16, PageUp, files), Some(0));
+        assert_eq!(step(Some(25), 40, PageUp, files), Some(15));
     }
 
     #[test]

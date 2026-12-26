@@ -97,6 +97,18 @@ pub(super) trait CommitList: Sized + EventEmitter<CommitAction> + 'static {
         cx.notify();
     }
 
+    fn move_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .visible_commits(cx)
+            .get(ix)
+            .map(|c| CommitKey::from(*c))
+        else {
+            return;
+        };
+        self.reveal_commit_row(ix, cx);
+        self.open_commit(key, false, cx);
+    }
+
     fn open_selected(&mut self, pin: bool, cx: &mut Context<Self>) {
         if let Some((ix, key)) = commit_at_cursor(&self.visible_commits(cx), self.selected_id()) {
             self.reveal_commit_row(ix, cx);
@@ -203,27 +215,14 @@ impl CommitList for GitTool {
             );
         } else if self.has_sync_rows() {
             let incoming = self.sync.closed_local || ix >= self.sync.outgoing.len();
-            self.sync_scroll
-                .scroll_to_item(1 + ix + usize::from(incoming));
+            reveal_git_row(&self.sync_scroll, 1 + ix + usize::from(incoming));
         } else {
-            self.commits_scroll.scroll_to_item(ix);
+            reveal_git_row(&self.commits_scroll, ix);
         }
     }
 }
 
 impl GitTool {
-    pub(super) fn move_commit(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .visible_commits(cx)
-            .get(ix)
-            .map(|c| CommitKey::from(*c))
-        else {
-            return;
-        };
-        self.reveal_commit_row(ix, cx);
-        self.open_commit(key, false, cx);
-    }
-
     pub(super) fn open_git_file(
         &mut self,
         group: FileGroup,
@@ -318,7 +317,10 @@ impl CommitList for HistoryTool {
     fn preview_path(&self, id: &str) -> Option<PathBuf> {
         self.log.matched_paths.get(id).cloned()
     }
-    fn reveal_commit_row(&mut self, _: usize, _: &App) {
+    fn reveal_commit_row(&mut self, ix: usize, cx: &App) {
+        if Skin::current(cx) != Skin::Tui {
+            reveal_git_row(&self.scroll, ix);
+        }
         self.reveal_pending = true;
     }
 }
