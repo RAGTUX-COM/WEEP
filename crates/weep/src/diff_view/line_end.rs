@@ -60,11 +60,11 @@ mod tests {
     use LineOp::*;
 
     fn display(mut ops: Vec<LineOp>, old: &str, new: &str) -> Vec<DiffRow> {
-        let with_tail = |t: &str| {
+        fn with_tail(t: &str) -> Vec<Line<'_>> {
             let mut rows = lines(t);
             rows.push(phantom(t).unwrap());
             rows
-        };
+        }
         let (old, new) = (with_tail(old), with_tail(new));
         ops.push(Keep(old.len() - 1, new.len() - 1));
         align(&mut ops, &old, &new);

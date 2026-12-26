@@ -346,7 +346,7 @@ fn styled(
         .unwrap_or_default();
     let all = lines(text);
     (0..all.len())
-        .map(|r| styled_side(&all, &spans, r, theme, cx))
+        .map(|r| styled_side(&all[r], &spans, r, theme, cx))
         .collect()
 }
 

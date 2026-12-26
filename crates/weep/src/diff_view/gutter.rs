@@ -6,6 +6,7 @@ use weep_git::{IndexDiff, PatchHunk};
 
 /// Distances from the centre divider. Keep the two columns independent:
 /// only the right column has to make room for a staging checkbox.
+#[derive(Clone, Copy)]
 pub(super) struct Columns {
     pub old_width: f32,
     pub old_gap: f32,
@@ -29,7 +30,7 @@ pub(super) fn digits(rows: &[DiffRow]) -> usize {
                     .map_or(0, |s| s.number)
                     .max(new.as_ref().map_or(0, |s| s.number)),
             ),
-            DiffRow::Collapsed(_) => None,
+            DiffRow::Fold(_) => None,
         })
         .max()
         .unwrap_or(1)

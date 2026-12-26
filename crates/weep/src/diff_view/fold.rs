@@ -1,0 +1,289 @@
+use super::{gutter, styled_side, CardRows, DiffRow, DiffView, Line, Side, Span, Theme};
+use gpui::{canvas, div, point, prelude::*, px, AnyElement, AvailableSpace, Context, ElementId};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Fold {
+    pub old: usize,
+    pub new: usize,
+    pub len: usize,
+    pub open: bool,
+}
+
+impl Fold {
+    fn visible(self, top: f32, bottom: f32, height: f32) -> Range<usize> {
+        (top / height).floor() as usize..self.len.min((bottom / height).ceil() as usize)
+    }
+}
+
+pub(super) struct Snapshot {
+    text: Box<str>,
+    ranges: Vec<Range<usize>>,
+    spans: Vec<Span>,
+}
+
+impl Snapshot {
+    pub fn new(text: &str, lines: &[Line], spans: Vec<Span>) -> Self {
+        Self {
+            text: text.into(),
+            ranges: lines.iter().map(|line| line.start..line.end).collect(),
+            spans,
+        }
+    }
+
+    fn line(&self, row: usize) -> Line<'_> {
+        let Range { start, end } = self.ranges[row];
+        Line {
+            text: &self.text[start..end],
+            start,
+            end,
+        }
+    }
+}
+
+pub(super) struct ContextLines {
+    pub old: Snapshot,
+    pub new: Snapshot,
+}
+
+impl DiffRow {
+    pub(super) fn context((old, new): (Option<Side>, Option<Side>)) -> Self {
+        Self::Pair {
+            old,
+            new,
+            hunk: None,
+            changed: false,
+            marker: None,
+            look: None,
+        }
+    }
+}
+
+pub(super) fn height(rows: &[DiffRow]) -> usize {
+    rows.iter()
+        .map(|row| match row {
+            DiffRow::Fold(f) if f.open => f.len,
+            _ => 1,
+        })
+        .sum::<usize>()
+        .max(1)
+}
+
+impl CardRows {
+    pub(super) fn keep_open(&mut self, prior: &Self) {
+        for (now, before) in self.paired.iter_mut().zip(&prior.paired) {
+            if let (DiffRow::Fold(fold), DiffRow::Fold(old)) = (now, before) {
+                fold.open =
+                    old.open && (fold.old, fold.new, fold.len) == (old.old, old.new, old.len);
+            }
+        }
+    }
+
+    fn reveal(&mut self, row: usize, fold: Fold) -> bool {
+        let Some(DiffRow::Fold(current)) = self.paired.get_mut(row) else {
+            return false;
+        };
+        if *current != fold || current.open {
+            return false;
+        }
+        current.open = true;
+        true
+    }
+}
+
+impl DiffView {
+    pub(super) fn fold_row(
+        &self,
+        id: ElementId,
+        card: usize,
+        row: usize,
+        fold: Fold,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let generation = self.load_generation;
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if generation != this.load_generation {
+                    return;
+                }
+                let Some(source) = this.sources.get(card) else {
+                    return;
+                };
+                let Some(rows) = this.rows.get_mut(&source.key) else {
+                    return;
+                };
+                if rows.reveal(row, fold) {
+                    this.focus_handle.focus(window, cx);
+                    this.pending_expand = None;
+                    this.cursor = Some(card);
+                    this.docs.current = None;
+                    cx.notify();
+                }
+            }))
+    }
+
+    // An opened run can cover nearly the entire file. Lay out only its visible rows.
+    pub(super) fn fold_lines(
+        &self,
+        id: ElementId,
+        card: usize,
+        fold: Fold,
+        h: f32,
+        cx: &Context<Self>,
+        render: impl Fn(&Self, usize, &DiffRow, &Context<Self>) -> AnyElement + 'static,
+    ) -> AnyElement {
+        let view = cx.entity();
+        let generation = self.load_generation;
+        let key = self.sources[card].key.clone();
+        let lines = canvas(
+            move |bounds, window, cx| {
+                let clip = window.content_mask().bounds;
+                if !bounds.intersects(&clip) {
+                    return None;
+                }
+                let visible = fold.visible(
+                    f32::from(clip.top() - bounds.top()),
+                    f32::from(clip.bottom() - bounds.top()),
+                    h,
+                );
+                let origin = point(bounds.left(), bounds.top() + px(h * visible.start as f32));
+                let mut rows = view.update(cx, |this, cx| {
+                    if generation != this.load_generation || this.sources.get(card)?.key != key {
+                        return None;
+                    }
+                    let lines = this.rows.get(&key)?.context.as_deref()?;
+                    let mut marks = this.loaded.get(&key).and_then(|loaded| {
+                        let file = loaded.as_ref().ok()?;
+                        let (_, shown) = this.docs.shown.get(&key)?;
+                        gutter::Marks::new(
+                            file.index.as_ref().ok()?,
+                            file.new.as_deref(),
+                            Some(shown),
+                        )
+                    });
+                    let side = |source: &Snapshot, row| {
+                        styled_side(
+                            &source.line(row),
+                            &source.spans,
+                            row,
+                            cx.global::<Theme>(),
+                            cx,
+                        )
+                    };
+                    let children = visible.map(|i| {
+                        let old = side(&lines.old, fold.old + i);
+                        let new = side(&lines.new, fold.new + i);
+                        let marker = marks.as_mut().and_then(|m| m.at(Some(new.number), false));
+                        let row = DiffRow::Pair {
+                            old: Some(old),
+                            new: Some(new),
+                            hunk: None,
+                            changed: false,
+                            marker,
+                            look: None,
+                        };
+                        render(this, i, &row, cx)
+                    });
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(bounds.size.width)
+                            .whitespace_nowrap()
+                            .children(children)
+                            .into_any_element(),
+                    )
+                })?;
+                rows.prepaint_as_root(
+                    origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                Some(rows)
+            },
+            |_, rows, window, cx| {
+                if let Some(mut rows) = rows {
+                    rows.paint(window, cx)
+                }
+            },
+        );
+        div()
+            .id(id)
+            .h(px(fold.len as f32 * h))
+            .flex_shrink_0()
+            .child(lines.size_full())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff_view::{build_rows, lines};
+    use weep_git::LineOp::{Add, Keep, Remove};
+
+    #[test]
+    fn opening_the_middle_fold_keeps_both_changes_and_the_other_folds() {
+        let mut ops = (0..10).map(|i| Keep(i, i)).collect::<Vec<_>>();
+        ops.push(Add(10));
+        ops.extend((10..31).map(|i| Keep(i, i + 1)));
+        ops.push(Remove(31));
+        ops.extend((32..46).map(|i| Keep(i, i)));
+        let build = || CardRows::new(build_rows(&ops, |_| (None, None)), None, None);
+        let folds = |r: &CardRows| {
+            r.paired
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| match row {
+                    DiffRow::Fold(f) => Some((i, *f)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rows = build();
+        let mut expected = folds(&rows);
+        assert_eq!(expected.len(), 3);
+        let (row, fold) = expected[1];
+        assert_eq!((fold.old, fold.new, fold.len), (14, 15, 14));
+        assert!(!rows.reveal(row, Fold { len: 13, ..fold }));
+        assert!(rows.reveal(row, fold));
+        assert!(!rows.reveal(row, fold));
+        assert!(!rows.reveal(expected[0].0, fold));
+        assert_eq!(height(&rows.paired), rows.paired.len() + 13);
+        expected[1].1.open = true;
+        assert_eq!(folds(&rows), expected);
+        let actions = rows
+            .paired
+            .iter()
+            .filter_map(|r| match r {
+                DiffRow::Pair { hunk, .. } => *hunk,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actions, [0, 1]);
+        let mut refreshed = build();
+        refreshed.keep_open(&rows);
+        assert_eq!(folds(&refreshed), expected);
+    }
+
+    #[test]
+    fn partial_rows_at_the_edges_are_visible_even_in_a_long_run() {
+        let f = Fold {
+            old: 1,
+            new: 2,
+            len: 150_000,
+            open: true,
+        };
+        assert_eq!(f.visible(-16., 45., 28.), 0..2);
+        assert_eq!(f.visible(8540., 9100., 28.), 305..325);
+        assert_eq!(f.visible(4199980., 4200200., 28.), 149999..150000);
+        let text = "a\r\nяb\r\n\n中!";
+        let snap = Snapshot::new(text, &lines(text), Vec::new());
+        assert_eq!(snap.line(1).text, "яb");
+        assert_eq!(snap.line(2).text, "");
+        assert_eq!(snap.line(3).text, "中!");
+    }
+}

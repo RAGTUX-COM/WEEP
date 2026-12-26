@@ -43,6 +43,7 @@ use weep_git::{
 use weep_syntax::{Highlighter, Language, Span};
 
 mod amend;
+mod fold;
 mod gutter;
 mod highlights;
 mod line_end;
@@ -189,8 +190,7 @@ enum DiffRow {
         /// A changed row's change, and how it looks.
         look: Option<RowLook>,
     },
-    /// An unchanged run of this many lines folded away.
-    Collapsed(usize),
+    Fold(fold::Fold),
 }
 
 /// What a change is: lines only the new text has, only the old one, or
@@ -219,6 +219,7 @@ struct RowLook {
 struct CardRows {
     paired: Vec<DiffRow>,
     whole: Option<(Tone, usize)>,
+    context: Option<Box<fold::ContextLines>>,
 }
 
 impl CardRows {
@@ -229,7 +230,11 @@ impl CardRows {
             (Some(text), None) => Some((Tone::Deleted, visible(text))),
             _ => None,
         };
-        Self { paired, whole }
+        Self {
+            paired,
+            whole,
+            context: None,
+        }
     }
 }
 
@@ -1100,6 +1105,16 @@ impl DiffView {
             language,
             cx,
         );
+        if self
+            .docs
+            .shown
+            .get(&key)
+            .is_some_and(|(a, b)| old.as_ref() == Some(a) && new.as_ref() == Some(b))
+        {
+            if let Some(prior) = self.rows.get(&key) {
+                rows.keep_open(prior);
+            }
+        }
         if let Some(mut marks) = self.loaded_file(&key).ok().and_then(|file| {
             gutter::Marks::new(
                 file.index.as_ref().ok()?,
@@ -1173,7 +1188,7 @@ impl DiffView {
             line_end::align(&mut ops, &old_lines, &new_lines);
         }
         let side = |lines: &[Line], spans: &[Span], row: usize| -> Side {
-            styled_side(lines, spans, row, theme, cx)
+            styled_side(&lines[row], spans, row, theme, cx)
         };
         let mut rows = build_rows(&ops, |op| match op {
             LineOp::Keep(o, n) => (
@@ -1186,7 +1201,14 @@ impl DiffView {
         if final_line {
             line_end::finish(&mut rows);
         }
-        (CardRows::new(rows, old, new), changes)
+        let mut rows = CardRows::new(rows, old, new);
+        if rows.paired.iter().any(|r| matches!(r, DiffRow::Fold(_))) {
+            rows.context = Some(Box::new(fold::ContextLines {
+                old: fold::Snapshot::new(old.unwrap_or_default(), &old_lines, old_spans),
+                new: fold::Snapshot::new(new.unwrap_or_default(), &new_lines, new_spans),
+            }));
+        }
+        (rows, changes)
     }
 
     /// Only dirty documents override the working tree, keyed by path.
@@ -1400,10 +1422,9 @@ fn line_spans(line: &Line, spans: &[Span]) -> Vec<(std::ops::Range<usize>, &'sta
 
 /// One line of a text as a diff row's half: its number and its text in
 /// the file's syntax colours.
-fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
-    let line = &lines[row];
+fn styled_side(line: &Line, spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
     let local = line_spans(line, spans);
-    let (text, runs) = styled_line(&line.text, &local, theme, cx);
+    let (text, runs) = styled_line(line.text, &local, theme, cx);
     Side {
         number: row + 1,
         text: text.into(),
@@ -1412,19 +1433,19 @@ fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &A
 }
 
 /// A line of a text with its byte range in it.
-struct Line {
-    text: String,
+struct Line<'a> {
+    text: &'a str,
     start: usize,
     end: usize,
 }
 
-impl PartialEq for Line {
+impl PartialEq for Line<'_> {
     fn eq(&self, other: &Line) -> bool {
         self.text == other.text
     }
 }
 
-fn lines(text: &str) -> Vec<Line> {
+fn lines(text: &str) -> Vec<Line<'_>> {
     let mut out = Vec::new();
     let mut start = 0;
     for raw in text.split_inclusive('\n') {
@@ -1432,7 +1453,7 @@ fn lines(text: &str) -> Vec<Line> {
         let body = raw.strip_suffix('\n').unwrap_or(raw);
         let body = body.strip_suffix('\r').unwrap_or(body);
         out.push(Line {
-            text: body.to_string(),
+            text: body,
             start,
             end: start + body.len(),
         });
@@ -1448,15 +1469,18 @@ fn has_final_line(text: &str) -> bool {
 /// The empty last line an editor shows after a final newline; appended
 /// after the diff so that both texts' phantoms pair as context (Fleet's
 /// shot numbers the row after an added last line, no checkbox).
-fn phantom(text: &str) -> Option<Line> {
+fn phantom(text: &str) -> Option<Line<'_>> {
     has_final_line(text).then(|| Line {
-        text: String::new(),
+        text: "",
         start: text.len(),
         end: text.len(),
     })
 }
 
-fn phantoms(old: Option<&str>, new: Option<&str>) -> (Option<Line>, Option<Line>) {
+fn phantoms<'a>(
+    old: Option<&'a str>,
+    new: Option<&'a str>,
+) -> (Option<Line<'a>>, Option<Line<'a>>) {
     match (old, new) {
         (Some(old), Some(new)) => (phantom(old), phantom(new)),
         _ => (None, None),
@@ -1468,7 +1492,7 @@ fn phantoms(old: Option<&str>, new: Option<&str>) -> (Option<Line>, Option<Line>
 /// `DIFF_CONTEXT_AFTER` rows after a change or `DIFF_CONTEXT_LINES` before
 /// one, and the first and last rows always (Fleet's `hunks` card: lines
 /// 11-14 after the added pair, 17-19 before the deleted line, the last
-/// row 28 after the fold), the rest folding into one `Collapsed` row.
+/// row 28 after the fold), the rest folding into one row.
 fn build_rows(
     ops: &[LineOp],
     mut make: impl FnMut(LineOp) -> (Option<Side>, Option<Side>),
@@ -1543,21 +1567,18 @@ fn build_rows(
                 });
             }
             hunk += 1;
-        } else if visible(i) {
-            let (old, new) = make(ops[i]);
-            rows.push(DiffRow::Pair {
-                old,
-                new,
-                changed: false,
-                hunk: None,
-                marker: None,
-                look: None,
-            });
-            i += 1;
-        } else {
-            match rows.last_mut() {
-                Some(DiffRow::Collapsed(n)) => *n += 1,
-                _ => rows.push(DiffRow::Collapsed(1)),
+        } else if let LineOp::Keep(old, new) = ops[i] {
+            if visible(i) {
+                rows.push(DiffRow::context(make(ops[i])));
+            } else if let Some(DiffRow::Fold(fold)) = rows.last_mut() {
+                fold.len += 1;
+            } else {
+                rows.push(DiffRow::Fold(fold::Fold {
+                    old,
+                    new,
+                    len: 1,
+                    open: false,
+                }));
             }
             i += 1;
         }
@@ -2272,21 +2293,48 @@ impl DiffView {
     ) -> gpui::AnyElement {
         let columns = &layout.gutter;
         match row {
-            DiffRow::Collapsed(_) => {
-                let color = theme.separator;
-                div()
-                    .id(ElementId::NamedInteger(
-                        format!("diff-row-{card}").into(),
-                        r as u64,
-                    ))
+            DiffRow::Fold(fold) => {
+                let color = theme.separator.opacity(0.65);
+                let id = ElementId::NamedInteger(format!("diff-row-{card}").into(), r as u64);
+                if fold.open {
+                    let m = *m;
+                    let columns = CardColumns {
+                        gutter: *columns,
+                        old: Default::default(),
+                        new: Default::default(),
+                    };
+                    return self.fold_lines(
+                        id,
+                        card,
+                        *fold,
+                        m.diff_row,
+                        cx,
+                        move |this, i, line, cx| {
+                            this.render_row((card, i), line, &columns, cx.global::<Theme>(), &m, cx)
+                        },
+                    );
+                }
+                let zoom = m.zoom;
+                self.fold_row(id, card, r, *fold, cx)
                     .h(px(m.diff_row))
                     .flex_shrink_0()
+                    .flex()
+                    .relative()
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(m.diff_separator))
+                            .flex_shrink_0()
+                            .bg(theme.background_primary),
+                    )
+                    .child(div().flex_1())
                     .child(
                         canvas(
                             |_, _, _| (),
-                            move |bounds, _, window, _| paint_wave(bounds, color, window),
+                            move |bounds, _, window, _| paint_wave(bounds, color, zoom, window),
                         )
-                        .size_full(),
+                        .absolute()
+                        .inset_0(),
                     )
                     .into_any_element()
             }
@@ -2529,14 +2577,17 @@ impl DiffView {
 /// The fold between unchanged runs: Fleet's wavy separator (M10 git pass, Linux
 /// at scale 2): a sine across the row's middle with a 20 px period and a
 /// 2.5 px amplitude, one device pixel thick, in `separator.default`.
-fn paint_wave(bounds: gpui::Bounds<Pixels>, color: Hsla, window: &mut Window) {
+fn paint_wave(bounds: gpui::Bounds<Pixels>, color: Hsla, zoom: f32, window: &mut Window) {
     const PERIOD: f32 = 20.;
     const AMPLITUDE: f32 = 2.5;
     let mid = bounds.origin.y + bounds.size.height / 2.;
     let width = f32::from(bounds.size.width);
     let at = |dx: f32| {
-        let phase = dx / PERIOD * std::f32::consts::TAU;
-        point(bounds.origin.x + px(dx), mid - px(AMPLITUDE * phase.sin()))
+        let phase = dx / (zoom * PERIOD) * std::f32::consts::TAU;
+        point(
+            bounds.origin.x + px(dx),
+            mid - px(AMPLITUDE * zoom * phase.sin()),
+        )
     };
     let mut path = gpui::PathBuilder::stroke(px(1. / window.scale_factor()));
     path.move_to(at(0.));
@@ -2924,7 +2975,7 @@ impl DiffView {
                         self.tui_row(ix, r, row, left, right, digits, cell, theme, cx)
                     }))
                     .into_any_element(),
-                rows.len().max(1),
+                fold::height(rows),
                 vec![left],
             ),
         };
@@ -3007,8 +3058,31 @@ impl DiffView {
         };
         let rule_gap = || div().w(px(cell.w)).flex_shrink_0();
         match row {
-            DiffRow::Collapsed(n) => {
-                let label = format!("⋯ {n} line{} ⋯", if *n == 1 { "" } else { "s" });
+            DiffRow::Fold(folded) => {
+                if folded.open {
+                    return self.fold_lines(
+                        id,
+                        card,
+                        *folded,
+                        cell.h,
+                        cx,
+                        move |this, i, line, cx| {
+                            this.tui_row(
+                                card,
+                                i,
+                                line,
+                                left,
+                                right,
+                                digits,
+                                cell,
+                                cx.global::<Theme>(),
+                                cx,
+                            )
+                        },
+                    );
+                }
+                let n = folded.len;
+                let label = format!("⋯ {n} line{} ⋯", if n == 1 { "" } else { "s" });
                 let fold = |w: usize| {
                     half(
                         w,
@@ -3024,8 +3098,7 @@ impl DiffView {
                         None,
                     )
                 };
-                div()
-                    .id(id)
+                self.fold_row(id, card, r, *folded, cx)
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .flex()
@@ -3236,7 +3309,7 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
     2 + match (open, rows) {
         (false, _) => 0,
         (true, None) => 1,
-        (true, Some(rows)) => rows.len().max(1),
+        (true, Some(rows)) => fold::height(rows),
     }
 }
 
@@ -3613,7 +3686,7 @@ mod tests {
         let kinds: Vec<&str> = rows
             .iter()
             .map(|r| match r {
-                DiffRow::Collapsed(_) => "~",
+                DiffRow::Fold(_) => "~",
                 DiffRow::Pair { changed: true, .. } => "x",
                 DiffRow::Pair { .. } => ".",
             })
@@ -3654,7 +3727,7 @@ mod tests {
             .iter()
             .map(|row| match row {
                 DiffRow::Pair { hunk, .. } => *hunk,
-                DiffRow::Collapsed(_) => None,
+                DiffRow::Fold(_) => None,
             })
             .collect();
         assert_eq!(
