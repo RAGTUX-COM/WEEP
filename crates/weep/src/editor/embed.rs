@@ -102,12 +102,17 @@ pub(super) fn embed_options(options: &mut ViewOptions) {
 }
 
 /// The host's gutter in place of the editor's.
-pub(super) fn embed_metrics(mut tm: TextMetrics, embed: &Embed) -> TextMetrics {
+pub(super) fn embed_metrics(
+    mut tm: TextMetrics,
+    embed: &Embed,
+    horizontal_bar: bool,
+) -> TextMetrics {
     tm.gutter_number_right = embed.number_right;
     tm.gutter_width = embed.text_x;
     tm.wrap_reserve = 0.;
-    // No thumb: the host scrolls (and the view is as tall as its rows).
-    tm.scrollbar_thumb = 0.;
+    if !horizontal_bar {
+        tm.scrollbar_thumb = 0.;
+    }
     tm.sticky_shadow = 0.;
     // No bar of the editor's own: the host draws the result's line status.
     tm.line_status_width = 0.;

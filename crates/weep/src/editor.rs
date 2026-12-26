@@ -4171,7 +4171,7 @@ impl EditorView {
     /// The selection, or the whole current line when there is none (what
     /// Fleet copies on a bare Ctrl+C). Several carets copy their selections
     /// joined by newlines.
-    fn selected_or_line(&mut self, cx: &App) -> String {
+    pub(crate) fn selected_or_line(&mut self, cx: &App) -> String {
         self.with_buffer(cx, |c, b| {
             let selections = c.selections();
             if selections.len() > 1 {
@@ -4419,13 +4419,9 @@ impl EditorView {
 
     /// The bar along the bottom: its thumb along the text area's width,
     /// None when every line fits, with soft wrap, or where the view has no
-    /// bar (the tui skin, a hosted view).
+    /// bar (the tui skin, a merge result).
     fn hbar_thumb(&mut self, cx: &App) -> Option<crate::scrollbar::Thumb> {
-        if self.tm.cell.is_some()
-            || self.tm.scrollbar_thumb <= 0.
-            || self.embed.is_some()
-            || !self.scrolls_sideways()
-        {
+        if self.tm.cell.is_some() || self.tm.scrollbar_thumb <= 0. || !self.scrolls_sideways() {
             return None;
         }
         let view = f32::from(self.text_area().1);
@@ -4969,9 +4965,23 @@ impl EditorView {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.embed.is_some() && self.read_only && self.tm.cell.is_none() {
+            // The host has already applied wheel sensitivity and smoothing.
+            let step = if cfg!(target_os = "windows") {
+                px(crate::theme::metrics::GIT_WHEEL_LINE)
+            } else {
+                self.line_height()
+            };
+            let dx = event.delta.pixel_delta(step).x;
+            if dx != px(0.) {
+                let max = self.content_width(cx) - self.text_area().1;
+                self.scroll_x = (self.scroll_x - dx).clamp(px(0.), max.max(px(0.)));
+                cx.notify();
+            }
+            return;
+        }
         let mut delta = crate::wheel::pixels(event, self.line_height(), cx);
         if self.embed.is_some() {
-            // The host scrolls a hosted view up and down.
             delta.y = px(0.);
         }
         if let Some(cell) = self.tm.cell {
@@ -7102,7 +7112,7 @@ impl Element for EditorElement {
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
         }
         if let Some(embed) = &embed {
-            tm = embed::embed_metrics(tm, embed);
+            tm = embed::embed_metrics(tm, embed, self.editor.read(cx).read_only);
         }
         // The marks at a soft wrap: a column before a continuation row's
         // text (in the wrap indent, so every mapping follows) and what the
@@ -7286,6 +7296,7 @@ impl Element for EditorElement {
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
                 Some(entries) => (entries, BoxKind::RenameEntry),
+                None if embed.is_some() && !focused => (Vec::new(), BoxKind::Occurrence),
                 None => (editor.occurrences(cx), BoxKind::Occurrence),
             };
             (
@@ -7842,7 +7853,7 @@ impl Element for EditorElement {
                     .ok()
                     .map(|ix| coverage[ix].covered);
                 let number = show_number.then(|| {
-                    let color = if row == cursor.row {
+                    let color = if row == cursor.row && (embed.is_none() || focused) {
                         theme.line_number_current
                     } else {
                         theme.line_number
@@ -9222,7 +9233,7 @@ impl Element for EditorElement {
                 f32::from(track_h),
                 tm.scrollbar_thumb_min,
             )
-            .filter(|_| tm.scrollbar_thumb > 0.);
+            .filter(|_| tm.scrollbar_thumb > 0. && self.editor.read(cx).embed.is_none());
             let bar = bar.map(|thumb| {
                 let now = std::time::Instant::now();
                 let over = prepaint.hitbox.is_hovered(window);
