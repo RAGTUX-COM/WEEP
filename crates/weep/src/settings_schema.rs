@@ -256,7 +256,7 @@ const THEMES: &[(&str, &str)] = &[
 ];
 /// Fleet's ten steps, then WEEP's own 2.5 and 3.0, past Fleet's 2.0 up to
 /// WEEP's `weep_settings::ZOOM_MAX`.
-const ZOOMS: &[(&str, &str)] = &[
+pub(crate) const ZOOMS: &[(&str, &str)] = &[
     ("0.7", "70%"),
     ("0.8", "80%"),
     ("0.9", "90%"),

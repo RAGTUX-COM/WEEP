@@ -3373,10 +3373,10 @@ impl Workspace {
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
-        settings::zoom_in(cx);
+        settings::step_zoom(true, cx);
     }
     fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
-        settings::zoom_out(cx);
+        settings::step_zoom(false, cx);
     }
     fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
         settings::reset_zoom(cx);

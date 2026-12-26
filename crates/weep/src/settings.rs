@@ -11,7 +11,7 @@ use gpui::{App, Global};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
+use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN};
 
 /// What the command line fixed for this run, overriding the files.
 #[derive(Clone, Debug, Default)]
@@ -442,14 +442,21 @@ pub fn set_zoom(zoom: f32, cx: &mut App) {
     apply(cx);
 }
 
-pub fn zoom_in(cx: &mut App) {
-    let z = cx.global::<AppSettings>().zoom();
-    set_zoom(z + ZOOM_STEP, cx);
+pub fn step_zoom(up: bool, cx: &mut App) {
+    if let Some(level) = next_zoom(cx.global::<AppSettings>().zoom(), up) {
+        set_zoom(level, cx);
+    }
 }
 
-pub fn zoom_out(cx: &mut App) {
-    let z = cx.global::<AppSettings>().zoom();
-    set_zoom(z - ZOOM_STEP, cx);
+fn next_zoom(current: f32, up: bool) -> Option<f32> {
+    let mut levels = crate::settings_schema::ZOOMS
+        .iter()
+        .filter_map(|(value, _)| value.parse::<f32>().ok());
+    if up {
+        levels.find(|&z| z > current)
+    } else {
+        levels.rfind(|&z| z < current)
+    }
 }
 
 pub fn reset_zoom(cx: &mut App) {
@@ -472,6 +479,19 @@ pub fn keymap_file() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_shortcuts_follow_zoom_presets_in_both_directions() {
+        let levels = [0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.5, 1.7, 2., 2.5, 3.];
+        for pair in levels.windows(2) {
+            assert_eq!(next_zoom(pair[0], true), Some(pair[1]));
+            assert_eq!(next_zoom(pair[1], false), Some(pair[0]));
+        }
+        assert_eq!(next_zoom(1.25, true), Some(1.3));
+        assert_eq!(next_zoom(1.25, false), Some(1.2));
+        assert_eq!(next_zoom(ZOOM_MIN, false), None);
+        assert_eq!(next_zoom(ZOOM_MAX, true), None);
+    }
 
     #[test]
     fn sync_with_os_follows_the_appearance() {

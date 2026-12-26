@@ -281,8 +281,7 @@ replaces the preview tab, so the overflow shot has no preview tab. The
 `settings-live` scene (WEEP only) changed `theme`, `zoomLevel` and
 `editor.fontSize` on disk while WEEP ran: the window followed within a second
 (toolbar 36 → 54 at zoom 1.5, line 22 → 27 at 16 px), and `zoom-out` wrote
-`zoomLevel` back to the file. Fleet's zoom step is still unmeasured: WEEP
-uses 0.1.
+`zoomLevel` back to the file. This pass used a 0.1 step in WEEP.
 
 Still different after this pass, for the next one: Fleet's file-type icons
 are filled drawings where WEEP paints monograms; Fleet's logo glyph is 16 px
@@ -8637,6 +8636,12 @@ rounded 6 px inset. At 80 through 170% the start of the right-hand
 highlight differed by at most 1 px (1264 px wide through 120%, then
 2000 px). At 70 and 200% use a 2254 px window. The left and right
 highlights start at x=405 and 1419, then x=1156 and 1965.
+
+For window zoom on Windows, press Ctrl+= repeatedly, then Ctrl+-.
+Fleet follows the Settings list in both directions: 70, 80, 90, 100,
+110, 120, 130, 150, 170 and 200%. Check `zoomLevel` after a step back
+from 200% (1.7). WEEP continues to 250 and 300%. Its optional wheel
+gesture still moves by ten percentage points.
 
 In the editor, drag from the middle of `apple` into the same column
 on the next row. The corners meet. Stop one column earlier and they
