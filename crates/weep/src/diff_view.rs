@@ -1165,8 +1165,6 @@ impl DiffView {
             };
             return (CardRows::File(file), single::changes(tone, text));
         }
-        let mut old_lines = old.map(lines).unwrap_or_default();
-        let mut new_lines = new.map(lines).unwrap_or_default();
         let old_spans = old
             .zip(language)
             .map(|(t, l)| self.highlighter.highlight(l, t.as_bytes()))
@@ -1175,12 +1173,29 @@ impl DiffView {
             .zip(language)
             .map(|(t, l)| self.highlighter.highlight(l, t.as_bytes()))
             .unwrap_or_default();
+        let (rows, changes) =
+            Self::split_rows(old, new, hunks, old_spans, new_spans, Skin::current(cx));
+        (CardRows::Split(rows), changes)
+    }
+
+    fn split_rows(
+        old: Option<&str>,
+        new: Option<&str>,
+        hunks: Option<&[weep_git::Hunk]>,
+        old_spans: Vec<Span>,
+        new_spans: Vec<Span>,
+        skin: Skin,
+    ) -> (SplitRows, Vec<Change>) {
+        let mut old_lines = old.map(lines).unwrap_or_default();
+        let mut new_lines = new.map(lines).unwrap_or_default();
         // Git's own hunks pair the rows for a repository change (Fleet's
         // pairing); a custom diff, or hunks that do not fit, use WEEP's.
         let from_git =
             hunks.and_then(|hunks| ops_from_hunks(hunks, old_lines.len(), new_lines.len()));
         let mut ops = from_git.unwrap_or_else(|| diff_lines(&old_lines, &new_lines));
-        match phantoms(old, new) {
+        let ends = phantoms(old, new);
+        let has_end = ends.0.is_some() || ends.1.is_some();
+        match ends {
             (Some(o), Some(n)) => {
                 old_lines.push(o);
                 new_lines.push(n);
@@ -1197,24 +1212,26 @@ impl DiffView {
             (None, None) => {}
         }
         let changes = changes_from_ops(&ops);
-        let final_line = Skin::current(cx) != Skin::Tui
-            && old.is_some_and(|s| s.ends_with('\n'))
-            && new.is_some_and(|s| s.ends_with('\n'));
-        if final_line {
-            line_end::align(&mut ops, &old_lines, &new_lines);
-        }
+        let end = if skin == Skin::Fleet {
+            let end = if has_end { ops.pop() } else { None };
+            line_end::align(&mut ops, end, &old_lines, &new_lines)
+        } else {
+            None
+        };
         let side = |lines: &[Line], spans: &[Span], row: usize| -> Side {
             Side::new(&lines[row], spans, row)
         };
-        let mut rows = build_rows(&ops, |op| match op {
+        let make = |op| match op {
             LineOp::Keep(o, n) => (
                 Some(side(&old_lines, &old_spans, o)),
                 Some(side(&new_lines, &new_spans, n)),
             ),
             LineOp::Remove(o) => (Some(side(&old_lines, &old_spans, o)), None),
             LineOp::Add(n) => (None, Some(side(&new_lines, &new_spans, n))),
-        });
-        if final_line {
+        };
+        let mut rows = build_rows(&ops, make);
+        if let Some(end) = end {
+            rows.push(DiffRow::context(make(end)));
             line_end::finish(&mut rows);
         }
         let context = rows.iter().any(|r| matches!(r, DiffRow::Fold(_))).then(|| {
@@ -1224,10 +1241,10 @@ impl DiffView {
             })
         });
         (
-            CardRows::Split(SplitRows {
+            SplitRows {
                 paired: rows,
                 context,
-            }),
+            },
             changes,
         )
     }
@@ -1459,8 +1476,10 @@ fn lines(text: &str) -> Vec<Line<'_>> {
     let mut start = 0;
     for raw in text.split_inclusive('\n') {
         let end = start + raw.len();
-        let body = raw.strip_suffix('\n').unwrap_or(raw);
-        let body = body.strip_suffix('\r').unwrap_or(body);
+        let body = raw
+            .strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(raw);
         out.push(Line {
             text: body,
             start,
@@ -2388,10 +2407,10 @@ impl DiffView {
                     look.as_ref()
                         .filter(|look| {
                             *changed
-                                || match look.tone {
-                                    Tone::Deleted => outer_left,
-                                    Tone::Added => !outer_left,
-                                    Tone::Modified => true,
+                                || if outer_left {
+                                    old.is_some() && look.tone != Tone::Added
+                                } else {
+                                    new.is_some() && look.tone != Tone::Deleted
                                 }
                         })
                         .map(|look| {

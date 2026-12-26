@@ -1,36 +1,67 @@
 //! Align the editor's last empty line without changing the Git ranges.
 
 use super::{DiffRow, Line, LineOp, RowLook, Tone};
+use LineOp::*;
 
-/// A blank at the start of the change lines up with the other file's final line.
-pub(super) fn align(ops: &mut [LineOp], old: &[Line], new: &[Line]) {
-    use LineOp::*;
-    let Some((last, rest)) = ops.split_last_mut() else {
-        return;
-    };
-    let Keep(o, n) = *last else { return };
-    let Some(prefix) = rest.iter().rposition(|op| matches!(op, Keep(..))) else {
-        return;
-    };
-    let tail = &mut rest[prefix + 1..];
-    if tail.is_empty() {
-        return;
-    }
-    match tail[0] {
-        Add(i) if new[i].text.is_empty() && tail.iter().all(|op| matches!(op, Add(_))) => {
-            tail[0] = Keep(o, i);
-            *last = Add(n);
+// The ranges used for staging and Revert already include the editor's last line.
+// Pair that line separately so it can't turn a pure insertion into a replacement.
+pub(super) fn align(
+    ops: &mut Vec<LineOp>,
+    mut end: Option<LineOp>,
+    old: &[Line],
+    new: &[Line],
+) -> Option<LineOp> {
+    let mut start = ops
+        .iter()
+        .rposition(|op| matches!(op, Keep(..)))
+        .map_or(0, |i| i + 1);
+    let tail = &ops[start..];
+    let removed = tail.iter().take_while(|op| matches!(op, Remove(_))).count();
+    // Git includes the previous line when its only edit was the terminator.
+    if let (Some(&Remove(o)), Some(&Add(n))) = (tail.first(), tail.get(removed)) {
+        if (o + 1 == old.len() || n + 1 == new.len())
+            && old[o] == new[n]
+            && (tail.len() > 2 || end.is_some())
+        {
+            ops[start] = Keep(o, n);
+            ops.remove(start + removed);
+            start += 1;
         }
-        Remove(i) if old[i].text.is_empty() && tail.iter().all(|op| matches!(op, Remove(_))) => {
+    }
+
+    let tail = &mut ops[start..];
+    match (end, tail.first().copied()) {
+        (Some(Remove(0) | Add(0)), Some(_)) => return None,
+        (Some(Keep(o, _) | Remove(o)), Some(Add(i)))
+            if new[i].text.is_empty() && tail.iter().all(|op| matches!(op, Add(_))) =>
+        {
+            tail[0] = Keep(o, i);
+            end = match end {
+                Some(Keep(_, n)) => Some(Add(n)),
+                _ => None,
+            };
+        }
+        (Some(Keep(_, n) | Add(n)), Some(Remove(i)))
+            if old[i].text.is_empty() && tail.iter().all(|op| matches!(op, Remove(_))) =>
+        {
             tail[0] = Keep(i, n);
-            *last = Remove(o);
+            end = match end {
+                Some(Keep(o, _)) => Some(Remove(o)),
+                _ => None,
+            };
         }
         _ => {}
+    }
+    if matches!(ops.last(), None | Some(Keep(..))) {
+        ops.extend(end);
+        None
+    } else {
+        end
     }
 }
 
 pub(super) fn finish(rows: &mut [DiffRow]) {
-    let Some((DiffRow::Pair { look, changed, .. }, rest)) = rows.split_last_mut() else {
+    let Some((DiffRow::Pair { old, new, look, .. }, rest)) = rows.split_last_mut() else {
         return;
     };
     let Some(DiffRow::Pair {
@@ -39,9 +70,11 @@ pub(super) fn finish(rows: &mut [DiffRow]) {
     else {
         return;
     };
-    prev.last_old = prev.tone == Tone::Added;
-    prev.last_new = prev.tone == Tone::Deleted;
-    *changed = false;
+    prev.last_old = old.is_none() || prev.tone == Tone::Added;
+    prev.last_new = new.is_none() || prev.tone == Tone::Deleted;
+    if prev.last_old && prev.last_new {
+        return;
+    }
     *look = Some(RowLook {
         tone: prev.tone,
         change: prev.change,
@@ -55,32 +88,176 @@ pub(super) fn finish(rows: &mut [DiffRow]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{build_rows, lines, phantom};
+    use super::super::{DiffView, Skin};
     use super::*;
-    use LineOp::*;
+    use weep_git::{parse_hunks, revert_change};
 
-    fn display(mut ops: Vec<LineOp>, old: &str, new: &str) -> Vec<DiffRow> {
-        fn with_tail(t: &str) -> Vec<Line<'_>> {
-            let mut rows = lines(t);
-            rows.push(phantom(t).unwrap());
-            rows
+    fn display(old: &str, new: &str, patch: &str) -> Vec<DiffRow> {
+        let hunks = parse_hunks(patch);
+        let (rows, changes) = DiffView::split_rows(
+            Some(old),
+            Some(new),
+            (!patch.is_empty()).then_some(&hunks[..]),
+            vec![],
+            vec![],
+            Skin::Fleet,
+        );
+        let actions = rows.paired.iter().filter_map(|row| match row {
+            DiffRow::Pair { hunk, .. } => *hunk,
+            _ => None,
+        });
+        assert!(actions.eq(0..changes.len()), "{old:?} -> {new:?}");
+        if let [change] = changes.as_slice() {
+            assert_eq!(revert_change(old, new, change), old.replace("\r\n", "\n"));
         }
-        let (old, new) = (with_tail(old), with_tail(new));
-        ops.push(Keep(old.len() - 1, new.len() - 1));
-        align(&mut ops, &old, &new);
-        let mut rows = build_rows(&ops, |_| (None, None));
-        finish(&mut rows);
-        rows
+        rows.paired
+    }
+
+    fn cells(rows: &[DiffRow]) -> Vec<(usize, usize, Option<Tone>)> {
+        rows.iter()
+            .filter_map(|row| match row {
+                DiffRow::Pair { old, new, look, .. } => Some((
+                    old.as_ref().map_or(0, |s| s.number),
+                    new.as_ref().map_or(0, |s| s.number),
+                    look.as_ref().map(|l| l.tone),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_edits_keep_their_actions_and_order() {
+        let cases = [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "\na",
+            "a\n\r",
+            "a\nb",
+            "a\nb\n",
+            "a\n\nb",
+            "a\n\n",
+            "\n\n",
+            "b\na",
+            "a\r\nb\r\n",
+        ];
+        for old in cases {
+            for new in cases {
+                let rows = display(old, new, "");
+                for (left, text) in [(true, old), (false, new)] {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let numbers = rows.iter().filter_map(|row| match row {
+                        DiffRow::Pair { old, new, .. } => {
+                            if left { old } else { new }.as_ref().map(|s| s.number)
+                        }
+                        _ => None,
+                    });
+                    assert!(
+                        numbers.eq(1..=text.split('\n').count()),
+                        "{old:?} -> {new:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_final_unterminated_line_does_not_replace_a_blank() {
+        use Tone::*;
+        for (old, new) in [("a\n", "a\nb"), ("a\r\n", "a\r\nb")] {
+            let added = display(old, new, "");
+            assert_eq!(
+                cells(&added),
+                [(1, 1, None), (0, 2, Some(Added)), (2, 0, None)]
+            );
+            let removed = display(new, old, "");
+            assert_eq!(
+                cells(&removed),
+                [(1, 1, None), (2, 0, Some(Deleted)), (0, 2, None)]
+            );
+        }
+        assert_eq!(cells(&display("", "b", "")), [(0, 1, Some(Added))]);
+        assert_eq!(cells(&display("b", "", "")), [(1, 0, Some(Deleted))]);
+        assert_eq!(
+            cells(&display("a\n", "a\n\nb", "")),
+            [(1, 1, None), (2, 2, None), (0, 3, Some(Added))]
+        );
+    }
+
+    #[test]
+    fn git_includes_the_unchanged_word_when_only_its_terminator_changes() {
+        use Tone::*;
+        for patch in ["", "@@ -2 +2 @@\n-b\n+b"] {
+            assert_eq!(
+                cells(&display("a\nb", "a\nb\n", patch)),
+                [(1, 1, None), (2, 2, None), (0, 3, Some(Added))]
+            );
+            assert_eq!(
+                cells(&display("a\nb\n", "a\nb", patch)),
+                [(1, 1, None), (2, 2, None), (3, 0, Some(Deleted))]
+            );
+        }
+        let rows = display("a\nb", "a\nb\nc\n", "@@ -2 +2,2 @@\n-b\n+b\n+c");
+        assert_eq!(
+            cells(&rows),
+            [
+                (1, 1, None),
+                (2, 2, None),
+                (0, 3, Some(Added)),
+                (0, 4, Some(Added))
+            ]
+        );
+        assert!(matches!(rows[2], DiffRow::Pair { hunk: Some(0), .. }));
+    }
+
+    #[test]
+    fn final_unpaired_blank_does_not_displace_a_real_edit() {
+        let rows = display("a\nb\n", "a\nc", "");
+        assert_eq!(
+            cells(&rows),
+            [
+                (1, 1, None),
+                (2, 2, Some(Tone::Modified)),
+                (3, 0, Some(Tone::Modified))
+            ]
+        );
+        assert!(matches!(rows[2], DiffRow::Pair { changed: false, .. }));
+        let rows = display(
+            "x\na\n",
+            "y\na\nb",
+            "@@ -1 +1 @@\n-x\n+y\n@@ -2,0 +3 @@\n+b",
+        );
+        assert!(matches!(
+            rows.as_slice(),
+            [
+                DiffRow::Pair { hunk: Some(0), .. },
+                _,
+                DiffRow::Pair {
+                    hunk: Some(1),
+                    look: Some(RowLook {
+                        tone: Tone::Added,
+                        ..
+                    }),
+                    ..
+                },
+                DiffRow::Pair {
+                    hunk: None,
+                    changed: false,
+                    ..
+                }
+            ]
+        ));
     }
 
     #[test]
     fn control_moves_past_a_blank_without_adding_a_second_action() {
         let old = "a\r\n";
         let new = "a\r\n\r\nb\r\n";
-        for rows in [
-            display(vec![Keep(0, 0), Add(1), Add(2)], old, new),
-            display(vec![Keep(0, 0), Remove(1), Remove(2)], new, old),
-        ] {
+        for rows in [display(old, new, ""), display(new, old, "")] {
             assert!(matches!(
                 rows.as_slice(),
                 [
@@ -108,10 +285,7 @@ mod tests {
 
     #[test]
     fn a_single_blank_keeps_its_action_on_the_unpaired_line() {
-        for rows in [
-            display(vec![Keep(0, 0), Add(1)], "a\n", "a\n\n"),
-            display(vec![Keep(0, 0), Remove(1)], "a\n\n", "a\n"),
-        ] {
+        for rows in [display("a\n", "a\n\n", ""), display("a\n\n", "a\n", "")] {
             assert!(matches!(
                 rows[1],
                 DiffRow::Pair {
@@ -133,11 +307,11 @@ mod tests {
 
     #[test]
     fn the_final_wash_does_not_add_a_second_action() {
-        for (ops, old, new, tone) in [
-            (vec![Keep(0, 0), Add(1)], "a\n", "a\nb\n", Tone::Added),
-            (vec![Keep(0, 0), Remove(1)], "a\nb\n", "a\n", Tone::Deleted),
+        for (old, new, tone) in [
+            ("a\n", "a\nb\n", Tone::Added),
+            ("a\nb\n", "a\n", Tone::Deleted),
         ] {
-            let rows = display(ops, old, new);
+            let rows = display(old, new, "");
             let DiffRow::Pair {
                 hunk: Some(0),
                 changed: true,
@@ -157,7 +331,7 @@ mod tests {
 
     #[test]
     fn only_paint_continues_after_a_replacement() {
-        let rows = display(vec![Remove(0), Add(0)], "a\n", "b\n");
+        let rows = display("a\n", "b\n", "");
         assert!(matches!(
             rows.as_slice(),
             [
