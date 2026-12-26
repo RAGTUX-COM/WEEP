@@ -936,7 +936,7 @@ pub mod metrics {
         6.67
     };
     pub const GIT_SPLIT_GAP: f32 = 2.;
-    pub const GIT_UNSYNCED_TOP: f32 = if cfg!(target_os = "windows") { 15. } else { 8. };
+    pub const GIT_UNSYNCED_TOP: f32 = if cfg!(target_os = "windows") { 16. } else { 8. };
     pub const GIT_PUBLISH_LINE: f32 = 18.;
     pub const GIT_PUBLISH_PAD: f32 = 10.;
     pub const GIT_PUBLISH_RADIUS: f32 = 6.;
@@ -963,12 +963,12 @@ pub mod metrics {
     };
     pub const GIT_CHIP_X: f32 = 26.67;
     pub const GIT_CHIP_HEIGHT: f32 = if cfg!(target_os = "windows") {
-        20.
+        21.
     } else {
         21.33
     };
     pub const GIT_CHIP_PAD_X: f32 = if cfg!(target_os = "windows") {
-        5.
+        6.
     } else {
         6.67
     };
@@ -3559,10 +3559,14 @@ impl Metrics {
         self.git_field_height = snap(self.git_field_height);
         self.git_header_height = snap(self.git_header_height);
         self.git_sync_chip_x = snap(self.panel_pad_x + self.git_sync_chip_x) - self.panel_pad_x;
+        let row_space = self.git_sync_row - self.git_sync_gap - self.button_height;
         self.git_sync_gap = snap(self.git_sync_gap);
         self.git_sync_right = snap(self.git_sync_right);
-        self.git_sync_row = snap(self.git_sync_row);
-        self.git_unsynced_top = snap(self.git_unsynced_top);
+        self.git_sync_row = snap(self.button_height) + self.git_sync_gap + snap(row_space);
+        let edges = 2. * metrics::CONTROL_BORDER * self.zoom;
+        self.git_chip_height = snap(self.git_chip_height - edges) + snap(edges);
+        self.git_split_gap = snap(self.git_split_gap);
+        self.git_unsynced_top = snap(self.git_unsynced_top) - self.git_split_gap;
         self.git_publish_line = snap(self.git_publish_line);
         self.git_publish_pad = snap(self.git_publish_pad);
         self.git_publish_gap = snap(self.git_publish_gap);
@@ -5263,6 +5267,12 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
     px((width * scale).round().max(1.) / scale)
 }
 
+/// Assign the odd device pixel to one edge so a half-pixel parent
+/// offset cannot move a centred label within its control.
+pub(crate) fn center_remainder(outer: f32, inner: f32, scale: f32) -> f32 {
+    ((outer * scale).round() - (inner * scale).round()).rem_euclid(2.) / scale
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5335,6 +5345,26 @@ mod tests {
             let m = Metrics::at(zoom).windows_controls(1.);
             assert_eq!((m.checkbox, m.control_border), (side, stroke));
             assert_eq!(m.git_row, row);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn sync_rows_and_both_branch_badges_keep_their_spacing() {
+        for (zoom, row, height, pad) in [
+            (0.8, 28., 17., 5.),
+            (0.9, 33., 19., 5.),
+            (1., 36., 21., 6.),
+            (1.1, 39., 23., 7.),
+            (1.2, 44., 25., 7.),
+            (1.3, 46., 28., 8.),
+            (1.5, 54., 32., 9.),
+            (1.7, 62., 35., 10.),
+        ] {
+            let m = Metrics::at(zoom).windows_controls(1.).windows_git(1.);
+            assert_eq!(m.git_sync_row, row, "{zoom}");
+            assert_eq!(m.git_chip_height, height, "{zoom}");
+            assert_eq!(m.git_chip_pad_x + m.control_border, pad, "{zoom}");
         }
     }
 

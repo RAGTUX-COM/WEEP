@@ -1,5 +1,25 @@
 use super::*;
 
+fn branch_chip(m: &Metrics, window: &Window) -> gpui::Div {
+    div()
+        .h(px(m.git_chip_height))
+        .px(px(m.git_chip_pad_x))
+        .flex()
+        .items_center()
+        .rounded(px(m.button_radius))
+        .border(px(m.control_border))
+        .when(cfg!(target_os = "windows"), |chip| {
+            use crate::theme::{center_remainder, device_line, metrics::CONTROL_BORDER};
+            let edge = (m.control_border - f32::from(device_line(window, CONTROL_BORDER))).max(0.);
+            let pad = center_remainder(
+                m.git_chip_height - edge,
+                m.button_height,
+                window.scale_factor(),
+            );
+            chip.line_height(px(m.button_height)).pb(px(edge + pad))
+        })
+}
+
 impl SyncState {
     pub(super) fn visible(&self, lane: Lane) -> &[Commit] {
         match lane {
@@ -178,16 +198,10 @@ impl GitTool {
                     .flex()
                     .child(focus_cycle::ring(
                         focus_cycle::stop(
-                            div()
+                            branch_chip(m, window)
                                 .id("git-branch-chip")
                                 .child(focus_cycle::bounds(chip_at))
-                                .h(px(m.git_chip_height))
-                                .px(px(m.git_chip_pad_x))
-                                .flex()
-                                .items_center()
                                 .gap(px(m.git_chip_pad_x / 4.))
-                                .rounded(px(m.button_radius))
-                                .border(px(m.control_border))
                                 .border_color(theme.git_branch_tag_border)
                                 .text_color(theme.git_branch_tag_text)
                                 .cursor_pointer()
@@ -254,6 +268,13 @@ impl GitTool {
         let st = &self.stops;
         let ahead = self.sync.outgoing.len().max(self.unsynced);
         let behind = self.sync.incoming.len().max(self.sync.behind);
+        let row_margin = |height| {
+            if cfg!(target_os = "windows") {
+                crate::theme::center_remainder(m.git_sync_row, height, window.scale_factor())
+            } else {
+                0.
+            }
+        };
         let button = |id: &'static str,
                       label: &'static str,
                       stop: &FocusHandle,
@@ -296,6 +317,9 @@ impl GitTool {
                 .pl(px(m.panel_pad_x + m.git_header_pad_x))
                 .pr(px(m.git_sync_right))
                 .h(px(m.git_header_height))
+                .when(cfg!(target_os = "windows"), |d| {
+                    d.line_height(px(m.button_height))
+                })
                 .flex()
                 .items_center()
                 .child(
@@ -373,6 +397,9 @@ impl GitTool {
                 })
                 .flex_shrink_0()
                 .h(px(m.git_sync_row))
+                .when(cfg!(target_os = "windows"), |d| {
+                    d.line_height(px(m.button_height))
+                })
                 .pr(px((m.git_sync_right - m.panel_pad_x).max(0.)))
                 .flex()
                 .items_center()
@@ -401,16 +428,11 @@ impl GitTool {
                         )),
                 )
                 .child(
-                    div()
-                        .h(px(m.git_chip_height))
-                        .px(px(m.git_chip_pad_x))
+                    branch_chip(m, window)
+                        .mt(px(row_margin(m.git_chip_height)))
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .flex()
-                        .items_center()
-                        .rounded(px(m.button_radius))
-                        .border(px(m.control_border))
                         .border_color(border)
                         .text_color(text)
                         .child(
@@ -446,7 +468,11 @@ impl GitTool {
                             .child(SharedString::from(count.to_string())),
                     )
                     .child(div().flex_1().min_w(px(m.git_count_gap)))
-                    .child(action.w(px(m.git_sync_button_width)))
+                    .child(
+                        action
+                            .mt(px(row_margin(m.button_height)))
+                            .w(px(m.git_sync_button_width)),
+                    )
                 });
             if !expandable {
                 return row.into_any_element();

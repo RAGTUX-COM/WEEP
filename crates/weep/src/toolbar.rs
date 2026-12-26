@@ -497,6 +497,16 @@ fn caption_lead(caption: Caption, m: &Metrics) -> f32 {
     }
 }
 
+fn windows_button_layout(m: &Metrics, scale: f32) -> (f32, f32, f32) {
+    use crate::theme::{center_remainder, metrics::TOOLBAR_BUTTON};
+    let height = (TOOLBAR_BUTTON * m.zoom * scale).round() / scale;
+    (
+        height,
+        center_remainder(m.toolbar_height, height, scale),
+        center_remainder(height, m.icon_size, scale),
+    )
+}
+
 fn windows_toolbar(mut m: Metrics, scale: f32) -> Metrics {
     use crate::theme::metrics::{CAPTION_BUTTON_WIDTH, CAPTION_GLYPH};
     let snap = |value: f32| (value * scale).round() / scale;
@@ -1138,6 +1148,14 @@ fn render_fleet(
     on_branch: impl Fn(&mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    let layout = (state.caption == Caption::Windows)
+        .then(|| windows_button_layout(m, window.scale_factor()));
+    let place = |b: Stateful<Div>| {
+        b.when_some(layout, |b, (height, margin, pad)| {
+            b.h(px(height)).mt(px(margin)).pt(px(pad))
+        })
+    };
+    let button = |id: &'static str, path: &str| place(icon_button(id, path, theme, m));
     // Fleet stripes the panel's band in the toggle while that panel shows,
     // whether it is empty or focused; a closed panel's band is plain.
     let panels_open = [state.left_open, state.bottom_open, state.right_open];
@@ -1150,6 +1168,7 @@ fn render_fleet(
             path.to_string()
         };
         icon_button(("panel-toggle", ix), &path, theme, m)
+            .map(place)
             .map(|b| match hint {
                 Some(h) => b.tooltip(Tooltip::with_detail(label, h)),
                 None => b.tooltip(Tooltip::text(label)),
@@ -1176,7 +1195,7 @@ fn render_fleet(
         left.push((LeftItem::Button, logo(m, window, cx).into_any_element()));
         left.push((
             LeftItem::Button,
-            icon_button("menu", "weep/menu", theme, m)
+            button("menu", "weep/menu")
                 .when(state.main_menu_open, |b| b.bg(theme.ghost_hovered))
                 .tooltip(Tooltip::text("Main Menu"))
                 .on_click(|_, window, cx| {
@@ -1202,7 +1221,7 @@ fn render_fleet(
     left.push((LeftItem::Separator, separator(theme, m).into_any_element()));
     left.push((
         LeftItem::Button,
-        icon_button("tools", "weep/grid", theme, m)
+        button("tools", "weep/grid")
             .tooltip(Tooltip::text("Tools"))
             .on_click(|_, window, cx| {
                 if may_open(Button::Tools, cx) {
@@ -1213,7 +1232,7 @@ fn render_fleet(
     ));
     left.push((
         LeftItem::Button,
-        icon_button("collab", "weep/user-add", theme, m)
+        button("collab", "weep/user-add")
             .tooltip(Tooltip::text("Collaborate"))
             .into_any_element(),
     ));
@@ -1279,7 +1298,10 @@ fn render_fleet(
                 div()
                     .flex_shrink_0()
                     .w(px(boxes[i].1 - press))
-                    .h(px(m.toolbar_button))
+                    .h(px(layout
+                        .map_or(m.toolbar_button, |(height, margin, _)| {
+                            height + margin
+                        })))
                     .child(div().relative().left(px(-press)).child(element))
                     .into_any_element()
             } else {
@@ -1402,6 +1424,7 @@ fn render_fleet(
                 div()
                     .id("smart-mode")
                     .size(px(m.toolbar_button))
+                    .map(place)
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1444,7 +1467,7 @@ fn render_fleet(
         // session runs or is stopped (batch 13: the button never changed).
         .when(hidden_right < 2, |d| {
             d.child(
-                icon_button("run", "weep/run-outline", theme, m)
+                button("run", "weep/run-outline")
                     .tooltip(Tooltip::text("Run & Debug"))
                     .on_click(|_, window, cx| {
                         if may_open(Button::Run, cx) {
@@ -1455,7 +1478,7 @@ fn render_fleet(
         })
         .when(hidden_right < 3, |d| {
             d.child(
-                icon_button("search", "weep/search", theme, m)
+                button("search", "weep/search")
                     .tooltip(Tooltip::text("Search Everywhere"))
                     .on_click(|_, window, cx| {
                         if may_open(Button::Search, cx) {
@@ -1466,15 +1489,13 @@ fn render_fleet(
         })
         .when(hidden_right < 4, |d| {
             d.child(
-                icon_button(
+                button(
                     "notifications",
                     if state.notifications_muted {
                         "weep/notifications-off"
                     } else {
                         "expui/toolwindows/notifications"
                     },
-                    theme,
-                    m,
                 )
                 .when(!state.notifications_open, |b| {
                     b.tooltip(Tooltip::text("Notifications"))
@@ -1492,7 +1513,7 @@ fn render_fleet(
         })
         .child({
             let bounds = state.settings_bounds.clone();
-            icon_button("settings", "expui/general/settings", theme, m)
+            button("settings", "expui/general/settings")
                 .when(state.caption == Caption::Windows, |b| {
                     b.ml(px(m.toolbar_gap))
                 })
@@ -2238,6 +2259,29 @@ mod tests {
             5,
         );
         assert_eq!(fit, (8, 1.));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_toolbar_centres_the_icon_inside_the_button() {
+        for (zoom, top) in [
+            (0.8, 9.),
+            (0.9, 10.),
+            (1., 10.),
+            (1.1, 12.),
+            (1.2, 13.),
+            (1.3, 14.),
+            (1.5, 15.),
+            (1.7, 18.),
+        ] {
+            let m = windows_toolbar(Metrics::at(zoom), 1.);
+            let (button, margin, pad) = windows_button_layout(&m, 1.);
+            let y = (m.toolbar_height.round() - button + margin) / 2.;
+            let inset = (button - m.icon_size + pad) / 2.;
+            assert_eq!(y + inset, top, "{zoom}");
+            assert_eq!(y.fract(), 0.);
+            assert_eq!(inset.fract(), 0.);
+        }
     }
 
     #[test]
