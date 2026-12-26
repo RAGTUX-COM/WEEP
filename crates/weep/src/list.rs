@@ -65,7 +65,7 @@ impl Anchor {
 
     pub(crate) fn overlay(&self, menu: impl IntoElement, border: Pixels) -> impl IntoElement {
         let trigger = self.clone();
-        crate::menu_placement::overlay(menu, move |slot, viewport| {
+        crate::menu_placement::overlay(menu, move |slot, viewport, _| {
             trigger.0.set(slot.dilate(border));
             viewport
         })

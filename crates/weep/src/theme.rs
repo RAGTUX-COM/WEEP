@@ -3136,6 +3136,7 @@ scaled_metrics!(
     shortcut_dialog_width = SHORTCUT_DIALOG_WIDTH,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,
+    settings_scope_label_size = UI_FONT_SIZE,
     settings_scope_name_gap = SETTINGS_SCOPE_NAME_GAP,
     settings_scope_chip_gap = SETTINGS_SCOPE_CHIP_GAP,
     settings_tree_link_gap = SETTINGS_TREE_LINK_GAP,
@@ -3479,6 +3480,17 @@ impl Metrics {
         self
     }
 
+    pub(crate) fn settings_control_min_width(&self) -> f32 {
+        self.settings_control_height + 2. * self.settings_dropdown_pad_x
+    }
+
+    pub(crate) fn settings_page_min_width(&self) -> f32 {
+        self.settings_card_pad_x
+            + self.settings_label_width
+            + self.settings_control_min_width()
+            + self.settings_card_pad_right
+    }
+
     fn windows_settings(mut self, scale: f32) -> Self {
         let snap = |length: f32| (length * scale).round() / scale;
         let edge = self.control_border - metrics::CONTROL_BORDER;
@@ -3486,6 +3498,10 @@ impl Metrics {
             let pad = (snap(8. * self.zoom) - self.control_border).max(0.);
             self.settings_scope_pad_x = pad;
             self.settings_scope_pad_end = pad;
+            self.settings_scope_label_size = 13.33 * self.zoom;
+            self.settings_scope_chip_gap = snap(self.settings_scope_chip_gap);
+            self.settings_column_width = snap(self.settings_column_width);
+            self.settings_column_inset = snap(self.settings_column_inset);
         } else {
             self.settings_scope_pad_x = (self.settings_scope_pad_x - edge).max(0.);
             self.settings_scope_pad_end = (self.settings_scope_pad_end - edge).max(0.);
@@ -3509,6 +3525,9 @@ impl Metrics {
             self.settings_content_top = snap(self.settings_content_top) - edge;
             self.settings_title_line = snap(self.settings_title_line);
             self.settings_content_gap = snap(self.settings_content_gap);
+            self.settings_list_min_column = self.settings_label_width
+                + self.settings_content_gap
+                + self.settings_page_min_width();
         }
         self
     }
@@ -5217,6 +5236,20 @@ mod tests {
             ] {
                 assert!((inset + m.control_border - (before + 1.)).abs() < 0.001);
             }
+        }
+    }
+
+    #[test]
+    fn settings_tree_gives_up_width_before_the_controls_disappear() {
+        for (zoom, available, full) in [(1.1, 792., true), (1.5, 670., true), (1.7, 590., false)] {
+            let m = Metrics::at(zoom).windows_controls(1.);
+            assert!(available >= m.settings_list_min_column);
+            let room = available - m.settings_content_gap - m.settings_page_min_width();
+            assert_eq!(room >= m.settings_tree_width, full);
+            assert!(room >= m.settings_label_width);
+            assert!(
+                m.settings_control_min_width() >= m.settings_chevron_box + 2. * m.control_border
+            );
         }
     }
 

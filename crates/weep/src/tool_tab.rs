@@ -17,6 +17,13 @@ pub fn panel_label(text: SharedString, selected: bool, m: &crate::theme::Metrics
     tab_text(text, selected, size)
 }
 
+pub fn scope_label(text: SharedString, selected: bool, m: &crate::theme::Metrics) -> Div {
+    tab_text(text, selected, Some(gpui::px(m.settings_scope_label_size)))
+        .min_w_0()
+        .flex_shrink(1.)
+        .overflow_hidden()
+}
+
 fn tab_text(text: SharedString, selected: bool, reserve: Option<gpui::Pixels>) -> Div {
     let overlay = !selected || reserve.is_some();
     div()
@@ -43,7 +50,12 @@ fn tab_text(text: SharedString, selected: bool, reserve: Option<gpui::Pixels>) -
                     } else {
                         crate::theme::UI_LABEL_WEIGHT
                     })
-                    .child(text),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::label::fitted(text)),
+                    ),
             )
         })
 }

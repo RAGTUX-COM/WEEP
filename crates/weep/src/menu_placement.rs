@@ -10,10 +10,11 @@ use gpui::{
 /// Lays `menu` out after its trigger, so scrolling or resizing the window
 /// moves both the anchor and the room around it in the same frame. The
 /// returned element is placed inside the trigger (it fills it, absolutely);
-/// `placement` gets the trigger's bounds and the window's.
+/// `placement` can measure the menu's natural width if the trigger is narrow.
 pub(crate) fn overlay(
     menu: impl IntoElement,
-    placement: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>) -> Bounds<Pixels> + 'static,
+    placement: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>, &mut dyn FnMut() -> Pixels) -> Bounds<Pixels>
+        + 'static,
 ) -> impl IntoElement {
     let mut menu = menu.into_any_element();
     deferred(
@@ -22,6 +23,11 @@ pub(crate) fn overlay(
                 let bounds = placement(
                     anchor,
                     Bounds::new(Default::default(), window.viewport_size()),
+                    &mut || {
+                        let natural = AvailableSpace::MaxContent;
+                        menu.layout_as_root(size(natural, natural), window, cx)
+                            .width
+                    },
                 );
                 menu.prepaint_as_root(
                     bounds.origin,

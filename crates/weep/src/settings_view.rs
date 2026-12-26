@@ -1533,7 +1533,9 @@ impl SettingsView {
         cx: &App,
     ) -> gpui::AnyElement {
         if let Kind::Dropdown(options) = item.kind {
-            return SharedString::from(option_label(options, value)).into_any_element();
+            return crate::label::fitted(option_label(options, value))
+                .vanishing()
+                .into_any_element();
         }
         let found = self
             .choices(item, cx)
@@ -1549,7 +1551,9 @@ impl SettingsView {
                 _ => None,
             });
         match found {
-            Some((label, None, false)) => label.into_any_element(),
+            Some((label, None, false)) => {
+                crate::label::fitted(label).vanishing().into_any_element()
+            }
             Some((label, detail, system)) => choice_parts(
                 div()
                     .w_full()
@@ -1713,14 +1717,15 @@ impl SettingsView {
                 .text_color(theme.link)
                 .cursor_pointer()
                 .on_click(self.edit_link(None, cx))
+                .min_w_0()
+                .truncate()
                 .child("Edit in settings.json"),
             &self.tree_link_focus,
             move |window, cx| press.update(cx, |this, cx| this.open_file(None, window, cx)),
         );
         div()
             .id("settings-tree")
-            .w(px(m.settings_tree_width))
-            .flex_shrink_0()
+            .w_full()
             .h_full()
             .pt(px(m.settings_tree_top))
             .overflow_y_scroll()
@@ -1734,7 +1739,7 @@ impl SettingsView {
                     .pl(px(m.settings_tree_link_pad))
                     .flex_shrink_0()
                     .flex()
-                    .child(link_ring(link, link_focused, theme, m)),
+                    .child(link_ring(link, link_focused, theme, m).min_w_0()),
             )
     }
 
@@ -1818,13 +1823,19 @@ impl SettingsView {
                                         "expui/general/chevronRight"
                                     },
                                     m.icon_size,
-                                    theme.icon_secondary,
+                                    theme.icon_primary,
                                 )),
                         )
                     })
-                    .child(label)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(crate::label::fitted(label)),
+                    )
                     .children(count.map(|n| {
                         div()
+                            .flex_shrink_0()
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(n.to_string()))
                     })),
@@ -1969,14 +1980,21 @@ impl SettingsView {
                                 .relative()
                                 .top(px(-raise))
                                 .min_w(px(m.settings_label_width - indent))
-                                .flex_shrink_0()
                                 .pr(px(m.settings_label_gap))
-                                .whitespace_nowrap()
+                                .truncate()
                                 .line_height(px(m.settings_label_line))
                                 .text_color(theme.text_primary)
                                 .child(label),
                         )
-                        .child(control),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(m.settings_control_min_width()))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .child(control),
+                        ),
                 )
                 .when(keymap, |d| {
                     // Fleet's pencil after the keymap: `edit-keymap-file`.
@@ -2272,6 +2290,8 @@ impl SettingsView {
             }
             Kind::Link => div()
                 .id(ElementId::Name(format!("settings-link-{key}").into()))
+                .min_w_0()
+                .truncate()
                 .text_color(theme.link)
                 .cursor_pointer()
                 .on_click(self.edit_link(Some(key), cx))
@@ -2430,6 +2450,9 @@ impl SettingsView {
         div()
             .flex_1()
             .min_w_0()
+            .when(self.list_shown, |d| {
+                d.min_w(px(m.settings_page_min_width() + gutter))
+            })
             .h_full()
             .relative()
             .child(page_top)
@@ -2537,17 +2560,7 @@ impl SettingsView {
             // ring and caret through a click on a chip.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
-            .map(|d| match scope {
-                Scope::Global => d.child(crate::tool_tab::panel_label(label, shown, m)),
-                Scope::Workspace => d.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .when(shown, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(label),
-                ),
-            })
+            .child(crate::tool_tab::scope_label(label, shown, m))
             .children(count.map(|n| {
                 div()
                     .ml(px(m.settings_badge_gap))
@@ -2598,11 +2611,7 @@ impl SettingsView {
         self.page(-1., cx);
     }
 
-    /// The open dropdown's list, hung under its control: the control's
-    /// width, its top on the control's bottom edge, 7 rows at most and
-    /// scrolling past them, the highlighted row in `listItem.background
-    /// .focused` (lane D). A shell's row has its path after its name and
-    /// "System" at the end for the system's.
+    /// Up to seven rows. A narrow field can open a wider list.
     fn render_options(
         &self,
         item: &'static Item,
@@ -2672,7 +2681,7 @@ impl SettingsView {
         let height = 2. * border + 2. * m.settings_options_pad + height;
         let gap = px(m.settings_options_gap);
         let control_height = px(m.settings_control_height);
-        let margin = px(m.island_margin);
+        let control_width = px(m.settings_control_width);
         let trigger = Rc::new(std::cell::Cell::new(Bounds::default()));
         let outside = trigger.clone();
         let list = crate::menu_placement::overlay(
@@ -2717,18 +2726,17 @@ impl SettingsView {
             // `slot` is where the list hangs when it opens downwards; the
             // control is the row above it. With no room under it for the
             // list, the list opens above the control.
-            move |slot, viewport| {
+            move |slot, viewport, natural_width| {
                 let above = Bounds::new(
                     point(slot.left(), slot.top() - gap - control_height),
                     gpui::size(slot.size.width, control_height),
                 );
                 trigger.set(above);
-                crate::menu_placement::dropdown(
-                    above,
-                    gpui::size(slot.size.width, px(height)),
-                    crate::menu_placement::inside(viewport.size, margin),
-                    gap,
-                )
+                let mut width = slot.size.width;
+                if width < control_width {
+                    width = width.max(natural_width().min(control_width));
+                }
+                crate::menu_placement::dropdown(above, gpui::size(width, px(height)), viewport, gap)
             },
         );
         // The slot the list hangs from: as wide as the control and the
@@ -2798,12 +2806,7 @@ fn field_box(theme: &Theme, m: &Metrics) -> gpui::Div {
 
 /// A link that is a Tab stop: 1 px of `link.focusOutline` round it while
 /// it has the focus (Fleet's Plugins link, lane D).
-fn link_ring<E: IntoElement>(
-    link: E,
-    focused: bool,
-    theme: &Theme,
-    m: &Metrics,
-) -> impl IntoElement {
+fn link_ring<E: IntoElement>(link: E, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Div {
     div().relative().child(link).when(focused, |d| {
         d.child(
             div()
@@ -3123,7 +3126,7 @@ impl Render for SettingsView {
                                 &m,
                                 cx,
                             ))
-                            .child(div().flex_1())
+                            .child(div().flex_1().min_w(px(m.settings_scope_chip_gap)))
                             .child(link_ring(
                                 crate::focus_cycle::stop(
                                     div()
@@ -3164,7 +3167,8 @@ impl Render for SettingsView {
                                         .key_context(crate::list::context("SettingsTree"))
                                         .track_focus(&self.tree_focus)
                                         .h_full()
-                                        .flex_shrink_0()
+                                        .w(px(m.settings_tree_width))
+                                        .min_w_0()
                                         .child(self.render_tree(
                                             tree_focused,
                                             link_focused,
