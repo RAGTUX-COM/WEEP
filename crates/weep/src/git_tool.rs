@@ -94,6 +94,20 @@ impl NavRow {
         }
     }
 
+    fn preview(&self, changes: &[StatusEntry]) -> Option<(FileGroup, &std::path::Path)> {
+        match self {
+            Self::Folder(..) => None,
+            Self::File(FileGroup::Changes, path)
+                if changes
+                    .iter()
+                    .any(|e| e.status == Status::Conflict && e.path == *path) =>
+            {
+                None
+            }
+            Self::File(group, path) => Some((*group, path)),
+        }
+    }
+
     fn parent(&self, before: &[Self]) -> Option<usize> {
         before.iter().rposition(|row| match row {
             Self::Folder(group, dir, files) if *group == self.group() => match self {
@@ -1347,7 +1361,12 @@ impl crate::list::ListKeys for GitTool {
         let Some(row) = rows.get(ix) else {
             return;
         };
-        self.head_open = None;
+        if self.nav_cursor(&rows) != Some(ix) {
+            self.head_open = None;
+            if let Some((group, path)) = row.preview(&self.entries) {
+                self.open_git_file(group, path.to_owned(), true, cx);
+            }
+        }
         self.selected_group = row.group();
         match row {
             NavRow::File(_, p) => {
@@ -3904,6 +3923,22 @@ mod tests {
             unstaged,
             old_path: None,
         }
+    }
+
+    #[test]
+    fn file_previews_keep_the_amend_group_and_skip_folders_and_conflicts() {
+        use FileGroup::*;
+        let mut file = entry(false, true);
+        let path = file.path.clone();
+        let changed = NavRow::File(Changes, path.clone());
+        let head = NavRow::File(Head, path.clone());
+        let folder = NavRow::Folder(Changes, PathBuf::from("src"), vec![path.clone()]);
+        let files = std::slice::from_ref(&file);
+        assert_eq!(changed.preview(files), Some((Changes, path.as_path())));
+        assert_eq!(head.preview(files), Some((Head, path.as_path())));
+        assert_eq!(folder.preview(files), None);
+        file.status = Status::Conflict;
+        assert_eq!(changed.preview(&[file]), None);
     }
 
     /// Fleet's grouped rows (tool-05): `hunks 3 files`, `.fleet 1 file`,
