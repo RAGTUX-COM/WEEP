@@ -303,8 +303,13 @@ impl CommitList for HistoryTool {
 }
 
 impl HistoryTool {
-    pub(crate) fn history_file(&self, id: &str) -> Option<(&Path, &Path)> {
+    pub(crate) fn history_file<'a>(
+        &'a self,
+        id: &str,
+        diff: &'a RevisionDiff,
+    ) -> Option<(&'a Path, &'a Path)> {
         history_file(
+            diff,
             self.log.matched_paths.get(id)?.as_path(),
             self.file.as_deref()?,
         )
@@ -342,8 +347,8 @@ impl HistoryTool {
                 return;
             };
             let key = CommitKey::from(commit);
-            let details =
-                cx.new(|cx| CommitDetails::new(commit.clone(), diff, repo.root.clone(), cx));
+            let details = cx
+                .new(|cx| CommitDetails::new(commit.clone(), diff.clone(), repo.root.clone(), cx));
             if self.details_grouped {
                 details.update(cx, |d, cx| d.set_grouped(true, cx));
             }
@@ -358,7 +363,7 @@ impl HistoryTool {
                         pin: *pin,
                     },
                     DetailsEvent::Edit(path) => {
-                        CommitAction::Edit(match this.history_file(&key.id) {
+                        CommitAction::Edit(match this.history_file(&key.id, &diff) {
                             Some((then, now)) if path == then || path == now => GitEdit::History {
                                 id: key.id.clone(),
                                 path: path.clone(),
@@ -396,8 +401,16 @@ impl HistoryTool {
 }
 
 /// A folder's first matching child is a preview, never an edit alias.
-fn history_file<'a>(at_commit: &'a Path, scope: &'a Path) -> Option<(&'a Path, &'a Path)> {
-    (at_commit == scope || !at_commit.starts_with(scope)).then_some((at_commit, scope))
+fn history_file<'a>(
+    diff: &'a RevisionDiff,
+    matched: &'a Path,
+    scope: &'a Path,
+) -> Option<(&'a Path, &'a Path)> {
+    if matched != scope && matched.starts_with(scope) {
+        return None;
+    }
+    let then = diff.path_after_rename(matched);
+    Some((then, if scope == matched { then } else { scope }))
 }
 
 pub(super) fn matches(commit: &Commit, query: &str, author: Option<&AuthorFilter>) -> bool {
@@ -564,13 +577,27 @@ mod tests {
     fn only_a_file_scope_can_bind_a_historical_path() {
         let old = Path::new("src/old");
         let now = Path::new("src/new");
-        assert_eq!(history_file(old, now), Some((old, now)));
-        assert_eq!(history_file(now, now), Some((now, now)));
-        assert_eq!(history_file(old, Path::new("src")), None);
+        let mut diff = RevisionDiff {
+            source_id: None,
+            target_id: Some(example().id),
+            entries: vec![file("src/old")],
+        };
+        assert_eq!(history_file(&diff, old, now), Some((old, now)));
+        assert_eq!(history_file(&diff, now, now), Some((now, now)));
+        assert_eq!(history_file(&diff, old, Path::new("src")), None);
         assert_eq!(
-            history_file(old, Path::new("s")),
+            history_file(&diff, old, Path::new("s")),
             Some((old, Path::new("s")))
         );
+        diff.entries[0] = StatusEntry {
+            status: Status::Renamed,
+            old_path: Some(old.into()),
+            ..file("src/new")
+        };
+        assert_eq!(history_file(&diff, old, old), Some((now, now)));
+        assert_eq!(history_file(&diff, old, Path::new("src")), None);
+        let latest = Path::new("latest");
+        assert_eq!(history_file(&diff, old, latest), Some((now, latest)));
     }
 
     #[test]

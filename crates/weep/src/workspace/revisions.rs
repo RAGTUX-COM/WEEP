@@ -232,16 +232,17 @@ impl Workspace {
         history: bool,
         cx: &mut Context<Self>,
     ) {
+        let path = path.as_deref().map(|p| diff.path_after_rename(p));
         if history {
             self.history_tool.update(cx, |t, cx| {
-                if let Some((then, now)) = t.history_file(&key.id) {
+                if let Some((then, now)) = t.history_file(&key.id, &diff) {
                     view.update(cx, |v, cx| v.bind_history_file(then, now, cx));
                 }
-                t.show_details(&key.id, diff, path.as_deref(), cx)
+                t.show_details(&key.id, diff.clone(), path, cx)
             });
         }
         if let Some(path) = path {
-            view.update(cx, |v, cx| v.reveal_revision(&path, cx));
+            view.update(cx, |v, cx| v.reveal_revision(path, cx));
         }
     }
 

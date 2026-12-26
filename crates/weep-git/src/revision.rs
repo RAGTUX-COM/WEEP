@@ -43,6 +43,23 @@ pub struct RevisionDiff {
     pub entries: Vec<StatusEntry>,
 }
 
+impl RevisionDiff {
+    /// A path-limited log can report the source as deleted even when the
+    /// full commit pairs it with its destination.
+    pub fn path_after_rename<'a>(&'a self, path: &'a Path) -> &'a Path {
+        let mut result = path;
+        for entry in &self.entries {
+            if entry.path == path {
+                return path;
+            }
+            if entry.status == Status::Renamed && entry.old_path.as_deref() == Some(path) {
+                result = &entry.path;
+            }
+        }
+        result
+    }
+}
+
 impl Repo {
     /// A commit against its first parent, also for a merge.
     pub fn commit_diff(&self, id: &str) -> Result<RevisionDiff> {
@@ -416,6 +433,20 @@ mod tests {
     use crate::tests::TestRepo;
 
     #[test]
+    fn a_copy_or_an_exact_match_never_redirects_the_preview() {
+        let root = Path::new("repo");
+        let old = root.join("old");
+        let mut diff = RevisionDiff {
+            source_id: None,
+            target_id: None,
+            entries: revision_entries(b"C100\0old\0copy\0", root).unwrap(),
+        };
+        assert_eq!(diff.path_after_rename(&old), old);
+        diff.entries = revision_entries(b"R100\0old\0new\0A\0old\0", root).unwrap();
+        assert_eq!(diff.path_after_rename(&old), old);
+    }
+
+    #[test]
     fn file_history_edits_the_rename_even_after_the_old_name_is_taken() {
         let Some(t) = TestRepo::new(&[("src/old", "fruit"), ("other/old", "sibling")]) else {
             return;
@@ -555,6 +586,16 @@ mod tests {
         assert_eq!(diff.target_id.as_ref(), Some(&log[0].id));
         assert_eq!(diff.entries.len(), 3);
         assert_eq!(file(&t, &diff, "src/new name").status, Status::Renamed);
+        let old = t.repo.root.join("src/[x]");
+        let old_log = t.repo.commit_log(None, Some(&old), 2).unwrap();
+        let matched = &old_log.matched_paths[&log[0].id];
+        assert_eq!(matched, &old);
+        assert_eq!(
+            diff.path_after_rename(matched),
+            t.repo.root.join("src/new name")
+        );
+        let deleted = t.repo.root.join("gone");
+        assert_eq!(diff.path_after_rename(&deleted), deleted);
         t.write("-added", "different");
         t.git(&["commit", "-qam", "three"]);
         assert_texts(
