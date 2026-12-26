@@ -401,11 +401,7 @@ fn vim_key<T: ListKeys>(
     };
     match key {
         VimListKey::G => G_PENDING.with(|g| g.set(Some(id))),
-        VimListKey::Move(mv, times) => {
-            for _ in 0..times {
-                moved(this, mv, window, cx);
-            }
-        }
+        VimListKey::Move(mv, times) => moved(this, mv, times, window, cx),
         VimListKey::Search => {
             if !this.list_search(window, cx) {
                 return;
@@ -415,14 +411,21 @@ fn vim_key<T: ListKeys>(
     cx.stop_propagation();
 }
 
-fn moved<T: ListKeys>(this: &mut T, mv: Move, window: &mut Window, cx: &mut Context<T>) {
+fn moved<T: ListKeys>(
+    this: &mut T,
+    mv: Move,
+    times: usize,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
     let len = this.list_len(cx);
     let at = this.list_cursor(cx);
     let page = match mv {
         Move::PageUp | Move::PageDown => this.list_page(window, cx),
         _ => PAGE,
     };
-    if let Some(to) = step(at, len, mv, page) {
+    // Moving the cursor can open a preview. Visit only the final row.
+    if let Some(to) = (0..times).fold(at, |at, _| step(at, len, mv, page)) {
         this.list_set_cursor(to, window, cx);
     }
 }
@@ -450,13 +453,13 @@ fn on<T: ListKeys, A: gpui::Action>(
 /// caller gives it the key context ([`context`]) and the focus.
 pub fn keys<T: ListKeys, E: InteractiveElement>(element: E, cx: &mut Context<T>) -> E {
     element
-        .on_action(cx.listener(on::<T, Up>(|t, w, cx| moved(t, Move::Up, w, cx))))
-        .on_action(cx.listener(on::<T, Down>(|t, w, cx| moved(t, Move::Down, w, cx))))
-        .on_action(cx.listener(on::<T, Home>(|t, w, cx| moved(t, Move::Home, w, cx))))
-        .on_action(cx.listener(on::<T, End>(|t, w, cx| moved(t, Move::End, w, cx))))
-        .on_action(cx.listener(on::<T, PageUp>(|t, w, cx| moved(t, Move::PageUp, w, cx))))
+        .on_action(cx.listener(on::<T, Up>(|t, w, cx| moved(t, Move::Up, 1, w, cx))))
+        .on_action(cx.listener(on::<T, Down>(|t, w, cx| moved(t, Move::Down, 1, w, cx))))
+        .on_action(cx.listener(on::<T, Home>(|t, w, cx| moved(t, Move::Home, 1, w, cx))))
+        .on_action(cx.listener(on::<T, End>(|t, w, cx| moved(t, Move::End, 1, w, cx))))
+        .on_action(cx.listener(on::<T, PageUp>(|t, w, cx| moved(t, Move::PageUp, 1, w, cx))))
         .on_action(cx.listener(on::<T, PageDown>(|t, w, cx| {
-            moved(t, Move::PageDown, w, cx)
+            moved(t, Move::PageDown, 1, w, cx)
         })))
         .on_action(cx.listener(on::<T, Left>(T::list_left)))
         .on_action(cx.listener(on::<T, Right>(T::list_right)))
