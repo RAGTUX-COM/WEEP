@@ -329,28 +329,17 @@ impl Repo {
     /// File History may come from another branch or a tab pinned before a
     /// checkout. Only follow the selected name's current lifetime, never a
     /// previous occupant of the same name or a copy's source.
-    pub fn history_edit_path(
-        &self,
-        id: &str,
-        at_commit: &Path,
-        current: &Path,
-        limit: usize,
-    ) -> Result<PathBuf> {
+    pub fn history_edit_path(&self, id: &str, at_commit: &Path, current: &Path) -> Result<PathBuf> {
         ensure!(full_id(id), "Invalid commit ID");
         self.revision_relative(at_commit)?;
-        if let Err(error) = self.revision_edit_metadata(current) {
+        let head = self.head_id().context("No commit checked out")?;
+        let missing = if let Err(error) = self.revision_edit_metadata(current) {
             let missing = error
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             if !missing || at_commit != current {
                 return Err(error);
             }
-            // A rename on another branch can still have its source in this
-            // checkout. Trace the parent's last change, not just the spelling.
-            let diff = self.commit_diff(id)?;
-            let Some(old) = diff.rename_source(at_commit) else {
-                return Err(error);
-            };
             let indexed = git(
                 &self.root,
                 &[LITERAL, "ls-files", "-z", "--", &self.relative(current)],
@@ -359,29 +348,47 @@ impl Repo {
                 indexed.is_empty(),
                 "The file is missing from this working tree"
             );
-            let parent = diff.source_id.as_deref().context("Missing rename parent")?;
-            let log = self.commit_log(Some(parent), Some(old), 1)?;
-            let change = log
-                .commits
-                .first()
-                .context("Cannot trace the rename source")?;
+            true
+        } else {
+            if head == id || at_commit != current || self.is_ancestor(id, &head)? {
+                return self.traced_edit_path(&head, id, at_commit, current);
+            }
+            false
+        };
+
+        // A rename on another branch can be pending in the index here.
+        // In either spelling the source must lead back to the same change.
+        let diff = self.commit_diff(id)?;
+        let old = diff
+            .rename_source(at_commit)
+            .context("Cannot trace the rename source")?;
+        if !missing {
             ensure!(
-                log.matched_paths
-                    .get(&change.id)
-                    .is_some_and(|path| path == old),
+                self.index_path_at_head(current)? == old,
                 "The rename source changed"
             );
-            return self.traced_edit_path(&change.id, old, old, limit);
         }
-        self.traced_edit_path(id, at_commit, current, limit)
+        let parent = diff.source_id.as_deref().context("Missing rename parent")?;
+        let log = self.commit_log(Some(parent), Some(old), 1)?;
+        let change = log
+            .commits
+            .first()
+            .context("Cannot trace the rename source")?;
+        ensure!(
+            log.matched_paths
+                .get(&change.id)
+                .is_some_and(|path| path == old),
+            "The rename source changed"
+        );
+        self.traced_edit_path(&head, &change.id, old, if missing { old } else { current })
     }
 
     fn traced_edit_path(
         &self,
+        head: &str,
         id: &str,
         at_commit: &Path,
         current: &Path,
-        limit: usize,
     ) -> Result<PathBuf> {
         self.revision_relative(current)?;
         let name = self.relative(current);
@@ -391,6 +398,20 @@ impl Repo {
             "The selected file is no longer tracked or has an unresolved conflict"
         );
         let mut expected = self.index_path_at_head(current)?;
+        // --follow can omit a merge that took the file from its second parent.
+        if head == id && expected == at_commit {
+            let path = self.relative(at_commit);
+            let tree = git(
+                &self.root,
+                &[LITERAL, "ls-tree", "-z", "--name-only", head, "--", &path],
+            )?;
+            ensure!(
+                tree.strip_suffix(&[0]) == Some(path.as_bytes()),
+                "The file is absent from HEAD"
+            );
+            return self.revision_edit_path(current);
+        }
+        // Stop at the parents of the selected commit, independently of the UI page size.
         let out = git(
             &self.root,
             &[
@@ -400,7 +421,9 @@ impl Repo {
                 "-z",
                 "--name-status",
                 "--format=%x00%H",
-                &format!("-n{limit}"),
+                head,
+                "--not",
+                &format!("{id}^@"),
                 "--",
                 &self.relative(&expected),
             ],
@@ -510,7 +533,7 @@ mod tests {
         t.git(&["mv", "src/old", "src/new name"]);
         t.git(&["commit", "-qm", "move"]);
         let rename = t.git(&["rev-parse", "HEAD"]);
-        let edit = |path: &Path| t.repo.history_edit_path(id.trim(), &old, path, 10);
+        let edit = |path: &Path| t.repo.history_edit_path(id.trim(), &old, path);
         assert_eq!(edit(&now).unwrap(), now);
         t.write("src/new name", "changed");
         t.write("src/old", "unrelated");
@@ -524,9 +547,7 @@ mod tests {
             (id.trim().to_owned(), "fruit".to_owned())
         );
         assert_eq!(
-            t.repo
-                .history_edit_path(rename.trim(), &now, &now, 10)
-                .unwrap(),
+            t.repo.history_edit_path(rename.trim(), &now, &now).unwrap(),
             now
         );
         assert!(edit(&old).unwrap_err().to_string().contains("reused"));
@@ -548,7 +569,7 @@ mod tests {
         t.git(&["mv", "src/old", "src/new"]);
         t.git(&["commit", "-qm", "rename"]);
         let id = t.repo.head_id().unwrap();
-        let edit = || t.repo.history_edit_path(&id, &new, &new, 10);
+        let edit = || t.repo.history_edit_path(&id, &new, &new);
         assert_eq!(edit().unwrap(), new);
         std::fs::remove_file(&new).unwrap();
         assert!(edit().is_err());
@@ -574,6 +595,72 @@ mod tests {
     }
 
     #[test]
+    fn an_equivalent_index_rename_must_share_its_source_history() {
+        let Some(t) = TestRepo::new(&[("a", "fruit")]) else {
+            return;
+        };
+        let b = t.repo.root.join("b");
+        t.git(&["switch", "-qc", "feature"]);
+        t.git(&["mv", "a", "b"]);
+        t.git(&["commit", "-qm", "rename"]);
+        let id = t.repo.head_id().unwrap();
+        let edit = || t.repo.history_edit_path(&id, &b, &b);
+        t.git(&["switch", "-q", "trunk"]);
+        t.git(&["mv", "a", "b"]);
+        assert_eq!(edit().unwrap(), b);
+        t.git(&["rm", "-qf", "b"]);
+        t.git(&["commit", "-qm", "remove"]);
+        t.write("a", "fruit");
+        t.git(&["add", "a"]);
+        t.git(&["commit", "-qm", "reuse"]);
+        t.git(&["mv", "a", "b"]);
+        assert!(edit().is_err());
+    }
+
+    #[test]
+    fn a_merge_can_take_a_rename_unchanged_from_its_second_parent() {
+        let Some(t) = TestRepo::new(&[("a", "fruit"), ("info", "one")]) else {
+            return;
+        };
+        t.git(&["switch", "-qc", "feature"]);
+        t.git(&["mv", "a", "b"]);
+        t.git(&["commit", "-qm", "rename"]);
+        t.git(&["switch", "-q", "trunk"]);
+        t.write("info", "two");
+        t.git(&["commit", "-qam", "edit"]);
+        t.git(&["merge", "-q", "--no-edit", "feature"]);
+        let id = t.repo.head_id().unwrap();
+        let b = t.repo.root.join("b");
+        assert_eq!(
+            t.repo.commit_diff(&id).unwrap().entries[0].status,
+            Status::Renamed
+        );
+        assert_eq!(t.repo.history_edit_path(&id, &b, &b).unwrap(), b);
+    }
+
+    #[test]
+    fn opening_a_rename_is_not_limited_to_the_first_page_of_history() {
+        let Some(t) = TestRepo::new(&[("a", "fruit")]) else {
+            return;
+        };
+        let b = t.repo.root.join("b");
+        t.git(&["mv", "a", "b"]);
+        t.git(&["commit", "-qm", "rename"]);
+        let id = t.repo.head_id().unwrap();
+        let mut batch = String::new();
+        for n in 0..201 {
+            batch.push_str("commit refs/heads/long\ncommitter WEEP <weep@example.com> 1700000000 +0000\ndata 4\nedit\n");
+            if n == 0 {
+                batch.push_str(&format!("from {id}\n"));
+            }
+            batch.push_str(&format!("M 100644 inline b\ndata 3\n{n:03}\n\n"));
+        }
+        crate::git_stdin(&t.repo.root, &["fast-import", "--quiet"], batch.as_bytes()).unwrap();
+        t.git(&["switch", "-q", "long"]);
+        assert_eq!(t.repo.history_edit_path(&id, &b, &b).unwrap(), b);
+    }
+
+    #[test]
     fn file_history_edits_a_staged_rename_but_not_a_copy_or_reused_name() {
         let Some(t) = TestRepo::new(&[("a", "fruit"), ("b", "old occupant")]) else {
             return;
@@ -581,7 +668,7 @@ mod tests {
         let id = t.repo.head_id().unwrap();
         let a = t.repo.root.join("a");
         let b = t.repo.root.join("b");
-        let edit = |then: &Path| t.repo.history_edit_path(&id, then, &b, 10);
+        let edit = |then: &Path| t.repo.history_edit_path(&id, then, &b);
         t.git(&["rm", "-q", "b"]);
         t.git(&["commit", "-qm", "remove"]);
         t.git(&["mv", "a", "b"]);
@@ -610,7 +697,7 @@ mod tests {
         let path = t.repo.root.join("b");
         let error = t
             .repo
-            .history_edit_path(original.trim(), &t.repo.root.join("a"), &path, 10)
+            .history_edit_path(original.trim(), &t.repo.root.join("a"), &path)
             .unwrap_err();
         assert!(error.to_string().contains("reused"));
     }

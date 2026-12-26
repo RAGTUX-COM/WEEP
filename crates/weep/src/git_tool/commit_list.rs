@@ -48,9 +48,7 @@ impl GitEdit {
     pub(crate) fn checked_path(self, repo: &Repo) -> anyhow::Result<PathBuf> {
         match self {
             Self::Working(path) => repo.revision_edit_path(&path),
-            Self::History { id, path, current } => {
-                repo.history_edit_path(&id, &path, &current, HISTORY_LIMIT)
-            }
+            Self::History { id, path, current } => repo.history_edit_path(&id, &path, &current),
         }
     }
 }
