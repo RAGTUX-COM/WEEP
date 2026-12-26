@@ -32,6 +32,13 @@ fn preview_source(pin: bool, history: bool) -> Option<Tool> {
     (!pin).then_some(if history { Tool::History } else { Tool::Git })
 }
 
+fn initial_commit_path(path: Option<PathBuf>, diff: &RevisionDiff) -> Option<PathBuf> {
+    path.or_else(|| match diff.entries.as_slice() {
+        [file] => Some(file.path.clone()),
+        _ => None,
+    })
+}
+
 /// Holding Down in a large history should not start a git process per row.
 /// There is one read in flight. Its answer can serve another click on the
 /// same commit, including a different file or a double click to pin it.
@@ -210,6 +217,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(diff) => {
+                        let path = initial_commit_path(path, &diff);
                         let diff = Arc::new(diff);
                         let view = cx.new(|cx| {
                             DiffView::revision(
@@ -457,6 +465,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_single_file_commit_opens_a_diff_without_a_path() {
+        let change = |name: &str| weep_git::StatusEntry {
+            path: name.into(),
+            old_path: None,
+            status: weep_git::Status::Modified,
+            staged: false,
+            unstaged: false,
+        };
+        let mut diff = RevisionDiff {
+            source_id: None,
+            target_id: Some("commit".into()),
+            entries: vec![],
+        };
+        assert_eq!(initial_commit_path(None, &diff), None);
+        diff.entries.push(change("a"));
+        assert_eq!(initial_commit_path(None, &diff), Some("a".into()));
+        diff.entries.push(change("b"));
+        assert_eq!(initial_commit_path(None, &diff), None);
+        assert_eq!(
+            initial_commit_path(Some("b".into()), &diff),
+            Some("b".into())
+        );
+    }
+
+    #[test]
     fn comparison_names_the_snapshots_that_were_read() {
         let mut diff = RevisionDiff {
             source_id: Some("fa1234567".into()),
@@ -500,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_menu_or_tab_suppresses_the_previous_preview() {
+    fn cancelling_a_commit_read_keeps_a_newer_preview_request() {
         let mut reads = PreviewQueue::default();
         assert!(reads.request(select("a", "one", false)));
         reads.cancel();
