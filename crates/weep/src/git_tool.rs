@@ -1291,12 +1291,17 @@ fn changed_file_item(ix: usize, conflicts: usize, group: FileGroup) -> usize {
     ix + 1 + usize::from(group == FileGroup::Head || (conflicts > 0 && ix >= conflicts))
 }
 
-fn git_page(height: gpui::Pixels, pitch: f32) -> usize {
-    (f32::from(height) / pitch.max(1.)).floor().max(1.) as usize
+fn git_page(height: gpui::Pixels, row: f32) -> usize {
+    (f32::from(height) / row.max(1.)).floor().max(1.) as usize
 }
 
 fn commit_page(height: gpui::Pixels, m: &Metrics) -> usize {
-    git_page(height, m.history_commit_height + m.git_rows_gap)
+    git_page(height, m.history_commit_height)
+}
+
+fn history_shift(top: f32, row: f32, height: f32) -> f32 {
+    let margin = if height >= 4. * row { 2. * row } else { 0. };
+    focus_cycle::reveal_shift(top - margin, top + row + margin, 0., height)
 }
 
 fn tui_list_heights(height: usize, message: usize, error: bool) -> (usize, usize) {
@@ -2566,6 +2571,20 @@ impl crate::list::ListKeys for HistoryTool {
             return;
         };
         let key = CommitKey::from(*commit);
+        if Skin::current(cx) != Skin::Tui {
+            if let Some(row) = self.scroll.bounds_for_item(ix) {
+                let viewport = self.scroll.bounds();
+                let mut offset = self.scroll.offset();
+                let top = row.top() + offset.y - viewport.top();
+                let shift = history_shift(
+                    top.into(),
+                    row.size.height.into(),
+                    viewport.size.height.into(),
+                );
+                offset.y = (offset.y + px(shift)).clamp(-self.scroll.max_offset().y, px(0.));
+                self.scroll.set_offset(offset);
+            }
+        }
         self.reveal_pending = true;
         self.open_commit(key, false, cx);
     }
@@ -3860,6 +3879,23 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_two_rows_of_context_when_the_list_is_tall_enough() {
+        for (height, top, expected) in [
+            (272., 270., 116.),
+            (272., -154., 104.),
+            (272., 162., 116.),
+            (272., 111., 111.),
+            (392., 432., 236.),
+            (211., 216., 104.),
+            (203., 162., 151.),
+            (203., -11., 0.),
+            (23., 54., 0.),
+        ] {
+            assert_eq!(top + history_shift(top, 52., height), expected);
+        }
+    }
+
+    #[test]
     fn git_pages_move_by_whole_rows_in_the_active_viewport() {
         use crate::list::{step, Move::*};
         let m = Metrics {
@@ -3868,7 +3904,15 @@ mod tests {
             git_row: 28.,
             ..Metrics::at(1.1)
         };
-        for (height, to) in [(272., 5), (203., 3), (269., 4), (20., 1)] {
+        for (height, to) in [
+            (392., 7),
+            (272., 5),
+            (265., 5),
+            (251., 4),
+            (211., 4),
+            (203., 3),
+            (20., 1),
+        ] {
             let page = commit_page(px(height), &m);
             assert_eq!(step(Some(0), 16, PageDown, page), Some(to));
             assert_eq!(step(Some(10), 16, PageUp, page), Some(10 - to));
