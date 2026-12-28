@@ -59,6 +59,7 @@ mod query_history; // the databases pack's revisit, step 11: each connection's s
 mod query_params; // the databases pack, step 18: a run's parameters asked for
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod repl; // the language consoles: Python's (Fleet's python/console/*) and F# Interactive, the editor's code sent to one
+mod replace;
 mod revisions;
 mod runs;
 mod settings_menu; // the toolbar gear's menu, the Keymap and Theme selectors
