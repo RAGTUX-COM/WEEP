@@ -34,8 +34,8 @@ use crate::tooltip::Tooltip;
 use crate::workspace::Tool;
 use gpui::{
     deferred, div, point, prelude::*, px, App, BoxShadow, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels, ScrollHandle, SharedString,
-    StyledText, Window,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, ScrollHandle, SharedString, StyledText,
+    Window,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -511,6 +511,7 @@ pub struct GotoPanel {
     rows: Vec<Row>,
     selected: usize,
     scroll: ScrollHandle,
+    popup_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     /// The selected file shown read-only under the list.
     preview: Option<(PathBuf, Entity<EditorView>)>,
@@ -527,6 +528,7 @@ pub struct GotoPanel {
     stops: [FocusHandle; 6],
     /// The preview was drawn in the last frame: a stop only then.
     preview_shown: bool,
+    page_rows: usize,
 }
 
 /// [`GotoPanel::stops`]' places.
@@ -622,6 +624,7 @@ impl GotoPanel {
             rows: Vec::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
+            popup_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             preview: None,
             preview_place: PreviewPlace::default(),
@@ -629,6 +632,7 @@ impl GotoPanel {
             git: Default::default(),
             stops: std::array::from_fn(|_| cx.focus_handle()),
             preview_shown: false,
+            page_rows: 1,
             open_document,
             search: TextSearch {
                 replace,
@@ -749,7 +753,7 @@ impl GotoPanel {
         if self.mode.tab() == Tab::Goto && self.mode.title().is_none() {
             out.extend(self.stops[..3].iter().cloned());
         }
-        if self.preview_shown {
+        if self.preview_shown && Skin::current(cx) != Skin::Tui {
             out.push(self.stops[STOP_PREVIEW].clone());
         }
         if self.mode.has_preview() && self.mode.title().is_none() {
@@ -846,6 +850,7 @@ impl GotoPanel {
         }
         self.selected = ix;
         self.scroll.scroll_to_item(ix);
+        self.popup_scroll.scroll_to_bottom();
         self.update_preview(cx);
         cx.notify();
     }
@@ -854,8 +859,7 @@ impl GotoPanel {
     /// the row, which shows its preview, and the second goes to it
     /// ([`click_goes`]); elsewhere one click goes.
     fn click(&mut self, ix: usize, clicks: usize, shift: bool, cx: &mut Context<Self>) {
-        let previewing = self.mode.has_preview() && !self.sources.preview_hidden;
-        if click_goes(previewing, clicks) {
+        if click_goes(self.preview_shown, clicks) {
             self.selected = ix;
             self.open_selected(shift, cx);
         } else if self.selected != ix {
@@ -888,10 +892,10 @@ impl GotoPanel {
         self.step(1, cx);
     }
     fn page_up(&mut self, _: &PopupPageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-10, cx);
+        self.step(-(self.page_rows as isize), cx);
     }
     fn page_down(&mut self, _: &PopupPageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(10, cx);
+        self.step(self.page_rows as isize, cx);
     }
 
     // ---- the lists ---------------------------------------------------------------
@@ -1352,6 +1356,7 @@ impl GotoPanel {
                 this.search.run = run;
                 this.rows = this.match_rows();
                 this.scroll.scroll_to_item(0);
+                this.popup_scroll.scroll_to_bottom();
                 this.tui_scroll.reset();
                 this.update_preview(cx);
             },
@@ -2016,8 +2021,45 @@ impl GotoPanel {
             )
     }
 
+    fn render_replace_buttons(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> gpui::Div {
+        let one = cx.entity();
+        let all = one.clone();
+        div()
+            .h(px(m.button_height))
+            .flex_shrink_0()
+            .flex()
+            .gap(px(m.goto_button_gap))
+            .child(if self.search.run.results.is_empty() {
+                crate::dialog::disabled_button("goto-replace-one", "Replace".into(), theme, m)
+            } else {
+                button(
+                    "goto-replace-one",
+                    "Replace".into(),
+                    ButtonKind::Secondary,
+                    false,
+                    theme,
+                    m,
+                )
+                .on_click(move |_, _, cx| one.update(cx, |this, cx| this.replace_one(cx)))
+            })
+            .child(if !self.search.run.results.can_replace_all() {
+                crate::dialog::disabled_button("goto-replace-all", "Replace All".into(), theme, m)
+            } else {
+                button(
+                    "goto-replace-all",
+                    "Replace All".into(),
+                    ButtonKind::Secondary,
+                    false,
+                    theme,
+                    m,
+                )
+                .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx)))
+            })
+    }
+
     fn render_search_fields(
         &self,
+        inline: bool,
         window: &Window,
         theme: &Theme,
         m: &Metrics,
@@ -2033,11 +2075,16 @@ impl GotoPanel {
                     .px(px(m.goto_pad - 1.))
                     .flex_shrink_0()
                     .flex()
+                    .items_center()
+                    .gap(px(m.goto_button_gap))
                     .child(
                         frame(focused, window, theme, m)
                             .pl(px(m.goto_pad))
                             .child(div().flex_1().min_w_0().h_full().child(s.replace.clone())),
                     )
+                    .when(inline, |d| {
+                        d.child(self.render_replace_buttons(theme, m, cx))
+                    })
                     .into_any_element(),
             );
         }
@@ -2056,19 +2103,7 @@ impl GotoPanel {
                 .flex()
                 .gap(px(m.goto_block_gap))
                 .child(
-                    // Fleet: the folder field 492 wide beside the 164 px mask (batch 7).
                     frame(folder_focused, window, theme, m)
-                        .flex_none()
-                        .w(px(m.goto_width
-                            - 2. * m.goto_pad
-                            - m.search_mask_width
-                            - m.goto_block_gap
-                            - 2.))
-                        .flex_basis(px(m.goto_width
-                            - 2. * m.goto_pad
-                            - m.search_mask_width
-                            - m.goto_block_gap
-                            - 2.))
                         .pl(px(m.goto_pad))
                         .child(div().flex_1().min_w_0().h_full().child(s.folder.clone()))
                         .child(icon(
@@ -2081,7 +2116,7 @@ impl GotoPanel {
                     frame(mask_focused, window, theme, m)
                         .flex_none()
                         .w(px(m.search_mask_width))
-                        .flex_basis(px(m.search_mask_width))
+                        .max_w(gpui::relative(0.5))
                         .pl(px(m.goto_pad))
                         .child(div().flex_1().min_w_0().h_full().child(s.mask.clone())),
                 )
@@ -2122,21 +2157,18 @@ impl GotoPanel {
         out
     }
 
-    /// The vertical space the blocks above the list take, inside the border.
-    /// With nothing typed and nothing found, Fleet's Text Search popup is
-    /// just its fields (ninth pass): no count row, list or preview.
     fn search_idle(&self, cx: &App) -> bool {
         self.mode == GotoMode::TextSearch
             && self.search.run.results.is_empty()
             && self.input.read(cx).is_empty()
     }
 
-    /// Text Search with a query and no match (or none yet while the next
-    /// search runs): Fleet's popup shrinks to "Nothing found" under the
-    /// fields, with no count row (start-gaps lane).
+    /// Keep the list's space while typing so the popup does not collapse
+    /// and expand between keys. The old matches have already been cleared.
     fn search_nothing(&self, cx: &App) -> bool {
         self.mode == GotoMode::TextSearch
             && self.search.run.results.is_empty()
+            && !self.search.run.searching()
             && self.search.run.error.is_none()
             && !self.input.read(cx).is_empty()
     }
@@ -2212,6 +2244,21 @@ impl GotoPanel {
     }
 }
 
+/// Keep a full result row and enough room for at least two lines of code
+/// above the breadcrumb. The preview preference survives a resize.
+fn split_results(m: &Metrics, available: f32, line_height: f32, preview: bool) -> (f32, f32) {
+    let room = (available - m.goto_block_gap).max(0.);
+    let height = room * GOTO_PREVIEW_SHARE;
+    if preview
+        && height >= m.goto_preview_footer + 2. * line_height
+        && room - height >= m.goto_row_pitch
+    {
+        (room - height, height)
+    } else {
+        (available.max(0.), 0.)
+    }
+}
+
 impl Render for GotoPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Skin::current(cx) == Skin::Tui {
@@ -2225,16 +2272,36 @@ impl Render for GotoPanel {
         let margin = px(m.island_margin);
         let width = px(m.goto_width).min(viewport.width - margin * 2.);
         let left = (viewport.width - width) / 2.;
-        let max_height = px(m.goto_max_height).min(viewport.height - px(m.goto_top) - margin);
         let idle = self.search_idle(cx);
         let nothing = self.search_nothing(cx);
         let list_top = self.list_top(&m, idle || nothing);
+        let full = self.mode.full_height() && !idle && !nothing;
+        let replace_buttons = full && self.mode == GotoMode::TextSearch && self.search.replace_mode;
+        let controls = m.button_height + 2. * m.goto_buttons_pad;
+        let min_rows = list_top + 2. * m.goto_row_pitch + 2.;
+        let inline = replace_buttons && viewport.height - margin * 2. < px(min_rows + controls);
+        let buttons = if replace_buttons && !inline {
+            controls
+        } else {
+            0.
+        };
+        let min_height = min_rows + buttons;
+        // Even when the tabs have to scroll away, leave the query and a
+        // result together on screen.
+        let fields = list_top - m.goto_tab_top - m.goto_tab_height;
+        let edge =
+            ((viewport.height - px(fields + m.goto_row_pitch + 2.)) / 2.).clamp(px(0.), margin);
+        let top = (viewport.height - edge - px(min_height))
+            .min(px(m.goto_top))
+            .max(edge);
+        let max_height = px(m.goto_max_height)
+            .min(viewport.height - top - edge)
+            .max(px(0.));
         // A list as tall as its rows keeps one row for "Nothing found".
         let rows_height = match self.rows_height(&m) {
             0. if !idle => m.goto_row_pitch,
             rows => rows,
         };
-        let full = self.mode.full_height() && !idle && !nothing;
         let height = if nothing {
             px(list_top + m.search_nothing_height + 2.).min(max_height)
         } else if full {
@@ -2247,37 +2314,47 @@ impl Render for GotoPanel {
             };
             px(list_top + rows_height + bottom + 2.).min(max_height)
         };
-        let show_preview = full
+        let wants_preview = full
             && !self.sources.preview_hidden
             && self.mode.has_preview()
-            && !self.selected_is_kind();
-        self.preview_shown = show_preview && self.preview.is_some();
+            && !self.selected_is_kind()
+            && self.preview.is_some();
+        let available = (f32::from(height) - 2. - list_top - buttons).max(0.);
+        let (list_height, preview_height) = if full {
+            let pad = if wants_preview && !replace_buttons {
+                m.goto_preview_bottom_pad
+            } else {
+                0.
+            };
+            let line = m
+                .editor_text(&cx.global::<crate::settings::AppSettings>().settings)
+                .1;
+            split_results(
+                &m,
+                (available - pad).max(m.goto_row_pitch),
+                line,
+                wants_preview,
+            )
+        } else if nothing {
+            let lines = if self.widen(cx).is_some() { 2. } else { 1. };
+            (
+                available.max(m.search_nothing_line * lines + m.search_nothing_drop),
+                0.,
+            )
+        } else {
+            (rows_height.min((available - m.goto_bottom_pad).max(0.)), 0.)
+        };
+        let overflow = list_height > available;
+        if overflow
+            && (self.stops[STOP_TOGGLE].is_focused(window)
+                || self.stops[STOP_WINDOW].is_focused(window))
+        {
+            self.popup_scroll.scroll_to_item(0);
+        }
+        let show_preview = preview_height > 0.;
+        self.preview_shown = show_preview;
+        self.page_rows = (list_height / m.goto_row_pitch).floor().max(2.) as usize - 1;
         let preview_focused = self.stops[STOP_PREVIEW].is_focused(window);
-        let replace_buttons = self.mode == GotoMode::TextSearch && self.search.replace_mode;
-        // Under the list: the preview box and, in replace mode, the buttons.
-        let inner_height = f32::from(height) - 2.;
-        let below = if replace_buttons {
-            m.button_height + 2. * m.goto_buttons_pad
-        } else if show_preview {
-            m.goto_preview_bottom_pad
-        } else {
-            0.
-        };
-        let avail = (inner_height - list_top - below).max(0.);
-        let preview_height = if show_preview {
-            (avail - m.goto_block_gap).max(0.) * GOTO_PREVIEW_SHARE
-        } else {
-            0.
-        };
-        let list_height = if nothing {
-            m.search_nothing_height
-        } else if full {
-            (avail - preview_height - if show_preview { m.goto_block_gap } else { 0. }).max(0.)
-        } else {
-            // A list as tall as its rows (Tools, Actions) ends at the popup's
-            // cap in a low window and scrolls from there.
-            rows_height.min((avail - m.goto_bottom_pad).max(0.))
-        };
         let field_focused = self.input.read(cx).is_focused(window);
         let rows: Vec<_> = self
             .rows
@@ -2292,10 +2369,7 @@ impl Render for GotoPanel {
             _ if self.git_reading() => "Reading branches and commits…".into(),
             _ => "Nothing found".into(),
         };
-        // Text Search that found nothing: the words, and with a filter set
-        // Fleet's link that drops it (`link.text.default`); blank while the
-        // next search runs.
-        let nothing_lines: Vec<gpui::AnyElement> = if nothing && !self.search.run.searching() {
+        let nothing_lines: Vec<gpui::AnyElement> = if nothing {
             let line = || {
                 div()
                     .h(px(m.search_nothing_line))
@@ -2333,7 +2407,7 @@ impl Render for GotoPanel {
                 .occlude()
                 .absolute()
                 .left(left)
-                .top(px(m.goto_top))
+                .top(top)
                 .w(width)
                 .h(height)
                 .flex()
@@ -2345,6 +2419,9 @@ impl Render for GotoPanel {
                 .map(|d| theme.ui_text(d))
                 .text_color(theme.popup_text)
                 .overflow_hidden()
+                .when(overflow, |d| {
+                    d.overflow_y_scroll().track_scroll(&self.popup_scroll)
+                })
                 .shadow(vec![BoxShadow {
                     color: theme.shadow_medium,
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
@@ -2379,7 +2456,7 @@ impl Render for GotoPanel {
                     d.child(self.render_location_chips(&theme, &m, cx))
                 })
                 .when(self.mode == GotoMode::TextSearch, |d| {
-                    d.children(self.render_search_fields(window, &theme, &m, cx))
+                    d.children(self.render_search_fields(inline, window, &theme, &m, cx))
                 })
                 .child(
                     div()
@@ -2536,58 +2613,12 @@ impl Render for GotoPanel {
                         ),
                     )
                 })
-                .when(replace_buttons, |d| {
-                    let one = entity.clone();
-                    let all = entity.clone();
+                .when(replace_buttons && !inline, |d| {
                     d.child(
-                        div()
+                        self.render_replace_buttons(&theme, &m, cx)
                             .mt(px(m.goto_buttons_pad))
                             .px(px(m.goto_pad - 1.))
-                            .h(px(m.button_height))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .gap(px(m.goto_button_gap))
-                            .child(if self.search.run.results.is_empty() {
-                                crate::dialog::disabled_button(
-                                    "goto-replace-one",
-                                    "Replace".into(),
-                                    &theme,
-                                    &m,
-                                )
-                            } else {
-                                button(
-                                    "goto-replace-one",
-                                    "Replace".into(),
-                                    ButtonKind::Secondary,
-                                    false,
-                                    &theme,
-                                    &m,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    one.update(cx, |this, cx| this.replace_one(cx))
-                                })
-                            })
-                            .child(if !self.search.run.results.can_replace_all() {
-                                crate::dialog::disabled_button(
-                                    "goto-replace-all",
-                                    "Replace All".into(),
-                                    &theme,
-                                    &m,
-                                )
-                            } else {
-                                button(
-                                    "goto-replace-all",
-                                    "Replace All".into(),
-                                    ButtonKind::Secondary,
-                                    false,
-                                    &theme,
-                                    &m,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    all.update(cx, |this, cx| this.replace_all(cx))
-                                })
-                            }),
+                            .justify_end(),
                     )
                 }),
         )
@@ -2595,15 +2626,16 @@ impl Render for GotoPanel {
     }
 }
 
-impl GotoPanel {
-    /// A pixel value for tests of the layout arithmetic.
-    #[allow(dead_code)]
-    fn px_of(v: f32) -> Pixels {
-        px(v)
-    }
-}
-
 // ---- the tui skin ------------------------------------------------------------------
+
+fn tui_tab_cols() -> usize {
+    Tab::ALL
+        .iter()
+        .map(|tab| Cell::text_cols(tab.label()) + 2)
+        .sum::<usize>()
+        + Tab::ALL.len()
+        - 1
+}
 
 impl GotoPanel {
     fn tui_glyph(item: &GotoItem, theme: &Theme) -> Option<(&'static str, gpui::Hsla)> {
@@ -2620,6 +2652,7 @@ impl GotoPanel {
     /// frame line between them, the active one filled.
     fn render_tui_tabs(
         &self,
+        room: usize,
         theme: &Theme,
         cell: Cell,
         cx: &Context<Self>,
@@ -2630,13 +2663,22 @@ impl GotoPanel {
         }
         let current = self.mode.tab();
         let mut out = Vec::new();
+        let compact = room < tui_tab_cols();
+        let single = room < tui_tab_cols() - 2 * Tab::ALL.len();
         for (ix, tab) in Tab::ALL.into_iter().enumerate() {
-            if ix > 0 {
+            if single && tab != current {
+                continue;
+            }
+            if !out.is_empty() {
                 out.push(div().w(cell.cols(1)).flex_shrink_0().into_any_element());
             }
             let on = tab == current;
             let entity = cx.entity();
-            let text = format!(" {} ", tab.label());
+            let text = if compact && !single {
+                tab.label().to_string()
+            } else {
+                format!(" {} ", tab.label())
+            };
             out.push(
                 div()
                     .id(ElementId::NamedInteger("goto-tab".into(), ix as u64))
@@ -2894,28 +2936,34 @@ impl GotoPanel {
         let widen = if nothing { self.widen(cx) } else { None };
         let head = self.render_tui_head(window, &theme, cell, cx);
         let head_rows = head.len();
-        let max_rows = tui_max_rows(cell, &m, window);
+        let screen = Cell::fit(window.viewport_size().height, cell.h);
+        let empty_rows = 1 + usize::from(widen.is_some());
+        let min_rows = head_rows + 3 + empty_rows;
+        let max_rows = tui_max_rows(cell, &m, window).max(min_rows.min(screen));
         let room = max_rows.saturating_sub(head_rows + 3).max(1);
         let list_rows = if idle {
             0
         } else if nothing {
-            1 + usize::from(widen.is_some())
+            if empty_rows > room {
+                rule_title = Some("Nothing found".into());
+            }
+            empty_rows.min(room)
         } else if full {
             room
         } else {
             shown.len().clamp(1, room)
         };
+        self.page_rows = list_rows.saturating_sub(1).max(1);
         let rule_row = 1 + head_rows;
         let rows = if idle {
             head_rows + 2
         } else {
             rule_row + 1 + list_rows + 1
         };
-        let list_cols = if show_preview {
-            ((cols - 3) * 2 / 5).max(10)
-        } else {
-            cols - 2
-        };
+        let split = (cols - 3) * 2 / 5;
+        let show_preview = show_preview && self.preview.is_some() && split >= 20 && list_rows >= 2;
+        self.preview_shown = show_preview;
+        let list_cols = if show_preview { split } else { cols - 2 };
         let vcol = 1 + list_cols;
         let preview_cols = cols.saturating_sub(vcol + 2);
         let selected_pos = shown
@@ -2996,9 +3044,8 @@ impl GotoPanel {
             .map(|d| {
                 if nothing {
                     let click = entity.clone();
-                    let searching = self.search.run.searching();
                     d.items_center()
-                        .when(!searching, |d| {
+                        .when(empty_rows <= room, |d| {
                             d.child(
                                 div()
                                     .h(px(cell.h))
@@ -3006,7 +3053,7 @@ impl GotoPanel {
                                     .child("Nothing found"),
                             )
                         })
-                        .children(widen.filter(|_| !searching).map(|widen| {
+                        .children(widen.map(|widen| {
                             div()
                                 .id("goto-widen")
                                 .h(px(cell.h))
@@ -3078,13 +3125,25 @@ impl GotoPanel {
             .size_full()
         });
         let mut tools = Vec::new();
+        let mut tab_room = cols.saturating_sub(5);
+        let text_search = self.mode == GotoMode::TextSearch;
+        let search_label = " [Search] ";
+        if text_search {
+            tab_room = tab_room.saturating_sub(Cell::text_cols(search_label));
+        }
         if self.mode.has_preview() {
             let toggle = entity.clone();
-            let text = if self.sources.preview_hidden {
-                " □ preview "
+            let label = if self.sources.preview_hidden {
+                "□"
             } else {
-                " ■ preview "
+                "■"
             };
+            let text = if tab_room >= tui_tab_cols() + Cell::text_cols(" ■ preview ") {
+                format!(" {label} preview ")
+            } else {
+                format!(" {label} ")
+            };
+            tab_room = tab_room.saturating_sub(Cell::text_cols(&text));
             let handle = &self.stops[STOP_TOGGLE];
             let mark = crate::focus_cycle::stop(
                 div()
@@ -3094,7 +3153,8 @@ impl GotoPanel {
                     .text_color(theme.text_secondary)
                     .hover(|s| s.bg(theme.list_bg_hovered))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
-                    .child(text),
+                    .tooltip(Tooltip::text("Toggle Preview"))
+                    .child(SharedString::from(text)),
                 handle,
                 move |_, cx| toggle.update(cx, |this, cx| this.toggle_preview(cx)),
             );
@@ -3103,7 +3163,6 @@ impl GotoPanel {
                     .into_any_element(),
             );
         }
-        let text_search = self.mode == GotoMode::TextSearch;
         if text_search {
             let mark = self.search_tab_button(
                 div()
@@ -3111,7 +3170,7 @@ impl GotoPanel {
                     .whitespace_nowrap()
                     .text_color(theme.link)
                     .hover(|s| s.bg(theme.list_bg_hovered))
-                    .child(" [Search] "),
+                    .child(search_label),
                 cx,
             );
             tools.push(
@@ -3145,7 +3204,7 @@ impl GotoPanel {
             GotoMode::RecentLocations => &[("⏎", "open"), ("del", "remove"), ("esc", "close")],
             _ => &[("⏎", "open"), ("⇥", "next tab"), ("esc", "close")],
         };
-        let tabs = self.render_tui_tabs(&theme, cell, cx);
+        let tabs = self.render_tui_tabs(tab_room, &theme, cell, cx);
         let left = skin::centred_x(window.viewport_size().width, cols, cell);
         let boxed = skin::boxed(
             cell,
@@ -3167,7 +3226,7 @@ impl GotoPanel {
                 .top_0()
                 .left(cell.cols(2))
                 .h(px(cell.h))
-                .max_w(cell.cols(cols.saturating_sub(if text_search { 26 } else { 16 })))
+                .max_w(cell.cols(tab_room))
                 .overflow_hidden()
                 .flex()
                 .children(tabs),
@@ -3228,7 +3287,7 @@ impl GotoPanel {
             self.body(cx)
                 .absolute()
                 .left(left)
-                .top(cell.rows(tui_top(cell, &m)))
+                .top(cell.rows(tui_top(cell, &m).min(screen.saturating_sub(rows))))
                 .child(boxed),
         )
         .into_any_element()
@@ -3238,6 +3297,20 @@ impl GotoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_list_uses_the_space_instead_of_showing_only_the_breadcrumb() {
+        for zoom in [0.8, 1., 1.35, 2.] {
+            let m = Metrics::at(zoom);
+            let line = m.editor_line_height;
+            let fit = m.goto_block_gap + (m.goto_preview_footer + 2. * line) / GOTO_PREVIEW_SHARE;
+            assert_eq!(split_results(&m, fit - 1., line, true), (fit - 1., 0.));
+            let (rows, editor) = split_results(&m, fit + 1., line, true);
+            assert!(rows >= m.goto_row_pitch && editor >= m.goto_preview_footer + 2. * line);
+            assert_eq!(split_results(&m, fit + 1., line, false), (fit + 1., 0.));
+            assert_eq!(split_results(&m, fit + 1., line * 2., true), (fit + 1., 0.));
+        }
+    }
 
     #[test]
     fn beside_a_preview_one_click_selects_and_two_go() {
