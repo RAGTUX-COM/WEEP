@@ -166,20 +166,17 @@ impl SearchTool {
             .detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
-        // A tab can reopen with its query scrolled out of view. A wheel
-        // scroll may also hide a field that still accepts input.
+        // A wheel scroll may hide a field that still accepts input.
         for field in [&query, &replace, &scope, &mask] {
-            cx.on_focus(&field.focus_handle(cx), window, Self::reveal_field)
-                .detach();
-            cx.subscribe_in(
-                field,
-                window,
-                |this, field, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Changed) && field.read(cx).is_focused(window) {
-                        this.reveal_field(window, cx);
-                    }
-                },
-            )
+            cx.subscribe_in(field, window, |_, field, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Changed)
+                    && Skin::current(cx) == Skin::Fleet
+                    && field.read(cx).is_focused(window)
+                {
+                    crate::focus_cycle::request_reveal(&field.focus_handle(cx));
+                    cx.notify();
+                }
+            })
             .detach();
         }
         SearchTool {
@@ -218,16 +215,6 @@ impl SearchTool {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             reveal_row: None,
-        }
-    }
-
-    fn reveal_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if Skin::current(cx) == Skin::Tui {
-            return;
-        }
-        if let Some(handle) = window.focused(cx) {
-            crate::focus_cycle::request_reveal(&handle);
-            cx.notify();
         }
     }
 
@@ -1010,9 +997,21 @@ impl Render for SearchTool {
         let theme = cx.global::<Theme>().clone();
         let m = Metrics::for_search(window, cx);
         let entity = cx.entity();
+        // Keyed state resets when the tab leaves the panel. Returning to
+        // it must reveal the query even if the window was inactive.
+        let last =
+            window.use_keyed_state("search-field-focus", cx, |_, _| std::cell::Cell::new(None));
+        let last = last.read(cx);
+        let previous = last.take();
         let input_frame = |input: &Entity<TextInput>, buttons: &[FocusHandle]| {
-            let input = input.read(cx);
-            let focused = input.is_focused(window);
+            let focused = input.read(cx).is_focused(window);
+            if focused {
+                let id = Some(input.entity_id());
+                last.set(id);
+                if previous != id {
+                    crate::focus_cycle::request_reveal(&input.focus_handle(cx));
+                }
+            }
             let margin = m.search_border(focused, window) + px(m.focus_outline);
             let handle = buttons
                 .iter()
