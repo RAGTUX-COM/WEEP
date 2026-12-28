@@ -157,11 +157,14 @@ impl SearchTool {
             })
         };
         let query = field(PLACEHOLDER);
-        let replace = field("Replace");
         let scope = field("In folder");
         let mask = field("File mask: *.*");
+        let replace = cx.new(|cx| {
+            let mut field = TextInput::new("Replace", cx).multiline();
+            field.pass_tab = true;
+            field
+        });
         cx.subscribe(&query, Self::on_query_input).detach();
-        cx.subscribe(&replace, Self::on_replace_input).detach();
         cx.subscribe(&scope, Self::on_filter_input).detach();
         cx.subscribe(&mask, Self::on_filter_input).detach();
         SearchTool {
@@ -315,18 +318,6 @@ impl SearchTool {
                 }
             }
             InputEvent::Tab { .. } | InputEvent::Cancel => {}
-        }
-    }
-
-    fn on_replace_input(
-        &mut self,
-        _: Entity<TextInput>,
-        event: &InputEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Submit { .. } => self.replace_all(cx),
-            _ => {}
         }
     }
 
@@ -1014,10 +1005,13 @@ impl Render for SearchTool {
         );
         let replace_row = self.replace_mode.then(|| {
             let all = entity.clone();
+            let extra = self.replace.read(cx).visible_lines() - 1;
+            let height =
+                m.search_query_height + extra as f32 * crate::input::multiline_line_height(&m);
             field_row(None)
                 .child(
                     frame(replace_focused, window, &theme, &m)
-                        .h(px(m.search_query_height))
+                        .h(px(height))
                         .child(
                             div()
                                 .flex_1()
@@ -1291,9 +1285,12 @@ impl SearchTool {
         self.tui_bars.clone()
     }
 
-    fn tui_heading_rows(&self) -> usize {
-        2 + self.replace_mode as usize
-            + self.scope_on as usize
+    fn tui_heading_rows(&self, cx: &App) -> usize {
+        2 + if self.replace_mode {
+            self.replace.read(cx).visible_lines()
+        } else {
+            0
+        } + self.scope_on as usize
             + self.mask_on as usize
             + 2 * self.menu_open as usize
     }
@@ -1310,7 +1307,7 @@ impl SearchTool {
                      input: Entity<TextInput>,
                      focused: bool| {
             div()
-                .h(px(cell.h))
+                .h(cell.rows(input.read(cx).visible_lines()))
                 .w_full()
                 .flex()
                 .flex_shrink_0()
@@ -1330,7 +1327,7 @@ impl SearchTool {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(cell.h))
+                        .h_full()
                         .bg(theme.input_bg)
                         .child(input),
                 )
@@ -1569,10 +1566,7 @@ impl SearchTool {
                 )),
             ]
         });
-        // The fields, the rule and the menu's row above the results, one row
-        // each; the results show the rows that fit below them from
-        // `tui_scroll.top`, moved by whole rows (rule 6).
-        let above = self.tui_heading_rows();
+        let above = self.tui_heading_rows(cx);
         let all_rows = &self.tree.rows;
         let total = all_rows.len();
         let fit = self.tui_grid.get().1;
@@ -1676,7 +1670,7 @@ impl crate::list::ListKeys for SearchTool {
                 .tui_grid
                 .get()
                 .1
-                .saturating_sub(self.tui_heading_rows())
+                .saturating_sub(self.tui_heading_rows(cx))
                 .max(1);
         }
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;

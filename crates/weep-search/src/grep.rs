@@ -498,6 +498,14 @@ impl GrepQuery {
     /// The text with every match replaced (regex groups expanded), or `None`
     /// when nothing matched.
     pub fn replace_in_text(&self, text: &str, replacement: &str) -> Option<String> {
+        // The editor normalizes CRLF on load. A closed file is edited as is.
+        let windows;
+        let replacement = if replacement.contains('\n') && text.contains("\r\n") {
+            windows = replacement.replace("\r\n", "\n").replace('\n', "\r\n");
+            &windows
+        } else {
+            replacement
+        };
         let mut changed = false;
         let mut out = String::with_capacity(text.len());
         let mut first = true;
@@ -872,6 +880,25 @@ mod tests {
             o.regex = true;
         });
         assert_eq!(g.find_in_line("b a"), vec![0..1, 2..3]);
+    }
+
+    #[test]
+    fn multiline_replacements_keep_the_files_newlines() {
+        let g = q("v([0-9])", |o| o.regex = true);
+        for nl in ["\r\n", "\n"] {
+            let file = format!("v1{nl}v2 v3");
+            let result = format!("1{nl}x{nl}2{nl}x 3{nl}x");
+            assert_eq!(g.replace_in_text(&file, "$1\nx"), Some(result.clone()));
+            let open = file.replace("\r\n", "\n");
+            assert_eq!(
+                apply(&open, &g.replacements(&open, "$1\nx")).replace('\n', nl),
+                result
+            );
+        }
+        assert_eq!(
+            g.replace_in_text("v2\r\n", "$1\r\nx").as_deref(),
+            Some("2\r\nx\r\n")
+        );
     }
 
     #[test]

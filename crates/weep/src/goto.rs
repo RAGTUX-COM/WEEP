@@ -517,10 +517,8 @@ pub struct GotoPanel {
     tui_scroll: RowScroll,
     /// M12: the branches and commits, read once a query asks.
     git: kinds::GitObjects,
-    /// Tab's stops besides the field (`focus_cycle.rs`, the keyboard
-    /// probe §1): the three filter chips, the preview, the preview toggle
-    /// and the open-in-window icon.
-    stops: [FocusHandle; 6],
+    /// The three filter chips, preview, toolbar and replace actions.
+    stops: [FocusHandle; 8],
     /// The preview was drawn in the last frame: a stop only then.
     preview_shown: bool,
     page_rows: usize,
@@ -530,6 +528,8 @@ pub struct GotoPanel {
 const STOP_PREVIEW: usize = 3;
 const STOP_TOGGLE: usize = 4;
 const STOP_WINDOW: usize = 5;
+const STOP_ONE: usize = 6;
+const STOP_ALL: usize = 7;
 
 impl EventEmitter<GotoEvent> for GotoPanel {}
 
@@ -745,6 +745,12 @@ impl GotoPanel {
             }
             out.push(s.folder.read(cx).focus_handle(cx));
             out.push(s.mask.read(cx).focus_handle(cx));
+            if s.replace_mode && !s.run.results.is_empty() {
+                out.push(self.stops[STOP_ONE].clone());
+                if s.run.results.can_replace_all() {
+                    out.push(self.stops[STOP_ALL].clone());
+                }
+            }
         }
         if self.mode.tab() == Tab::Goto && self.mode.title().is_none() {
             out.extend(self.stops[..3].iter().cloned());
@@ -794,7 +800,7 @@ impl GotoPanel {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Submit { .. } => self.replace_all(cx),
+            InputEvent::Submit { shift } => self.open_selected(*shift, cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
             InputEvent::Tab { .. } | InputEvent::Changed => {}
         }
@@ -2033,40 +2039,81 @@ impl GotoPanel {
             )
     }
 
-    fn render_replace_buttons(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> gpui::Div {
-        let one = cx.entity();
-        let all = one.clone();
+    fn replace_button(
+        &self,
+        all: bool,
+        window: &Window,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let results = &self.search.run.results;
+        let (id, label, index, enabled) = if all {
+            (
+                "goto-replace-all",
+                "Replace All",
+                STOP_ALL,
+                results.can_replace_all(),
+            )
+        } else {
+            ("goto-replace-one", "Replace", STOP_ONE, !results.is_empty())
+        };
+        let handle = &self.stops[index];
+        let focused = handle.is_focused(window);
+        let button = if Skin::current(cx) == Skin::Tui {
+            let cell = Cell::current(cx);
+            let short = if all { "All" } else { label };
+            if !enabled {
+                return skin::disabled_button(id, short, theme, cell);
+            }
+            crate::focus_cycle::tui_fill(
+                skin::button(id, short, false, theme, cell),
+                focused,
+                theme,
+            )
+        } else {
+            if !enabled {
+                return crate::dialog::disabled_button(id, label.into(), theme, m);
+            }
+            button(id, label.into(), ButtonKind::Secondary, focused, theme, m)
+        };
+        let entity = cx.entity();
+        let press = move |window: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| {
+                if all {
+                    this.search
+                        .replace
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                    this.replace_all(cx);
+                } else {
+                    this.replace_one(cx);
+                }
+            });
+        };
+        let click = press.clone();
+        crate::focus_cycle::stop(
+            button.on_click(move |_, window, cx| click(window, cx)),
+            handle,
+            press,
+        )
+    }
+
+    fn render_replace_buttons(
+        &self,
+        window: &Window,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         div()
             .h(px(m.button_height))
             .flex_shrink_0()
             .flex()
             .gap(px(m.goto_button_gap))
-            .child(if self.search.run.results.is_empty() {
-                crate::dialog::disabled_button("goto-replace-one", "Replace".into(), theme, m)
-            } else {
-                button(
-                    "goto-replace-one",
-                    "Replace".into(),
-                    ButtonKind::Secondary,
-                    false,
-                    theme,
-                    m,
-                )
-                .on_click(move |_, _, cx| one.update(cx, |this, cx| this.replace_one(cx)))
-            })
-            .child(if !self.search.run.results.can_replace_all() {
-                crate::dialog::disabled_button("goto-replace-all", "Replace All".into(), theme, m)
-            } else {
-                button(
-                    "goto-replace-all",
-                    "Replace All".into(),
-                    ButtonKind::Secondary,
-                    false,
-                    theme,
-                    m,
-                )
-                .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx)))
-            })
+            .child(self.replace_button(false, window, theme, m, cx))
+            .child(self.replace_button(true, window, theme, m, cx))
     }
 
     fn render_search_fields(
@@ -2095,7 +2142,7 @@ impl GotoPanel {
                             .child(div().flex_1().min_w_0().h_full().child(s.replace.clone())),
                     )
                     .when(inline, |d| {
-                        d.child(self.render_replace_buttons(theme, m, cx))
+                        d.child(self.render_replace_buttons(window, theme, m, cx))
                     })
                     .into_any_element(),
             );
@@ -2627,7 +2674,7 @@ impl Render for GotoPanel {
                 })
                 .when(replace_buttons && !inline, |d| {
                     d.child(
-                        self.render_replace_buttons(&theme, &m, cx)
+                        self.render_replace_buttons(window, &theme, &m, cx)
                             .mt(px(m.goto_buttons_pad))
                             .px(px(m.goto_pad - 1.))
                             .justify_end(),
@@ -2834,8 +2881,7 @@ impl GotoPanel {
         }
         if self.mode == GotoMode::TextSearch {
             if s.replace_mode {
-                let one = entity.clone();
-                let all = entity.clone();
+                let m = cx.global::<Metrics>();
                 out.push(
                     tui_input_row(
                         "↪",
@@ -2843,25 +2889,11 @@ impl GotoPanel {
                         s.replace.clone(),
                         vec![
                             tui_gap(cell, 1),
-                            if s.run.results.is_empty() {
-                                skin::disabled_button("goto-replace-one", "Replace", theme, cell)
-                            } else {
-                                skin::button("goto-replace-one", "Replace", false, theme, cell)
-                                    .on_click(move |_, _, cx| {
-                                        one.update(cx, |this, cx| this.replace_one(cx))
-                                    })
-                            }
-                            .into_any_element(),
+                            self.replace_button(false, window, theme, m, cx)
+                                .into_any_element(),
                             tui_gap(cell, 1),
-                            if !s.run.results.can_replace_all() {
-                                skin::disabled_button("goto-replace-all", "All", theme, cell)
-                            } else {
-                                skin::button("goto-replace-all", "All", false, theme, cell)
-                                    .on_click(move |_, _, cx| {
-                                        all.update(cx, |this, cx| this.replace_all(cx))
-                                    })
-                            }
-                            .into_any_element(),
+                            self.replace_button(true, window, theme, m, cx)
+                                .into_any_element(),
                         ],
                         theme,
                         cell,
