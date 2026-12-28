@@ -30,6 +30,7 @@ pub mod files;
 pub mod followed;
 pub mod fuzzy;
 pub mod grep;
+mod mask;
 pub mod position;
 pub mod todo;
 pub mod tool;

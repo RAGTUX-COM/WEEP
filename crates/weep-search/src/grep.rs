@@ -5,6 +5,7 @@
 //! `docs/fleet-probe.md`); the same fields are here.
 
 use crate::files::sorted_files;
+use crate::mask::FileMask;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ pub struct GrepOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub regex: bool,
-    /// Comma-separated file patterns (`*.rs, *.toml`); empty for all.
+    /// Comma-separated names or paths under the scope (`*.rs, !tests/**`).
     pub mask: String,
     /// A folder under the root to search in; empty for the whole workspace.
     pub path: String,
@@ -36,7 +37,7 @@ pub struct GrepOptions {
 #[derive(Clone, Debug)]
 pub struct GrepQuery {
     re: Regex,
-    masks: Vec<Regex>,
+    mask: FileMask,
     pub options: GrepOptions,
 }
 
@@ -96,7 +97,7 @@ impl Results {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Results>, String> {
         let start = search_root(root, query.options.path.trim())?;
-        let Some((files, truncated)) = query.scan(&start, open, cancelled) else {
+        let Some((files, truncated)) = query.scan(root, &start, open, cancelled) else {
             return Ok(None);
         };
         Ok(Some(Results {
@@ -226,19 +227,6 @@ pub(crate) fn read_text(
     String::from_utf8(bytes).ok()
 }
 
-fn glob_to_regex(glob: &str) -> Option<Regex> {
-    let mut out = String::from("^");
-    for c in glob.trim().chars() {
-        match c {
-            '*' => out.push_str(".*"),
-            '?' => out.push('.'),
-            c => out.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    out.push('$');
-    RegexBuilder::new(&out).case_insensitive(true).build().ok()
-}
-
 /// Keep the workspace's spelling of a file so an alias in "In folder"
 /// cannot bypass unsaved changes when searching or replacing.
 fn search_root(root: &Path, scope: &str) -> Result<PathBuf, String> {
@@ -313,14 +301,8 @@ impl GrepQuery {
             source = format!("(?:^|[^\\w])({source})(?:[^\\w]|$)");
             re = compile(&source)?;
         }
-        let masks = options
-            .mask
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .filter_map(glob_to_regex)
-            .collect();
-        Ok(GrepQuery { re, masks, options })
+        let mask = FileMask::new(&options.mask)?;
+        Ok(GrepQuery { re, mask, options })
     }
 
     /// The matched byte ranges in one line (the capture for whole words).
@@ -360,9 +342,9 @@ impl GrepQuery {
         out
     }
 
-    /// Whether the file mask admits `name`.
-    pub fn mask_allows(&self, name: &str) -> bool {
-        self.masks.is_empty() || self.masks.iter().any(|m| m.is_match(name))
+    /// The path is relative to the selected folder, with `/` separators.
+    pub fn mask_allows(&self, path: &str) -> bool {
+        self.mask.matches(path)
     }
 
     /// The replacement for one range `find_in_line` found in `line`, with
@@ -489,8 +471,20 @@ impl GrepQuery {
         Some((lines, false))
     }
 
+    fn accepts_file(&self, root: &Path, start: &Path, path: &Path) -> bool {
+        if self.options.mask.is_empty() {
+            return true;
+        }
+        let base = if path == start { root } else { start };
+        let relative = path
+            .strip_prefix(base)
+            .unwrap_or_else(|_| Path::new(path.file_name().unwrap_or_default()));
+        self.mask_allows(&relative.to_string_lossy().replace('\\', "/"))
+    }
+
     fn scan(
         &self,
+        root: &Path,
         start: &Path,
         open: &dyn Fn(&Path) -> Option<String>,
         cancelled: &dyn Fn() -> bool,
@@ -507,7 +501,7 @@ impl GrepQuery {
             if cancelled() {
                 return None;
             }
-            if !self.mask_allows(&file.file_name().to_string_lossy()) {
+            if !self.accepts_file(root, start, file.path()) {
                 continue;
             }
             let Some(text) = read_text(&file, self.options.search_big_files, open) else {
@@ -971,6 +965,72 @@ mod tests {
             );
         }
         assert_eq!(edits(&g, "v2\r\n", "$1\r\nx").into_text(), "2\r\nx\r\n");
+    }
+
+    #[test]
+    fn file_masks_match_names_and_paths_relative_to_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/tests")).unwrap();
+        fs::create_dir_all(root.join("src/libs")).unwrap();
+        for path in [
+            "other.js",
+            "src/app.js",
+            "src/libs/cost.ts",
+            "src/libs/cost.test.js",
+            "src/libs/ёж.ts",
+            "src/tests/check.js",
+            "src/docs.md",
+        ] {
+            fs::write(root.join(path), "price").unwrap();
+        }
+        let matches = |scope: &str, mask: &str| {
+            let g = q("price", |o| {
+                o.path = scope.into();
+                o.mask = mask.into();
+            });
+            let listed = Results::search(g, root, &[]);
+            assert_eq!(listed.count(), listed.files().len());
+            listed
+                .files()
+                .iter()
+                .map(|file| scope_text(root, &file.path).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches("", "src/*.js"), ["src/app.js"]);
+        assert_eq!(
+            matches("", r"src\**\*.js, !*.test.js, !src/tests/**"),
+            ["src/app.js"]
+        );
+        assert_eq!(
+            matches("src", "!tests/**, !*.test.*, !*.md"),
+            ["src/app.js", "src/libs/cost.ts", "src/libs/ёж.ts"]
+        );
+        assert_eq!(
+            matches("src", "libs/*.{js, ts}, !*.test.*"),
+            ["src/libs/cost.ts", "src/libs/ёж.ts"]
+        );
+        assert_eq!(matches("", "Ё?.TS"), ["src/libs/ёж.ts"]);
+        assert_eq!(matches("src/app.js", "src/*.js"), ["src/app.js"]);
+        assert_eq!(matches("", "src/**/*.js, !*.js"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_incomplete_exclusion_does_not_allow_all_files() {
+        for mask in [
+            ",",
+            "!",
+            "*, !",
+            "*.js, !tests/{a,b",
+            "*.js, !{}",
+            "*.js, !test.{js,}",
+        ] {
+            let options = GrepOptions {
+                mask: mask.into(),
+                ..Default::default()
+            };
+            assert!(GrepQuery::new("x", options).is_err(), "{mask}");
+        }
     }
 
     #[test]
