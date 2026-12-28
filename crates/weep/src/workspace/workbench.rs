@@ -700,8 +700,7 @@ impl Workspace {
         if path.is_dir() {
             return;
         }
-        self.split_right(&SplitRight, window, cx);
-        self.open_path(path, false, cx);
+        self.goto_editor(&path, true, window, cx, |_, _| {});
     }
 
     /// `showShortcuts` (Fleet: "Make the shortcuts that you are using at the
@@ -2997,6 +2996,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn goto_editor(
+        &mut self,
+        path: &Path,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        place: impl FnOnce(&mut EditorView, &mut Context<EditorView>),
+    ) {
+        let handle = if split {
+            // A preview of this file may already be visible. Place the caret
+            // in the new view, not the first tab showing the document.
+            self.document_for(path, cx).map(|doc| {
+                let editor = self.new_editor(doc, cx);
+                self.active_pane =
+                    self.insert_pane(self.active_pane, crate::tiling::Edge::Right, cx);
+                self.insert_tab(TabView::Editor(editor.clone()), false, cx);
+                editor.update(cx, place);
+                editor.read(cx).focus_handle(cx)
+            })
+        } else {
+            self.open_at(path, false, cx, place)
+        };
+        match handle {
+            Some(handle) => handle.focus(window, cx),
+            None => self.focus_editor_now(window, cx),
+        }
+    }
+
     pub(super) fn open_goto_target(
         &mut self,
         target: GotoTarget,
@@ -3005,35 +3032,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match target {
-            GotoTarget::File(path) => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                self.open_path(path, false, cx);
-                self.focus_editor_now(window, cx);
-            }
+            GotoTarget::File(path) => self.goto_editor(&path, split, window, cx, |_, _| {}),
             GotoTarget::Symbol { path, range } => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                let shown = self.open_at(&path, false, cx, |e, cx| e.select_bytes(range, cx));
-                match shown {
-                    Some(handle) => handle.focus(window, cx),
-                    None => self.focus_editor_now(window, cx),
-                }
+                self.goto_editor(&path, split, window, cx, |e, cx| e.select_bytes(range, cx));
             }
             GotoTarget::TextMatch { path, row, range } => {
-                if split {
-                    self.split_right(&SplitRight, window, cx);
-                }
-                let shown = self.open_at(&path, false, cx, |e, cx| {
+                self.goto_editor(&path, split, window, cx, |e, cx| {
                     let text = e.document.read(cx).buffer.text();
                     e.select_range(match_chars(&text, row, &range), cx);
                 });
-                match shown {
-                    Some(handle) => handle.focus(window, cx),
-                    None => self.focus_editor_now(window, cx),
-                }
             }
             GotoTarget::Action(id) if crate::pack_host::is_pack_action(&id) => {
                 // A pack's: on the document Goto was opened over.
