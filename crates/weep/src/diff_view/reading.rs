@@ -14,7 +14,7 @@ mod keyboard;
 mod pointer;
 pub(super) use geometry::Screen;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Pane {
     Old,
     New,
@@ -22,6 +22,13 @@ pub(super) enum Pane {
 }
 
 impl Pane {
+    pub(super) fn files(old: Option<&str>, new: Option<&str>) -> Vec<Self> {
+        [(Self::Old, old), (Self::New, new)]
+            .into_iter()
+            .filter_map(|(pane, text)| (!text?.is_empty()).then_some(pane))
+            .collect()
+    }
+
     fn in_file(self) -> bool {
         !matches!(self, Self::Index(_))
     }
@@ -48,7 +55,7 @@ pub(super) struct Row {
 impl SplitRows {
     fn source(&self, pane: Pane) -> Option<Cow<'_, str>> {
         if let Pane::Index(edit) = pane {
-            let preview = self.previews.iter().find(|p| p.edit == edit)?;
+            let preview = self.preview(edit)?;
             return Some(join(&preview.lines).into());
         }
         if let Some(lines) = self.context.as_deref() {
@@ -145,7 +152,7 @@ impl Reader {
     fn owns(&self, rows: &SplitRows) -> bool {
         Rc::ptr_eq(&self.viewport, &rows.viewport)
             && match self.pane {
-                Pane::Index(edit) => rows.has_preview(edit),
+                Pane::Index(edit) => rows.preview(edit).is_some(),
                 _ => true,
             }
     }

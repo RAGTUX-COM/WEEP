@@ -127,6 +127,12 @@ pub(super) fn mark_rows(
         if partial && hunk.is_none() && new.is_none() && marker.is_none() && look.is_some() {
             *marker = before.last_mut().and_then(continue_marker);
         }
+        if let Some(m) = marker.filter(|m| m.opens()) {
+            let pane = super::reading::Pane::Index(m.edit);
+            if rows.panes.last() != Some(&pane) {
+                rows.panes.push(pane);
+            }
+        }
     }
 }
 

@@ -322,6 +322,7 @@ mod tests {
         ops.extend((32..46).map(|i| Keep(i, i)));
         let build = || SplitRows {
             viewport: Default::default(),
+            panes: Vec::new(),
             previews: Vec::new(),
             paired: build_rows(&ops, Skin::Fleet, |_| (None, None)),
             context: None,

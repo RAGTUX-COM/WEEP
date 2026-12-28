@@ -243,6 +243,7 @@ enum CardRows {
 struct SplitRows {
     viewport: Rc<columns::Viewport>,
     paired: Vec<DiffRow>,
+    panes: Vec<reading::Pane>,
     previews: Vec<staged::Preview>,
     context: Option<Box<fold::ContextLines>>,
 }
@@ -1286,6 +1287,7 @@ impl DiffView {
             SplitRows {
                 viewport: Rc::default(),
                 paired: rows,
+                panes: reading::Pane::files(old, new),
                 previews: Vec::new(),
                 context,
             },
@@ -1727,8 +1729,8 @@ impl DiffView {
         if open && Skin::current(cx) != Skin::Tui {
             match self.rows.get(&source.key) {
                 Some(CardRows::File(file)) => out.push(file.frame.clone()),
-                Some(CardRows::Split(_)) => out.push(st.split.clone()),
-                None => {}
+                Some(CardRows::Split(rows)) if !rows.panes.is_empty() => out.push(st.split.clone()),
+                _ => {}
             }
         }
         if let Some(card) = self.merges.get(&source.key).filter(|_| open) {
@@ -2340,7 +2342,15 @@ impl DiffView {
                             .opacity(crate::theme::metrics::DIFF_FRAME_OPACITY)
                     }),
             );
-        if selected && matches!(rows, Some(CardRows::Split(_))) {
+        if inside {
+            if let Some(path) = source.edit_path().cloned() {
+                frame =
+                    frame.on_action(cx.listener(move |_, _: &crate::list::NavigateEdit, _, cx| {
+                        cx.emit(DiffViewEvent::Open(path.clone()));
+                    }));
+            }
+        }
+        if selected && matches!(rows, Some(CardRows::Split(rows)) if !rows.panes.is_empty()) {
             frame = focus_cycle::stop(frame, &self.stops.split, move |window, cx| {
                 entity.update(cx, |this, cx| this.read_split(window, cx));
             });

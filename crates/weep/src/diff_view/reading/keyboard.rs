@@ -3,28 +3,14 @@ use crate::keymap::hint_for;
 use weep_text::Point;
 
 impl SplitRows {
-    pub(super) fn has_preview(&self, edit: usize) -> bool {
-        self.previews.iter().any(|p| p.edit == edit)
-    }
-
     fn adjacent_pane(&self, from: Pane, forward: bool) -> Option<Pane> {
-        let changes = self.paired.iter().filter_map(|row| match row {
-            DiffRow::Pair {
-                marker: Some(m), ..
-            } if m.opens() => Some(Pane::Index(m.edit)),
-            _ => None,
-        });
-        let mut previous = None;
-        for pane in [Pane::Old, Pane::New].into_iter().chain(changes) {
-            if forward && previous == Some(from) && pane != from {
-                return Some(pane);
-            }
-            if !forward && pane == from {
-                return previous;
-            }
-            previous = Some(pane);
-        }
-        None
+        let pos = self.panes.binary_search(&from).ok()?;
+        let next = if forward {
+            pos + 1
+        } else {
+            pos.checked_sub(1)?
+        };
+        self.panes.get(next).copied()
     }
 
     fn destination(&self, pane: Pane, from: Option<Row>) -> usize {
@@ -94,14 +80,13 @@ impl DiffView {
 
     pub(in super::super) fn read_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stops.split.is_focused(window) {
-            self.focus_text(Pane::Old, None, window, cx);
+            self.focus_text(None, window, cx);
         }
     }
 
     fn focus_text(
         &mut self,
-        pane: Pane,
-        from: Option<(Row, usize)>,
+        step: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<()> {
@@ -110,10 +95,26 @@ impl DiffView {
         let CardRows::Split(rows) = self.rows.get(&key)? else {
             return None;
         };
+        let (pane, from) = if let Some(forward) = step {
+            let reader = self.reading.as_ref().filter(|r| r.owns(rows))?;
+            let next = rows.adjacent_pane(reader.pane, forward)?;
+            let from = (reader.row(), reader.text.cursor_point().column);
+            (next, Some(from))
+        } else {
+            (*rows.panes.first()?, None)
+        };
         let row = rows.destination(pane, from.map(|p| p.0));
         let column = from
             .filter(|(r, _)| r.pane.in_file() && pane.in_file())
             .map_or(0, |(_, c)| c);
+        if let Pane::Index(edit) = pane {
+            if rows.preview(edit).is_none() {
+                self.toggle_index(card, edit)?;
+            }
+        }
+        let CardRows::Split(rows) = self.rows.get(&key)? else {
+            return None;
+        };
         let reader = Reader::new(&key, pane, rows, cx)?;
         self.enter_card(card, None);
         reader.focus.focus(window, cx);
@@ -126,29 +127,9 @@ impl DiffView {
     }
 
     pub(super) fn step_text(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switch_text(forward, window, cx).is_none() {
+        if self.focus_text(Some(forward), window, cx).is_none() {
             self.exit_text(forward, window, cx);
         }
-    }
-
-    fn switch_text(
-        &mut self,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<()> {
-        let reader = self.reading.as_ref()?;
-        let CardRows::Split(rows) = self.rows.get(&reader.key)? else {
-            return None;
-        };
-        let from = (reader.row(), reader.text.cursor_point().column);
-        let next = rows.adjacent_pane(reader.pane, forward)?;
-        if let Pane::Index(edit) = next {
-            if !rows.has_preview(edit) {
-                self.toggle_index(self.cursor?, edit)?;
-            }
-        }
-        self.focus_text(next, Some(from), window, cx)
     }
 
     pub(super) fn leave_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -179,7 +160,29 @@ impl DiffView {
 mod tests {
     use super::super::tests::rows;
     use super::*;
-    use crate::diff_view::gutter::{Mark, Marker};
+    use crate::diff_view::gutter;
+    use weep_git::{parse_patches, IndexDiff};
+
+    #[test]
+    fn enter_and_tab_skip_an_empty_file_but_keep_blank_lines() {
+        use Pane::*;
+        for (old, new, pane) in [("", "start only", New), ("start only", "", Old)] {
+            let rows = rows(old, new);
+            assert_eq!(rows.panes.first(), Some(&pane));
+            let mut text = weep_text::TextEditor::new(&rows.source(pane).unwrap());
+            let line = rows.destination(pane, None);
+            text.set_cursor(text.buffer.point_to_offset(Point::new(line, 0)));
+            text.move_line_end(true);
+            assert_eq!(text.selected_text(), "start only");
+            assert_eq!(rows.adjacent_pane(pane, true), None);
+            assert_eq!(rows.adjacent_pane(pane, false), None);
+        }
+        assert!(rows("", "").panes.is_empty());
+        let rows = rows("\n", "\r\n");
+        assert_eq!(rows.panes.first(), Some(&Old));
+        assert_eq!(rows.adjacent_pane(Old, true), Some(New));
+        assert_eq!(rows.adjacent_pane(New, false), Some(Old));
+    }
 
     #[test]
     fn tab_follows_the_pair_across_a_gap_and_into_folded_context() {
@@ -225,22 +228,19 @@ mod tests {
     #[test]
     fn each_staged_block_gets_one_stop_even_when_it_spans_several_rows() {
         use Pane::*;
-        let mut rows = rows("a\nb\nc\nd", "a\nb\nc\nd");
-        let mut lines = rows.paired.iter_mut();
-        for (i, edit) in [0, 0, 1, 2].into_iter().enumerate() {
-            let Some(DiffRow::Pair { marker, .. }) = lines.next() else {
-                panic!()
-            };
-            *marker = Some(Marker {
-                edit,
-                style: Mark::Line {
-                    added: edit == 1,
-                    first: i != 1,
-                    last: i != 0,
-                },
-            });
-        }
+        let text = "a\nb\nc\nd";
+        let mut rows = rows(text, text);
+        let patch = b"diff --git a/x b/x\n\
+            @@ -1,2 +1,2 @@\n-A\n-B\n+a\n+b\n\
+            @@ -2,0 +3 @@\n+c\n\
+            @@ -3 +4 @@\n-D\n+d\n";
+        let index = IndexDiff {
+            unstaged: parse_patches(patch).pop(),
+            ..IndexDiff::default()
+        };
+        gutter::mark_rows(&mut rows, &[], &index, Some(text), Some(text));
         let stops = [Old, New, Index(0), Index(2)];
+        assert_eq!(rows.panes, stops);
         assert_eq!(rows.adjacent_pane(Old, false), None);
         assert_eq!(rows.adjacent_pane(Index(2), true), None);
         for pair in stops.windows(2) {

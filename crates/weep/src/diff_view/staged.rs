@@ -13,6 +13,11 @@ pub(super) struct Preview {
 }
 
 impl SplitRows {
+    pub(super) fn preview(&self, edit: usize) -> Option<&Preview> {
+        let pos = self.previews.binary_search_by_key(&edit, |p| p.edit).ok()?;
+        Some(&self.previews[pos])
+    }
+
     pub(super) fn digits(&self) -> usize {
         let n = self
             .previews
@@ -231,8 +236,7 @@ impl DiffView {
                 let CardRows::Split(rows) = rows else {
                     return None;
                 };
-                let pos = rows.previews.binary_search_by_key(&edit, |p| p.edit).ok()?;
-                let lines = &rows.previews[pos].lines;
+                let lines = &rows.preview(edit)?.lines;
                 let theme = cx.global::<Theme>();
                 let layout = CardColumns {
                     gutter: columns,
@@ -324,6 +328,23 @@ mod tests {
         parse_patches(format!("diff --git a/x b/x\n{text}").as_bytes())
             .pop()
             .unwrap()
+    }
+
+    #[test]
+    fn the_index_can_be_the_only_readable_pane() {
+        let diff = IndexDiff {
+            unstaged: Some(patch("@@ -1 +0,0 @@\n-only in index\n")),
+            ..IndexDiff::default()
+        };
+        let (mut rows, changes) =
+            DiffView::split_rows(Some(""), Some(""), None, vec![], vec![], Skin::Fleet);
+        gutter::mark_rows(&mut rows, &changes, &diff, Some(""), Some(""));
+        assert_eq!(rows.panes, [super::super::reading::Pane::Index(0)]);
+        assert!(rows.toggle_preview(0, diff.unstaged.as_ref().unwrap()));
+        assert_eq!(
+            rows.preview(0).unwrap().lines[0].text.as_str(),
+            "only in index"
+        );
     }
 
     #[test]
