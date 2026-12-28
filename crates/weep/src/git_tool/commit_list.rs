@@ -371,46 +371,47 @@ impl HistoryTool {
     }
 
     pub fn show_commit(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.selected_id() != Some(id) || Skin::current(cx) == Skin::Tui {
+        if self.selected_id() != Some(id)
+            || Skin::current(cx) == Skin::Tui
+            || self.details.as_ref().is_some_and(|d| d.read(cx).id() == id)
+        {
             return;
         }
-        if self.details.as_ref().is_none_or(|d| d.read(cx).id() != id) {
-            let Some(repo) = &self.repo else { return };
-            let Some(commit) = self.log.commits.iter().find(|c| c.id == id) else {
+        let Some(repo) = &self.repo else { return };
+        let Some(commit) = self.log.commits.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let key = CommitKey::from(commit);
+        let details = cx.new(|cx| {
+            CommitDetails::new(commit.clone(), repo.root.clone(), self.details_grouped, cx)
+        });
+        cx.subscribe(&details, move |this, sender, event, cx| {
+            if this.details.as_ref() != Some(&sender) {
                 return;
-            };
-            let key = CommitKey::from(commit);
-            let details = cx.new(|cx| {
-                CommitDetails::new(commit.clone(), repo.root.clone(), self.details_grouped, cx)
-            });
-            cx.subscribe(&details, move |this, sender, event, cx| {
-                if this.details.as_ref() != Some(&sender) {
-                    return;
+            }
+            cx.emit(match event {
+                DetailsEvent::Open { path, pin } => CommitAction::Open {
+                    key: key.clone(),
+                    path: Some(path.clone()),
+                    pin: *pin,
+                },
+                DetailsEvent::Edit(path, diff) => {
+                    let alias = this
+                        .history_file(&key.id, diff)
+                        .filter(|(then, now)| path == *then || path == *now)
+                        .map(|(_, now)| now);
+                    CommitAction::Edit(
+                        GitEdit::for_commit(diff, path, alias)
+                            .unwrap_or_else(|| GitEdit::Working(path.clone())),
+                    )
                 }
-                cx.emit(match event {
-                    DetailsEvent::Open { path, pin } => CommitAction::Open {
-                        key: key.clone(),
-                        path: Some(path.clone()),
-                        pin: *pin,
-                    },
-                    DetailsEvent::Edit(path, diff) => {
-                        let alias = this
-                            .history_file(&key.id, diff)
-                            .filter(|(then, now)| path == *then || path == *now)
-                            .map(|(_, now)| now);
-                        CommitAction::Edit(
-                            GitEdit::for_commit(diff, path, alias)
-                                .unwrap_or_else(|| GitEdit::Working(path.clone())),
-                        )
-                    }
-                    DetailsEvent::Group(at) => CommitAction::Group(*at),
-                });
-            })
-            .detach();
-            self.details = Some(details);
-            self.reveal_pending = true;
-            cx.notify();
-        }
+                DetailsEvent::Group(at) => CommitAction::Group(*at),
+            });
+        })
+        .detach();
+        self.details = Some(details);
+        self.reveal_pending = true;
+        cx.notify();
     }
 
     pub fn show_commit_files(
@@ -425,7 +426,7 @@ impl HistoryTool {
         }
     }
 
-    pub(super) fn filter_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_hidden_selection(&mut self, cx: &App) {
         if self
             .selected_id()
             .is_some_and(|id| !self.is_selected(id, cx))
@@ -433,6 +434,10 @@ impl HistoryTool {
             self.cursor.id = None;
             self.details = None;
         }
+    }
+
+    pub(super) fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.clear_hidden_selection(cx);
         self.reveal_pending = self.cursor.id.is_some();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.tui_scroll.top = 0;

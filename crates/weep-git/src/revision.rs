@@ -1,14 +1,10 @@
-use crate::{git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
+use crate::{full_id, git, parse_name_status, Repo, Status, StatusEntry, LITERAL};
 use anyhow::{ensure, Context, Result};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 // The same large-file threshold as weep-search, per side.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
-
-fn full_id(id: &str) -> bool {
-    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
 
 fn full_branch_ref(name: &str) -> bool {
     name.starts_with("refs/heads/") || name.starts_with("refs/remotes/")

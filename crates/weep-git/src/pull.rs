@@ -4,7 +4,7 @@
 mod policy;
 #[cfg(test)]
 mod tests;
-use crate::{git, git_command, git_report, Repo};
+use crate::{full_id, git, git_command, git_report, Repo};
 use anyhow::{ensure, Context, Result};
 use policy::Policy;
 use std::collections::HashSet;
@@ -136,10 +136,7 @@ impl Repo {
 
     fn fetch_source(&self, source: Source) -> Result<PendingPull> {
         let target = self.fetch_tip(&source)?;
-        ensure!(
-            matches!(target.len(), 40 | 64) && target.bytes().all(|c| c.is_ascii_hexdigit()),
-            "Invalid fetched commit"
-        );
+        ensure!(full_id(&target), "Invalid fetched commit");
         Ok(PendingPull {
             repo: self.clone(),
             source,

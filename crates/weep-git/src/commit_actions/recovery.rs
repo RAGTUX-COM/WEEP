@@ -3,7 +3,7 @@
 //! that replaced a tracked file.
 
 use super::{BranchHead, Repo};
-use crate::{check_file_name, git};
+use crate::{check_file_name, full_id, git};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -71,10 +71,7 @@ impl Repo {
             git(root, &["diff", "--quiet", "--"]).context("Could not save local changes")?;
             return Ok(None);
         }
-        ensure!(
-            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Git returned an invalid stash ID"
-        );
+        ensure!(full_id(id), "Git returned an invalid stash ID");
         let base = git(root, &["rev-parse", "--verify", &format!("{id}^1")])?;
         let saved = git(
             root,

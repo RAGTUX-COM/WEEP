@@ -473,8 +473,7 @@ impl GitOptions {
                 })
                 .collect();
         }
-        let mut shown: Vec<_> = changes.iter().collect();
-        shown.sort_by_key(|e| e.status != Status::Conflict);
+        let shown: Vec<_> = changes.iter().collect();
         let grouped =
             self.group_by_directory && !shown.first().is_some_and(|e| e.status == Status::Conflict);
         let mut rows = Vec::new();
@@ -1653,12 +1652,8 @@ impl Render for GitTool {
             theme.list_bg_selected
         };
         // The conflicted files first, a section of their own.
-        let mut shown: Vec<&StatusEntry> = self.entries.iter().collect();
-        shown.sort_by_key(|e| e.status != Status::Conflict);
-        let conflict_rows = shown
-            .iter()
-            .filter(|e| e.status == Status::Conflict)
-            .count();
+        let shown: Vec<&StatusEntry> = self.entries.iter().collect();
+        let conflict_rows = self.conflicts();
         let merging = conflict_rows > 0;
         let steps = self.steps();
         // One changed file's row, `depth` folders in when grouped; the
@@ -2518,13 +2513,7 @@ impl HistoryTool {
                 }
                 this.log = log;
                 this.parents = parents;
-                if this
-                    .selected_id()
-                    .is_some_and(|id| !this.is_selected(id, cx))
-                {
-                    this.cursor.id = None;
-                    this.details = None;
-                }
+                this.clear_hidden_selection(cx);
                 if again {
                     this.refresh(cx);
                 }
@@ -3392,7 +3381,17 @@ impl GitTool {
                     .into_any_element(),
             );
             for e in entries {
-                list.push(self.tui_file_row(ix, e, group, list_focused, cursor, cell, &theme, cx));
+                list.push(self.tui_file_row(
+                    ix,
+                    e,
+                    group,
+                    readonly,
+                    list_focused,
+                    cursor,
+                    cell,
+                    &theme,
+                    cx,
+                ));
                 ix += 1;
             }
         }
@@ -3544,6 +3543,7 @@ impl GitTool {
         ix: usize,
         e: &StatusEntry,
         group: FileGroup,
+        readonly: bool,
         focused: bool,
         cursor: Option<usize>,
         cell: Cell,
@@ -3573,7 +3573,6 @@ impl GitTool {
         let (glyph, glyph_color) = skin::file_glyph(&name, theme);
         let color = status_text_color(e.status, theme, Skin::Tui);
         let selected = self.selected_group == group && self.selected.as_ref() == Some(&e.path);
-        let readonly = group == FileGroup::Head || self.conflicts() > 0;
         let path = e.path.clone();
         let toggle_path = e.path.clone();
         let open = cx.entity();

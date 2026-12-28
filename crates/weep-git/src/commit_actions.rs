@@ -3,7 +3,7 @@
 mod recovery;
 
 use crate::conflict::{sentence, switched};
-use crate::{git, git_report, parse_status_entries, Repo, Status};
+use crate::{full_id, git, git_report, parse_status_entries, Repo, Status};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -25,10 +25,7 @@ pub enum ResetMode {
 
 impl Repo {
     fn commit_target(&self, id: &str) -> Result<String> {
-        ensure!(
-            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Expected a full commit ID"
-        );
+        ensure!(full_id(id), "Expected a full commit ID");
         // Peeling verifies the object type. Equality rejects annotated tags and
         // a 40-digit abbreviation in a SHA-256 repository.
         let target = format!("{id}^{{commit}}");

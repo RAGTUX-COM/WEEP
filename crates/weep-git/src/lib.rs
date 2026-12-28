@@ -129,6 +129,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 /// patterns: a file called `a*.rs` or `[x].txt` is that file alone.
 const LITERAL: &str = "--literal-pathspecs";
 
+fn full_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = git_command(dir, args)
         .output()
