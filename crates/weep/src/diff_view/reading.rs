@@ -55,6 +55,31 @@ pub(super) struct Row {
 }
 
 impl SplitRows {
+    pub(super) fn keep_view(
+        &mut self,
+        prior: &Self,
+        cursor: Option<Row>,
+        same_old: bool,
+        same_new: bool,
+    ) {
+        let keep = match cursor.map(|r| r.pane) {
+            Some(Pane::Old) => same_old,
+            Some(Pane::New) => same_new,
+            Some(Pane::Index(_)) => false,
+            None => same_old && same_new,
+        };
+        if !keep {
+            return;
+        }
+        self.keep_open(prior);
+        self.viewport = prior.viewport.clone();
+        self.viewport.reset_widths();
+        if let Some(row) = cursor.filter(|_| !same_old || !same_new) {
+            let line = self.reveal_line(row).map(|(line, _)| line);
+            self.viewport.reveal.set(line);
+        }
+    }
+
     fn source(&self, pane: Pane) -> Option<Cow<'_, str>> {
         if let Pane::Index(edit) = pane {
             let preview = self.preview(edit)?;
@@ -157,6 +182,14 @@ impl Reader {
                 Pane::Index(edit) => rows.preview(edit).is_some(),
                 _ => true,
             }
+    }
+
+    pub(super) fn row_for_refresh(&mut self, prior: &SplitRows) -> Option<Row> {
+        if !self.owns(prior) {
+            return None;
+        }
+        self.drag = None;
+        Some(self.row())
     }
 
     fn row(&self) -> Row {
@@ -341,6 +374,48 @@ mod tests {
 
     pub(super) fn rows(a: &str, b: &str) -> SplitRows {
         DiffView::split_rows(Some(a), Some(b), None, vec![], vec![], Skin::Fleet).0
+    }
+
+    #[test]
+    fn a_refresh_follows_the_unchanged_pane_into_a_new_fold() {
+        let text: String = (0..60).map(|i| format!("row {i}\n")).collect();
+        let before = text.replace("row 47\n", "changed\n");
+        let after = format!("inserted\n{text}");
+        for pane in [Pane::Old, Pane::New] {
+            let pair = |other: &str| match pane {
+                Pane::Old => rows(&text, other),
+                _ => rows(other, &text),
+            };
+            let prior = pair(&before);
+            prior.viewport.offset.set(px(120.));
+            prior.viewport.reveal.set(Some(4));
+            let cursor = Some(Row { pane, line: 47 });
+            let mut next = pair(&after);
+            next.keep_view(&prior, cursor, pane == Pane::Old, pane == Pane::New);
+            assert!(Rc::ptr_eq(&next.viewport, &prior.viewport));
+            assert_eq!(next.viewport.offset.get(), px(120.));
+            assert_eq!(next.viewport.reveal.get(), Some(48));
+            assert_eq!(super::super::fold::height(&next.paired), 62);
+        }
+    }
+
+    #[test]
+    fn a_changed_pane_or_an_index_preview_loses_its_reader_on_refresh() {
+        let prior = rows("old", "new");
+        for (pane, old, new) in [
+            (Pane::Old, "changed", "new"),
+            (Pane::New, "old", "changed"),
+            (Pane::Index(0), "old", "new"),
+        ] {
+            let mut next = rows(old, new);
+            next.keep_view(
+                &prior,
+                Some(Row { pane, line: 0 }),
+                old == "old",
+                new == "new",
+            );
+            assert!(!Rc::ptr_eq(&next.viewport, &prior.viewport));
+        }
     }
 
     #[test]

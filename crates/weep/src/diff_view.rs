@@ -1170,17 +1170,16 @@ impl DiffView {
             {
                 gutter::mark_rows(current, &changes, index, disk.as_deref(), new.as_deref());
             }
-            if self
-                .docs
-                .shown
-                .get(&key)
-                .is_some_and(|(a, b)| old.as_ref() == Some(a) && new.as_ref() == Some(b))
+            if let (Some((a, b)), Some(CardRows::Split(prior))) =
+                (self.docs.shown.get(&key), self.rows.get(&key))
             {
-                if let Some(CardRows::Split(prior)) = self.rows.get(&key) {
-                    current.keep_open(prior);
-                    current.viewport = prior.viewport.clone();
-                    current.viewport.reset_widths();
-                }
+                let cursor = self.reading.as_mut().and_then(|r| r.row_for_refresh(prior));
+                current.keep_view(
+                    prior,
+                    cursor,
+                    old.as_ref() == Some(a),
+                    new.as_ref() == Some(b),
+                );
             }
         }
         self.rows.insert(key.clone(), rows);
