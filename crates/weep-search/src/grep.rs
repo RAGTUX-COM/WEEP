@@ -4,7 +4,7 @@
 //! (a folder to search under) and a `limit` of 100 (its local storage,
 //! `docs/fleet-probe.md`); the same fields are here.
 
-use crate::files::walk;
+use crate::files::sorted_files;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -182,15 +182,15 @@ impl Replacement {
 /// A file's text as the search reads it: none for a binary file (a NUL in
 /// the first 8 KB), one that is not UTF-8, or, unless `big` is on, one past
 /// [`BIG_FILE_BYTES`].
-pub(crate) fn read_text(path: &Path, big: bool) -> Option<String> {
-    if !big {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.len() > BIG_FILE_BYTES {
-                return None;
-            }
-        }
+pub(crate) fn read_text(file: &ignore::DirEntry, big: bool) -> Option<String> {
+    if !big
+        && file
+            .metadata()
+            .is_ok_and(|meta| meta.len() > BIG_FILE_BYTES)
+    {
+        return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(file.path()).ok()?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
         return None;
     }
@@ -440,13 +440,6 @@ impl GrepQuery {
         } else {
             root.join(self.options.path.trim())
         };
-        let mut paths: Vec<PathBuf> = walk(&start, &self.options.exclude)
-            .flatten()
-            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-            .filter(|e| self.mask_allows(&e.file_name().to_string_lossy()))
-            .map(|e| e.into_path())
-            .collect();
-        paths.sort();
         let open: std::collections::HashMap<_, _> = overrides
             .iter()
             .map(|(p, t)| (p.as_path(), t.as_str()))
@@ -456,20 +449,26 @@ impl GrepQuery {
             0 => usize::MAX,
             limit => limit,
         };
-        for path in paths {
+        for file in sorted_files(&start, &self.options.exclude) {
+            if !self.mask_allows(&file.file_name().to_string_lossy()) {
+                continue;
+            }
             let disk;
-            let text = if let Some(&text) = open.get(path.as_path()) {
+            let text = if let Some(&text) = open.get(file.path()) {
                 text
             } else {
-                disk = read_text(&path, self.options.search_big_files);
-                let Some(text) = disk.as_deref() else {
+                let Some(contents) = read_text(&file, self.options.search_big_files) else {
                     continue;
                 };
-                text
+                disk = contents;
+                &disk
             };
             let (lines, more) = self.scan_text(text, &mut remaining);
             if !lines.is_empty() {
-                out.push(FileMatches { path, lines });
+                out.push(FileMatches {
+                    path: file.into_path(),
+                    lines,
+                });
             }
             if more {
                 return (out, true);
@@ -1097,6 +1096,27 @@ mod tests {
                 query.checked_edits(&file, changed, "$1").is_none(),
                 "{changed:?}"
             );
+        }
+    }
+
+    #[test]
+    fn each_page_is_a_prefix_of_the_same_path_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut paths = Vec::new();
+        for name in [
+            "z.rs", "a.txt", "a/z.rs", "a/ab.txt", "a/ab/b", "a/0.rs", "a+/z", "B", "аб/в",
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "pear").unwrap();
+            paths.push(path);
+        }
+        paths.sort();
+        for limit in 1..=paths.len() {
+            let results = Results::search(q("pear", |o| o.limit = limit), root, &[]);
+            assert_eq!(results.truncated(), limit < paths.len());
+            assert!(results.files().iter().map(|f| &f.path).eq(&paths[..limit]));
         }
     }
 

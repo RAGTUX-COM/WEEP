@@ -19,7 +19,7 @@
 //!   is the one-file rescan after an edit or a save, and [`put_file`]
 //!   lays its result into the list in path order.
 
-use crate::files::walk;
+use crate::files::sorted_files;
 use crate::grep::{read_text, FileMatches, LineMatch};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
@@ -355,25 +355,23 @@ pub fn scan(
     comments: &dyn Fn(&Path, &str) -> Comments,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<FileMatches>> {
-    let mut paths: Vec<PathBuf> = walk(root, &options.exclude)
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .map(|e| e.into_path())
-        .collect();
-    paths.sort();
     let mut out = Vec::new();
-    for path in paths {
+    for file in sorted_files(root, &options.exclude) {
         if cancelled() {
             return None;
         }
-        let text = match overrides.iter().find(|(p, _)| *p == path) {
-            Some((_, t)) => t.clone(),
-            None => match read_text(&path, options.search_big_files) {
-                Some(t) => t,
-                None => continue,
-            },
+        let path = file.path();
+        let disk;
+        let text = if let Some((_, text)) = overrides.iter().find(|(p, _)| p == path) {
+            text
+        } else {
+            let Some(contents) = read_text(&file, options.search_big_files) else {
+                continue;
+            };
+            disk = contents;
+            &disk
         };
-        if let Some(found) = scan_file(patterns, &path, &text, comments) {
+        if let Some(found) = scan_file(patterns, path, text, comments) {
             out.push(found);
         }
     }
