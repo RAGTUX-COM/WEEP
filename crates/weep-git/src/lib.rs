@@ -1189,6 +1189,30 @@ const PATCH_DIFF: [&str; 9] = [
     "--dst-prefix=b/",
 ];
 
+// Even literal pathspecs match children of a directory. Require one raw
+// record with the exact names before using the patch from the same diff.
+fn index_patch(out: &[u8], path: &str, old: Option<&str>) -> Result<Option<FilePatch>> {
+    if out.is_empty() && old.is_none() {
+        return Ok(None);
+    }
+    let mut raw = out.splitn(2, |&b| b == 0);
+    let code = raw
+        .next()
+        .and_then(|line| line.rsplit(|&b| b == b' ').next());
+    let names = match (code, old) {
+        (Some([b'R', ..]), Some(old)) => format!("{old}\0{path}\0\0"),
+        (Some([b'A' | b'D' | b'M' | b'T']), None) => format!("{path}\0\0"),
+        _ => anyhow::bail!("The file status changed. Refresh the file list."),
+    };
+    let diff = raw
+        .next()
+        .and_then(|data| data.strip_prefix(names.as_bytes()))
+        .context("The diff includes unexpected paths. Refresh the file list.")?;
+    let mut patches = parse_patches(diff);
+    anyhow::ensure!(patches.len() == 1, "Expected one Git patch for '{path}'");
+    Ok(patches.pop())
+}
+
 impl Repo {
     /// The file's staged and unstaged hunks. A rename's staged side is
     /// diffed from its old path, as the Changed Files tab shows it.
@@ -1205,31 +1229,24 @@ impl Repo {
         }
         let rel = self.relative(&entry.path);
         let old = entry.old_path.as_ref().map(|p| self.relative(p));
-        let mut args: Vec<&str> = PATCH_DIFF.to_vec();
-        args.push("--cached");
+        let mut args = PATCH_DIFF.to_vec();
+        args.extend(["--raw", "-z", "--patch"]);
+        let mut staged_args = args.clone();
+        staged_args.push("--cached");
         if old.is_some() {
-            args.push("-M");
+            staged_args.push("-M");
         }
-        args.extend(["--", &rel]);
-        if let Some(old) = &old {
-            args.push(old);
-        }
-        let staged = parse_patches(&git(&self.root, &args)?);
-        // Without the rename found, the old path's deletion comes too.
-        let staged = if staged.len() > 1 {
-            staged.into_iter().find(|p| !p.is_deletion())
-        } else {
-            staged.into_iter().next()
-        };
+        staged_args.extend(["--", &rel]);
+        staged_args.extend(old.as_deref());
+        let staged = index_patch(&git(&self.root, &staged_args)?, &rel, old.as_deref())?;
         // A replacement may have appeared since the deletion card opened.
         // Its bytes never appear in either of Git's patches.
         if entry.status == Status::Deleted || staged.as_ref().is_some_and(FilePatch::is_deletion) {
             self.check_revert_path(&entry.path, true)
                 .context("The deleted path is back on disk. Review the file list.")?;
         }
-        let mut args: Vec<&str> = PATCH_DIFF.to_vec();
         args.extend(["--", &rel]);
-        let unstaged = parse_patches(&git(&self.root, &args)?).into_iter().next();
+        let unstaged = index_patch(&git(&self.root, &args)?, &rel, None)?;
         Ok(IndexDiff {
             staged,
             unstaged,
@@ -2949,6 +2966,58 @@ mod tests {
         assert_eq!(t.index("a/x"), "staged\n");
         assert_eq!(t.read("a/x"), "working\n");
         assert_eq!(t.read("b"), TEN);
+    }
+
+    #[test]
+    fn a_rename_hunk_cannot_unstage_a_child_of_the_old_path() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.git(&["mv", "a", "b"]);
+        let disk = TEN.replacen('1', "one", 1);
+        t.write("b", &disk);
+        t.write("a/x", "only in the index\n");
+        t.git(&["add", "b", "a/x"]);
+        t.write("a/x", "on disk\n");
+        let (entry, changes) = t.changes("b");
+        assert_eq!(entry.status, Status::Renamed);
+        let result = t.repo.index_diff(&entry).and_then(|patch| {
+            t.repo
+                .toggle_hunk(&entry, &changes[0], &patch, Some(TEN), Some(&disk))
+        });
+        assert_eq!(t.index("a/x"), "only in the index\n");
+        assert_eq!(t.read("a/x"), "on disk\n");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_old_rename_hunk_cannot_unstage_the_new_file() {
+        let Some(t) = TestRepo::new(&[("a", TEN)]) else {
+            return;
+        };
+        t.git(&["mv", "a", "b"]);
+        let disk = TEN.replacen('1', "one", 1);
+        let staged = disk.replace('8', "eight");
+        t.write("b", &staged);
+        t.git(&["add", "b"]);
+        t.write("b", &disk);
+        let (entry, changes) = t.changes("b");
+        assert_eq!(entry.status, Status::Renamed);
+        t.git(&[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "--",
+            "a",
+        ]);
+        let result = t.repo.index_diff(&entry).and_then(|patch| {
+            t.repo
+                .toggle_hunk(&entry, &changes[0], &patch, Some(TEN), Some(&disk))
+        });
+        assert_eq!(t.index("b"), staged);
+        assert_eq!(t.read("b"), disk);
+        assert!(result.is_err());
     }
 
     #[test]
