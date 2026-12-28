@@ -836,30 +836,43 @@ pub(crate) fn search_toggle(
     glyph: &'static str,
     hint: &'static str,
     on: bool,
+    focused: bool,
     theme: &Theme,
     m: &Metrics,
 ) -> Stateful<Div> {
-    let button = toggle_box(id, m)
-        .w(px(m.search_tool_button_width))
-        .tooltip(Tooltip::text(hint))
-        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-            window.prevent_default()
-        });
-    if on {
-        button
-            .bg(theme.ghost_on_bg)
-            .hover(|s| s.bg(theme.ghost_on_hovered))
-            .active(|s| s.bg(theme.ghost_on_pressed))
+    let fill = div()
+        .id("fill")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.input_radius));
+    let fill = if on {
+        fill.bg(theme.ghost_on_bg)
+            .group_hover(id, |s| s.bg(theme.ghost_on_hovered))
+            .group_active(id, |s| s.bg(theme.ghost_on_pressed))
             .child(icon(glyph, m.icon_size, theme.ghost_on_text))
     } else {
-        button
-            .hover(|s| s.bg(theme.ghost_hovered))
-            .active(|s| s.bg(theme.ghost_pressed))
+        fill.group_hover(id, |s| s.bg(theme.ghost_hovered))
+            .group_active(id, |s| s.bg(theme.ghost_pressed))
             .child(
                 icon(glyph, m.icon_size, theme.ghost_text)
                     .group_hover(id, |s| s.text_color(theme.ghost_text_hovered)),
             )
-    }
+    };
+    toggle_box(id, m)
+        .w(px(m.search_tool_button_width))
+        .tooltip(Tooltip::text(hint))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .child(crate::focus_cycle::ring(
+            fill,
+            focused,
+            m.input_radius,
+            theme,
+            m,
+        ))
 }
 
 fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
@@ -913,11 +926,13 @@ impl crate::theme::QueryButtons {
             .h_full()
             .flex_shrink_0()
             .gap(px(self.gap))
-            .children(
-                buttons
-                    .into_iter()
-                    .map(|button| button.h_full().w(px(self.width)).rounded(px(self.radius))),
-            )
+            .children(buttons.into_iter().map(|button| {
+                button
+                    .h_full()
+                    .w(px(self.width))
+                    .p(px(self.inset))
+                    .pl(px(self.leading))
+            }))
     }
 }
 
@@ -982,21 +997,11 @@ impl Render for SearchTool {
             let entity = entity.clone();
             let press = entity.clone();
             let handle = &toggle_focus[which as usize];
-            let button = search_toggle(id, glyph, hint, on, &theme, &m)
+            let button = search_toggle(id, glyph, hint, on, handle.is_focused(window), &theme, &m)
                 .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)));
-            crate::focus_cycle::ring(
-                crate::focus_cycle::stop(button, handle, move |_, cx| {
-                    press.update(cx, |this, cx| this.toggle(which, cx))
-                }),
-                handle.is_focused(window),
-                if which == Toggle::Context {
-                    m.button_radius
-                } else {
-                    buttons.radius
-                },
-                &theme,
-                &m,
-            )
+            crate::focus_cycle::stop(button, handle, move |_, cx| {
+                press.update(cx, |this, cx| this.toggle(which, cx))
+            })
         };
         let chevron = {
             let entity = entity.clone();

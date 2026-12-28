@@ -3072,6 +3072,7 @@ scaled_metrics!(
     search_tool_top = SEARCH_TOOL_TOP,
     search_tool_chevron_x = SEARCH_TOOL_CHEVRON_X,
     search_tool_button_width = SEARCH_TOOL_BUTTON_WIDTH,
+    search_tool_button_inset = SEARCH_TOOL_BUTTON_INSET,
     search_tool_field_x = SEARCH_TOOL_FIELD_X,
     search_query_height = SEARCH_QUERY_HEIGHT,
     search_filter_height = SEARCH_FILTER_HEIGHT,
@@ -3447,27 +3448,32 @@ impl Metrics {
 
     pub(crate) fn query_buttons(&self, height: f32, border: gpui::Pixels) -> QueryButtons {
         let border = f32::from(border);
-        let pitch = self.search_tool_button_width + self.find_bar_toggle_gap;
-        // A taller popup field still needs a gap between adjacent buttons.
-        let width = (height - 2. * border).min(pitch - border);
+        let inner = height - 2. * border;
+        let width = inner.min(self.search_query_height - border);
+        // The popup has taller hit targets. Keep the fill square and give
+        // its trailing edge the same space as the top and bottom.
+        let extra = inner - width;
+        let inset = self.search_tool_button_inset.max(extra);
         QueryButtons {
             width,
-            gap: pitch - width,
-            radius: (self.input_radius - border).max(0.),
+            gap: self.search_query_height - width,
+            inset,
+            leading: inset - extra,
         }
     }
 
     fn windows_search(mut self, scale: f32) -> Self {
         let snap = snap_at(scale);
-        let inset = snap(metrics::SEARCH_TOOL_BUTTON_INSET * self.zoom);
+        self.search_tool_button_inset = snap(self.search_tool_button_inset);
         let icon_pitch = snap(self.search_tool_button_width);
         let left = self.island_margin + self.panel_pad_x;
         let chevron = snap(left + self.panel_pad_x);
         self.windows_panel_field(scale);
         self.find_bar_toggle = snap(self.find_bar_toggle);
-        self.find_bar_toggle_gap = snap(metrics::SEARCH_TOOL_BUTTON_GAP * self.zoom);
-        self.search_tool_button_width = icon_pitch.max(self.icon_size + 2. * inset);
-        self.search_query_height = self.search_tool_button_width + self.find_bar_toggle_gap;
+        let gap = snap(metrics::SEARCH_TOOL_BUTTON_GAP * self.zoom);
+        self.search_tool_button_width =
+            icon_pitch.max(self.icon_size + 2. * self.search_tool_button_inset);
+        self.search_query_height = self.search_tool_button_width + gap;
         self.focus_outline = snap(self.focus_outline);
         self.search_tool_top = snap(self.search_tool_top);
         self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
@@ -5352,7 +5358,8 @@ pub fn with_border<E: Styled>(mut element: E, width: Pixels) -> E {
 pub(crate) struct QueryButtons {
     pub width: f32,
     pub gap: f32,
-    pub radius: f32,
+    pub inset: f32,
+    pub leading: f32,
 }
 
 /// A line `width` wide (zoomed already) rounded to whole device pixels and
@@ -5555,9 +5562,9 @@ mod tests {
     }
 
     #[test]
-    fn inset_search_buttons_share_the_fields_corner_centres() {
-        for scale in [1., 1.25, 1.5, 2.] {
-            for zoom in [0.8, 1., 1.1, 1.2, 1.3, 1.5, 1.7, 2.] {
+    fn search_toggle_fills_fit_the_icon_and_leave_an_even_margin() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for zoom in [0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.5, 1.7, 2.] {
                 let panel = Metrics::at(zoom)
                     .windows_controls(scale)
                     .windows_search(scale);
@@ -5568,9 +5575,12 @@ mod tests {
                 ] {
                     for border in [m.control_border, m.input_focus_border] {
                         let buttons = m.query_buttons(height, gpui::px(border));
-                        assert!((m.input_radius - buttons.radius - border).abs() < 0.001);
+                        let side = height - 2. * (border + buttons.inset);
+                        let width = buttons.width - buttons.inset - buttons.leading;
+                        assert!(buttons.inset > 0. && buttons.leading >= 0.);
+                        assert!(side + 0.001 >= m.icon_size);
+                        assert!((width - side).abs() < 0.001);
                         assert!(buttons.gap + 0.001 >= border);
-                        assert!(buttons.width >= m.icon_size);
                         assert!(buttons.width <= height - 2. * border + 0.001);
                         let pitch = buttons.width + buttons.gap;
                         assert!((pitch - panel.search_query_height).abs() < 0.001);

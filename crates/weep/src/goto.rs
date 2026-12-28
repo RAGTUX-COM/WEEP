@@ -2063,7 +2063,7 @@ impl GotoPanel {
         let entity = cx.entity();
         let toggle = |id, glyph, hint, on, which| {
             let entity = entity.clone();
-            search_toggle(id, glyph, hint, on, theme, m).on_click(move |_, _, cx| {
+            search_toggle(id, glyph, hint, on, false, theme, m).on_click(move |_, _, cx| {
                 entity.update(cx, |this, cx| this.toggle_search_option(which, cx))
             })
         };
