@@ -618,6 +618,30 @@ impl Cursor {
         buffer.slice(self.selection.range())
     }
 
+    pub fn selected_or_line(&self, buffer: &Buffer) -> String {
+        if self.has_multiple() {
+            return self
+                .selections()
+                .into_iter()
+                .map(|s| {
+                    if s.is_empty() {
+                        buffer.line(buffer.offset_to_point(s.head).row)
+                    } else {
+                        buffer.slice(s.range())
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if self.selection.is_empty() {
+            let mut line = buffer.line(self.cursor_point(buffer).row);
+            line.push('\n');
+            line
+        } else {
+            self.selected_text(buffer)
+        }
+    }
+
     // ---- the set of selections ------------------------------------------
 
     /// Every selection, the primary included, in text order.
@@ -2164,6 +2188,10 @@ impl TextEditor {
         self.cursor.selected_text(&self.buffer)
     }
 
+    pub fn selected_or_line(&self) -> String {
+        self.cursor.selected_or_line(&self.buffer)
+    }
+
     pub fn commit(&mut self) {
         self.cursor.commit();
     }
@@ -3230,6 +3258,18 @@ mod tests {
             .collect();
         e.cursor.set_selections(&e.buffer, selections, 0);
         e
+    }
+
+    #[test]
+    fn copying_a_line_keeps_a_break_and_selections_keep_their_own_boundaries() {
+        let mut e = TextEditor::new("one\r\n\t🍎 two");
+        assert_eq!(e.selected_or_line(), "one\n");
+        e.move_down(false);
+        assert_eq!(e.selected_or_line(), "\t🍎 two\n");
+        e.select(6, 2);
+        assert_eq!(e.selected_or_line(), "e\n\t🍎");
+        let mixed = selected("pear\napple\npeach", &[(14, 14), (3, 1), (6, 6)]);
+        assert_eq!(mixed.selected_or_line(), "ea\napple\npeach");
     }
 
     #[test]

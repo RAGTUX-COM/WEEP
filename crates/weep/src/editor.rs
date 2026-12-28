@@ -4212,30 +4212,7 @@ impl EditorView {
     /// Fleet copies on a bare Ctrl+C). Several carets copy their selections
     /// joined by newlines.
     pub(crate) fn selected_or_line(&mut self, cx: &App) -> String {
-        self.with_buffer(cx, |c, b| {
-            let selections = c.selections();
-            if selections.len() > 1 {
-                return selections
-                    .iter()
-                    .map(|s| {
-                        if s.is_empty() {
-                            b.line(b.offset_to_point(s.head).row)
-                        } else {
-                            b.slice(s.range())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
-            if c.selection.is_empty() {
-                let row = c.cursor_point(b).row;
-                let mut line = b.line(row);
-                line.push('\n');
-                line
-            } else {
-                c.selected_text(b)
-            }
-        })
+        self.with_buffer(cx, |c, b| c.selected_or_line(b))
     }
 
     // ---- mouse ----------------------------------------------------------
