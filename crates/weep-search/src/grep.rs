@@ -73,15 +73,32 @@ pub struct Results {
 }
 
 impl Results {
-    /// Runs `query` (see [`GrepQuery::search`]).
+    /// Search with the supplied text for open files and disk contents for the rest.
     pub fn search(query: GrepQuery, root: &Path, overrides: &[(PathBuf, String)]) -> Results {
-        let (files, truncated) = query.scan(root, overrides);
-        Results {
+        let open = |path: &Path| {
+            overrides
+                .iter()
+                .find(|(p, _)| p == path)
+                .map(|(_, text)| text.clone())
+        };
+        Self::search_with(query, root, &open, &|| false).unwrap()
+    }
+
+    /// Ask for open text only when a file is reached. Cancellation discards
+    /// the whole page, so a stopped search cannot be mistaken for a full one.
+    pub fn search_with(
+        query: GrepQuery,
+        root: &Path,
+        open: &dyn Fn(&Path) -> Option<String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Results> {
+        let (files, truncated) = query.scan(root, open, cancelled)?;
+        Some(Results {
             query: Some(query),
             count: files.iter().map(FileMatches::count).sum(),
             files: files.into(),
             truncated,
-        }
+        })
     }
 
     pub fn files(&self) -> &[FileMatches] {
@@ -179,10 +196,16 @@ impl Replacement {
     }
 }
 
-/// A file's text as the search reads it: none for a binary file (a NUL in
-/// the first 8 KB), one that is not UTF-8, or, unless `big` is on, one past
-/// [`BIG_FILE_BYTES`].
-pub(crate) fn read_text(file: &ignore::DirEntry, big: bool) -> Option<String> {
+/// An open document takes precedence. On disk, skip binary files, invalid
+/// UTF-8 and files larger than `BIG_FILE_BYTES` unless big files are enabled.
+pub(crate) fn read_text(
+    file: &ignore::DirEntry,
+    big: bool,
+    open: &dyn Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    if let Some(text) = open(file.path()) {
+        return Some(text);
+    }
     if !big
         && file
             .metadata()
@@ -377,15 +400,23 @@ impl GrepQuery {
     /// Searches `text` (one file's contents); rows are 0-based.
     pub fn search_text(&self, text: &str) -> Vec<LineMatch> {
         let mut unlimited = usize::MAX;
-        self.scan_text(text, &mut unlimited).0
+        self.scan_text(text, &mut unlimited, &|| false).unwrap().0
     }
 
-    fn scan_text(&self, text: &str, remaining: &mut usize) -> (Vec<LineMatch>, bool) {
+    fn scan_text(
+        &self,
+        text: &str,
+        remaining: &mut usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<(Vec<LineMatch>, bool)> {
         let context = self.options.context;
         let mut before = std::collections::VecDeque::<(usize, &str)>::new();
         let mut after = 0;
         let mut lines = Vec::new();
         for (row, raw) in text.split('\n').enumerate() {
+            if cancelled() {
+                return None;
+            }
             let line = raw.strip_suffix('\r').unwrap_or(raw);
             // Look one match ahead: exactly filling a page isn't truncation.
             let mut ranges = self.find_up_to(line, remaining.saturating_add(1));
@@ -400,7 +431,7 @@ impl GrepQuery {
                 }));
                 after = context;
             } else if more {
-                return (lines, true);
+                return Some((lines, true));
             } else if after > 0 {
                 after -= 1;
             } else {
@@ -418,52 +449,42 @@ impl GrepQuery {
                 ranges,
             });
             if more {
-                return (lines, true);
+                return Some((lines, true));
             }
         }
-        (lines, false)
+        Some((lines, false))
     }
 
-    /// Searches every text file under the root (or the options' `path`),
-    /// honouring `.gitignore`, `files.exclude` and the mask, skipping binary
-    /// files (a NUL in the first 8 KB) and, unless asked, big ones. Files are
-    /// visited in path order; the result holds at most `limit` matches.
-    /// `overrides` supplies the current text of files open in the editor,
-    /// whose unsaved contents must be searched instead of the disk's.
-    pub fn search(&self, root: &Path, overrides: &[(PathBuf, String)]) -> Vec<FileMatches> {
-        self.scan(root, overrides).0
-    }
-
-    fn scan(&self, root: &Path, overrides: &[(PathBuf, String)]) -> (Vec<FileMatches>, bool) {
+    fn scan(
+        &self,
+        root: &Path,
+        open: &dyn Fn(&Path) -> Option<String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<(Vec<FileMatches>, bool)> {
+        if cancelled() {
+            return None;
+        }
         let start = if self.options.path.trim().is_empty() {
             root.to_path_buf()
         } else {
             root.join(self.options.path.trim())
         };
-        let open: std::collections::HashMap<_, _> = overrides
-            .iter()
-            .map(|(p, t)| (p.as_path(), t.as_str()))
-            .collect();
         let mut out = Vec::new();
         let mut remaining = match self.options.limit {
             0 => usize::MAX,
             limit => limit,
         };
         for file in sorted_files(&start, &self.options.exclude) {
+            if cancelled() {
+                return None;
+            }
             if !self.mask_allows(&file.file_name().to_string_lossy()) {
                 continue;
             }
-            let disk;
-            let text = if let Some(&text) = open.get(file.path()) {
-                text
-            } else {
-                let Some(contents) = read_text(&file, self.options.search_big_files) else {
-                    continue;
-                };
-                disk = contents;
-                &disk
+            let Some(text) = read_text(&file, self.options.search_big_files, open) else {
+                continue;
             };
-            let (lines, more) = self.scan_text(text, &mut remaining);
+            let (lines, more) = self.scan_text(&text, &mut remaining, cancelled)?;
             if !lines.is_empty() {
                 out.push(FileMatches {
                     path: file.into_path(),
@@ -471,10 +492,10 @@ impl GrepQuery {
                 });
             }
             if more {
-                return (out, true);
+                return Some((out, true));
             }
         }
-        (out, false)
+        Some((out, false))
     }
 
     /// Recheck the listed matches in the current text. An unrelated edit
@@ -638,15 +659,19 @@ mod tests {
     fn a_page_can_end_in_context_but_never_in_an_unlisted_hit() {
         let g = q("hit", |o| o.context = 2);
         let mut remaining = 1;
-        let (lines, more) = g.scan_text("a\nhit\nb\nhit", &mut remaining);
+        let (lines, more) = g
+            .scan_text("a\nhit\nb\nhit", &mut remaining, &|| false)
+            .unwrap();
         assert!(more);
         assert_eq!(lines.iter().map(|l| l.row).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(remaining, 0);
-        let (lines, more) = g.scan_text("a\nhit", &mut remaining);
+        let (lines, more) = g.scan_text("a\nhit", &mut remaining, &|| false).unwrap();
         assert!(lines.is_empty());
         assert!(more);
         remaining = 2;
-        let (lines, more) = g.scan_text("hit hit\nb\nc\nd", &mut remaining);
+        let (lines, more) = g
+            .scan_text("hit hit\nb\nc\nd", &mut remaining, &|| false)
+            .unwrap();
         assert!(!more);
         assert_eq!(lines.last().unwrap().text, "c");
         assert_eq!(remaining, 0);
@@ -1100,6 +1125,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_search_returns_no_partial_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            fs::write(root.join(name), "apple").unwrap();
+        }
+        let reads = std::cell::Cell::new(0);
+        let open = |_: &Path| {
+            reads.set(reads.get() + 1);
+            Some("pear\n".repeat(4))
+        };
+        let query = q("pear", |o| o.limit = 3);
+        let first = Results::search_with(query.clone(), root, &open, &|| false).unwrap();
+        assert_eq!(reads.get(), 1);
+        assert!(first.truncated());
+        reads.set(0);
+        let stop = || reads.get() > 0;
+        assert!(Results::search_with(query, root, &open, &stop).is_none());
+        assert_eq!(reads.get(), 1);
+
+        reads.set(0);
+        let query = q("pear", |_| {});
+        let stop = || reads.get() == 2;
+        assert!(Results::search_with(query, root, &open, &stop).is_none());
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
     fn each_page_is_a_prefix_of_the_same_path_order() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1129,21 +1182,23 @@ mod tests {
         fs::write(root.join("b.txt"), "needle three\n").unwrap();
         fs::write(root.join("bin.dat"), b"need\0le").unwrap();
         let g = q("needle", |o| o.limit = 100);
-        let found = g.search(root, &[]);
+        let results = Results::search(g, root, &[]);
+        let found = results.files();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].path, root.join("b.txt"));
         assert_eq!(found[1].lines.len(), 2);
         let g = q("needle", |o| o.mask = "*.rs".into());
-        assert_eq!(g.search(root, &[]).len(), 1);
+        assert_eq!(Results::search(g, root, &[]).files().len(), 1);
         let g = q("needle", |o| o.limit = 1);
-        let found = g.search(root, &[]);
+        let results = Results::search(g, root, &[]);
+        let found = results.files();
         assert_eq!(found.iter().map(|f| f.lines.len()).sum::<usize>(), 1);
         // An open file's unsaved text replaces the disk's.
         let g = q("fresh", |_| {});
-        let found = g.search(root, &[(root.join("b.txt"), "fresh\n".into())]);
-        assert_eq!(found.len(), 1);
+        let found = Results::search(g, root, &[(root.join("b.txt"), "fresh\n".into())]);
+        assert_eq!(found.files().len(), 1);
         let g = q("needle", |o| o.path = "src".into());
-        assert_eq!(g.search(root, &[]).len(), 1);
+        assert_eq!(Results::search(g, root, &[]).files().len(), 1);
     }
 
     /// The `path` forms Fleet's "In folder" field took: a file searched on
@@ -1158,10 +1213,10 @@ mod tests {
         fs::write(root.join("src/deep/b.rs"), "needle\n").unwrap();
         fs::write(dir.path().join("outside.rs"), "needle\n").unwrap();
         let found = |path: &str| -> Vec<PathBuf> {
-            q("needle", |o| o.path = path.into())
-                .search(&root, &[])
-                .into_iter()
-                .map(|f| f.path)
+            Results::search(q("needle", |o| o.path = path.into()), &root, &[])
+                .files()
+                .iter()
+                .map(|f| f.path.clone())
                 .collect()
         };
         assert_eq!(
@@ -1178,7 +1233,7 @@ mod tests {
             o.path = "src/a.rs".into();
             o.mask = "*.txt".into();
         });
-        assert!(g.search(&root, &[]).is_empty());
+        assert!(Results::search(g, &root, &[]).is_empty());
     }
 
     #[test]

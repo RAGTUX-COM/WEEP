@@ -23,7 +23,7 @@ use crate::files::sorted_files;
 use crate::grep::{read_text, FileMatches, LineMatch};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The patterns with no `weep.todo.patterns` setting.
 pub const DEFAULT_PATTERNS: [&str; 2] = [r"\btodo\b.*", r"\bfixme\b.*"];
@@ -344,14 +344,14 @@ pub fn scan_file(
     })
 }
 
-/// Every TODO under `root`, files in path order. `overrides` holds the open
+/// Every TODO under `root`, files in path order. `open` supplies open
 /// documents' text by path. `None` once `cancelled` says so (it is asked
 /// before each file).
 pub fn scan(
     root: &Path,
     patterns: &TodoPatterns,
     options: &ScanOptions,
-    overrides: &[(PathBuf, String)],
+    open: &dyn Fn(&Path) -> Option<String>,
     comments: &dyn Fn(&Path, &str) -> Comments,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<FileMatches>> {
@@ -360,18 +360,10 @@ pub fn scan(
         if cancelled() {
             return None;
         }
-        let path = file.path();
-        let disk;
-        let text = if let Some((_, text)) = overrides.iter().find(|(p, _)| p == path) {
-            text
-        } else {
-            let Some(contents) = read_text(&file, options.search_big_files) else {
-                continue;
-            };
-            disk = contents;
-            &disk
+        let Some(text) = read_text(&file, options.search_big_files, open) else {
+            continue;
         };
-        if let Some(found) = scan_file(patterns, path, text, comments) {
+        if let Some(found) = scan_file(patterns, file.path(), &text, comments) {
             out.push(found);
         }
     }
@@ -400,6 +392,7 @@ pub fn put_file(files: &mut Vec<FileMatches>, path: &Path, found: Option<FileMat
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     fn patterns(p: &[&str]) -> TodoPatterns {
         TodoPatterns::new(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
@@ -568,7 +561,15 @@ mod tests {
         };
         let p = TodoPatterns::default();
         // Git's own folder is never walked; `.gitignore` is a file with no TODO.
-        let found = scan(root, &p, &ScanOptions::default(), &[], &comments, &|| false).unwrap();
+        let found = scan(
+            root,
+            &p,
+            &ScanOptions::default(),
+            &|_| None,
+            &comments,
+            &|| false,
+        )
+        .unwrap();
         let paths: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, [root.join("notes.txt"), root.join("src/a.rs")]);
         assert_eq!(found[1].lines.len(), 1);
@@ -578,12 +579,13 @@ mod tests {
             exclude: vec!["notes.txt".into()],
             ..Default::default()
         };
-        let open = [(root.join("src/b.rs"), "// FIXME now\n".to_string())];
+        let open =
+            |path: &Path| (path == root.join("src/b.rs")).then(|| "// FIXME now\n".to_string());
         let found = scan(root, &p, &options, &open, &comments, &|| false).unwrap();
         let paths: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, [root.join("src/a.rs"), root.join("src/b.rs")]);
         // Cancelled.
-        assert!(scan(root, &p, &options, &[], &comments, &|| true).is_none());
+        assert!(scan(root, &p, &options, &|_| None, &comments, &|| true).is_none());
         // One file.
         let one = scan_file(&p, &root.join("x.rs"), "// todo\n", &comments).unwrap();
         assert_eq!(one.count(), 1);

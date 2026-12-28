@@ -224,7 +224,7 @@ impl TodoTool {
                         &root,
                         &patterns,
                         &options,
-                        &overrides,
+                        &|path| overrides.get(path).map(ToString::to_string),
                         &comments_of,
                         &|| cancel.load(Ordering::Relaxed),
                     )

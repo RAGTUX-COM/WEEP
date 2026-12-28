@@ -31,7 +31,7 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
     PathPromptOptions, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -95,8 +95,8 @@ enum Filter {
     Folder,
 }
 
-/// Supplies the open documents' current text, by path.
-pub type Overrides = Rc<dyn Fn(&mut App) -> Vec<(PathBuf, String)>>;
+/// Snapshot the ropes on the UI thread. Only flatten documents the search reads.
+pub type Overrides = Rc<dyn Fn(&mut App) -> HashMap<PathBuf, weep_text::Rope>>;
 
 pub struct SearchTool {
     /// The stops besides the fields and the list (`focus_cycle.rs`): Aa,

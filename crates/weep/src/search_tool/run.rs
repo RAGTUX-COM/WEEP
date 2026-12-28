@@ -1,16 +1,17 @@
 use super::Overrides;
 use gpui::{AppContext, Context, Task};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use weep_search::{GrepOptions, GrepQuery, Results};
 
-/// Both search surfaces drop the old task and its actionable results as soon
-/// as a field changes, including the time spent waiting for the next key.
+/// Dropping the task cancels a pending delay. The worker checks a weak
+/// reference to stop a synchronous walk that has already started.
 #[derive(Default)]
 pub(crate) struct SearchRun {
     pub results: Results,
     pub error: Option<String>,
-    pending: Option<Task<()>>,
+    pending: Option<(Task<()>, Arc<()>)>,
 }
 
 impl SearchRun {
@@ -33,6 +34,8 @@ impl SearchRun {
         }
         let root = root.to_path_buf();
         let overrides = overrides.clone();
+        let active = Arc::new(());
+        let owner = Arc::downgrade(&active);
         let task = cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor()
@@ -42,13 +45,21 @@ impl SearchRun {
             let documents = cx.update(|cx| overrides(cx));
             let found = cx
                 .background_spawn(async move {
-                    GrepQuery::new(&text, options).map(|q| Results::search(q, &root, &documents))
+                    GrepQuery::new(&text, options).map(|query| {
+                        Results::search_with(
+                            query,
+                            &root,
+                            &|path| documents.get(path).map(ToString::to_string),
+                            &|| owner.strong_count() == 0,
+                        )
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let mut run = Self::default();
                 match found {
-                    Ok(results) => run.results = results,
+                    Ok(Some(results)) => run.results = results,
+                    Ok(None) => return,
                     Err(error) => run.error = Some(error),
                 }
                 done(this, run, cx);
@@ -56,7 +67,7 @@ impl SearchRun {
             });
         });
         Self {
-            pending: Some(task),
+            pending: Some((task, active)),
             ..Self::default()
         }
     }

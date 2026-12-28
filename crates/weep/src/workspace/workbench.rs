@@ -124,14 +124,14 @@ impl Workspace {
         let ws = cx.weak_entity();
         Rc::new(move |cx| {
             let Some(ws) = ws.upgrade() else {
-                return Vec::new();
+                return HashMap::new();
             };
             ws.read(cx)
                 .documents
                 .iter()
                 .filter_map(|d| {
                     let d = d.read(cx);
-                    Some((d.path.clone()?, d.buffer.text()))
+                    Some((d.path.clone()?, d.buffer.rope().clone()))
                 })
                 .collect()
         })
