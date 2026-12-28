@@ -2652,12 +2652,18 @@ impl DiffView {
                             .child(number(side).mr(px(columns.old_gap))),
                         (None, None) => d,
                     });
-                // The change's checkbox on its first row, in the new side's
-                // number column (a deletion's empty new side too): it stages
-                // or unstages that change alone; its tooltip "Add" (hunk-03).
                 let hunk_box = match (*hunk, entry.is_some() && !self.merging()) {
                     (Some(h), true) => {
                         let state = self.hunk_state(card, h);
+                        let (action, tip): (&str, SharedString) = match state {
+                            Ok(CheckState::Off) => ("add", "Add".into()),
+                            Ok(CheckState::All) => ("unstage", "Unstage".into()),
+                            Ok(CheckState::Some) => (
+                                "replace",
+                                "Replace staged changes with the working copy".into(),
+                            ),
+                            Err(reason) => ("disabled", reason.to_owned().into()),
+                        };
                         Some(
                             crate::checkbox::square(
                                 state.unwrap_or(CheckState::Off),
@@ -2666,20 +2672,10 @@ impl DiffView {
                                 m,
                             )
                             .id(ElementId::NamedInteger(
-                                format!("diff-hunk-{card}").into(),
+                                format!("diff-hunk-{card}-{action}").into(),
                                 r as u64,
                             ))
-                            .tooltip(Tooltip::text(
-                                match state {
-                                    Ok(CheckState::All) => "Unstage",
-                                    Ok(CheckState::Some) => {
-                                        "Replace staged changes with the working copy"
-                                    }
-                                    Ok(CheckState::Off) => "Add",
-                                    Err(reason) => reason,
-                                }
-                                .to_owned(),
-                            ))
+                            .tooltip(Tooltip::text(tip))
                             .when(state.is_ok(), |d| {
                                 d.cursor_pointer().on_click(move |_, _, cx| {
                                     stage.update(cx, |this, cx| {
