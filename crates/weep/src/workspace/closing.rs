@@ -448,12 +448,17 @@ impl Workspace {
                         return;
                     }
                 }
-                for id in close.to_close(&this.open_tabs(cx)) {
+                let open = this.open_tabs(cx);
+                let tabs = close.to_close(&open);
+                for &id in &tabs {
                     if let Some((p, ix)) = this.tab_place(id) {
                         this.remove_tab(p, ix, cx);
                     } else {
                         this.remove_docked(id, cx);
                     }
+                }
+                if answer == Answer::Discard {
+                    this.prune_discarding(&would_lose(&open, &tabs), cx);
                 }
                 this.after_activate(cx);
             },
@@ -1359,6 +1364,28 @@ mod tests {
         // A tab that is gone is skipped.
         assert_eq!(close.to_close(&[tab(2, 20, false)]), vec![2]);
         assert!(close.to_close(&[]).is_empty());
+    }
+
+    #[test]
+    fn discarding_the_last_view_releases_only_the_confirmed_buffers() {
+        let open = [
+            tab(1, 10, true),
+            tab(2, 20, true),
+            tab(3, 30, false),
+            tab(4, 40, true),
+        ];
+        let close = Close::new(&open, vec![1, 2, 3]);
+        let discard = |tabs: &[OpenTab<u32>]| would_lose(tabs, &close.to_close(tabs));
+        assert_eq!(discard(&open), [10, 20]);
+        // A new split still shows 20 and 30 was edited while the prompt was up.
+        let now = [
+            open[0],
+            open[1],
+            tab(3, 30, true),
+            open[3],
+            tab(5, 20, true),
+        ];
+        assert_eq!(discard(&now), [10]);
     }
 
     fn released(documents: &[u32], owed: &[u32]) -> Released<u32> {

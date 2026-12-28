@@ -1089,11 +1089,6 @@ impl Workspace {
         Some(TornTab { path, text, caret })
     }
 
-    /// The tabs of this window that show `document`.
-    fn tabs_showing(&self, document: &Entity<Document>, cx: &App) -> usize {
-        self.tabs_showing_except(document, &[], cx)
-    }
-
     /// The tabs of this window but `except` that show `document`.
     fn tabs_showing_except(
         &self,
@@ -1155,25 +1150,18 @@ impl Workspace {
     /// nothing (their unsaved text went with them). A window whose last
     /// tab left closes, as Fleet's does.
     fn tabs_torn_off(&mut self, ids: &[EntityId], cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
         for &id in ids {
             let Some((p, ix)) = self.tab_place(id) else {
                 continue;
             };
-            let document = self.panes[p].tabs[ix]
-                .editor()
-                .map(|editor| editor.read(cx).document.clone());
-            self.remove_tab(p, ix, cx);
-            // Its unsaved text went with it: the document is not kept for it
-            // here, where auto save would write it under the new window's.
-            if let Some(document) = document.filter(|d| self.tabs_showing(d, cx) == 0) {
-                if self.documents.contains(&document) {
-                    self.documents.retain(|d| *d != document);
-                    if let Some(path) = document.read(cx).path.clone() {
-                        self.smart_document_closed(&path);
-                    }
-                }
+            if let Some(editor) = self.panes[p].tabs[ix].editor() {
+                moved.push(editor.read(cx).document.entity_id());
             }
+            self.remove_tab(p, ix, cx);
         }
+        // Only the new window may autosave text that moved there with its last view.
+        self.prune_discarding(&moved, cx);
         if tiling::torn_closes(self.every_tab().count()) {
             // As the close button: what else the window holds is asked about.
             self.close_window_command(cx);

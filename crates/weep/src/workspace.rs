@@ -1970,7 +1970,11 @@ impl Workspace {
     }
 
     /// Drops the documents no tab shows any more (their server hears `didClose`).
-    fn prune_documents(&mut self, cx: &Context<Self>) {
+    fn prune_documents(&mut self, cx: &mut Context<Self>) {
+        self.prune_discarding(&[], cx);
+    }
+
+    fn prune_discarding(&mut self, discarded: &[EntityId], cx: &mut Context<Self>) {
         let shown: Vec<Entity<Document>> = self
             .every_tab()
             .filter_map(|t| t.editor())
@@ -1979,18 +1983,23 @@ impl Workspace {
         // A document no tab shows stays while it holds edits: a change
         // reverted from the Changed Files tab edits the file's document
         // and leaves it unsaved, as Fleet does (auto save writes it).
-        let kept = |d: &Entity<Document>| shown.contains(d) || d.read(cx).is_dirty();
-        let gone: Vec<PathBuf> = self
-            .documents
-            .iter()
-            .filter(|d| !kept(d))
-            .filter_map(|d| d.read(cx).path.clone())
-            .collect();
-        self.documents.retain(|d| kept(d));
-        for path in gone {
+        let mut gone = Vec::new();
+        self.documents.retain(|d| {
+            let doc = d.read(cx);
+            if shown.contains(d) || (doc.is_dirty() && !discarded.contains(&d.entity_id())) {
+                return true;
+            }
+            if let Some(path) = doc.path.clone() {
+                gone.push((path, doc.is_dirty()));
+            }
+            false
+        });
+        for (path, dirty) in gone {
             self.smart_document_closed(&path);
-            // The HTTP client: a response document's file goes with its tab.
             self.http_document_closed(&path, cx);
+            if dirty {
+                self.tools_forget_document(path, cx);
+            }
         }
     }
 

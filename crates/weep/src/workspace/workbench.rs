@@ -1246,11 +1246,7 @@ impl Workspace {
             };
             match event {
                 DocumentEvent::StatusChanged => return,
-                DocumentEvent::Changed => {
-                    for search in this.searches.values() {
-                        search.update(cx, |tool, cx| tool.file_edited(&path, cx));
-                    }
-                }
+                DocumentEvent::Changed => this.search_text_changed(&path, cx),
                 DocumentEvent::Saved => {
                     let name = path.file_name().and_then(|name| name.to_str());
                     if matches!(name, Some(".gitignore" | ".ignore")) {
@@ -1258,11 +1254,7 @@ impl Workspace {
                     }
                 }
             }
-            let Some(view) = this
-                .changed_files_tab(cx)
-                .map(|(_, _, v)| v)
-                .or_else(|| this.docked_changed_files(cx).map(|(_, v)| v))
-            else {
+            let Some(view) = this.live_diff(cx) else {
                 return;
             };
             let doc = doc.read(cx);
@@ -1275,6 +1267,25 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn live_diff(&self, cx: &App) -> Option<Entity<DiffView>> {
+        self.changed_files_tab(cx)
+            .map(|(_, _, v)| v)
+            .or_else(|| self.docked_changed_files(cx).map(|(_, v)| v))
+    }
+
+    fn search_text_changed(&self, path: &Path, cx: &mut Context<Self>) {
+        for search in self.searches.values() {
+            search.update(cx, |tool, cx| tool.file_edited(path, cx));
+        }
+    }
+
+    pub(super) fn tools_forget_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.search_text_changed(&path, cx);
+        if let Some(view) = self.live_diff(cx) {
+            view.update(cx, |v, cx| v.set_document(path, None, cx));
+        }
     }
 
     fn document_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
