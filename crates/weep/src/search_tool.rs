@@ -445,37 +445,6 @@ impl SearchTool {
         cx.notify();
     }
 
-    /// The folder button of "In folder": the platform's folder picker; a
-    /// folder inside the workspace is written relative to it.
-    fn pick_scope(&mut self, cx: &mut Context<Self>) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        let root = self.root.clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let text = path
-                .strip_prefix(&root)
-                .map(Path::to_path_buf)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let _ = this.update(cx, |this, cx| {
-                this.scope.update(cx, |s, cx| s.set_text_at_end(&text, cx));
-                this.search(false, cx);
-            });
-        })
-        .detach();
-    }
-
     /// Alt+Up: the query before (Fleet's `go-to-prev-history-item`).
     fn history_prev(&mut self, _: &GoToPrevHistoryItem, _: &mut Window, cx: &mut Context<Self>) {
         let current = self.query_text(cx);
@@ -820,6 +789,61 @@ impl SearchTool {
     }
 }
 
+pub(crate) fn mask_field(field: &Entity<TextInput>) -> Stateful<Div> {
+    div()
+        .id("search-mask-field")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .tooltip(Tooltip::with_detail(
+            "File mask",
+            "*.js, !*.test.js, !tests/**",
+        ))
+        .child(field.clone())
+}
+
+pub(crate) fn folder_button(
+    root: &Path,
+    field: &Entity<TextInput>,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
+    let root = root.to_path_buf();
+    let field = field.downgrade();
+    toggle_box("search-scope-pick", m)
+        .hover(|s| s.bg(theme.ghost_hovered))
+        .tooltip(Tooltip::text("Choose Folder"))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .on_click(move |_, _, cx| {
+            let answer = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            let root = root.clone();
+            let field = field.clone();
+            cx.spawn(async move |cx| {
+                let Ok(Ok(Some(paths))) = answer.await else {
+                    return;
+                };
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                let text = weep_search::scope_text(&root, path)
+                    .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+                let _ = field.update(cx, |input, cx| {
+                    input.set_text_at_end(&text, cx);
+                    cx.emit(InputEvent::Changed);
+                });
+            })
+            .detach();
+        })
+        .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary))
+}
+
 fn toggle_box(id: &'static str, m: &Metrics) -> Stateful<Div> {
     div()
         .id(id)
@@ -1072,34 +1096,18 @@ impl Render for SearchTool {
                 })
         });
         let scope_row = self.scope_on.then(|| {
-            let pick = entity.clone();
             field_row(None).flex_shrink_0().child(
                 input_frame(&self.scope)
                     .h(px(m.search_filter_height))
                     .child(div().flex_1().min_w_0().h_full().child(self.scope.clone()))
-                    .child(
-                        div()
-                            .id("search-scope-pick")
-                            .size(px(m.find_bar_toggle))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(m.button_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.ghost_hovered))
-                            .on_click(move |_, _, cx| {
-                                pick.update(cx, |this, cx| this.pick_scope(cx))
-                            })
-                            .child(icon("weep/folder-outline", m.icon_size, theme.icon_primary)),
-                    ),
+                    .child(folder_button(&self.root, &self.scope, &theme, &m)),
             )
         });
         let mask_row = self.mask_on.then(|| {
             field_row(None).flex_shrink_0().child(
                 input_frame(&self.mask)
                     .h(px(m.search_filter_height))
-                    .child(div().flex_1().min_w_0().h_full().child(self.mask.clone())),
+                    .child(mask_field(&self.mask)),
             )
         });
         let (counter, counter_color) = self.counter(&theme, cx);

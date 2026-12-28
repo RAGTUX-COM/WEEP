@@ -27,7 +27,9 @@ use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
 use crate::scrollbar::popup_scrollbar;
-use crate::search_tool::{frame, toggle_button, Location, Overrides, SearchRun, SearchSeed};
+use crate::search_tool::{
+    folder_button, frame, mask_field, toggle_button, Location, Overrides, SearchRun, SearchSeed,
+};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -2165,11 +2167,7 @@ impl GotoPanel {
                     frame(folder_focused, window, theme, m)
                         .pl(px(m.goto_pad))
                         .child(div().flex_1().min_w_0().h_full().child(s.folder.clone()))
-                        .child(icon(
-                            "expui/nodes/folder",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
+                        .child(folder_button(&self.sources.root, &s.folder, theme, m)),
                 )
                 .child(
                     frame(mask_focused, window, theme, m)
@@ -2177,7 +2175,7 @@ impl GotoPanel {
                         .w(px(m.search_mask_width))
                         .max_w(gpui::relative(0.5))
                         .pl(px(m.goto_pad))
-                        .child(div().flex_1().min_w_0().h_full().child(s.mask.clone())),
+                        .child(mask_field(&s.mask)),
                 )
                 .into_any_element(),
         );
