@@ -354,7 +354,7 @@ fn save_plan<Id: Copy + PartialEq>(
 
 /// `path` with its links resolved; for a file that is not there, those of
 /// its folder.
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize()
         .or_else(|_| {
             let name = path.file_name().unwrap_or_default();
@@ -889,7 +889,7 @@ fn open_windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
         .collect()
 }
 
-fn documents_elsewhere(but: EntityId, cx: &App) -> impl Iterator<Item = &Document> {
+pub(super) fn documents_elsewhere(but: EntityId, cx: &App) -> impl Iterator<Item = &Document> {
     open_windows(cx)
         .into_iter()
         .filter(move |(_, w)| w.entity_id() != but)
@@ -899,22 +899,6 @@ fn documents_elsewhere(but: EntityId, cx: &App) -> impl Iterator<Item = &Documen
 
 pub(super) fn shown_elsewhere(path: &Path, but: EntityId, cx: &App) -> bool {
     documents_elsewhere(but, cx).any(|doc| doc.path.as_deref() == Some(path))
-}
-
-/// A replace in one window must not write under another window's edits.
-/// Collect once for the whole batch, including files moved to their own window.
-pub(super) fn check_other_edits(but: EntityId, cx: &App) -> impl Fn(&Path) -> anyhow::Result<()> {
-    let paths: std::collections::HashSet<_> = documents_elsewhere(but, cx)
-        .filter(|doc| doc.is_dirty())
-        .filter_map(|doc| doc.path.as_deref().map(canonical))
-        .collect();
-    move |path| {
-        anyhow::ensure!(
-            paths.is_empty() || !paths.contains(&canonical(path)),
-            "Unsaved changes in another window"
-        );
-        Ok(())
-    }
 }
 
 impl Workspace {
