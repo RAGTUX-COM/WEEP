@@ -76,21 +76,34 @@ impl Tree {
                 .map(|i| (i, 0)),
             Location::Hit { path, row, start } => {
                 let target = files.iter().position(|f| f.path == path)?;
-                self.rows.iter().enumerate().find_map(|(i, r)| {
-                    let (file, line, range) = r.position(0)?;
-                    let at = &files[file].lines[line];
-                    if file != target || at.row != row {
-                        return None;
-                    }
-                    if self.layout.context {
+                // An edit may remove the current hit. Prefer a neighbour
+                // on the same line, then the nearest line of this file.
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, result)| {
+                        let (file, line, range) = result.position(0)?;
+                        if file != target {
+                            return None;
+                        }
+                        let at = &files[file].lines[line];
+                        let occurrence = if self.layout.context {
+                            at.ranges
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, r)| r.start.abs_diff(start))
+                                .map_or(0, |(k, _)| k)
+                        } else {
+                            0
+                        };
+                        let byte = at.ranges.get(range + occurrence).map_or(0, |r| r.start);
                         Some((
-                            i,
-                            at.ranges.iter().position(|r| r.start == start).unwrap_or(0),
+                            (at.row.abs_diff(row), byte.abs_diff(start)),
+                            (i, occurrence),
                         ))
-                    } else {
-                        (at.ranges[range].start == start).then_some((i, 0))
-                    }
-                })
+                    })
+                    .min_by_key(|(distance, _)| *distance)
+                    .map(|(_, pos)| pos)
             }
         }
     }
@@ -198,6 +211,24 @@ mod tests {
         assert_eq!(tree.next_hit(&files, true), Some((4, 0)));
         tree.branch(&files, root, false);
         assert_eq!(tree.cursor(), Some(0));
+    }
+
+    #[test]
+    fn editing_the_selected_hit_keeps_the_other_one_on_that_line() {
+        let root = Path::new("project");
+        for context in [false, true] {
+            let mut files = files();
+            let mut tree = Tree::default();
+            tree.layout.context = context;
+            tree.rebuild(&files, root, None);
+            tree.advance(&files, false);
+            assert_eq!(tree.hit_number(), Some(4));
+            let selected = tree.location(&files);
+            files[1].lines[0].ranges.pop();
+            tree.rebuild(&files, root, selected);
+            assert_eq!(tree.hit_number(), Some(3));
+            assert_eq!(tree.occurrence, 0);
+        }
     }
 
     #[test]

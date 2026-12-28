@@ -1238,21 +1238,31 @@ impl Workspace {
         view.update(cx, |v, cx| v.set_document(path, now, cx));
     }
 
-    /// The Changed Files tab follows `doc`'s edits (a card shows the open
-    /// document's text, as Fleet's does).
-    pub(super) fn diff_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+    /// Search and Changed Files follow the document once, even in a split.
+    pub(super) fn tools_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
         cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
-            if !matches!(event, DocumentEvent::Changed | DocumentEvent::Saved) {
-                return;
-            }
-            let view = match this.changed_files_tab(cx) {
-                Some((_, _, view)) => view,
-                None => match this.docked_changed_files(cx) {
-                    Some((_, view)) => view,
-                    None => return,
-                },
-            };
             let Some(path) = doc.read(cx).path.clone() else {
+                return;
+            };
+            match event {
+                DocumentEvent::StatusChanged => return,
+                DocumentEvent::Changed => {
+                    for search in this.searches.values() {
+                        search.update(cx, |tool, cx| tool.file_edited(&path, cx));
+                    }
+                }
+                DocumentEvent::Saved => {
+                    let name = path.file_name().and_then(|name| name.to_str());
+                    if matches!(name, Some(".gitignore" | ".ignore")) {
+                        this.refresh_searches(cx);
+                    }
+                }
+            }
+            let Some(view) = this
+                .changed_files_tab(cx)
+                .map(|(_, _, v)| v)
+                .or_else(|| this.docked_changed_files(cx).map(|(_, v)| v))
+            else {
                 return;
             };
             let doc = doc.read(cx);

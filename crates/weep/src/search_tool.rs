@@ -126,6 +126,7 @@ pub struct SearchTool {
     history: QueryHistory,
     run: SearchRun,
     stale: bool,
+    edited: HashSet<PathBuf>,
     limit: usize,
     tree: Tree,
     resume: Option<Location>,
@@ -193,6 +194,7 @@ impl SearchTool {
             history: QueryHistory::default(),
             run: SearchRun::default(),
             stale: false,
+            edited: HashSet::new(),
             limit: FIRST_PAGE,
             tree: Tree::default(),
             resume: None,
@@ -284,6 +286,7 @@ impl SearchTool {
 
     fn start_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         self.stale = false;
+        self.edited.clear();
         self.tree.rows.clear();
         self.tui_reveal = None;
         self.run = SearchRun::start(
@@ -293,21 +296,31 @@ impl SearchTool {
             self.options(cx),
             debounce,
             cx,
-            |this, run, cx| {
-                let text = this.query_text(cx);
-                if run.error.is_none() && this.history.shown() != Some(text.as_str()) {
-                    this.history.record(&text);
-                }
-                let open = this.run.finish(run, cx);
-                let location = this.resume.take();
-                this.tree
-                    .rebuild(this.run.results.files(), &this.root, location);
-                this.reveal(cx);
-                if let Some(split) = open {
-                    this.open_hit(split, cx);
-                }
-            },
+            Self::finish_search,
         );
+    }
+
+    fn finish_search(&mut self, run: SearchRun, cx: &mut Context<Self>) {
+        let refresh = !self.edited.is_empty();
+        let location = if refresh {
+            self.edited.clear();
+            self.tree.location(self.run.results.files())
+        } else {
+            let text = self.query_text(cx);
+            if run.error.is_none() && self.history.shown() != Some(text.as_str()) {
+                self.history.record(&text);
+            }
+            self.resume.take()
+        };
+        let open = self.run.finish(run, cx);
+        self.tree
+            .rebuild(self.run.results.files(), &self.root, location);
+        if !refresh {
+            self.reveal(cx);
+        }
+        if let Some(split) = open {
+            self.open_hit(split, cx);
+        }
     }
 
     fn open_hit(&mut self, split: bool, cx: &mut Context<Self>) {
@@ -369,7 +382,7 @@ impl SearchTool {
         out.extend(self.toggle_focus[..3].iter().cloned());
         if self.replace_mode {
             out.push(field(&self.replace));
-            if self.run.results.can_replace_all() {
+            if self.can_replace_all() {
                 out.push(self.replace_all_focus.clone());
             }
         }
@@ -496,7 +509,14 @@ impl SearchTool {
         cx.notify();
     }
 
+    fn can_replace_all(&self) -> bool {
+        self.edited.is_empty() && self.run.results.can_replace_all()
+    }
+
     fn replace_all(&mut self, cx: &mut Context<Self>) {
+        if !self.edited.is_empty() {
+            return;
+        }
         let Some((query, files)) = self.run.results.to_replace() else {
             return;
         };
@@ -507,17 +527,33 @@ impl SearchTool {
         });
     }
 
+    /// Coalesce edits until this tab renders. Keep the previous rows in
+    /// place while typing, but never offer to replace from a stale list.
+    pub fn file_edited(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.run.results.query().is_none() {
+            if !self.run.searching() {
+                return;
+            }
+            self.invalidate(cx);
+        } else {
+            self.run.cancel();
+        }
+        self.edited.insert(path.to_owned());
+        cx.notify();
+    }
+
     /// Inactive tabs should not scan the workspace on every file change.
     pub fn invalidate(&mut self, cx: &mut Context<Self>) {
         if self.stale || self.query.read(cx).text().is_empty() {
             return;
         }
-        if !self.run.searching() {
+        if self.run.results.query().is_some() {
             self.resume = self.tree.location(self.run.results.files());
         }
         self.run = SearchRun::default();
         self.tree.rows.clear();
         self.stale = true;
+        self.edited.clear();
         cx.notify();
     }
 
@@ -677,7 +713,7 @@ impl SearchTool {
         if self.query.read(cx).is_empty() {
             return ("".into(), theme.line_number);
         }
-        if self.run.searching() {
+        if self.run.searching() && self.edited.is_empty() {
             return ("Searching…".into(), theme.line_number);
         }
         let total = self.run.results.counter();
@@ -873,7 +909,15 @@ pub fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div 
 impl Render for SearchTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.stale {
-            self.start_search(false, cx);
+            self.start_search(!self.edited.is_empty(), cx);
+        } else if !self.edited.is_empty() && !self.run.searching() {
+            self.run.refresh(
+                &self.root,
+                &self.overrides,
+                &self.edited,
+                cx,
+                Self::finish_search,
+            );
         }
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(window, cx);
@@ -994,7 +1038,7 @@ impl Render for SearchTool {
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
                 .child({
-                    if !self.run.results.can_replace_all() {
+                    if !self.can_replace_all() {
                         crate::dialog::disabled_button(
                             "search-replace-all",
                             "Replace All".into(),
@@ -1336,7 +1380,7 @@ impl SearchTool {
             .h(cell.rows(replace_rows))
             .child(gap())
             .child({
-                if !self.run.results.can_replace_all() {
+                if !self.can_replace_all() {
                     skin::disabled_button("search-replace-all", "Replace All", &theme, cell)
                 } else {
                     let press = all.clone();

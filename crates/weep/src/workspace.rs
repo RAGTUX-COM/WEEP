@@ -1940,7 +1940,7 @@ impl Workspace {
             Document::new(Some(path.to_path_buf()), text, settings)
         });
         self.documents.push(doc.clone());
-        self.diff_follow_document(&doc, cx);
+        self.tools_follow_document(&doc, cx);
         self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
         // The web pack's step 7: a save of a file a marker reads.
