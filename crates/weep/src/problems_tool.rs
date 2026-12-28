@@ -44,7 +44,7 @@
 use crate::assets::{file_icon, icon};
 use crate::document::Severity;
 use crate::editor::corner::kind_icon;
-use crate::editor::problems::{one_line, problem_sort, severity_glyph_text, text_width};
+use crate::editor::problems::{one_line, problem_sort, severity_glyph_text};
 use crate::editor::EditorView;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
@@ -708,8 +708,7 @@ impl ProblemsTool {
         }
         let numbers = {
             let tag = |text: &str| {
-                let weight = gpui::FontWeight::NORMAL;
-                let text = f32::from(text_width(text, weight, m.ui_font_size, &theme, window));
+                let text = theme.ui_text_width(text, window);
                 (text + 2. * m.file_status_tag_pad_x).max(m.file_status_size) + m.problems_tag_gap
             };
             let (mut words, mut numbers) = (0., 0.);

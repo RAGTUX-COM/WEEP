@@ -4389,6 +4389,17 @@ impl Theme {
         element.font(self.ui_font.clone()).text_size(gpui::rems(1.))
     }
 
+    pub fn ui_text_width(&self, text: &str, window: &Window) -> f32 {
+        let text: SharedString = text.replace('\n', " ").into();
+        let mut run = window.text_style().to_run(text.len());
+        run.font = self.ui_font.clone();
+        window
+            .text_system()
+            .shape_line(text, window.rem_size(), &[run], None)
+            .width
+            .into()
+    }
+
     pub fn panel_text<S: Styled>(&self, element: S, grid: Option<crate::skin::Cell>) -> S {
         match grid {
             Some(cell) => element

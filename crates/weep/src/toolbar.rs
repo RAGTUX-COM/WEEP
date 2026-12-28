@@ -1059,29 +1059,14 @@ fn fit_title(
     })
 }
 
-/// `text`'s width on one line in the text style it is laid out in, rounded
-/// up as `label::fitted` lays it out.
-fn text_width(window: &Window, font: &gpui::Font, text: &str) -> f32 {
-    let text: SharedString = text.replace('\n', " ").into();
-    let mut run = window.text_style().to_run(text.len());
-    run.font = font.clone();
-    f32::from(
-        window
-            .text_system()
-            .shape_line(text, window.rem_size(), &[run], None)
-            .width,
-    )
-    .ceil()
-}
-
 /// `text`'s full width and the least it keeps truncated: its first character
 /// and "…", with `label::fitted`'s pixel of slack, since gpui's truncator
 /// adds up single advances where the shaped line kerns.
-fn text_widths(window: &Window, font: &gpui::Font, text: &str) -> (f32, f32) {
-    let full = text_width(window, font, text);
+fn text_widths(window: &Window, theme: &Theme, text: &str) -> (f32, f32) {
+    let full = theme.ui_text_width(text, window).ceil();
     let mut chars = text.chars();
     let least = match (chars.next(), chars.next()) {
-        (Some(first), Some(_)) => text_width(window, font, &format!("{first}…")) + 1.,
+        (Some(first), Some(_)) => theme.ui_text_width(&format!("{first}…"), window).ceil() + 1.,
         _ => full,
     };
     (full, least)
@@ -1356,7 +1341,7 @@ fn render_fleet(
         )
     };
     let tag_rest = m.title_branch_gap + m.icon_size + m.title_branch_icon_gap;
-    let widths = |text: &str| text_widths(window, &theme.ui_font, text);
+    let widths = |text: &str| text_widths(window, theme, text);
     let label = state.branch.as_deref().map(widths);
     let fit = if state.name_menu.rename.is_some() {
         // The rename field keeps its room before the branch tag does.
@@ -1371,7 +1356,7 @@ fn render_fleet(
                 room,
                 (name, least),
                 branch,
-                text_width(window, &theme.ui_font, "…"),
+                theme.ui_text_width("…", window).ceil(),
                 m,
             ),
             _ => fit_title(room, (name, least), label, tag_rest),

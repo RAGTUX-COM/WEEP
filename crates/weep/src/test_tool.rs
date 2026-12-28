@@ -42,7 +42,6 @@
 //! functions, tested below.
 
 use crate::assets::icon;
-use crate::editor::problems::text_width;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
 use crate::menu::MenuEntry;
@@ -1587,8 +1586,7 @@ impl TestTool {
                 .iter()
                 .map(|(text, _)| {
                     let text = if numbers { bare_count(text) } else { text };
-                    let weight = gpui::FontWeight::NORMAL;
-                    f32::from(text_width(text, weight, m.ui_font_size, &theme, window)) + gap
+                    theme.ui_text_width(text, window) + gap
                 })
                 .sum::<f32>()
         };
