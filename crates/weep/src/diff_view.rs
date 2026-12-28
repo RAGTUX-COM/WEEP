@@ -2304,12 +2304,15 @@ impl DiffView {
         }
         let body = match rows {
             Some(CardRows::File(file)) => self.single_file(ix, file, theme, m, cx),
-            Some(CardRows::Split(rows)) => self
-                .render_lines(ix, rows, source.entry.is_some() && !merging, theme, m, cx)
-                .font(gpui::font(theme.mono_font.clone()))
-                .text_size(px(font_size))
-                .line_height(px(m.diff_row))
-                .into_any_element(),
+            Some(CardRows::Split(rows)) => {
+                let mut m = *m;
+                m.diff_row = window.pixel_snap(px(m.diff_row)).into();
+                self.render_lines(ix, rows, source.entry.is_some() && !merging, theme, &m, cx)
+                    .font(gpui::font(theme.mono_font.clone()))
+                    .text_size(px(font_size))
+                    .line_height(px(m.diff_row))
+                    .into_any_element()
+            }
             None if display.is_some() => self
                 .read_message(ix, theme)
                 .px(px(m.diff_card_inset))

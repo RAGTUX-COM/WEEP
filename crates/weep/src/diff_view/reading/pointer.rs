@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{canvas, AnyElement, MouseMoveEvent, MouseUpEvent};
+use gpui::{canvas, AnyElement, Bounds, MouseMoveEvent, MouseUpEvent};
 
 pub(super) struct Drag {
     clicks: usize,
@@ -31,18 +31,17 @@ impl Reader {
         });
     }
 
-    fn extend(&mut self, at: Point<Pixels>) {
-        let Some(drag) = &mut self.drag else { return };
-        let Some((hit, _)) = self.viewport.screen.borrow().near(self.pane, at) else {
-            return;
-        };
+    fn extend(&mut self, at: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        let drag = self.drag.as_mut()?;
+        drag.pointer = Some(at);
+        let (hit, bounds) = self.viewport.screen.borrow().near(self.pane, at)?;
         let span = unit(&self.text, hit.offset(&self.text), drag.clicks);
         if span.start < drag.origin.start {
             self.text.select(drag.origin.end, span.start);
         } else {
             self.text.select(drag.origin.start, span.end);
         }
-        drag.pointer = Some(at);
+        Some(bounds)
     }
 }
 
@@ -71,17 +70,15 @@ impl DiffView {
         let Some(at) = reader.drag.as_ref().and_then(|d| d.pointer) else {
             return;
         };
-        reader.extend(at);
+        let bounds = reader.extend(at);
         let view = &reader.viewport;
-        let screen = view.screen.borrow();
-        let Some((_, area)) = screen.near(reader.pane, at) else {
-            return;
-        };
-        let dx = crate::text_rows::drag_step(at.x - at.x.clamp(area.left(), area.right()));
-        let mut moved = view.scroll(view.offset.get() + dx);
+        let mut moved = bounds.is_some_and(|area| {
+            let dx = crate::text_rows::drag_step(at.x - at.x.clamp(area.left(), area.right()));
+            view.scroll(view.offset.get() + dx)
+        });
         let clip = self.scroll.bounds();
         let dy = crate::text_rows::drag_step(at.y - at.y.clamp(clip.top(), clip.bottom()));
-        let dy = screen.limit_drag(dy);
+        let dy = view.screen.borrow().limit_drag(dy);
         if dy != px(0.) {
             let mut offset = self.scroll.offset();
             let y = (offset.y - dy).clamp(-self.scroll.max_offset().y, px(0.));

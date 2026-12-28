@@ -164,11 +164,7 @@ impl Screen {
             .iter()
             .filter(|l| l.row.pane == pane)
             .min_by_key(|l| (p.y - l.bounds.center().y).abs())?;
-        let area = Bounds::from_corners(
-            point(line.bounds.left(), self.clip.top()),
-            point(line.bounds.right(), self.clip.bottom()),
-        );
-        Some((line.hit(p.x), area))
+        Some((line.hit(p.x), line.bounds))
     }
 
     fn paint(&self, column: usize, index: usize, theme: &Theme, window: &mut Window) {
@@ -176,18 +172,23 @@ impl Screen {
         let line = &lines[index];
         let y = line.bounds.top();
         if let Some(span) = line.span {
-            let neighbor = |i, top| -> Option<Span> {
+            let neighbor = |i| -> Option<Span> {
                 let other: &Line = lines.get(i)?;
                 let s = other.span?;
-                (other.bounds.top() == top && s.left <= span.right && span.left <= s.right)
+                let (above, below) = if i < index {
+                    (other, line)
+                } else {
+                    (line, other)
+                };
+                (window.pixel_snap(above.bounds.bottom()) == window.pixel_snap(below.bounds.top())
+                    && s.left <= span.right
+                    && span.left <= s.right)
                     .then_some(s)
             };
             let piece = selection_shape::between(
                 span,
-                index
-                    .checked_sub(1)
-                    .and_then(|i| neighbor(i, y - self.height)),
-                neighbor(index + 1, y + self.height),
+                index.checked_sub(1).and_then(neighbor),
+                neighbor(index + 1),
                 self.radius,
                 self.height.into(),
             );
