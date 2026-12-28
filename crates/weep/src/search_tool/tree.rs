@@ -1,7 +1,7 @@
 use super::fold_key;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use weep_search::{result_rows, FileMatches, ResultRow};
+use weep_search::{result_rows, FileMatches, ResultLayout, ResultRow};
 
 /// Row indices change when a file is added or an ancestor is folded.
 #[derive(Clone, Debug)]
@@ -17,7 +17,8 @@ pub(crate) enum Location {
 #[derive(Default)]
 pub(super) struct Tree {
     pub rows: Vec<ResultRow>,
-    pub grouped: bool,
+    pub layout: ResultLayout,
+    pub occurrence: usize,
     pub collapsed: HashSet<PathBuf>,
     cursor: usize,
 }
@@ -33,20 +34,18 @@ impl Tree {
 
     pub fn select(&mut self, index: usize) {
         self.cursor = index.min(self.rows.len().saturating_sub(1));
+        self.occurrence = 0;
     }
 
     pub fn location(&self, files: &[FileMatches]) -> Option<Location> {
         let row = self.selected()?;
-        if let ResultRow::Match {
-            file, line, range, ..
-        } = row
-        {
-            let file = &files[*file];
-            let line = &file.lines[*line];
+        if let Some((file, line, range)) = row.position(self.occurrence) {
+            let file = &files[file];
+            let line = &file.lines[line];
             Some(Location::Hit {
                 path: file.path.clone(),
                 row: line.row,
-                start: line.ranges[*range].start,
+                start: line.ranges.get(range).map_or(0, |r| r.start),
             })
         } else {
             fold_key(files, row).map(Location::Header)
@@ -54,28 +53,39 @@ impl Tree {
     }
 
     pub fn rebuild(&mut self, files: &[FileMatches], root: &Path, location: Option<Location>) {
-        self.rows = result_rows(files, root, self.grouped, &|p| self.collapsed.contains(p));
-        self.cursor = location.and_then(|loc| self.find(files, loc)).unwrap_or(0);
+        self.rows = result_rows(files, root, self.layout, &|p| self.collapsed.contains(p));
+        (self.cursor, self.occurrence) = location
+            .and_then(|loc| self.find(files, loc))
+            .unwrap_or_default();
     }
 
-    fn find(&self, files: &[FileMatches], location: Location) -> Option<usize> {
+    fn find(&self, files: &[FileMatches], location: Location) -> Option<(usize, usize)> {
         match location {
-            Location::Header(path) => self.rows.iter().position(|row| match row {
-                ResultRow::Folder { dir, .. } => *dir == path,
-                ResultRow::File { file, .. } => files[*file].path == path,
-                _ => false,
-            }),
+            Location::Header(path) => self
+                .rows
+                .iter()
+                .position(|row| match row {
+                    ResultRow::Folder { dir, .. } => *dir == path,
+                    ResultRow::File { file, .. } => files[*file].path == path,
+                    _ => false,
+                })
+                .map(|i| (i, 0)),
             Location::Hit { path, row, start } => {
                 let target = files.iter().position(|f| f.path == path)?;
-                self.rows.iter().position(|r| {
-                    let ResultRow::Match {
-                        file, line, range, ..
-                    } = r
-                    else {
-                        return false;
-                    };
-                    let at = &files[*file].lines[*line];
-                    *file == target && at.row == row && at.ranges[*range].start == start
+                self.rows.iter().enumerate().find_map(|(i, r)| {
+                    let (file, line, range) = r.position(0)?;
+                    let at = &files[file].lines[line];
+                    if file != target || at.row != row {
+                        return None;
+                    }
+                    if self.layout.context {
+                        Some((
+                            i,
+                            at.ranges.iter().position(|r| r.start == start).unwrap_or(0),
+                        ))
+                    } else {
+                        (at.ranges[range].start == start).then_some((i, 0))
+                    }
                 })
             }
         }
@@ -83,17 +93,41 @@ impl Tree {
 
     /// The fields and Next/Previous Occurrence visit matches only. The list
     /// itself still walks headers and stops at the ends.
-    pub fn next_hit(&self, forward: bool) -> Option<usize> {
+    pub fn next_hit(&self, files: &[FileMatches], forward: bool) -> Option<(usize, usize)> {
         let n = self.rows.len();
-        (1..=n)
-            .map(|d| {
-                if forward {
-                    (self.cursor + d) % n
-                } else {
-                    (self.cursor + n - d) % n
+        if let Some(ResultRow::Source { file, line, .. }) = self.selected() {
+            let count = files[*file].lines[*line].ranges.len();
+            if forward && self.occurrence + 1 < count {
+                return Some((self.cursor, self.occurrence + 1));
+            }
+            if !forward && self.occurrence > 0 {
+                return Some((self.cursor, self.occurrence - 1));
+            }
+        }
+        (1..=n).find_map(|d| {
+            let i = if forward {
+                (self.cursor + d) % n
+            } else {
+                (self.cursor + n - d) % n
+            };
+            match self.rows[i] {
+                ResultRow::Match { .. } => Some((i, 0)),
+                ResultRow::Source { file, line, .. } => {
+                    let last = files[file].lines[line].ranges.len().checked_sub(1)?;
+                    Some((i, if forward { 0 } else { last }))
                 }
-            })
-            .find(|&ix| matches!(self.rows[ix], ResultRow::Match { .. }))
+                _ => None,
+            }
+        })
+    }
+
+    pub fn advance(&mut self, files: &[FileMatches], forward: bool) -> bool {
+        let Some((cursor, occurrence)) = self.next_hit(files, forward) else {
+            return false;
+        };
+        self.cursor = cursor;
+        self.occurrence = occurrence;
+        true
     }
 
     /// Left folds a branch or moves up. Right unfolds or enters it.
@@ -109,13 +143,13 @@ impl Tree {
         if right {
             let next = self.cursor + 1;
             if self.rows.get(next).is_some_and(|r| r.depth() > depth) {
-                self.cursor = next;
+                self.select(next);
             }
         } else if let Some(parent) = self.rows[..self.cursor]
             .iter()
             .rposition(|r| r.depth() < depth)
         {
-            self.cursor = parent;
+            self.select(parent);
         }
     }
 
@@ -145,21 +179,61 @@ mod tests {
     #[test]
     fn occurrences_wrap_past_headers_and_skip_folded_files() {
         let mut tree = Tree::default();
-        assert_eq!(tree.next_hit(true), None);
         let files = files();
+        assert_eq!(tree.next_hit(&files, true), None);
         let root = Path::new("project");
         tree.rebuild(&files, root, None);
-        assert_eq!(tree.next_hit(true), Some(1));
-        assert_eq!(tree.next_hit(false), Some(5));
+        assert_eq!(tree.next_hit(&files, true), Some((1, 0)));
+        assert_eq!(tree.next_hit(&files, false), Some((5, 0)));
         tree.branch(&files, root, false);
-        assert_eq!(tree.next_hit(true), Some(2));
+        assert_eq!(tree.next_hit(&files, true), Some((2, 0)));
         tree.branch(&files, root, true);
         tree.branch(&files, root, true);
         assert_eq!(tree.cursor(), Some(1));
         tree.select(2);
-        assert_eq!(tree.next_hit(true), Some(4));
+        assert_eq!(tree.next_hit(&files, true), Some((4, 0)));
         tree.branch(&files, root, false);
         assert_eq!(tree.cursor(), Some(0));
+    }
+
+    #[test]
+    fn stepping_keeps_individual_hits_when_sharing_a_row() {
+        let root = Path::new("project");
+        let mut files = files();
+        let options = GrepOptions {
+            context: 1,
+            ..Default::default()
+        };
+        let query = GrepQuery::new("x", options).unwrap();
+        files[0].lines = query.search_text("a\nx x\nb");
+        let mut tree = Tree::default();
+        tree.layout.context = true;
+        tree.rebuild(&files, root, None);
+        for expected in [(2, 0), (2, 1), (5, 0), (5, 1), (2, 0)] {
+            assert!(tree.advance(&files, true));
+            assert_eq!((tree.cursor, tree.occurrence), expected);
+        }
+        for expected in [(5, 1), (5, 0), (2, 1)] {
+            assert!(tree.advance(&files, false));
+            assert_eq!((tree.cursor, tree.occurrence), expected);
+        }
+        let at = tree.location(&files);
+        tree.layout.context = false;
+        tree.rebuild(&files, root, at);
+        assert!(matches!(
+            tree.selected(),
+            Some(ResultRow::Match {
+                file: 0,
+                range: 1,
+                ..
+            })
+        ));
+        let at = tree.location(&files);
+        tree.layout.context = true;
+        tree.rebuild(&files, root, at);
+        assert_eq!((tree.cursor, tree.occurrence), (2, 1));
+        tree.branch(&files, root, false);
+        assert_eq!((tree.cursor, tree.occurrence), (0, 0));
     }
 
     #[test]
@@ -170,7 +244,7 @@ mod tests {
         tree.rebuild(&files, root, None);
         tree.select(5);
         let at = tree.location(&files);
-        tree.grouped = true;
+        tree.layout.grouped = true;
         tree.rebuild(&files, root, at);
         assert_eq!(tree.cursor(), Some(7));
         tree.rebuild(&files[1..], root, tree.location(&files));

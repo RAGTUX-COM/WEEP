@@ -96,6 +96,7 @@ bundle!(
     // M10 (search-forms): the Search tool's outlined sliders and folder, and
     // the Notifications popup's crossed bell (WEEP's own drawings).
     "icons/weep/sliders-outline.svg",
+    "icons/weep/search-context.svg",
     "icons/weep/keyboard.svg", // the settings menu and the Keymap tab
     "icons/weep/sort-precedence.svg", // the Keymap table's Sort by Precedence
     "icons/weep/theme.svg",    // the settings menu

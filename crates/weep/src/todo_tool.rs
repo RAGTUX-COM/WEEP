@@ -280,7 +280,7 @@ impl TodoTool {
     }
 
     fn rows(&self) -> Vec<ResultRow> {
-        result_rows(&self.files, &self.root, false, &|p| {
+        result_rows(&self.files, &self.root, Default::default(), &|p| {
             self.collapsed.contains(p)
         })
     }
@@ -347,8 +347,10 @@ impl TodoTool {
             files: &self.files,
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
+            occurrence: 0,
+            tab_size: weep_text::TAB_WIDTH,
             focused,
-            on_click: Rc::new(move |row, event, _, cx| {
+            on_click: Rc::new(move |row, _, event, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.activate(row, event.modifiers().shift, cx)
                 })

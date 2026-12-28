@@ -41,6 +41,7 @@ use weep_search::{FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow};
 /// The panel starts at Fleet’s “1000+ results” (see `docs/fleet-probe.md`).
 const FIRST_PAGE: usize = 1_000;
 
+mod excerpt;
 mod run;
 mod tree;
 pub(crate) use run::SearchRun;
@@ -75,6 +76,7 @@ enum Toggle {
     Case,
     Word,
     Regex,
+    Context,
 }
 
 /// The sliders menu's check rows.
@@ -91,7 +93,7 @@ pub type Overrides = Rc<dyn Fn(&mut App) -> Vec<(PathBuf, String)>>;
 pub struct SearchTool {
     /// The stops besides the fields and the list (`focus_cycle.rs`): Aa,
     /// W, .*, Replace All, the options button.
-    toggle_focus: [FocusHandle; 3],
+    toggle_focus: [FocusHandle; 4],
     replace_all_focus: FocusHandle,
     sliders_focus: FocusHandle,
     more_focus: FocusHandle,
@@ -173,7 +175,7 @@ impl SearchTool {
             resume: None,
             overrides,
             focus_handle: cx.focus_handle(),
-            toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            toggle_focus: std::array::from_fn(|_| cx.focus_handle()),
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),
@@ -237,7 +239,7 @@ impl SearchTool {
             exclude: settings.files_exclude(),
             search_big_files: settings.ff_search_in_big_unindexed_files(),
             limit: self.limit,
-            context: 0,
+            context: if self.tree.layout.context { 2 } else { 0 },
         }
     }
 
@@ -281,11 +283,15 @@ impl SearchTool {
                 if self.run.results.is_empty() {
                     self.search(false, cx);
                 } else {
-                    if !matches!(self.tree.selected(), Some(ResultRow::Match { .. })) {
-                        let Some(ix) = self.tree.next_hit(true) else {
+                    if self
+                        .tree
+                        .selected()
+                        .and_then(|row| row.position(0))
+                        .is_none()
+                    {
+                        if !self.tree.advance(self.run.results.files(), true) {
                             return;
-                        };
-                        self.tree.select(ix);
+                        }
                         self.reveal(cx);
                     }
                     self.open_row(*shift, false, cx);
@@ -328,7 +334,7 @@ impl SearchTool {
     fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let field = |input: &Entity<TextInput>| input.read(cx).focus_handle(cx);
         let mut out = vec![field(&self.query)];
-        out.extend(self.toggle_focus.iter().cloned());
+        out.extend(self.toggle_focus[..3].iter().cloned());
         if self.replace_mode {
             out.push(field(&self.replace));
             if self.run.results.can_replace_all() {
@@ -344,6 +350,7 @@ impl SearchTool {
         if self.run.results.truncated() {
             out.push(self.more_focus.clone());
         }
+        out.push(self.toggle_focus[Toggle::Context as usize].clone());
         out.push(self.sliders_focus.clone());
         if !self.tree.rows.is_empty() {
             out.push(self.focus_handle.clone());
@@ -378,6 +385,12 @@ impl SearchTool {
             Toggle::Case => self.case_sensitive = !self.case_sensitive,
             Toggle::Word => self.whole_word = !self.whole_word,
             Toggle::Regex => self.regex = !self.regex,
+            Toggle::Context => {
+                self.tree.layout.context = !self.tree.layout.context;
+                self.refresh(cx);
+                cx.notify();
+                return;
+            }
         }
         let hint = match (self.case_sensitive, self.whole_word, self.regex) {
             (false, false, false) => PLACEHOLDER,
@@ -410,7 +423,7 @@ impl SearchTool {
             }
             Filter::Folder => {
                 let files = self.run.results.files();
-                self.tree.grouped = !self.tree.grouped;
+                self.tree.layout.grouped = !self.tree.layout.grouped;
                 self.tree
                     .rebuild(files, &self.root, self.tree.location(files));
                 self.reveal(cx);
@@ -536,8 +549,12 @@ impl SearchTool {
 
     fn reveal(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.tree.cursor() {
-            self.scroll
-                .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+            let strategy = if self.tree.layout.context {
+                gpui::ScrollStrategy::Center
+            } else {
+                gpui::ScrollStrategy::Nearest
+            };
+            self.scroll.scroll_to_item(ix, strategy);
             self.tui_reveal = Some(ix);
         }
         cx.notify();
@@ -545,14 +562,18 @@ impl SearchTool {
 
     fn preview(&mut self, cx: &mut Context<Self>) {
         self.reveal(cx);
-        if matches!(self.tree.selected(), Some(ResultRow::Match { .. })) {
+        if self
+            .tree
+            .selected()
+            .and_then(|row| row.position(0))
+            .is_some()
+        {
             self.open_row(false, true, cx);
         }
     }
 
     fn occurrence(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tree.next_hit(forward) {
-            self.tree.select(ix);
+        if self.tree.advance(self.run.results.files(), forward) {
             self.preview(cx);
         }
     }
@@ -577,20 +598,23 @@ impl SearchTool {
             .size_full()
     }
 
-    fn result_list(&self, focused: bool, entity: Entity<Self>) -> ResultList<'_> {
+    fn result_list(&self, focused: bool, entity: Entity<Self>, cx: &App) -> ResultList<'_> {
         ResultList {
             id: "search-row",
             root: &self.root,
             files: self.run.results.files(),
             collapsed: &self.tree.collapsed,
             selected: self.tree.selected(),
+            occurrence: self.tree.occurrence,
+            tab_size: cx.global::<AppSettings>().settings.editor_tab_size(),
             focused,
-            on_click: Rc::new(move |row, event, window, cx| {
+            on_click: Rc::new(move |row, occurrence, event, window, cx| {
                 entity.update(cx, |this, cx| {
                     let Some(ix) = this.tree.rows.iter().position(|r| *r == row) else {
                         return;
                     };
                     this.tree.select(ix);
+                    this.tree.occurrence = occurrence;
                     this.focus_handle.focus(window, cx);
                     this.reveal(cx);
                     let split = event.modifiers().shift;
@@ -605,16 +629,13 @@ impl SearchTool {
             return;
         };
         let files = self.run.results.files();
-        if let ResultRow::Match {
-            file, line, range, ..
-        } = row
-        {
-            let file = &files[*file];
-            let line = &file.lines[*line];
+        if let Some((file, line, range)) = row.position(self.tree.occurrence) {
+            let file = &files[file];
+            let line = &file.lines[line];
             cx.emit(SearchToolEvent::OpenMatch {
                 path: file.path.clone(),
                 row: line.row,
-                range: line.ranges[*range].clone(),
+                range: line.ranges.get(range).cloned().unwrap_or(0..0),
                 split,
                 preview,
             });
@@ -750,7 +771,7 @@ impl SearchTool {
                 .child(row(
                     "search-group-folder",
                     "Folder",
-                    self.tree.grouped,
+                    self.tree.layout.grouped,
                     Filter::Folder,
                 )),
         )
@@ -1111,6 +1132,16 @@ impl Render for SearchTool {
                     &m,
                 ))
             })
+            .child(
+                toggle(
+                    "search-context",
+                    "weep/search-context",
+                    self.tree.layout.context,
+                    Toggle::Context,
+                )
+                .mr(px(m.tree_icon_gap))
+                .tooltip(Tooltip::text("Show surrounding lines")),
+            )
             .child(sliders);
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
@@ -1122,7 +1153,7 @@ impl Render for SearchTool {
             self.tree.rows.len(),
             move |range, _, cx| {
                 let this = entity.read(cx);
-                let list = this.result_list(list_focused, entity.clone());
+                let list = this.result_list(list_focused, entity.clone(), cx);
                 range
                     .map(|ix| list.row(ix, &this.tree.rows[ix], &row_theme, &m))
                     .collect()
@@ -1421,12 +1452,23 @@ impl SearchTool {
                 &theme,
             )
         };
+        let context = toggle(
+            "search-context",
+            "±",
+            self.tree.layout.context,
+            Toggle::Context,
+        )
+        .absolute()
+        .top_0()
+        .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 2))
+        .when(!self.tree.layout.context, |d| d.bg(theme.island_background))
+        .tooltip(Tooltip::text("Show surrounding lines"));
         let more = self.run.results.truncated().then(|| {
             crate::focus_cycle::tui_fill(
                 self.more_button(&theme, cx)
                     .absolute()
                     .top_0()
-                    .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 2))
+                    .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 6))
                     .bg(theme.island_background)
                     .child("[+]"),
                 self.more_focus.is_focused(window),
@@ -1439,7 +1481,7 @@ impl SearchTool {
             if counter.is_empty() {
                 Vec::new()
             } else {
-                let end = Cell::text_cols(TUI_SLIDERS) + if more.is_some() { 4 } else { 0 };
+                let end = Cell::text_cols(TUI_SLIDERS) + 4 + if more.is_some() { 4 } else { 0 };
                 let counter = skin::section_title(&counter, cols, end);
                 vec![skin::title(counter, counter_color)]
             },
@@ -1448,6 +1490,7 @@ impl SearchTool {
             m,
         )
         .children(more)
+        .child(context)
         .child(menu_mark);
         let menu_line = |label: &'static str| {
             div()
@@ -1485,7 +1528,7 @@ impl SearchTool {
                 menu_line(" Group By").child(check(
                     "search-group-folder",
                     "Folder",
-                    self.tree.grouped,
+                    self.tree.layout.grouped,
                     Filter::Folder,
                 )),
             ]
@@ -1503,6 +1546,12 @@ impl SearchTool {
             fit.saturating_sub(above).max(1)
         };
         let reveal = self.tui_reveal.take();
+        if let Some(ix) = reveal {
+            let top = self.tui_scroll.top;
+            if self.tree.layout.context && !(top..top + visible).contains(&ix) {
+                self.tui_scroll.top = ix.saturating_sub(visible / 2);
+            }
+        }
         crate::file_tree::reveal_rows(&mut self.tui_scroll, reveal, total, visible);
         let top = self.tui_scroll.top;
         let bar = {
@@ -1514,7 +1563,7 @@ impl SearchTool {
                 })
             })
         };
-        let list = self.result_list(self.focus_handle.is_focused(window), cx.entity());
+        let list = self.result_list(self.focus_handle.is_focused(window), cx.entity(), cx);
         let rows: Vec<gpui::AnyElement> = all_rows
             .iter()
             .enumerate()
@@ -1636,11 +1685,11 @@ pub fn fold_key(files: &[FileMatches], row: &ResultRow) -> Option<PathBuf> {
     match row {
         ResultRow::Folder { dir, .. } => Some(dir.clone()),
         ResultRow::File { file, .. } => Some(files[*file].path.clone()),
-        ResultRow::Match { .. } => None,
+        ResultRow::Match { .. } | ResultRow::Source { .. } => None,
     }
 }
 
-pub type OnRow = Rc<dyn Fn(ResultRow, &gpui::ClickEvent, &mut Window, &mut App)>;
+pub type OnRow = Rc<dyn Fn(ResultRow, usize, &gpui::ClickEvent, &mut Window, &mut App)>;
 
 /// A tool's results as the Search tool draws them (a file row with its
 /// count badge, a row per match with the match filled), for any list of
@@ -1652,6 +1701,8 @@ pub struct ResultList<'a> {
     pub files: &'a [FileMatches],
     pub collapsed: &'a HashSet<PathBuf>,
     pub selected: Option<&'a ResultRow>,
+    pub occurrence: usize,
+    pub tab_size: usize,
     /// The list has the focus (the selection's fill is the focused one).
     pub focused: bool,
     pub on_click: OnRow,
@@ -1710,8 +1761,25 @@ impl ResultList<'_> {
             ResultRow::Match {
                 file, line, range, ..
             } => self.match_row(ix, row, (*file, *line, *range), theme, m),
+            ResultRow::Source { file, line, .. } => {
+                self.source_row(ix, row, &self.files[*file], *line, theme, m)
+            }
             _ => self.header_row(ix, row, theme, m),
         }
+    }
+
+    fn clickable(
+        &self,
+        base: Stateful<Div>,
+        row: &ResultRow,
+        pick: Option<excerpt::Pick>,
+    ) -> Stateful<Div> {
+        let on_click = self.on_click.clone();
+        let clicked = row.clone();
+        base.on_click(move |event, window, cx| {
+            let occurrence = pick.as_ref().map_or(0, |p| p.at(event.position().x));
+            on_click(clicked.clone(), occurrence, event, window, cx)
+        })
     }
 
     /// A row's frame: 26 apart, the selection 24 tall inside it.
@@ -1723,15 +1791,12 @@ impl ResultList<'_> {
         m: &Metrics,
     ) -> (Stateful<Div>, Div) {
         let selected = self.selected == Some(row);
-        let on_click = self.on_click.clone();
-        let clicked = row.clone();
         let outer = div()
             .id(ElementId::NamedInteger(self.id.into(), ix as u64))
             .h(px(m.search_result_row))
             .pt(px(m.search_result_fill_inset))
             .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(move |event, window, cx| on_click(clicked.clone(), event, window, cx));
+            .cursor_pointer();
         let inner = div()
             .w_full()
             .h(px(m.search_row_height))
@@ -1767,10 +1832,12 @@ impl ResultList<'_> {
                 let (name, dir) = self.rel(&f.path);
                 (file_icon(&name), name, dir, f.count(), true)
             }
-            ResultRow::Match { .. } => unreachable!("a match row is not a header"),
+            ResultRow::Match { .. } | ResultRow::Source { .. } => {
+                unreachable!("a match row is not a header")
+            }
         };
         let indent = m.search_result_chevron_x + m.search_result_header_indent * row.depth() as f32;
-        outer.child(
+        self.clickable(outer, row, None).child(
             inner
                 .pl(px(indent))
                 .pr(px(m.search_badge_right))
@@ -1822,7 +1889,7 @@ impl ResultList<'_> {
         let (outer, inner) = self.row_frame(ix, row, theme, m);
         let line = &self.files[file].lines[line];
         let x = m.search_result_line_x + m.search_result_line_indent * row.depth() as f32;
-        outer.child(
+        self.clickable(outer, row, None).child(
             inner.pl(px(x)).child(
                 div()
                     .flex_1()
@@ -1853,8 +1920,6 @@ impl ResultList<'_> {
         m: &Metrics,
     ) -> gpui::AnyElement {
         let selected = self.selected == Some(row);
-        let on_click = self.on_click.clone();
-        let clicked = row.clone();
         let base = div()
             .id(ElementId::NamedInteger(self.id.into(), slot as u64))
             .h(px(cell.h))
@@ -1871,8 +1936,11 @@ impl ResultList<'_> {
                 })
             })
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-            .on_click(move |event, window, cx| on_click(clicked.clone(), event, window, cx))
             .child(div().w(cell.cols(2 * row.depth())).flex_shrink_0());
+        if let ResultRow::Source { file, line, .. } = row {
+            return self.tui_source_row(base, row, &self.files[*file], *line, theme, cell);
+        }
+        let base = self.clickable(base, row, None);
         let mark = |text: &'static str, color| {
             div()
                 .w(px(cell.w))
@@ -1884,17 +1952,8 @@ impl ResultList<'_> {
             file, line, range, ..
         } = row
         {
+            let (number, _) = excerpt::line_number(&self.files[*file], *line);
             let line = &self.files[*file].lines[*line];
-            let digits = self
-                .files
-                .iter()
-                .flat_map(|f| f.lines.iter().map(|l| l.row + 1))
-                .max()
-                .unwrap_or(1)
-                .to_string()
-                .len()
-                .max(2);
-            let number = format!("{:>digits$}", line.row + 1);
             return base
                 .child(skin::guides(
                     cell,
@@ -1940,7 +1999,7 @@ impl ResultList<'_> {
                 let (glyph, color) = skin::file_glyph(&name, theme);
                 (glyph, color, name, dir, f.count())
             }
-            ResultRow::Match { .. } => unreachable!(),
+            ResultRow::Match { .. } | ResultRow::Source { .. } => unreachable!(),
         };
         base.child(mark(
             if collapsed { "▸" } else { "▾" },

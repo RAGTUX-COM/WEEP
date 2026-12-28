@@ -17,7 +17,9 @@ use gpui::{
     InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
     TextStyle, TruncateFrom, Window,
 };
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// GPUI's line clamp alone stops wrapping and clips the rest of the last
 /// line. Request ellipsis for previews and let the scrollable cards wrap fully.
@@ -42,6 +44,22 @@ pub struct Fitted {
     ellipsis: &'static str,
     vanishing: bool,
     cut: Cut,
+    hit_test: Option<LineHitTest>,
+}
+
+/// Byte positions in a revealed label, including its horizontal scroll.
+#[derive(Clone, Default)]
+pub(crate) struct LineHitTest(Rc<RefCell<Option<(Pixels, ShapedLine)>>>);
+
+impl LineHitTest {
+    pub fn byte_at(&self, x: Pixels) -> usize {
+        let painted = self.0.borrow();
+        let Some((origin, line)) = &*painted else {
+            return 0;
+        };
+        line.index_for_x((x - *origin).max(px(0.)))
+            .unwrap_or(line.len())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,6 +87,7 @@ pub fn fitted(text: impl Into<SharedString>) -> Fitted {
         ellipsis: "…",
         vanishing: false,
         cut: Cut::End,
+        hit_test: None,
     }
 }
 
@@ -105,6 +124,12 @@ impl Fitted {
             end: range.end,
         };
         self
+    }
+
+    pub(crate) fn track(&mut self) -> LineHitTest {
+        let map = LineHitTest::default();
+        self.hit_test = Some(map.clone());
+        map
     }
 
     pub fn hide_if_cut(mut self) -> Self {
@@ -289,6 +314,9 @@ impl Element for Fitted {
             }
             let mut origin = bounds.origin;
             origin.x -= px(crate::skin::snap(window, shift.into()));
+            if let Some(map) = &self.hit_test {
+                *map.0.borrow_mut() = Some((origin.x, line.clone()));
+            }
             window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
                 let height = layout.line_height;
                 let _ = line.paint_background(origin, height, TextAlign::Left, None, window, cx);

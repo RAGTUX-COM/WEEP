@@ -38,6 +38,12 @@ impl crate::grep::Results {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ResultLayout {
+    pub grouped: bool,
+    pub context: bool,
+}
+
 /// One row of the result tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultRow {
@@ -50,6 +56,12 @@ pub enum ResultRow {
     },
     /// A file: its index in the results and its depth.
     File { file: usize, depth: usize },
+    /// A source line in context view, with all its matches (possibly none).
+    Source {
+        file: usize,
+        line: usize,
+        depth: usize,
+    },
     /// A match: the file's index, the line's index in it, the match's index
     /// in that line, and the depth of the row.
     Match {
@@ -61,10 +73,22 @@ pub enum ResultRow {
 }
 
 impl ResultRow {
+    /// File, line and occurrence. Only a source row can hold several hits.
+    pub fn position(&self, occurrence: usize) -> Option<(usize, usize, usize)> {
+        match *self {
+            Self::Match {
+                file, line, range, ..
+            } => Some((file, line, range)),
+            Self::Source { file, line, .. } => Some((file, line, occurrence)),
+            _ => None,
+        }
+    }
+
     pub fn depth(&self) -> usize {
         match self {
             ResultRow::Folder { depth, .. }
             | ResultRow::File { depth, .. }
+            | ResultRow::Source { depth, .. }
             | ResultRow::Match { depth, .. } => *depth,
         }
     }
@@ -72,13 +96,13 @@ impl ResultRow {
 
 /// The rows the results show: the files in their order (a folder row first
 /// for the root and for each folder with more than one matching file, when
-/// `group_by_folder`), each followed by its matches unless `collapsed` says
+/// `layout.grouped`), each followed by its matches unless `collapsed` says
 /// so. `collapsed` gets a folder's path relative to the root (empty for the
 /// root) or a file's full path.
 pub fn result_rows(
     files: &[FileMatches],
     root: &Path,
-    group_by_folder: bool,
+    layout: ResultLayout,
     collapsed: &dyn Fn(&Path) -> bool,
 ) -> Vec<ResultRow> {
     let mut rows = Vec::new();
@@ -88,6 +112,14 @@ pub fn result_rows(
             return;
         }
         for (l, line) in files[f].lines.iter().enumerate() {
+            if layout.context {
+                rows.push(ResultRow::Source {
+                    file: f,
+                    line: l,
+                    depth: depth + 1,
+                });
+                continue;
+            }
             for r in 0..line.ranges.len() {
                 rows.push(ResultRow::Match {
                     file: f,
@@ -98,7 +130,7 @@ pub fn result_rows(
             }
         }
     };
-    if !group_by_folder {
+    if !layout.grouped {
         for f in 0..files.len() {
             push_file(&mut rows, f, 0);
         }
@@ -158,13 +190,17 @@ pub fn result_rows(
 }
 
 impl LineMatch {
+    pub fn window_around(&self, byte: usize) -> Range<usize> {
+        const SIDE: usize = 1024;
+        self.text.ceil_char_boundary(byte.saturating_sub(SIDE))
+            ..self.text.floor_char_boundary(byte.saturating_add(SIDE))
+    }
+
     /// Bound shaping work even on minified files. Keep any indentation the
     /// query itself matched. The returned range is local to this slice.
     pub fn snippet(&self, hit: &Range<usize>) -> (&str, Range<usize>) {
-        const SIDE: usize = 1024;
         let text = &self.text;
-        let start = text.ceil_char_boundary(hit.start.saturating_sub(SIDE));
-        let end = text.floor_char_boundary(hit.start + SIDE);
+        let Range { start, end } = self.window_around(hit.start);
         let prefix = &text[start..hit.start];
         let start = hit.start - prefix.trim_start().len();
         (
@@ -369,7 +405,7 @@ mod tests {
     #[test]
     fn a_row_per_match() {
         let files = [file("/w/src/main.rs", &[(1, 1), (6, 2)])];
-        let rows = result_rows(&files, Path::new("/w"), false, &|_| false);
+        let rows = result_rows(&files, Path::new("/w"), ResultLayout::default(), &|_| false);
         assert_eq!(rows.len(), 1 + 3);
         assert_eq!(rows[0], ResultRow::File { file: 0, depth: 0 });
         assert_eq!(
@@ -381,14 +417,35 @@ mod tests {
                 depth: 1
             }
         );
-        let folded = result_rows(&files, Path::new("/w"), false, &|p| {
+        let folded = result_rows(&files, Path::new("/w"), ResultLayout::default(), &|p| {
             p == Path::new("/w/src/main.rs")
         });
         assert_eq!(folded.len(), 1);
     }
 
     #[test]
+    fn context_shows_each_line_once_and_keeps_occurrences_addressable() {
+        let files = [file("/w/note", &[(2, 0), (3, 2), (4, 1), (5, 0)])];
+        let layout = ResultLayout {
+            grouped: false,
+            context: true,
+        };
+        let rows = result_rows(&files, Path::new("/w"), layout, &|_| false);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[2].position(1), Some((0, 1, 1)));
+        assert_eq!(files[0].count(), 3);
+        assert_eq!(
+            result_rows(&files, Path::new("/w"), layout, &|_| true).len(),
+            1
+        );
+    }
+
+    #[test]
     fn grouped_by_folder() {
+        let grouped = ResultLayout {
+            grouped: true,
+            context: false,
+        };
         // As Fleet showed it: the root's row, a folder of several files with
         // its own row, a lone file in `src` straight under the root.
         let files = [
@@ -397,7 +454,7 @@ mod tests {
             file("/w/src/main.rs", &[(3, 1)]),
             file("/w/Cargo.toml", &[(0, 1)]),
         ];
-        let rows = result_rows(&files, Path::new("/w"), true, &|_| false);
+        let rows = result_rows(&files, Path::new("/w"), grouped, &|_| false);
         assert_eq!(
             rows[0],
             ResultRow::Folder {
@@ -422,13 +479,15 @@ mod tests {
         assert!(main.is_some());
         assert!(rows.contains(&ResultRow::File { file: 3, depth: 1 }));
         // Folding a folder hides its files; folding the root hides all.
-        let folded = result_rows(&files, Path::new("/w"), true, &|p| {
+        let folded = result_rows(&files, Path::new("/w"), grouped, &|p| {
             p == Path::new(".git/hooks")
         });
         assert!(!folded.contains(&ResultRow::File { file: 0, depth: 2 }));
-        let root = result_rows(&files, Path::new("/w"), true, &|p| p.as_os_str().is_empty());
+        let root = result_rows(&files, Path::new("/w"), grouped, &|p| {
+            p.as_os_str().is_empty()
+        });
         assert_eq!(root.len(), 1);
-        assert!(result_rows(&[], Path::new("/w"), true, &|_| false).is_empty());
+        assert!(result_rows(&[], Path::new("/w"), grouped, &|_| false).is_empty());
     }
 
     #[test]
