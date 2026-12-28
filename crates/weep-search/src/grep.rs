@@ -81,7 +81,10 @@ impl Results {
                 .find(|(p, _)| p == path)
                 .map(|(_, text)| text.clone())
         };
-        Self::search_with(query, root, &open, &|| false).unwrap()
+        Self::search_with(query, root, &open, &|| false)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// Ask for open text only when a file is reached. Cancellation discards
@@ -91,14 +94,17 @@ impl Results {
         root: &Path,
         open: &dyn Fn(&Path) -> Option<String>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Option<Results> {
-        let (files, truncated) = query.scan(root, open, cancelled)?;
-        Some(Results {
+    ) -> Result<Option<Results>, String> {
+        let start = search_root(root, query.options.path.trim())?;
+        let Some((files, truncated)) = query.scan(&start, open, cancelled) else {
+            return Ok(None);
+        };
+        Ok(Some(Results {
             query: Some(query),
             count: files.iter().map(FileMatches::count).sum(),
             files: files.into(),
             truncated,
-        })
+        }))
     }
 
     pub fn files(&self) -> &[FileMatches] {
@@ -231,6 +237,34 @@ fn glob_to_regex(glob: &str) -> Option<Regex> {
     }
     out.push('$');
     RegexBuilder::new(&out).case_insensitive(true).build().ok()
+}
+
+/// Keep the workspace's spelling of a file so an alias in "In folder"
+/// cannot bypass unsaved changes when searching or replacing.
+fn search_root(root: &Path, scope: &str) -> Result<PathBuf, String> {
+    if scope.is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    let path = root.join(scope);
+    let target = path.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "Folder or file not found"
+        } else {
+            "Cannot open folder or file"
+        }
+    })?;
+    let Ok(base) = root.canonicalize() else {
+        return Ok(path);
+    };
+    if let Ok(relative) = target.strip_prefix(&base) {
+        return Ok(root.join(relative));
+    }
+    let parent = base
+        .strip_prefix(&target)
+        .ok()
+        .and_then(|tail| root.ancestors().nth(tail.components().count()))
+        .filter(|p| p.canonicalize().is_ok_and(|real| real == target));
+    Ok(parent.map(Path::to_path_buf).unwrap_or(path))
 }
 
 /// How the folder field spells `path`, a folder inside `root` (the Files
@@ -457,24 +491,19 @@ impl GrepQuery {
 
     fn scan(
         &self,
-        root: &Path,
+        start: &Path,
         open: &dyn Fn(&Path) -> Option<String>,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<(Vec<FileMatches>, bool)> {
         if cancelled() {
             return None;
         }
-        let start = if self.options.path.trim().is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(self.options.path.trim())
-        };
         let mut out = Vec::new();
         let mut remaining = match self.options.limit {
             0 => usize::MAX,
             limit => limit,
         };
-        for file in sorted_files(&start, &self.options.exclude) {
+        for file in sorted_files(start, &self.options.exclude) {
             if cancelled() {
                 return None;
             }
@@ -1137,18 +1166,24 @@ mod tests {
             Some("pear\n".repeat(4))
         };
         let query = q("pear", |o| o.limit = 3);
-        let first = Results::search_with(query.clone(), root, &open, &|| false).unwrap();
+        let first = Results::search_with(query.clone(), root, &open, &|| false)
+            .unwrap()
+            .unwrap();
         assert_eq!(reads.get(), 1);
         assert!(first.truncated());
         reads.set(0);
         let stop = || reads.get() > 0;
-        assert!(Results::search_with(query, root, &open, &stop).is_none());
+        assert!(Results::search_with(query, root, &open, &stop)
+            .unwrap()
+            .is_none());
         assert_eq!(reads.get(), 1);
 
         reads.set(0);
         let query = q("pear", |_| {});
         let stop = || reads.get() == 2;
-        assert!(Results::search_with(query, root, &open, &stop).is_none());
+        assert!(Results::search_with(query, root, &open, &stop)
+            .unwrap()
+            .is_none());
         assert_eq!(reads.get(), 2);
     }
 
@@ -1228,12 +1263,38 @@ mod tests {
         assert_eq!(found("..").len(), 3);
         assert_eq!(found(&dir.path().display().to_string()).len(), 3);
         assert!(found("missing").is_empty());
+        let missing = q("needle", |o| o.path = "missing".into());
+        assert!(Results::search_with(missing, &root, &|_| None, &|| false).is_err());
         // The mask still applies to a file named on its own.
         let g = q("needle", |o| {
             o.path = "src/a.rs".into();
             o.mask = "*.txt".into();
         });
         assert!(Results::search(g, &root, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_folder_spelled_differently_uses_the_open_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("w");
+        fs::create_dir_all(root.join("src/tests")).unwrap();
+        let file = root.join("src/app.js");
+        fs::write(&file, "old").unwrap();
+        let open = [(file.clone(), "fresh".into())];
+        let check = |path: &str| {
+            let query = q("fresh", |o| o.path = path.into());
+            let results = Results::search(query, &root, &open);
+            assert_eq!(results.count(), 1, "{path}");
+            assert_eq!(results.files()[0].path, file);
+        };
+        check("src/tests/..");
+        check("src/tests/../app.js");
+        check("..");
+        check(&root.join("src").canonicalize().unwrap().to_string_lossy());
+        #[cfg(windows)]
+        if root.join("SRC").exists() {
+            check("SRC");
+        }
     }
 
     #[test]

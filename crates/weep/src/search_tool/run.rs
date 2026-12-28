@@ -45,7 +45,7 @@ impl SearchRun {
             let documents = cx.update(|cx| overrides(cx));
             let found = cx
                 .background_spawn(async move {
-                    GrepQuery::new(&text, options).map(|query| {
+                    GrepQuery::new(&text, options).and_then(|query| {
                         Results::search_with(
                             query,
                             &root,
