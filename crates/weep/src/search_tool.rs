@@ -1188,15 +1188,16 @@ impl Render for SearchTool {
         let empty = self.empty_text(cx);
         // Keep a file name and its first hit visible as the replacement
         // grows. Even a shallow panel leaves room for one focused field.
-        let field =
-            m.search_filter_height.max(m.search_query_height) + m.search_tool_top + m.focus_outline;
-        let space = f32::from(self.size.get().height) - field - m.search_results_top;
+        let field = m.search_filter_height.max(m.search_query_height) + 2. * m.focus_outline;
+        // Extend the scroll clip into the gap below the tabs without moving the query.
+        let margin = m.search_tool_top - m.focus_outline;
+        let space = f32::from(self.size.get().height) - field - margin - m.search_results_top;
         let results = space.clamp(m.search_result_row, 2. * m.search_result_row);
         let fields = div()
             .id("search-fields")
             .pl(px(m.search_tool_chevron_x))
             .pr(px(m.panel_pad_x))
-            .pt(px(m.search_tool_top))
+            .pt(px(m.focus_outline))
             .flex()
             .flex_col()
             .gap(px(m.search_field_gap))
@@ -1212,6 +1213,7 @@ impl Render for SearchTool {
             .child(crate::focus_cycle::scrolls(&self.fields_scroll))
             .child(
                 crate::scrollbar::scrolling_list(fields, &self.fields_scroll)
+                    .mt(px(margin))
                     .min_h(px(field))
                     .child(crate::scrollbar::scrollbar(
                         "search-fields-scrollbar",

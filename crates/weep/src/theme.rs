@@ -3468,6 +3468,7 @@ impl Metrics {
         self.find_bar_toggle_gap = snap(metrics::SEARCH_TOOL_BUTTON_GAP * self.zoom);
         self.search_tool_button_width = icon_pitch.max(self.icon_size + 2. * inset);
         self.search_query_height = self.search_tool_button_width + self.find_bar_toggle_gap;
+        self.focus_outline = snap(self.focus_outline);
         self.search_tool_top = snap(self.search_tool_top);
         self.search_tool_chevron_x = snap(self.search_tool_chevron_x);
         self.search_tool_field_x = 2. * self.search_tool_chevron_x + self.search_tool_button_width;
@@ -5537,6 +5538,19 @@ mod tests {
             assert_eq!((start, pitch, trailing), (first, step, end), "{zoom}");
             assert_eq!(m.control_border + m.find_bar_pad_left, m.panel_pad_x);
             assert_eq!(m.find_bar_pad_right, Metrics::at(zoom).find_bar_pad_right);
+        }
+    }
+
+    #[test]
+    fn windows_search_focus_outline_has_whole_pixels() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for zoom in [0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.5, 1.7, 2.] {
+                let m = Metrics::at(zoom)
+                    .windows_controls(scale)
+                    .windows_search(scale);
+                let pixels = m.focus_outline * scale;
+                assert!((pixels - (2. * zoom * scale).round()).abs() < 0.001);
+            }
         }
     }
 
