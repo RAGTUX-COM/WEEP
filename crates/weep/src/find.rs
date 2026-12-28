@@ -89,8 +89,8 @@ pub struct FindBar {
     matches: SearchMatches,
     current: Option<usize>,
     error: Option<String>,
-    /// The caret when the bar opened: the first match at or after it is current.
-    origin: usize,
+    /// The selection when the bar opened, or the caret after a replacement.
+    origin: Range<usize>,
     /// Held while one of the bar's buttons has the keyboard focus; `button`
     /// says which one.
     focus_handle: FocusHandle,
@@ -151,7 +151,7 @@ impl FindBar {
             matches: SearchMatches::default(),
             current: None,
             error: None,
-            origin: 0,
+            origin: 0..0,
             focus_handle: cx.focus_handle(),
             button: Stop::Prev,
             host: Host::Editor,
@@ -254,12 +254,8 @@ impl FindBar {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        // The selection's start, not the caret: a match selected by the bar
-        // stays current when it opens again (the `find-tab` scene: Fleet
-        // shows 1/8 on each reopen).
-        let (selected, origin) = editor.update(cx, |e, cx| {
-            (e.selected_text(cx), e.selection_range(cx).start)
-        });
+        let (selected, origin) =
+            editor.update(cx, |e, cx| (e.selected_text(cx), e.selection_range(cx)));
         // Fleet's find opens without the replace row even after replace
         // was used; an open bar keeps it.
         self.replace_shown = with_replace || (self.open && self.replace_shown);
@@ -401,25 +397,18 @@ impl FindBar {
             &editor.read(cx).document.read(cx).buffer,
             Query::new(&query_text, self.options()),
         );
-        // Fleet keeps a match touching the caret, including at the end (find-tab, 1/8).
         self.current = if reseat {
-            at_or_after(&self.matches, self.origin)
+            match_at(&self.matches, &self.origin, on_open)
         } else {
             next_match(
                 &self.matches,
                 None,
-                previous_start.unwrap_or(self.origin),
+                previous_start.unwrap_or(self.origin.start),
                 true,
             )
         };
-        if on_open {
-            // The caret and the selection stay as they are.
-            self.current = first_touching(&self.matches, self.origin);
-            self.push_to_editor(false, cx);
-            cx.notify();
-            return;
-        }
-        self.push_to_editor(reseat || previous_start.is_none(), cx);
+        let select = !on_open && (reseat || previous_start.is_none());
+        self.push_to_editor(select, cx);
         cx.notify();
     }
 
@@ -443,7 +432,7 @@ impl FindBar {
             cx.emit(FindBarEvent::Step { forward });
             return;
         }
-        let Some(next) = next_match(&self.matches, self.current, self.origin, forward) else {
+        let Some(next) = next_match(&self.matches, self.current, self.origin.start, forward) else {
             return;
         };
         self.current = Some(next);
@@ -492,7 +481,7 @@ impl FindBar {
         // The editor's change event reaches the bar only after this update,
         // so search now, from the caret after the replacement: the next
         // match is current and selected (the event's search then keeps it).
-        self.origin = end;
+        self.origin = end..end;
         self.current = None;
         self.search(false, cx);
     }
@@ -717,16 +706,21 @@ pub(crate) fn search_buffer(
     }
 }
 
-/// The match the caret at `origin` touches (it sits in it or at one of its
-/// ends), if any.
-pub(crate) fn first_touching(matches: &[Range<usize>], origin: usize) -> Option<usize> {
-    let i = matches.partition_point(|m| m.end < origin);
-    matches.get(i).filter(|m| m.start <= origin).map(|_| i)
-}
-
-pub(crate) fn at_or_after(matches: &[Range<usize>], origin: usize) -> Option<usize> {
-    let i = matches.partition_point(|m| m.end < origin);
-    (!matches.is_empty()).then_some(if i == matches.len() { 0 } else { i })
+/// At a shared boundary count the match on the left unless the
+/// selection is exactly the match on the right.
+pub(crate) fn match_at(
+    matches: &[Range<usize>],
+    selection: &Range<usize>,
+    touching_only: bool,
+) -> Option<usize> {
+    let i = matches.partition_point(|m| m.end < selection.start);
+    let Some(hit) = matches.get(i) else {
+        return (!touching_only && !matches.is_empty()).then_some(0);
+    };
+    if hit.end == selection.start && matches.get(i + 1) == Some(selection) {
+        return Some(i + 1);
+    }
+    (!touching_only || hit.start <= selection.start).then_some(i)
 }
 
 pub(crate) fn next_match(
@@ -1363,17 +1357,28 @@ impl FindBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_touching, step_from};
+    use super::{match_at, step_from};
+
+    #[test]
+    fn an_exact_selection_beats_the_match_ending_at_its_start() {
+        let matches = [0..1, 1..2, 2..3];
+        for opening in [true, false] {
+            assert_eq!(match_at(&matches, &(1..2), opening), Some(1));
+            assert_eq!(match_at(&matches, &(1..1), opening), Some(0));
+            assert_eq!(match_at(&matches, &(1..3), opening), Some(0));
+        }
+    }
 
     #[test]
     fn reopening_seats_only_a_touched_match() {
         let matches = vec![10..16, 30..36, 50..56];
-        // The caret after a match, or at its start: that one.
-        assert_eq!(first_touching(&matches, 16), Some(0));
-        assert_eq!(first_touching(&matches, 30), Some(1));
-        // Elsewhere none: the counter shows the count alone.
-        assert_eq!(first_touching(&matches, 0), None);
-        assert_eq!(first_touching(&matches, 40), None);
+        assert_eq!(match_at(&matches, &(16..16), true), Some(0));
+        assert_eq!(match_at(&matches, &(30..30), true), Some(1));
+        assert_eq!(match_at(&matches, &(0..0), true), None);
+        assert_eq!(match_at(&matches, &(40..40), true), None);
+        assert_eq!(match_at(&matches, &(40..40), false), Some(2));
+        assert_eq!(match_at(&matches, &(60..60), false), Some(0));
+        assert_eq!(match_at(&[], &(0..0), false), None);
     }
 
     #[test]

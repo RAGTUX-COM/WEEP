@@ -2,7 +2,7 @@ use super::{CardRows, DiffRow, DiffView, Pane, Reader, SplitRows};
 use crate::{
     actions::{Cancel, Find, NextOccurrence, PrevOccurrence, Replace, ReplaceAll, ReplaceOne},
     editor::{EditorView, SearchMatches},
-    find::{at_or_after, first_touching, next_match, search_buffer, FindBar, FindBarEvent},
+    find::{match_at, next_match, search_buffer, FindBar, FindBarEvent},
     settings::AppSettings,
     skin::Skin,
 };
@@ -76,27 +76,18 @@ impl Matches {
 
     fn search(&mut self, query: Result<Query, String>) -> Option<String> {
         let (matches, error) = search_buffer(&self.buffer, query);
+        self.current = self
+            .selected()
+            .and_then(|hit| match_at(&matches, &hit, true).filter(|&i| matches[i] == hit))
+            .or_else(|| match_at(&matches, &self.origin, self.opening));
         self.ranges = matches;
-        self.current = if self.opening {
-            self.at(&self.origin)
-        } else {
-            at_or_after(&self.ranges, self.origin.start)
-        };
         self.opening = false;
         error
     }
 
-    fn at(&self, selection: &Range<usize>) -> Option<usize> {
-        let i = self.ranges.partition_point(|m| m.start < selection.start);
-        if self.ranges.get(i) == Some(selection) {
-            Some(i)
-        } else {
-            first_touching(&self.ranges, selection.start)
-        }
-    }
-
     fn step_from(&mut self, selection: Range<usize>, forward: bool) {
-        self.current = next_match(&self.ranges, self.at(&selection), selection.start, forward);
+        let current = match_at(&self.ranges, &selection, true);
+        self.current = next_match(&self.ranges, current, selection.start, forward);
     }
 
     fn selected(&self) -> Option<Range<usize>> {
@@ -485,6 +476,16 @@ mod tests {
         Query::new(text, SearchOptions::default())
     }
 
+    fn case_sensitive_query(text: &str) -> Result<Query, String> {
+        Query::new(
+            text,
+            SearchOptions {
+                case_sensitive: true,
+                ..Default::default()
+            },
+        )
+    }
+
     #[test]
     fn search_from_the_list_prefers_the_working_copy_when_it_has_text() {
         assert_eq!(rows("before", "after").search_pane(), Some(Pane::New));
@@ -551,8 +552,25 @@ mod tests {
         let mut hits = Matches::new(&Buffer::new("λλλ"), 1..2);
         hits.search(query("λ"));
         assert_eq!(hits.current, Some(1));
+        hits.search(case_sensitive_query("λ"));
+        assert_eq!(hits.selected(), Some(1..2));
         hits.step_from(hits.selected().unwrap(), true);
         assert_eq!(hits.current, Some(2));
+        hits.step_from(hits.selected().unwrap(), false);
+        assert_eq!(hits.current, Some(1));
+    }
+
+    #[test]
+    fn a_stepped_match_keeps_its_range_when_its_number_changes() {
+        let mut hits = Matches::new(&Buffer::new("Λλλλλ"), 0..0);
+        hits.search(query("λ"));
+        hits.step_from(0..1, false);
+        assert_eq!(hits.current, Some(4));
+        hits.search(case_sensitive_query("λ"));
+        assert_eq!(hits.current, Some(3));
+        assert_eq!(hits.selected(), Some(4..5));
+        hits.search(case_sensitive_query("λλ"));
+        assert_eq!(hits.selected(), Some(1..3));
     }
 
     #[test]
