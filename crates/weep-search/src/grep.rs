@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod refresh;
+
 /// Files past this size are skipped unless `search_big_files` is on
 /// (`ff.searchInBigUnindexedFiles`); Fleet's own threshold is not
 /// documented, so this is an estimate.
@@ -271,6 +273,13 @@ pub fn scope_text(root: &Path, path: &Path) -> Option<String> {
 }
 
 impl GrepQuery {
+    fn capacity(&self) -> usize {
+        match self.options.limit {
+            0 => usize::MAX,
+            limit => limit,
+        }
+    }
+
     /// Compiles `pattern` with the options; an empty pattern or a bad regex
     /// is an error with the message the tool shows (empty for an empty pattern).
     pub fn new(pattern: &str, options: GrepOptions) -> Result<GrepQuery, String> {
@@ -493,10 +502,7 @@ impl GrepQuery {
             return None;
         }
         let mut out = Vec::new();
-        let mut remaining = match self.options.limit {
-            0 => usize::MAX,
-            limit => limit,
-        };
+        let mut remaining = self.capacity();
         for file in sorted_files(start, &self.options.exclude) {
             if cancelled() {
                 return None;

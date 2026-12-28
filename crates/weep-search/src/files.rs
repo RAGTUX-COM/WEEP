@@ -38,10 +38,10 @@ pub fn excluded_by(patterns: &[String], name: &str) -> bool {
 /// output there, and Goto, Search and the folders watched for other
 /// programs' files leave it out.
 pub fn walk(root: &Path, exclude: &[String]) -> ignore::Walk {
-    walker(root, exclude).build()
+    walker(root, exclude, None).build()
 }
 
-fn walker(root: &Path, exclude: &[String]) -> WalkBuilder {
+fn walker(root: &Path, exclude: &[String], target: Option<PathBuf>) -> WalkBuilder {
     let exclude: Vec<String> = exclude.to_vec();
     let mut builder = WalkBuilder::new(root);
     builder
@@ -53,7 +53,11 @@ fn walker(root: &Path, exclude: &[String]) -> WalkBuilder {
         .follow_links(false)
         .filter_entry(move |entry| {
             let name = entry.file_name().to_string_lossy();
-            name != ".git" && !excluded_by(&exclude, &name)
+            target
+                .as_ref()
+                .is_none_or(|file| file.starts_with(entry.path()))
+                && name != ".git"
+                && !excluded_by(&exclude, &name)
         });
     builder
 }
@@ -64,11 +68,23 @@ pub(crate) fn sorted_files(
     root: &Path,
     exclude: &[String],
 ) -> impl Iterator<Item = ignore::DirEntry> {
-    walker(root, exclude)
+    walker(root, exclude, None)
         .sort_by_file_name(std::ffi::OsStr::cmp)
         .build()
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+}
+
+/// Follow just the edited file's ancestors, including their ignore rules.
+pub(crate) fn listed_file(
+    root: &Path,
+    exclude: &[String],
+    path: &Path,
+) -> Option<ignore::DirEntry> {
+    walker(root, exclude, Some(path.to_path_buf()))
+        .build()
+        .flatten()
+        .find(|e| e.path() == path && e.file_type().is_some_and(|t| t.is_file()))
 }
 
 impl FileIndex {
