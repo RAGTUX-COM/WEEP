@@ -36,6 +36,19 @@ impl Tree {
         self.selected().map(|_| self.cursor)
     }
 
+    /// In context view each file row is followed by one row per source line.
+    pub fn context_header(&self, first: usize) -> Option<usize> {
+        match self.rows.get(first)? {
+            ResultRow::Source { line, .. } => Some(first - line - 1),
+            ResultRow::File { .. }
+                if matches!(self.rows.get(first + 1), Some(ResultRow::Source { .. })) =>
+            {
+                Some(first)
+            }
+            _ => None,
+        }
+    }
+
     pub fn hit_number(&self) -> Option<usize> {
         self.selected()?.number(self.occurrence)
     }
@@ -206,6 +219,29 @@ mod tests {
                 lines: query.search_text("x x"),
             })
             .into()
+    }
+
+    #[test]
+    fn a_scrolled_excerpt_keeps_its_own_file_even_after_folding_a_sibling() {
+        let root = Path::new("project");
+        let mut files = files();
+        files[1].lines = GrepQuery::new("x", GrepOptions::default())
+            .unwrap()
+            .search_text("x\nx x\nx");
+        let mut tree = Tree::default();
+        tree.layout.context = true;
+        tree.rebuild(&files, root, None);
+        assert_eq!(tree.context_header(1), Some(0));
+        assert_eq!(tree.context_header(5), Some(2));
+        tree.toggle(&files, root, files[0].path.clone());
+        assert_eq!(tree.context_header(0), None);
+        assert_eq!(tree.context_header(1), Some(1));
+        assert_eq!(tree.context_header(4), Some(1));
+        tree.layout.grouped = true;
+        tree.rebuild(&files, root, None);
+        assert_eq!(tree.context_header(0), None);
+        let last = tree.rows.len() - 1;
+        assert_eq!(tree.context_header(last), Some(last - 3));
     }
 
     #[test]

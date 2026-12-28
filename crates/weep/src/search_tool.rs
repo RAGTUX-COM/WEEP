@@ -142,8 +142,7 @@ pub struct SearchTool {
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first shown result: the results scroll by whole rows (rule 6).
     tui_scroll: RowScroll,
-    /// A result row the tui skin brings into view when it next lays out.
-    tui_reveal: Option<usize>,
+    reveal_row: Option<usize>,
 }
 
 impl EventEmitter<SearchToolEvent> for SearchTool {}
@@ -215,7 +214,7 @@ impl SearchTool {
             size: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
-            tui_reveal: None,
+            reveal_row: None,
         }
     }
 
@@ -289,7 +288,7 @@ impl SearchTool {
         self.stale = false;
         self.edited.clear();
         self.tree.rows.clear();
-        self.tui_reveal = None;
+        self.reveal_row = None;
         self.run = SearchRun::start(
             &self.root,
             &self.overrides,
@@ -595,15 +594,7 @@ impl SearchTool {
     }
 
     fn reveal(&mut self, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tree.cursor() {
-            let strategy = if self.tree.layout.context {
-                gpui::ScrollStrategy::Center
-            } else {
-                gpui::ScrollStrategy::Nearest
-            };
-            self.scroll.scroll_to_item(ix, strategy);
-            self.tui_reveal = Some(ix);
-        }
+        self.reveal_row = self.tree.cursor();
         cx.notify();
     }
 
@@ -1159,6 +1150,19 @@ impl Render for SearchTool {
         // `listItem.background.focused` and the field lets go).
         let list_focused = self.focus_handle.is_focused(window);
         let base = self.scroll.0.borrow().base_handle.clone();
+        if let Some(ix) = self.reveal_row.take() {
+            if self.tree.layout.context {
+                let pinned = base.bounds().size.height >= px(2. * m.search_result_row);
+                self.scroll.scroll_to_item_with_offset(
+                    ix,
+                    gpui::ScrollStrategy::Center,
+                    pinned as usize,
+                );
+            } else {
+                self.scroll
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+            }
+        }
         let row_theme = theme.clone();
         let list = uniform_list(
             "search-results",
@@ -1172,6 +1176,12 @@ impl Render for SearchTool {
             },
         )
         .track_scroll(&self.scroll)
+        .when(self.tree.layout.context, |list| {
+            list.with_decoration(excerpt::StickyFile {
+                panel: cx.entity(),
+                focused: list_focused,
+            })
+        })
         .size_full();
         let empty = self.empty_text(cx);
         // Keep a file name and its first hit visible as the replacement
@@ -1225,14 +1235,16 @@ impl Render for SearchTool {
                     .flex_col()
                     .when(!self.tree.rows.is_empty(), |d| d.child(list))
                     .when(!self.tree.rows.is_empty(), |d| {
-                        d.child(crate::scrollbar::top_fade(&base, &theme, &m))
-                            .child(crate::scrollbar::scrollbar(
-                                "search-scrollbar",
-                                &base,
-                                m.scrollbar_thumb,
-                                &theme,
-                                &m,
-                            ))
+                        d.when(!self.tree.layout.context, |d| {
+                            d.child(crate::scrollbar::top_fade(&base, &theme, &m))
+                        })
+                        .child(crate::scrollbar::scrollbar(
+                            "search-scrollbar",
+                            &base,
+                            m.scrollbar_thumb,
+                            &theme,
+                            &m,
+                        ))
                     })
                     .when_some(empty, |d, text| {
                         d.child(
@@ -1567,7 +1579,7 @@ impl SearchTool {
         let all_rows = &self.tree.rows;
         let total = all_rows.len();
         let visible = self.tui_page_rows(fit, cx);
-        let reveal = self.tui_reveal.take();
+        let reveal = self.reveal_row.take();
         if let Some(ix) = reveal {
             let top = self.tui_scroll.top;
             if self.tree.layout.context && !(top..top + visible).contains(&ix) {
@@ -1660,9 +1672,10 @@ impl crate::list::ListKeys for SearchTool {
             return self.tui_page_rows(fit, cx);
         }
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        (f32::from(height) / Metrics::for_search(window, cx).search_result_row)
-            .floor()
-            .max(1.) as usize
+        let rows = (f32::from(height) / Metrics::for_search(window, cx).search_result_row).floor()
+            as usize;
+        rows.saturating_sub(self.tree.layout.context as usize)
+            .max(1)
     }
     fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.tree.select(ix);

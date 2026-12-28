@@ -1,13 +1,75 @@
-use super::ResultList;
+use super::{ResultList, SearchTool};
 use crate::label::{fitted, Fitted, LineHitTest};
 use crate::skin::Cell;
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    div, prelude::*, px, AnyElement, Div, FontWeight, HighlightStyle, Pixels, SharedString,
-    Stateful,
+    div, prelude::*, px, AnyElement, App, Bounds, Div, Entity, FontWeight, HighlightStyle, Pixels,
+    Point, SharedString, Stateful, UniformListDecoration, Window,
 };
 use std::ops::Range;
 use weep_search::{FileMatches, LineMatch, ResultRow};
+
+pub(super) struct StickyFile {
+    pub panel: Entity<SearchTool>,
+    pub focused: bool,
+}
+
+impl UniformListDecoration for StickyFile {
+    fn compute(
+        &self,
+        visible: Range<usize>,
+        bounds: Bounds<Pixels>,
+        offset: Point<Pixels>,
+        height: Pixels,
+        _: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let panel = self.panel.read(cx);
+        let first = visible.start;
+        let Some(ix) = panel.tree.context_header(first) else {
+            return div().into_any_element();
+        };
+        if bounds.size.height < height * 2. || -offset.y <= height * ix {
+            return div().into_any_element();
+        }
+        // The next file pushes this header out as it reaches the top.
+        let top = if matches!(
+            panel.tree.rows.get(first + 1),
+            Some(ResultRow::Source { .. })
+        ) {
+            -offset.y
+        } else {
+            height * first
+        };
+        let list = panel.result_list(self.focused, self.panel.clone(), cx);
+        let theme = cx.global::<Theme>();
+        let m = Metrics::for_search(window, cx);
+        div()
+            .relative()
+            .w_full()
+            .child(
+                div()
+                    .id("search-sticky-file")
+                    .absolute()
+                    .top(top)
+                    .w_full()
+                    .h(height)
+                    .bg(theme.island_background)
+                    .block_mouse_except_scroll()
+                    .child(list.header_row(ix, &panel.tree.rows[ix], theme, &m))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .w_full()
+                            .h(px(m.control_border))
+                            .bg(theme.border),
+                    ),
+            )
+            .into_any_element()
+    }
+}
 
 struct Excerpt {
     text: String,
