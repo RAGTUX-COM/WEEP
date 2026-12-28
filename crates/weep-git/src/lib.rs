@@ -1223,9 +1223,9 @@ impl Repo {
         };
         // A replacement may have appeared since the deletion card opened.
         // Its bytes never appear in either of Git's patches.
-        if staged.as_ref().is_some_and(FilePatch::is_deletion) {
+        if entry.status == Status::Deleted || staged.as_ref().is_some_and(FilePatch::is_deletion) {
             self.check_revert_path(&entry.path, true)
-                .context("The staged deletion now has a file on disk. Review the file list.")?;
+                .context("The deleted path is back on disk. Review the file list.")?;
         }
         let mut args: Vec<&str> = PATCH_DIFF.to_vec();
         args.extend(["--", &rel]);
@@ -1237,20 +1237,20 @@ impl Repo {
         })
     }
 
-    /// Toggle only the hunks shown in the card. Row numbers can point to
-    /// different edits by the time the background task runs. For an
-    /// untracked file git has no patch, so compare its displayed text.
+    /// Toggle only the hunks shown in the card. Both texts and the index
+    /// diff are read separately and must still match.
     pub fn toggle_hunk(
         &self,
         entry: &StatusEntry,
         change: &Change,
         shown: &IndexDiff,
-        untracked_text: Option<&str>,
+        shown_old: Option<&str>,
+        shown_new: Option<&str>,
     ) -> Result<()> {
         let staging = shown
             .staging(change)
             .context("No matching change in the index diff")?;
-        let current = if shown.untracked {
+        let index_matches = if shown.untracked {
             let rel = self.relative(&entry.path);
             let status = git(
                 &self.root,
@@ -1265,13 +1265,15 @@ impl Repo {
                 ],
             )?;
             parse_status_entries(&status, &self.root).as_slice() == std::slice::from_ref(entry)
-                && Some(self.working_text(&entry.path)?.as_str()) == untracked_text
         } else {
             self.index_diff(entry)? == *shown
         };
         anyhow::ensure!(
-            current,
-            "The file or index changed. Review the refreshed diff and try again."
+            index_matches && {
+                let (old, new) = self.changed_texts(entry)?;
+                old.as_deref() == shown_old && new.as_deref() == shown_new
+            },
+            "The file, HEAD or index changed. Review the refreshed diff and try again."
         );
         match staging {
             Staging::Staged => self.unstage_from(entry, change, shown),
@@ -3134,7 +3136,7 @@ mod tests {
         assert!(t.repo.revert(&deleted).is_err());
         assert!(t
             .repo
-            .toggle_hunk(&deleted, &changes[0], &shown, None)
+            .toggle_hunk(&deleted, &changes[0], &shown, Some(TEN), None)
             .is_err());
         assert!(t.repo.revert_hunk(&deleted, &changes[0]).is_err());
         assert_eq!(t.git(&["ls-files"]), "");
@@ -3198,12 +3200,12 @@ mod tests {
         assert_eq!(diff.staging(&changes[0]), Some(Staging::Partly));
         assert_eq!(diff.staging(&changes[1]), Some(Staging::Unstaged));
         t.repo
-            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .toggle_hunk(&entry, &changes[1], &diff, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("fruit"), staged.replace('8', "eight"));
         let refreshed = t.repo.index_diff(&entry).unwrap();
         t.repo
-            .toggle_hunk(&entry, &changes[0], &refreshed, None)
+            .toggle_hunk(&entry, &changes[0], &refreshed, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("fruit"), disk);
         assert_eq!(t.read("fruit"), disk);
@@ -3239,7 +3241,7 @@ mod tests {
         );
         assert_eq!(diff.staging(&changes[0]), Some(Staging::Partly));
         t.repo
-            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .toggle_hunk(&entry, &changes[1], &diff, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("fruit"), format!("pear\n{TEN}"));
         assert_eq!(t.read("fruit"), disk);
@@ -3258,7 +3260,7 @@ mod tests {
         let patch = t.repo.index_diff(&entry).unwrap();
         let result = t
             .repo
-            .toggle_hunk(&entry, &changes[0], &patch, Some(&displayed));
+            .toggle_hunk(&entry, &changes[0], &patch, Some(TEN), Some(&displayed));
         assert_eq!(t.index("f.txt"), TEN);
         assert!(result.is_err());
         assert_eq!(t.read("f.txt"), later);
@@ -3278,7 +3280,9 @@ mod tests {
         t.write("f.txt", &disk);
         t.git(&["add", "f.txt"]);
         let patch = t.repo.index_diff(&entry).unwrap();
-        let result = t.repo.toggle_hunk(&entry, &changes[0], &patch, Some(&disk));
+        let result = t
+            .repo
+            .toggle_hunk(&entry, &changes[0], &patch, Some(TEN), Some(&disk));
         assert_eq!(t.index("f.txt"), disk);
         assert!(result.is_err());
     }
@@ -3288,7 +3292,8 @@ mod tests {
         let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
             return;
         };
-        t.write("f.txt", &TEN.replace('2', "two").replace('8', "eight"));
+        let disk = TEN.replace('2', "two").replace('8', "eight");
+        t.write("f.txt", &disk);
         let (entry, changes) = t.changes("f.txt");
         assert_eq!(changes.len(), 2);
         let diff = t.repo.index_diff(&entry).unwrap();
@@ -3296,7 +3301,9 @@ mod tests {
             "f.txt",
             &TEN.replace('2', "different").replace('8', "eight"),
         );
-        let result = t.repo.toggle_hunk(&entry, &changes[0], &diff, None);
+        let result = t
+            .repo
+            .toggle_hunk(&entry, &changes[0], &diff, Some(TEN), Some(&disk));
         assert_eq!(t.index("f.txt"), TEN);
         assert!(result.is_err());
     }
@@ -3306,7 +3313,8 @@ mod tests {
         let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
             return;
         };
-        t.write("f.txt", &TEN.replace('2', "two").replace('8', "eight"));
+        let disk = TEN.replace('2', "two").replace('8', "eight");
+        t.write("f.txt", &disk);
         let (entry, changes) = t.changes("f.txt");
         let before = t.repo.index_diff(&entry).unwrap();
         let unrelated = Change {
@@ -3315,20 +3323,48 @@ mod tests {
         };
         assert!(t
             .repo
-            .toggle_hunk(&entry, &unrelated, &before, None)
+            .toggle_hunk(&entry, &unrelated, &before, Some(TEN), Some(&disk))
             .is_err());
         assert_eq!(t.index("f.txt"), TEN);
         t.repo
-            .toggle_hunk(&entry, &changes[1], &before, None)
+            .toggle_hunk(&entry, &changes[1], &before, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("f.txt"), TEN.replace('8', "eight"));
         assert!(t
             .repo
-            .toggle_hunk(&entry, &changes[0], &before, None)
+            .toggle_hunk(&entry, &changes[0], &before, Some(TEN), Some(&disk))
             .is_err());
         assert_eq!(t.index("f.txt"), TEN.replace('8', "eight"));
         let now = t.repo.index_diff(&entry).unwrap();
-        t.repo.toggle_hunk(&entry, &changes[1], &now, None).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &changes[1], &now, Some(TEN), Some(&disk))
+            .unwrap();
+        assert_eq!(t.index("f.txt"), TEN);
+    }
+
+    #[test]
+    fn toggling_a_deletion_requires_the_path_to_stay_absent() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        std::fs::remove_file(t.repo.root.join("f.txt")).unwrap();
+        let (entry, changes) = t.changes("f.txt");
+        let shown = t.repo.index_diff(&entry).unwrap();
+        std::fs::create_dir(&entry.path).unwrap();
+        assert!(t
+            .repo
+            .toggle_hunk(&entry, &changes[0], &shown, Some(TEN), None)
+            .is_err());
+        assert_eq!(t.index("f.txt"), TEN);
+        std::fs::remove_dir(&entry.path).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &changes[0], &shown, Some(TEN), None)
+            .unwrap();
+        assert_eq!(t.git(&["ls-files"]), "");
+        let staged = t.repo.index_diff(&entry).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &changes[0], &staged, Some(TEN), None)
+            .unwrap();
         assert_eq!(t.index("f.txt"), TEN);
     }
 
@@ -3342,7 +3378,7 @@ mod tests {
         let before = t.repo.index_diff(&entry).unwrap();
         let toggle = || {
             t.repo
-                .toggle_hunk(&entry, &changes[0], &before, Some("initial\n"))
+                .toggle_hunk(&entry, &changes[0], &before, None, Some("initial\n"))
         };
         t.write("new.txt", "replaced\n");
         assert!(toggle().is_err());
@@ -3422,7 +3458,7 @@ mod tests {
         let diff = t.repo.index_diff(&entry).unwrap();
         assert_eq!(changes.len(), 2);
         t.repo
-            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .toggle_hunk(&entry, &changes[1], &diff, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("fruit"), format!("pear\nplum\n{TEN}"));
         assert_eq!(t.read("fruit"), disk);
@@ -3457,7 +3493,9 @@ mod tests {
             old: 4..9,
             new: 3..8,
         };
-        t.repo.toggle_hunk(&entry, &change, &diff, None).unwrap();
+        t.repo
+            .toggle_hunk(&entry, &change, &diff, Some(TEN), Some(disk))
+            .unwrap();
         assert_eq!(t.index("fruit"), "one\n2\n4\n5\n6\n7\n8\n9\n10\n");
         assert_eq!(t.read("fruit"), disk);
     }
@@ -3468,12 +3506,13 @@ mod tests {
             return;
         };
         t.git(&["config", "diff.interHunkContext", "10"]);
-        t.write("fruit", &TEN.replace('2', "pear").replace('8', "plum"));
+        let disk = TEN.replace('2', "pear").replace('8', "plum");
+        t.write("fruit", &disk);
         let (entry, changes) = t.changes("fruit");
         assert_eq!(changes.len(), 2);
         let diff = t.repo.index_diff(&entry).unwrap();
         t.repo
-            .toggle_hunk(&entry, &changes[1], &diff, None)
+            .toggle_hunk(&entry, &changes[1], &diff, Some(TEN), Some(&disk))
             .unwrap();
         assert_eq!(t.index("fruit"), TEN.replace('8', "plum"));
     }

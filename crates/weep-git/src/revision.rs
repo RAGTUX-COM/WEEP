@@ -1031,7 +1031,7 @@ mod tests {
         assert!(t.repo.revision_edit_path(&entry.path).is_err());
         assert!(t
             .repo
-            .toggle_hunk(&entry, &change, &shown, Some("same\n"))
+            .toggle_hunk(&entry, &change, &shown, None, Some("same\n"))
             .is_err());
         assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "");
     }

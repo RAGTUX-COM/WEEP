@@ -13,7 +13,8 @@ pub(crate) enum IndexEdit {
         entry: StatusEntry,
         change: Change,
         shown: Arc<IndexDiff>,
-        untracked_text: Option<Arc<str>>,
+        old: Option<Arc<str>>,
+        new: Option<Arc<str>>,
     },
 }
 
@@ -58,8 +59,9 @@ impl IndexEdit {
                 entry,
                 change,
                 shown,
-                untracked_text,
-            } => repo.toggle_hunk(entry, change, shown, untracked_text.as_deref()),
+                old,
+                new,
+            } => repo.toggle_hunk(entry, change, shown, old.as_deref(), new.as_deref()),
         }
     }
 }

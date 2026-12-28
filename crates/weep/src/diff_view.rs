@@ -1457,15 +1457,12 @@ impl DiffView {
             });
             return;
         }
-        let untracked_text = shown
-            .untracked
-            .then(|| loaded.new.as_deref().map(Arc::from))
-            .flatten();
         cx.emit(DiffViewEvent::Stage(crate::git_tool::IndexEdit::Hunk {
             entry,
             change,
             shown,
-            untracked_text,
+            old: loaded.old.as_deref().map(Arc::from),
+            new: loaded.new.as_deref().map(Arc::from),
         }));
     }
 
