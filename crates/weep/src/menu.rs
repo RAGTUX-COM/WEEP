@@ -933,18 +933,13 @@ impl ContextMenu {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.entries.get(ix) {
             Some(MenuEntry::Item(item)) if item.enabled => {
-                if self.options.is_some() {
-                    if let Some(toggle) = item.on_select.clone() {
-                        toggle(window, cx);
-                        return;
-                    }
+                if let (Some(_), Some(toggle)) = (&self.options, &item.on_select) {
+                    return toggle(window, cx);
                 }
-                let action = item.action.boxed_clone();
-                let custom = item.on_select.clone();
                 self.restore_focus(window, cx);
-                match custom {
+                match &item.on_select {
                     Some(f) => f(window, cx),
-                    None => window.dispatch_action(action, cx),
+                    None => window.dispatch_action(item.action.boxed_clone(), cx),
                 }
                 cx.emit(MenuEvent::Activated);
             }

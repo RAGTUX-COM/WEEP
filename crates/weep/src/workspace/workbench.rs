@@ -1087,13 +1087,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn stage_git_edit(&mut self, edit: &IndexEdit, cx: &mut Context<Self>) {
-        let dirty = self.documents.iter().find_map(|doc| {
+    fn first_dirty_path(&self, matches: impl Fn(&Path) -> bool, cx: &App) -> Option<String> {
+        self.documents.iter().find_map(|doc| {
             let d = doc.read(cx);
             let path = d.path.as_ref()?;
-            (d.is_dirty() && edit.reads_file(path)).then(|| path.display().to_string())
-        });
-        if let Some(path) = dirty {
+            (d.is_dirty() && matches(path)).then(|| path.display().to_string())
+        })
+    }
+
+    fn stage_git_edit(&mut self, edit: &IndexEdit, cx: &mut Context<Self>) {
+        if let Some(path) = self.first_dirty_path(|p| edit.reads_file(p), cx) {
             self.notify_error(
                 "Unsaved changes",
                 format!("Save {path} before staging. No changes were staged."),
@@ -1631,11 +1634,7 @@ impl Workspace {
             .flat_map(|e| std::iter::once(&e.path).chain(&e.old_path))
             .cloned()
             .collect();
-        if let Some(path) = self.documents.iter().find_map(|doc| {
-            let d = doc.read(cx);
-            let path = d.path.as_ref()?;
-            (d.is_dirty() && paths.contains(path)).then(|| path.display().to_string())
-        }) {
+        if let Some(path) = self.first_dirty_path(|p| paths.contains(p), cx) {
             self.notify_error(
                 "Unsaved changes",
                 format!("Save or discard the edits in {path} before reverting."),
