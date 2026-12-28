@@ -39,8 +39,8 @@ use weep_search::{
     match_window, result_rows, FileMatches, GrepOptions, GrepQuery, QueryHistory, ResultRow,
 };
 
-/// Fleet's stored result limit.
-const RESULT_LIMIT: usize = 100;
+/// The panel starts at Fleet’s “1000+ results” (see `docs/fleet-probe.md`).
+const FIRST_PAGE: usize = 1_000;
 
 mod run;
 pub(crate) use run::SearchRun;
@@ -94,6 +94,7 @@ pub struct SearchTool {
     toggle_focus: [FocusHandle; 3],
     replace_all_focus: FocusHandle,
     sliders_focus: FocusHandle,
+    more_focus: FocusHandle,
     root: PathBuf,
     pub query: Entity<TextInput>,
     pub replace: Entity<TextInput>,
@@ -111,6 +112,7 @@ pub struct SearchTool {
     menu_open: bool,
     history: QueryHistory,
     run: SearchRun,
+    limit: usize,
     /// Folded rows: a file's full path, a folder's path relative to the root
     /// (empty for the root's row).
     collapsed: HashSet<PathBuf>,
@@ -166,6 +168,7 @@ impl SearchTool {
             menu_open: false,
             history: QueryHistory::default(),
             run: SearchRun::default(),
+            limit: FIRST_PAGE,
             collapsed: HashSet::new(),
             selected: None,
             overrides,
@@ -173,6 +176,7 @@ impl SearchTool {
             toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             replace_all_focus: cx.focus_handle(),
             sliders_focus: cx.focus_handle(),
+            more_focus: cx.focus_handle(),
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             width: Rc::default(),
@@ -234,11 +238,16 @@ impl SearchTool {
             },
             exclude: settings.files_exclude(),
             search_big_files: settings.ff_search_in_big_unindexed_files(),
-            limit: RESULT_LIMIT,
+            limit: self.limit,
         }
     }
 
     fn search(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        self.limit = FIRST_PAGE;
+        self.start_search(debounce, cx);
+    }
+
+    fn start_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         self.selected = None;
         self.rows.clear();
         self.run = SearchRun::start(
@@ -331,6 +340,9 @@ impl SearchTool {
         if self.mask_on {
             out.push(field(&self.mask));
         }
+        if self.run.results.truncated() {
+            out.push(self.more_focus.clone());
+        }
         out.push(self.sliders_focus.clone());
         if !self.rows.is_empty() {
             out.push(self.focus_handle.clone());
@@ -399,13 +411,13 @@ impl SearchTool {
             Filter::Scope => {
                 self.scope_on = !self.scope_on;
                 if !self.scope.read(cx).is_empty() {
-                    self.refresh(cx);
+                    self.search(false, cx);
                 }
             }
             Filter::Mask => {
                 self.mask_on = !self.mask_on;
                 if !self.mask.read(cx).is_empty() {
-                    self.refresh(cx);
+                    self.search(false, cx);
                 }
             }
             Filter::Folder => {
@@ -490,8 +502,43 @@ impl SearchTool {
     /// After a replacement or a disk change: the same query again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.query_text(cx).is_empty() {
-            self.search(false, cx);
+            self.start_search(false, cx);
         }
+    }
+
+    fn show_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.results.truncated() {
+            self.limit = self.limit.saturating_mul(5);
+            if self.more_focus.is_focused(window) {
+                self.focus_handle.focus(window, cx);
+            }
+            self.start_search(false, cx);
+        }
+    }
+
+    fn more_button(&self, theme: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let entity = cx.entity();
+        let press = entity.clone();
+        crate::focus_cycle::stop(
+            div()
+                .id("search-more")
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .text_color(theme.link)
+                .hover(|s| s.underline())
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| this.show_more(window, cx))
+                })
+                .tooltip(Tooltip::text(
+                    "Show more results. Replace All needs the full list.",
+                )),
+            &self.more_focus,
+            move |window, cx| press.update(cx, |this, cx| this.show_more(window, cx)),
+        )
     }
 
     fn rebuild_rows(&mut self) {
@@ -952,6 +999,9 @@ impl Render for SearchTool {
                             &m,
                         )
                         .px(px(m.search_replace_all_pad_x))
+                        .when(self.run.results.truncated(), |d| {
+                            d.tooltip(Tooltip::text("Show all results before replacing"))
+                        })
                     } else {
                         let press = all.clone();
                         crate::focus_cycle::stop(
@@ -1070,6 +1120,17 @@ impl Render for SearchTool {
                     .overflow_hidden()
                     .child(counter),
             )
+            .when(self.run.results.truncated(), |d| {
+                d.child(crate::focus_cycle::ring(
+                    self.more_button(&theme, cx)
+                        .px(px(m.panel_pad_x))
+                        .child("Show more"),
+                    self.more_focus.is_focused(window),
+                    m.button_radius,
+                    &theme,
+                    &m,
+                ))
+            })
             .child(sliders);
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
@@ -1397,19 +1458,33 @@ impl SearchTool {
                 &theme,
             )
         };
+        let more = self.run.results.truncated().then(|| {
+            crate::focus_cycle::tui_fill(
+                self.more_button(&theme, cx)
+                    .absolute()
+                    .top_0()
+                    .right(cell.cols(Cell::text_cols(TUI_SLIDERS) + 2))
+                    .bg(theme.island_background)
+                    .child("[+]"),
+                self.more_focus.is_focused(window),
+                &theme,
+            )
+        });
         let heading = skin::section(
             cell,
             cols,
             if counter.is_empty() {
                 Vec::new()
             } else {
-                let counter = skin::section_title(&counter, cols, Cell::text_cols(TUI_SLIDERS));
+                let end = Cell::text_cols(TUI_SLIDERS) + if more.is_some() { 4 } else { 0 };
+                let counter = skin::section_title(&counter, cols, end);
                 vec![skin::title(counter, counter_color)]
             },
             theme.border,
             theme.island_background,
             m,
         )
+        .children(more)
         .child(menu_mark);
         let menu_line = |label: &'static str| {
             div()
