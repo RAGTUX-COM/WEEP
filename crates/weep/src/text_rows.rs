@@ -8,6 +8,12 @@ use gpui::{
 use std::ops::Range;
 use std::sync::Arc;
 
+pub(crate) fn drag_step(past: Pixels) -> Pixels {
+    const AUTOSCROLL_RATE: f32 = 0.25;
+    const AUTOSCROLL_MAX: f32 = 48.;
+    px((f32::from(past) * AUTOSCROLL_RATE).clamp(-AUTOSCROLL_MAX, AUTOSCROLL_MAX))
+}
+
 pub(crate) struct Row {
     pub bytes: Range<usize>,
     pub line_start: usize,

@@ -31,10 +31,6 @@ use weep_markdown::select::{self as model, Selection, Spot};
 /// How far the pointer moves with the button down before a press is a
 /// drag, in px (an estimate, `docs/fleet-probe.md`).
 const DRAG_THRESHOLD: f32 = 3.;
-/// A drag past the view's top or bottom scrolls this share of its distance
-/// past the edge each frame, at most [`AUTOSCROLL_MAX`] px (estimates).
-const AUTOSCROLL_RATE: f32 = 0.25;
-const AUTOSCROLL_MAX: f32 = 48.;
 
 /// The texts prepainted in the last frame, by (block, piece).
 #[derive(Default)]
@@ -288,8 +284,7 @@ impl MarkdownPreview {
         {
             sel.head = spot;
         }
-        let step = (f32::from(past) * AUTOSCROLL_RATE).clamp(-AUTOSCROLL_MAX, AUTOSCROLL_MAX);
-        self.list.scroll_by(px(step));
+        self.list.scroll_by(crate::text_rows::drag_step(past));
         window.request_animation_frame();
     }
 

@@ -2,7 +2,7 @@ use super::{Metrics, Theme, Tone};
 use crate::editor::selection_shape::{between, Piece, Span};
 use crate::{editor, skin, text_rows};
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, Bounds, Corners, Div, Hsla, StyledText, TextAlign,
+    canvas, div, fill, point, prelude::*, px, Bounds, Corners, Div, Hsla, TextAlign, TextLayout,
     Window,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -70,7 +70,7 @@ impl Column {
     pub(super) fn cell(
         &self,
         cell: Div,
-        text: StyledText,
+        layout: TextLayout,
         change: usize,
         words: &[(Range<usize>, Tone)],
         theme: &Theme,
@@ -80,7 +80,6 @@ impl Column {
             outer: m.diff_word_corner,
             inner: m.diff_word_radius,
         };
-        let layout = text.layout().clone();
         let point_width = px(m.diff_marker_width);
         let ranges = words
             .iter()
@@ -106,7 +105,6 @@ impl Column {
             },
         );
         cell.child(background.absolute().size_full())
-            .child(text)
             .on_children_prepainted(move |_, window, _| {
                 let mut lines = measure.borrow_mut();
                 let line = &mut lines[index];

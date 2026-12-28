@@ -60,15 +60,18 @@ impl File {
             view.read_only = true;
             view
         });
-        let subscription = cx.subscribe(&editor, |_, editor, event: &EditorEvent, cx| {
-            if let EditorEvent::ContextMenu(position) = event {
-                let text = editor.update(cx, |view, cx| view.selected_or_line(cx));
-                cx.emit(DiffViewEvent::ContextMenu {
-                    position: *position,
-                    text,
-                });
-            }
-        });
+        let subscription =
+            cx.subscribe(&editor, |_, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::ContextMenu(position) => {
+                    let text = editor.update(cx, |view, cx| view.selected_or_line(cx));
+                    cx.emit(DiffViewEvent::ContextMenu {
+                        position: *position,
+                        text,
+                    });
+                }
+                EditorEvent::Copied(text) => cx.emit(DiffViewEvent::Copied(text.clone())),
+                _ => {}
+            });
         Self {
             tone,
             len,

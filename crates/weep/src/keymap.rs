@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use weep_keymap::{Keymap, Platform};
 
 const EDITOR: Option<&str> = Some("Editor");
+const DIFF_TEXT: Option<&str> = Some("DiffText");
 const WORKSPACE: Option<&str> = Some("Workspace");
 /// Alt+2 is also `toggle-bottom-panel`; the Goto preview toggle applies only while
 /// a popup has the focus, as Fleet resolves it by context.
@@ -700,30 +701,30 @@ action_table! {
     "editor/previous-placeholder" => PreviousPlaceholder, EDITOR;
     "editor/drop-placeholder" => DropPlaceholder, EDITOR;
 
-    "arrow-up" => MoveUp, EDITOR;
-    "arrow-down" => MoveDown, EDITOR;
-    "arrow-left" => MoveLeft, EDITOR;
-    "arrow-right" => MoveRight, EDITOR;
-    "shift-arrow-up" => SelectUp, EDITOR;
-    "shift-arrow-down" => SelectDown, EDITOR;
-    "shift-arrow-left" => SelectLeft, EDITOR;
-    "shift-arrow-right" => SelectRight, EDITOR;
-    "home" => Home, EDITOR;
-    "end" => End, EDITOR;
-    "shift-home" => SelectHome, EDITOR;
-    "shift-end" => SelectEnd, EDITOR;
-    "page-up" => PageUp, EDITOR;
-    "page-down" => PageDown, EDITOR;
-    "shift-page-up" => SelectPageUp, EDITOR;
-    "shift-page-down" => SelectPageDown, EDITOR;
-    "editor/move-caret-to-start-of-document" => DocStart, EDITOR;
-    "editor/move-caret-to-end-of-document" => DocEnd, EDITOR;
-    "editor/move-caret-to-start-of-document-with-selection" => SelectDocStart, EDITOR;
-    "editor/move-caret-to-end-of-document-with-selection" => SelectDocEnd, EDITOR;
-    "editor/move-caret-to-previous-word" => WordLeft, EDITOR;
-    "editor/move-caret-to-next-word" => WordRight, EDITOR;
-    "editor/move-caret-to-previous-word-with-selection" => SelectWordLeft, EDITOR;
-    "editor/move-caret-to-next-word-with-selection" => SelectWordRight, EDITOR;
+    "arrow-up" => MoveUp, EDITOR + DIFF_TEXT;
+    "arrow-down" => MoveDown, EDITOR + DIFF_TEXT;
+    "arrow-left" => MoveLeft, EDITOR + DIFF_TEXT;
+    "arrow-right" => MoveRight, EDITOR + DIFF_TEXT;
+    "shift-arrow-up" => SelectUp, EDITOR + DIFF_TEXT;
+    "shift-arrow-down" => SelectDown, EDITOR + DIFF_TEXT;
+    "shift-arrow-left" => SelectLeft, EDITOR + DIFF_TEXT;
+    "shift-arrow-right" => SelectRight, EDITOR + DIFF_TEXT;
+    "home" => Home, EDITOR + DIFF_TEXT;
+    "end" => End, EDITOR + DIFF_TEXT;
+    "shift-home" => SelectHome, EDITOR + DIFF_TEXT;
+    "shift-end" => SelectEnd, EDITOR + DIFF_TEXT;
+    "page-up" => PageUp, EDITOR + DIFF_TEXT;
+    "page-down" => PageDown, EDITOR + DIFF_TEXT;
+    "shift-page-up" => SelectPageUp, EDITOR + DIFF_TEXT;
+    "shift-page-down" => SelectPageDown, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-start-of-document" => DocStart, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-end-of-document" => DocEnd, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-start-of-document-with-selection" => SelectDocStart, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-end-of-document-with-selection" => SelectDocEnd, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-previous-word" => WordLeft, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-next-word" => WordRight, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-previous-word-with-selection" => SelectWordLeft, EDITOR + DIFF_TEXT;
+    "editor/move-caret-to-next-word-with-selection" => SelectWordRight, EDITOR + DIFF_TEXT;
     "delete-backward" => Backspace, EDITOR;
     "delete-forward" => Delete, EDITOR;
     "delete-word-backward" => DeleteWordBackward, EDITOR;
@@ -760,14 +761,14 @@ action_table! {
     "remove-tab" => Outdent, EDITOR;
     "undo" => Undo, EDITOR;
     "redo" => Redo, EDITOR;
-    "copy" => Copy, EDITOR;
+    "copy" => Copy, EDITOR + DIFF_TEXT;
     "cut" => Cut, EDITOR;
     "paste" => Paste, EDITOR;
-    "select-all" => SelectAll, EDITOR;
+    "select-all" => SelectAll, EDITOR + DIFF_TEXT;
     "comment-line" => CommentLine, EDITOR;
     "join-lines" => JoinLines, EDITOR;
     "complete-statement" => CompleteStatement, EDITOR;
-    "cancel" => Cancel, EDITOR;
+    "cancel" => Cancel, EDITOR + DIFF_TEXT;
 }
 
 /// Ids that are plain key names rather than commands; the Goto panel's

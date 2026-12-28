@@ -15,7 +15,7 @@ fn visible(len: usize, top: f32, bottom: f32, height: f32) -> Range<usize> {
 }
 
 pub(super) struct Snapshot {
-    text: Box<str>,
+    pub text: Box<str>,
     ranges: Vec<Range<usize>>,
     spans: Vec<Span>,
 }

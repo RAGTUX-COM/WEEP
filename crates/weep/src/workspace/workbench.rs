@@ -1177,6 +1177,7 @@ impl Workspace {
             DiffViewEvent::ContextMenu { position, text } => {
                 this.diff_copy_menu(*position, text.clone(), cx)
             }
+            DiffViewEvent::Copied(text) => this.remember_copied(text),
             DiffViewEvent::EditorMenu { editor, position } => {
                 this.editor_context_menu(editor, *position, cx)
             }
@@ -1280,6 +1281,7 @@ impl Workspace {
 
     /// The diff's one-row menu (ninth pass): "Copy Ctrl+C" with the row's text.
     fn diff_copy_menu(&mut self, position: Point<Pixels>, text: String, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
         let entry = MenuEntry::Item(MenuItem {
             label: "Copy".into(),
             shortcut: hint_for(cx, "copy")
@@ -1289,6 +1291,9 @@ impl Workspace {
             enabled: true,
             on_select: Some(Rc::new(move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                workspace
+                    .update(cx, |this, _| this.remember_copied(&text))
+                    .ok();
             })),
             icon: None,
             extra: Default::default(),

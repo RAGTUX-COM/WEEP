@@ -52,6 +52,7 @@ mod highlights;
 mod line_end;
 mod live;
 mod merge;
+mod reading;
 mod single;
 mod staged;
 mod worktree;
@@ -100,6 +101,7 @@ pub enum DiffViewEvent {
         position: Point<Pixels>,
         text: String,
     },
+    Copied(String),
 }
 
 /// One file the tab compares: the repository's change, or two texts of the
@@ -563,6 +565,7 @@ pub struct DiffView {
     highlighter: Highlighter,
     options: ViewOptions,
     focus_handle: FocusHandle,
+    reading: Option<reading::Reader>,
     scroll: ScrollHandle,
     zoom: f32,
     /// The tui skin's body in whole cells, as last laid out.
@@ -729,6 +732,7 @@ impl DiffView {
             highlighter: Highlighter::new(),
             options: ViewOptions::current(cx),
             focus_handle: cx.focus_handle(),
+            reading: None,
             scroll: ScrollHandle::new(),
             zoom: 0.,
             tui_grid: Rc::default(),
@@ -1158,7 +1162,8 @@ impl DiffView {
             {
                 if let Some(CardRows::Split(prior)) = self.rows.get(&key) {
                     current.keep_open(prior);
-                    current.viewport.offset.set(prior.viewport.offset.get());
+                    current.viewport = prior.viewport.clone();
+                    current.viewport.reset_widths();
                 }
             }
         }
@@ -1852,6 +1857,8 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.options = ViewOptions::current(cx);
+        self.check_reader(window, cx);
+        self.scroll_selection(window);
         if self.cursor.is_some_and(|ix| ix >= self.sources.len()) {
             self.cursor = self.sources.len().checked_sub(1);
         }
@@ -2014,7 +2021,14 @@ impl DiffView {
         let entity = cx.entity();
         let open = self.expanded.contains(&source.key);
         let rows = self.rows.get(&source.key);
-        let inside = matches!(rows, Some(CardRows::File(file)) if file.focused(window, cx));
+        let inside = match rows {
+            Some(CardRows::File(file)) => file.focused(window, cx),
+            Some(CardRows::Split(rows)) => self
+                .reading
+                .as_ref()
+                .is_some_and(|r| r.focused(rows, window)),
+            None => false,
+        };
         let ring = matches!(rows, Some(CardRows::File(file)) if file.frame.is_focused(window));
         let name: SharedString = source.title.clone().into();
         let revision = self.revision_entry(ix);
@@ -2297,7 +2311,10 @@ impl DiffView {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let mut body = div().flex().flex_col();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .child(self.start_screen(&rows.viewport, m));
         rows.viewport.set_font(self.advance);
         let columns = CardColumns {
             viewport: rows.viewport.clone(),
@@ -2315,23 +2332,30 @@ impl DiffView {
             }
         }
         let margin = px(self.advance * crate::theme::metrics::EDITOR_SCROLL_MARGIN_COLUMNS);
-        columns.frame(body, card, margin, m)
+        let body = columns.frame(body, card, margin, m, &self.scroll);
+        self.text_keys(body, rows, cx)
     }
 
     fn text_row(
         &self,
         card: usize,
         row: usize,
-        side: Option<&Side>,
         change: Option<usize>,
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let generation = self.load_generation;
-        let focus = self.focus_handle.clone();
-        let current = cx.entity();
-        let menu = cx.entity();
-        let text = side.map(|s| s.text.clone()).unwrap_or_default();
+        let down = || {
+            cx.listener(move |this, event, window, cx| {
+                if this.load_generation == generation {
+                    this.pending_expand = None;
+                    this.cursor = Some(card);
+                    this.docs.current = change.map(|c| (card, c));
+                    this.read_row(card, event, window, cx);
+                    cx.notify();
+                }
+            })
+        };
         div()
             .id(ElementId::NamedInteger(
                 format!("diff-row-{card}").into(),
@@ -2341,26 +2365,8 @@ impl DiffView {
             .flex_shrink_0()
             .flex()
             .items_stretch()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx);
-                current.update(cx, |this, cx| {
-                    if this.load_generation != generation {
-                        return;
-                    }
-                    this.pending_expand = None;
-                    this.cursor = Some(card);
-                    this.docs.current = change.map(|c| (card, c));
-                    cx.notify();
-                });
-            })
-            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                menu.update(cx, |_, cx| {
-                    cx.emit(DiffViewEvent::ContextMenu {
-                        position: event.position,
-                        text: text.to_string(),
-                    })
-                });
-            })
+            .on_mouse_down(MouseButton::Left, down())
+            .on_mouse_down(MouseButton::Right, down())
     }
 
     /// One row of the side-by-side diff, or the wavy fold between runs.
@@ -2478,15 +2484,22 @@ impl DiffView {
                                 .when(last, |d| d.rounded_b(px(m.diff_wash_radius)))
                         })
                 };
-                let text = |side: &Side, right: bool| {
-                    let words = look
-                        .as_ref()
-                        .map(|l| if right { &l.new_words } else { &l.old_words });
+                let text = |side: &Side, pane: reading::Pane| {
+                    let marks = look.as_ref().map(|l| {
+                        let words = if pane.right() {
+                            &l.new_words
+                        } else {
+                            &l.old_words
+                        };
+                        (l.change, words.as_slice())
+                    });
                     layout.cell(
                         side,
-                        right,
-                        look.as_ref().map(|l| l.change),
-                        words.map_or(&[][..], Vec::as_slice),
+                        reading::Row {
+                            pane,
+                            line: side.number - 1,
+                        },
+                        marks,
                         &self.options,
                         theme,
                         m,
@@ -2548,10 +2561,12 @@ impl DiffView {
                     // against Fleet's `hunks` card).
                     .child(div().w(px(m.diff_old_text_x)).flex_shrink_0())
                     .map(|d| match (old, arrow) {
-                        (Some(side), Some(arrow)) => d.child(text(side, false)).child(arrow),
+                        (Some(side), Some(arrow)) => {
+                            d.child(text(side, reading::Pane::Old)).child(arrow)
+                        }
                         (None, Some(arrow)) => d.child(div().flex_1()).child(arrow),
                         (Some(side), None) => d
-                            .child(text(side, false))
+                            .child(text(side, reading::Pane::Old))
                             .child(number(side).mr(px(columns.old_gap))),
                         (None, None) => d,
                     });
@@ -2604,8 +2619,9 @@ impl DiffView {
                         .items_center()
                         .h(px(m.diff_row))
                 };
-                let new_text =
-                    |side: &Side| text(side, true).ml(px(columns.text_start - columns.new_end));
+                let new_text = |side: &Side| {
+                    text(side, reading::Pane::New).ml(px(columns.text_start - columns.new_end))
+                };
                 let bar = marker.map(|mark| self.index_bar(card, r, mark, theme, m, cx));
                 let new_cell = div()
                     .relative()
@@ -2632,7 +2648,7 @@ impl DiffView {
                     .as_ref()
                     .filter(|_| *changed && entry.is_some())
                     .map(|l| l.change);
-                self.text_row(card, r, new.as_ref().or(old.as_ref()), change, m, cx)
+                self.text_row(card, r, change, m, cx)
                     .child(old_cell)
                     .child(
                         div()
@@ -3221,11 +3237,23 @@ impl DiffView {
                             let (text, runs) =
                                 self.options.styled_line(&side.text, &side.spans, theme);
                             let runs = word_runs(runs, words, theme);
-                            d.child(div().w(px(cell.w)).flex_shrink_0()).child(
-                                div()
-                                    .text_color(theme.editor_text)
-                                    .child(StyledText::new(text).with_runs(runs)),
-                            )
+                            let line = side.text.clone();
+                            d.flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                                        cx.emit(DiffViewEvent::ContextMenu {
+                                            position: event.position,
+                                            text: line.to_string(),
+                                        });
+                                    }),
+                                )
+                                .child(div().w(px(cell.w)).flex_shrink_0())
+                                .child(
+                                    div()
+                                        .text_color(theme.editor_text)
+                                        .child(StyledText::new(text).with_runs(runs)),
+                                )
                         })
                         .into_any_element()
                 };
@@ -3323,24 +3351,11 @@ impl DiffView {
                     (Some(s), None) => Some(side(number(s), Some(s), new_words)),
                     (None, None) => None,
                 };
-                let text_of = new
-                    .as_ref()
-                    .or(old.as_ref())
-                    .map(|s| s.text.to_string())
-                    .unwrap_or_default();
-                let menu = cx.entity();
                 div()
                     .id(id)
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .flex()
-                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                        let position = event.position;
-                        let text = text_of.clone();
-                        menu.update(cx, |_, cx| {
-                            cx.emit(DiffViewEvent::ContextMenu { position, text })
-                        });
-                    })
                     .child(half(left, old_side, wash))
                     .child(rule_gap())
                     .child(half(right, new_side, wash))

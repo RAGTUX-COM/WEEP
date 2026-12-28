@@ -1,20 +1,27 @@
+use super::reading::{Row, Screen};
 use super::{CardColumns, Metrics, Side, Theme, Tone, ViewOptions};
 use crate::{scrollbar, theme::metrics::GIT_WHEEL_LINE};
 use gpui::{
     canvas, div, point, prelude::*, px, size, AvailableSpace, Axis, Bounds, Div, ElementId, Pixels,
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 #[derive(Default)]
 pub(super) struct Viewport {
     pub offset: Cell<Pixels>,
     limit: Cell<Pixels>,
     widths: [Cell<Pixels>; 2],
-    advance: Cell<f32>,
+    pub advance: Cell<f32>,
+    pub screen: RefCell<Screen>,
+    pub reveal: Cell<Option<usize>>,
 }
 
 impl Viewport {
-    fn scroll(&self, x: Pixels) -> bool {
+    pub fn scroll(&self, x: Pixels) -> bool {
         let x = x.clamp(px(0.), self.limit.get());
         self.offset.replace(x) != x
     }
@@ -56,13 +63,13 @@ impl CardColumns {
     pub fn cell(
         &self,
         side: &Side,
-        right: bool,
-        change: Option<usize>,
-        words: &[(Range<usize>, Tone)],
+        row: Row,
+        marks: Option<(usize, &[(Range<usize>, Tone)])>,
         options: &ViewOptions,
         theme: &Theme,
         m: &Metrics,
     ) -> Div {
+        let right = row.pane.right();
         let column = if right { &self.new } else { &self.old };
         let text = side.styled(theme, options);
         let layout = text.layout().clone();
@@ -72,11 +79,17 @@ impl CardColumns {
             .left(-scroll.offset.get())
             .whitespace_nowrap()
             .flex_shrink_0()
+            .min_w_full()
+            .h(px(m.diff_row))
             .pr(px(m.diff_marker_width));
-        let content = match change {
-            Some(change) if !words.is_empty() => column.cell(inner, text, change, words, theme, m),
-            _ => inner.child(text),
-        };
+        let content = match marks {
+            Some((change, words)) if !words.is_empty() => {
+                column.cell(inner, layout.clone(), change, words, theme, m)
+            }
+            _ => inner,
+        }
+        .child(scroll.surface(row, layout.clone()))
+        .child(text);
         div()
             .relative()
             .flex_1()
@@ -89,6 +102,7 @@ impl CardColumns {
                 m.diff_number_gap
             }))
             .overflow_hidden()
+            .cursor_text()
             .text_color(theme.editor_text)
             .child(content)
             .on_children_prepainted(move |_, _, _| {
@@ -98,7 +112,15 @@ impl CardColumns {
             })
     }
 
-    pub fn frame(&self, body: Div, card: usize, margin: Pixels, m: &Metrics) -> Div {
+    pub fn frame(
+        &self,
+        body: Div,
+        card: usize,
+        margin: Pixels,
+        m: &Metrics,
+        vertical: &gpui::ScrollHandle,
+    ) -> Div {
+        let vertical = vertical.clone();
         let m = *m;
         let columns = self.gutter;
         let scroll = self.viewport.clone();
@@ -136,6 +158,7 @@ impl CardColumns {
                 if scroll.scroll(scroll.offset.get()) {
                     window.request_animation_frame();
                 }
+                scroll.finish_screen(&vertical, margin, &m, window);
                 if limit == px(0.)
                     || m.scrollbar_thumb <= 0.
                     || bottom - height < bounds.top().max(clip.top())

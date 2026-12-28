@@ -301,7 +301,7 @@ fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
 /// edges, else moved only as far as that needs to the right, and to the
 /// left as far as that needs or, where the caret shows from there, to the
 /// line's start. A view too narrow for the margins gives them up.
-fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
+pub(crate) fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
     if view <= 0. {
         return prev;
     }
@@ -1556,7 +1556,7 @@ pub fn bind_keys(cx: &mut App) {
     // Fallbacks for the keys every editor has; the Fleet keymap in
     // `keymap.rs` binds the rest and may override these.
     use gpui::KeyBinding;
-    let ctx = Some("Editor");
+    let ctx = Some("Editor || DiffText");
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, ctx),
         KeyBinding::new("down", MoveDown, ctx),
@@ -1574,13 +1574,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, ctx),
         KeyBinding::new("shift-pageup", SelectPageUp, ctx),
         KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
+        KeyBinding::new("escape", Cancel, ctx),
+    ]);
+    let ctx = Some("Editor");
+    cx.bind_keys([
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("enter", Newline, ctx),
         KeyBinding::new("tab", Tab, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
-        KeyBinding::new("escape", Cancel, ctx),
     ]);
 }
 
@@ -6362,7 +6365,7 @@ impl EditorView {
 /// bytes both ways. Inlay hints are in the text too (see `inlay`); every
 /// map is plain without them.
 #[derive(Clone)]
-struct DisplayLine {
+pub(crate) struct DisplayLine {
     text: String,
     /// Display byte offset of each source char, plus one past the end
     /// (after the hints there).
@@ -6379,7 +6382,7 @@ struct DisplayLine {
 }
 
 impl DisplayLine {
-    fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str) -> Self {
         DisplayLine::with_start_column(source, 0, weep_text::TAB_WIDTH)
     }
 
@@ -6464,14 +6467,14 @@ impl DisplayLine {
     }
 
     /// Where the caret before a char is (with hints there, `inlay`).
-    fn display_byte_for_char(&self, column: usize) -> usize {
+    pub(crate) fn display_byte_for_char(&self, column: usize) -> usize {
         let column = column.min(self.char_to_display.len() - 1);
         self.caret_by_hints(column)
             .unwrap_or(self.char_to_display[column])
     }
 
     /// The char at a display byte; a hint, its ends too, is the one it is at.
-    fn char_for_display_byte(&self, byte: usize) -> usize {
+    pub(crate) fn char_for_display_byte(&self, byte: usize) -> usize {
         if let Some(column) = self.column_by_hints(byte) {
             return column;
         }

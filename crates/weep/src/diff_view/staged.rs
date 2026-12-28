@@ -7,9 +7,9 @@ use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, MouseButton, Sha
 use weep_git::FilePatch;
 
 pub(super) struct Preview {
-    edit: usize,
+    pub edit: usize,
     pub before: usize,
-    lines: Vec<Side>,
+    pub lines: Vec<Side>,
 }
 
 impl SplitRows {
@@ -252,9 +252,14 @@ impl DiffView {
                         let last = i + 1 == lines.len();
                         let text = layout.cell(
                             side,
-                            true,
-                            Some(edit),
-                            &[(0..expanded_text(&side.text).len(), Tone::Modified)],
+                            super::reading::Row {
+                                pane: super::reading::Pane::Index(edit),
+                                line: i,
+                            },
+                            Some((
+                                edit,
+                                &[(0..expanded_text(&side.text).len(), Tone::Modified)],
+                            )),
                             &this.options,
                             theme,
                             &m,
@@ -295,7 +300,7 @@ impl DiffView {
                             )
                             .child(text.ml(px(columns.text_start - columns.new_end)))
                             .child(this.index_bar(card, r, mark, theme, &m, cx));
-                        this.text_row(card, r, Some(side), None, &m, cx)
+                        this.text_row(card, r, None, &m, cx)
                             .child(div().flex_1())
                             .child(
                                 div()
