@@ -4056,16 +4056,10 @@ impl Workspace {
             .as_ref()
             .map(|e| e.read(cx).document.clone())
             .or_else(|| self.open_document_for(path, cx));
-        let text = if let Some(doc) = &document {
-            Self::replacement_text(doc.read(cx))?
-        } else {
-            let meta = std::fs::symlink_metadata(path)?;
-            anyhow::ensure!(
-                meta.is_file() && !meta.permissions().readonly(),
-                "Not a writable file"
-            );
-            std::fs::read_to_string(path)?
+        let Some(document) = document else {
+            return Ok(query.replace_on_disk(file, replacement)?);
         };
+        let text = Self::replacement_text(document.read(cx))?;
         let Some(changes) = query.checked_edits(file, &text, replacement) else {
             anyhow::bail!("Search results have changed");
         };
@@ -4083,11 +4077,7 @@ impl Workspace {
             );
         } else {
             let changed = changes.into_text();
-            if let Some(doc) = document {
-                doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(&changed)));
-            } else {
-                std::fs::write(path, changed)?;
-            }
+            document.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(&changed)));
         }
         Ok(count)
     }

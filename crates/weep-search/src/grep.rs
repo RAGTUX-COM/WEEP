@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod refresh;
+mod replace;
+pub use replace::FileEdits;
 
 /// Files past this size are skipped unless `search_big_files` is on
 /// (`ff.searchInBigUnindexedFiles`); Fleet's own threshold is not
@@ -191,6 +193,9 @@ impl Replacement {
     }
 
     pub fn range_in(&self, text: &str) -> Option<Range<usize>> {
+        if binary(text.as_bytes()) {
+            return None;
+        }
         let raw = text.split('\n').nth(self.row)?;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         (line == self.before).then(|| match_chars(text, self.row, &self.range))
@@ -213,7 +218,7 @@ pub(crate) fn read_text(
     open: &dyn Fn(&Path) -> Option<String>,
 ) -> Option<String> {
     if let Some(text) = open(file.path()) {
-        return Some(text);
+        return (!binary(text.as_bytes())).then_some(text);
     }
     if !big
         && file
@@ -223,10 +228,14 @@ pub(crate) fn read_text(
         return None;
     }
     let bytes = std::fs::read(file.path()).ok()?;
-    if bytes.iter().take(8192).any(|b| *b == 0) {
+    if binary(&bytes) {
         return None;
     }
     String::from_utf8(bytes).ok()
+}
+
+fn binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|b| *b == 0)
 }
 
 /// Keep the workspace's spelling of a file so an alias in "In folder"
@@ -525,89 +534,6 @@ impl GrepQuery {
             }
         }
         Some((out, false))
-    }
-
-    /// Recheck the listed matches in the current text. An unrelated edit
-    /// between matching rows is fine, an extra or missing match is not.
-    pub fn checked_edits<'a>(
-        &self,
-        file: &FileMatches,
-        text: &'a str,
-        replacement: &str,
-    ) -> Option<FileEdits<'a>> {
-        // The editor normalizes CRLF on load. A closed file is edited as is.
-        let windows;
-        let replacement = if replacement.contains('\n') && text.contains("\r\n") {
-            windows = replacement.replace("\r\n", "\n").replace('\n', "\r\n");
-            &windows
-        } else {
-            replacement
-        };
-        let mut listed = file
-            .lines
-            .iter()
-            .filter(|l| !l.ranges.is_empty())
-            .peekable();
-        let mut changes = Vec::new();
-        let mut start = 0;
-        for (row, raw) in text.split('\n').enumerate() {
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
-            if let Some(hit) = listed.next_if(|l| l.row == row) {
-                if line != hit.text || self.find_up_to(line, hit.ranges.len() + 1) != hit.ranges {
-                    return None;
-                }
-                for range in &hit.ranges {
-                    let with = self.replacement_for(line, range.clone(), replacement);
-                    if line[range.clone()] != with {
-                        changes.push((start + range.start..start + range.end, with));
-                    }
-                }
-            } else if !self.find_up_to(line, 1).is_empty() {
-                return None;
-            }
-            start += raw.len() + 1;
-        }
-        listed
-            .next()
-            .is_none()
-            .then_some(FileEdits { text, changes })
-    }
-}
-
-/// Byte ranges in one verified copy of the text.
-pub struct FileEdits<'a> {
-    text: &'a str,
-    changes: Vec<(Range<usize>, String)>,
-}
-
-impl FileEdits<'_> {
-    pub fn count(&self) -> usize {
-        self.changes.len()
-    }
-
-    pub fn into_text(self) -> String {
-        let mut out = String::with_capacity(self.text.len());
-        let mut last = 0;
-        for (range, with) in self.changes {
-            out.push_str(&self.text[last..range.start]);
-            out.push_str(&with);
-            last = range.end;
-        }
-        out.push_str(&self.text[last..]);
-        out
-    }
-
-    /// The editor takes character offsets, in the same order, for one undo.
-    pub fn into_char_ranges(mut self) -> Vec<(Range<usize>, String)> {
-        let mut byte = 0;
-        let mut chars = 0;
-        for (range, _) in &mut self.changes {
-            let start = chars + self.text[byte..range.start].chars().count();
-            chars = start + self.text[range.clone()].chars().count();
-            byte = range.end;
-            *range = start..chars;
-        }
-        self.changes
     }
 }
 
@@ -1205,6 +1131,7 @@ mod tests {
             .checked_edits(&partial, "v1 v2\ncomment\nv3\n", "$1")
             .is_none());
         for changed in [
+            "v1 v2\nbinary\0\nv3\n",
             "v1 v2\ncomment\n",
             "v1 v2\nv0\nv3\n",
             "v1 v2\ncomment\nv3\nv4",
