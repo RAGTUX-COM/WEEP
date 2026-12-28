@@ -40,6 +40,7 @@ const SLACK: f32 = 1.;
 
 pub struct Fitted {
     text: SharedString,
+    compact: Option<SharedString>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     ellipsis: &'static str,
     vanishing: bool,
@@ -83,6 +84,7 @@ pub(crate) fn single_line(text: SharedString) -> SharedString {
 pub fn fitted(text: impl Into<SharedString>) -> Fitted {
     Fitted {
         text: single_line(text.into()),
+        compact: None,
         highlights: Vec::new(),
         ellipsis: "…",
         vanishing: false,
@@ -134,6 +136,12 @@ impl Fitted {
 
     pub fn hide_if_cut(mut self) -> Self {
         self.cut = Cut::Hide;
+        self
+    }
+
+    /// Try a shorter name before cutting a plain label.
+    pub fn compact(mut self, text: Option<SharedString>) -> Self {
+        self.compact = text.map(single_line);
         self
     }
 }
@@ -339,6 +347,18 @@ impl Element for Fitted {
                 let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
             });
             return;
+        }
+        if layout.line.width > room + px(SLACK) {
+            if let Some(text) = self.compact.take() {
+                self.text = text;
+                layout.runs = runs(self.text.len(), &layout.style, &[]);
+                layout.line = window.text_system().shape_line(
+                    self.text.clone(),
+                    layout.font_size,
+                    &layout.runs,
+                    None,
+                );
+            }
         }
         if layout.line.width <= room + px(SLACK) {
             layout.draw(&layout.line, bounds, window, cx);

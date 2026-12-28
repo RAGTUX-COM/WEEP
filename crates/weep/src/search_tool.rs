@@ -43,6 +43,7 @@ const FIRST_PAGE: usize = 1_000;
 
 mod excerpt;
 mod filters;
+pub(crate) mod match_paths;
 mod run;
 mod tree;
 pub(crate) use run::SearchRun;
@@ -129,6 +130,7 @@ pub struct SearchTool {
     edited: HashSet<PathBuf>,
     limit: usize,
     tree: Tree,
+    short_folders: Vec<Option<SharedString>>,
     resume: Option<Location>,
     /// The open documents' current text, searched instead of the disk's.
     overrides: Overrides,
@@ -197,6 +199,7 @@ impl SearchTool {
             edited: HashSet::new(),
             limit: FIRST_PAGE,
             tree: Tree::default(),
+            short_folders: Vec::new(),
             resume: None,
             overrides,
             focus_handle: cx.focus_handle(),
@@ -311,6 +314,7 @@ impl SearchTool {
             self.resume.take()
         };
         let open = self.run.finish(run, cx);
+        self.short_folders = match_paths::folders(&self.root, self.run.results.files());
         self.tree
             .rebuild(self.run.results.files(), &self.root, location);
         if !refresh {
@@ -661,6 +665,7 @@ impl SearchTool {
             id: "search-row",
             root: &self.root,
             files: self.run.results.files(),
+            short_folders: &self.short_folders,
             collapsed: &self.tree.collapsed,
             selected: self.tree.selected(),
             occurrence: self.tree.occurrence,
@@ -1710,6 +1715,7 @@ pub struct ResultList<'a> {
     pub id: &'static str,
     pub root: &'a Path,
     pub files: &'a [FileMatches],
+    pub short_folders: &'a [Option<SharedString>],
     pub collapsed: &'a HashSet<PathBuf>,
     pub selected: Option<&'a ResultRow>,
     pub occurrence: usize,
@@ -1722,11 +1728,7 @@ pub struct ResultList<'a> {
 impl ResultList<'_> {
     /// A file's name and the folder it is in, relative to the root.
     fn rel(&self, path: &Path) -> (String, Option<String>) {
-        let rel = path
-            .strip_prefix(self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = match_paths::relative(self.root, path);
         match rel.rsplit_once('/') {
             Some((dir, name)) => (name.to_string(), Some(dir.to_string())),
             None => (rel, None),
@@ -1867,13 +1869,19 @@ impl ResultList<'_> {
                     .child(crate::label::fitted(name).middle()),
             )
             .children(dir.map(|d| {
+                let short = match row {
+                    ResultRow::File { file, .. } => {
+                        self.short_folders.get(*file).cloned().flatten()
+                    }
+                    _ => None,
+                };
                 div()
                     .ml(px(m.tree_icon_gap))
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.list_text_secondary)
-                    .child(crate::label::fitted(d).middle().vanishing())
+                    .child(crate::label::fitted(d).middle().compact(short).vanishing())
             }));
         self.clickable(outer, row, None)
             .tooltip(Tooltip::text(path))

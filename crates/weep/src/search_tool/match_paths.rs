@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-pub(super) fn relative(root: &Path, path: &Path) -> String {
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
@@ -10,7 +10,7 @@ pub(super) fn relative(root: &Path, path: &Path) -> String {
 
 /// Keep only folders that tell namesakes apart, e.g. desktop/…/index.ts
 /// and mobile/…/index.ts for two copies of the same source tree.
-pub(super) fn labels<'a>(
+pub(crate) fn labels<'a>(
     root: &Path,
     paths: impl Iterator<Item = &'a Path>,
 ) -> HashMap<&'a Path, String> {
@@ -31,6 +31,22 @@ fn suffixes(path: &str) -> impl Iterator<Item = &str> {
     path.rmatch_indices('/')
         .map(|(i, _)| &path[i + 1..])
         .chain(std::iter::once(path))
+}
+
+/// When the full directory won't fit in a file row, keep the parent
+/// that distinguishes the file from others with the same name.
+pub(super) fn folders(
+    root: &Path,
+    files: &[weep_search::FileMatches],
+) -> Vec<Option<gpui::SharedString>> {
+    let paths = files.iter().map(|f| f.path.as_path());
+    let names = labels(root, paths.clone());
+    paths
+        .map(|path| {
+            let (dir, _) = names[path].rsplit_once('/')?;
+            Some(dir.strip_suffix("/…").unwrap_or(dir).to_owned().into())
+        })
+        .collect()
 }
 
 fn label(path: &str, counts: &HashMap<&str, usize>) -> String {
@@ -82,6 +98,23 @@ mod tests {
                 "index.ts"
             ]
         );
+    }
+
+    #[test]
+    fn narrow_headers_keep_the_different_folders() {
+        let files = [
+            "apps/desktop/src/stock/index.ts",
+            "apps/mobile/src/stock/index.ts",
+            "apps/mobile/src/stock/total.ts",
+        ]
+        .map(|path| weep_search::FileMatches {
+            path: path.into(),
+            lines: Vec::new(),
+        });
+        let dir = folders(Path::new("apps"), &files);
+        assert_eq!(dir[0].as_deref(), Some("desktop"));
+        assert_eq!(dir[1].as_deref(), Some("mobile"));
+        assert!(dir[2].is_none());
     }
 
     #[test]

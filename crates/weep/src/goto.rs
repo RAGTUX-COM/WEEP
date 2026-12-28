@@ -28,7 +28,8 @@ use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
 use crate::scrollbar::popup_scrollbar;
 use crate::search_tool::{
-    folder_button, frame, mask_field, search_toggle, Location, Overrides, SearchRun, SearchSeed,
+    folder_button, frame, mask_field, match_paths, search_toggle, Location, Overrides, SearchRun,
+    SearchSeed,
 };
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
@@ -58,7 +59,6 @@ pub use kinds::{bind_keys, RunRow};
 // M12: the Recent Locations list (the locations lane).
 mod locations;
 pub use locations::LocationRow;
-mod match_paths;
 
 /// Fleet's result limit (its Search tool stores 100).
 const MAX_ROWS: usize = 100;

@@ -345,6 +345,7 @@ impl TodoTool {
             id: "todo-row",
             root: &self.root,
             files: &self.files,
+            short_folders: &[],
             collapsed: &self.collapsed,
             selected: self.selected.as_ref(),
             occurrence: 0,
